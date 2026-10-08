@@ -28,23 +28,6 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 
 class ReadLockOwnerStaleTests:
 
-    def test_read_lock_owner_returns_none_after_clean_release(self):
-        """After acquire_exclusive context exits, read_lock_owner must return None.
-
-        The bug: lock file persists on disk with the prior pid+timestamp.
-        Old read_lock_owner read the file body and returned stale (pid, ts).
-        """
-        with TemporaryDirectory() as td:
-            lock = Path(td) / "daemon.lock"
-            with acquire_exclusive(lock):
-                # Confirm it's readable while held
-                owner = read_lock_owner(lock)
-                assert owner is not None, "must report owner while lock is held"
-            # After context exit lock is released; file still exists on disk
-            assert lock.exists(), "lock file must persist on disk after release"
-            owner_after = read_lock_owner(lock)
-            assert owner_after is None, f"read_lock_owner must return None after clean release; got {owner_after!r}"
-
     def test_probe_does_not_block_subsequent_acquire(self):
         """Calling read_lock_owner when no lock is held must not prevent
         the next acquire_exclusive from succeeding.

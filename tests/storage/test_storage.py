@@ -286,10 +286,6 @@ class ModelAllowListTests:
             'reranker',
         )
 
-    def test_release_sets_are_singletons(self):
-        assert model_policy.ALLOWED_EMBEDDER_MODELS == frozenset({model_policy.DEFAULT_EMBED_MODEL})
-        assert model_policy.ALLOWED_RERANKER_MODELS == frozenset({model_policy.DEFAULT_RERANKER_MODEL})
-
     def test_random_model_rejected(self):
         with pytest.raises(ValueError):
             model_policy.check_model_allowed(

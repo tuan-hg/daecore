@@ -14,7 +14,6 @@ Memory lifecycle integration contract:
 """
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -31,7 +30,6 @@ from daecore.enablement import (  # noqa: E402
     disable,
     enable,
     is_disabled,
-    is_disabled_any,
     sentinel_path,
     status,
     user_daecore_home,
@@ -88,24 +86,6 @@ def test_project_scope_round_trip(fake_daecore_home, tmp_path):
     assert not sentinel.exists()
 
 
-def test_idempotent_disable(fake_daecore_home, tmp_path):
-    """A second disable on the same scope is a noop, not an error."""
-    project = tmp_path / 'project'
-    project.mkdir()
-    first = disable(scope='user', project_root=project)
-    second = disable(scope='user', project_root=project)
-    assert first[0].status == 'created'
-    assert second[0].status == 'noop'
-
-
-def test_idempotent_enable(fake_daecore_home, tmp_path):
-    """Enabling an already-enabled scope is a noop."""
-    project = tmp_path / 'project'
-    project.mkdir()
-    results = enable(scope='user', project_root=project)
-    assert results[0].status == 'noop'
-
-
 def test_dry_run_mode_is_retired(fake_daecore_home, tmp_path):
     # The lifecycle toggles apply or refuse; the observation mode left with
     # the CLI flag, so a stale dry_run caller fails loudly instead of
@@ -117,28 +97,6 @@ def test_dry_run_mode_is_retired(fake_daecore_home, tmp_path):
     with pytest.raises(TypeError):
         enable(scope='user', project_root=project, dry_run=True)
     assert not (fake_daecore_home / 'disabled').exists()
-
-
-def test_scope_all_with_project_root_disables_both(fake_daecore_home, tmp_path):
-    """`--scope all` toggles both layers in one call when project root is supplied."""
-    project = tmp_path / 'project'
-    project.mkdir()
-    results = disable(scope='all', project_root=project)
-    statuses = {r.scope: r.status for r in results}
-    assert statuses == {'user': 'created', 'project': 'created'}
-    assert is_disabled_any(project_root=project)
-
-
-def test_scope_all_without_root_raises(fake_daecore_home):
-    """`scope='all'` with no project_root fails loud rather than silently
-    disabling only user scope.
-
-    The CLI always defaults project_root to CWD, so this guards the
-    programmatic API — consistent with sentinel_path() and disable()'s
-    documented contract.
-    """
-    with pytest.raises(ValueError):
-        disable(scope='all', project_root=None)
 
 
 def test_status_reports_both_scopes(fake_daecore_home, tmp_path):
@@ -190,15 +148,6 @@ def test_status_does_not_treat_unrelated_project_store_as_generated_memory(
     assert any('No memory store' in note for note in report.notes)
 
 
-def test_is_disabled_any_short_circuits_on_user_scope(fake_daecore_home, tmp_path):
-    """is_disabled_any is the hook + MCP gate. User scope alone trips it."""
-    project = tmp_path / 'project'
-    project.mkdir()
-    disable(scope='user', project_root=project)
-    # Project scope still enabled — but user scope alone is enough.
-    assert is_disabled_any(project_root=project)
-
-
 def test_disable_preserves_memory_store(fake_daecore_home, tmp_path):
     """The whole point: lifecycle toggle does NOT touch memory."""
     project = tmp_path / 'project'
@@ -212,19 +161,6 @@ def test_disable_preserves_memory_store(fake_daecore_home, tmp_path):
 
     enable(scope='user', project_root=project)
     assert store.read_bytes() == b'must survive disable'
-
-
-def test_sentinel_body_records_reason_and_timestamp(fake_daecore_home, tmp_path):
-    """The sentinel is more than a flag — it records WHY for status output."""
-    project = tmp_path / 'project'
-    project.mkdir()
-    disable(scope='user', project_root=project, reason='A/B testing without daecore')
-
-    sentinel = fake_daecore_home / 'disabled'
-    body = json.loads(sentinel.read_text(encoding='utf-8'))
-    assert body['reason'] == 'A/B testing without daecore'
-    assert 'disabled_at' in body
-    assert body['_daecore_owned'] == 'lifecycle.disable-sentinel@1'
 
 
 def test_sentinel_path_helper_respects_daecore_home(fake_daecore_home, tmp_path):

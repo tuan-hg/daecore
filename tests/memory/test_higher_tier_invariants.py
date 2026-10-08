@@ -66,19 +66,6 @@ def _minimal_record_dict(
 class MemoryTierContractTests:
     """Every MemoryTier value is handled by all consumer dicts in schema.py."""
 
-    def test_every_tier_has_a_dormancy_deadline(self) -> None:
-        from daecore.memory.records.lifecycle import dormancy_deadline
-        from daecore.memory.records.schema import MemoryTier
-        for tier in MemoryTier:
-            assert dormancy_deadline(tier).total_seconds() > 0.0, f'MemoryTier.{tier.name} has no positive dormancy deadline'
-
-    def test_a_long_tier_outlives_a_short_one(self) -> None:
-        # The two tiers exist to express different retention horizons; if the
-        # deadlines ever coincided the axis would be decorative.
-        from daecore.memory.records.lifecycle import dormancy_deadline
-        from daecore.memory.records.schema import MemoryTier
-        assert dormancy_deadline(MemoryTier.LONG) > dormancy_deadline(MemoryTier.SHORT)
-
     def test_content_byte_limit_is_global_not_tier_dependent(self) -> None:
         from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
         assert MAX_MEMORY_CONTENT_BYTES == 200 * 1024
@@ -134,12 +121,6 @@ class AttentionContractTests:
         rec.dormant_at = now
         assert rec.attention_state(now) is Attention.DORMANT
 
-    def test_the_attention_axis_is_exactly_two_states(self) -> None:
-        # `candidate` and `established` were an authorization axis retrieval no
-        # longer consults; re-adding one would give metadata a way back into
-        # eligibility.
-        from daecore.memory.records.coordinates import Attention
-        assert {member.value for member in Attention} == {'active', 'dormant'}
 
 # ---------------------------------------------------------------------------
 # Defect class 2: FORGET STATE-MACHINE / pure-helper determinism

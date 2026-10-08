@@ -124,8 +124,9 @@ class ScopeCompositionTests(_SentinelTestBase):
         # scope='all' needs a project_root to locate the project leg; absent
         # one, disable() fails loud rather than silently disabling only user
         # scope — consistent with sentinel_path() and the disable() contract.
-        with self.assertRaises(ValueError):
-            lifecycle.disable(scope='all')
+        for project_root in ({}, {'project_root': None}):
+            with self.assertRaises(ValueError):
+                lifecycle.disable(scope='all', **project_root)
 
     def test_disable_project_without_root_raises(self) -> None:
         with self.assertRaises(ValueError):
