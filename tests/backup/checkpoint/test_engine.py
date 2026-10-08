@@ -105,6 +105,7 @@ def test_checkpoint_verification_does_not_block_a_memory_write(tmp_path, monkeyp
     from threading import Event
 
     from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.backup.checkpoint import inspection
     from daecore.backup.checkpoint import verify as checkpoint_verify
     from daecore.memory.store import MemoryStore
     from daecore.security.key_material import derive_project_key
@@ -116,9 +117,9 @@ def test_checkpoint_verification_does_not_block_a_memory_write(tmp_path, monkeyp
     entered, resume = Event(), Event()
     engine = checkpoint_engine.CanonicalCheckpointEngine(home, MASTER_KEY)
     owner, name = {
-        'applicability': (checkpoint_engine, '_inspect_source'),
+        'applicability': (inspection, 'inspect_source'),
         'copy': (checkpoint_engine.EncryptedStoreSnapshot, 'backup_to'),
-        'source': (checkpoint_engine, '_inspect_source'),
+        'source': (inspection, 'inspect_source'),
         'stage': (type(engine), '_build_stage'),
         'verification': (checkpoint_verify, 'load_manifest'),
     }[phase]
@@ -234,13 +235,13 @@ def test_failed_private_verification_cleans_up_without_publication(tmp_path, mon
 
 
 def test_project_identity_and_counts_use_one_snapshot_during_a_concurrent_commit(tmp_path, monkeypatch):
-    from daecore.backup.checkpoint import engine
+    from daecore.backup.checkpoint import inspection
     from daecore.memory.canonical import store_schema as encrypted_schema
     from tests._helpers.records import commit_test_records
 
     writer = _seed_project(tmp_path)
     try:
-        before = engine._inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
+        before = inspection.inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
         read = encrypted_schema.read_encrypted_store_identity
         commits = []
 
@@ -252,9 +253,9 @@ def test_project_identity_and_counts_use_one_snapshot_during_a_concurrent_commit
             return identity
 
         monkeypatch.setattr(encrypted_schema, 'read_encrypted_store_identity', commit_after_identity)
-        during = engine._inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
+        during = inspection.inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
         assert commits and during == before
-        after = engine._inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
+        after = inspection.inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
         assert after.record_count == before.record_count + 1
         assert after.canonical_row_count > before.canonical_row_count
         assert after.semantic_sha256 != before.semantic_sha256
@@ -436,7 +437,7 @@ def test_latched_recovery_applicability_avoids_full_store_inspection(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.backup.checkpoint import inspection
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
@@ -446,8 +447,8 @@ def test_latched_recovery_applicability_avoids_full_store_inspection(
     assert engine.refresh_applicability() is True
 
     monkeypatch.setattr(
-        checkpoint_engine,
-        "_inspect_source",
+        inspection,
+        "inspect_source",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("latched applicability must not rescan canonical stores")
         ),

@@ -75,7 +75,7 @@ _META_GOVERNANCE_TABLES = (
 )
 # Recorder-owned bookkeeping (checkpoint lifecycle events and heartbeat
 # anchors) is not governed content. Creation manifests and every later
-# recomputation must apply this one exclusion set, so the engine imports it.
+# recomputation must apply this one exclusion set, so source inspection imports it.
 _GOVERNED_EXCLUDED_EVENT_TYPES = tuple(
     item.value
     for item in (

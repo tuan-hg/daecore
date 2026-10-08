@@ -759,7 +759,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     }),
     **_literal_group(disposition='backup-custody', rows={
         'src/daecore/storage/janitor.py:reader:schema=1': 1,
-        'src/daecore/backup/checkpoint/engine.py:reader:version=1': 1,
+        'src/daecore/backup/checkpoint/inspection.py:reader:version=1': 1,
         'src/daecore/backup/checkpoint/restore.py:writer:schema_version=1': 2,
         'src/daecore/backup/checkpoint/verify.py:reader:version=1': 1,
         'src/daecore/backup/core.py:writer:schema_version=1': 1,

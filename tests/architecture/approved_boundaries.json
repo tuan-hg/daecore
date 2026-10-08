@@ -1,16 +1,5 @@
 {
   "module_loops": {
-    "backup": {
-      "owner": "checkpoint restore",
-      "reason": "The checkpoint engine and restore flow share one transaction.",
-      "remove_when": "Remove when restore no longer calls back into the checkpoint engine.",
-      "groups": [
-        [
-          "daecore.backup.checkpoint.engine",
-          "daecore.backup.checkpoint.restore"
-        ]
-      ]
-    },
     "cli": {
       "owner": "command interfaces",
       "reason": "Command packages still expose their current entry points.",

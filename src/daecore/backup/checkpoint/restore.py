@@ -17,6 +17,7 @@ from daecore.file_hash import sha256_file
 from daecore.operations.contract import Authority, Effect
 from daecore.security.key_material import derive_meta_key
 
+from . import inspection
 from .contracts import (
     CheckpointError,
     CheckpointRestoreResult,
@@ -100,9 +101,7 @@ def _provider_record_digest(home: Path) -> str | None:
 def _live_preimage(
     home: Path, master_key: bytes | None,
 ) -> tuple[str, int, int]:
-    from .engine import _inspect_source
-
-    source = _inspect_source(home, master_key)
+    source = inspection.inspect_source(home, master_key)
     generation, marker_count = _erasure_state(home, master_key)
     return (
         digest_json({
@@ -399,12 +398,10 @@ def _verify_live_state(
     manifest: dict[str, Any],
     master_key: bytes | None,
 ) -> int:
-    from .engine import _inspect_meta, _inspect_project
-
     meta = manifest["canonical"]["meta"]
     if meta["included"]:
         assert master_key is not None
-        observed = _inspect_meta(home / "meta.enc", master_key)
+        observed = inspection.inspect_meta(home / "meta.enc", master_key)
         expected = (
             str(meta["schema_version"]),
             str(meta["semantic_sha256"]),
@@ -440,7 +437,7 @@ def _verify_live_state(
     record_count = 0
     for project_id, expected_project in declared_projects.items():
         assert master_key is not None
-        observed = _inspect_project(
+        observed = inspection.inspect_project(
             home / "projects" / project_id / "store.enc",
             project_id,
             master_key,

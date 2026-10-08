@@ -35,10 +35,6 @@
   "_canonical_sha256",
   "_verify_student_provenance"
  ],
- "daecore.backup.checkpoint.engine": [
-  "_inspect_project",
-  "_inspect_source"
- ],
  "daecore.backup.checkpoint.restore": [
   "_clear_breach_after_trusted_restore",
   "_enforce_erasure_authority",
