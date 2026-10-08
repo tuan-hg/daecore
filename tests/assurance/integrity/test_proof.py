@@ -245,7 +245,7 @@ def test_event_log_failure_does_not_open_the_global_recall_gate(tmp_path) -> Non
 def test_consistency_proof_runs_through_the_strict_read_only_authority(
     tmp_path,
 ) -> None:
-    from daecore.assurance.access import open_assurance_authority
+    from daecore.assurance_runtime.authority import open_assurance_authority
 
     store, _ledger, _owner, master_key = _seed(tmp_path)
     store.close()

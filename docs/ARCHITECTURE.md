@@ -361,9 +361,10 @@ assurance     assurance ─→ operations  (durable health contracts, ledger,
               assurance_runtime ─→ assurance, operations
                                         (the built-in assembly loads each
                                         feature's declarations, providers and
-                                        repairs by name; Doctor and the CLI
-                                        run it, so the framework imports no
-                                        feature)
+                                        repairs by name and opens the
+                                        encrypted authority; Doctor and the
+                                        CLI run it, so the framework imports
+                                        no feature, key provider or store)
               backup ─→ assurance, daemon, memory, operations, security, storage, work
                                         (canonical checkpoints include health
                                         state; restore owns the offline fence;

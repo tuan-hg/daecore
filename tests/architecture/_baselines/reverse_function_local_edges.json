@@ -1,7 +1,4 @@
 {
- "assurance->storage": [
-  "assurance/access.py"
- ],
  "daemon->backup": [
   "daemon/update_transaction.py"
  ],

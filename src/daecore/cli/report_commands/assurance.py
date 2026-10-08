@@ -5,12 +5,13 @@ import json
 import sys
 
 from daecore import exit_codes, term
-from daecore.assurance.access import AssuranceAuthorityError, open_assurance_authority
+from daecore.assurance.access import AssuranceAuthorityError
 from daecore.assurance.reporting import (
     ASSURANCE_REPORT_SCHEMA_VERSION,
     build_audit_report,
     build_monitoring_report,
 )
+from daecore.assurance_runtime.authority import open_assurance_authority
 from daecore.assurance_runtime.builtin import build_builtin_catalog
 from daecore.cli import data
 

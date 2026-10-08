@@ -9,7 +9,6 @@ from typing import Any
 from daecore.assurance.access import (
     AssuranceAuthorityError,
     AuthorityState,
-    open_assurance_authority,
     resolve_assurance_home,
 )
 from daecore.assurance.catalog import AssuranceCatalog
@@ -25,6 +24,7 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
+from daecore.assurance_runtime.authority import open_assurance_authority
 from daecore.assurance_runtime.builtin import build_builtin_catalog
 from daecore.assurance_runtime.provider_set import (
     build_assurance_provider_set,

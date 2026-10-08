@@ -6,11 +6,8 @@ import pytest
 
 
 def test_absent_authority_does_not_resolve_a_key_or_create_home(tmp_path) -> None:
-    from daecore.assurance.access import (
-        AssuranceAuthorityError,
-        AuthorityState,
-        open_assurance_authority,
-    )
+    from daecore.assurance.access import AssuranceAuthorityError, AuthorityState
+    from daecore.assurance_runtime.authority import open_assurance_authority
 
     home = tmp_path / "absent"
     with pytest.raises(AssuranceAuthorityError) as raised:
@@ -27,11 +24,8 @@ def test_absent_authority_does_not_resolve_a_key_or_create_home(tmp_path) -> Non
 
 
 def test_locked_authority_never_calls_the_store_opener(tmp_path) -> None:
-    from daecore.assurance.access import (
-        AssuranceAuthorityError,
-        AuthorityState,
-        open_assurance_authority,
-    )
+    from daecore.assurance.access import AssuranceAuthorityError, AuthorityState
+    from daecore.assurance_runtime.authority import open_assurance_authority
 
     (tmp_path / "meta.enc").write_bytes(b"encrypted")
     with pytest.raises(AssuranceAuthorityError) as raised:
@@ -48,7 +42,7 @@ def test_locked_authority_never_calls_the_store_opener(tmp_path) -> None:
 
 
 def test_open_authority_is_strict_and_always_closes(tmp_path) -> None:
-    from daecore.assurance.access import open_assurance_authority
+    from daecore.assurance_runtime.authority import open_assurance_authority
 
     (tmp_path / "meta.enc").write_bytes(b"encrypted")
     calls: list[object] = []

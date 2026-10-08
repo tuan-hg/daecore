@@ -11,13 +11,13 @@ from typing import Any
 from daecore.assurance.access import (
     AssuranceAuthorityError,
     AuthorityState,
-    open_assurance_authority,
     resolve_assurance_home,
 )
 from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.deep import digest_identity, path_identity
 from daecore.assurance.intent import load_validated_intent_registry
 from daecore.assurance.monitoring import AssuranceMonitor
+from daecore.assurance_runtime.authority import open_assurance_authority
 from daecore.assurance_runtime.builtin import build_builtin_catalog
 from daecore.assurance_runtime.provider_set import (
     build_assurance_provider_set,
