@@ -290,7 +290,7 @@ class _StoreRestoreRecoveryAdapter:
 
     @staticmethod
     def inspect(config, request):
-        from daecore.operations.recovery import (
+        from daecore.operations.recovery_contracts import (
             OperationRecoveryError,
             OperationRecoveryPlan,
         )
@@ -324,7 +324,7 @@ class _StoreRestoreRecoveryAdapter:
         del recovery_fence
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
-        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.operations.recovery_contracts import OperationRecoveryError
 
         if operation_context.descriptor.operation_type != plan.request.operation_type:
             raise OperationRecoveryError(
@@ -354,7 +354,7 @@ class _StoreRestoreRecoveryAdapter:
     def finalize(config, plan, *, operation_context) -> None:
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
-        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.operations.recovery_contracts import OperationRecoveryError
 
         if operation_context.descriptor.operation_type != plan.request.operation_type:
             raise OperationRecoveryError(

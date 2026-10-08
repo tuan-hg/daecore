@@ -298,7 +298,7 @@ class _TransferPublicationRecoveryAdapter:
 
     @staticmethod
     def inspect(config, request):
-        from daecore.operations.recovery import (
+        from daecore.operations.recovery_contracts import (
             OperationRecoveryError,
             OperationRecoveryPlan,
         )
@@ -344,7 +344,7 @@ class _TransferPublicationRecoveryAdapter:
         from daecore.memory.canonical.access_lock import store_access
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
-        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.operations.recovery_contracts import OperationRecoveryError
 
         if operation_context.descriptor.operation_type != plan.request.operation_type:
             raise OperationRecoveryError('transfer recovery context belongs to another operation')
@@ -373,7 +373,7 @@ class _TransferPublicationRecoveryAdapter:
             installation_identity_sha256,
             operation_evidence_sha256,
         )
-        from daecore.operations.recovery import OperationRecoveryVerification
+        from daecore.operations.recovery_contracts import OperationRecoveryVerification
 
         identity_sha256 = installation_identity_sha256(capture_installation_identity(config))
         evidence = operation_evidence_sha256({
@@ -389,7 +389,7 @@ class _TransferPublicationRecoveryAdapter:
     def finalize(config, plan, *, operation_context) -> None:
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
-        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.operations.recovery_contracts import OperationRecoveryError
 
         if operation_context.descriptor.operation_type != plan.request.operation_type:
             raise OperationRecoveryError('transfer recovery context belongs to another operation')

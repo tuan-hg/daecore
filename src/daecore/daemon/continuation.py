@@ -17,7 +17,7 @@ class _ClassifierContinuationAdapter:
 
     @staticmethod
     def inspect(config: Any, request):
-        from daecore.operations.recovery import (
+        from daecore.operations.recovery_contracts import (
             OperationRecoveryError,
             OperationRecoveryPlan,
         )
@@ -61,7 +61,7 @@ class _ClassifierContinuationAdapter:
         operation_context,
         recovery_fence,
     ) -> None:
-        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.operations.recovery_contracts import OperationRecoveryError
 
         if operation_context.descriptor.operation_type != plan.request.operation_type:
             raise OperationRecoveryError(
@@ -86,7 +86,7 @@ class _ClassifierContinuationAdapter:
             operation_evidence_sha256,
         )
         from daecore.memory.reclassification import owed_classifier_transition
-        from daecore.operations.recovery import (
+        from daecore.operations.recovery_contracts import (
             OperationRecoveryError,
             OperationRecoveryVerification,
         )

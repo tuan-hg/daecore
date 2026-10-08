@@ -44,7 +44,7 @@ from daecore.lifecycle_gate import (
     read_lifecycle_decision,
 )
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
-from daecore.operations.recovery import (
+from daecore.operations.recovery_contracts import (
     OperationRecoveryPlan,
     OperationRecoveryRequest,
 )
@@ -528,7 +528,7 @@ def test_operator_recovery_applies_domain_journal_before_reopening(
         ),
     )
     from daecore.daemon.maintenance.verification import operation_evidence_sha256
-    from daecore.operations.recovery import OperationRecoveryVerification
+    from daecore.operations.recovery_contracts import OperationRecoveryVerification
 
     expected_verification = operation_evidence_sha256(
         plan.verification_evidence()
@@ -612,7 +612,7 @@ def test_post_commit_recovery_reobserves_after_the_domain_apply(
             "apply"
         ),
     )
-    from daecore.operations.recovery import OperationRecoveryVerification
+    from daecore.operations.recovery_contracts import OperationRecoveryVerification
 
     selected = _identity("d")
     monkeypatch.setattr(

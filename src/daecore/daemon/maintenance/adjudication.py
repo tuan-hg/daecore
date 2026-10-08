@@ -23,11 +23,11 @@ from daecore.daemon.maintenance.verification import (
     operation_evidence_sha256,
 )
 from daecore.operations.contract import Posture
-from daecore.operations.recovery import (
+from daecore.operations.recovery import inspect_operation_recovery
+from daecore.operations.recovery_contracts import (
     OperationRecoveryError,
     OperationRecoveryPlan,
     OperationRecoveryRequest,
-    inspect_operation_recovery,
 )
 from daecore.operations.registry import descriptor_for
 

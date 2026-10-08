@@ -77,17 +77,6 @@
         ]
       ]
     },
-    "operations": {
-      "owner": "operation recovery",
-      "reason": "The recovery registry and its refresh adapter call each other only during recovery.",
-      "remove_when": "Remove when adapter dispatch no longer imports its registry in both directions.",
-      "groups": [
-        [
-          "daecore.operations.recovery",
-          "daecore.operations.refresh_recovery"
-        ]
-      ]
-    },
     "parsers": {
       "owner": "document parsing",
       "reason": "The current parser entry point selects and registers its built-in parsers.",

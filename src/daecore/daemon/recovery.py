@@ -39,11 +39,11 @@ from daecore.operations.context import OperationContext, current_operation_conte
 from daecore.operations.contract import Initiator, Posture
 from daecore.operations.lease import acquire_operation_admission_lease
 from daecore.operations.recovery import (
-    OperationRecoveryError,
     apply_operation_recovery,
     finalize_operation_recovery,
     verify_operation_recovery,
 )
+from daecore.operations.recovery_contracts import OperationRecoveryError
 from daecore.work import WorkArea, WorkError, WorkResult
 
 

@@ -18,7 +18,7 @@ from daecore.cli.relocate_commands import (
     _write_retired_marker,
 )
 from daecore.operations.context import current_operation_context
-from daecore.operations.recovery import (
+from daecore.operations.recovery_contracts import (
     OperationRecoveryError,
     OperationRecoveryRequest,
 )

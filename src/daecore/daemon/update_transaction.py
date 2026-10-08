@@ -1013,7 +1013,7 @@ def collect_update_artifacts(home: Path):
 class _UpdateRecoveryAdapter:
     @staticmethod
     def inspect(config, request):
-        from daecore.operations.recovery import OperationRecoveryPlan
+        from daecore.operations.recovery_contracts import OperationRecoveryPlan
 
         payload, directory = _read_request(request.journal_id, executing=True)
         state = _state(directory)
@@ -1046,7 +1046,7 @@ class _UpdateRecoveryAdapter:
             installation_identity_sha256,
             operation_evidence_sha256,
         )
-        from daecore.operations.recovery import OperationRecoveryVerification
+        from daecore.operations.recovery_contracts import OperationRecoveryVerification
 
         request, directory = _read_request(plan.request.journal_id, executing=True)
         state = _state(directory)

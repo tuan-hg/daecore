@@ -12,7 +12,8 @@ from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
 def test_adapter_for_resolves_resource_escalated_refresh():
     # Oracle: the recovery framework can select this operation's adapter.
     # Killing mutation: forgetting the _ADAPTER_SPECS registration.
-    from daecore.operations.recovery import OperationRecoveryRequest, _adapter_for
+    from daecore.operations.recovery import _adapter_for
+    from daecore.operations.recovery_contracts import OperationRecoveryRequest
 
     request = OperationRecoveryRequest(
         operation_type=REFRESH_OFFLINE_OPERATION_TYPE,
@@ -30,10 +31,10 @@ def test_adapter_finishes_and_reobserves_a_published_generation(
     monkeypatch,
 ):
     from daecore.operations.recovery import (
-        OperationRecoveryRequest,
         inspect_operation_recovery,
         verify_operation_recovery,
     )
+    from daecore.operations.recovery_contracts import OperationRecoveryRequest
 
     memory_dir = tmp_path / "memory"
     memory_dir.mkdir()
@@ -91,7 +92,7 @@ def test_adapter_rolls_back_when_the_served_identity_never_changed(
 ) -> None:
     from daecore.daemon.maintenance.identity import capture_installation_identity
     from daecore.daemon.maintenance.verification import installation_identity_sha256
-    from daecore.operations.recovery import OperationRecoveryRequest
+    from daecore.operations.recovery_contracts import OperationRecoveryRequest
 
     config = SimpleNamespace(memory_root=tmp_path / "memory")
     config.memory_root.mkdir()
@@ -113,7 +114,7 @@ def test_adapter_rolls_back_when_the_served_identity_never_changed(
 
 
 def test_offline_recovery_cannot_attest_a_publication_that_requires_rebuild(monkeypatch):
-    from daecore.operations.recovery import OperationRecoveryError
+    from daecore.operations.recovery_contracts import OperationRecoveryError
     from daecore.retrieval.build.reconcile import PublicationOutcome
 
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: object())
@@ -131,7 +132,7 @@ def test_offline_recovery_cannot_attest_a_publication_that_requires_rebuild(monk
 def test_adapter_apply_refuses_a_foreign_operation_context(tmp_path, monkeypatch):
     # Killing mutation: an apply that trusts any context, letting another
     # operation's authority drive this recovery.
-    from daecore.operations.recovery import (
+    from daecore.operations.recovery_contracts import (
         OperationRecoveryError,
         OperationRecoveryRequest,
     )

@@ -74,7 +74,7 @@ def _backup_relocation_target(
     source: Path,
     journal_id: str,
 ) -> Path:
-    from daecore.operations.recovery import OperationRecoveryError
+    from daecore.operations.recovery_contracts import OperationRecoveryError
 
     try:
         value = json.loads((backup / "daecore.retired.json").read_text(encoding="utf-8"))
@@ -96,7 +96,7 @@ def _backup_relocation_target(
 
 def _legacy_receipt_matches(target: Path, source: Path) -> bool:
     """Validate an older unsealed relocation receipt when one is present."""
-    from daecore.operations.recovery import OperationRecoveryError
+    from daecore.operations.recovery_contracts import OperationRecoveryError
 
     path = target / "relocation.json"
     try:
@@ -158,7 +158,7 @@ def _recovery_target_state(
     source: Path,
     journal_id: str,
 ) -> _RelocationRecoveryTarget:
-    from daecore.operations.recovery import OperationRecoveryError
+    from daecore.operations.recovery_contracts import OperationRecoveryError
 
     target = _backup_relocation_target(
         backup,
@@ -461,7 +461,7 @@ class _HomeRelocationRecoveryAdapter:
 
     @staticmethod
     def _rollback_family():
-        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.operations.recovery_contracts import OperationRecoveryError
         from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
 
         return RollbackSnapshotFamily(
@@ -473,7 +473,7 @@ class _HomeRelocationRecoveryAdapter:
     @staticmethod
     def recovery_config(journal_id: str):
         """Reconstruct the source-home identity without CLI-layer help."""
-        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.operations.recovery_contracts import OperationRecoveryError
         from daecore.paths import home as daecore_home
 
         current = daecore_home()
@@ -513,7 +513,7 @@ class _HomeRelocationRecoveryAdapter:
 
     @staticmethod
     def _bound_backup(config, request) -> Path:
-        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.operations.recovery_contracts import OperationRecoveryError
 
         source_root = getattr(config, "repo_root", None)
         if source_root is None:
@@ -532,7 +532,7 @@ class _HomeRelocationRecoveryAdapter:
 
     @classmethod
     def inspect(cls, config, request):
-        from daecore.operations.recovery import (
+        from daecore.operations.recovery_contracts import (
             OperationRecoveryError,
             OperationRecoveryPlan,
         )
@@ -592,7 +592,7 @@ class _HomeRelocationRecoveryAdapter:
         import daecore.cli.relocate_commands as _pkg
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
-        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.operations.recovery_contracts import OperationRecoveryError
 
         if operation_context.descriptor.operation_type != plan.request.operation_type:
             raise OperationRecoveryError(
@@ -667,7 +667,7 @@ class _HomeRelocationRecoveryAdapter:
         import daecore.cli.relocate_commands as _pkg
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
-        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.operations.recovery_contracts import OperationRecoveryError
 
         try:
             operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)

@@ -19,7 +19,7 @@ RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND = "resource-escalated-refresh-v1"
 
 def _verified_served_generation(config: Any) -> int:
     """Return one schema-current, quick-checked served generation."""
-    from daecore.operations.recovery import OperationRecoveryError
+    from daecore.operations.recovery_contracts import OperationRecoveryError
     from daecore.storage.index import connections, model_policy, profiles
     from daecore.storage.index.generations import verify_index_file
     from daecore.storage.index.pointer import generation_path, read_pointer
@@ -65,7 +65,7 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
         from daecore.daemon.maintenance.verification import (
             installation_identity_sha256,
         )
-        from daecore.operations.recovery import (
+        from daecore.operations.recovery_contracts import (
             OperationRecoveryError,
             OperationRecoveryPlan,
         )
@@ -131,7 +131,7 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
         operation_context,
         recovery_fence,
     ) -> None:
-        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.operations.recovery_contracts import OperationRecoveryError
 
         if operation_context.descriptor.operation_type != plan.request.operation_type:
             raise OperationRecoveryError(
@@ -162,7 +162,7 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
             installation_identity_sha256,
             operation_evidence_sha256,
         )
-        from daecore.operations.recovery import (
+        from daecore.operations.recovery_contracts import (
             OperationRecoveryError,
             OperationRecoveryVerification,
         )

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.daemon import continuation
-from daecore.operations.recovery import (
+from daecore.operations.recovery_contracts import (
     OperationRecoveryError,
     OperationRecoveryRequest,
 )

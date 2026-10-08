@@ -305,7 +305,7 @@ def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
 
 def test_restore_recovery_adapter_restores_only_its_bound_snapshot(tmp_path) -> None:
     from daecore.backup import core as backup_core
-    from daecore.operations.recovery import OperationRecoveryRequest
+    from daecore.operations.recovery_contracts import OperationRecoveryRequest
 
     config = _config(tmp_path / "adapter")
     records = config.memory_root.parent / "projects" / "default" / "store.enc"
