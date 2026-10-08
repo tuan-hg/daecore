@@ -108,17 +108,6 @@
         ]
       ]
     },
-    "transfer": {
-      "owner": "transfer conversion and recovery",
-      "reason": "Publication and recovery share fresh-process verification through the publication module.",
-      "remove_when": "Remove when fresh-process verification is shared below publication and recovery.",
-      "groups": [
-        [
-          "daecore.transfer.publish",
-          "daecore.transfer.recovery"
-        ]
-      ]
-    },
     "workspace": {
       "owner": "workspace registration",
       "reason": "Registration, configuration changes and scope lookup share the current interface.",

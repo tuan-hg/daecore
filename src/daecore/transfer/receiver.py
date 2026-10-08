@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore.transfer import verification
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
     Endpoint,
@@ -35,7 +36,6 @@ from daecore.transfer.contracts import (
 )
 from daecore.transfer.publish import (
     REPAIR_DOCTOR,
-    _verify_in_fresh_process,
     destination_emptiness_refusal,
     payload_schema_refusal,
     publish_received_transfer,
@@ -884,7 +884,7 @@ def _finish_published(session: _Session) -> TransferOutcome:
         state.mark_received()
         return _publish_and_consume(session, tls=None)
     try:
-        _verify_in_fresh_process(
+        verification.verify_in_fresh_process(
             session.home,
             expected=receipt.publication_identity,
             payload_bytes=manifest.total_bytes,

@@ -10,10 +10,6 @@ the destination back to the exact emptiness it started from.
 from __future__ import annotations
 
 import hashlib
-import json
-import os
-import subprocess
-import sys
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -23,8 +19,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from daecore.subprocesses import no_window_kwargs
 from daecore.time_utils import utc_now
+from daecore.transfer import verification
 from daecore.transfer.contracts import (
     PUBLICATION_JOURNAL_KIND,
     PUBLICATION_RECEIPT_SCHEMA_VERSION,
@@ -68,9 +64,6 @@ Progress = Callable[[str, str], None]
 
 REPAIR_STATUS = 'daecore status'
 REPAIR_ABSORB = 'daecore absorb <repository>'
-VERIFY_MIN_TIMEOUT_SECONDS = 600.0
-VERIFY_MAX_TIMEOUT_SECONDS = 24 * 60 * 60.0
-VERIFY_BYTES_PER_SECOND_FLOOR = 4 * 1024 * 1024
 
 
 def _silent(_stage: str, _detail: str) -> None:
@@ -656,7 +649,7 @@ def _publish_fenced(
                     'index_memory_ids_sha256': identity_sha256(published.current_ids),
                 }
                 verify_started = time.perf_counter()
-                _verify_in_fresh_process(
+                verification.verify_in_fresh_process(
                     home,
                     expected=identity,
                     payload_bytes=manifest.total_bytes,
@@ -798,50 +791,6 @@ def _rebuild_index(config: Any) -> int:
     if incomplete:
         raise TransferError(f'index publication did not complete: {incomplete}')
     return int(result.get('chunk_count', 0) or 0)
-
-
-def _verify_in_fresh_process(
-    home: Path,
-    *,
-    expected: dict[str, Any],
-    payload_bytes: int = 0,
-) -> None:
-    """Read the published state back through a separate interpreter."""
-    payload = json.dumps({'home': str(home), 'expected': expected}, sort_keys=True)
-    env = dict(os.environ)
-    env['DAECORE_HOME'] = str(home)
-    try:
-        timeout = min(
-            VERIFY_MAX_TIMEOUT_SECONDS,
-            max(
-                VERIFY_MIN_TIMEOUT_SECONDS,
-                VERIFY_MIN_TIMEOUT_SECONDS
-                + max(0, int(payload_bytes)) / VERIFY_BYTES_PER_SECOND_FLOOR,
-            ),
-        )
-        completed = subprocess.run(
-            [sys.executable, '-m', 'daecore.transfer._verify'],
-            input=payload.encode('utf-8'),
-            capture_output=True,
-            timeout=timeout,
-            env=env,
-            check=False,
-            **no_window_kwargs(),
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise TransferError(f'fresh-process verification could not run: {type(exc).__name__}') from exc
-    stdout = completed.stdout.decode('utf-8', errors='replace').strip()
-    try:
-        result = json.loads(stdout.splitlines()[-1]) if stdout else None
-    except ValueError:
-        result = None
-    if completed.returncode != 0 or not isinstance(result, dict) or result.get('ok') is not True:
-        detail = (
-            result.get('detail')
-            if isinstance(result, dict) and isinstance(result.get('detail'), str)
-            else f'verifier exited {completed.returncode}'
-        )
-        raise TransferError(f'fresh-process verification failed: {detail}')
 
 
 def write_receipt_file(home: Path, request_id: str, document: dict[str, Any]) -> None:

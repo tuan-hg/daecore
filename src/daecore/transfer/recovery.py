@@ -23,6 +23,7 @@ from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
     rollback_journal_hash,
 )
+from daecore.transfer import verification
 from daecore.transfer.contracts import (
     PUBLICATION_JOURNAL_KIND,
     TransferError,
@@ -272,9 +273,7 @@ def _publication_recorded(config: Any, home: Path, request_id: str) -> bool:
             != state.published_identity_sha256()
         ):
             return False
-        from daecore.transfer.publish import _verify_in_fresh_process
-
-        _verify_in_fresh_process(
+        verification.verify_in_fresh_process(
             home,
             expected=receipt.publication_identity,
             payload_bytes=manifest.total_bytes,
