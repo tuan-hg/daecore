@@ -7,18 +7,21 @@ inside an installation.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import platform
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import sysconfig
 import tarfile
 import time
 import urllib.request
-from contextlib import chdir
+from contextlib import chdir, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -263,6 +266,95 @@ def _licenses(wrapper, cipher, crypto, package):
     (destination / 'attribution.json').write_text(json.dumps(attribution, indent=2) + '\n', encoding='utf-8')
 
 
+# Retention follows successful completion, not directory mtimes that Cargo
+# and extraction modify. Unmarked legacy or interrupted builds are not proven
+# idle: a compiler can outlive a killed backend, so they remain untouched.
+_COMPLETED = '.build-complete'
+_RETAIN_BUILDS = 3
+
+
+@contextmanager
+def _build_lock(root):
+    # Outside the removable directory, and never unlinked: every contender
+    # must lock the same file even while the old staging tree is removed.
+    descriptor = os.open(root.parent / f'.{root.name}.lock', os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            if sys.platform == 'win32':
+                import msvcrt
+
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}:
+                raise
+            yield False
+            return
+        yield True
+    finally:
+        os.close(descriptor)
+
+
+def _completed_at(root):
+    try:
+        if not stat.S_ISDIR(root.lstat().st_mode) or root.is_junction():
+            return None
+        marker = (root / _COMPLETED).lstat()
+        if stat.S_ISREG(marker.st_mode) and marker.st_size == 0:
+            return marker.st_mtime_ns
+    except OSError:
+        pass  # Missing, linked or unreadable evidence never authorizes pruning.
+    return None
+
+
+def _prune_builds(cache):
+    try:
+        completed = [(stamp, root.name, root) for root in cache.iterdir()
+                     if re.fullmatch(r'.+-[0-9a-f]{16}', root.name)
+                     and (stamp := _completed_at(root)) is not None]
+    except OSError as exc:
+        print(f'Could not inspect native build retention: {exc}', file=sys.stderr)
+        return
+    for stamp, _name, root in sorted(completed, reverse=True)[_RETAIN_BUILDS:]:
+        try:
+            with _build_lock(root) as acquired:
+                # A build may have started or completed since the census. The
+                # held lease prevents a new start until removal is finished.
+                if (not acquired or _completed_at(root) != stamp
+                        or root.resolve().parent != cache.resolve()):
+                    continue
+                shutil.rmtree(root)
+        except OSError as exc:
+            print(f'Could not prune native build {root.name}: {exc}', file=sys.stderr)
+
+
+@contextmanager
+def _build_stage(root):
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with _build_lock(root) as acquired:
+        if not acquired:
+            raise RuntimeError(f'A native build is already using {root}.')
+        if root.is_symlink() or root.is_junction() or root.resolve().parent != root.parent.resolve():
+            raise RuntimeError(f'Native build staging must be a direct directory: {root}')
+        # Do not adopt an old/unproven directory into automatic cleanup, even
+        # after a retry: work from an interrupted attempt could still be alive.
+        managed = not root.exists() or _completed_at(root) is not None
+        root.mkdir(exist_ok=True)
+        (root / _COMPLETED).unlink(missing_ok=True)
+        yield
+        if managed:
+            try:
+                (root / _COMPLETED).touch()
+            except OSError as exc:
+                print(f'Could not record native build completion for {root.name}: {exc}', file=sys.stderr)
+                return  # Retention metadata must not replace a finished wheel with failure.
+        _prune_builds(root.parent)
+
+
+@contextmanager
 def _prepare():
     _rust_environment()
     names = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'build_backend.py', 'LICENSE', 'NOTICE', 'README.md',
@@ -275,50 +367,50 @@ def _prepare():
     identity = digest.hexdigest()[:16]
     root = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve() / 'storage-build'
     root = root / f'{sys.implementation.cache_tag}-{platform.machine()}-{identity}'
-    root.mkdir(parents=True, exist_ok=True)
-    stage = root / 'package'
-    stage.mkdir(exist_ok=True)
-    # Each interpreter builds in its own staging tree. Wheels can never pick
-    # up a sibling interpreter's extension or a stale in-place build.
-    for name, body in inputs:
-        target = stage / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(body)
-    package = stage / 'python' / 'daecore_core'
-    package.mkdir(parents=True, exist_ok=True)
-    wrapper, cipher = _source(root, 'wrapper', WRAPPER), _source(root, 'cipher', CIPHER)
-    _compiler_environment()
-    crypto = _crypto(root)
-    native = _driver(root, wrapper, _amalgamation(root, cipher), crypto, package)
-    _licenses(wrapper, cipher, crypto, package)
-    env = dict(os.environ, PYTHONPATH=str(stage / 'python'))
-    probe = (
-        'from daecore_core import sqlcipher; '
-        'c=sqlcipher.connect(":memory:"); '
-        'assert c.execute("PRAGMA cipher_version").fetchone()[0].startswith("4.17.0"), "unexpected SQLCipher"; '
-        'assert sqlcipher.Connection.__module__.startswith("daecore_core.sqlcipher"); c.close()'
-    )
-    subprocess.run([sys.executable, '-c', probe], cwd=root, env=env, check=True)
-    with native.open('rb') as handle:
-        digest = hashlib.file_digest(handle, 'sha256').hexdigest()
-    print(f'Qualified storage driver for {sysconfig.get_platform()}: {digest}', flush=True)
-    return stage
+    with _build_stage(root):
+        stage = root / 'package'
+        stage.mkdir(exist_ok=True)
+        # Each interpreter builds in its own staging tree. Wheels can never pick
+        # up a sibling interpreter's extension or a stale in-place build.
+        for name, body in inputs:
+            target = stage / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
+        package = stage / 'python' / 'daecore_core'
+        package.mkdir(parents=True, exist_ok=True)
+        wrapper, cipher = _source(root, 'wrapper', WRAPPER), _source(root, 'cipher', CIPHER)
+        _compiler_environment()
+        crypto = _crypto(root)
+        native = _driver(root, wrapper, _amalgamation(root, cipher), crypto, package)
+        _licenses(wrapper, cipher, crypto, package)
+        env = dict(os.environ, PYTHONPATH=str(stage / 'python'))
+        probe = (
+            'from daecore_core import sqlcipher; '
+            'c=sqlcipher.connect(":memory:"); '
+            'assert c.execute("PRAGMA cipher_version").fetchone()[0].startswith("4.17.0"), "unexpected SQLCipher"; '
+            'assert sqlcipher.Connection.__module__.startswith("daecore_core.sqlcipher"); c.close()'
+        )
+        subprocess.run([sys.executable, '-c', probe], cwd=root, env=env, check=True)
+        with native.open('rb') as handle:
+            digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+        print(f'Qualified storage driver for {sysconfig.get_platform()}: {digest}', flush=True)
+        yield stage
 
 
 def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
-    stage = _prepare()
-    previous = os.environ.get('CARGO_TARGET_DIR')
-    # Cargo can reuse a same-named crate's artifact from a different staging
-    # path. Bind its output directory to these exact inputs and interpreter.
-    os.environ['CARGO_TARGET_DIR'] = str(stage.parent / 'rust-target')
-    try:
-        with chdir(stage):
-            return maturin.build_wheel(wheel_directory, config_settings, metadata_directory)
-    finally:
-        if previous is None:
-            os.environ.pop('CARGO_TARGET_DIR', None)
-        else:
-            os.environ['CARGO_TARGET_DIR'] = previous
+    with _prepare() as stage:
+        previous = os.environ.get('CARGO_TARGET_DIR')
+        # Cargo can reuse a same-named crate's artifact from a different staging
+        # path. Bind its output directory to these exact inputs and interpreter.
+        os.environ['CARGO_TARGET_DIR'] = str(stage.parent / 'rust-target')
+        try:
+            with chdir(stage):
+                return maturin.build_wheel(wheel_directory, config_settings, metadata_directory)
+        finally:
+            if previous is None:
+                os.environ.pop('CARGO_TARGET_DIR', None)
+            else:
+                os.environ['CARGO_TARGET_DIR'] = previous
 
 
 def build_sdist(sdist_directory, config_settings=None):
