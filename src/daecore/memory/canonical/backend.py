@@ -81,10 +81,10 @@ from daecore.memory.canonical.store_schema import (
     init_encrypted_schema,
     validate_encrypted_schema,
 )
+from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.lifecycle import OUTCOME_DUPLICATE
 from daecore.memory.records.schema import (
     MemoryEvent,
-    MemoryEventType,
     MemoryRecord,
     ProjectionObligation,
     format_time,
@@ -281,7 +281,8 @@ class SqlcipherBackend:
             runtime_identity,
             stale_holds,
         )
-        from daecore.memory.records.schema import classification_eligible, has_complete_facet_stamp
+        from daecore.memory.records.coordinates import has_complete_facet_stamp
+        from daecore.memory.records.schema import classification_eligible
         from daecore.operations.runtime import domain_authority_scope
 
         current_runtime = runtime_identity()

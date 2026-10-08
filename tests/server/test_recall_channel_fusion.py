@@ -176,7 +176,7 @@ def _memory_text(index):
 
 
 def _memory_ref(index):
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     return memory_id(_memory_text(index))
 

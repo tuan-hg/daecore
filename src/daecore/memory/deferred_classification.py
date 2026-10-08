@@ -41,7 +41,7 @@ def classify_obligation(
     both reads and completion. The store's writer lock still serializes
     mutations, while request readers cannot see its uncommitted transaction.
     """
-    from daecore.memory.records.schema import has_complete_facet_stamp
+    from daecore.memory.records.coordinates import has_complete_facet_stamp
 
     record = (worker_backend.get_record if worker_backend is not None else store.get)(item.record_id)
     stamps = None
@@ -71,7 +71,7 @@ def classification_state(record: Any, *, pending: Callable[[str], bool]) -> Clas
     record id; the write result, inspection and browse all answer through
     this one rule.
     """
-    from daecore.memory.records.schema import has_complete_facet_stamp
+    from daecore.memory.records.coordinates import has_complete_facet_stamp
 
     if has_complete_facet_stamp(
         record.content_types, record.facet_posteriors, record.classifier_version, record.tau_version,

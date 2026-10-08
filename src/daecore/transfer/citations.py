@@ -60,7 +60,7 @@ def _mint(owner, target, entry):
         note_edge_identity,
         reason_edge_identity,
     )
-    from daecore.memory.records.schema import is_revision_token
+    from daecore.memory.records.contracts import is_revision_token
 
     quotes = {'target': target, 'source_quote': entry.get('source_quote'), 'target_quote': entry.get('target_quote')}
     if owner[0] == 'body':
@@ -122,7 +122,7 @@ class CitationConversion:
                                (owner, entry['edge_id'], version, _json(entry)))
 
     def observe_record(self, payload: dict[str, Any]) -> None:
-        from daecore.memory.records.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
+        from daecore.memory.records.contracts import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
 
         self._observe(('body', str(payload.get('id')), str(payload.get('incarnation_id'))), payload.get('citations'))
         metadata = payload.get('metadata')
@@ -252,7 +252,7 @@ class CitationConversion:
                 )}
 
     def record(self, payload: dict[str, Any]) -> dict[str, Any]:
-        from daecore.memory.records.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
+        from daecore.memory.records.contracts import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
 
         keys = (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY)
         metadata = payload.get('metadata')

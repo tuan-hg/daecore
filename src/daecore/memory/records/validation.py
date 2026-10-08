@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from daecore.evidence_identity import (
     EvidenceIdentityError,
@@ -19,25 +20,29 @@ from daecore.memory.records.continuity_provenance import (
     CONTINUITY_TRANSFER_SUBTYPE,
     validate_continuity_provenance,
 )
+from daecore.memory.records.contracts import (
+    ALTERNATE_PHRASINGS_KEY,
+    MemoryEventType,
+    correction_revision_identity,
+    memory_id,
+)
 from daecore.memory.records.coordinates import (
     ContentType,
     Origin,
     TierMode,
-    normalize_origin_subtype,
-)
-from daecore.memory.records.lifecycle import LIFECYCLE_POLICY_ID
-from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
-from daecore.memory.records.schema import (
-    ALTERNATE_PHRASINGS_KEY,
-    MemoryEventType,
-    MemoryRecord,
-    correction_revision_identity,
     derive_facet_confidence,
-    memory_id,
-    validate_alternate_phrasings,
-    validate_annotation_collections,
+    normalize_origin_subtype,
     validate_content_types,
 )
+from daecore.memory.records.lifecycle import LIFECYCLE_POLICY_ID
+from daecore.memory.records.metadata import (
+    validate_alternate_phrasings,
+    validate_annotation_collections,
+)
+from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
+
+if TYPE_CHECKING:
+    from daecore.memory.records.schema import MemoryRecord
 
 
 class RecordValidationError(ValueError):

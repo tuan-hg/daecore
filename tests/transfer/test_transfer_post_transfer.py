@@ -27,7 +27,7 @@ NATIVE_B = 'The offline fence journals every file it may replace before cutover.
 @pytest.fixture
 def transferred(homes) -> dict:
     """One completed transfer whose payload includes two converted memories."""
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     native_ids = homes.add_native_records([NATIVE_A, NATIVE_B], seeded=seeded)
@@ -128,8 +128,8 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
         supersede_record,
     )
     from daecore.memory.engine import Engine
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY, memory_id
     from daecore.memory.records.lifecycle import Attention, TierMode
-    from daecore.memory.records.schema import ANNOTATIONS_KEY, memory_id
 
     first, second = transferred['a'], transferred['b']
 
@@ -281,7 +281,7 @@ def test_a_converted_memory_survives_backup_and_restore_then_final_forget(
 
 def test_destination_erasure_withholds_a_converted_memory(homes) -> None:
     """Erasure authority keys on the converted identity, not the old one."""
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     native_ids = homes.add_native_records([NATIVE_A, NATIVE_B], seeded=seeded)

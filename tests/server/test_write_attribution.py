@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from daecore.memory.records.schema import memory_id
+from daecore.memory.records.contracts import memory_id
 from daecore.server.attribution import (
     InvalidModelDeclaration,
     declared_client,

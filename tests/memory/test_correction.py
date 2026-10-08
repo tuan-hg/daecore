@@ -16,8 +16,8 @@ from daecore.memory.correction import (
 )
 from daecore.memory.records.annotations import active_annotations
 from daecore.memory.records.authorship import author_chain
+from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.coordinates import Origin
-from daecore.memory.records.schema import MemoryEventType
 from daecore.memory.search import score_memory
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref

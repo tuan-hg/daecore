@@ -24,9 +24,10 @@ from typing import Any
 
 from daecore.documents.links import WrittenLink, written_links
 from daecore.documents.text import normalize_document_text
-from daecore.memory.records.coordinates import Origin, primary_content_type
+from daecore.memory.records.contracts import ANNOTATIONS_KEY
+from daecore.memory.records.coordinates import Origin, primary_content_type, validate_content_types
 from daecore.memory.records.origin_rights import SOURCE_ID_KEY, mirrored_header_length
-from daecore.memory.records.schema import ANNOTATIONS_KEY, MemoryRecord, validate_content_types
+from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.index import (
     chunk_projection,
     connections,

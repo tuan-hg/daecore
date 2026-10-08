@@ -10,7 +10,11 @@ from daecore.memory.canonical.reference_cleanup import (
     scrub_owned_references,
 )
 from daecore.memory.records.authoring import validate_host_report
-from daecore.memory.records.schema import MemoryEvent, MemoryEventType, memory_id
+from daecore.memory.records.contracts import (
+    MemoryEventType,
+    memory_id,
+)
+from daecore.memory.records.schema import MemoryEvent
 from daecore.transfer.members import rewrite_event_references, rewrite_references
 
 

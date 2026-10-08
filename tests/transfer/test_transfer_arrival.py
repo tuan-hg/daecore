@@ -187,7 +187,8 @@ def test_a_broken_source_clock_is_refused_rather_than_quietly_corrected(homes, m
 @pytest.mark.parametrize('owned', [0, 1])
 def test_clock_admission_ignores_memory_already_refused_by_destination_erasure(homes, future_state, owned):
     from daecore.config import load_config
-    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
     from daecore.memory.store import MemoryStore
 
     seeded = homes.seed_source(imported=False, owned=owned)

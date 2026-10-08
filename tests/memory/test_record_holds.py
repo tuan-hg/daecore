@@ -15,8 +15,12 @@ from daecore.memory.canonical.record_holds import (
     payload_sha256,
     release_hold,
 )
+from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.coordinates import Origin
-from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
+from daecore.memory.records.schema import (
+    MemoryRecord,
+    TierMode,
+)
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope

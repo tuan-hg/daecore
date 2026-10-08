@@ -19,6 +19,15 @@ from typing import TYPE_CHECKING, Any
 
 from daecore.memory.canonical.errors import MemoryStoreWriteError
 from daecore.memory.policy import may_earn_lifecycle_events
+from daecore.memory.records.contracts import (
+    MAX_MEMORY_CONTENT_BYTES,
+    MemoryEventType,
+    memory_id,
+)
+from daecore.memory.records.coordinates import (
+    derive_facet_confidence,
+    has_complete_facet_stamp,
+)
 from daecore.memory.records.coordinates import (
     primary_content_type as _primary_content_type,
 )
@@ -36,15 +45,10 @@ from daecore.memory.records.remember import (
     RememberWriteResult,
 )
 from daecore.memory.records.schema import (
-    MAX_MEMORY_CONTENT_BYTES,
     MemoryEvent,
-    MemoryEventType,
     MemoryRecord,
     ProjectionObligation,
-    derive_facet_confidence,
     format_time,
-    has_complete_facet_stamp,
-    memory_id,
     parse_time,
     utc_now,
     validate_memory_content,
@@ -305,7 +309,7 @@ class Engine:
             extra: list[MemoryEvent] = []
             if citations:
                 from daecore.memory.citation_resolution import resolve_citation_entries
-                from daecore.memory.records.citations import apply_citation_delta
+                from daecore.memory.records.citation_changes import apply_citation_delta
 
                 entries = resolve_citation_entries(
                     citations, source_record=target, store=self._store,
@@ -610,7 +614,7 @@ class Engine:
             citation_events: list[MemoryEvent] = []
             if citations:
                 from daecore.memory.citation_resolution import resolve_citation_entries
-                from daecore.memory.records.citations import apply_citation_delta
+                from daecore.memory.records.citation_changes import apply_citation_delta
 
                 entries = resolve_citation_entries(
                     citations, source_record=record, store=self._store,
@@ -1035,11 +1039,11 @@ class Engine:
             resolve,
         )
         from daecore.memory.citation_resolution import resolve_citation_entries
+        from daecore.memory.records.citation_changes import apply_citation_delta
         from daecore.memory.records.citations import (
             CitationError,
             CitationRevisionConflict,
             already_applied,
-            apply_citation_delta,
             citation_deltas_from,
             citations_revision_for,
         )

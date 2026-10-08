@@ -25,12 +25,12 @@ from daecore.memory.records.citations import (
     rebind_note_citation_entries,
     record_binding,
 )
-from daecore.memory.records.coordinates import Origin
-from daecore.memory.records.schema import (
+from daecore.memory.records.contracts import (
     ANNOTATIONS_STALE_KEY,
     annotation_revision,
     memory_event_id,
 )
+from daecore.memory.records.coordinates import Origin
 from daecore.retrieval.build.memory import clear_projected_memory_rows, project_memory_records
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.citation_reading import NOT_AVAILABLE, IndexCitationView

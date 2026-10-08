@@ -235,7 +235,8 @@ def supersede_memory(
         # genuinely new record — never a collapse, or revert would retire a bystander.
         # Mirror remember's exact-content validation and identity before minting
         # the pending winner. Both paths share one global safety ceiling.
-        from daecore.memory.records.schema import memory_id, validate_memory_content
+        from daecore.memory.records.contracts import memory_id
+        from daecore.memory.records.schema import validate_memory_content
 
         try:
             accepted_content = validate_memory_content(new_content)
@@ -506,7 +507,8 @@ def merge_memories(
     # so it must be true ONLY for a genuinely new record — never a collapse, or a
     # revert would retire a bystander. Both paths share the exact-content
     # validation and identity contract.
-    from daecore.memory.records.schema import memory_id, validate_memory_content
+    from daecore.memory.records.contracts import memory_id
+    from daecore.memory.records.schema import validate_memory_content
 
     try:
         accepted_content = validate_memory_content(new_content)

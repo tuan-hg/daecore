@@ -177,7 +177,7 @@ def test_guard_outcome_reads_the_packet(harness):
 
 def test_remember_packets_on_every_branch(harness, monkeypatch):
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
-    from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
+    from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
     from daecore.memory.store import MemoryStoreWriteError
 
     created = _checked(harness['remember'], harness['remember'](model='claude-test', content='the retry limit is three', ctx=None),
@@ -309,7 +309,7 @@ def test_responses_name_references_by_short_forms_that_stay_unambiguous():
 
 
 def test_correction_citation_packets(harness):
-    from daecore.memory.records.schema import MemoryEventType
+    from daecore.memory.records.contracts import MemoryEventType
 
     store = serving_context().memory_store()
     evidence = _checked(harness['remember'], harness['remember'](
@@ -433,7 +433,7 @@ def test_correction_packets_on_every_branch(harness):
 
 
 def test_annotation_packets_on_every_branch(harness):
-    from daecore.memory.records.schema import ANNOTATION_CONTENT_MAX
+    from daecore.memory.records.contracts import ANNOTATION_CONTENT_MAX
 
     record = serving_context().memory_store().remember('The staging cluster has no GPU.').record
     empty = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test', target_memory_id=record.id, content=''),
@@ -1392,7 +1392,7 @@ def test_a_correction_refuses_citing_its_own_target_before_minting_a_winner(harn
     so the retired set is what the commit applies and the pre-check must
     apply the same rule to refuse first.
     """
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     store = serving_context().memory_store()
     first = store.remember('The service listens on port 3001.').record

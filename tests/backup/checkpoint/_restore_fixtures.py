@@ -61,7 +61,7 @@ def _canonical_mutation():
 def seeded_reference(content: str) -> str:
     """The exact production identity for one fixture body."""
 
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     return memory_id(content)
 

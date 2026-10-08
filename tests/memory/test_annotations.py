@@ -19,7 +19,7 @@ from daecore.memory.records.annotations import (
     reduce_annotations,
 )
 from daecore.memory.records.citations import CitationError, CitationInput
-from daecore.memory.records.schema import (
+from daecore.memory.records.contracts import (
     ANNOTATIONS_ACTIVE_CAP,
     MemoryEventType,
     annotation_revision,

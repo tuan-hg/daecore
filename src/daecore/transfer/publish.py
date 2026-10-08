@@ -324,7 +324,11 @@ def _plan_arrival(validator: MemberValidator, refused: set[str], *, now: datetim
 
 
 def _arrival_event(record: Any, arrival: _Arrival) -> Any:
-    from daecore.memory.records.schema import ANNOTATIONS_KEY, MemoryEvent, MemoryEventType
+    from daecore.memory.records.contracts import (
+        ANNOTATIONS_KEY,
+        MemoryEventType,
+    )
+    from daecore.memory.records.schema import MemoryEvent
 
     return MemoryEvent(
         record_id=record.id,

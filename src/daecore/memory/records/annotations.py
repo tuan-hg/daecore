@@ -13,14 +13,14 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
-from daecore.memory.records.schema import (
+from daecore.memory.records.contracts import (
     ANNOTATIONS_KEY,
     ANNOTATIONS_STALE_KEY,
     MemoryEventType,
     annotation_revision,
-    format_time,
     latest_arrival_index,
 )
+from daecore.memory.records.schema import format_time
 from daecore.time_utils import parse_time
 
 MORE_NOTES_HINT = 'More notes; inspect.'

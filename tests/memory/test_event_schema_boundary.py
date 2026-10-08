@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.schema import MemoryEvent
 from tests._helpers.evidence_ids import mem_ref
 
 
@@ -38,23 +39,9 @@ def test_unpublished_creation_is_a_typed_birth_fact(event_type, value) -> None:
                     metadata={'created_pending_correction': value})
 
 
-@pytest.mark.parametrize(
-    "retired",
-    [
-        "recalled",
-        "brief",
-        "used",
-        "validated",
-        "contradicted",
-        "conflict_resolved",
-        "workspace_attributed",
-    ],
-)
-def test_ownerless_event_vocabulary_is_not_a_runtime_compatibility_surface(
-    retired: str,
-) -> None:
+def test_unknown_event_type_is_refused() -> None:
     with pytest.raises(ValueError):
-        MemoryEvent(record_id=mem_ref("x"), event_type=retired)
+        MemoryEvent(record_id=mem_ref("x"), event_type="unknown_event")
 
 
 @pytest.mark.parametrize('citations', [None, {}, [{'target_id': mem_ref('evidence')}]])

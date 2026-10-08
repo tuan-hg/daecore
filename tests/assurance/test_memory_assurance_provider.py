@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from daecore.memory.records.schema import memory_id
+from daecore.memory.records.contracts import memory_id
 from tests._helpers.evidence_ids import evt_ref, mem_ref
 
 _ASSURANCE_CONTENT = "memory lifecycle assurance"
@@ -20,8 +20,12 @@ def test_deep_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monk
 
     from daecore.memory.assurance_provider import inspect_memory_lifecycle_deep
     from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.coordinates import Origin
-    from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord
+    from daecore.memory.records.schema import (
+        MemoryEvent,
+        MemoryRecord,
+    )
     from daecore.security.key_material import derive_memory_key
 
     master = b'm' * 32
@@ -69,7 +73,11 @@ def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.memory.index_projection import project_record, remove_record
     from daecore.memory.projection_outbox import OutboxDrainer
-    from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import (
+        MemoryEvent,
+        MemoryRecord,
+    )
     from daecore.storage.index import chunk_projection, connections
 
     now = datetime(2026, 9, 26, tzinfo=UTC)
@@ -118,10 +126,10 @@ def _connection_with_record(
         RECORD_COLUMNS,
         records_ddl,
     )
+    from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.schema import (
         MemoryEvent,
-        MemoryEventType,
         MemoryRecord,
         TierMode,
     )
@@ -297,7 +305,7 @@ def _connection_with_archived_notes(retained: int, total: int):
 def test_memory_lifecycle_deep_validator_tolerates_notes_a_full_archive_dropped() -> None:
     """The stale archive is a capped FIFO, so a full one explains a replayed note that is nowhere."""
     from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.records.schema import ANNOTATIONS_STORED_CAP
+    from daecore.memory.records.contracts import ANNOTATIONS_STORED_CAP
 
     connection = _connection_with_archived_notes(retained=ANNOTATIONS_STORED_CAP, total=ANNOTATIONS_STORED_CAP + 1)
     inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
@@ -309,7 +317,7 @@ def test_memory_lifecycle_deep_validator_tolerates_notes_a_full_archive_dropped(
 
 def test_memory_lifecycle_deep_validator_faults_a_missing_note_while_the_archive_has_room() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.records.schema import ANNOTATIONS_STORED_CAP
+    from daecore.memory.records.contracts import ANNOTATIONS_STORED_CAP
 
     connection = _connection_with_archived_notes(retained=ANNOTATIONS_STORED_CAP - 1, total=ANNOTATIONS_STORED_CAP + 1)
     inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
@@ -427,14 +435,19 @@ def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) ->
     """Replay must match the independent materialization's token and full bindings."""
     from daecore.memory.assurance_provider import inspect_memory_connection
     from daecore.memory.canonical.store_schema import CURRENT_DDL, RECORD_COLUMNS, records_ddl
+    from daecore.memory.records.citation_changes import apply_citation_delta
     from daecore.memory.records.citations import (
         CitationTarget,
-        apply_citation_delta,
         build_citation_entry,
         record_binding,
     )
+    from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.coordinates import Origin
-    from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord, TierMode
+    from daecore.memory.records.schema import (
+        MemoryEvent,
+        MemoryRecord,
+        TierMode,
+    )
     from tests._helpers.memory_state import (
         RAW_EVENT_INSERT_SQL,
         raw_event_values,

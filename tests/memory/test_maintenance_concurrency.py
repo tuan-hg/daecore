@@ -14,13 +14,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.correction import annotate_record
+from daecore.memory.records.contracts import ANNOTATIONS_ACTIVE_CAP, MemoryEventType
 from daecore.memory.records.lifecycle import (
     SHORT_DORMANCY,
     Attention,
     TierMode,
     derive_lifecycle,
 )
-from daecore.memory.records.schema import ANNOTATIONS_ACTIVE_CAP, MemoryEventType
 from daecore.memory.store import MemoryStore
 
 NOW = datetime(2026, 6, 24, tzinfo=UTC)

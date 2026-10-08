@@ -44,7 +44,7 @@ def test_parser_amplified_input_is_split_below_the_ceiling(tmp_path, monkeypatch
     # The intake gate admits by file size. The parser must count its title frame
     # before splitting so a large title produces bounded deterministic records
     # instead of oversized records or silent truncation.
-    from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
+    from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -84,7 +84,7 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
+    from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     memory = fake_home / '.codex' / 'memories'

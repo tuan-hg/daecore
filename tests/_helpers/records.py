@@ -6,13 +6,15 @@ import hashlib
 from datetime import datetime
 from typing import Any
 
+from daecore.memory.records.contracts import (
+    MemoryEventType,
+    memory_id,
+)
 from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY, SOURCE_ID_KEY
 from daecore.memory.records.schema import (
     MemoryEvent,
-    MemoryEventType,
     MemoryRecord,
-    memory_id,
 )
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import imp_ref

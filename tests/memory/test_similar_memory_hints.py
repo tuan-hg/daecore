@@ -5,8 +5,8 @@ from datetime import timedelta
 import pytest
 
 from daecore.memory.correction import supersede_record
+from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.remember import RememberDisposition
-from daecore.memory.records.schema import memory_id
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import imp_ref

@@ -10,9 +10,9 @@ import pytest
 from daecore.eval.context import (
     evaluate_context_bundle_cases,
 )
+from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.lifecycle import TierMode
-from daecore.memory.records.schema import memory_id
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import (

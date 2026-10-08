@@ -4,7 +4,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.backend import SqlcipherBackend
-from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.schema import MemoryEvent
 from daecore.retrieval import candidate_cache
 from daecore.server.reads import recent_context as activity
 from daecore.server.scoping import CorpusWorkspaceSelection
@@ -84,7 +85,7 @@ def test_a_changed_document_shows_its_title_and_bounded_outline_not_a_passage(re
 
 
 def test_a_note_shows_its_own_text_and_a_withdrawal_shows_none(recent):
-    from daecore.memory.records.schema import annotation_revision, memory_event_id
+    from daecore.memory.records.contracts import annotation_revision, memory_event_id
     from tests._helpers.annotations import note_and_event
 
     _, backend, _, snapshot = recent

@@ -19,7 +19,7 @@ def _record_content(idx: int) -> str:
 
 
 def _record_id(idx: int) -> str:
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     return memory_id(_record_content(idx))
 
@@ -45,7 +45,8 @@ def _make_record(idx: int):
 
 
 def _make_event(record_id: str, idx: int):
-    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
     return MemoryEvent(
         record_id=record_id,
         event_type=MemoryEventType.REINFORCED,

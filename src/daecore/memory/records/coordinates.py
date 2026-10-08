@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import re
 from enum import Enum
+from typing import Any
 
 from daecore import classifier_facets
 from daecore.memory.records.lifecycle import Attention, MemoryTier, TierMode
@@ -175,6 +177,86 @@ def primary_content_type(
     return sorted(pool)[0]
 
 
+def validate_content_types(raw: object) -> list[str]:
+    """Return one exact current-schema routing-facet list or refuse it."""
+
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("memory record content_types must be a non-empty list")
+    if any(type(value) is not str or value not in ROUTING_FACETS for value in raw):
+        raise ValueError(
+            "memory record content_types must contain current routing facets only"
+        )
+    if len(set(raw)) != len(raw):
+        raise ValueError("memory record content_types must not contain duplicates")
+    return list(raw)
+
+
+def _normalize_facet_posteriors(
+    facet_posteriors: dict[str, Any] | None,
+) -> dict[str, float] | None:
+    """Return a finite probability map or raise on invalid stamp data."""
+    if facet_posteriors is None:
+        return None
+    normalized: dict[str, float] = {}
+    for key, raw_value in facet_posteriors.items():
+        if isinstance(raw_value, bool):
+            raise ValueError(f"facet posterior for {key!r} must be a number")
+        value = float(raw_value)
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError(
+                f"facet posterior for {key!r} must be finite and between 0 and 1"
+            )
+        normalized[str(key)] = value
+    return normalized
+
+
+def has_complete_facet_stamp(
+    content_types: list[str] | tuple[str, ...] | set[str] | None,
+    facet_posteriors: dict[str, float] | None,
+    classifier_version: str | None,
+    tau_version: str | None,
+) -> bool:
+    """Return whether a record carries a complete attributable classifier stamp.
+
+    ``observation`` is the residual when no classifier facet clears its
+    threshold.  It therefore has no posterior of its own: a complete residual
+    stamp is the full five-facet posterior map plus both artifact identities.
+    """
+    if not facet_posteriors or not classifier_version or not tau_version:
+        return False
+    primary = primary_content_type(content_types)
+    if primary is None:
+        return False
+    if primary == ContentType.OBSERVATION.value:
+        return all(facet in facet_posteriors for facet in classifier_facets.CLASSIFIER_FACETS)
+    return primary in facet_posteriors
+
+
+def derive_facet_confidence(
+    content_types: list[str] | tuple[str, ...] | set[str] | None,
+    facet_posteriors: dict[str, float] | None,
+    classifier_version: str | None,
+    tau_version: str | None,
+) -> float | None:
+    """Return the primary facet's posterior for one complete stamp.
+
+    ``facet_confidence`` is classifier metadata, not a general trust score.
+    Incomplete stamps produce ``None`` so reclassification can repair the
+    row.  A complete ``observation`` residual stamp also produces ``None``
+    because observation is not a classifier facet and has no posterior of its
+    own. No alternate score is used as a fallback.
+    """
+    normalized = _normalize_facet_posteriors(facet_posteriors)
+    if not has_complete_facet_stamp(
+        content_types, normalized, classifier_version, tau_version,
+    ):
+        return None
+    primary = primary_content_type(content_types)
+    if primary == ContentType.OBSERVATION.value:
+        return None
+    return normalized[primary]
+
+
 __all__ = [
     "Attention",
     "ContentType",
@@ -190,4 +272,7 @@ __all__ = [
     "normalize_origin_subtype",
     "primary_content_type",
     "validate_coordinate_vocabulary_uniqueness",
+    "validate_content_types",
+    "has_complete_facet_stamp",
+    "derive_facet_confidence",
 ]

@@ -44,21 +44,13 @@
       ]
     },
     "memory": {
-      "owner": "memory records and operations",
-      "reason": "The approved groups remain inside their individual memory layers.",
-      "remove_when": "Remove each group when its record validation or operation interface no longer requires the reverse import.",
+      "owner": "memory erasure convergence",
+      "reason": "Store exposure requires convergence of pending memory erasures.",
+      "remove_when": "Remove when erasure convergence no longer needs the store/forget integration pair.",
       "groups": [
         [
           "daecore.memory.forget",
           "daecore.memory.store"
-        ],
-        [
-          "daecore.memory.records.citations",
-          "daecore.memory.records.coordinates",
-          "daecore.memory.records.lifecycle",
-          "daecore.memory.records.origin_rights",
-          "daecore.memory.records.schema",
-          "daecore.memory.records.validation"
         ]
       ]
     },

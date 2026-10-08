@@ -265,7 +265,7 @@ def test_projection_recomputes_when_vector_handoff_cannot_be_validated(handoff_c
 
 def test_failed_canonical_commit_discards_the_probe_vector(handoff_context, monkeypatch):
     context, store, _existing, _model, calls, _vector, _drainer = handoff_context
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     def failed(*args, **kwargs):
         assert context._embedding_handoff.snapshot()['entries'] == 1
@@ -281,7 +281,7 @@ def test_failed_canonical_commit_discards_the_probe_vector(handoff_context, monk
 
 def test_request_rollback_after_record_write_discards_its_probe_vector(handoff_context):
     from daecore.memory.canonical.retry_outcomes import MutationInvocation
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     context, store, _existing, _model, calls, _vector, _drainer = handoff_context
     content = 'This write fails after its record update.'
@@ -298,7 +298,7 @@ def test_request_rollback_after_record_write_discards_its_probe_vector(handoff_c
 
 def test_uncompleted_request_discards_its_hint_without_a_python_error(handoff_context):
     from daecore.memory.canonical.retry_outcomes import MutationInvocation
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     context, store, _existing, _model, _calls, _vector, _drainer = handoff_context
     content = 'This request returns without publishing its successful outcome.'
@@ -312,7 +312,7 @@ def test_uncompleted_request_discards_its_hint_without_a_python_error(handoff_co
 
 def test_error_after_durable_completion_preserves_the_committed_hint(handoff_context):
     from daecore.memory.canonical.retry_outcomes import MutationInvocation
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     context, store, _existing, _model, _calls, vector, _drainer = handoff_context
     content = 'This memory commits before a later caller error.'

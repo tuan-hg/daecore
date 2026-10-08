@@ -18,7 +18,7 @@ from daecore.memory.canonical.reference_cleanup import (
     scrub_record_fields,
     scrub_record_references,
 )
-from daecore.memory.records.schema import ALTERNATE_PHRASINGS_KEY
+from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY
 from tests._helpers.annotations import make_annotated_event
 
 QUOTED = 'mem_' + 'a1' * 32
@@ -225,7 +225,8 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
 
 
 def test_an_event_is_scrubbed_in_reason_and_metadata_only() -> None:
-    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
 
     event = MemoryEvent(
         record_id='mem_' + 'c3' * 32,

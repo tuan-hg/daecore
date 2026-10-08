@@ -12,7 +12,11 @@ from daecore.memory.native_import.contracts import (
     NativeMemorySource,
     NativeReconciliation,
 )
-from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.schema import (
+    MemoryEvent,
+    MemoryRecord,
+)
 from daecore.memory.store import MemoryStore
 
 

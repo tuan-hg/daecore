@@ -10,12 +10,12 @@ import pytest
 
 from daecore.cli import exit_codes
 from daecore.cli.memory_commands import remember as command
+from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.remember import (
     ClassificationState,
     RememberDisposition,
     RememberWriteResult,
 )
-from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
 from tests._helpers.records import make_record
 
 

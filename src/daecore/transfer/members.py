@@ -402,12 +402,12 @@ class MemberValidator:
         from daecore.evidence_identity import EvidenceIdentityError
         from daecore.memory.canonical.reference_cleanup import owned_record_references
         from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
-        from daecore.memory.records.coordinates import Origin
-        from daecore.memory.records.schema import (
+        from daecore.memory.records.contracts import (
             ANNOTATIONS_KEY,
             ANNOTATIONS_STALE_KEY,
-            MemoryRecord,
         )
+        from daecore.memory.records.coordinates import Origin
+        from daecore.memory.records.schema import MemoryRecord
 
         try:
             record = MemoryRecord.from_dict(data)
@@ -512,7 +512,7 @@ class MemberValidator:
     def _observe_request_conversion_event(self, event: Any) -> None:
         """Account for one request-bound conversion event from its exact identity."""
 
-        from daecore.memory.records.schema import MemoryEventType
+        from daecore.memory.records.contracts import MemoryEventType
 
         raw_count = (event.metadata or {}).get(CONTINUITY_NATIVE_RECORDS_KEY)
         if raw_count is None:

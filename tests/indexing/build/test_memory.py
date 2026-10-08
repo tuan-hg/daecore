@@ -7,7 +7,11 @@ import numpy as np
 import pytest
 
 from daecore.memory.index_projection import record_to_chunk
-from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
+from daecore.memory.records.contracts import memory_id
+from daecore.memory.records.schema import (
+    MemoryRecord,
+    TierMode,
+)
 from daecore.retrieval.build import memory as build_memory
 from daecore.retrieval.build.memory import project_memory_records
 from daecore.storage.index import chunk_projection, connections, vector_encoding

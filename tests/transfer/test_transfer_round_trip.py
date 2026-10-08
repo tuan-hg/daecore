@@ -22,7 +22,8 @@ from tests.transfer._harness import (
 def test_staged_lifecycle_reads_decode_only_one_indexed_records_relevant_events(tmp_path, monkeypatch):
     from contextlib import closing
 
-    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
     from daecore.storage import database
     from daecore.transfer import snapshot
     from daecore.transfer.members import MEMBER_EVENT, encode_member

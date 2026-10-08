@@ -203,7 +203,7 @@ def test_historical_note_replay_is_bounded_and_never_guesses_missing_history(sto
     from daecore.memory.as_of import HistoricalContextTooLarge
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.correction import annotate_record, edit_annotation, withdraw_annotation
-    from daecore.memory.records.schema import MemoryEventType
+    from daecore.memory.records.contracts import MemoryEventType
 
     parent = _remember(store, 'A claim with retained notes.', now=T0)
     created = annotate_record(store, parent.id, content='First note.', now=T1)

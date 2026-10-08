@@ -32,7 +32,7 @@ from daecore.evidence_identity import (
     sql_reference_check,
 )
 from daecore.memory.correction import new_correction_id
-from daecore.memory.records.schema import memory_event_id, memory_id
+from daecore.memory.records.contracts import memory_event_id, memory_id
 from tests._helpers.evidence_ids import colliding_refs
 from tests._helpers.native_import import _import_native_file
 
@@ -149,7 +149,7 @@ def test_content_addressed_kinds_are_deterministic_and_full_width() -> None:
     ('trailing ', 'trailing'),
 ])
 def test_memory_identity_preserves_case_and_spacing(first, second) -> None:
-    from daecore.memory.records.schema import correction_revision_identity
+    from daecore.memory.records.contracts import correction_revision_identity
 
     assert memory_id(first) != memory_id(second)
     reference = memory_id(first)
@@ -157,7 +157,7 @@ def test_memory_identity_preserves_case_and_spacing(first, second) -> None:
 
 
 def test_memory_identity_ignores_only_line_ending_encoding_and_initial_bom() -> None:
-    from daecore.memory.records.schema import correction_revision_identity
+    from daecore.memory.records.contracts import correction_revision_identity
 
     canonical = 'if allowed:\n    proceed()\n'
     windows = '\ufeffif allowed:\r\n    proceed()\r\n'

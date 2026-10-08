@@ -1,6 +1,6 @@
 """A transfer preserves the scope of citations into split native files."""
 from daecore.memory.records.citations import CitationInput, reduce_citations
-from daecore.memory.records.schema import memory_id
+from daecore.memory.records.contracts import memory_id
 from tests.transfer._harness import DESTINATION_USER, SOURCE_USER, TransferHomes
 
 

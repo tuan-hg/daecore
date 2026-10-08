@@ -7,11 +7,11 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import (
     MEMORY_RECORD_VALIDATOR_REVISION,
     MEMORY_SCHEMA_VERSION,
     MemoryEvent,
-    MemoryEventType,
     MemoryRecord,
 )
 from daecore.time_utils import format_time, utc_now

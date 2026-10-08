@@ -8,12 +8,13 @@ from typing import TextIO
 
 from daecore import term
 from daecore.cli import exit_codes, machine
+from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.remember import (
     ClassificationState,
     RememberDisposition,
     RememberWriteResult,
 )
-from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES, validate_memory_content
+from daecore.memory.records.schema import validate_memory_content
 
 REMEMBER_RESULT_SCHEMA_VERSION = 2
 

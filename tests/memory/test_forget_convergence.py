@@ -15,7 +15,8 @@ from daecore.memory.forget import (
     plan_forget,
     schedule_forget,
 )
-from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.store import MemoryStore
 from tests._helpers.annotations import make_annotation
 
@@ -309,7 +310,7 @@ def test_erasure_does_not_copy_unrelated_malformed_held_state_into_columns(tmp_p
 
 def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(tmp_path):
     """A wording is a memory body; ordinary forget never rewrites one."""
-    from daecore.memory.records.schema import ALTERNATE_PHRASINGS_KEY
+    from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY
 
     config = _config(tmp_path)
     store = MemoryStore(config)

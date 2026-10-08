@@ -965,8 +965,8 @@ def _stored_body(row) -> str | None:
     reader's concern, since a page also shows the record's facts; another
     malformed field omits the record from a page without changing the count.
     """
+    from daecore.memory.records.contracts import correction_revision_identity, memory_id
     from daecore.memory.records.origin_rights import frame_length
-    from daecore.memory.records.schema import correction_revision_identity, memory_id
 
     if not row['stored_readable']:
         return None
@@ -1187,7 +1187,8 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
     over the stored posteriors, None for a record the current classifier
     did not score.
     """
-    from daecore.memory.records.schema import has_complete_facet_stamp, revision_is_current
+    from daecore.memory.records.coordinates import has_complete_facet_stamp
+    from daecore.memory.records.schema import revision_is_current
     from daecore.retrieval.presentation import strong_facets
 
     facts: list[dict[str, Any]] = []

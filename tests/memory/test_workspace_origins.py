@@ -14,10 +14,10 @@ import pytest
 
 from daecore.memory.as_of import resolve_selected_as_of
 from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
+from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.schema import (
     MemoryRecord,
     TierMode,
-    memory_id,
     origin_workspaces,
 )
 from daecore.memory.search import MemorySearchHit

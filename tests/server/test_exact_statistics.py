@@ -1,7 +1,7 @@
 """Aggregates count the same confirmed bodies as complete exact-search walks."""
 import pytest
 
-from daecore.memory.records.schema import correction_revision_identity
+from daecore.memory.records.contracts import correction_revision_identity
 from daecore.server.reads.browse import browse_request
 from daecore.server.reads.exact import StatsLimits, compile_filters, fetch_stats, read_exact_page
 from daecore.server.reads.timeline import timeline_request

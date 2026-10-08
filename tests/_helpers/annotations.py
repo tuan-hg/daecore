@@ -4,12 +4,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from daecore.memory.records.schema import (
-    MemoryEvent,
+from daecore.memory.records.contracts import (
     MemoryEventType,
     annotation_revision,
-    format_time,
     memory_event_id,
+)
+from daecore.memory.records.schema import (
+    MemoryEvent,
+    format_time,
     parse_time,
 )
 

@@ -23,8 +23,8 @@ from daecore.memory.records.citations import (
     build_citation_entry,
     record_citations,
 )
+from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.coordinates import Origin
-from daecore.memory.records.schema import MemoryEventType
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.build.memory import project_memory_records
 from daecore.storage.index import connections, model_policy

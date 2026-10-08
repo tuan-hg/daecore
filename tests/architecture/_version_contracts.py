@@ -633,7 +633,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/memory/canonical/_rows.py:_ACTIVITY_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_QUERY_REVISION_KEY': 'field name',
     'src/daecore/memory/as_of.py:_MAX_HISTORICAL_VERSIONS': 'query work limit',
-    'src/daecore/memory/records/schema.py:REVISION_TOKEN_WIDTH': 'token width',
+    'src/daecore/memory/records/contracts.py:REVISION_TOKEN_WIDTH': 'token width',
     'src/daecore/storage/index/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',
     'src/daecore/storage/index/search_atoms.py:_SCHEMA_CONTRACTS': 'schema object registry',
     'src/daecore/storage/index/document_state.py:_CONTRACTS': 'schema object registry',

@@ -153,9 +153,9 @@ class TransferHomes:
     ) -> dict[str, Any]:
         """Populate the source with owned memory, history, and imported memory."""
         from daecore.config import load_config
+        from daecore.memory.records.contracts import MemoryEventType
         from daecore.memory.records.schema import (
             MemoryEvent,
-            MemoryEventType,
             TierMode,
         )
         from daecore.memory.store import MemoryStore
@@ -393,8 +393,8 @@ class TransferHomes:
     ) -> list[str]:
         """Return the published ids after proving the conversion is complete."""
         from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
+        from daecore.memory.records.contracts import memory_id
         from daecore.memory.records.coordinates import Origin
-        from daecore.memory.records.schema import memory_id
 
         records = self.read_store(self.destination, DESTINATION_USER)['records']
         expected_owned = set(seeded['owned_ids']) - set(excluded_owned or ())
@@ -430,8 +430,12 @@ class TransferHomes:
         from daecore.config import load_config
         from daecore.evidence_identity import EvidenceKind, derive
         from daecore.memory.consent import consent_state
+        from daecore.memory.records.contracts import MemoryEventType
         from daecore.memory.records.coordinates import Origin
-        from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord
+        from daecore.memory.records.schema import (
+            MemoryEvent,
+            MemoryRecord,
+        )
         from daecore.memory.store import MemoryStore
         from daecore.time_utils import format_time
 
@@ -503,11 +507,11 @@ class TransferHomes:
         """Rewrite one native record's note file and re-sync the record to it,
         as the importer does when the file changes: same identity, new words."""
         from daecore.config import load_config
-        from daecore.memory.records.schema import (
-            MemoryEvent,
+        from daecore.memory.records.contracts import (
             MemoryEventType,
             correction_revision_identity,
         )
+        from daecore.memory.records.schema import MemoryEvent
         from daecore.memory.store import MemoryStore
         from daecore.time_utils import utc_now
 
@@ -538,7 +542,8 @@ class TransferHomes:
     def append_source_refresh_events(self, record_id: str, *, count: int) -> int:
         """Replay the ``CREATED`` events a re-synced native mirror accumulates."""
         from daecore.config import load_config
-        from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.records.contracts import MemoryEventType
+        from daecore.memory.records.schema import MemoryEvent
         from daecore.memory.store import MemoryStore
 
         with self.as_source():
@@ -571,11 +576,12 @@ class TransferHomes:
         the product writes, not by assigning the field.
         """
         from daecore.config import load_config
+        from daecore.memory.records.contracts import MemoryEventType
         from daecore.memory.records.lifecycle import (
             RETURN_RANK_METADATA_KEY,
             materialize_lifecycle,
         )
-        from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.records.schema import MemoryEvent
         from daecore.memory.store import MemoryStore
 
         with self.as_source():
@@ -630,8 +636,9 @@ class TransferHomes:
         """Write one state-establishing event with the attribution a real write
         carries: who asked, which model answered, and on which session."""
         from daecore.config import load_config
+        from daecore.memory.records.contracts import MemoryEventType
         from daecore.memory.records.lifecycle import materialize_lifecycle
-        from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.records.schema import MemoryEvent
         from daecore.memory.store import MemoryStore
 
         with self.as_source():
@@ -692,7 +699,8 @@ class TransferHomes:
     def append_source_lifecycle_event(self, record_id: str, *, event_type: str) -> None:
         """Write an owned-lifecycle event onto a mirror, which cannot earn one."""
         from daecore.config import load_config
-        from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.records.contracts import MemoryEventType
+        from daecore.memory.records.schema import MemoryEvent
         from daecore.memory.store import MemoryStore
 
         with self.as_source():
@@ -718,7 +726,8 @@ class TransferHomes:
         exactly the host state a transfer must not carry.
         """
         from daecore.config import load_config
-        from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.records.contracts import MemoryEventType
+        from daecore.memory.records.schema import MemoryEvent
         from daecore.memory.records.validation import validate_record
         from daecore.memory.store import MemoryStore
 
@@ -786,7 +795,8 @@ class TransferHomes:
         """Persist structured evidence on one owned source record."""
 
         from daecore.config import load_config
-        from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.records.contracts import MemoryEventType
+        from daecore.memory.records.schema import MemoryEvent
         from daecore.memory.store import MemoryStore
         from daecore.time_utils import utc_now
 
@@ -835,7 +845,7 @@ class TransferHomes:
 
     def converted_id(self, content: str) -> str:
         """The owned identity one native body becomes on the destination."""
-        from daecore.memory.records.schema import memory_id
+        from daecore.memory.records.contracts import memory_id
 
         return memory_id(content)
 

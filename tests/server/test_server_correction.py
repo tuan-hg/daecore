@@ -90,7 +90,7 @@ class _CorrectionToolCase:
         self._stores.clear()
 
     def _correction_id(self) -> str:
-        from daecore.memory.records.schema import MemoryEventType
+        from daecore.memory.records.contracts import MemoryEventType
         for event in self._fresh_store().list_events():
             if event.event_type == MemoryEventType.SUPERSEDED and (event.metadata or {}).get('correction_id'):
                 return event.metadata['correction_id']
@@ -676,7 +676,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         assert not observed['winner_created']
 
     def test_similarity_match_cannot_become_a_supersession_winner(self):
-        from daecore.memory.records.schema import memory_id
+        from daecore.memory.records.contracts import memory_id
 
         store = serving_context().memory_store()
         target = store.remember('Production deployment uses a rolling restart.').record
@@ -807,7 +807,7 @@ class MergeToolTests(_CorrectionToolCase):
         assert not observed['winner_created']
 
     def test_similarity_match_cannot_become_a_merge_winner(self):
-        from daecore.memory.records.schema import memory_id
+        from daecore.memory.records.contracts import memory_id
 
         store = serving_context().memory_store()
         first = store.remember('Production needs a blue-green deployment.').record

@@ -17,8 +17,8 @@ from daecore.cli.memory_commands.reclassify import (
 from daecore.memory.reclassification import (
     ClassifierTransitionPlan,
 )
+from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.lifecycle import TierMode
-from daecore.memory.records.schema import memory_id
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_state import set_exact_record_state
 

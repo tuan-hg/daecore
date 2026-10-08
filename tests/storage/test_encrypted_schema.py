@@ -13,7 +13,7 @@ from daecore.memory.canonical.store_schema import (
     init_encrypted_schema,
     validate_encrypted_schema,
 )
-from daecore.memory.records.schema import MemoryEventType
+from daecore.memory.records.contracts import MemoryEventType
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import DatabaseIntegrityError
 

@@ -977,8 +977,11 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
     residual — and record each section's declared type as provenance. No GPU
     work; safe to call whether or not the classify pass ran.
     """
-    from daecore.memory.records.coordinates import ContentType, primary_content_type
-    from daecore.memory.records.schema import derive_facet_confidence
+    from daecore.memory.records.coordinates import (
+        ContentType,
+        derive_facet_confidence,
+        primary_content_type,
+    )
     groups = plan['groups']
     det = plan['det']
     corpus_dates = plan['corpus_dates']

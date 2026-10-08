@@ -48,12 +48,14 @@ def inspect_memory_connection(
     from daecore.memory.correction import (
         SAC_CORRECTION_PROVENANCE_KEY,
     )
-    from daecore.memory.records.schema import (
+    from daecore.memory.records.contracts import (
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
         ANNOTATIONS_STORED_CAP,
-        MemoryEvent,
         MemoryEventType,
+    )
+    from daecore.memory.records.schema import (
+        MemoryEvent,
         format_time,
     )
 

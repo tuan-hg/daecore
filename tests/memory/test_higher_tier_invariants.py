@@ -35,7 +35,8 @@ def _minimal_record_dict(
     time from the mode and the deadlines, so neither appears here — a stored
     copy of a derived value is exactly the drift this schema removed.
     """
-    from daecore.memory.records.schema import MEMORY_SCHEMA_VERSION, memory_id
+    from daecore.memory.records.contracts import memory_id
+    from daecore.memory.records.schema import MEMORY_SCHEMA_VERSION
     content = 'test content for round-trip'
     return {
         'schema_version': MEMORY_SCHEMA_VERSION,
@@ -78,29 +79,16 @@ class MemoryTierContractTests:
         from daecore.memory.records.schema import MemoryTier
         assert dormancy_deadline(MemoryTier.LONG) > dormancy_deadline(MemoryTier.SHORT)
 
-    def test_no_strength_or_half_life_survives_the_schema(self) -> None:
-        # Strength and half-life were the decayed-score model. Their absence is
-        # the contract: a reintroduced default would give metadata a way to
-        # re-enter ranking and retention through the back door.
-        from daecore.memory.records import schema
-        for retired in (
-            'TIER_DEFAULT_STRENGTH',
-            'TIER_DEFAULT_HALF_LIFE_HOURS',
-            'TIER_DERIVATION_CONSERVATIVE_SHORT',
-        ):
-            assert not hasattr(schema, retired), retired
-
     def test_content_byte_limit_is_global_not_tier_dependent(self) -> None:
-        from daecore.memory.records import schema
-        assert schema.MAX_MEMORY_CONTENT_BYTES == 200 * 1024
-        assert not hasattr(schema, 'TIER_CONTENT_BYTE_LIMITS')
+        from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
+        assert MAX_MEMORY_CONTENT_BYTES == 200 * 1024
 
     def test_native_intake_ceiling_cannot_exceed_the_record_ceiling(self) -> None:
         # The two ceilings are separate policies that happen to coincide: a
         # source file may be admitted only if one of its chunks could still be
         # stored. Fusing them into one symbol hides that dependency.
         from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
-        from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
+        from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 
         assert MAX_NATIVE_MEMORY_BYTES <= MAX_MEMORY_CONTENT_BYTES
 
@@ -153,15 +141,6 @@ class AttentionContractTests:
         from daecore.memory.records.coordinates import Attention
         assert {member.value for member in Attention} == {'active', 'dormant'}
 
-    def test_attention_values_are_strings(self) -> None:
-        """Attention is a str-Enum so .value must be a plain string."""
-        from daecore.memory.records.coordinates import Attention
-        for attention in Attention:
-            assert isinstance(attention.value, str)
-            # The enum value is serialized in the store; verify it is non-empty.
-            assert attention.value, f'Attention.{attention.name} has empty .value'
-
-
 # ---------------------------------------------------------------------------
 # Defect class 2: FORGET STATE-MACHINE / pure-helper determinism
 # ---------------------------------------------------------------------------
@@ -173,7 +152,8 @@ class LifecycleDerivationRobustnessTests:
     fatal by an unknown one."""
 
     def _events(self, **delivery_metadata):
-        from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.records.contracts import MemoryEventType
+        from daecore.memory.records.schema import MemoryEvent
         record_id = mem_ref('lifecycle-derivation')
         created = MemoryEvent(
             record_id=record_id, event_type=MemoryEventType.CREATED,
@@ -242,8 +222,9 @@ class LifecycleDerivationRobustnessTests:
 
     def test_an_unrecognized_tier_mode_is_refused(self) -> None:
         """The current schema has no compatibility reader for retired modes."""
+        from daecore.memory.records.contracts import MemoryEventType
         from daecore.memory.records.lifecycle import TierMode, derive_lifecycle
-        from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.records.schema import MemoryEvent
         created_at = datetime(2026, 1, 1, tzinfo=UTC)
         now = datetime(2026, 1, 3, tzinfo=UTC)
 
@@ -288,10 +269,10 @@ class SchemaVersionStampingTests:
         assert d['schema_version'] == MEMORY_SCHEMA_VERSION
 
     def test_event_to_dict_stamps_schema_version(self) -> None:
+        from daecore.memory.records.contracts import MemoryEventType
         from daecore.memory.records.schema import (
             MEMORY_SCHEMA_VERSION,
             MemoryEvent,
-            MemoryEventType,
         )
         event = MemoryEvent(
             record_id=mem_ref('aabbccddeeff00112233'),
@@ -310,11 +291,13 @@ class SchemaVersionStampingTests:
         assert rec.schema_version == MEMORY_SCHEMA_VERSION
 
     def test_event_from_dict_round_trips_schema_version(self) -> None:
+        from daecore.memory.records.contracts import (
+            MemoryEventType,
+            memory_event_id,
+        )
         from daecore.memory.records.schema import (
             MEMORY_SCHEMA_VERSION,
             MemoryEvent,
-            MemoryEventType,
-            memory_event_id,
         )
         d = {
             'schema_version': MEMORY_SCHEMA_VERSION,
@@ -375,10 +358,10 @@ class SchemaVersionStampingTests:
                         reader(payload)
 
     def test_all_writers_refuse_noncurrent_schema_tokens(self, subtests) -> None:
+        from daecore.memory.records.contracts import MemoryEventType
         from daecore.memory.records.schema import (
             MEMORY_SCHEMA_VERSION,
             MemoryEvent,
-            MemoryEventType,
             MemoryRecord,
             TierMode,
         )

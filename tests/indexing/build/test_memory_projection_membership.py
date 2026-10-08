@@ -18,8 +18,12 @@ import numpy as np
 import pytest
 
 from daecore.memory import consent as memory_consent
+from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.coordinates import Attention, Origin
-from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
+from daecore.memory.records.schema import (
+    MemoryRecord,
+    TierMode,
+)
 from daecore.retrieval.build.memory import _projectable, project_memory_records
 from daecore.storage.index import chunk_projection, connections
 from tests._helpers.records import make_record

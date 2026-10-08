@@ -424,7 +424,7 @@ class ServingContext:
             if identity is None or getattr(model, 'execution_identity', None) != identity:
                 return
             from daecore.inference.model.registry import get_embed_spec
-            from daecore.memory.records.schema import memory_id
+            from daecore.memory.records.contracts import memory_id
 
             self._embedding_handoff.put(
                 content, identity, vector, dimension=get_embed_spec(self.config().embedder_model).dim,

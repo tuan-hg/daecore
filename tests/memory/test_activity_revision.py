@@ -2,7 +2,8 @@
 import pytest
 
 from daecore.memory.canonical.backend import SqlcipherBackend
-from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.schema import MemoryEvent
 from tests._helpers.records import commit_test_records, make_record
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')

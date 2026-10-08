@@ -34,13 +34,17 @@ from daecore.memory.records.continuity_provenance import (
     CONTINUITY_TRANSFER_SUBTYPE,
     describe_continuity_provenance,
 )
+from daecore.memory.records.contracts import (
+    ANNOTATIONS_KEY,
+    ANNOTATIONS_STALE_KEY,
+)
 from daecore.memory.records.coordinates import governance as _governance
 from daecore.memory.records.lifecycle import (
     AUTO_PROMOTION_DISTINCT_DATES,
     derive_lifecycle,
     stamp_lifecycle,
 )
-from daecore.memory.records.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY, MemoryRecord
+from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.index.chunk_projection import decode_content_types, decode_posteriors
 from daecore.time_utils import format_time, utc_now
 

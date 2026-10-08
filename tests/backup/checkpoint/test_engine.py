@@ -50,8 +50,12 @@ def test_publication_refuses_a_destination_claimed_after_planning(tmp_path) -> N
 
 
 def _record(record_label: str):
+    from daecore.memory.records.contracts import memory_id
     from daecore.memory.records.coordinates import Origin
-    from daecore.memory.records.schema import MemoryRecord, TierMode, memory_id
+    from daecore.memory.records.schema import (
+        MemoryRecord,
+        TierMode,
+    )
     now = datetime(2026, 8, 14, tzinfo=UTC)
     content = f"checkpoint content {record_label}"
     return MemoryRecord(

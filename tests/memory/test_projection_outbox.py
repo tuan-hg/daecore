@@ -15,14 +15,16 @@ import pytest
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
+from daecore.memory.records.contracts import (
+    MemoryEventType,
+    memory_id,
+)
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.records.schema import (
     MemoryEvent,
-    MemoryEventType,
     MemoryRecord,
     TierMode,
-    memory_id,
 )
 from tests._helpers.evidence_ids import corp_ref
 
@@ -162,13 +164,8 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from daecore.memory.records.schema import (
-    MemoryEvent,
-    MemoryEventType,
-    MemoryRecord,
-    TierMode,
-    memory_id,
-)
+from daecore.memory.records.contracts import MemoryEventType, memory_id
+from daecore.memory.records.schema import MemoryEvent, MemoryRecord, TierMode
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES

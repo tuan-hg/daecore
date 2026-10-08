@@ -12,12 +12,12 @@ from daecore.memory import evidence_inspection
 from daecore.memory.evidence_inspection import _record_payload, inspect_evidence
 from daecore.memory.records.annotations import build_note_entry
 from daecore.memory.records.citations import CitationTarget, build_citation_entry
-from daecore.memory.records.schema import (
+from daecore.memory.records.contracts import (
     ANNOTATIONS_KEY,
-    MemoryEvent,
     MemoryEventType,
     annotation_revision,
 )
+from daecore.memory.records.schema import MemoryEvent
 from daecore.server.packets import (
     browse_packet,
     inspection_result,

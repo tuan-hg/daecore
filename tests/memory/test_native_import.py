@@ -1244,7 +1244,7 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
     from daecore.memory.correction import annotate_record, edit_annotation, withdraw_annotation
     from daecore.memory.records.annotations import AnnotationError, active_annotations
     from daecore.memory.records.authorship import AUTHORS_KEY
-    from daecore.memory.records.schema import ANNOTATIONS_STALE_KEY
+    from daecore.memory.records.contracts import ANNOTATIONS_STALE_KEY
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'

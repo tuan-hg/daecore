@@ -50,6 +50,11 @@ from datetime import date, datetime, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from daecore.memory.records.contracts import (
+    MemoryEventType,
+    latest_arrival_index,
+)
+
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryEvent
 
@@ -145,7 +150,6 @@ class LifecycleState:
 
 def is_qualifying_event(event: MemoryEvent) -> bool:
     """Whether ``event`` resets the dormancy timer under this policy."""
-    from daecore.memory.records.schema import MemoryEventType
 
     kind = event.event_type
     if kind in {MemoryEventType.CREATED, MemoryEventType.ARRIVED}:
@@ -218,7 +222,6 @@ def derive_lifecycle(
     ``metadata['tier_mode']`` when present, otherwise ``auto`` — exactly the
     migration default.
     """
-    from daecore.memory.records.schema import MemoryEventType, latest_arrival_index
 
     receipt_index = latest_arrival_index(events, at=now)
     receipt = events[receipt_index] if receipt_index is not None else None

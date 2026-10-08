@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import pytest
 
+from daecore.memory.records.contracts import (
+    MemoryEventType,
+    memory_id,
+)
 from daecore.memory.records.schema import (
     MEMORY_SCHEMA_VERSION,
     MemoryEvent,
-    MemoryEventType,
     MemoryRecord,
     TierMode,
-    memory_id,
 )
 from tests._helpers.evidence_ids import mem_ref
 
@@ -23,7 +25,7 @@ class MemoryEventFutureVersionGuardTests:
     """from_dict must reject a future schema_version, like its siblings."""
 
     def _payload(self, version: int) -> dict:
-        from daecore.memory.records.schema import memory_event_id
+        from daecore.memory.records.contracts import memory_event_id
         return {
             'event_id': memory_event_id(),
             'record_id': mem_ref('rec-1'),

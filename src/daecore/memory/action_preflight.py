@@ -18,11 +18,11 @@ from daecore.evidence_identity import (
     EvidenceKind,
     UnknownEvidenceReference,
 )
-from daecore.memory.records.schema import (
+from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
     MemoryEventType,
-    MemoryRecord,
 )
+from daecore.memory.records.schema import MemoryRecord
 from daecore.memory.reference import resolve_correction_reference, resolve_record_reference
 
 _MAX_REASON_CHARS = 256

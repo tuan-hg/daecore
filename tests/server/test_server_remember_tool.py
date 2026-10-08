@@ -66,7 +66,7 @@ def test_remember_creates_an_active_auto_record_with_request_provenance(name, su
 
 
 def test_content_above_the_real_ceiling_is_refused_without_a_write():
-    from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
+    from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 
     packet = write('x' * (MAX_MEMORY_CONTENT_BYTES + 1))
     assert not packet['ok'] and packet['code'] == 'action_preflight.invalid_content'

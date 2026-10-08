@@ -69,7 +69,7 @@ def test_history_uses_inclusive_creation_and_exclusive_supersession(backend, thr
 
 def test_long_chain_does_not_cut_off_old_history_or_decode_every_payload(backend, monkeypatch):
     count = 301
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     records = [make_record(f'revision {i}', created_at=T0 + timedelta(seconds=i),
                            superseded_by=memory_id(f'revision {i+1}') if i < count-1 else None,

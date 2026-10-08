@@ -14,8 +14,9 @@ from daecore.memory.correction import supersede_record
 from daecore.memory.deferred_classification import ClassificationDeferred, classify_obligation
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.citations import CitationInput
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.coordinates import has_complete_facet_stamp
 from daecore.memory.records.remember import ClassificationState, RememberDisposition
-from daecore.memory.records.schema import MemoryEventType, has_complete_facet_stamp
 from daecore.memory.store import MemoryStore
 from tests._helpers.classification import FakeClassifier, complete_pending_classification
 from tests._helpers.memory_state import set_exact_record_state

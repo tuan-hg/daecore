@@ -14,7 +14,7 @@ from daecore.memory.facet_restamp import (
     restamp_from_stamps,
     restamp_records,
 )
-from daecore.memory.records.schema import MemoryEventType
+from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
 

@@ -229,7 +229,7 @@ def _note(note: dict) -> dict:
 
 def _events(section: dict, *, notes: list[dict], citations: list[dict]) -> dict:
     """Project duplicates only; older event-only wording remains inspectable."""
-    from daecore.memory.records.schema import MemoryEventType
+    from daecore.memory.records.contracts import MemoryEventType
 
     known_types = {kind.value for kind in MemoryEventType}
     rows = deepcopy(section.get('rows', []))

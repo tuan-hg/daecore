@@ -19,10 +19,12 @@ from daecore.memory.canonical.reference_cleanup import (
 from daecore.memory.canonical.store_schema import (
     RECORD_COLUMNS,
 )
-from daecore.memory.records.schema import (
+from daecore.memory.records.contracts import (
     ACTIVITY_EVENT_TYPES,
-    MemoryEvent,
     MemoryEventType,
+)
+from daecore.memory.records.schema import (
+    MemoryEvent,
     MemoryRecord,
     format_time,
     utc_now,
@@ -130,10 +132,8 @@ def upsert_record(
     # changed text or eligibility. A revision counter alone cannot repair
     # an already stale projection when the next query begins.
     if query_changed or force_projection:
-        from daecore.memory.records.schema import (
-            classification_eligible,
-            has_complete_facet_stamp,
-        )
+        from daecore.memory.records.coordinates import has_complete_facet_stamp
+        from daecore.memory.records.schema import classification_eligible
 
         enqueue_projection(
             conn, record.id, 'upsert',
@@ -175,7 +175,7 @@ def links_state(payload):
     active notes, whose text and citations are links too."""
     if payload is None:
         return None
-    from daecore.memory.records.schema import ANNOTATIONS_KEY
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY
 
     return payload.get('citations'), (payload.get('metadata') or {}).get(ANNOTATIONS_KEY)
 
@@ -190,7 +190,7 @@ def invalidate_classifier_anchor_for_incomplete_records(
     unrepaired: the stage's completion decides the anchor once it knows
     whether a stamp was available.
     """
-    from daecore.memory.records.schema import has_complete_facet_stamp
+    from daecore.memory.records.coordinates import has_complete_facet_stamp
 
     for record in records:
         if has_complete_facet_stamp(

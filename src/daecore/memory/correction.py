@@ -42,26 +42,28 @@ from daecore.memory.records.annotations import (
     stale_annotations,
 )
 from daecore.memory.records.authorship import AUTHORS_KEY, author_chain
+from daecore.memory.records.citation_changes import apply_citation_delta
 from daecore.memory.records.citations import (
-    apply_citation_delta,
     correction_exclusive_citations,
     rebind_note_citation_entries,
     refuse_retired_targets,
 )
-from daecore.memory.records.origin_rights import correction_rights
-from daecore.memory.records.schema import (
+from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
     ANNOTATIONS_ACTIVE_CAP,
     ANNOTATIONS_KEY,
-    MemoryEvent,
     MemoryEventType,
+    memory_event_id,
+)
+from daecore.memory.records.contracts import annotation_revision as annotation_revision_of
+from daecore.memory.records.origin_rights import correction_rights
+from daecore.memory.records.schema import (
+    MemoryEvent,
     MemoryRecord,
     format_time,
-    memory_event_id,
     parse_time,
     utc_now,
 )
-from daecore.memory.records.schema import annotation_revision as annotation_revision_of
 
 _AUTHORS_CAP = 32  # bound a long correction lineage so it can't bloat a record
 

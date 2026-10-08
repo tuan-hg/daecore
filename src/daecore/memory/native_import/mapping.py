@@ -20,6 +20,13 @@ from daecore.memory.native_import.contracts import (
     NativeMemoryFile,
     NativeMemorySource,
 )
+from daecore.memory.records.contracts import (
+    ANNOTATIONS_KEY,
+    ANNOTATIONS_STALE_KEY,
+    ANNOTATIONS_STORED_CAP,
+    MAX_MEMORY_CONTENT_BYTES,
+    MemoryEventType,
+)
 from daecore.memory.records.coordinates import (
     ContentType,
     Origin,
@@ -34,12 +41,7 @@ from daecore.memory.records.origin_rights import (
     SOURCE_WRITTEN_AT_KEY,
 )
 from daecore.memory.records.schema import (
-    ANNOTATIONS_KEY,
-    ANNOTATIONS_STALE_KEY,
-    ANNOTATIONS_STORED_CAP,
-    MAX_MEMORY_CONTENT_BYTES,
     MemoryEvent,
-    MemoryEventType,
     MemoryRecord,
     validate_memory_content,
 )

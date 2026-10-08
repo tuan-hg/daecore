@@ -11,18 +11,18 @@ from daecore.documents.outline import outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
 from daecore.memory.canonical.reference_cleanup import scrub_event_fields, scrub_record_fields
 from daecore.memory.records import citations
+from daecore.memory.records.citation_changes import apply_citation_delta
 from daecore.memory.records.citations import (
     CitationError,
     CitationInput,
     CitationRevisionConflict,
-    apply_citation_delta,
     citations_revision_for,
     initial_citations_revision,
     normalize_citation_inputs,
     quote_span,
     reduce_citations,
 )
-from daecore.memory.records.schema import MemoryEventType, memory_id
+from daecore.memory.records.contracts import MemoryEventType, memory_id
 from daecore.memory.records.validation import RecordValidationError, validate_record
 from daecore.memory.store import MemoryStore
 from tests._helpers.document_targets import document_target

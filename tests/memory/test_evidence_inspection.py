@@ -79,7 +79,8 @@ def _index_conn(tmp_path):
 
 
 def _append_audit_events(store, record_id, count):
-    from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
     append_historical_events(store, [
         MemoryEvent(record_id, MemoryEventType.REINFORCED, reason=f'r{index}')
         for index in range(count)
@@ -203,7 +204,7 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
 
 def test_inspection_is_read_only(tmp_path, canonical_store_authority):
     from daecore.memory.correction import annotate_record
-    from daecore.memory.records.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
 
     store = MemoryStore(_config(tmp_path))
     record = _remember_typed(store, 'read only proof', ['constraint'])

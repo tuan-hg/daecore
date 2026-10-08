@@ -62,7 +62,7 @@ def _sync_status_json(homes: TransferHomes, capsys) -> dict:
 def test_an_unrepresentable_converted_record_returns_a_typed_refusal() -> None:
     """A producer-contract failure must not escape as a CLI traceback."""
     from daecore.memory.records.continuity_provenance import MAX_CONTINUITY_PROVENANCE_KINDS
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
     from daecore.transfer.contracts import TransferRefusal
     from daecore.transfer.convert import NativeTarget, build_converted_record
     from tests._helpers.records import make_record
@@ -97,7 +97,7 @@ def test_an_unrepresentable_converted_record_returns_a_typed_refusal() -> None:
 
 def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
     """Coordinated understatement cannot preserve the old arithmetic loophole."""
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
     from daecore.transfer.contracts import TransferRefusal
     from daecore.transfer.convert import (
         NativeTarget,
@@ -229,7 +229,7 @@ def test_owned_evidence_may_use_a_plain_source_path_field_name() -> None:
 def test_native_conversion_distinguishes_text_but_normalizes_line_endings(homes, line_endings_only) -> None:
     """Case and spacing stay distinct; newline encodings share an identity."""
     from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
-    from daecore.memory.records.schema import ALTERNATE_PHRASINGS_KEY, memory_id
+    from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY, memory_id
 
     seeded = homes.seed_source()
     body = DECIMAL_NOTE + '\nKeep the fractional digits.'
@@ -279,7 +279,7 @@ def test_a_native_duplicate_of_an_owned_memory_keeps_the_owned_record(homes) -> 
         CONTINUITY_PROVENANCE_KEY,
         CONTINUITY_TRANSFER_SUBTYPE,
     )
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
     from daecore.transfer.contracts import absorbed_native_event_id
 
     seeded = homes.seed_source()
@@ -334,8 +334,8 @@ def test_a_native_duplicate_of_an_owned_memory_keeps_the_owned_record(homes) -> 
 
 def test_a_native_refresh_history_never_becomes_lifecycle_credit(homes) -> None:
     """Repeated source imports are provenance, not reaffirmation."""
+    from daecore.memory.records.contracts import memory_id
     from daecore.memory.records.lifecycle import SHORT_DORMANCY
-    from daecore.memory.records.schema import memory_id
 
     seeded = homes.seed_source()
     (record_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
@@ -368,7 +368,7 @@ def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> N
     from contextlib import closing
 
     from daecore.memory.as_of import resolve_selected_as_of
-    from daecore.memory.records.schema import (
+    from daecore.memory.records.contracts import (
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
         memory_id,
@@ -426,7 +426,7 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
     """Structural links move to the new identity; quoted text stays text; a
     citation of an unchanged note, quoted or not, follows it into its owned copy."""
     from daecore.memory.records.citations import CitationTarget, note_edge_identity
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
@@ -466,7 +466,7 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
 
 def test_the_destination_keeps_its_own_native_sources_and_consent(homes, capsys) -> None:
     from daecore.memory.consent import consent_state
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     claude = homes.add_claude_family()
@@ -586,7 +586,7 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
     """Source files do not move; a citation to one stays a typed dead reference."""
     from daecore.memory.citation_resolution import resolve_citation_target
     from daecore.memory.records.citations import CitationError
-    from daecore.memory.records.schema import ANNOTATIONS_KEY, memory_id
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY, memory_id
 
     corpus_ref = 'corp_' + 'ab' * 32
     seeded = homes.seed_source()
@@ -691,7 +691,11 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
         CONTINUITY_PROVENANCE_KEY,
         CONTINUITY_TRANSFER_SUBTYPE,
     )
-    from daecore.memory.records.schema import MemoryEvent, MemoryEventType, memory_id
+    from daecore.memory.records.contracts import (
+        MemoryEventType,
+        memory_id,
+    )
+    from daecore.memory.records.schema import MemoryEvent
     from daecore.memory.store import MemoryStore
     from tests.transfer._harness import DESTINATION_USER as SECOND_USER
     from tests.transfer._harness import TransferHomes, canonical_mutation
@@ -779,7 +783,7 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
 def test_a_second_move_cannot_reintroduce_forgotten_converted_memory(homes, tmp_path) -> None:
     """Continuity-derived text stays fenced on later hops, not only conversion."""
 
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
     from tests.transfer._harness import DESTINATION_USER as SECOND_USER
     from tests.transfer._harness import TransferHomes
 
@@ -807,7 +811,7 @@ def test_a_second_move_cannot_reintroduce_forgotten_converted_memory(homes, tmp_
 
 def test_the_old_machines_own_state_never_reaches_the_destination(homes) -> None:
     """A withdrawal event carries the old device's paths; conversion drops them."""
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
     from daecore.transfer.members import host_fields_in
 
     seeded = homes.seed_source()
@@ -849,7 +853,7 @@ def test_the_old_machines_own_state_never_reaches_the_destination(homes) -> None
 def test_a_withheld_native_does_not_validate_events_that_cannot_travel(homes) -> None:
     """Permanent erasure decides withholding before native-event interpretation."""
 
-    from daecore.memory.records.schema import MemoryEventType, memory_id
+    from daecore.memory.records.contracts import MemoryEventType, memory_id
 
     seeded = homes.seed_source()
     (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
@@ -885,7 +889,7 @@ def test_a_native_mirror_of_forgotten_memory_is_withheld_not_re_owned(homes) -> 
     forgotten words and quotes them.
     """
     from daecore.memory.records.citations import CitationInput
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     forgotten_body = OWNED_CONTENTS[0]
@@ -947,7 +951,7 @@ def test_deliberately_remembering_forgotten_text_lets_its_mirror_fold_in_again(h
         CONTINUITY_PROVENANCE_KEY,
         CONTINUITY_TRANSFER_SUBTYPE,
     )
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     body = OWNED_CONTENTS[0]
@@ -984,7 +988,7 @@ def test_a_later_move_absorbs_onto_memory_that_already_absorbed(homes, tmp_path)
     first appeared.
     """
     from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
     from tests.transfer._harness import DESTINATION_USER as SECOND_USER
     from tests.transfer._harness import TransferHomes
 
@@ -1044,7 +1048,7 @@ def test_a_later_move_absorbs_onto_memory_that_already_absorbed(homes, tmp_path)
 def test_a_superseded_owned_memory_absorbs_its_native_duplicate_without_revival(homes) -> None:
     """A corrected statement's old revision still absorbs its mirror, frozen."""
     from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     old_body = OWNED_CONTENTS[0]
@@ -1079,7 +1083,7 @@ def test_a_superseded_owned_memory_absorbs_its_native_duplicate_without_revival(
 
 
 def test_a_native_collapse_larger_than_the_phrasing_fifo_still_transfers(homes) -> None:
-    from daecore.memory.records.schema import (
+    from daecore.memory.records.contracts import (
         ALTERNATE_PHRASINGS_CAP,
         ALTERNATE_PHRASINGS_KEY,
         memory_id,
@@ -1109,7 +1113,7 @@ def test_a_native_collapse_larger_than_the_phrasing_fifo_still_transfers(homes) 
 
 def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
     """A new event type must be classified before it can appear on a mirror."""
-    from daecore.memory.records.schema import MemoryEventType
+    from daecore.memory.records.contracts import MemoryEventType
     from daecore.transfer.contracts import TransferRefusal
     from daecore.transfer.convert import (
         classify_native_event,
@@ -1151,7 +1155,7 @@ def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
 
 def test_destination_identity_marker_blocks_conversion_not_explicit_owned_move(homes) -> None:
     """Identity-only erasure fences automatic native conversion, not owned memory."""
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     native_body = 'A statement the destination already decided to forget.'
@@ -1194,7 +1198,7 @@ def test_absorbing_natives_keeps_the_owned_records_authorship_chain(homes) -> No
     folds onto keeps its own exactly, alongside the notes that arrive.
     """
     from daecore.memory.records.authorship import AUTHORS_KEY
-    from daecore.memory.records.schema import ANNOTATIONS_KEY, memory_id
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY, memory_id
 
     seeded = homes.seed_source()
     owned_body = OWNED_CONTENTS[1]
@@ -1271,7 +1275,7 @@ def test_conversion_refuses_missing_ordering_facts_without_fabricating_dates(fie
 @pytest.mark.parametrize('created_at', ['2026-09-01T00:00:00Z', '2026-09-01T00:00:00'])
 def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(created_at) -> None:
     """Active notes are a ceiling: a collision that would exceed it refuses before mutation."""
-    from daecore.memory.records.schema import (
+    from daecore.memory.records.contracts import (
         ALTERNATE_PHRASINGS_CAP,
         ALTERNATE_PHRASINGS_KEY,
         ANNOTATIONS_KEY,
@@ -1346,7 +1350,7 @@ def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(
 def test_note_edits_and_withdrawals_cross_with_their_chain(homes) -> None:
     """A converted record's note events still replay to the notes it carries."""
     from daecore.memory.records.annotations import annotations_match, reduce_annotations
-    from daecore.memory.records.schema import ANNOTATIONS_KEY, memory_id
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY, memory_id
 
     seeded = homes.seed_source()
     (first,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
@@ -1393,7 +1397,7 @@ def test_citations_of_unchanged_native_memory_follow_it_and_a_duplicate_keeps_it
         reason_edge_identity,
         reduce_citations,
     )
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     first, second = homes.add_native_records([DECIMAL_NOTE, DECIMAL_NOTE], seeded=seeded)
@@ -1462,7 +1466,7 @@ def test_a_citation_whose_note_changed_after_it_was_cited_keeps_its_locator(home
     """The note file no longer holds the text as cited, so converting the citation
     would present changed support as freshly checked; it keeps its locator."""
     from daecore.memory.records.citations import CitationInput
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
@@ -1602,7 +1606,7 @@ def test_a_memory_citing_the_native_note_it_absorbs_keeps_that_citation_as_writt
     itself, so the citation keeps its locator into the note file, in the record
     and in the history that replays to it, and the move goes through."""
     from daecore.memory.records.citations import CitationInput, reduce_citations
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
@@ -1639,7 +1643,7 @@ def test_a_retracted_citation_history_follows_the_record_into_its_owned_identity
         edge_identity,
         reduce_citations,
     )
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
     from daecore.memory.store import MemoryStore
     from tests.transfer._harness import canonical_mutation
 

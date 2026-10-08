@@ -132,7 +132,7 @@ def test_live_clock_is_sampled_after_waiting_for_the_writer_lock(store, monkeypa
 
 def test_pending_replacement_checks_its_target_before_saving_anything(store):
     from daecore.memory.canonical.errors import MemoryWriteTimeError
-    from daecore.memory.records.schema import memory_id
+    from daecore.memory.records.contracts import memory_id
 
     parent = store.remember('A future-dated correction target.', now=LATE).record
     body = 'This replacement must not be staged in its past.'

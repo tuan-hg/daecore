@@ -16,9 +16,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.policy import may_earn_lifecycle_events
+from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.coordinates import Governance, Origin, governance
 from daecore.memory.records.lifecycle import MemoryTier, TierMode, derive_lifecycle
-from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord
+from daecore.memory.records.schema import (
+    MemoryEvent,
+    MemoryRecord,
+)
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import imp_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state

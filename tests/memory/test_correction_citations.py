@@ -19,7 +19,8 @@ from daecore.memory.records.citations import (
     citations_revision_for,
     reduce_citations,
 )
-from daecore.memory.records.schema import MemoryEvent, MemoryEventType
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.memory_state import set_exact_record_state

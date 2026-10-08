@@ -11,7 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from daecore.memory.records.schema import has_complete_facet_stamp
+from daecore.memory.records.coordinates import has_complete_facet_stamp
 from daecore.time_utils import utc_now
 
 

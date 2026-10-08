@@ -16,7 +16,7 @@ from daecore.memory.records.citations import (
     build_citation_entry,
     build_note_citation_entry,
 )
-from daecore.memory.records.schema import memory_id
+from daecore.memory.records.contracts import memory_id
 from daecore.transfer.citations import CitationConversion, OwnedCopy
 from daecore.transfer.contracts import TransferRefusal
 from tests._helpers.annotations import make_annotation

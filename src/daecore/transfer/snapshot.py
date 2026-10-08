@@ -981,7 +981,7 @@ def _citation_conversion(staging: SenderStaging, conversion: _Conversion) -> Cit
     offered = set(conversion.mapping.values()) - conversion.withheld
     if not offered:
         return citations
-    from daecore.memory.records.schema import correction_revision_identity
+    from daecore.memory.records.contracts import correction_revision_identity
 
     natives_of: dict[str, list[str]] = {}
     for native_id, target_id in conversion.mapping.items():

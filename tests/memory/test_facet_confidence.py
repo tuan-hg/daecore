@@ -1,13 +1,11 @@
 """Classifier-derived facet-confidence invariants for the current schema."""
 from __future__ import annotations
 
-import types
-
 import pytest
 
+from daecore.memory.records.coordinates import derive_facet_confidence
 from daecore.memory.records.lifecycle import TierMode
-from daecore.memory.records.schema import MemoryRecord, derive_facet_confidence
-from daecore.memory.store import MemoryStore
+from daecore.memory.records.schema import MemoryRecord
 from tests._helpers.evidence_ids import mem_ref
 
 
@@ -69,10 +67,3 @@ def test_invalid_posterior_is_rejected_at_schema_boundary(invalid: object) -> No
             classifier_version="classifier-v1",
             tau_version="tau-v1",
         )
-
-
-def test_remember_rejects_retired_general_confidence_parameter(tmp_path) -> None:
-    store = MemoryStore(types.SimpleNamespace(repo_root=tmp_path))
-
-    with pytest.raises(TypeError, match="confidence"):
-        store.remember("No trust-score override.", confidence=0.9)

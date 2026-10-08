@@ -8,8 +8,8 @@ from unittest import mock
 
 import pytest
 
+from daecore.memory.records.contracts import MemoryEventType, memory_id
 from daecore.memory.records.lifecycle import SHORT_DORMANCY, Attention, TierMode
-from daecore.memory.records.schema import MemoryEventType, memory_id
 from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -150,7 +150,7 @@ def test_content_limit_refuses_without_mutating_or_rewriting(tmp_path) -> None:
 def test_caller_limit_cannot_raise_the_global_ceiling(tmp_path) -> None:
     # content_byte_limit is a narrowing test seam, never a way to widen the
     # global safety ceiling: a caller passing MAX+1 must still be refused.
-    from daecore.memory.records.schema import MAX_MEMORY_CONTENT_BYTES
+    from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 
     content = "x" * (MAX_MEMORY_CONTENT_BYTES + 1)
     with _store(tmp_path) as store:

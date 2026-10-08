@@ -67,7 +67,7 @@ def population(tmp_path):
 
 
 def _creator_client(store, record_id: str):
-    from daecore.memory.records.schema import MemoryEventType
+    from daecore.memory.records.contracts import MemoryEventType
 
     event = next(e for e in store.subject_events_for_record(record_id) if e.event_type is MemoryEventType.CREATED)
     return event.metadata['client']
