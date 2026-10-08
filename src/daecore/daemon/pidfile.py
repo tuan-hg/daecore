@@ -37,9 +37,9 @@ no record. A document with a newer schema than this runtime understands is
 replacement of that daemon.
 
 The document parser and the schema and state constants live in
-``daecore.relay``, which the stable stdio relay runs from without this
-package; this module wraps that classification into :class:`PidfileRead` and
-owns every write.
+``daecore.relay_support.protocol``, which the stable stdio relay bundles
+without this package; this module wraps that classification into
+:class:`PidfileRead` and owns every write.
 """
 
 from __future__ import annotations

@@ -60,8 +60,6 @@ MANUAL_PROVENANCE_REGISTER = frozenset({
     'src/daecore/inference/roles/classifier.py',
 })
 
-PROVENANCE_REGISTER = AUTO_PROVENANCE_REGISTER | MANUAL_PROVENANCE_REGISTER
-
 
 def test_memory_owns_the_only_projection_outbox_module() -> None:
     owners = {
@@ -78,6 +76,8 @@ def test_provenance_register_is_current():
         f'new (add to register + plan gate): {sorted(derived - AUTO_PROVENANCE_REGISTER)}\n'
         f'gone (remove consciously): {sorted(AUTO_PROVENANCE_REGISTER - derived)}'
     )
+    # The harvest cannot see these, so a move must update them by hand.
+    assert [path for path in sorted(MANUAL_PROVENANCE_REGISTER) if not (_census.REPO / path).is_file()] == []
 
 
 def _probe_source(pairs) -> str:

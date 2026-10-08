@@ -169,11 +169,6 @@ class _RaisingEmbedder:
         yield  # pragma: no cover — make it a generator
 
 
-def _stored_vector_bytes(conn):
-    rows = conn.execute('SELECT rowid, embedding_ref FROM vec_chunks ORDER BY rowid').fetchall()
-    return list(zip((row[0] for row in rows), conn.payloads.read(row[1] for row in rows), strict=True))
-
-
 class RerankerImportPathTests:
     """Reranker module path uses `daecore.<name>`, not bare `<name>`.
 
@@ -242,7 +237,6 @@ class ManagedRerankerTokenizerTests:
         assert 'from transformers' not in src
         assert 'import transformers' not in src
         assert 'from tokenizers import Tokenizer' in src
-
 
 
 class RefreshScopeLabelTests:

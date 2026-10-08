@@ -1238,43 +1238,6 @@ def available() -> bool:
     return artifacts.detect_backend(model_dir) == 'onnx'
 
 
-def resolved_model_identity() -> str | None:
-    """Display identity of the release bundle that would load, if available.
-
-    Reporting surfaces use this owner rather than reconstructing the stamp
-    identity from filenames. Cheap and offline, like ``available()``: never
-    downloads.
-    """
-    if not available():
-        return None
-    model_dir = artifacts.resolve_model_dir()
-    if model_dir is None:  # pragma: no cover - available() already gated this
-        return None
-    # Report the version the staged classifier actually stamps. The declared
-    # classifier_version applies only when classifier-metadata.json ships in
-    # the bundle; otherwise loading falls through to <tag>@<weights-hash>,
-    # where the tag is the stable bundle name — never the revision-addressed
-    # directory name (see `_CLASSIFIER_BUNDLE_TAG`).
-    if artifacts.CLASSIFIER_BUNDLE.classifier_version and any(
-        item.local_path == artifacts.ARTIFACT_METADATA_FILENAME
-        for item in artifacts.CLASSIFIER_BUNDLE.artifacts
-    ):
-        version = artifacts.CLASSIFIER_BUNDLE.classifier_version
-    else:
-        digest = next(
-            (
-                item.local_sha256 for item in artifacts.CLASSIFIER_BUNDLE.artifacts
-                if item.local_path == artifacts.CLASSIFIER_BUNDLE.onnx_file
-            ),
-            None,
-        )
-        version = f'{_CLASSIFIER_BUNDLE_TAG}@{digest[:8]}' if digest else None
-    return (
-        f'{artifacts.CLASSIFIER_BUNDLE.bundle_id} ({version})'
-        if version else str(artifacts.CLASSIFIER_BUNDLE.bundle_id)
-    )
-
-
 _resident_classifiers: dict[ModelRole, tuple[object, FacetClassifier]] = {}
 _resident_classifier_lock = threading.Lock()
 
@@ -1357,6 +1320,5 @@ __all__ = [
     'PREMISE_CHARS',
     'available',
     'load_default',
-    'resolved_model_identity',
     'stamps_from_posteriors',
 ]

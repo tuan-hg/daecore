@@ -4,6 +4,6 @@
 lifecycle and update refusals, routing, the in-process debug mode, and
 continuity telemetry, drives daemon trust, replacement, and spawn through
 `daecore.daemon.process_control`, and then hands stdio to the shared relay
-pump in `daecore.relay`. It lives inside the package so `importlib.resources`
+pump in `daecore.relay_support.transport`. It lives inside the package so `importlib.resources`
 finds it from an installed wheel as well as a source checkout.
 """

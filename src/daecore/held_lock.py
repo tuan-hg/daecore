@@ -10,8 +10,9 @@ This is the primitive behind ``daecore.daemon.update``'s update lock (the
 shipped side-by-side-update primitive), so every other single-writer caller —
 reclassify, native-import consent, watcher state, registry and authority
 transactions, doctor sessions — reuses the platform dance rather than
-re-deriving it. The state reader and the pid probe are the relay's
-(``daecore.relay``), which reads the same lock without importing this module.
+re-deriving it. The state reader and the pid probe live in
+``daecore.relay_support.identity``, which the relay bundles to read the same
+lock without importing this module.
 """
 from __future__ import annotations
 

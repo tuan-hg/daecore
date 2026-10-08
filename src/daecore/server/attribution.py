@@ -25,7 +25,7 @@ import uuid as _uuid_mod
 
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 
-from daecore.memory.records.authoring import MODEL_NAME_MAX, model_name, validate_host_report
+from daecore.memory.records.authoring import model_name, validate_host_report
 from daecore.relay_support.protocol import CWD_META_KEY, EPISODE_META_KEY
 
 CONNECTION_STATE_KEY = 'daecore_episode'
@@ -130,9 +130,6 @@ def _request_meta(ctx) -> dict | None:
     except (AttributeError, ValueError):
         return None
     return meta if isinstance(meta, dict) else None
-
-
-DECLARED_MODEL_MAX_CHARS = MODEL_NAME_MAX
 
 
 class InvalidModelDeclaration(ValueError):

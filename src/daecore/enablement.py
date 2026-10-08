@@ -74,11 +74,6 @@ def user_daecore_home() -> Path:
     return home()
 
 
-def project_daecore_dir(project_root: Path) -> Path:
-    """The workspace's ``.daecore`` directory; the relay's project sentinel lives in it."""
-    return project_sentinel_path(project_root).parent
-
-
 def sentinel_path(scope: Scope, project_root: Path | None = None) -> Path:
     """Path to the disable sentinel for a single scope."""
     if scope == 'user':
@@ -407,7 +402,6 @@ __all__ = [
     'SentinelState',
     'StatusReport',
     'user_daecore_home',
-    'project_daecore_dir',
     'sentinel_path',
     'sentinel_state',
     'sentinel_state_any',

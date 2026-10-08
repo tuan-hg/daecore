@@ -9,7 +9,7 @@ import stat as stat_module
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import ProviderResult
@@ -173,22 +173,6 @@ class DeepWorkPlan:
             raise ValueError("Deep actions cannot expose private absolute paths")
 
 
-class DeepEvidenceProvider(Protocol):
-    provider_id: str
-    provider_version: str
-
-    def plan(self, health: HealthContract) -> DeepWorkPlan: ...
-
-    def observe_deep(
-        self,
-        health: HealthContract,
-        plan: DeepWorkPlan,
-        advance: Callable[[int, str | None], None],
-    ) -> ProviderResult: ...
-
-    def identity_digest(self, health: HealthContract) -> str: ...
-
-
 class DeepProviderAdapter:
     """Bind a feature observer to its explicit Deep estimate and progress."""
 
@@ -250,7 +234,6 @@ class DeepProviderAdapter:
 
 __all__ = [
     "DeepEstimate",
-    "DeepEvidenceProvider",
     "DeepProviderAdapter",
     "DeepWorkPlan",
     "digest_identity",

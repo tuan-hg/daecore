@@ -2,8 +2,8 @@
 
 Root leaf: any package (assurance, storage, server, memory) can take or render
 a timestamp without acquiring a memory-schema dependency. Parsing lives in
-:mod:`daecore.relay`, which validates the same timestamps in control-plane
-records without importing this package.
+:mod:`daecore.relay_support.protocol`, which validates the same timestamps in
+control-plane records without importing this package.
 """
 from __future__ import annotations
 
