@@ -347,17 +347,14 @@ def serving_summary(config=None) -> ServingSummary:
 
     ``config`` is optional because model identities are release-fixed, not
     configuration inputs: a caller that deliberately loads no configuration
-    (one-shot ``status``) gets the same release identities from the schema
-    defaults.
+    (one-shot ``status``) gets the same release identities from their shared
+    owner.
     """
     if config is None:
-        from daecore.config import (
-            DEFAULT_EMBED_MODEL,
-            DEFAULT_RERANKER_MODEL,
-        )
+        from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
 
-        embedder_model = DEFAULT_EMBED_MODEL
-        reranker_model = DEFAULT_RERANKER_MODEL
+        embedder_model = EMBEDDER_MODEL_ID
+        reranker_model = RERANKER_MODEL_ID
     else:
         embedder_model = str(config.embedder_model)
         reranker_model = str(config.reranker_model)

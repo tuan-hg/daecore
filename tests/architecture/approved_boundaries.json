@@ -65,17 +65,6 @@
         ]
       ]
     },
-    "inference": {
-      "owner": "execution profiles",
-      "reason": "Profile resolution is internal to the published profile interface.",
-      "remove_when": "Remove when profile resolution no longer imports that interface.",
-      "groups": [
-        [
-          "daecore.inference.profile",
-          "daecore.inference.profile.resolve"
-        ]
-      ]
-    },
     "memory": {
       "owner": "memory records and operations",
       "reason": "The approved groups remain inside their individual memory layers.",
@@ -286,7 +275,6 @@
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
         "admission",
-        "config",
         "daemon"
       ]
     },

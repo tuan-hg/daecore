@@ -163,46 +163,5 @@ __all__ = [
     "probe_hardware",
     "resolve_auto",
     "resolve_requested",
-    "select_update_target",
     "supported_modes",
 ]
-
-
-def select_update_target(accelerator, profile_record, pre_python):
-    """The profile an update activates, with the mode, source, and reason it records.
-
-    An explicit override may select only a release-registered profile this
-    machine supports (``auto`` re-resolves from hardware). An ordinary update
-    preserves the recorded accelerator and selects this release's models.
-    The persisted record is the authority, never a fresh hardware probe.
-    Without a record the mode the active runtime realizes is adopted once,
-    as an explicit migration, after which the record is authoritative.
-    """
-    from daecore.inference import profile as execution_profile
-    from daecore.inference.hardware import detect_runtime_mode
-
-    if accelerator:
-        resolution = execution_profile.resolve_requested(accelerator)
-        return resolution.profile, accelerator, 'explicit', resolution.reason
-    if profile_record is not None:
-        requested_mode = profile_record.requested_mode
-        requested_source = profile_record.requested_source
-        target_profile = execution_profile.get_profile(
-            profile_record.active_profile,
-        )
-        if target_profile is None:
-            target_profile = execution_profile.profile_for_mode(profile_record.mode)
-            return (
-                target_profile, requested_mode, requested_source,
-                f'{profile_record.active_profile} replaced by '
-                f'{target_profile.profile_id}; kept {profile_record.mode}',
-            )
-        return (
-            target_profile, requested_mode, requested_source,
-            profile_record.selection_reason,
-        )
-    adopted_mode = detect_runtime_mode(pre_python)
-    return (
-        execution_profile.profile_for_mode(adopted_mode), 'auto', 'auto',
-        f'adopted from the active runtime ({adopted_mode})',
-    )
