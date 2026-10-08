@@ -12,6 +12,7 @@ from daecore import term
 from daecore.memory.native_import import NativeImportReport, NativeMemorySource
 from daecore.setup import install
 from daecore.setup.install.types import InstallOptions
+from tests._helpers.install_commands import unreachable_install_commands
 
 
 def options(project):
@@ -21,6 +22,7 @@ def options(project):
         refresh_templates=False,
         project_root=project,
         host=("codex",),
+        commands=unreachable_install_commands(),
         allow_editable_runtime=True,
         confirm_detected=True,
     )

@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.cli import parser as _parser
 from daecore.operations.registry import (
     CLI_ENTRYPOINT_OPERATION_TYPES,

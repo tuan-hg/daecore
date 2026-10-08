@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from daecore.cli import exit_codes
-from daecore.cli.approval import (
+from daecore import exit_codes
+from daecore.approval import (
     ApprovalStatus,
     approve_binary,
     approve_typed_intent,

@@ -272,7 +272,6 @@
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
         "admission",
-        "cli",
         "daemon",
         "doctor",
         "inference",

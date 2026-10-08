@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.cli.parser import _build_command_handlers, build_parser
 from daecore.cli.parser.dispatch import _validate_sync_args
 from daecore.cli.sync_commands import cmd_sync

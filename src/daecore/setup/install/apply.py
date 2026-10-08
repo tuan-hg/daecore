@@ -16,6 +16,7 @@ from daecore.setup.hosts import HOST_INTEGRATIONS
 from daecore.setup.install.types import (
     STEP_NAMES,
     HostActivationReceipt,
+    InstallCommands,
     InstallOptions,
     InstallPlan,
     InstallReadiness,
@@ -192,16 +193,14 @@ def _acceleration_profile_settled(profile_id: str | None) -> bool:
     )
 
 
-def _apply_models_install_plan(plan: RuntimeConfigPlan) -> int:
+def _apply_models_install_plan(plan: RuntimeConfigPlan, commands: InstallCommands) -> int:
     """Prepare the exact approved model ids without reloading configuration."""
     stale = planning._validate_runtime_config_plan(plan)
     if stale:
         term.step('fail', 'runtime config is stale', detail=stale, stream=sys.stderr)
         return 1
-    from daecore.cli.models_commands import cmd_models_prepare
-
     return _safe_call(
-        lambda args: cmd_models_prepare(
+        lambda args: commands.prepare_models(
             args,
             config_override=plan.config,
             connected=True,
@@ -281,7 +280,7 @@ def _apply_workspace_intake_plan(
     if plan.status == 'register' and plan.entry is not None:
         # Registration and stanza authorship are one recoverable intake. The
         # convention-derived policy lands beside the registry entry.
-        from daecore.cli.absorb_commands import perform_workspace_intake
+        from daecore.workspace.intake import perform_workspace_intake
 
         try:
             perform_workspace_intake(
@@ -505,7 +504,6 @@ def _run_refresh(
         term.step('fail', 'approved workspace is no longer registered',
                   detail='rerun install to approve the current workspace', stream=sys.stderr)
         return 1
-    from daecore.cli.retrieval_commands.refresh import cmd_refresh
     # Refresh resolves the workspace through the configuration authority;
     # workspace_root only selects WHICH registered workspace is rebuilt.
     refresh_args = argparse.Namespace(
@@ -526,7 +524,7 @@ def _run_refresh(
     if registry_override is not None:
         refresh_kwargs['registry_override'] = registry_override
     return _safe_call(
-        lambda args: cmd_refresh(args, **refresh_kwargs),
+        lambda args: opts.commands.refresh(args, **refresh_kwargs),
         refresh_args,
     )
 
@@ -540,7 +538,6 @@ def _apply_doctor_install_plan(
     if stale:
         term.step('fail', 'runtime config is stale', detail=stale, stream=sys.stderr)
         return 1
-    from daecore.cli.daemon_commands.doctor import cmd_doctor
     from daecore.doctor.deep import run_deep_doctor
     from daecore.doctor.standard.contracts import DoctorVerdict
     from daecore.operations.contract import Initiator
@@ -582,7 +579,7 @@ def _apply_doctor_install_plan(
         )
         return 1
     return _safe_call(
-        lambda args: cmd_doctor(
+        lambda args: opts.commands.doctor(
             args,
             config_override=config,
             connected=True,
@@ -699,7 +696,7 @@ def _apply_install(plan: InstallPlan, *, flow) -> InstallResult:
         flow.finish('failed', detail='filesystem acknowledgement was not saved')
         return InstallResult(1, steps=tuple(results))
     approved_opts = replace(plan.options, yes=True)
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
 
     def execute_step(name: str) -> StepResult:
         _print_step_header(name)
@@ -714,7 +711,7 @@ def _apply_install(plan: InstallPlan, *, flow) -> InstallResult:
                 # profile is published only after this preparation returns an
                 # accepted ready/degraded verdict; a hard model failure must
                 # not leave a success-shaped profile record behind.
-                rc = _apply_models_install_plan(plan.runtime_config)
+                rc = _apply_models_install_plan(plan.runtime_config, opts.commands)
                 if (
                     plan.accelerator.action not in ('activate', 'unfinished')
                     and rc in (0, exit_codes.PARTIAL)

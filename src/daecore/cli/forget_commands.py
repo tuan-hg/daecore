@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import sys
 
-from daecore import term
-from daecore.cli import exit_codes, machine
+from daecore import exit_codes, term
+from daecore.cli import machine
 from daecore.cli.common import _load_config
 from daecore.evidence_identity import (
     EvidenceIdentityError,

@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.cli.parser.visibility import (
     _is_visible,
     _show_dev_commands,
@@ -53,8 +53,8 @@ class _SuggestiveParser(argparse.ArgumentParser):
 
     def error(self, message):
         # One clean line + help pointer instead of argparse's usage dump.
-        from daecore.cli import help_screens
-        help_screens.render_usage_error(self.prog, message)
+        from daecore.term.verb_help import render_usage_error
+        render_usage_error(self.prog, message)
         self.exit(exit_codes.USAGE)
 
     def _offerable(self, action: argparse._SubParsersAction) -> list[str]:
@@ -78,7 +78,8 @@ class _SuggestiveParser(argparse.ArgumentParser):
         elif isinstance(role, tuple):
             help_screens.render_group_help(role[1], self, stream=file or sys.stdout)
         else:
-            help_screens.restyled_verb_help(self, stream=file or sys.stdout)
+            from daecore.term.verb_help import restyled_verb_help
+            restyled_verb_help(self, stream=file or sys.stdout)
 
 def _render_unknown_choice(prog: str, bad: str, choices: list[str]) -> None:
     """Clean stderr lines for a mistyped command, with a `did you mean` hint."""

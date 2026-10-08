@@ -5,8 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from daecore import term
-from daecore.cli import data, exit_codes
+from daecore import exit_codes, term
+from daecore.cli import data
 from daecore.cli.daemon_commands.key_cache import _PROJECT_KEY_CACHE
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.relay_support.protocol import maintenance_refusal

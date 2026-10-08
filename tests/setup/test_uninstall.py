@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.cli.setup_commands import cmd_uninstall
 from daecore.setup.uninstall import (
     apply_uninstall,
@@ -424,7 +424,7 @@ def test_cmd_uninstall_stops_running_daemon_first(fake_home, monkeypatch):
 def test_cmd_uninstall_prompt_window_change_refuses_before_daemon_stop(
     fake_home, monkeypatch,
 ):
-    from daecore.cli.approval import ApprovalDecision, ApprovalStatus
+    from daecore.approval import ApprovalDecision, ApprovalStatus
 
     paths = _seed_install(fake_home)
     mcp = paths['claude_mcp']
@@ -435,7 +435,7 @@ def test_cmd_uninstall_prompt_window_change_refuses_before_daemon_stop(
         mcp.write_text(json.dumps(doc), encoding='utf-8')
         return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
 
-    monkeypatch.setattr('daecore.cli.approval.approve_binary', approve)
+    monkeypatch.setattr('daecore.approval.approve_binary', approve)
 
     def _boom():
         raise AssertionError('stale-plan refusal must precede daemon stop')
@@ -453,7 +453,7 @@ def test_cmd_uninstall_prompt_window_change_refuses_before_daemon_stop(
 def test_cmd_uninstall_home_swap_refuses_before_daemon_stop_or_host_unwiring(
     fake_home, monkeypatch,
 ):
-    from daecore.cli.approval import ApprovalDecision, ApprovalStatus
+    from daecore.approval import ApprovalDecision, ApprovalStatus
 
     paths = _seed_install(fake_home)
     system_home = fake_home / '.daecore'
@@ -465,7 +465,7 @@ def test_cmd_uninstall_home_swap_refuses_before_daemon_stop_or_host_unwiring(
         (system_home / 'operator-owned.txt').write_text('keep', encoding='utf-8')
         return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
 
-    monkeypatch.setattr('daecore.cli.approval.approve_binary', approve)
+    monkeypatch.setattr('daecore.approval.approve_binary', approve)
     stopped: list[bool] = []
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: (stopped.append(True), True)[1])
@@ -558,7 +558,7 @@ def test_cmd_uninstall_purge_declined_keeps_home(fake_home, monkeypatch):
     _seed_install(fake_home)
     _never_stop_daemon(monkeypatch)
     monkeypatch.setattr(
-        'daecore.cli.approval.sys.stdin', SimpleNamespace(isatty=lambda: True),
+        'daecore.approval.sys.stdin', SimpleNamespace(isatty=lambda: True),
     )
     monkeypatch.setattr('daecore.term.typed_confirm', lambda *a, **kw: False)
 
@@ -572,7 +572,7 @@ def test_cmd_uninstall_purge_confirmed_wipes_home(fake_home, monkeypatch):
     _seed_install(fake_home)
     _never_stop_daemon(monkeypatch)
     monkeypatch.setattr(
-        'daecore.cli.approval.sys.stdin', SimpleNamespace(isatty=lambda: True),
+        'daecore.approval.sys.stdin', SimpleNamespace(isatty=lambda: True),
     )
     monkeypatch.setattr('daecore.term.typed_confirm', lambda *a, **kw: True)
 
@@ -609,7 +609,7 @@ def test_cmd_uninstall_confirm_purge_alone_refuses_noninteractive(
 ):
     _seed_install(fake_home)
     monkeypatch.setattr(
-        'daecore.cli.approval.sys.stdin', SimpleNamespace(isatty=lambda: False),
+        'daecore.approval.sys.stdin', SimpleNamespace(isatty=lambda: False),
     )
 
     def _boom():

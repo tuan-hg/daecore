@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import sys
 
-from daecore import term
-from daecore.cli import exit_codes
+from daecore import exit_codes, term
 from daecore.paths import home
 from daecore.storage.janitor import execute_prune, plan_prune
 

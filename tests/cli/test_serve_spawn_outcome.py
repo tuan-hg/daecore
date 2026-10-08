@@ -8,8 +8,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from daecore import lifecycle_gate
-from daecore.cli import daemon_commands, exit_codes
+from daecore import exit_codes, lifecycle_gate
+from daecore.cli import daemon_commands
 from daecore.daemon import automatic_recovery, spawn_guard, uninstall_transaction
 from daecore.relay_support import identity, startup
 

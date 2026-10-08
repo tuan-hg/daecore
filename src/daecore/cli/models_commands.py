@@ -12,7 +12,7 @@ import sys
 import time
 from contextlib import nullcontext
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.term import format_transfer_bytes
 
 

@@ -4,8 +4,8 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-from daecore import term
-from daecore.cli import exit_codes, machine
+from daecore import exit_codes, term
+from daecore.cli import machine
 from daecore.sync.result import (
     SYNC_RESULT_SCHEMA_VERSION,
     LaneResult,
@@ -606,7 +606,7 @@ def _disconnect_result(args) -> SyncResult:
 
 
 def _approve_plan(args, *, title: str, detail: str, prompt: str) -> bool:
-    from daecore.cli.approval import approve_binary
+    from daecore.approval import approve_binary
 
     if bool(getattr(args, 'json', False)) and not bool(getattr(args, 'yes', False)):
         return False

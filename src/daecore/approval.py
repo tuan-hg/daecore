@@ -12,8 +12,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TextIO
 
-from daecore import term
-from daecore.cli import exit_codes
+from daecore import exit_codes, term
 
 
 class ApprovalStatus(str, Enum):

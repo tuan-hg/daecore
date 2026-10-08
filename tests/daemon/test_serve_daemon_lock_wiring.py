@@ -46,8 +46,8 @@ class CmdServeLockWiringTests:
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
+        from daecore import exit_codes
         from daecore.cli import daemon_commands as cli_daemon
-        from daecore.cli import exit_codes
         from daecore.inference.model import assets
         from daecore.server import transport as srv_mod
 
@@ -79,8 +79,8 @@ class CmdServeLockWiringTests:
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
+        from daecore import exit_codes
         from daecore.cli import daemon_commands as cli_daemon
-        from daecore.cli import exit_codes
         from daecore.config import load_authority_document, write_runtime_config_stamp
         from daecore.server import transport as srv_mod
         from daecore.workspace.registry import WorkspaceEntry, register_workspace

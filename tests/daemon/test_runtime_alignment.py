@@ -11,7 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 import daecore
-from daecore.cli import daemon_commands, exit_codes
+from daecore import exit_codes
+from daecore.cli import daemon_commands
 from daecore.daemon import identity, process_control, spawn_guard, uninstall_transaction
 from daecore.relay_support import identity as relay_identity
 from daecore.relay_support import startup

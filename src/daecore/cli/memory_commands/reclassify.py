@@ -21,8 +21,8 @@ def _emit_error(message: str, *, code: str, json_mode: bool, **details) -> None:
 
 def cmd_reclassify(args) -> int:
     """Preview or resume one classifier obligation owned by memory."""
-    from daecore import term
-    from daecore.cli import exit_codes, machine
+    from daecore import exit_codes, term
+    from daecore.cli import machine
     from daecore.cli.common import _load_config
     from daecore.memory.reclassification import (
         classifier_transition_payload,

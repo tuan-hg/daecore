@@ -1,15 +1,14 @@
 """Exit-code contract lint gate (canon § 8).
 
 Every CLI command handler's exit code — the value argparse propagates to
-``sys.exit`` — must come from the ``daecore.cli.exit_codes`` vocabulary, not an
+``sys.exit`` — must come from the ``daecore.exit_codes`` vocabulary, not an
 integer literal, so the machine contract has one auditable spelling of "success
 / failed / usage / drift / interrupted". The AST walk flags a
 ``return <int-literal>`` inside a handler (``cmd_*`` / ``_cmd_*``, ``main``,
 ``_dispatch``) and any ``sys.exit(<int>)`` / ``raise SystemExit(<int>)``.
 Helpers returning incidental integers are not handlers and are left alone.
 The scan is recursive: most command owners live in subpackages now, and a
-top-level glob left all of them unchecked. Exemptions are keyed by path
-relative to the CLI package so two same-named files cannot exempt each other.
+top-level glob left all of them unchecked.
 """
 from __future__ import annotations
 
@@ -17,7 +16,6 @@ import ast
 from pathlib import Path
 
 _CLI_DIR = Path(__file__).resolve().parents[2] / 'src' / 'daecore' / 'cli'
-_EXEMPT_FILES = {'exit_codes.py'}
 
 
 def _is_handler(name: str) -> bool:
@@ -60,15 +58,13 @@ def test_no_integer_exit_code_literals_in_cli_handlers():
     all_offenders: list[str] = []
     scanned = 0
     for path in sorted(_CLI_DIR.rglob('*.py')):
-        if path.relative_to(_CLI_DIR).as_posix() in _EXEMPT_FILES:
-            continue
         scanned += 1
         all_offenders.extend(_scan_module(path))
     # A glob that stops matching would pass this gate by scanning nothing.
     assert scanned > 40, f'exit-code scan reached only {scanned} CLI modules'
     assert not all_offenders, (
         'Exit-code literals in CLI handlers — replace each with the matching '
-        'daecore.cli.exit_codes symbol AT THE SAME VALUE '
+        'daecore.exit_codes symbol AT THE SAME VALUE '
         '(0=OK, 1=FAILED, 2=USAGE, 3=DRIFT, 130=INTERRUPTED):\n  '
         + '\n  '.join(all_offenders)
     )

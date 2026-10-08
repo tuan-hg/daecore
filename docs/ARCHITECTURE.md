@@ -294,6 +294,7 @@ root leaves   relay_support · paths · envconf · classifier_facets · cpu_capa
               · model_ids · source_identity · sqlite_identity · time_utils · term · _version
               · _branding · schema_versions · _durable_file
               · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock · ignore_policy
+              · exit_codes
               (import nothing but other leaves, at module load or at call time.
               `relay_support` holds the stdlib-only modules the standalone
               relay `daecore/relay.py` is generated from
@@ -310,7 +311,9 @@ root leaves   relay_support · paths · envconf · classifier_facets · cpu_capa
               `chunk_identity` owns the chunk and passage identity hashes over
               `evidence_identity`'s grammar. `ignore_policy` owns the gitignore-style
               pattern grammar that configuration, admission, builds and the
-              watcher share. The cross-process locks every
+              watcher share. `exit_codes` is the one exit-code vocabulary that
+              commands and the install flow they compose return; the shared
+              verb parser in `term` imports it. The cross-process locks every
               package shares sit at the root: the exclusive and daemon locks,
               the held-handle lock, the lifecycle gate and the path lock)
 
@@ -325,6 +328,9 @@ root helpers  _atomic_file · subprocesses · corpus_pause
               corpus_pause ─→ _atomic_file
               (shared durable corpus pauses; serving, publication and
               assurance read the same state independently)
+              approval ─→ term, exit_codes
+              (one approval question over a resolved plan; commands and the
+              install flow import it at call time)
 
 file lifetime work                    (shared disposable files and publication)
               backup · daemon · inference · setup · storage ─→ work
@@ -408,12 +414,9 @@ operator      doctor ─→ assurance, backup
                                         executables through the installer's
                                         pip helper)
               setup                     (host wiring and template ownership;
-                                        its shell borrows the CLI's designed-
-                                        verb parser and data rendering at call
-                                        time only — the reverse edge is
-                                        recorded in the function-local ratchet,
-                                        never admitted at module level, so the
-                                        cli → setup direction stays acyclic)
+                                        install runs the model, refresh and
+                                        Doctor steps the CLI hands it, so
+                                        setup never imports the CLI)
               setup ─→ security         (uninstall verifies key custody before
                                         removing canonical state and keys)
               setup ─→ storage          (the install preflight uses storage's

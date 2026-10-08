@@ -4,8 +4,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from daecore import term
-from daecore.cli import data, exit_codes
+from daecore import exit_codes, term
+from daecore.cli import data
 
 
 def _usage(message: str, *, machine_mode: bool, mode: str) -> int:

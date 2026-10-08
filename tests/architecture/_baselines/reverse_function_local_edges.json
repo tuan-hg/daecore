@@ -83,12 +83,5 @@
  ],
  "operations->transfer": [
   "operations/recovery.py"
- ],
- "setup->cli": [
-  "setup/cli.py",
-  "setup/install/__init__.py",
-  "setup/install/apply.py",
-  "setup/install/planning.py",
-  "setup/install/readiness.py"
  ]
 }

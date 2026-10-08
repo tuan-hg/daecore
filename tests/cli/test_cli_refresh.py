@@ -242,7 +242,7 @@ def test_refresh_receipt_explains_reused_and_new_vectors_without_debug_syntax(ca
 
 
 def test_refresh_cold_requires_all_before_workspace_resolution(monkeypatch, capsys):
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
 
     monkeypatch.setattr(
         retrieval,
@@ -465,7 +465,7 @@ def test_refresh_cold_usage_error_precedes_autonomous_drift_capture(
     monkeypatch,
     capsys,
 ):
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.cli import parser as cli_parser
 
     monkeypatch.setattr(
@@ -627,7 +627,7 @@ def test_refresh_reports_partial_when_memory_projection_is_incomplete(
     tmp_path,
     capsys,
 ):
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.retrieval.build import global_build
 
     other = tmp_path / "other-repo"
@@ -709,7 +709,7 @@ def test_refresh_all_completes_an_interrupted_publication_instead_of_rebuilding(
     # The crash-after-flip contract at the operator surface: the served
     # generation is already fresher than the one it replaced, so refresh
     # FINISHES its publication rather than paying for a whole new build.
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.retrieval.build import publication as build_publication
     from daecore.retrieval.build.reconcile import PublicationOutcome
 
@@ -746,7 +746,7 @@ def test_refresh_all_is_non_success_when_the_publication_cannot_be_completed(
 ):
     # Recovery that does not converge still leaves the generation SERVED; the
     # only thing withheld is the success claim.
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.retrieval.build import publication as build_publication
     from daecore.retrieval.build.reconcile import PublicationOutcome
 
@@ -778,7 +778,7 @@ def test_refresh_all_rebuilds_normally_when_no_publication_was_interrupted(
 ):
     # `None` is the "nothing to complete" signal; a healthy home must still get
     # the rebuild it asked for.
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.retrieval.build import global_build
     from daecore.retrieval.build import publication as build_publication
 
@@ -807,7 +807,7 @@ def test_refresh_all_rebuilds_normally_when_no_publication_was_interrupted(
 def test_refresh_all_cold_skips_publication_resume_and_forwards_cold(
     monkeypatch, tmp_path,
 ):
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.retrieval.build import global_build
     from daecore.retrieval.build import publication as build_publication
 
@@ -850,7 +850,7 @@ def test_refresh_reports_non_success_when_publication_did_not_complete(
     # A build whose post-flip completion was withheld published a generation
     # that IS being served -- reporting exit 0 would tell CI the index is
     # attested current when nothing proved it.
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.retrieval.build import global_build
     from daecore.retrieval.build import publication as build_publication
 
@@ -888,7 +888,7 @@ def test_scoped_refresh_never_probes_for_an_interrupted_publication(
     # The recovery path belongs to the whole-index build alone: scoped and
     # delta updates never attest a publication, so probing there would attach
     # completion semantics to a build that cannot earn them.
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.retrieval.build import global_build
     from daecore.retrieval.build import publication as build_publication
 
@@ -1063,7 +1063,7 @@ def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
 def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
     monkeypatch, tmp_path_factory, capsys, generation_publication_authority,
 ):
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from tests._helpers.model_stubs import model_free_release_stack
 
     # Excluding an unavailable root is reported as partial completion while
@@ -1214,7 +1214,7 @@ def test_cmd_refresh_reports_partial_when_restart_fails(monkeypatch, tmp_path, c
     monkeypatch.setattr(restart_commands, "cmd_restart", _boom)
 
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False))
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
 
     assert rc == exit_codes.FAILED
 
@@ -1350,7 +1350,7 @@ def _refresh_with_config(tmp_path, *, cold: bool = False) -> int:
 def test_a_pending_profile_transition_blocks_refresh_and_points_at_update(tmp_path, capsys, cold):
     # No refresh, a cold rebuild included, builds over an interrupted update's transition; the update
     # converges it.
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.inference import profile
 
     profile.invalidate_cache()
@@ -1373,7 +1373,7 @@ def test_a_pending_profile_transition_blocks_refresh_and_points_at_update(tmp_pa
 
 @pytest.mark.parametrize('cold', [False, True], ids=['refresh', 'cold-rebuild'])
 def test_unreadable_profile_state_blocks_refresh(tmp_path, capsys, cold):
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.inference import profile
 
     profile.state_path().parent.mkdir(parents=True, exist_ok=True)

@@ -11,6 +11,7 @@ from daecore import term
 from daecore.paths import home
 from daecore.setup import install
 from daecore.setup.install.types import InstallOptions, InstallPreparationError
+from tests._helpers.install_commands import unreachable_install_commands
 
 
 def prepare(project):
@@ -22,6 +23,7 @@ def prepare(project):
                 refresh_templates=False,
                 project_root=project,
                 host=("codex",),
+                commands=unreachable_install_commands(),
                 allow_editable_runtime=True,
             ),
             flow=flow,
@@ -130,6 +132,7 @@ def test_cli_refuses_plaintext_before_applying_the_plan(install_project, capsys)
                 refresh_templates=False,
                 project_root=install_project,
                 host=("codex",),
+                commands=unreachable_install_commands(),
             )
         )
         == 1

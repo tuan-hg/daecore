@@ -10,6 +10,7 @@ import pytest
 from daecore import term
 from daecore.setup import install
 from daecore.setup.install.types import InstallOptions, InstallPreparationError
+from tests._helpers.install_commands import unreachable_install_commands
 
 
 def prepare(project):
@@ -21,6 +22,7 @@ def prepare(project):
                 refresh_templates=False,
                 project_root=project,
                 host=("codex",),
+                commands=unreachable_install_commands(),
                 allow_editable_runtime=True,
                 accelerator="cpu",
             ),

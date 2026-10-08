@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.inference.model.cache import CacheCollectionReport
 
 _CONFIG = SimpleNamespace(

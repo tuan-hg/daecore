@@ -212,7 +212,7 @@ def _print_install_plan(plan: InstallPlan) -> None:
 
 def _approve_install_plan(plan: InstallPlan) -> tuple[bool, int]:
     """Approve the frozen install intent; source selection has already occurred."""
-    from daecore.cli.approval import ApprovalStatus, approve_binary
+    from daecore.approval import ApprovalStatus, approve_binary
 
     decision = approve_binary(
         prompt='Apply this resolved install plan?',
@@ -496,9 +496,9 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     declared_config = None
     from daecore.admission.cascade import classify_workspace
     from daecore.admission.prototypes import admission_bands
-    from daecore.cli.absorb_commands import prospective_workspace_policy
     from daecore.config import load_authority
     from daecore.storage.index.model_policy import EMBED_MODEL
+    from daecore.workspace.intake import prospective_workspace_policy
 
     try:
         policy = prospective_workspace_policy(
@@ -523,7 +523,7 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
         )
     indexable = bool(report.admitted)
     new_entry = entry()
-    from daecore.cli.absorb_commands import preview_workspace_intake
+    from daecore.workspace.intake import preview_workspace_intake
     from daecore.workspace.registry import project_registry_with_entry
 
     projected_registry, new_entry = project_registry_with_entry(existing, new_entry)

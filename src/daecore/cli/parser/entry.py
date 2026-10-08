@@ -188,7 +188,7 @@ def main():
     argparse usage errors (2) and verb return codes own their meaning.
     """
     import daecore.cli.parser as _pkg
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     debug = _debug_enabled()
     _traceback_flags = ('--traceback', '--debug')
     if any(flag in sys.argv[1:] for flag in _traceback_flags):

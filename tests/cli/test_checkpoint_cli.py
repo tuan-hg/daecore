@@ -7,9 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore import exit_codes
 from daecore.backup.checkpoint.contracts import CheckpointRestoreResult, CheckpointResult
 from daecore.backup.core import BackupRestoreError
-from daecore.cli import backup_commands, exit_codes
+from daecore.cli import backup_commands
 
 PLAN_LINES = ["checkpoint: <path>", "contains: stores=1, records=2"]
 
@@ -199,8 +200,8 @@ def test_cmd_restore_replaces_canonical_state_then_rebuilds_derived_index(
 
 def test_restore_declined_at_the_prompt_replaces_nothing(monkeypatch, tmp_path, capsys):
     """The approval is the only gate on a complete replacement, so it must hold."""
+    from daecore import approval
     from daecore.backup.checkpoint.verify import CheckpointInUse, checkpoint_access
-    from daecore.cli import approval
 
     restored: list[object] = []
     _engine_stub(

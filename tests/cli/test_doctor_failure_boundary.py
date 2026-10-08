@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 from argparse import Namespace
 
-from daecore.cli import daemon_commands, exit_codes
+from daecore import exit_codes
+from daecore.cli import daemon_commands
 
 
 def test_command_failure_emits_an_uncompleted_schema_four_report(

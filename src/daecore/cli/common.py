@@ -111,8 +111,7 @@ def render_reference_refusal(exc: Exception, *, command: str) -> int:
     """
     import sys
 
-    from daecore import term
-    from daecore.cli import exit_codes
+    from daecore import exit_codes, term
     from daecore.evidence_identity import AmbiguousEvidenceReference
 
     if isinstance(exc, AmbiguousEvidenceReference):

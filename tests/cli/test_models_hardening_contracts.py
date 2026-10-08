@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.cli import parser as cli_parser
 from tests.cli.test_cli_disabled_gate import _run
 

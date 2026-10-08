@@ -4,14 +4,14 @@ from __future__ import annotations
 import json
 import sys
 
-from daecore import term
+from daecore import exit_codes, term
 from daecore.assurance.access import AssuranceAuthorityError, open_assurance_authority
 from daecore.assurance.reporting import (
     ASSURANCE_REPORT_SCHEMA_VERSION,
     build_audit_report,
     build_monitoring_report,
 )
-from daecore.cli import data, exit_codes
+from daecore.cli import data
 
 
 def cmd_audit(args) -> int:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -142,6 +143,7 @@ def test_cli_reports_recovery_of_an_earlier_uncommitted_uninstall_before_new_ins
             refresh_templates=False,
             project_root=install_project,
             host=("codex",),
+            commands=install_commands["commands"],
             allow_editable_runtime=True,
             accelerator="cpu",
         )
@@ -172,14 +174,17 @@ def test_orphan_marker_is_released_only_after_verified_readiness_and_successful_
         return real_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", unlink)
+    commands = install_commands["commands"]
     if fault == "changed":
 
         def doctor(*_a, **_kw):
             assert write_orphaned_manifest(version="changed", record_count=2)[0]
             return 0
 
-        monkeypatch.setattr("daecore.cli.daemon_commands.doctor.cmd_doctor", doctor)
-    _, result = apply_install_plan(skip=frozenset({"doctor"}) if fault == "skip" else frozenset())
+        commands = replace(commands, doctor=doctor)
+    _, result = apply_install_plan(
+        skip=frozenset({"doctor"}) if fault == "skip" else frozenset(), commands=commands,
+    )
     assert result.exit_code == {"none": 0, "skip": 4, "sharing": 1, "changed": 1}[fault], (
         result.readiness
     )

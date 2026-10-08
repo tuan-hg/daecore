@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from daecore.cli import daemon_commands, exit_codes
+from daecore import exit_codes
+from daecore.cli import daemon_commands
 from daecore.doctor.standard.contracts import DoctorVerdict
 
 

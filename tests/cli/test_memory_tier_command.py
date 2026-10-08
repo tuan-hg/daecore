@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.cli.memory_commands.verbs import cmd_memory_tier
 from daecore.memory.records.lifecycle import TierMode
 from tests._helpers.evidence_ids import corp_ref, imp_ref

@@ -12,8 +12,8 @@ import os
 import sys
 from pathlib import Path
 
-from daecore import term
-from daecore.cli import data, exit_codes
+from daecore import exit_codes, term
+from daecore.cli import data
 from daecore.cli.common import _load_config
 from daecore.transfer.contracts import ReceiveRequest, TransferOutcome, render_fingerprint
 from daecore.transfer.receiver import TransferPresentation, receive_continuity
@@ -193,7 +193,7 @@ def _fingerprint_lines(label: str, digest: str, stream) -> None:
 
 
 def cmd_export(args) -> int:
-    from daecore.cli.approval import ApprovalStatus, approve_binary
+    from daecore.approval import ApprovalStatus, approve_binary
 
     config = _load_config(args)
     receive_file = Path(args.receive_file)
@@ -252,7 +252,7 @@ def cmd_export(args) -> int:
 
 
 def cmd_import(args) -> int:
-    from daecore.cli.approval import ApprovalStatus, approve_binary
+    from daecore.approval import ApprovalStatus, approve_binary
 
     config = _load_config(args)
     receive_file = Path(args.receive_file)

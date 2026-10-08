@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import sys
 
-from daecore import term
-from daecore.cli import data, exit_codes
+from daecore import exit_codes, term
+from daecore.cli import data
 from daecore.cli.memory_commands.common import (
     _lifecycle_label,
     _memory_store,

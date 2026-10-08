@@ -15,8 +15,8 @@ Screens:
 - **root help** — ``daecore --help``: the full grouped reference.
 - **group help** — ``daecore <group> --help`` and bare ``daecore <group>``:
   member rows for one noun group; the bare form exits 2.
-- **usage error** — one ``✗`` line plus a dim help pointer (exit 2 owned by
-  the caller).
+- **usage error** — rendered by :mod:`daecore.term.verb_help`, which every
+  verb parser shares.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import argparse
 import sys
 import textwrap
 
-from daecore.cli import exit_codes
+from daecore.term.verb_help import heading
 
 _TAGLINE = 'local context infrastructure for AI agents'
 
@@ -55,27 +55,6 @@ _FRONT_DOOR_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 _INDENT = '  '
-
-
-class DesignedVerbParser(argparse.ArgumentParser):
-    """Standalone verb parser using the shared help and usage-error chrome.
-
-    Setup and install own their argument surfaces outside the root parser, but
-    operators should not see a different visual system at that delegation seam.
-    """
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        # Python 3.14's argparse colours its own help wherever the terminal
-        # allows; this parser's chrome comes from restyled_verb_help alone.
-        self.color = False
-
-    def error(self, message):
-        render_usage_error(self.prog, message)
-        self.exit(exit_codes.USAGE)
-
-    def print_help(self, file=None):
-        restyled_verb_help(self, stream=file or sys.stdout)
 
 
 def _command_help_map(parser: argparse.ArgumentParser) -> dict[str, str]:
@@ -130,11 +109,6 @@ def _rows(names, help_map, *, stream, accent=False) -> list[str]:
     return lines
 
 
-def _heading(text: str, *, stream) -> str:
-    from daecore import term
-    return term.style(text, 'dim', stream=stream)
-
-
 def render_front_door(parser: argparse.ArgumentParser, *, stream=None) -> None:
     """The bare-``daecore`` TTY screen. The caller exits 2."""
     from daecore import __version__ as version
@@ -149,7 +123,7 @@ def render_front_door(parser: argparse.ArgumentParser, *, stream=None) -> None:
     for title, names in _FRONT_DOOR_SECTIONS:
         rows = _rows(names, help_map, stream=s)
         if rows:
-            s.write('\n' + _heading(title, stream=s) + '\n')
+            s.write('\n' + heading(title, stream=s) + '\n')
             s.write('\n'.join(rows) + '\n')
     s.write(
         '\n' + term.style("'daecore --help' lists all commands", 'dim', stream=s) + '\n'
@@ -177,7 +151,7 @@ def render_root_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
     for title, names in _ROOT_SECTIONS:
         rows = _rows(names, help_map, stream=s)
         if rows:
-            s.write('\n' + _heading(title, stream=s) + '\n')
+            s.write('\n' + heading(title, stream=s) + '\n')
             s.write('\n'.join(rows) + '\n')
         placed.update(names)
     groups = [g for g in _GROUP_ORDER if g in help_map]
@@ -187,13 +161,13 @@ def render_root_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
     if strays:
         s.write('\n'.join(_rows(sorted(strays), help_map, stream=s)) + '\n')
     if groups:
-        s.write('\n' + _heading(_GROUP_SECTION, stream=s) + '\n')
+        s.write('\n' + heading(_GROUP_SECTION, stream=s) + '\n')
         s.write('\n'.join(_rows(groups, help_map, stream=s, accent=True)) + '\n')
         s.write(
             _INDENT
             + term.style("more via 'daecore <group> --help'", 'dim', stream=s) + '\n'
         )
-    s.write('\n' + _heading('options', stream=s) + '\n')
+    s.write('\n' + heading('options', stream=s) + '\n')
     options = (
         ('--version', 'print the active version'),
         ('--debug', 'full tracebacks on unexpected errors'),
@@ -233,33 +207,4 @@ def render_group_help(
             f"'daecore {group} <subcommand> --help' for details", 'dim', stream=s,
         ) + '\n'
     )
-    s.flush()
-
-
-def render_usage_error(prog: str, message: str, *, stream=None) -> None:
-    """The usage-error shape: one ``✗`` line + a dim help pointer (exit 2)."""
-    from daecore import term
-    s = stream or sys.stderr
-    term.step('fail', message, stream=s)
-    s.write(
-        _INDENT + _INDENT
-        + term.style(f"see '{prog} --help'", 'dim', stream=s) + '\n'
-    )
-    s.flush()
-
-
-def restyled_verb_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
-    """Verb-level help: argparse's layout with section headings dimmed.
-
-    Verb screens keep argparse's option formatting (it is already an aligned
-    name column); only the chrome is restyled so every help path shares the
-    register. The usage brace-wall is gone parser-wide via the subcommand
-    metavar.
-    """
-    s = stream or sys.stdout
-    for line in parser.format_help().splitlines():
-        if line and not line[0].isspace() and line.rstrip().endswith(':'):
-            s.write(_heading(line.rstrip().removesuffix(':'), stream=s) + '\n')
-        else:
-            s.write(line + '\n')
     s.flush()

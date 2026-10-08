@@ -14,8 +14,7 @@ from __future__ import annotations
 
 import sys
 
-from daecore import term
-from daecore.cli import exit_codes
+from daecore import exit_codes, term
 
 #: Wait budget for the port going down after termination could not be
 #: confirmed. A host slow enough to lose the process-exit race is slow enough

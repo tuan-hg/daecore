@@ -610,7 +610,7 @@ class CmdUpdateFlowTests:
         assert 'used existing daecore-9.9.9' in output.getvalue()
 
     def test_failed_transition_names_the_activation_failure_without_a_receipt(self):
-        from daecore.cli import exit_codes
+        from daecore import exit_codes
 
         stderr = io.StringIO()
         with mock.patch.object(up.sys, 'stderr', stderr):
@@ -626,7 +626,7 @@ class CmdUpdateFlowTests:
         assert calls == []
 
     def test_failed_restored_transition_writes_no_update_state(self):
-        from daecore.cli import exit_codes
+        from daecore import exit_codes
 
         rc, calls = self._run_full(status='failed-restored')
 
@@ -637,7 +637,7 @@ class CmdUpdateFlowTests:
         assert calls == []
 
     def test_restoration_failure_is_not_rendered_as_an_ordinary_failure(self):
-        from daecore.cli import exit_codes
+        from daecore import exit_codes
 
         stderr = io.StringIO()
         with mock.patch.object(up.sys, 'stderr', stderr):
@@ -654,7 +654,7 @@ class CmdUpdateFlowTests:
 
 
     def test_refused_downgrade_names_the_older_candidate(self):
-        from daecore.cli import exit_codes
+        from daecore import exit_codes
 
         stderr = io.StringIO()
         with mock.patch.object(up.sys, 'stderr', stderr):
@@ -667,7 +667,7 @@ class CmdUpdateFlowTests:
         assert self._marker_writes == 0
 
     def test_refused_state_reports_an_activation_refusal(self):
-        from daecore.cli import exit_codes
+        from daecore import exit_codes
 
         stderr = io.StringIO()
         with mock.patch.object(up.sys, 'stderr', stderr):
@@ -684,7 +684,7 @@ class CmdUpdateFlowTests:
         rendered failure line: the adapter forwards the owner's own decision
         payload verbatim so a host can act on it.
         """
-        from daecore.cli import exit_codes
+        from daecore import exit_codes
 
         stderr = io.StringIO()
         with mock.patch.object(up.sys, 'stderr', stderr):
@@ -839,7 +839,7 @@ class CmdUpdateFlowTests:
         assert released
 
     def test_update_lock_contention_refuses_before_currency(self):
-        from daecore.cli import exit_codes
+        from daecore import exit_codes
 
         result = self._run_locked(update_lock=None)
 
@@ -965,7 +965,7 @@ class CmdUpdateFlowTests:
         assert len(calls) == 1, calls   # the setup refresh only — no install pipeline
 
     def test_current_runtime_artifact_publication_controls_the_update_verdict(self, subtests):
-        from daecore.cli import exit_codes
+        from daecore import exit_codes
 
         for artifact in ('relay', 'launcher'):
             for assessed in (True, False):
@@ -1076,7 +1076,7 @@ class CmdUpdateFlowTests:
         assert converge.call_args.kwargs['update_lock'] is not None
 
     def test_current_code_fails_when_global_data_plan_is_unreadable(self):
-        from daecore.cli import exit_codes
+        from daecore import exit_codes
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \

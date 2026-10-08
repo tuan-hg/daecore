@@ -10,6 +10,7 @@ import pytest
 
 from daecore.setup.install import types as install_types
 from daecore.storage import database
+from tests._helpers.install_commands import unreachable_install_commands
 
 
 def _register_root(root, workspace_id=None, *, name=None):
@@ -143,7 +144,7 @@ class CliParserTests:
             "run_install",
             lambda _opts: pytest.fail("usage refusal must precede install planning"),
         )
-        assert install.main(["--yes"]) == 2
+        assert install.main(["--yes"], commands=unreachable_install_commands()) == 2
         assert "--host detected" in capsys.readouterr().err
 
 
@@ -170,6 +171,7 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=("detected",),
+            commands=unreachable_install_commands(),
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
@@ -222,6 +224,7 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=("codex",),
+            commands=unreachable_install_commands(),
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
@@ -260,6 +263,7 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=("detected",),
+            commands=unreachable_install_commands(),
             allow_editable_runtime=True,
             force_virtualized_fs=True,
             confirm_detected=True,
@@ -316,6 +320,7 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=("detected",),
+            commands=unreachable_install_commands(),
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
@@ -368,6 +373,7 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=("detected",),
+            commands=unreachable_install_commands(),
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
@@ -418,6 +424,7 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=("claude",),
+            commands=unreachable_install_commands(),
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
@@ -456,6 +463,7 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=("detected",),
+            commands=unreachable_install_commands(),
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
@@ -627,6 +635,7 @@ class FsVirtualizationInstallTests:
             refresh_templates=False,
             project_root=project,
             host=("detected",),
+            commands=unreachable_install_commands(),
             allow_editable_runtime=False,
             force_virtualized_fs=force,
         )
@@ -786,7 +795,7 @@ def test_interactive_install_closes_with_one_wordmark(monkeypatch, tmp_path):
 
     monkeypatch.setattr(install, "_run_install", apply)
     opts = install_types.InstallOptions(
-        skip=frozenset(), yes=True, refresh_templates=False, project_root=tmp_path, host=()
+        skip=frozenset(), yes=True, refresh_templates=False, project_root=tmp_path, host=(), commands=unreachable_install_commands()
     )
     assert install.run_install(opts) == 0
     rendered = output.getvalue()

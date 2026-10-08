@@ -6,8 +6,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import envconf, term
-from daecore.cli import exit_codes
+from daecore import envconf, exit_codes, term
 
 _LIFECYCLE_STATUS = {
     'created': 'ok',

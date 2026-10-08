@@ -17,8 +17,8 @@ import pytest
 
 import daecore.reconcile as reconcile_mod
 from daecore import __version__ as runtime_version
+from daecore import exit_codes
 from daecore.cli import drift_commands as rc
-from daecore.cli import exit_codes
 from daecore.reconcile import ReconcileRule
 
 

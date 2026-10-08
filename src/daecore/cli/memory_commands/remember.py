@@ -6,8 +6,8 @@ import sys
 from dataclasses import replace
 from typing import TextIO
 
-from daecore import term
-from daecore.cli import exit_codes, machine
+from daecore import exit_codes, term
+from daecore.cli import machine
 from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.remember import (
     ClassificationState,

@@ -33,7 +33,7 @@ def test_retired_doctor_repair_flags_are_unparseable(flag) -> None:
 
 
 def test_deep_command_routes_machine_output_without_repair_controls(monkeypatch) -> None:
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.cli.daemon_commands.doctor import cmd_doctor
     from daecore.doctor.standard.contracts import DoctorVerdict
 
@@ -58,7 +58,7 @@ def test_deep_command_routes_machine_output_without_repair_controls(monkeypatch)
 
 
 def test_deep_failure_reports_real_elapsed_time(monkeypatch, capsys) -> None:
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.cli.daemon_commands.doctor import cmd_doctor
 
     monkeypatch.setattr(

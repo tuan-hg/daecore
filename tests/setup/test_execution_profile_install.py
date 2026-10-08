@@ -15,6 +15,7 @@ from daecore.inference import profile
 from daecore.paths import home
 from daecore.setup import install
 from daecore.setup.install.types import InstallOptions, InstallPreparationError
+from tests._helpers.install_commands import unreachable_install_commands
 
 
 def select(monkeypatch, profile_id):
@@ -36,6 +37,7 @@ def prepared(project, **changes):
             refresh_templates=False,
             project_root=project,
             host=("codex",),
+            commands=unreachable_install_commands(),
             allow_editable_runtime=True,
             accelerator="auto",
         ),

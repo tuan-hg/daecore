@@ -19,7 +19,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.cli.absorb_commands import cmd_absorb
 from daecore.retrieval.build import workspace_build
 from daecore.storage.index.generations import index_exists
@@ -203,7 +203,7 @@ def test_absorb_refuses_a_disabled_registered_workspace_before_planning(
         lambda *_args, **_kwargs: pytest.fail("disabled intake resolved sources"),
     )
     monkeypatch.setattr(
-        "daecore.cli.approval.approve_binary",
+        "daecore.approval.approve_binary",
         lambda **_kwargs: pytest.fail("disabled intake requested approval"),
     )
     monkeypatch.setattr(
@@ -486,7 +486,7 @@ def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
         build,
     )
     monkeypatch.setattr(
-        'daecore.cli.approval.sys.stdin',
+        'daecore.approval.sys.stdin',
         SimpleNamespace(isatty=lambda: True),
     )
     monkeypatch.setattr(
@@ -520,7 +520,7 @@ def test_absorb_refuses_when_approved_source_plan_becomes_stale(
     tmp_path, monkeypatch, capsys, mutation,
 ):
     """Prompt-window changes cannot widen or alter the approved intake."""
-    from daecore.cli.approval import ApprovalDecision, ApprovalStatus
+    from daecore.approval import ApprovalDecision, ApprovalStatus
 
     root = tmp_path / 'repo-stale'
     _make_workspace(
@@ -546,7 +546,7 @@ def test_absorb_refuses_when_approved_source_plan_becomes_stale(
         return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
 
     built = []
-    monkeypatch.setattr('daecore.cli.approval.approve_binary', approve)
+    monkeypatch.setattr('daecore.approval.approve_binary', approve)
     monkeypatch.setattr(
         'daecore.retrieval.build.workspace_build.build_workspace_index',
         lambda *_args, **_kwargs: built.append(True),

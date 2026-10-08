@@ -15,7 +15,7 @@ came from a different runtime than the one it launched.
 """
 from __future__ import annotations
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 
 _DRIFT_JSON_SCHEMA = 2
 

@@ -23,6 +23,7 @@ import pytest
 
 import daecore
 from daecore.setup import uninstall  # noqa: E402
+from tests._helpers.install_commands import unreachable_install_commands
 
 # --------------------------------------------------------------------------
 # Fixtures / helpers
@@ -916,7 +917,8 @@ def test_cmd_uninstall_interactive_yes_and_flag_yes_apply_equivalent_plan(
     monkeypatch,
 ):
     """Ordinary ``--yes`` answers only the same frozen binary plan question."""
-    from daecore.cli import approval, setup_commands
+    from daecore import approval
+    from daecore.cli import setup_commands
 
     roots = {
         'interactive': tmp_path / 'interactive',
@@ -1543,7 +1545,8 @@ def _prepare_bundle_adoption(system_home, monkeypatch):
     with term.lifecycle('install test', stream=io.StringIO()) as flow:
         plan = install.prepare_install(InstallOptions(
             skip=frozenset(install.STEP_NAMES), yes=True, refresh_templates=False,
-            project_root=system_home.parent, host=('codex',), allow_editable_runtime=True,
+            project_root=system_home.parent, host=('codex',),
+            commands=unreachable_install_commands(), allow_editable_runtime=True,
         ), flow=flow)
         try:
             return plan.orphan_manifest

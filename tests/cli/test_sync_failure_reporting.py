@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.cli.sync_commands import cmd_sync
 from tests.cli.test_sync_command import _args, _catchup_home
 

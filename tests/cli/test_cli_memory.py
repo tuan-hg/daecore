@@ -41,7 +41,7 @@ def test_removed_creation_and_memory_surfaces_are_rejected(argv: list[str]) -> N
 def test_visible_revert_correction_command_restores_the_exact_target(
     tmp_path, monkeypatch, capsys,
 ) -> None:
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.cli.memory_commands import verbs
     from daecore.memory.correction import supersede_record
     from daecore.memory.store import MemoryStore

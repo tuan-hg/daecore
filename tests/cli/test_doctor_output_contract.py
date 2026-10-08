@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 from argparse import Namespace
 
+from daecore import exit_codes
 from daecore.assurance.contracts import AssuranceArea
-from daecore.cli import daemon_commands, exit_codes
+from daecore.cli import daemon_commands
 from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
 from daecore.doctor.standard.engine import assemble_standard_result
 

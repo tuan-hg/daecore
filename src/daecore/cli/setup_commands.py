@@ -39,8 +39,16 @@ def cmd_setup(args):
 
 def cmd_install(args):
     """Delegate to `daecore.setup.install` — one-shot bootstrap of the whole flow."""
+    from daecore.cli.daemon_commands.doctor import cmd_doctor
+    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.retrieval_commands.refresh import cmd_refresh
     from daecore.setup.install import main as install_main
-    return install_main(_delegated_argv('install', args))
+    from daecore.setup.install.types import InstallCommands
+
+    commands = InstallCommands(
+        prepare_models=cmd_models_prepare, refresh=cmd_refresh, doctor=cmd_doctor,
+    )
+    return install_main(_delegated_argv('install', args), commands=commands)
 
 
 def _confirm_uninstall(
@@ -55,8 +63,8 @@ def _confirm_uninstall(
     or None to proceed. Both paths are destructive now — the default removes
     the whole system and keeps only the decryptable memory bundle; `--purge`
     additionally destroys that bundle plus the OS-keychain entries."""
-    from daecore.cli import exit_codes
-    from daecore.cli.approval import approve_binary, approve_typed_intent
+    from daecore import exit_codes
+    from daecore.approval import approve_binary, approve_typed_intent
 
     if purge:
         decision = approve_typed_intent(
@@ -157,7 +165,7 @@ def _cmd_uninstall(args, *, flow):
     The running interpreter cannot delete its own venv on
     Windows, so the receipt ends with the one manual `pipx uninstall` step.
     """
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.paths import home
     from daecore.security.key_material import (
         credential_backend_available,

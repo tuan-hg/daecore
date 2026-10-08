@@ -15,11 +15,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore import term
+from daecore import exit_codes, term
 from daecore.backup.checkpoint.contracts import CheckpointError
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.backup.core import BackupRestoreError, resolve_encrypted_master_key
-from daecore.cli import data, exit_codes
+from daecore.cli import data
 from daecore.cli.common import _load_config
 
 BACKUP_SCHEMA_VERSION = 1
@@ -338,7 +338,7 @@ def cmd_restore(args) -> int:
 
 
 def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_yes: bool) -> int:
-    from daecore.cli.approval import ApprovalStatus, approve_binary
+    from daecore.approval import ApprovalStatus, approve_binary
 
     if as_json:
         try:

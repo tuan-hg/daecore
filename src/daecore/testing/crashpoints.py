@@ -37,7 +37,7 @@ import os
 from daecore import envconf
 
 #: Exit status of a process killed at a crashpoint. Outside the range the CLI
-#: returns on its own (``daecore.cli.exit_codes``: 0-4, plus 130 for an
+#: returns on its own (``daecore.exit_codes``: 0-4, plus 130 for an
 #: interrupt), so a drill asserting on it cannot mistake an unrelated failure
 #: for a boundary crash.
 CRASH_EXIT_CODE = 97

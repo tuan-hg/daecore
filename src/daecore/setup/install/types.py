@@ -1,6 +1,7 @@
 """The existing install intent and result types shared by its owners."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,19 @@ class InstallPreparationError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class InstallCommands:
+    """The operator commands install runs as steps, supplied by the command layer.
+
+    Install prepares models, runs the first refresh and renders Doctor exactly
+    as those commands do; the command layer owns them and hands them in.
+    """
+
+    prepare_models: Callable[..., Any]
+    refresh: Callable[..., Any]
+    doctor: Callable[..., Any]
+
+
+@dataclass(frozen=True)
 class InstallOptions:
     """Resolved flags for one `daecore install` run."""
 
@@ -27,6 +41,7 @@ class InstallOptions:
     refresh_templates: bool
     project_root: Path
     host: tuple[str, ...]
+    commands: InstallCommands
     allow_editable_runtime: bool = False
     force_virtualized_fs: bool = False
     confirm_detected: bool = False

@@ -48,8 +48,8 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import term
-from daecore.cli import data, exit_codes
+from daecore import exit_codes, term
+from daecore.cli import data
 from daecore.cli.relocate_commands.activation import (
     ENV_VAR,
     ActivationError,
@@ -758,7 +758,7 @@ def cmd_relocate_home(args) -> int:
     that moved without being activated is stranded rather than relocated.
     """
     import daecore.cli.relocate_commands as _pkg
-    from daecore.cli.approval import ApprovalStatus, approve_binary
+    from daecore.approval import ApprovalStatus, approve_binary
 
     source = normalize_relocation_path(daecore_home())
     target = normalize_relocation_path(Path(args.to))

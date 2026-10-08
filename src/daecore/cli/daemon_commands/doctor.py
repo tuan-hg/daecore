@@ -4,8 +4,8 @@ from __future__ import annotations
 import sys
 import time
 
-from daecore import term
-from daecore.cli import data, exit_codes
+from daecore import exit_codes, term
+from daecore.cli import data
 from daecore.doctor.standard.contracts import (
     DOCTOR_JSON_SCHEMA_VERSION,
     DoctorVerdict,

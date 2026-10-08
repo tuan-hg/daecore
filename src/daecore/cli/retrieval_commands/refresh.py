@@ -5,8 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from daecore import envconf, term
-from daecore.cli import exit_codes
+from daecore import envconf, exit_codes, term
 from daecore.retrieval import rebuild
 from daecore.retrieval.rebuild import RebuildPreflightState
 

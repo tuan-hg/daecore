@@ -12,7 +12,7 @@ from daecore.setup import install
 from daecore.setup.install.types import InstallOptions
 
 
-def intent(project, **changes):
+def intent(project, commands, **changes):
     return replace(
         InstallOptions(
             skip=frozenset(),
@@ -20,6 +20,7 @@ def intent(project, **changes):
             refresh_templates=False,
             project_root=project,
             host=("codex",),
+            commands=commands,
             allow_editable_runtime=True,
             accelerator="cpu",
         ),
@@ -27,9 +28,9 @@ def intent(project, **changes):
     )
 
 
-def apply(project, **changes):
+def apply(project, commands, **changes):
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
-        plan = install.prepare_install(intent(project, **changes), flow=flow)
+        plan = install.prepare_install(intent(project, commands, **changes), flow=flow)
         try:
             return plan, install.apply_install(plan, flow=flow)
         finally:
@@ -50,7 +51,7 @@ def test_a_current_index_with_a_live_wal_needs_no_refresh_or_new_model_work(
         metadata.set_meta(writer, "test-live-wal", "a committed concurrent update")
         writer.commit()
         assert Path(str(resolve_index_path(config.index_path)) + "-wal").stat().st_size > 0
-        plan, result = apply(project)
+        plan, result = apply(project, install_commands["commands"])
     finally:
         writer.close()
     assert result.exit_code == 0, result.readiness
@@ -64,7 +65,7 @@ def test_an_approved_noop_cannot_expand_to_a_build_after_sources_change(
 ):
     project, _config = indexed_corpus
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
-        plan = install.prepare_install(intent(project), flow=flow)
+        plan = install.prepare_install(intent(project, install_commands["commands"]), flow=flow)
         try:
             assert plan.refresh.action == "skip-current"
             (project / "docs" / "new.md").write_text("# New source after approval\n")
@@ -90,7 +91,7 @@ def test_changed_source_membership_requires_refresh_even_without_new_timestamps(
         added.write_text("# Added with an older timestamp\n")
         os.utime(added, (1, 1))
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
-        plan = install.prepare_install(intent(project), flow=flow)
+        plan = install.prepare_install(intent(project, install_commands["commands"]), flow=flow)
         try:
             assert plan.refresh.action == "refresh"
             assert plan.refresh.workspace_id == "ws-install"
@@ -107,7 +108,7 @@ def test_registered_workspace_commands_receive_the_same_frozen_configuration(
     corpus, install_commands, monkeypatch
 ):
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
-        plan = install.prepare_install(intent(corpus), flow=flow)
+        plan = install.prepare_install(intent(corpus, install_commands["commands"]), flow=flow)
         try:
             frozen = plan.runtime_config.config
             monkeypatch.setenv("DAECORE_EMBED_MODEL", "unapproved-model")
@@ -138,22 +139,22 @@ def test_registered_workspace_commands_receive_the_same_frozen_configuration(
 
 @pytest.mark.parametrize("when", ["before-apply", "during-models"])
 def test_lost_workspace_registration_is_a_failure_and_never_an_implicit_skip(
-    corpus, install_commands, monkeypatch, when
+    corpus, install_commands, when
 ):
     from daecore.workspace.registry import Registry, save_registry
 
+    def models(*_a, **_kw):
+        save_registry(Registry())
+        return 0
+
+    commands = install_commands["commands"]
+    if when == "during-models":
+        commands = replace(commands, prepare_models=models)
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
-        plan = install.prepare_install(intent(corpus), flow=flow)
+        plan = install.prepare_install(intent(corpus, commands), flow=flow)
         try:
             if when == "before-apply":
                 save_registry(Registry())
-            else:
-
-                def models(*_a, **_kw):
-                    save_registry(Registry())
-                    return 0
-
-                monkeypatch.setattr("daecore.cli.models_commands.cmd_models_prepare", models)
             result = install.apply_install(plan, flow=flow)
         finally:
             plan.close()
@@ -226,8 +227,7 @@ def test_deep_doctor_owns_exclusive_admission_and_install_resumes_afterward(
         return 0
 
     monkeypatch.setattr("daecore.doctor.deep.run_deep_doctor", deep)
-    monkeypatch.setattr("daecore.cli.daemon_commands.doctor.cmd_doctor", doctor)
-    _, result = apply_install_plan()
+    _, result = apply_install_plan(commands=replace(install_commands["commands"], doctor=doctor))
     assert result.exit_code == 0
     assert observed == [
         ("daecore.cli.doctor.deep", Posture.RESTRICTED_READ),
@@ -238,7 +238,7 @@ def test_deep_doctor_owns_exclusive_admission_and_install_resumes_afterward(
 def test_success_runs_public_verification_in_order_and_accounts_for_every_node(
     corpus, install_commands
 ):
-    plan, result = apply(corpus)
+    plan, result = apply(corpus, install_commands["commands"])
     assert result.exit_code == 0, result.readiness
     assert set(plan.nodes) == {step.name for step in result.steps}
     assert [call[0] for call in install_commands["calls"]] == [
@@ -264,7 +264,7 @@ def test_approved_source_copies_are_checked_before_refresh_and_released_on_refus
     source = corpus / "docs" / "guide.md"
     original = source.read_bytes()
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
-        plan = install.prepare_install(intent(corpus), flow=flow)
+        plan = install.prepare_install(intent(corpus, install_commands["commands"]), flow=flow)
         try:
             frozen = plan.refresh.frozen_inputs
             store = dict(plan.refresh.workspace_configs)[
@@ -295,7 +295,7 @@ def test_cli_releases_the_prepared_sources_when_approval_or_display_stops(
     monkeypatch,
     interruption,
 ):
-    from daecore.cli.approval import ApprovalDecision, ApprovalStatus
+    from daecore.approval import ApprovalDecision, ApprovalStatus
 
     prepared = []
     real_prepare = install.prepare_install
@@ -314,14 +314,14 @@ def test_cli_releases_the_prepared_sources_when_approval_or_display_stops(
     monkeypatch.setattr(install, "prepare_install", prepare)
     monkeypatch.setattr(term, "panel", panel)
     monkeypatch.setattr(
-        "daecore.cli.approval.approve_binary",
+        "daecore.approval.approve_binary",
         lambda **_kw: ApprovalDecision(ApprovalStatus.DECLINED, "operator declined"),
     )
     if interruption == "render":
         with pytest.raises(OSError, match="terminal closed"):
-            install.run_install(intent(corpus))
+            install.run_install(intent(corpus, install_commands["commands"]))
     else:
-        assert install.run_install(intent(corpus)) == 1
+        assert install.run_install(intent(corpus, install_commands["commands"])) == 1
     assert len(prepared) == 1
     assert not prepared[0].refresh.frozen_inputs.root.exists()
     assert install_commands["calls"] == []
@@ -330,7 +330,7 @@ def test_cli_releases_the_prepared_sources_when_approval_or_display_stops(
 @pytest.mark.parametrize("failed", ["models", "refresh", "doctor"])
 def test_required_command_failure_is_never_reported_as_ready(corpus, install_commands, failed):
     install_commands[failed] = 1
-    plan, result = apply(corpus)
+    plan, result = apply(corpus, install_commands["commands"])
     steps = {step.name: step for step in result.steps}
     assert result.exit_code == 1
     assert result.readiness.status == "failed"
@@ -347,7 +347,7 @@ def test_required_command_failure_is_never_reported_as_ready(corpus, install_com
 
 def test_degraded_models_unblock_consumers_with_a_visible_advisory(corpus, install_commands):
     install_commands["models"] = 4
-    _, result = apply(corpus)
+    _, result = apply(corpus, install_commands["commands"])
     assert result.exit_code == 0, result.readiness
     models = next(step for step in result.steps if step.name == "models")
     assert models.status == "advisory"
@@ -366,7 +366,7 @@ def test_an_approved_corpus_without_a_populated_index_cannot_claim_memory_readin
         content=[],
         _meta={HEALTH_READINESS_META_KEY: HealthReadiness("ready", "missing", 0).as_metadata()},
     )
-    _, result = apply(corpus)
+    _, result = apply(corpus, install_commands["commands"])
     assert result.exit_code == 1
     assert "applicable workspace corpus" in result.readiness.detail
     assert "doctor" not in [call[0] for call in install_commands["calls"]]
@@ -388,7 +388,7 @@ def test_native_import_failure_keeps_independent_corpus_work_but_blocks_readines
         raise OSError("native import failed")
 
     monkeypatch.setattr("daecore.memory.native_import.import_native_memory_sources", fail_import)
-    _, result = apply(corpus, confirm_detected=True)
+    _, result = apply(corpus, install_commands["commands"], confirm_detected=True)
     steps = {step.name: step for step in result.steps}
     assert result.exit_code == 1
     assert steps["native-memory"].status == "failed"
@@ -398,7 +398,7 @@ def test_native_import_failure_keeps_independent_corpus_work_but_blocks_readines
 
 @pytest.mark.parametrize("skipped", ["models", "setup", "absorb", "refresh", "doctor"])
 def test_selected_skips_withhold_live_readiness(corpus, install_commands, skipped):
-    _, result = apply(corpus, skip=frozenset({skipped}))
+    _, result = apply(corpus, install_commands["commands"], skip=frozenset({skipped}))
     assert result.exit_code == 4, result.readiness
     assert result.readiness.status == "partial"
     assert not result.readiness.verified
@@ -410,7 +410,7 @@ def test_failed_host_publication_keeps_independent_refresh_but_blocks_readiness(
     corpus, install_commands, monkeypatch
 ):
     monkeypatch.setattr("daecore.setup.cli.apply_setup_plan", lambda *_a, **_kw: 1)
-    _, result = apply(corpus)
+    _, result = apply(corpus, install_commands["commands"])
     steps = {step.name: step for step in result.steps}
     assert result.exit_code == 1
     assert steps["setup"].status == "failed"
@@ -427,11 +427,11 @@ def test_failed_host_publication_keeps_independent_refresh_but_blocks_readiness(
 def test_host_file_changes_require_a_new_session_and_current_files_remain_unproven(
     corpus, install_commands
 ):
-    _, first = apply(corpus)
+    _, first = apply(corpus, install_commands["commands"])
     assert [(receipt.activation, receipt.evidence_class) for receipt in first.host_activations] == [
         ("restart_required", "configuration_changed"),
     ]
-    _, second = apply(corpus)
+    _, second = apply(corpus, install_commands["commands"])
     assert second.exit_code == 0
     assert [
         (receipt.activation, receipt.evidence_class) for receipt in second.host_activations
@@ -443,14 +443,14 @@ def test_host_file_changes_require_a_new_session_and_current_files_remain_unprov
 def test_customized_host_content_is_preserved_and_withholds_readiness(corpus, install_commands):
     from pathlib import Path
 
-    _, first = apply(corpus)
+    _, first = apply(corpus, install_commands["commands"])
     assert first.exit_code == 0
     target = Path.home() / ".codex" / "AGENTS.md"
     original = target.read_text()
     changed = original.replace("Daecore is", "Daecore remains", 1)
     assert changed != original
     target.write_text(changed)
-    _, result = apply(corpus)
+    _, result = apply(corpus, install_commands["commands"])
     assert result.exit_code == 4
     assert target.read_text() == changed
     assert result.host_activations[0].evidence_class == "customized_content_preserved"
@@ -460,7 +460,7 @@ def test_customized_host_content_is_preserved_and_withholds_readiness(corpus, in
 def test_cli_summary_keeps_one_activation_row_for_each_selected_host(
     corpus, install_commands, capsys
 ):
-    assert install.run_install(intent(corpus, host=("codex", "claude"))) == 0
+    assert install.run_install(intent(corpus, install_commands["commands"], host=("codex", "claude"))) == 0
     rendered = capsys.readouterr().out
     assert rendered.count("restart_required") == 2
     assert "start a new Codex CLI session" in rendered
@@ -475,8 +475,8 @@ def test_failed_workspace_intake_blocks_refresh_without_claiming_registration(
     def failure(*_args, **_kwargs):
         raise OSError("registry publication failed")
 
-    monkeypatch.setattr("daecore.cli.absorb_commands.perform_workspace_intake", failure)
-    plan, result = apply(install_project)
+    monkeypatch.setattr("daecore.workspace.intake.perform_workspace_intake", failure)
+    plan, result = apply(install_project, install_commands["commands"])
     steps = {step.name: step for step in result.steps}
     assert result.exit_code == 1
     assert steps["absorb"].status == "failed"

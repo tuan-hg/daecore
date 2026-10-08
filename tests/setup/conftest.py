@@ -97,6 +97,7 @@ def install_commands(monkeypatch):
     from daecore.doctor.standard.contracts import DoctorVerdict
     from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
     from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
+    from daecore.setup.install.types import InstallCommands
 
     calls = []
     state = {
@@ -133,9 +134,9 @@ def install_commands(monkeypatch):
         calls.append(("deep", None, kwargs))
         return state["deep"]
 
-    monkeypatch.setattr("daecore.cli.models_commands.cmd_models_prepare", command("models"))
-    monkeypatch.setattr("daecore.cli.retrieval_commands.refresh.cmd_refresh", command("refresh"))
-    monkeypatch.setattr("daecore.cli.daemon_commands.doctor.cmd_doctor", command("doctor"))
+    state["commands"] = InstallCommands(
+        prepare_models=command("models"), refresh=command("refresh"), doctor=command("doctor"),
+    )
     monkeypatch.setattr("daecore.doctor.deep.run_deep_doctor", deep)
     monkeypatch.setattr(
         "daecore.inference.accelerator.verify_runtime_provider", lambda *_a: (True, "CPU")
@@ -188,12 +189,15 @@ def install_commands(monkeypatch):
 
 
 @pytest.fixture
-def apply_install_plan(install_project):
+def apply_install_plan(install_project, request):
     from daecore import term
     from daecore.setup import install
     from daecore.setup.install.types import InstallOptions
 
     def run(**changes):
+        # Resolved at the first run, so a test may restore real transports
+        # after the command fakes are installed and before planning.
+        commands = request.getfixturevalue("install_commands")["commands"]
         options = replace(
             InstallOptions(
                 skip=frozenset(),
@@ -201,6 +205,7 @@ def apply_install_plan(install_project):
                 refresh_templates=False,
                 project_root=install_project,
                 host=("codex",),
+                commands=commands,
                 allow_editable_runtime=True,
                 accelerator="cpu",
             ),

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from tests._helpers.evidence_ids import mem_ref
 
 

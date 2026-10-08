@@ -10,13 +10,18 @@ from daecore import term
 from daecore.setup.hosts import HOST_KEYS
 from daecore.setup.install.apply import apply_install
 from daecore.setup.install.planning import prepare_install
-from daecore.setup.install.types import STEP_NAMES, InstallOptions, InstallPreparationError
+from daecore.setup.install.types import (
+    STEP_NAMES,
+    InstallCommands,
+    InstallOptions,
+    InstallPreparationError,
+)
 from daecore.setup.install.types import InstallPlan as InstallPlan
 
 
 def build_parser() -> argparse.ArgumentParser:
     """Argparse surface for `daecore install`. Reused by tests + delegate."""
-    from daecore.cli.help_screens import DesignedVerbParser
+    from daecore.term.verb_help import DesignedVerbParser
 
     p = DesignedVerbParser(
         prog='daecore install',
@@ -108,8 +113,8 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: list[str] | None = None) -> int:
-    """CLI entry — parses argv and runs the orchestrator."""
+def main(argv: list[str] | None, *, commands: InstallCommands) -> int:
+    """CLI entry — parses argv and runs the orchestrator with the given command steps."""
     args = build_parser().parse_args(argv)
     interactive_host_selection = (
         sys.stdin.isatty()
@@ -135,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
         refresh_templates=bool(args.refresh_templates),
         project_root=args.project_root.resolve(),
         host=tuple(args.host),
+        commands=commands,
         allow_editable_runtime=bool(args.allow_editable_runtime),
         force_virtualized_fs=bool(args.force_virtualized_fs),
         confirm_detected=bool(args.confirm_detected),

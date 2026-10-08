@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.cli.parser.builder import build_parser
 from daecore.transfer.contracts import TransferOutcome
 
@@ -218,7 +218,8 @@ def test_json_renders_the_typed_outcome_on_stdout_only(monkeypatch, capsys) -> N
 
 
 def test_second_hop_does_not_report_historical_conversions_as_new(capsys) -> None:
-    from daecore.cli import exit_codes, transfer_commands
+    from daecore import exit_codes
+    from daecore.cli import transfer_commands
 
     completed: list[tuple[str, str]] = []
     outcome = TransferOutcome(
@@ -254,7 +255,8 @@ def test_second_hop_does_not_report_historical_conversions_as_new(capsys) -> Non
 
 
 def test_source_completion_does_not_claim_its_own_memory_was_converted(capsys) -> None:
-    from daecore.cli import exit_codes, transfer_commands
+    from daecore import exit_codes
+    from daecore.cli import transfer_commands
 
     completed: list[tuple[str, str]] = []
     outcome = TransferOutcome(
@@ -341,7 +343,7 @@ def test_recipient_approval_is_the_interactive_confirm_prompt(monkeypatch, capsy
     monkeypatch.setattr(transfer_commands, '_load_config', lambda _args: SimpleNamespace())
     monkeypatch.setattr(transfer_commands, 'send_continuity', _send)
     monkeypatch.setattr(
-        'daecore.cli.approval.term.confirm',
+        'daecore.approval.term.confirm',
         lambda prompt, **_kwargs: prompts.append(prompt) or False,
     )
 

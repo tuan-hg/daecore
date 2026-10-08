@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import sys
 
-from daecore import term
-from daecore.cli import data, exit_codes, machine
+from daecore import exit_codes, term
+from daecore.cli import data, machine
 from daecore.status import STATUS_SCHEMA_VERSION, build_status_snapshot
 
 

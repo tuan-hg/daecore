@@ -9,8 +9,9 @@ appear as targets in the table. Those shared leaves are ``relay_support`` (the
 stdlib-only modules the published relay copy is generated from, so home
 resolution and the time/integrity validators have one definition),
 ``document_formats``, ``_exclusive_lock`` (the lock primitive the root lock
-modules share) and ``evidence_identity`` (the reference grammar
-``chunk_identity`` builds on). Lazy imports remain available for optional
+modules share), ``evidence_identity`` (the reference grammar
+``chunk_identity`` builds on) and ``exit_codes`` (the exit-code vocabulary the
+shared verb parser in ``term`` exits with). Lazy imports remain available for optional
 dependencies, but a leaf's call-time imports may reach other leaves only: a
 root module that needs a package at call time is not a leaf, and the
 packages that import it are listed in the table.
@@ -41,7 +42,9 @@ ROOT_LEAVES = _census.ROOT_LEAVES
 
 # Leaves other leaves may import at module level. Each must itself import no
 # daecore code at all, so leaf-to-leaf edges cannot form a cycle.
-LEAF_IMPORTABLE_LEAVES = {"_exclusive_lock", "document_formats", "evidence_identity", "relay_support"}
+LEAF_IMPORTABLE_LEAVES = {
+    "_exclusive_lock", "document_formats", "evidence_identity", "exit_codes", "relay_support",
+}
 
 # package -> non-leaf packages it may import at module level. Every entry is
 # justified by a live edge (the reverse check enforces it); the comment names
@@ -151,10 +154,7 @@ ALLOWED: dict[str, set[str]] = {
         "storage",
         "workspace",
     },
-    # operations: host/configuration mutation guards on setup writers. The
-    # setup shell's use of the CLI's designed-verb parser and data rendering
-    # is call-time only (cli fronts setup at module level); the reverse pair
-    # is recorded in tests/architecture/_baselines, not admitted here.
+    # operations: host/configuration mutation guards on setup writers.
     "setup": {
         "_atomic_file",
         "agent_use",

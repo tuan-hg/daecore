@@ -67,16 +67,18 @@ def test_reverse_function_local_edges_match_the_baseline():
     )
 
 
-def test_relative_imports_resolve_to_package_edges():
+def test_relative_imports_resolve_to_package_edges(tmp_path, monkeypatch):
+    src = tmp_path / "daecore"
+    path = src / "setup" / "adapter.py"
+    path.parent.mkdir(parents=True)
+    path.write_text("def emit():\n    from ..cli import data\n", encoding="utf-8")
+    monkeypatch.setattr(_census, "SRC", src)
+    monkeypatch.setattr(_census, "source_python_files", lambda: [path])
+
     module_level, function_local = _census.package_import_edges()
-    assert 'setup/cli.py' in function_local.get(('setup', 'cli'), set()), (
-        'the relative import `from ..cli import data` in setup/cli.py must '
-        'resolve to the setup -> cli edge'
-    )
-    assert ('setup', 'cli') not in module_level, (
-        'setup reaches cli at call time only; a module-level spelling would '
-        'close the cli -> setup cycle the layering guard keeps out of its table'
-    )
+
+    assert function_local == {("setup", "cli"): {"setup/adapter.py"}}
+    assert module_level == {}
 
 
 def test_daemon_rules_do_not_import_cli_adapters():

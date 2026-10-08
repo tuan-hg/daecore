@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import sys
 
-from daecore import term
-from daecore.cli import exit_codes, machine
+from daecore import exit_codes, term
+from daecore.cli import machine
 from daecore.reports import (
     MEMORY_REPORT_SCHEMA_VERSION,
     SOURCES_REPORT_SCHEMA_VERSION,

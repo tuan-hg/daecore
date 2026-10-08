@@ -7,10 +7,9 @@ import json
 from argparse import Namespace
 from unittest import mock
 
-from daecore import term
+from daecore import exit_codes, term
 from daecore.assurance.contracts import AssuranceArea
 from daecore.cli import daemon_commands as dc
-from daecore.cli import exit_codes
 from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
 from daecore.doctor.standard.engine import assemble_standard_result
 from daecore.status import (

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.setup.merge.types import MergeAction, SetupError
+from daecore.term.verb_help import DesignedVerbParser
 
 from .. import term
 from .config import load_setup_config
@@ -124,11 +125,6 @@ def build_parser() -> argparse.ArgumentParser:
     Kept separate so `daecore.cli` can attach it to the top-level
     subparsers without circular imports.
     """
-    # The CLI fronts setup; the setup shell borrowing the CLI's parser is the
-    # reverse direction, kept call-time so the module-level order stays a
-    # tree (recorded in tests/architecture/_baselines as a known reverse edge).
-    from ..cli.help_screens import DesignedVerbParser
-
     p = DesignedVerbParser(
         prog='daecore setup',
         description=(
@@ -180,9 +176,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.emit_plan:
-        from ..cli import data  # call-time: see build_parser
-
-        data.emit(SAMPLE_PLAN_YAML, end='')
+        term.emit_line(SAMPLE_PLAN_YAML)
         return 0
 
     is_tty = sys.stdin.isatty()
@@ -478,7 +472,7 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
         plan.relay is not None and plan.relay.needs_write
     )
     if not approved_by_refresh_prompt or dependency_approval_required:
-        from daecore.cli.approval import approve_binary
+        from daecore.approval import approve_binary
 
         if flow is not None:
             flow.stage(

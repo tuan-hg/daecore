@@ -4,8 +4,8 @@ from __future__ import annotations
 import sys
 from contextlib import ExitStack
 
-from daecore import term
-from daecore.cli import exit_codes, machine
+from daecore import exit_codes, term
+from daecore.cli import machine
 
 UNREGISTER_SCHEMA_VERSION = 1
 
@@ -31,7 +31,7 @@ def cmd_unregister(args) -> int:
         if getattr(args, 'cancel', False):
             result = {'workspace_id': entry.workspace_id, 'cancellation_applied': cancel_removal(entry)}
         else:
-            from daecore.cli.approval import approve_binary
+            from daecore.approval import approve_binary
             from daecore.retrieval.rebuild import wait_for_manual_build
             from daecore.storage.index.generations import manual_build_priority
 

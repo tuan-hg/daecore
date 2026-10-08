@@ -10,10 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli import (
-    daemon_commands,
-    exit_codes,
-)
+from daecore import exit_codes
+from daecore.cli import daemon_commands
 
 
 def _doctor_args(**overrides):

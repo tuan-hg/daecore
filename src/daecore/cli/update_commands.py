@@ -984,7 +984,7 @@ def _resolve_candidate_target(
 
 def cmd_update(args) -> int:
     """Run a managed update, using a lifecycle rail for mutating convergence."""
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
     from daecore.daemon import switching, update
 
     rail = None
@@ -1067,7 +1067,7 @@ def _cmd_update(
     data agree; FAILED when any installation or convergence step fails; USAGE
     for a bad ``--source``.
     """
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
 
     flow = None
 

@@ -6,7 +6,7 @@ import contextlib
 import sys
 from typing import Any
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.sync.discovery import persist_native_discovery
 from daecore.sync.result import LaneResult
 

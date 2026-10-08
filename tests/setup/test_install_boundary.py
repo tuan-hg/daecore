@@ -13,6 +13,7 @@ from daecore import term
 from daecore.paths import home
 from daecore.setup import install
 from daecore.setup.install.types import InstallOptions
+from tests._helpers.install_commands import unreachable_install_commands
 
 
 def options(project: Path) -> InstallOptions:
@@ -22,6 +23,7 @@ def options(project: Path) -> InstallOptions:
         refresh_templates=False,
         project_root=project,
         host=("codex",),
+        commands=unreachable_install_commands(),
         allow_editable_runtime=True,
     )
 
@@ -238,9 +240,9 @@ def test_model_command_result_is_reported_through_the_applied_plan(
             raise command_result
         return command_result
 
-    monkeypatch.setattr("daecore.cli.models_commands.cmd_models_prepare", prepare_models)
     intent = replace(
         options(project),
+        commands=replace(unreachable_install_commands(), prepare_models=prepare_models),
         accelerator="cpu",
         skip=frozenset({"setup", "absorb", "refresh", "doctor"}),
     )

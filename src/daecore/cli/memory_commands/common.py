@@ -3,8 +3,7 @@ from __future__ import annotations
 
 import sys
 
-from daecore import term
-from daecore.cli import exit_codes
+from daecore import exit_codes, term
 
 
 def _memory_store(args, config=None):

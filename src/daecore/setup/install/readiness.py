@@ -274,7 +274,7 @@ def _verify_install_readiness(
     install_transaction_id: str | None = None,
 ) -> InstallReadiness:
     """Prove daemon + MCP readiness, preserving failure versus partial."""
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
 
     failed = [result.name for result in results if result.status == 'failed']
     if failed:

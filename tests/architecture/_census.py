@@ -708,11 +708,11 @@ def version_identity_literals() -> dict[str, tuple[str, ...]]:
 # are neither sources nor targets of layering edges. The layering guard binds
 # this same set.
 ROOT_LEAVES = frozenset({
-    '_branding', '_durable_file', '_error_mode', '_exclusive_lock', '_version', 'chunk_identity',
-    'classifier_facets', 'cpu_capacity', 'daemon_lock', 'document_formats', 'documents', 'envconf',
-    'evidence_identity', 'file_hash', 'filesystem_walk', 'health_readiness', 'held_lock', 'ignore_policy',
-    'json_records', 'lifecycle_gate',
-    'model_ids', 'path_lock', 'paths', 'relay_support', 'schema_versions', 'source_identity', 'sqlite_identity',
+    '_branding', '_durable_file', '_error_mode', '_exclusive_lock', '_version',
+    'chunk_identity', 'classifier_facets', 'cpu_capacity', 'daemon_lock', 'document_formats',
+    'documents', 'envconf', 'evidence_identity', 'exit_codes', 'file_hash', 'filesystem_walk',
+    'health_readiness', 'held_lock', 'ignore_policy', 'json_records', 'lifecycle_gate', 'model_ids',
+    'path_lock', 'paths', 'relay_support', 'schema_versions', 'source_identity', 'sqlite_identity',
     'term', 'time_utils',
 })
 

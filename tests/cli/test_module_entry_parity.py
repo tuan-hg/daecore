@@ -160,7 +160,7 @@ def test_unreadable_pointer_refuses_identically(tmp_path):
 
 
 def test_disabled_posture_is_identical_across_spellings(tmp_path):
-    from daecore.cli import exit_codes
+    from daecore import exit_codes
 
     home = tmp_path / "home"
     home.mkdir()

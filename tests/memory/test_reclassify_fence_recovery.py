@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.daemon.maintenance.records import MaintenancePhase
 from daecore.memory import reclassification as memory
 

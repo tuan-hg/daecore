@@ -18,7 +18,8 @@ from contextlib import redirect_stdout
 
 import pytest
 
-from daecore.cli import exit_codes, machine
+from daecore import exit_codes
+from daecore.cli import machine
 from daecore.cli.parser import build_parser
 
 

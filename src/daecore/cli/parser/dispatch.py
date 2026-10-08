@@ -11,7 +11,7 @@ import os
 import sys
 from collections.abc import Callable
 
-from daecore.cli import exit_codes
+from daecore import exit_codes
 from daecore.cli.parser.handlers import LazyHandler as lazy
 from daecore.cli.parser.visibility import _USER_SCOPE_ONLY_COMMANDS
 
@@ -475,7 +475,8 @@ def _designed_bare_screens(parser, argv) -> int | None:
     runnable, however good the screen looks. Every other argv shape returns
     None and parses normally.
     """
-    from daecore.cli import exit_codes, help_screens
+    from daecore import exit_codes
+    from daecore.cli import help_screens
     if not argv:
         if sys.stdout.isatty():
             help_screens.render_front_door(parser)
