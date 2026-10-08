@@ -985,7 +985,7 @@ def test_a_private_module_reach_is_refused(rel, source):
          "load('.loader', 'daecore.config')\n"),
         ('tests/cli/test_example.py', "mock.patch('daecore.config.load_config')\n"),
         ('src/daecore/config/example.py', 'from daecore.config.loader import load_config\n'),
-        ('src/daecore/assurance/example.py', 'from daecore.config.assurance_provider import X\n'),
+        ('src/daecore/assurance/example.py', 'from daecore.config.assurance import assurance_declarations\n'),
         ('tests/assurance/test_example.py', 'from daecore.config.assurance import assurance_declarations\n'),
         ('tests/architecture/test_baseline_renames.py', "RENAMES = {'daecore.config.loader': ['x']}\n"),
         ('src/daecore/cli/example.py', 'from daecore.retrieval.searcher import Searcher\n'),

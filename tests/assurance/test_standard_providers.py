@@ -25,7 +25,7 @@ def _intact_runtime(home, relay_bytes=None):
 
 def test_runtime_provider_is_bounded_and_fails_a_missing_authority(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.config.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
 
     result = RuntimeConfigurationProvider(tmp_path).observe(
         _health("runtime.configuration.health")
@@ -37,7 +37,7 @@ def test_runtime_provider_is_bounded_and_fails_a_missing_authority(tmp_path) -> 
 
 def test_runtime_provider_validates_one_capped_authority_file(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.config.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
 
     config = tmp_path / "daecore.toml"
     config.write_text("schema_version = 2\n", encoding="utf-8")
@@ -61,7 +61,7 @@ def test_runtime_provider_reports_a_stale_runtime_artifact_for_attention(
     import sys
 
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.config.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
     from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
@@ -352,7 +352,7 @@ def test_runtime_provider_fails_a_pointer_that_selects_an_incomplete_runtime(
     import sys
 
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.config.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
@@ -374,7 +374,7 @@ def test_missing_runtime_artifacts_cannot_trigger_the_pointer_only_repair(tmp_pa
 
     from daecore.assurance.providers import ObservationVerdict
     from daecore.assurance.repair.builtin import build_builtin_repair_registry
-    from daecore.config.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
@@ -404,8 +404,8 @@ def test_runtime_provider_reuses_its_artifact_verdict_until_an_input_changes(
     from unittest import mock
 
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.config.assurance_provider import RuntimeConfigurationProvider
     from daecore.daemon import runtime
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
     from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
@@ -440,7 +440,7 @@ def test_runtime_provider_notices_an_install_completed_under_an_existing_lib(
     import sys
 
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.config.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
     from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
@@ -478,8 +478,8 @@ def test_runtime_provider_never_vouches_for_a_relay_replaced_during_its_read(
     from unittest import mock
 
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.config.assurance_provider import RuntimeConfigurationProvider
     from daecore.daemon import runtime
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
     from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)

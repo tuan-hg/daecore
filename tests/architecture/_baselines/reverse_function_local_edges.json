@@ -39,9 +39,6 @@
   "assurance/census.py",
   "assurance/provider_set.py"
  ],
- "config->daemon": [
-  "config/assurance_provider.py"
- ],
  "daemon->backup": [
   "daemon/update_transaction.py"
  ],

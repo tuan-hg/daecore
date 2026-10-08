@@ -101,7 +101,7 @@ ALLOWED: dict[str, set[str]] = {
     },
     # Geometry and storage share their persisted hash recipes through chunk_identity.
     "chunking": set(),
-    # Configuration publishes its bounded health provider through assurance.
+    # Configuration declares its bounded health contract through assurance.
     "config": {"_atomic_file", "assurance"},
     # Maintenance fence, manifest, adjudication, and background schedulers
     # bind admitted operation contexts and policy descriptors. Daemon health

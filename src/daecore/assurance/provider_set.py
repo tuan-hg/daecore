@@ -151,10 +151,10 @@ def build_assurance_provider_set(
         RecoveryCheckpointProvider,
         RecoverySemanticProvider,
     )
-    from daecore.config.assurance_provider import RuntimeConfigurationProvider
     from daecore.daemon.assurance_provider import (
         BackgroundServicesProvider,
         McpContinuityProvider,
+        RuntimeConfigurationProvider,
     )
     from daecore.inference.assurance_provider import (
         AccelerationProvider,
