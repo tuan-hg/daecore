@@ -58,13 +58,14 @@ LAST_COMMITTED = 'last_committed'
 # seconds is ample for a single-file last-commit lookup on any real repo.
 _GIT_TIMEOUT_SECONDS = 5.0
 
-# Full-history walk timeout for the batched date map. One bounded walk per
-# (repo, HEAD) replaces two subprocesses per undated document; on failure the
-# per-file lookup remains as the degrade path, so a huge-history timeout costs
-# nothing but the old behavior.
+# Full-history walk timeout for the batched date map. In a linear history one
+# bounded walk per (repo, HEAD) replaces a subprocess per undated document; a
+# failed walk or a merge leaves the per-file lookup, so a huge-history timeout
+# costs nothing but that lookup.
 _GIT_BATCH_TIMEOUT_SECONDS = 30.0
 
-# (repo top level str, head sha) -> {posix relpath: ISO date} or None (walk failed).
+# (repo top level str, head sha) -> {posix relpath: ISO date}, or None when the
+# walk failed or met a merge.
 _REPO_DATES_CACHE: dict[tuple[str, str], dict[str, str] | None] = {}
 
 # repo top level str -> (head sha, the paths at that head). Only each
@@ -171,8 +172,10 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
     Newest-first, so the first commit listing a path is its last-touch date
     (`setdefault`). `core.quotepath=false` keeps non-ASCII names raw so keys
     match the POSIX repo-relative form stored in `chunks.source_path`.
-    Returns None (cached) when the walk fails; callers then degrade to the
-    per-file lookup.
+    Returns None (cached) when the walk fails or meets a merge, whose entry
+    names no paths, so content a merge resolved would take an older parent's
+    date; callers then degrade to the per-file lookup, which dates a file by
+    the last commit that changed it.
     """
     key = (str(root), head)
     if key in _REPO_DATES_CACHE:
@@ -180,7 +183,7 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
     try:
         walk = subprocess.run(
             ["git", "-c", "core.quotepath=false", "log",
-             "--format=%x01%cI", "--name-only", head],
+             "--format=%x01%cI %P", "--name-only", head],
             cwd=str(root),
             capture_output=True,
             text=True,
@@ -197,7 +200,11 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
     current: str | None = None
     for line in walk.stdout.splitlines():
         if line.startswith("\x01"):
-            current = utc_instant(line[1:])
+            instant, _, parents = line[1:].partition(" ")
+            if len(parents.split()) > 1:
+                _REPO_DATES_CACHE[key] = None
+                return None
+            current = utc_instant(instant)
         elif line and current:
             dates.setdefault(line, current)
     _REPO_DATES_CACHE[key] = dates
@@ -205,7 +212,7 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
 
 
 def _git_commit_date_single(source_path: str, root: Path, head: str) -> str | None:
-    """Per-file `git log -1` fallback — the pre-batch degrade path."""
+    """Per-file `git log -1`, used when the batch walk failed or met a merge."""
     try:
         result = subprocess.run(
             ["git", "log", "-1", "--format=%cI", head, "--", source_path],
@@ -321,13 +328,13 @@ def _git_commit_date(
 
     Read in the repository that contains the file, and only while the file is
     at HEAD with no uncommitted change: otherwise no commit describes the text
-    being indexed. Served from a per-(repo, HEAD) date map built by ONE
-    bounded history walk, so a full rebuild over an undated corpus costs a
-    few subprocesses per repository instead of two per document. Fail-soft on
-    every failure mode: a non-git repo, a missing git binary, a failed walk
-    (degrades to the per-file lookup), a file absent from HEAD or an
-    unreadable working tree all map to None. This tier is best-effort temporal
-    metadata, not a correctness gate.
+    being indexed. In a linear history it is served from a per-(repo, HEAD)
+    date map built by ONE bounded history walk, so a full rebuild over an
+    undated corpus costs a few subprocesses per repository; a history with a
+    merge costs one per document. Fail-soft on every failure mode: a non-git
+    repo, a missing git binary, a failed walk (degrades to the per-file
+    lookup), a file absent from HEAD or an unreadable working tree all map to
+    None. This tier is best-effort temporal metadata, not a correctness gate.
     """
     if not source_path or repo_root is None:
         return None

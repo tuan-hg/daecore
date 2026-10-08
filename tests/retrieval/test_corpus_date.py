@@ -376,6 +376,34 @@ _real_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not i
 
 
 @_real_git
+def test_content_a_merge_resolved_is_dated_at_the_merge(tmp_path):
+    """A file's date is the last commit that changed it: a conflict resolution
+    dates at its merge, while files the merge carried unchanged keep theirs."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    for name, text in (("notes.md", "base\n"), ("stable.md", "stable\n")):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "base", date="2026-10-01T09:00:00+00:00")
+    _git(tmp_path, "checkout", "-q", "-b", "side")
+    (tmp_path / "notes.md").write_text("side\n", encoding="utf-8")
+    (tmp_path / "side.md").write_text("side only\n", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "side", date="2026-10-02T09:00:00+00:00")
+    _git(tmp_path, "checkout", "-q", "main")
+    (tmp_path / "notes.md").write_text("main\n", encoding="utf-8")
+    _git(tmp_path, "commit", "-q", "-am", "main", date="2026-10-03T09:00:00+00:00")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(tmp_path, "merge", "-q", "side", date="2026-10-07T09:00:00+00:00")  # the conflict
+    (tmp_path / "notes.md").write_text("resolved\n", encoding="utf-8")
+    _git(tmp_path, "add", "notes.md")
+    _git(tmp_path, "commit", "-q", "--no-edit", date="2026-10-07T09:00:00+00:00")
+
+    assert _date("notes.md", "", {}, repo_root=tmp_path) == "2026-10-07T09:00:00Z"
+    assert _date("stable.md", "", {}, repo_root=tmp_path) == "2026-10-01T09:00:00Z"
+    assert _date("side.md", "", {}, repo_root=tmp_path) == "2026-10-02T09:00:00Z"
+
+
+@_real_git
 def test_real_nested_repository_and_uncommitted_edit(tmp_path):
     """End to end against git itself: a nested repository's commit dates its
     file, and an uncommitted edit withdraws that date."""
