@@ -220,7 +220,7 @@ def reranker_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatu
 
 def classifier_status(*, trust_persisted_stamp: bool = False) -> RoleStatus:
     """Posture and readiness of the classifier bundle."""
-    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 
     bundle = CLASSIFIER_BUNDLE.managed_bundle()
     return RoleStatus(
@@ -365,7 +365,7 @@ def serving_summary(config=None) -> ServingSummary:
         return embed_bundle(embedder_model)
 
     def _classifier_bundle():
-        from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+        from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 
         return CLASSIFIER_BUNDLE.managed_bundle()
 
@@ -401,7 +401,7 @@ def models_staging_in_progress() -> bool:
     answered from one stat."""
     from daecore.inference.model.assets import model_stage_in_progress
     from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
-    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     bundles = [embed_bundle(model_id) for model_id in EMBED_MODEL_SPECS]

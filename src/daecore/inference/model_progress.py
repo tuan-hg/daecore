@@ -77,7 +77,7 @@ def _tracked_bundle(role: str, config):
         realization = selected_reranker_realization(model_id)
         return RERANK_BUNDLE_SPECS[model_id].managed_bundle() if realization is not None else None
     if role == 'classifier':
-        from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+        from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 
         return CLASSIFIER_BUNDLE.managed_bundle()
     return None

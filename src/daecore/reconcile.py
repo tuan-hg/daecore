@@ -76,7 +76,7 @@ def _embedder_package_fp(config=None) -> str:
 
 
 def _classifier_package_fp(config=None) -> str:
-    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     return CLASSIFIER_BUNDLE.classifier_version
 
 

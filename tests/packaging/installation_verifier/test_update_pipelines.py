@@ -424,6 +424,56 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
     assert update_probe.snapshot(verify_vectors=verify_vectors)['projection_matches'] is False
 
 
+def test_pipeline_probe_reads_classifier_identity_through_the_installed_rule(tmp_path, monkeypatch):
+    import builtins
+    from dataclasses import replace
+
+    from installation_verifier import update_probe
+
+    from daecore import reconcile
+    from daecore.config import load_config
+    from daecore.storage.index import chunk_projection, connections, model_policy
+    from tests._authority_fixtures import write_authority
+    from tests._helpers.chunks import projected_chunk
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    write_authority(home)
+    config = load_config()
+    chunk = projected_chunk('synthetic predecessor content', classifier_version='predecessor-v1')
+    conn = connections.open_db(config.index_path)
+    try:
+        dimension = model_policy.infer_embed_dim(config.embedder_model)
+        chunk_projection.init_schema(conn, embed_dim=dimension)
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.125] * dimension, now_epoch=1)
+        conn.commit()
+    finally:
+        conn.close()
+
+    expected_version = ['predecessor-v1']
+    monkeypatch.setattr(reconcile, 'RECONCILE_RULES', tuple(
+        replace(rule, package_fp=lambda _config: expected_version[0])
+        if rule.name == 'classifier' else rule for rule in reconcile.RECONCILE_RULES
+    ))
+    original_import = builtins.__import__
+
+    def predecessor_import(name, globals=None, locals=None, fromlist=(), level=0):
+        # The injected probe cannot import a module absent from the predecessor.
+        # Its installed dependencies have their own implementation of the rule.
+        if globals and globals.get('__name__') == update_probe.__name__ and (
+            name == 'daecore.inference.roles.classifier_artifacts'
+            or name == 'daecore.inference.roles' and 'classifier_artifacts' in fromlist
+        ):
+            raise ImportError('the predecessor has no classifier_artifacts module')
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, '__import__', predecessor_import)
+    assert update_probe.snapshot(verify_vectors=False)['classifier_current'] is True
+    expected_version[0] = 'predecessor-v2'
+    assert update_probe.snapshot(verify_vectors=False)['classifier_current'] is False
+
+
 def test_frozen_source_keeps_the_repeat_update_independent_of_checkout_edits(tmp_path):
     import hashlib
     import io

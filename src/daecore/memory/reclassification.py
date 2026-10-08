@@ -462,13 +462,13 @@ def _anchor_classifier_version(config, store) -> None:
     re-stamps the installation-wide memory and corpus scope before publishing
     it. There is no scoped classifier workflow.
     """
-    from daecore.inference.roles import classifier as cc
+    from daecore.inference.roles import classifier_artifacts
     from daecore.memory.facet_restamp import write_store_meta
     from daecore.storage.index import connections, metadata
     from daecore.storage.index.generations import index_exists
     from daecore.testing.crashpoints import crashpoint
 
-    version = cc.CLASSIFIER_BUNDLE.classifier_version
+    version = classifier_artifacts.CLASSIFIER_BUNDLE.classifier_version
     if index_exists(config.index_path):
         conn = connections.open_db(config.index_path)
         try:

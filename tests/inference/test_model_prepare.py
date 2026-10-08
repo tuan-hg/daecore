@@ -200,7 +200,7 @@ def test_managed_classifier_bundle_gets_the_functional_probe(
         return session(path, *args, **kwargs)
 
     monkeypatch.setattr(
-        'daecore.inference.roles.classifier._ensure_classifier_staged', lambda: staged,
+        'daecore.inference.roles.classifier_artifacts.stage_classifier_bundle', lambda: staged,
     )
     monkeypatch.setattr(ort, 'InferenceSession', recorded_session)
     with pytest.raises(

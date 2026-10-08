@@ -17,7 +17,9 @@ from daecore.inference import profile as execution_profile
 from daecore.inference.batch_geometry import RealizationGeometry, SessionGeometry
 from daecore.inference.profile import ProviderCircuits
 from daecore.inference.providers import provider_entries
-from daecore.inference.roles.classifier import FACETS, ClassifierRealization, FacetClassifier
+from daecore.inference.roles import classifier_artifacts
+from daecore.inference.roles.classifier import FACETS, FacetClassifier
+from daecore.inference.roles.classifier_artifacts import ClassifierRealization
 from tests._helpers.memory_capacity import capacity
 
 MIB = 1024 * 1024
@@ -69,7 +71,7 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
     classifier._session_generation = 1
     classifier._primary_hold_until = 0.0
     classifier._geometry = SessionGeometry(GEOMETRY, None if budget_mib is None else _reading(budget_mib))
-    classifier._realizations = cc.CLASSIFIER_BUNDLE.realizations
+    classifier._realizations = classifier_artifacts.CLASSIFIER_BUNDLE.realizations
     classifier._fixed_rows = None
     classifier.builds = []
 
@@ -383,7 +385,7 @@ def test_a_fallthrough_mid_call_finishes_one_row_at_a_time_on_the_floor(monkeypa
     classifier._classify_planned(texts, direct_probs, posteriors, None)
     assert classifier.builds == ['CPUExecutionProvider']
     floor_calls = [size for provider, size in calls if provider == 'CPUExecutionProvider']
-    assert cc.CLASSIFIER_BUNDLE.realization_for('CPUExecutionProvider').fixed_rows == 1
+    assert classifier_artifacts.CLASSIFIER_BUNDLE.realization_for('CPUExecutionProvider').fixed_rows == 1
     assert floor_calls == [1] * len(texts)
     assert all(posteriors)
 
@@ -449,7 +451,7 @@ def test_a_batch_that_ran_like_paged_overflow_shrinks_the_remaining_queue(monkey
 
 
 def test_the_bundle_derives_qualified_providers_from_its_realizations():
-    spec = cc.ClassifierBundleSpec(
+    spec = classifier_artifacts.ClassifierBundleSpec(
         bundle_id='daecore/classifier', hf_repo='x/y', revision='r', onnx_file='model.onnx',
         realizations=(
             ClassifierRealization('CPUExecutionProvider', 'k-cpu'),
@@ -459,14 +461,14 @@ def test_the_bundle_derives_qualified_providers_from_its_realizations():
     assert spec.qualified_providers == ('CPUExecutionProvider', 'CUDAExecutionProvider')
     assert spec.realization_for('CUDAExecutionProvider').geometry is GEOMETRY
     assert spec.realization_for('WebGpuExecutionProvider') is None
-    assert cc.CLASSIFIER_BUNDLE.qualified_providers == (
+    assert classifier_artifacts.CLASSIFIER_BUNDLE.qualified_providers == (
         'CPUExecutionProvider', 'CUDAExecutionProvider', 'WebGpuExecutionProvider',
     )
-    assert cc.CLASSIFIER_BUNDLE.realization_for('CPUExecutionProvider').geometry is None
+    assert classifier_artifacts.CLASSIFIER_BUNDLE.realization_for('CPUExecutionProvider').geometry is None
     for provider in ('CUDAExecutionProvider', 'WebGpuExecutionProvider'):
-        geometry = cc.CLASSIFIER_BUNDLE.realization_for(provider).geometry
+        geometry = classifier_artifacts.CLASSIFIER_BUNDLE.realization_for(provider).geometry
         floor = 4 if provider == 'CUDAExecutionProvider' else 1
-        assert (geometry.floor_rows, geometry.max_rows, geometry.max_tokens) == (floor, 8, cc.GLICLASS_MAX_LEN)
+        assert (geometry.floor_rows, geometry.max_rows, geometry.max_tokens) == (floor, 8, classifier_artifacts.GLICLASS_MAX_LEN)
 
 
 class TestProviderEntries:

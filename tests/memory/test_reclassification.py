@@ -321,7 +321,7 @@ def _index_meta(args, key: str):
 def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_sides(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     from daecore.memory import reclassification
     from daecore.memory.facet_restamp import read_store_meta
     from daecore.memory.index_projection import project_record
@@ -536,7 +536,7 @@ def test_populated_corpus_read_failure_is_not_mislabeled_as_empty(
 def test_current_anchor_plus_incomplete_record_is_journaled_stamp_debt(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     from daecore.memory import reclassification
     from daecore.memory.facet_restamp import write_store_meta
 
@@ -621,7 +621,7 @@ def test_corpus_scope_refuses_noncurrent_rows_before_reclassification(
 def test_incomplete_write_invalidates_a_current_classifier_anchor(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     from daecore.memory.facet_restamp import read_store_meta, write_store_meta
 
     args = _args(tmp_path, monkeypatch)

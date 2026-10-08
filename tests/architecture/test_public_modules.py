@@ -117,6 +117,7 @@ PUBLIC_MODULES = {
         'daecore.inference.residency',
         'daecore.inference.roles',
         'daecore.inference.roles.classifier',
+        'daecore.inference.roles.classifier_artifacts',
         'daecore.inference.roles.embedding',
         'daecore.inference.roles.lora_reranker',
         'daecore.inference.sequence_budget',

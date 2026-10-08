@@ -5,7 +5,7 @@ import pytest
 
 from daecore import envconf
 from daecore.config import parse_authority_document
-from daecore.inference.roles import classifier, lora_reranker
+from daecore.inference.roles import classifier_artifacts, lora_reranker
 from daecore.retrieval import embedders
 from daecore.storage.index import model_policy
 from tests._config_factory import load_test_config
@@ -89,5 +89,5 @@ def test_default_classifier_ignores_retired_ambient_override(
     custom = tmp_path / 'custom-classifier'
     custom.mkdir()
     monkeypatch.setenv('DAECORE_CLASSIFIER_DIR', str(custom))
-    monkeypatch.setattr(classifier, 'classifier_bundle_ready', lambda: False)
-    assert classifier._resolve_model_dir() is None
+    monkeypatch.setattr(classifier_artifacts, 'classifier_bundle_ready', lambda: False)
+    assert classifier_artifacts.resolve_model_dir() is None

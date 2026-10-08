@@ -8,7 +8,7 @@ from daecore.inference import profile as execution_profile
 from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
 from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
 from daecore.inference.profile import ModelRole
-from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
 from daecore.storage.index.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS

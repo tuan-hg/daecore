@@ -218,13 +218,13 @@ def prepare_classifier() -> None:
     this function never swallows the evidence."""
     from daecore.inference.assurance_provider import placement_failure
     from daecore.inference.providers import bulk_classifier_providers
-    from daecore.inference.roles.classifier import (
-        _ensure_classifier_staged,
+    from daecore.inference.roles.classifier_artifacts import (
         filter_classifier_providers,
+        stage_classifier_bundle,
     )
 
     quiet_hub_download()
-    staged = _ensure_classifier_staged()
+    staged = stage_classifier_bundle()
     providers = filter_classifier_providers(bulk_classifier_providers())
     reason = placement_failure(staged / 'model.onnx', providers)
     if reason is not None:
@@ -456,7 +456,7 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
             bundle = spec.managed_bundle()
             if bundle_ready(bundle):
                 bundles.append(bundle)
-        from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+        from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 
         classifier_bundle = CLASSIFIER_BUNDLE.managed_bundle()
         if (

@@ -827,7 +827,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
 ):
 
     from daecore.config import load_config
-    from daecore.inference.roles import classifier
+    from daecore.inference.roles import classifier, classifier_artifacts
     from daecore.reconcile import RECONCILE_RULES, package_fingerprints, plan_current
     from daecore.retrieval import embedders
     from daecore.retrieval.build import global_build
@@ -853,7 +853,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     config = load_config()
 
     class Model(_Classifier):
-        version = classifier.CLASSIFIER_BUNDLE.classifier_version
+        version = classifier_artifacts.CLASSIFIER_BUNDLE.classifier_version
 
         def release(self):
             pass
@@ -948,7 +948,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
     current_anchors,
 ):
     from daecore.inference.model.registry import embed_model_fingerprint
-    from daecore.inference.roles import classifier
+    from daecore.inference.roles import classifier, classifier_artifacts
     from daecore.memory.index_projection import project_record
     from daecore.memory.store import MemoryStore
     from daecore.storage.index import connections, metadata, model_policy
@@ -972,7 +972,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
     _allow_current_test_workspace_configs(args, monkeypatch)
 
     class Model(_Classifier):
-        version = classifier.CLASSIFIER_BUNDLE.classifier_version
+        version = classifier_artifacts.CLASSIFIER_BUNDLE.classifier_version
 
     monkeypatch.setattr(classifier, "load_default", lambda: Model())
     store = MemoryStore(config, create=False)

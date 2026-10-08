@@ -502,7 +502,7 @@ def test_stats_over_a_lane_that_cannot_be_opened_are_incomplete_not_zero(populat
 def test_strict_facets_apply_the_contract_cut_and_stats_report_both_cuts(population):
     """Stored labels are the recall-leaning cut; strict judges the stored posteriors by
     the pinned classifier's contract thresholds and cannot judge what it never stamped."""
-    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 
     browse, stats = population.tools['browse'], population.tools['fetch_stats']
     thresholds = CLASSIFIER_BUNDLE.contract_tau
@@ -542,7 +542,7 @@ def test_strict_facets_apply_the_contract_cut_and_stats_report_both_cuts(populat
 def test_scored_filter_lists_exactly_what_stats_count_as_unscored(population):
     """``scored`` is the strict cut's own precondition, so the unscored remainder
     ``fetch_stats`` counts is listable rather than only countable."""
-    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 
     browse, stats = population.tools['browse'], population.tools['fetch_stats']
     low = {role: 0.05 for role in CLASSIFIER_BUNDLE.contract_tau}

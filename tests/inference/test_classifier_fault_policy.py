@@ -7,7 +7,9 @@ import pytest
 import daecore.inference.roles.classifier as cc
 from daecore.inference import profile as execution_profile
 from daecore.inference.profile import ModelRole, ProviderCircuits, RolePlacement
-from daecore.inference.roles.classifier import ClassifierRealization, FacetClassifier
+from daecore.inference.roles import classifier_artifacts
+from daecore.inference.roles.classifier import FacetClassifier
+from daecore.inference.roles.classifier_artifacts import ClassifierRealization
 
 CUDA = 'CUDAExecutionProvider'
 VULKAN = 'WebGpuExecutionProvider'
@@ -269,11 +271,11 @@ def test_cold_classify_does_not_restore_the_provider_that_just_failed_constructi
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds, failing_builds={CUDA})
     classifier._session = classifier._model = None
     classifier._backend = 'onnx'
-    classifier._architecture = cc.ARCHITECTURE_DIRECT_MULTILABEL
+    classifier._architecture = classifier_artifacts.ARCHITECTURE_DIRECT_MULTILABEL
     classifier._fixed_rows = 1
     classifier._version = 'test-classifier'
-    classifier.tau = cc.TAU_RECALL_LEANING
-    classifier.tau_version = cc.TAU_VERSION_RECALL_LEANING
+    classifier.tau = classifier_artifacts.TAU_RECALL_LEANING
+    classifier.tau_version = classifier_artifacts.TAU_VERSION_RECALL_LEANING
     monkeypatch.setattr(classifier, '_load_onnx', classifier._build_on_current_tier)
     monkeypatch.setattr(classifier, '_direct_probs_onnx', _faulting([]))
     assert len(classifier.classify_batch(['first'])) == 1
@@ -482,7 +484,7 @@ def test_load_default_passes_the_role(monkeypatch, tmp_path):
             captured.update(kwargs)
 
     monkeypatch.setattr(cc, 'available', lambda: True)
-    monkeypatch.setattr(cc, '_resolve_model_dir', lambda: tmp_path)
+    monkeypatch.setattr(classifier_artifacts, 'resolve_model_dir', lambda: tmp_path)
     monkeypatch.setattr('daecore.inference.model.cache.record_runtime_bundle', lambda bundle: None)
     monkeypatch.setattr(cc, 'FacetClassifier', _Fake)
     cc.load_default(providers=[CPU], role=ModelRole.WRITE_CLASSIFICATION)
@@ -490,7 +492,7 @@ def test_load_default_passes_the_role(monkeypatch, tmp_path):
     assert captured['providers'] == [CPU]
     # The production instance serves the pinned bundle's realizations; an
     # evaluation instance over another directory passes none.
-    assert captured['realizations'] is cc.CLASSIFIER_BUNDLE.realizations
+    assert captured['realizations'] is classifier_artifacts.CLASSIFIER_BUNDLE.realizations
 
 
 def test_the_classifier_resolves_its_chain_through_the_named_helper_so_a_pin_holds(monkeypatch):

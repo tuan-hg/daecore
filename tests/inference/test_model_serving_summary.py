@@ -46,7 +46,7 @@ def _summary(embedder_state, reranker_state, classifier_state):
             return_value=RoleServingState('reranker', reranker_state),
         ),
         patch(
-            'daecore.inference.roles.classifier.CLASSIFIER_BUNDLE',
+            'daecore.inference.roles.classifier_artifacts.CLASSIFIER_BUNDLE',
         ) as classifier_bundle,
     ):
         classifier_bundle.managed_bundle.return_value = _Bundle('classifier')
@@ -110,7 +110,7 @@ def test_summary_survives_a_raising_probe():
             return_value=RoleServingState('reranker', 'not-applicable'),
         ),
         patch(
-            'daecore.inference.roles.classifier.CLASSIFIER_BUNDLE',
+            'daecore.inference.roles.classifier_artifacts.CLASSIFIER_BUNDLE',
         ) as classifier_bundle,
     ):
         classifier_bundle.managed_bundle.side_effect = RuntimeError('boom')

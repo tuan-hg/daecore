@@ -74,7 +74,7 @@ def _snapshot(*, probe_models, verify_vectors):
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
     from daecore.memory.reclassification import existing_transition_store
     from daecore.paths import home
-    from daecore.reconcile import plan_current, stored_fingerprints_for
+    from daecore.reconcile import RECONCILE_RULES, plan_current, stored_fingerprints_for
     from daecore.storage.index import connections, metadata, model_policy
     from daecore.storage.index.citation_reading import read_citation_status_keys
     from daecore.storage.index.document_state import read_memory_link_revisions
@@ -226,6 +226,11 @@ def _snapshot(*, probe_models, verify_vectors):
         versions = (
             [r.classifier_version for r in records] + [r[3] for r in corpus] + parent_versions
         )
+        # This script also runs in the predecessor: its published rule owns
+        # the version regardless of where that runtime declares its bundle.
+        classifier_version = next(
+            rule.package_fp(config) for rule in RECONCILE_RULES if rule.name == 'classifier'
+        )
         pointer = read_pointer(config.index_path)
         selection = profile.load_state_strict()
         result = {
@@ -279,7 +284,7 @@ def _snapshot(*, probe_models, verify_vectors):
             ),
             "classifier_current": bool(versions)
             and not any(needs_facet_restamp(record) for record in records)
-            and all(v == classifier.CLASSIFIER_BUNDLE.classifier_version for v in versions),
+            and all(v == classifier_version for v in versions),
             "fingerprints": stored_fingerprints_for(config),
             "drift": [rule.name for rule in plan_current(config, verify_stamps=True)],
             "active_profile": profile.active_profile().profile.profile_id,

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import TypeAdapter
 
-from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES, compose_context_bundle
 from daecore.retrieval.presentation import (
     FOCUS_VALUES,

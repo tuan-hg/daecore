@@ -7,7 +7,7 @@ from daecore.inference import model_preparation as prepare_mod
 from daecore.inference.model import assets
 from daecore.inference.model import cache as cache_mod
 from daecore.inference.model.cache import CacheCollectionReport
-from daecore.inference.roles import classifier, lora_reranker
+from daecore.inference.roles import classifier_artifacts, lora_reranker
 from daecore.storage.index import model_policy
 
 
@@ -34,8 +34,8 @@ def test_prepare_leases_the_ready_release_reranker(monkeypatch) -> None:
     )
     monkeypatch.setattr(assets, "bundle_ready", lambda _bundle: True)
     monkeypatch.setattr(
-        classifier,
-        "CLASSIFIER_BUNDLE",
+        classifier_artifacts,
+        'CLASSIFIER_BUNDLE',
         SimpleNamespace(managed_bundle=lambda: classifier_bundle),
     )
     leased = []

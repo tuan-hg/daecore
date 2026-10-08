@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reply_views import inspection_roles
 

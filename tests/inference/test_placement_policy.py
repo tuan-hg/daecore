@@ -96,7 +96,7 @@ def test_deep_inspection_selects_the_serving_graph_from_a_shared_bundle(
     monkeypatch.setattr('daecore.inference.model_status.reranker_status', lambda _config: status)
     monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: [provider, CPU])
     monkeypatch.setattr(assurance_provider, '_embedder_anchor', lambda _model: None)
-    monkeypatch.setattr('daecore.inference.roles.classifier._resolve_model_dir', lambda: None)
+    monkeypatch.setattr('daecore.inference.roles.classifier_artifacts.resolve_model_dir', lambda: None)
     config = SimpleNamespace(embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
                              reranker_model=RERANKER_MODEL_ID)
     inventory = SimpleNamespace(reranker_applicable=True, classifier_ready=False)

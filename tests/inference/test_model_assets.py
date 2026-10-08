@@ -859,7 +859,7 @@ def test_production_specs_carry_complete_public_artifact_manifests() -> None:
         DEFAULT_RERANKER_MODEL,
     )
     from daecore.inference.model.registry import EMBED_MODEL_SPECS
-    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     reranker = RERANK_BUNDLE_SPECS[DEFAULT_RERANKER_MODEL]

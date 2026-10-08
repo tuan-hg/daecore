@@ -363,13 +363,7 @@
  ],
  "daecore.inference.roles.classifier": [
   "_SessionReplaced",
-  "_classifier_bundle_dir",
-  "_detect_backend",
-  "_ensure_classifier_staged",
-  "_load",
-  "_resolve_entailment_index",
-  "_resolve_model_dir",
-  "_validate_onnx_session_geometry"
+  "_load"
  ],
  "daecore.inference.roles.embedding": [
   "_RoleEncoder"

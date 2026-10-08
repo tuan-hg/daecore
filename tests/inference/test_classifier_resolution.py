@@ -12,10 +12,11 @@ from unittest import mock
 import pytest
 
 from daecore.inference.roles import classifier as C
+from daecore.inference.roles import classifier_artifacts
 
 
 def _fake_onnx_bundle(d: Path) -> None:
-    """Lay down the file-shape `_detect_backend` reads as 'onnx' so resolution
+    """Lay down the file-shape `detect_backend` reads as 'onnx' so resolution
     does not depend on torch/transformers being importable."""
     d.mkdir(parents=True, exist_ok=True)
     (d / 'model.onnx').write_bytes(b'x')
@@ -31,47 +32,31 @@ class ResolutionPrecedenceTests:
     def _tmp(self, tmp_path):
         self.tmp = tmp_path
 
-    def test_staged_dir_resolves(self):
-        staged_dir = self.tmp / 'staged-bundle'
-        _fake_onnx_bundle(staged_dir)
-        with mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
-                mock.patch.object(C, 'classifier_bundle_ready', return_value=True):
-            assert C._resolve_model_dir() == staged_dir
-
-    def test_none_when_not_staged(self):
-        staged_dir = self.tmp / 'staged-bundle'  # never created
-        with mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
-                mock.patch.object(C, 'classifier_bundle_ready', return_value=False):
-            assert C._resolve_model_dir() is None
-
     def test_load_default_returns_none_fail_soft_when_nothing_staged(self):
         # The headline fail-soft guarantee: no staged bundle -> None,
         # NEVER an exception. Callers degrade to deterministic stamping.
-        staged_dir = self.tmp / 'staged-bundle'
-        with mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
-                mock.patch.object(C, 'classifier_bundle_ready', return_value=False):
+        with mock.patch.object(classifier_artifacts, 'resolve_model_dir', return_value=None):
             assert C.load_default() is None
             assert not C.available()
 
     def test_load_default_constructs_classifier_from_staged_dir(self):
         staged_dir = self.tmp / 'staged-bundle'
         _fake_onnx_bundle(staged_dir)
-        with mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
-                mock.patch.object(C, 'classifier_bundle_ready', return_value=True), \
+        with mock.patch.object(classifier_artifacts, 'resolve_model_dir', return_value=staged_dir), \
                 mock.patch('daecore.inference.model.cache.record_runtime_bundle') as own:
             clf = C.load_default()
         assert isinstance(clf, C.FacetClassifier)
         assert clf.model_dir == staged_dir
         # The stable tag does not inherit the revision-addressed directory name.
-        assert clf._version_tag == C._CLASSIFIER_BUNDLE_TAG
-        own.assert_called_once_with(C.CLASSIFIER_BUNDLE.managed_bundle())
+        assert clf.version == 'classifier@2d711642'
+        own.assert_called_once_with(classifier_artifacts.CLASSIFIER_BUNDLE.managed_bundle())
 
     def test_unresolved_architecture_is_unavailable_and_loads_fail_soft(self):
         incomplete = self.tmp / 'incomplete'
         incomplete.mkdir()
         (incomplete / 'model.onnx').write_bytes(b'x')
         (incomplete / 'tokenizer.json').write_text('{}', encoding='utf-8')
-        with mock.patch.object(C, '_resolve_model_dir', return_value=incomplete):
+        with mock.patch.object(classifier_artifacts, 'resolve_model_dir', return_value=incomplete):
             assert not C.available()
             assert C.load_default() is None
 
@@ -92,14 +77,14 @@ class ResolutionPrecedenceTests:
         )
         (direct / 'classifier-metadata.json').write_text(
             json.dumps({
-                'architecture': C.ARCHITECTURE_DIRECT_MULTILABEL,
+                'architecture': classifier_artifacts.ARCHITECTURE_DIRECT_MULTILABEL,
                 'facet_order': list(C.FACETS),
-                'schema_version': C.ARTIFACT_METADATA_SCHEMA_VERSION,
+                'schema_version': classifier_artifacts.ARTIFACT_METADATA_SCHEMA_VERSION,
                 'tau': {facet: 0.5 for facet in C.FACETS},
                 'tau_version': 'direct-calibration-v1',
             }),
             encoding='utf-8',
         )
-        with mock.patch.object(C, '_resolve_model_dir', return_value=direct):
+        with mock.patch.object(classifier_artifacts, 'resolve_model_dir', return_value=direct):
             assert not C.available()
             assert C.load_default() is None

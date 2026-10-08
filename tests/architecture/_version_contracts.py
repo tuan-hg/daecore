@@ -587,15 +587,15 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
             'src/daecore/eval/memory.py:MEMORY_EVAL_SCHEMA_VERSION':
                 'evaluation.memory',
             'src/daecore/eval/retrieval.py:EVAL_SCHEMA_VERSION': 'evaluation.retrieval',
-            'src/daecore/inference/roles/classifier.py:ARTIFACT_METADATA_SCHEMA_VERSION':
+            'src/daecore/inference/roles/classifier_artifacts.py:ARTIFACT_METADATA_SCHEMA_VERSION':
                 'classifier.artifact-metadata',
-            'src/daecore/inference/roles/classifier.py:GLICLASS_METADATA_SCHEMA_VERSION':
+            'src/daecore/inference/roles/classifier_artifacts.py:GLICLASS_METADATA_SCHEMA_VERSION':
                 'classifier.gliclass-metadata',
-            'src/daecore/inference/roles/classifier.py:GLICLASS_PREPROCESSING_SCHEMA':
+            'src/daecore/inference/roles/classifier_artifacts.py:GLICLASS_PREPROCESSING_SCHEMA':
                 'classifier.preprocessing',
-            'src/daecore/inference/roles/classifier.py:TAU_VERSION_RECALL_LEANING':
+            'src/daecore/inference/roles/classifier_artifacts.py:TAU_VERSION_RECALL_LEANING':
                 'classifier.recall-threshold',
-            'src/daecore/inference/roles/classifier.py:TAU_VERSION_CONTRACT':
+            'src/daecore/inference/roles/classifier_artifacts.py:TAU_VERSION_CONTRACT':
                 'classifier.contract-threshold',
             'src/daecore/retrieval/build/metrics.py:BUILD_METRICS_SCHEMA_VERSION':
                 'evaluation.candidate-build-metrics',
@@ -626,7 +626,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/cli/machine.py:CONTRACTED': 'command classification set',
     'src/daecore/cli/machine.py:DIRECT_CONTRACTED': 'command classification set',
     'src/daecore/config/authority.py:_GLOBAL_TABLE_SCHEMA': 'field schema registry',
-    'src/daecore/inference/roles/classifier.py:TAU_CONTRACT': 'threshold table',
+    'src/daecore/inference/roles/classifier_artifacts.py:TAU_CONTRACT': 'threshold table',
     'src/daecore/inference/profile/registry.py:COMPATIBILITY_CONTRACTS':
         'compatibility registry',
     'src/daecore/memory/canonical/_rows.py:_RECORD_REVISION_KEY': 'field name',
@@ -789,9 +789,9 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/server/application.py:writer:schema_version=2': 3,
     }),
     **_literal_group(disposition='retrieval-evaluation', rows={
-        "src/daecore/inference/roles/classifier.py:constructor:classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2'": 1,
-        "src/daecore/inference/roles/classifier.py:constructor:revision='53b5e08867ff92abd5515a267184fdfbe83a9708'": 1,
-        "src/daecore/inference/roles/classifier.py:default:classifier_version=''": 1,
+        "src/daecore/inference/roles/classifier_artifacts.py:constructor:classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2'": 1,
+        "src/daecore/inference/roles/classifier_artifacts.py:constructor:revision='53b5e08867ff92abd5515a267184fdfbe83a9708'": 1,
+        "src/daecore/inference/roles/classifier_artifacts.py:default:classifier_version=''": 1,
         "src/daecore/inference/roles/lora_reranker.py:constructor:revision='f037e4840872b0cc83ce995e14b7fec52d3c4dde'": 1,
         "src/daecore/inference/model/registry.py:constructor:revision='6ca39f135a487199694dee9a11a5be944bfe8348'": 1,
         "src/daecore/inference/profile/registry.py:constructor:revision='6ca39f135a487199694dee9a11a5be944bfe8348'": 1,

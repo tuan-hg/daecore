@@ -133,7 +133,10 @@ def capture_build_memory(model_id: str, *, embedder_providers=None, classifier_c
     from daecore.inference.execution import MODEL_SCHEDULER
     from daecore.inference.model.registry import embed_bundle, get_embed_spec
     from daecore.inference.providers import bulk_classifier_providers
-    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE, filter_classifier_providers
+    from daecore.inference.roles.classifier_artifacts import (
+        CLASSIFIER_BUNDLE,
+        filter_classifier_providers,
+    )
 
     providers = embedder_providers or embedders.embed_providers_for_model(model_id)
     lead = providers[0] if providers else CPU_PROVIDER

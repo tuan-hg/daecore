@@ -135,14 +135,14 @@ def _model_graphs(
         rerank_providers,
         write_classifier_providers,
     )
-    from daecore.inference.roles.classifier import (
-        _resolve_model_dir,
+    from daecore.inference.roles.classifier_artifacts import (
         filter_classifier_providers,
+        resolve_model_dir,
     )
 
     embedder = str(config.embedder_model)
     embedder_graph = _resolve_onnx_graph(_embedder_anchor(embedder))
-    classifier_graph = _resolve_onnx_graph(_resolve_model_dir())
+    classifier_graph = _resolve_onnx_graph(resolve_model_dir())
     reranker_anchor = _reranker_anchor(config)
     graphs: list[tuple[str, Path | None, tuple[str, ...]]] = []
 
@@ -503,7 +503,7 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
         embedder_status,
         reranker_status,
     )
-    from daecore.inference.roles.classifier import CLASSIFIER_BUNDLE, _resolve_model_dir
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE, resolve_model_dir
     from daecore.storage.index import model_policy
 
     embedder = str(config.embedder_model)
@@ -520,7 +520,7 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
     reranker_ready = valid_policy and reranker_applicable and reranker_record.ready
     classifier_ready = classifier_record.ready
 
-    classifier_dir = _resolve_model_dir()
+    classifier_dir = resolve_model_dir()
     embedder_anchor = _embedder_anchor(embedder)
     reranker_anchor = _reranker_anchor(config, reranker_record)
     anchor_identities = {

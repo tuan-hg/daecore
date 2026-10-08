@@ -14,7 +14,7 @@ def test_accelerated_classifier_also_probes_the_cpu_write_path(
     staged.mkdir()
     probed = []
     monkeypatch.setattr(
-        'daecore.inference.roles.classifier._ensure_classifier_staged', lambda: staged,
+        'daecore.inference.roles.classifier_artifacts.stage_classifier_bundle', lambda: staged,
     )
     monkeypatch.setattr(
         'daecore.inference.providers.bulk_classifier_providers',

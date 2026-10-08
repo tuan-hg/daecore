@@ -7,6 +7,7 @@ import pytest
 
 from daecore.inference import profile, providers
 from daecore.inference.roles import classifier as cc
+from daecore.inference.roles import classifier_artifacts
 from tests._helpers.memory_capacity import capacity
 from tests.inference.test_classifier_resolution import _fake_onnx_bundle
 
@@ -57,7 +58,7 @@ def resident_models(tmp_path, monkeypatch):
         return classifier
 
     monkeypatch.setattr(cc, 'load_default', load)
-    monkeypatch.setattr(cc, '_resolve_model_dir', lambda: model)
+    monkeypatch.setattr(classifier_artifacts, 'resolve_model_dir', lambda: model)
     monkeypatch.setattr(cc, 'create_resident_session', Session)
     monkeypatch.setattr(providers, 'classifier_providers', lambda role: [CUDA, CPU])
     monkeypatch.setattr(profile, 'default_circuits', lambda: circuits)
@@ -141,7 +142,7 @@ def test_changed_provider_or_bundle_does_not_reuse_the_previous_view(resident_mo
     assert cpu is not first and cpu._session is not first._session
     changed = tmp_path / 'changed-model'
     _model_bundle(changed)
-    monkeypatch.setattr(cc, '_resolve_model_dir', lambda: changed)
+    monkeypatch.setattr(classifier_artifacts, 'resolve_model_dir', lambda: changed)
     replacement = cc.load_default(providers=[CPU], role=BULK, resident=True)
     replacement._load()
     assert replacement._session is not cpu._session
@@ -154,7 +155,7 @@ def test_changed_provider_or_bundle_does_not_reuse_the_previous_view(resident_mo
 @pytest.mark.parametrize('explicit_first', [False, True])
 def test_explicit_and_profile_placement_keep_distinct_fallbacks(resident_models, monkeypatch, explicit_first):
     vulkan = 'WebGpuExecutionProvider'
-    fallback = next(item.key for item in cc.CLASSIFIER_BUNDLE.realizations if item.provider == vulkan)
+    fallback = next(item.key for item in classifier_artifacts.CLASSIFIER_BUNDLE.realizations if item.provider == vulkan)
     placement = replace(profile.placement(BULK), fallback_realizations=(fallback,))
     monkeypatch.setattr(profile, 'placement', lambda role: placement)
     monkeypatch.setattr('onnxruntime.get_available_providers', lambda: [CUDA, vulkan, CPU])

@@ -54,8 +54,9 @@ AUTO_PROVENANCE_REGISTER = frozenset({
 # path-literal harvest cannot see, each with its citation.
 MANUAL_PROVENANCE_REGISTER = frozenset({
     # eval/classifier/scripts/qualification/throughput.py — binds the literal
-    # classifier.py path, checks runtime.__file__ against it,
-    # and hashes the file before and after execution.
+    # classifier.py serving-role path, checks runtime.__file__ against it,
+    # and hashes that file before and after execution. The v2 receipt does
+    # not bind imported modules, including the sibling artifact validator.
     'src/daecore/inference/roles/classifier.py',
 })
 
