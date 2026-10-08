@@ -10,9 +10,7 @@ from pathlib import Path
 from daecore.daemon.identity import (
     runtime_fingerprint,
 )
-from daecore.relay import (
-    RELAY_PROTOCOL_VERSION,
-)
+from daecore.relay_support.protocol import RELAY_PROTOCOL_VERSION
 from daecore.server import attachments as server_attachments
 from daecore.server.auth_gate import (
     refusal_snapshot,

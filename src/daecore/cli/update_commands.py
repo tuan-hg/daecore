@@ -49,7 +49,7 @@ from daecore import term
 from daecore._atomic_file import atomic_copy_file
 from daecore.cli import core_wheels, data
 from daecore.package_install import runtime_executable as _exe
-from daecore.relay import maintenance_refusal
+from daecore.relay_support.protocol import maintenance_refusal
 from daecore.subprocesses import console_handoff_kwargs, no_window_kwargs
 
 # Terminal presentation rides `daecore.term` exclusively: the captured

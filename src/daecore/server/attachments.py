@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from daecore.relay import (
+from daecore.relay_support.protocol import (
     ATTACH_ROUTE_ACQUIRE,
     ATTACH_ROUTE_READY,
     ATTACH_ROUTE_RELEASE,

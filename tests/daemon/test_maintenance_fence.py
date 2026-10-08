@@ -492,8 +492,8 @@ def test_daemon_identity_change_during_quiescence_refuses_termination(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from daecore import relay
     from daecore.daemon import process_control as control
+    from daecore.relay_support import identity
 
     pid_reads = iter((101, 202))
     terminated: list[int] = []
@@ -504,13 +504,13 @@ def test_daemon_identity_change_during_quiescence_refuses_termination(
         "resolve_endpoint",
         lambda: ("http://127.0.0.1:7424", "127.0.0.1", 7424, False),
     )
-    monkeypatch.setattr(relay, "tcp_alive", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(identity, "tcp_alive", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
         control,
         "daemon_health",
         lambda *_args, **_kwargs: {"version": "1", "drain": {}},
     )
-    monkeypatch.setattr(relay, "health_identifies_daecore", lambda _health: True)
+    monkeypatch.setattr(identity, "health_identifies_daecore", lambda _health: True)
     monkeypatch.setattr(control, "owned_daemon_pid", lambda *_a, **_k: next(pid_reads))
     monkeypatch.setattr(
         fence_module,
@@ -683,7 +683,7 @@ def test_admin_credential_retries_the_identity_proof_not_only_the_challenge(
     itself."""
     import time as time_module
 
-    from daecore import relay
+    from daecore.relay_support import identity
 
     proofs = iter([None, None, "secret"])
     seen: list[str] = []
@@ -697,8 +697,8 @@ def test_admin_credential_retries_the_identity_proof_not_only_the_challenge(
         seen.append(f"challenge:{secret}")
         return {"Authorization": "Ticket t"}
 
-    monkeypatch.setattr(relay, "daemon_secret_for", secret_for)
-    monkeypatch.setattr(relay, "credential_header", header)
+    monkeypatch.setattr(identity, "daemon_secret_for", secret_for)
+    monkeypatch.setattr(identity, "credential_header", header)
     monkeypatch.setattr(time_module, "sleep", lambda _seconds: None)
 
     credential = fence_module._admin_credential(
@@ -714,14 +714,14 @@ def test_admin_credential_gives_up_after_its_attempts(
 ) -> None:
     import time as time_module
 
-    from daecore import relay
+    from daecore.relay_support import identity
 
     proofs: list[int] = []
     monkeypatch.setattr(
-        relay, "daemon_secret_for", lambda _h, _p: proofs.append(1),
+        identity, "daemon_secret_for", lambda _h, _p: proofs.append(1),
     )
     monkeypatch.setattr(
-        relay, "credential_header",
+        identity, "credential_header",
         lambda *_a, **_k: pytest.fail("no challenge without a proven secret"),
     )
     monkeypatch.setattr(time_module, "sleep", lambda _seconds: None)

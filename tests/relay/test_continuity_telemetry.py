@@ -14,9 +14,9 @@ import json
 
 import pytest
 
-from daecore import relay as mcp_relay
+from daecore.relay_support import identity, protocol, startup, transport
 from daecore.scripts import mcp_launcher
-from tests.relay._support import stub_reachable_daemon
+from tests.relay._support import load_relay, stub_reachable_daemon
 
 
 def _frames(count: int) -> io.StringIO:
@@ -28,22 +28,23 @@ def _frames(count: int) -> io.StringIO:
 
 
 def _run_relay_with(observer, monkeypatch, *, outcomes: list[str]) -> io.StringIO:
-    """Run the pump over len(outcomes) frames; 'fail' raises unreachable."""
+    """Run the pump over len(outcomes) frames; 'fail' raises unreachable, 'ok' answers."""
     calls = iter(outcomes)
 
     def fake_forward(url, frame, state, session, out):
         if next(calls) == 'fail':
-            raise mcp_relay._DaemonUnreachable('boom', never_sent=True)
+            raise transport._DaemonUnreachable('boom', never_sent=True)
+        out.write(json.dumps({'jsonrpc': '2.0', 'id': frame['id'], 'result': {}}) + '\n')
 
     def failing_recovery(*args, **kwargs):
         raise RuntimeError('daemon stayed down')
 
-    monkeypatch.setattr(mcp_relay, '_forward_request', fake_forward)
+    monkeypatch.setattr(transport, '_forward_request', fake_forward)
     monkeypatch.setattr(
-        mcp_relay, '_recover_unreachable_daemon', failing_recovery,
+        transport, '_recover_unreachable_daemon', failing_recovery,
     )
     out = io.StringIO()
-    mcp_relay.run_relay(
+    transport.run_relay(
         _frames(len(outcomes)), out,
         url='http://127.0.0.1:1/mcp', host='127.0.0.1', port=1,
         timeout=1.0, spawn_timeout=0.1, observer=observer,
@@ -78,45 +79,47 @@ class RelayObserverTests:
     ):
         """A forward that wrote retry-me back to the host returned without
         raising — that is a failure delivered politely, not a recovery."""
-        seen: list[str] = []
+        seen: list[tuple[str, int]] = []
+        forwarded: list[str] = []
         outcomes = iter(['fail', 'settle', 'ok'])
 
         def fake_forward(url, frame, state, session, out):
-            step = next(outcomes)
+            forwarded.append(step := next(outcomes))
             if step == 'fail':
-                raise mcp_relay._DaemonUnreachable('boom', never_sent=True)
+                raise transport._DaemonUnreachable('boom', never_sent=True)
             if step == 'settle':
-                mcp_relay._settle_retry(out, state, frame)
+                transport._settle_retry(out, state, frame)
 
-        monkeypatch.setattr(mcp_relay, '_forward_request', fake_forward)
+        monkeypatch.setattr(transport, '_forward_request', fake_forward)
         monkeypatch.setattr(
-            mcp_relay, '_recover_unreachable_daemon',
+            transport, '_recover_unreachable_daemon',
             lambda *a, **k: (_ for _ in ()).throw(RuntimeError('down')),
         )
-        mcp_relay.run_relay(
+        transport.run_relay(
             _frames(3), io.StringIO(),
             url='http://127.0.0.1:1/mcp', host='127.0.0.1', port=1,
             timeout=1.0, spawn_timeout=0.1,
-            observer=lambda event, **fields: seen.append(event),
+            observer=lambda event, **fields: seen.append((event, len(forwarded))),
         )
-        assert seen == ['outage', 'recovered']
-        # And the recovery landed on the third frame, not the settled second.
+        # The outage opens on the first frame and closes on the third, never on
+        # the settled second.
+        assert seen == [('outage', 1), ('recovered', 3)]
 
-    def test_raising_observer_never_kills_the_pump(self, monkeypatch):
+    @pytest.mark.parametrize('observer', ['absent', 'raising'])
+    def test_the_observer_never_changes_what_the_pump_delivers(self, monkeypatch, observer):
+        # The standalone stdio entry passes no observer; a buggy launcher
+        # observer raises. Either way the failed frame is settled back to the
+        # host with retry-me and the later frames are answered.
         def hostile(event, **fields):
             raise RuntimeError('observer bug')
 
         out = _run_relay_with(
-            hostile, monkeypatch, outcomes=['fail', 'ok', 'ok'],
+            None if observer == 'absent' else hostile, monkeypatch, outcomes=['fail', 'ok', 'ok'],
         )
-        # The failed frame was settled back to the host; later frames pumped.
-        replies = [json.loads(line) for line in out.getvalue().splitlines()]
-        assert any('error' in reply for reply in replies)
-
-    def test_no_observer_stays_silent(self, monkeypatch):
-        # The standalone stdio entry passes observer=None; the pump must not
-        # touch it.
-        _run_relay_with(None, monkeypatch, outcomes=['fail', 'ok'])
+        replies = {reply['id']: reply for reply in map(json.loads, out.getvalue().splitlines())}
+        assert sorted(replies) == [1, 2, 3]
+        assert 'error' in replies[1]
+        assert replies[2]['result'] == replies[3]['result'] == {}
 
 
 @pytest.fixture
@@ -225,8 +228,8 @@ class NeverSentClassificationTests:
         thread = _threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with pytest.raises(mcp_relay._DaemonUnreachable) as excinfo:
-                mcp_relay._post_jsonrpc(
+            with pytest.raises(transport._DaemonUnreachable) as excinfo:
+                transport._post_jsonrpc(
                     f'http://127.0.0.1:{port}/mcp',
                     {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call'},
                     timeout=5.0,
@@ -240,7 +243,7 @@ class NeverSentClassificationTests:
 
     def test_drain_refusal_is_never_sent_and_draining(self):
         body = json.dumps(
-            {'error': mcp_relay.DRAIN_REFUSAL_ERROR, 'state': 'draining'},
+            {'error': protocol.DRAIN_REFUSAL_ERROR, 'state': 'draining'},
         ).encode()
         exc = self._post_to(body)
         assert exc.never_sent is True
@@ -265,19 +268,19 @@ class DrainingRecoveryTests:
         alive_iter = iter(alive_sequence)
         spawned = []
         monkeypatch.setattr(
-            mcp_relay, 'tcp_alive',
+            identity, 'tcp_alive',
             lambda *a, **k: next(alive_iter, False),
         )
-        monkeypatch.setattr(mcp_relay, '_native_lifecycle_disabled', lambda: False)
-        monkeypatch.setattr(mcp_relay, '_update_in_progress', lambda: False)
+        monkeypatch.setattr(startup, '_native_lifecycle_disabled', lambda: False)
+        monkeypatch.setattr(startup, '_update_in_progress', lambda: False)
         monkeypatch.setattr(
-            mcp_relay, '_maybe_spawn_daemon',
+            startup, '_maybe_spawn_daemon',
             lambda *a, **k: spawned.append(True) or False,
         )
-        monkeypatch.setattr(mcp_relay.time, 'sleep', lambda _s: None)
+        monkeypatch.setattr(startup.time, 'sleep', lambda _s: None)
         out = io.StringIO()
-        state = mcp_relay._RelayState()
-        mcp_relay._recover_unreachable_daemon(
+        state = transport._RelayState()
+        transport._recover_unreachable_daemon(
             'http://127.0.0.1:1/mcp', '127.0.0.1', 1,
             {'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call'},
             state, {'timeout': 1.0, 'attached': False, 'discover': None},
@@ -295,27 +298,28 @@ class DrainingRecoveryTests:
         assert spawned == [True]
 
     def test_the_handshake_does_not_wait_for_a_drain(self, monkeypatch):
-        stub_reachable_daemon(mcp_relay, monkeypatch)
+        relay = load_relay()
+        stub_reachable_daemon(relay, monkeypatch)
 
         def _draining(*_a, **_k):
-            raise mcp_relay._DaemonUnreachable('draining', never_sent=True, draining=True)
+            raise relay._DaemonUnreachable('draining', never_sent=True, draining=True)
 
-        monkeypatch.setattr(mcp_relay, '_post_jsonrpc', _draining)
+        monkeypatch.setattr(relay, '_post_jsonrpc', _draining)
         monkeypatch.setattr(
-            mcp_relay.time, 'sleep', lambda _s: pytest.fail('the handshake waited for a drain'),
+            relay.time, 'sleep', lambda _s: pytest.fail('the handshake waited for a drain'),
         )
         out = io.StringIO()
 
-        mcp_relay._recover_unreachable_daemon(
+        relay._recover_unreachable_daemon(
             'http://127.0.0.1:1/mcp', '127.0.0.1', 1,
             {'jsonrpc': '2.0', 'id': 7, 'method': 'initialize', 'params': {}},
-            mcp_relay._RelayState(),
+            relay._RelayState(),
             {'timeout': 1.0, 'attached': False, 'discover': None, 'installation_endpoint': True},
             out, 0.2, never_sent=True, draining=True,
         )
 
         answer = json.loads(out.getvalue())
-        assert answer['result']['instructions'] == mcp_relay._UNAVAILABLE_INSTRUCTIONS
+        assert answer['result']['instructions'] == relay._UNAVAILABLE_INSTRUCTIONS
 
     def test_plain_slow_daemon_is_not_respawned(self, monkeypatch):
         spawned = self._recover(
@@ -326,20 +330,20 @@ class DrainingRecoveryTests:
     def test_fresh_spawn_never_waits_for_readiness_on_the_stdio_pump(
         self, monkeypatch,
     ):
-        monkeypatch.setattr(mcp_relay, '_native_lifecycle_disabled', lambda: False)
-        monkeypatch.setattr(mcp_relay, '_update_in_progress', lambda: False)
-        monkeypatch.setattr(mcp_relay, 'tcp_alive', lambda *_a, **_k: False)
-        monkeypatch.setattr(mcp_relay, '_maybe_spawn_daemon', lambda *_a, **_k: True)
+        monkeypatch.setattr(startup, '_native_lifecycle_disabled', lambda: False)
+        monkeypatch.setattr(startup, '_update_in_progress', lambda: False)
+        monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
+        monkeypatch.setattr(startup, '_maybe_spawn_daemon', lambda *_a, **_k: True)
         monkeypatch.setattr(
-            mcp_relay,
+            transport,
             '_wait_daemon_ready',
             lambda *_a, **_k: pytest.fail('readiness blocked the stdio pump'),
         )
 
-        recovered = mcp_relay._recover_unreachable_daemon(
+        recovered = transport._recover_unreachable_daemon(
             'http://127.0.0.1:1/mcp', '127.0.0.1', 1,
             {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
-            mcp_relay._RelayState(),
+            transport._RelayState(),
             {'timeout': 1.0, 'attached': False, 'discover': None},
             io.StringIO(), 0.2, never_sent=True,
         )
@@ -356,13 +360,13 @@ class ProxyWiringTests:
         def fake_run_relay(**kwargs):
             captured.update(kwargs)
 
-        monkeypatch.setattr(mcp_relay, 'force_utf8_stdio', lambda: None)
-        monkeypatch.setattr(mcp_relay, 'start_parent_watchdog', lambda: None)
+        monkeypatch.setattr(transport, 'force_utf8_stdio', lambda: None)
+        monkeypatch.setattr(transport, 'start_parent_watchdog', lambda: None)
         monkeypatch.setattr(
-            mcp_relay, '_wait_daemon_ready',
+            transport, '_wait_daemon_ready',
             lambda host, port, timeout_sec: {'phase': 'ready'},
         )
-        monkeypatch.setattr(mcp_relay, 'run_relay', fake_run_relay)
+        monkeypatch.setattr(transport, 'run_relay', fake_run_relay)
         mcp_launcher._run_proxy_hard('http://127.0.0.1:9/mcp', '127.0.0.1', 9)
         assert isinstance(captured['observer'], mcp_launcher._RelayTelemetry)
         kinds = _kinds(telemetry_home)
@@ -373,17 +377,17 @@ class ProxyWiringTests:
     def test_relay_crash_records_the_failure_and_exits_two(
         self, telemetry_home, monkeypatch,
     ):
-        monkeypatch.setattr(mcp_relay, 'force_utf8_stdio', lambda: None)
-        monkeypatch.setattr(mcp_relay, 'start_parent_watchdog', lambda: None)
+        monkeypatch.setattr(transport, 'force_utf8_stdio', lambda: None)
+        monkeypatch.setattr(transport, 'start_parent_watchdog', lambda: None)
         monkeypatch.setattr(
-            mcp_relay, '_wait_daemon_ready',
+            transport, '_wait_daemon_ready',
             lambda host, port, timeout_sec: {'phase': 'ready'},
         )
 
         def exploding_run_relay(**kwargs):
             raise RuntimeError('pump died')
 
-        monkeypatch.setattr(mcp_relay, 'run_relay', exploding_run_relay)
+        monkeypatch.setattr(transport, 'run_relay', exploding_run_relay)
         monkeypatch.setattr(
             mcp_launcher, '_active_maintenance_correlation_id', lambda: None,
         )
@@ -404,17 +408,17 @@ def _single_tool_frame() -> io.StringIO:
 def test_successful_in_band_recovery_closes_the_same_outage(monkeypatch):
     events: list[str] = []
     monkeypatch.setattr(
-        mcp_relay,
+        transport,
         '_forward_request',
         lambda *_a, **_k: (_ for _ in ()).throw(
-            mcp_relay._DaemonUnreachable('down', never_sent=True)
+            transport._DaemonUnreachable('down', never_sent=True)
         ),
     )
     monkeypatch.setattr(
-        mcp_relay, '_recover_unreachable_daemon', lambda *_a, **_k: True,
+        transport, '_recover_unreachable_daemon', lambda *_a, **_k: True,
     )
 
-    mcp_relay.run_relay(
+    transport.run_relay(
         _single_tool_frame(),
         io.StringIO(),
         url='http://127.0.0.1:7424/mcp',
@@ -433,17 +437,17 @@ def test_a_frame_the_relay_settles_while_disabled_leaves_the_outage_open(monkeyp
     disabled: list[bool] = []
 
     def _unreachable(*_a, **_k):
-        raise mcp_relay._DaemonUnreachable('down', never_sent=True)
+        raise transport._DaemonUnreachable('down', never_sent=True)
 
     def _recover(*_a, **_k):
         disabled.append(True)  # the operator disables during the outage
         return False
 
-    monkeypatch.setattr(mcp_relay, '_post_jsonrpc', _unreachable)
-    monkeypatch.setattr(mcp_relay, '_recover_unreachable_daemon', _recover)
-    monkeypatch.setattr(mcp_relay, '_native_lifecycle_disabled', lambda: bool(disabled))
+    monkeypatch.setattr(transport, '_post_jsonrpc', _unreachable)
+    monkeypatch.setattr(transport, '_recover_unreachable_daemon', _recover)
+    monkeypatch.setattr(startup, '_native_lifecycle_disabled', lambda: bool(disabled))
 
-    mcp_relay.run_relay(
+    transport.run_relay(
         io.StringIO(
             json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call'}) + '\n'
             + json.dumps({'jsonrpc': '2.0', 'method': 'notifications/cancelled'}) + '\n'
@@ -471,13 +475,13 @@ def test_a_frame_answered_without_the_daemon_leaves_the_outage_open(monkeypatch,
     def _post(url, payload, *, timeout, explicit=None):
         if payload['method'] == 'server/discover':
             return [{'jsonrpc': '2.0', 'id': payload['id'], 'result': {'capabilities': {'tools': {}}}}]
-        raise mcp_relay._DaemonUnreachable('down', never_sent=True)
+        raise transport._DaemonUnreachable('down', never_sent=True)
 
-    monkeypatch.setattr(mcp_relay, '_post_jsonrpc', _post)
-    monkeypatch.setattr(mcp_relay, '_recover_unreachable_daemon', lambda *_a, **_k: False)
-    monkeypatch.setattr(mcp_relay, '_native_lifecycle_disabled', lambda: False)
+    monkeypatch.setattr(transport, '_post_jsonrpc', _post)
+    monkeypatch.setattr(transport, '_recover_unreachable_daemon', lambda *_a, **_k: False)
+    monkeypatch.setattr(startup, '_native_lifecycle_disabled', lambda: False)
 
-    mcp_relay.run_relay(
+    transport.run_relay(
         io.StringIO(
             json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'recall'}})
             + '\n' + json.dumps(frame) + '\n'
@@ -497,17 +501,17 @@ def test_a_frame_answered_without_the_daemon_leaves_the_outage_open(monkeypatch,
 def test_failed_in_band_recovery_leaves_the_outage_open(monkeypatch):
     events: list[str] = []
     monkeypatch.setattr(
-        mcp_relay,
+        transport,
         '_forward_request',
         lambda *_a, **_k: (_ for _ in ()).throw(
-            mcp_relay._DaemonUnreachable('down', never_sent=True)
+            transport._DaemonUnreachable('down', never_sent=True)
         ),
     )
     monkeypatch.setattr(
-        mcp_relay, '_recover_unreachable_daemon', lambda *_a, **_k: False,
+        transport, '_recover_unreachable_daemon', lambda *_a, **_k: False,
     )
 
-    mcp_relay.run_relay(
+    transport.run_relay(
         _single_tool_frame(),
         io.StringIO(),
         url='http://127.0.0.1:7424/mcp',

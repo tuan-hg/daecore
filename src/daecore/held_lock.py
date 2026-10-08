@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore.relay import pid_is_alive, read_lock_state
+from daecore.relay_support.identity import pid_is_alive, read_lock_state
 
 
 def _platform_lock_ops() -> tuple[Callable[[int], None], Callable[[int], None]]:

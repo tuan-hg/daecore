@@ -5,9 +5,7 @@ import threading
 import time
 from pathlib import Path
 
-from daecore.relay import (
-    LIFECYCLE_MAINTENANCE_KIND,
-)
+from daecore.relay_support.protocol import LIFECYCLE_MAINTENANCE_KIND
 
 
 def publish_pidfile_state_draining() -> None:

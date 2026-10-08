@@ -16,15 +16,15 @@ from pathlib import Path
 
 
 def main() -> int:
-    from daecore import relay
     from daecore.config import load_config
+    from daecore.relay_support import identity
     from daecore.retrieval import resource_posture
     from daecore.retrieval.build import residency as build_residency
     from daecore.transfer.receiver import receive_continuity
     from tests._helpers.memory_capacity import roomy_build_memory
     from tests._helpers.model_stubs import model_free_release_stack
 
-    relay.tcp_alive = lambda *_args, **_kwargs: False
+    identity.tcp_alive = lambda *_args, **_kwargs: False
     build_residency.capture_build_memory = roomy_build_memory
     from daecore.daemon.identity import runtime_fingerprint
 

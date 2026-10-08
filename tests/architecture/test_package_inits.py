@@ -34,6 +34,7 @@ PURPOSE_ONLY = (
     'memory/canonical',
     'memory/records',
     'observability',
+    'relay_support',
     'sentinel',
     'server',
     'server/http',

@@ -125,7 +125,7 @@ class RuntimeConfigurationProvider:
 
         pointer = self._home / "runtime" / "current"
         pointer_present = os.path.lexists(pointer)
-        from daecore.relay import select_runtime
+        from daecore.relay_support.identity import select_runtime
 
         if select_runtime(self._home).managed:
             from daecore.daemon.runtime import (

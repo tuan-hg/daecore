@@ -15,9 +15,9 @@ from tests._helpers.evidence_ids import mem_ref
 @pytest.fixture(autouse=True)
 def _isolate_daemon_endpoint(monkeypatch):
     """Fence-entering leaves must never quiesce or probe the live daemon."""
-    from daecore import relay
+    from daecore.relay_support import identity
 
-    monkeypatch.setattr(relay, 'tcp_alive', lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_args, **_kwargs: False)
 
 _OWNED_MODULES = (
     "backup_commands.py",

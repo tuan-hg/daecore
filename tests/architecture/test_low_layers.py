@@ -83,9 +83,9 @@ CALL_TIME = {
 }
 # Layer -> the packages outside its own that importing it loads; root modules aside.
 LOADED_PACKAGES = {
-    'records': frozenset({'daecore.documents'}),
+    'records': frozenset({'daecore.documents', 'daecore.relay_support'}),
     # The provider identities qualify names through the workspace identity.
-    'consent': frozenset({'daecore.workspace'}),
+    'consent': frozenset({'daecore.relay_support', 'daecore.workspace'}),
     'hardware': frozenset(),
     'native': frozenset(),
 }

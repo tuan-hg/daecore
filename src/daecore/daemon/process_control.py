@@ -14,8 +14,8 @@ the authentication gate (a strictly newer daemon refuses with 409 before any
 drain), the user-wide ``spawn.lock`` in the lifecycle control namespace,
 the shared daemon boot log, and ``runtime/current`` as the interpreter the
 next spawn must serve. Transport primitives (TCP probe, health read, health
-identity, endpoint ladder) are the native-free relay's public helpers and
-are called through that module so one stub covers every caller.
+identity, endpoint ladder) are public helpers of the relay's identity module
+and are called through it so one stub covers every caller.
 """
 from __future__ import annotations
 
@@ -30,8 +30,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, NamedTuple
 
-from daecore import envconf, relay
+from daecore import envconf
 from daecore.paths import home, paths_equal
+from daecore.relay_support import identity, protocol, startup
 
 # Replacement waits for accepted calls within the daemon's 30 s force-close
 # budget. A caller must allow that whole interval before termination.
@@ -78,7 +79,7 @@ def budget_exceeded_message(host: str, port: int) -> str:
 
 def pidfile_path() -> Path:
     """This installation's ``daemon.pid``."""
-    return relay.pidfile_path(home())
+    return identity.pidfile_path(home())
 
 
 def resolve_endpoint() -> tuple[str, str, int, bool]:
@@ -88,7 +89,7 @@ def resolve_endpoint() -> tuple[str, str, int, bool]:
     port); every trust decision here is made on exactly the endpoint a relay
     is later handed.
     """
-    return relay.resolve_daemon_url(home())
+    return identity.resolve_daemon_url(home())
 
 
 def pidfile_record():
@@ -121,7 +122,7 @@ def daemon_health(
     the secret proof in :func:`request_replacement`. With the pidfile attach
     secret the relay mints a ticket and the full document is served.
     """
-    return relay.read_daemon_health(host, port, timeout=timeout, secret=secret)
+    return identity.read_daemon_health(host, port, timeout=timeout, secret=secret)
 
 
 def _spawn_lock_path() -> Path:
@@ -326,9 +327,9 @@ def wait_for_process_exit(pid: int, timeout_sec: float = 3.0) -> bool:
 # === Runtime identity =========================================================
 
 
-def _selected_runtime_python(selection: relay.RuntimeSelection | None = None) -> str | None:
+def _selected_runtime_python(selection: identity.RuntimeSelection | None = None) -> str | None:
     """Return the serving interpreter; committed state without one refuses."""
-    from daecore.relay import select_runtime
+    from daecore.relay_support.identity import select_runtime
 
     if selection is None:
         selection = select_runtime(home())
@@ -348,7 +349,7 @@ def _same_python_environment(executable: str) -> bool:
     daemon_python = Path(executable)
     try:
         expected_runtime_python = _selected_runtime_python()
-    except relay.DaemonRuntimeError:
+    except identity.DaemonRuntimeError:
         return False
     expected_python = (
         Path(expected_runtime_python)
@@ -397,7 +398,7 @@ def _runtime_fingerprint_matches(value) -> bool:
     """True when ``value`` describes the same installed Daecore runtime."""
     try:
         expected = _expected_runtime_fingerprint()
-    except relay.DaemonRuntimeError:
+    except identity.DaemonRuntimeError:
         return False
     if expected is None:
         return True
@@ -478,7 +479,7 @@ def _pidfile_claims_daemon(
 
 def _health_claims_current_runtime(payload: dict | None) -> bool:
     """True when daemon health is Daecore and from this installed runtime."""
-    return relay.health_identifies_daecore(payload) and _runtime_fingerprint_matches(
+    return identity.health_identifies_daecore(payload) and _runtime_fingerprint_matches(
         payload.get("runtime_fingerprint") if isinstance(payload, dict) else None
     )
 
@@ -486,7 +487,7 @@ def _health_claims_current_runtime(payload: dict | None) -> bool:
 def _current_protocol_version() -> int | None:
     """This relay's wire-protocol version, or None if unavailable."""
     try:
-        return relay.RELAY_PROTOCOL_VERSION
+        return protocol.RELAY_PROTOCOL_VERSION
     except Exception:  # noqa: BLE001 untriaged
         return None
 
@@ -516,7 +517,7 @@ def _health_claims_compatible_runtime(payload: dict | None) -> bool:
     adoption never widens trust beyond the original behavior on an older
     daemon. Ownership (``_pidfile_claims_daemon``) is enforced separately by
     the caller — this only governs the runtime-identity half."""
-    if not relay.health_identifies_daecore(payload):
+    if not identity.health_identifies_daecore(payload):
         return False
     pv = payload.get("protocol_version") if isinstance(payload, dict) else None
     if pv is not None:
@@ -540,7 +541,7 @@ def daemon_trusted(
     the initial route and the replacement decision keep the exact-install
     check so a fresh relay still evicts a stale cross-version daemon.
     Ownership is enforced either way."""
-    if not relay.tcp_alive(host, port):
+    if not identity.tcp_alive(host, port):
         return False
     if explicit_url:
         return True
@@ -614,7 +615,7 @@ def serving_version() -> str | None:
     """
     try:
         target_python = _selected_runtime_python()
-    except relay.DaemonRuntimeError:
+    except identity.DaemonRuntimeError:
         return None
     if target_python is not None:
         from daecore.daemon.identity import runtime_version_for_install
@@ -691,10 +692,10 @@ def request_replacement(
     # is a per-request ticket minted from the secret the daemon published,
     # after that daemon proved the secret through the challenge; a listener
     # that fails the proof is not one this owner may ask to drain.
-    secret = relay.daemon_secret_for(host, port, expected_pid=expected_pid)
+    secret = identity.daemon_secret_for(host, port, expected_pid=expected_pid)
     if secret is None:
         return "unproven"
-    credential = relay.credential_header(
+    credential = identity.credential_header(
         host, port, secret, timeout=min(timeout, _REPLACE_CHALLENGE_TIMEOUT_SEC),
     )
     if credential is None:
@@ -703,7 +704,7 @@ def request_replacement(
     if target_version:
         payload["target_version"] = target_version
     request = Request(
-        relay.http_url(host, port, "/admin/replace"),
+        protocol.http_url(host, port, "/admin/replace"),
         data=_json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", **credential},
         method="POST",
@@ -775,10 +776,10 @@ def wait_for_endpoint_down(host: str, port: int, timeout_sec: float = 10.0) -> b
     """Poll until the daemon port is no longer accepting TCP connections."""
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
-        if not relay.tcp_alive(host, port, timeout=0.5):
+        if not identity.tcp_alive(host, port, timeout=0.5):
             return True
         time.sleep(0.1)
-    return not relay.tcp_alive(host, port, timeout=0.5)
+    return not identity.tcp_alive(host, port, timeout=0.5)
 
 
 def recover_untrusted_daemon(host: str, port: int) -> bool:
@@ -796,7 +797,7 @@ def recover_untrusted_daemon(host: str, port: int) -> bool:
     the update owner's job.
     """
     health = daemon_health(host, port)
-    if not relay.health_identifies_daecore(health):
+    if not identity.health_identifies_daecore(health):
         return False
 
     pid = owned_daemon_pid(host, port, health=health)
@@ -854,7 +855,7 @@ def _windows_daemon_interpreter(executable: Path) -> DaemonInterpreter:
     """Bypass a valid venv, otherwise use only its console redirector."""
     if executable.name.lower() == 'pythonw.exe':
         executable = executable.with_name('python.exe')
-    base = relay.venv_base_python(executable.parent.parent)
+    base = identity.venv_base_python(executable.parent.parent)
     if base is not None:
         return DaemonInterpreter(python=str(base), pyvenv_launcher=str(executable))
     return DaemonInterpreter(str(executable))
@@ -892,7 +893,7 @@ def daemon_interpreter() -> DaemonInterpreter:
     along with whether this is a managed selection. The child environment
     follows that choice even if the runtime pointer changes before spawn.
     """
-    selection = relay.select_runtime(home())
+    selection = identity.select_runtime(home())
     target_python = _selected_runtime_python(selection)
     candidate = Path(target_python) if target_python is not None else Path(sys.executable)
     if os.name == "nt":
@@ -1013,8 +1014,8 @@ def spawn_detached(
 
         spawn_env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
 
-    boot_log = relay.open_daemon_boot_log(cmd, home())
-    accepted, process = relay.spawn_daemon_process(
+    boot_log = startup.open_daemon_boot_log(cmd, home())
+    accepted, process = startup.spawn_daemon_process(
         cmd,
         env=spawn_env,
         cwd=os.getcwd(),
@@ -1083,10 +1084,10 @@ def wait_for_daemon(
     deadline = time.monotonic() + timeout_sec
     tcp_seen = False
     while time.monotonic() < deadline:
-        disposition = relay.spawn_wait_disposition(spawned_process)
+        disposition = startup.spawn_wait_disposition(spawned_process)
         if disposition == 'stop':
             return False
-        if not tcp_seen and relay.tcp_alive(host, port, timeout=1.0):
+        if not tcp_seen and identity.tcp_alive(host, port, timeout=1.0):
             tcp_seen = True
         trusted = tcp_seen and daemon_trusted(
             host, port, explicit_url=explicit_url, adopt_compatible=adopt_compatible,
@@ -1129,7 +1130,7 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
                 )
                 break
             else:
-                yield relay.settle_pending_spawn(home())
+                yield startup.settle_pending_spawn(home())
                 return
         if last_permission_error is not None:
             print(
@@ -1194,14 +1195,14 @@ def wait_for_peer_daemon(
             return False
         time.sleep(min(.25, max(0.0, deadline - time.monotonic())))
         remaining = max(0.0, deadline - time.monotonic())
-    pending = relay.pending_spawn_message(home())
+    pending = startup.pending_spawn_message(home())
     if pending:
         print(pending, file=sys.stderr)
         return False
     term.step(
         'fail', 'peer daemon startup failed or timed out',
         detail=(f'no verified daemon became ready at {host}:{port} within {timeout:g}s; '
-                f'check {relay.boot_log_path(home())}'),
+                f'check {startup.boot_log_path(home())}'),
         stream=sys.stderr,
     )
     return False
@@ -1268,7 +1269,7 @@ def spawn_and_wait(
                 )
             render_daemon_spawn_refusal(refusal)
             return False
-        if recover_untrusted and relay.tcp_alive(host, port):
+        if recover_untrusted and identity.tcp_alive(host, port):
             if not daemon_trusted(host, port, explicit_url=explicit_url):
                 # Election and identity probes can exhaust an explicit caller
                 # deadline. Never begin a destructive drain after it expires.
@@ -1290,7 +1291,7 @@ def spawn_and_wait(
             if attempt > 1:
                 # Don't re-spawn if a previous attempt's daemon eventually bound
                 # while the spawner was waiting between attempts.
-                if relay.tcp_alive(host, port):
+                if identity.tcp_alive(host, port):
                     ready = wait_for_daemon(
                         host, port,
                         timeout_sec=budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING)),
@@ -1298,7 +1299,7 @@ def spawn_and_wait(
                         spawned_process=spawned_process,
                     )
                     return ready
-            if spawned_process is None and not awaiting_peer and not relay.tcp_alive(host, port):
+            if spawned_process is None and not awaiting_peer and not identity.tcp_alive(host, port):
                 if budget.exceeded:
                     print(budget_exceeded_message(host, port), file=sys.stderr)
                     return False
@@ -1312,14 +1313,14 @@ def spawn_and_wait(
                         if install_transaction_id is not None
                         else spawn_detached(host, port)
                     )
-                except relay.DaemonRuntimeError as exc:
+                except identity.DaemonRuntimeError as exc:
                     from daecore import term
 
                     term.step('fail', 'Daemon start refused', detail=str(exc), stream=sys.stderr)
                     return False
                 if _is_spawn_process_monitor(spawn_refusal):
                     spawned_process = spawn_refusal
-                    cleanup.callback(relay.finish_spawn_attempt, spawned_process)
+                    cleanup.callback(startup.finish_spawn_attempt, spawned_process)
                 elif spawn_refusal is not None:
                     if is_peer_startup(spawn_refusal):
                         return wait_for_peer_daemon(
@@ -1347,10 +1348,10 @@ def spawn_and_wait(
                 # startup publication. A second probe can transiently fail after
                 # that success, outside the wait's retry and deadline handling.
                 return True
-            if relay.spawn_wait_disposition(spawned_process) != 'wait':
+            if startup.spawn_wait_disposition(spawned_process) != 'wait':
                 print(
                     'daecore: daemon refused or exited during startup; check '
-                    f'{relay.boot_log_path(home())} for the startup result.',
+                    f'{startup.boot_log_path(home())} for the startup result.',
                     file=sys.stderr,
                 )
                 return False

@@ -25,6 +25,9 @@ _EVAL_ROOTS = (REPO / 'eval', REPO / 'tests' / 'eval')
 # before the inference/ package) now lives under private/ as well, so one
 # exclusion covers it.
 _EXCLUDED_PARTS = frozenset({'private', 'worktrees', '__pycache__'})
+# Generated from authored sources (scripts/relay_bundle.py); the census reads those sources, and
+# the checks that must see the generated relay itself name it explicitly.
+GENERATED_SOURCES = frozenset({'src/daecore/relay.py'})
 
 
 def static_string_call_arguments(
@@ -76,6 +79,7 @@ def source_python_files() -> list[Path]:
         path
         for path in SRC.rglob('*.py')
         if not _EXCLUDED_PARTS.intersection(path.relative_to(REPO).parts)
+        and path.relative_to(REPO).as_posix() not in GENERATED_SOURCES
     )
 
 
@@ -656,7 +660,7 @@ def _version_contract_census() -> VersionContractCensus:
     named: dict[str, object] = {}
     literal_counts: Counter[str] = Counter()
     identities: dict[str, set[str]] = {}
-    for path in sorted(SRC.rglob('*.py')):
+    for path in source_python_files():
         tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
         rel = path.relative_to(REPO).as_posix()
         module_level = set(_iter_module_level_stmts(tree.body))
@@ -707,7 +711,7 @@ ROOT_LEAVES = frozenset({
     '_branding', '_durable_file', '_error_mode', '_exclusive_lock', '_version', 'chunk_identity',
     'classifier_facets', 'cpu_capacity', 'daemon_lock', 'document_formats', 'documents', 'envconf',
     'evidence_identity', 'file_hash', 'filesystem_walk', 'health_readiness', 'held_lock', 'json_records', 'lifecycle_gate',
-    'model_ids', 'path_lock', 'paths', 'relay', 'schema_versions', 'source_identity', 'sqlite_identity',
+    'model_ids', 'path_lock', 'paths', 'relay_support', 'schema_versions', 'source_identity', 'sqlite_identity',
     'term', 'time_utils',
 })
 

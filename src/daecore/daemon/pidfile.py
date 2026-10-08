@@ -51,16 +51,18 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
-from daecore.relay import PIDFILE_KNOWN_STATES as _KNOWN_STATES
-from daecore.relay import PIDFILE_SCHEMA
-from daecore.relay import PIDFILE_STATE_DRAINING as STATE_DRAINING
-from daecore.relay import PIDFILE_STATE_RUNNING as STATE_RUNNING
-from daecore.relay import PIDFILE_STATE_SHUTDOWN_INCOMPLETE as STATE_SHUTDOWN_INCOMPLETE
+from daecore.relay_support import identity, protocol, startup
+from daecore.relay_support.protocol import PIDFILE_KNOWN_STATES as _KNOWN_STATES
+from daecore.relay_support.protocol import PIDFILE_SCHEMA
+from daecore.relay_support.protocol import PIDFILE_STATE_DRAINING as STATE_DRAINING
+from daecore.relay_support.protocol import PIDFILE_STATE_RUNNING as STATE_RUNNING
+from daecore.relay_support.protocol import (
+    PIDFILE_STATE_SHUTDOWN_INCOMPLETE as STATE_SHUTDOWN_INCOMPLETE,
+)
 
 _PIDFILE_WRITE_LOCK = threading.RLock()
-_PIDFILE_WRITE_RETRY_DELAYS = relay.PIDFILE_WRITE_RETRY_DELAYS
+_PIDFILE_WRITE_RETRY_DELAYS = startup.PIDFILE_WRITE_RETRY_DELAYS
 
 
 def _publish_payload(path: Path, payload: bytes) -> None:
@@ -166,7 +168,7 @@ def write_pidfile(path: Path, record: dict) -> None:
     with _PIDFILE_WRITE_LOCK:
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(record, indent=2).encode('utf-8')
-        with relay.pidfile_publication_lock(path):
+        with startup.pidfile_publication_lock(path):
             _publish_payload(path, payload)
 
 
@@ -180,7 +182,7 @@ def remove_pidfile(path: Path, *, expected_pid: int) -> bool:
     was unreadable or now belongs to another process and was left untouched.
     """
     with _PIDFILE_WRITE_LOCK:
-        with relay.pidfile_publication_lock(path):
+        with startup.pidfile_publication_lock(path):
             record = read_pidfile(path)
             if record is None:
                 return not path.exists()
@@ -204,7 +206,7 @@ def transition_state(path: Path, state: str, *, pid: int) -> None:
     if state not in _KNOWN_STATES:
         raise ValueError(f'unknown pidfile state: {state!r}')
     with _PIDFILE_WRITE_LOCK:
-        with relay.pidfile_publication_lock(path):
+        with startup.pidfile_publication_lock(path):
             existing = None
             for delay in _PIDFILE_WRITE_RETRY_DELAYS:
                 if delay:
@@ -236,13 +238,13 @@ def transition_state(path: Path, state: str, *, pid: int) -> None:
 
 def read_pidfile(path: Path) -> PidfileRead | None:
     """Parse and classify ``daemon.pid``; None when absent or malformed."""
-    record = relay.read_pidfile_record(path)
+    record = identity.read_pidfile_record(path)
     return None if record is None else PidfileRead(**record)
 
 
 def parse_pidfile_document(raw: str) -> PidfileRead | None:
     """Classify one pidfile document through the relay-owned parser."""
-    record = relay.parse_pidfile_document(raw)
+    record = protocol.parse_pidfile_document(raw)
     return None if record is None else PidfileRead(**record)
 
 

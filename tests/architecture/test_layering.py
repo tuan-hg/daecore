@@ -5,9 +5,9 @@ Relative imports (``from ..cli import data``) resolve to the same edges as
 absolute ones. Root leaf modules (``ROOT_LEAVES``) are freely importable
 and are asserted to import no daecore code themselves beyond the leaves in
 ``LEAF_IMPORTABLE_LEAVES``, which import nothing at all, so leaves never
-appear as targets in the table. Those shared leaves are ``relay`` (the
-stdlib-only wire-contract owner, so home resolution and the time/integrity
-validators have the single definition the published relay copy also runs),
+appear as targets in the table. Those shared leaves are ``relay_support`` (the
+stdlib-only modules the published relay copy is generated from, so home
+resolution and the time/integrity validators have one definition),
 ``document_formats``, ``_exclusive_lock`` (the lock primitive the root lock
 modules share) and ``evidence_identity`` (the reference grammar
 ``chunk_identity`` builds on). Lazy imports remain available for optional
@@ -26,6 +26,7 @@ reverse is a module-level edge.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 from tests.architecture import _census, _import_graph
@@ -40,7 +41,7 @@ ROOT_LEAVES = _census.ROOT_LEAVES
 
 # Leaves other leaves may import at module level. Each must itself import no
 # daecore code at all, so leaf-to-leaf edges cannot form a cycle.
-LEAF_IMPORTABLE_LEAVES = {"_exclusive_lock", "document_formats", "evidence_identity", "relay"}
+LEAF_IMPORTABLE_LEAVES = {"_exclusive_lock", "document_formats", "evidence_identity", "relay_support"}
 
 # package -> non-leaf packages it may import at module level. Every entry is
 # justified by a live edge (the reverse check enforces it); the comment names
@@ -261,7 +262,7 @@ def test_root_leaves_import_no_daecore():
                 target for target in _daecore_imports(path)
                 if target != own
                 and not target.startswith(f"{own}.")
-                and target not in shared
+                and not any(target == name or target.startswith(f"{name}.") for name in shared)
             }
             assert imports == set(), (
                 f"root leaf {path.relative_to(SRC).as_posix()} must not import "
@@ -390,3 +391,40 @@ def test_memory_never_imports_eval():
         "daecore.memory must never import daecore.eval at module level "
         "(import cycle + eager eval cost on `import daecore.memory`)"
     )
+
+
+# A patch target or import_module name ("daecore.relay.tcp_alive") and code run in a child interpreter
+# ("from daecore.relay import ...") name the generated relay as a string.
+_GENERATED_RELAY_STRING = re.compile(r"^daecore\.relay(?:\.|$)|\b(?:from|import)\s+daecore\.relay\b")
+# The installation verifier reads the public contracts of the relay artifact installed in its rehearsal runtime.
+_RELAY_ARTIFACT_READERS = frozenset({"scripts/installation_verifier/runner.py"})
+
+
+def test_nothing_imports_the_generated_relay():
+    """Code imports the relay's source modules; the generated relay is only launched or loaded by path.
+
+    Importing ``daecore.relay`` would load a second copy of the relay's state (its secret cache, election
+    lock and exception classes) beside the source modules package code uses, and a test patching one copy
+    would silently miss the other. String targets count: a patch of the generated copy misses every caller.
+    """
+    found = []
+    for root in ("src", "tests", "scripts"):
+        for path in sorted((_census.REPO / root).rglob("*.py")):
+            relative = path.relative_to(_census.REPO)
+            if _census._EXCLUDED_PARTS.intersection(relative.parts):
+                continue
+            strings_allowed = relative.as_posix() in _RELAY_ARTIFACT_READERS or relative.parts[:2] == (
+                "tests", "architecture",
+            )
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    if not strings_allowed and _GENERATED_RELAY_STRING.search(node.value):
+                        found.append(f"{relative.as_posix()}:{node.lineno}")
+                    continue
+                if not isinstance(node, ast.Import | ast.ImportFrom):
+                    continue
+                if getattr(node, "level", 0) and not path.is_relative_to(SRC):
+                    continue  # a relative import outside the package cannot name it
+                if "daecore.relay" in _census.resolve_import_target(path, node):
+                    found.append(f"{relative.as_posix()}:{node.lineno}")
+    assert found == [], f"import or patch the relay_support modules instead: {found}"

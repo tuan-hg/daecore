@@ -66,6 +66,12 @@ def residue(build_release):
 
 
 @pytest.fixture(scope='session')
+def relay_bundle():
+    """The generator of the standalone relay, loaded once per session."""
+    return _load('daecore_relay_bundle', SCRIPTS / 'relay_bundle.py')
+
+
+@pytest.fixture(scope='session')
 def verify_installation():
     """The installed-system verifier, loaded once per session."""
     return _load(

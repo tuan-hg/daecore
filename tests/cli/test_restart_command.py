@@ -16,7 +16,8 @@ from daecore.cli import restart_commands as rc
 from tests.term.shape import shape
 
 _CONTROL = 'daecore.daemon.process_control'
-_RELAY = 'daecore.relay'
+_IDENTITY = 'daecore.relay_support.identity'
+_STARTUP = 'daecore.relay_support.startup'
 
 
 def _statuses_for(shaped: list[str], label: str) -> set[str]:
@@ -56,7 +57,7 @@ class RestartFlowTests:
                 f'{_CONTROL}.daemon_health',
                 side_effect=lambda *a, **k: next(health_sequence, _health(new_fp)),
             ),
-            '_tcp_alive': mock.patch(f'{_RELAY}.tcp_alive', return_value=alive),
+            '_tcp_alive': mock.patch(f'{_IDENTITY}.tcp_alive', return_value=alive),
             '_request_daemon_replace': mock.patch(
                 f'{_CONTROL}.request_replacement', return_value=drain,
             ),
@@ -247,7 +248,7 @@ class RestartFlowTests:
         # the explicit restart command must still reach its lifecycle-guarded
         # spawn path or every running-daemon update deadlocks itself.
         with mock.patch(
-            f'{_RELAY}.update_in_progress',
+            f'{_STARTUP}.update_in_progress',
             side_effect=AssertionError('restart consulted the MCP update gate'),
         ):
             code, mocks = self._run(alive=False)

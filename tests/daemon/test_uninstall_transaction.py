@@ -260,7 +260,7 @@ def _rewrite_journal_without_store_targets() -> None:
 
 
 def test_current_journal_requires_frozen_store_targets(tmp_path: Path) -> None:
-    from daecore import relay as mcp_relay
+    from daecore.relay_support import startup
 
     transaction = begin_uninstall_transaction(_intent(tmp_path))
     commit_uninstall_transaction(transaction)
@@ -271,7 +271,7 @@ def test_current_journal_requires_frozen_store_targets(tmp_path: Path) -> None:
     assert result.status is RecoveryStatus.FAILED
     assert result.spawn_allowed is False
     assert 'store targets are invalid' in result.reason
-    assert mcp_relay._native_uninstall_spawn_refusal() is not None
+    assert startup._native_uninstall_spawn_refusal() is not None
 
 
 def test_full_terminal_disposition_mismatch_fails_closed(

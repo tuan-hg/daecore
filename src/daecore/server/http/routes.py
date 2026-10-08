@@ -5,7 +5,7 @@ import json
 
 from starlette.responses import JSONResponse
 
-from daecore.relay import (
+from daecore.relay_support.protocol import (
     CHALLENGE_BODY_LIMIT,
     CHALLENGE_TTL_SEC,
     HEALTH_ROUTE,

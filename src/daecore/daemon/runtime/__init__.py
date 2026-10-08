@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon.runtime._artifacts import (
     SEED_ENV_VAR,
@@ -48,6 +47,7 @@ from daecore.daemon.runtime._artifacts import (
     selected_relay_source,
 )
 from daecore.paths import home
+from daecore.relay_support import identity
 from daecore.work import replace_file, sync_parent
 
 
@@ -117,7 +117,7 @@ def pointer_target(runtime_root: Path) -> Path | None:
 def is_managed_runtime(target: Path, *, runtime_root: Path | None = None) -> bool:
     """The relay's intact predicate, anchored to this installation's runtime root."""
     root = home() / "runtime" if runtime_root is None else runtime_root
-    return relay.runtime_target_problem(target, root) is None
+    return identity.runtime_target_problem(target, root) is None
 
 
 def find_repair_target() -> Path | None:
@@ -130,7 +130,7 @@ def find_repair_target() -> Path | None:
 
     With no committed managed evidence, uncommitted candidates are ignored.
     """
-    return relay.select_runtime(home(), skip_current=True).target
+    return identity.select_runtime(home(), skip_current=True).target
 
 
 def health() -> RuntimeHealth:
@@ -159,7 +159,7 @@ def health() -> RuntimeHealth:
     target = current_target()
     rollback_tgt, rollback_error = _read_rollback()
     repair_tgt = find_repair_target()
-    selection = relay.select_runtime(home())
+    selection = identity.select_runtime(home())
 
     if selection.managed and (target is None or not is_managed_runtime(target)):
         state = RuntimeState.BROKEN
@@ -305,7 +305,7 @@ def _read_pointer(link: Path) -> Path | None:
     reader is the relay's, so the spawn ladder and this owner agree on what a
     pointer says.
     """
-    return relay.read_runtime_pointer(link)
+    return identity.read_runtime_pointer(link)
 
 
 def _read_rollback() -> tuple[Path | None, str | None]:

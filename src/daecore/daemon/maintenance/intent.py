@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
 from daecore.lifecycle_gate import (
     LifecycleLease,
@@ -17,7 +16,8 @@ from daecore.lifecycle_gate import (
     lifecycle_state_dir,
     process_start_identity,
 )
-from daecore.relay import (
+from daecore.relay_support import protocol
+from daecore.relay_support.protocol import (
     MAINTENANCE_INTENT_SCHEMA_VERSION,
     canonical_json_bytes,
     canonical_sha256,
@@ -65,12 +65,12 @@ class MaintenanceIntent:
 
 def maintenance_intent_path() -> Path:
     """Return the durable external maintenance-intent path."""
-    return lifecycle_state_dir() / relay.MAINTENANCE_INTENT_NAME
+    return lifecycle_state_dir() / protocol.MAINTENANCE_INTENT_NAME
 
 
 def _record_from_dict(value: Any) -> MaintenanceIntent:
     """Reject anything the relay's shared validator rejects, then build the record."""
-    reason = relay.validate_maintenance_intent(value)
+    reason = protocol.validate_maintenance_intent(value)
     if reason is not None:
         raise MaintenanceIntentIntegrityError(reason)
     return MaintenanceIntent(**value)

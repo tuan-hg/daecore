@@ -96,7 +96,7 @@ class AttachmentRegistry:
         route turns that into a refusal. Issuance keeps no state and proves
         nothing about the caller.
         """
-        from daecore.relay import challenge_answer, challenge_bucket, is_nonce
+        from daecore.relay_support.protocol import challenge_answer, challenge_bucket, is_nonce
 
         if not is_nonce(client_nonce):
             return None
@@ -114,7 +114,7 @@ class AttachmentRegistry:
         from this run's secret, the authenticator must match, and the ticket
         must not have been accepted before within its window.
         """
-        from daecore.relay import (
+        from daecore.relay_support.protocol import (
             CHALLENGE_TTL_SEC,
             challenge_answer_bucket,
             challenge_answer_matches,

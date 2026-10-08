@@ -88,7 +88,7 @@ def _validate_request(request, *, executing: bool = False) -> None:
     from daecore.daemon import update_state
     from daecore.daemon.identity import installed_payload_sha256, runtime_fingerprint_for_install
     from daecore.daemon.switching import _same_public_version
-    from daecore.relay import is_lower_hex
+    from daecore.relay_support.protocol import is_lower_hex
     from daecore.security.key_material import home_identity
 
     if (
@@ -1256,7 +1256,7 @@ def main(argv=None) -> int:
     from daecore.daemon.switching import update_lock_path
     from daecore.held_lock import acquire_held_lock
     from daecore.lifecycle_gate import process_start_identity
-    from daecore.relay import read_lock_state
+    from daecore.relay_support.identity import read_lock_state
 
     args = list(sys.argv[1:] if argv is None else argv)
     if args == ["--protocol"]:

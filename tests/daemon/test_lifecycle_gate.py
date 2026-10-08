@@ -295,7 +295,8 @@ def test_killed_owner_releases_os_lease_and_next_process_recovers(
 def test_contended_lock_never_attributes_stale_disable_metadata(
     isolated_control, monkeypatch, state, identity,
 ):
-    from daecore import lifecycle_gate, relay
+    from daecore import lifecycle_gate
+    from daecore.relay_support import protocol
 
     monkeypatch.setattr(lifecycle_gate, '_HEARTBEAT_SECONDS', 60)
     held = acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation='disable')
@@ -311,21 +312,21 @@ def test_contended_lock_never_attributes_stale_disable_metadata(
         assert decision.active and decision.retryable
         assert decision.operation is None and decision.mode is None
         assert decision.owner_pid is None and decision.owner_start_identity is None
-        assert relay.maintenance_refusal(**decision.as_dict())['kind'] == relay.LIFECYCLE_MAINTENANCE_KIND
+        assert protocol.maintenance_refusal(**decision.as_dict())['kind'] == protocol.LIFECYCLE_MAINTENANCE_KIND
     finally:
         held.lease.release()
     assert not read_lifecycle_decision().active
 
 
 def test_unverified_refusal_metadata_cannot_choose_disabled_kind():
-    from daecore import relay
+    from daecore.relay_support import protocol
 
-    result = relay.maintenance_refusal(
+    result = protocol.maintenance_refusal(
         reason='OS lease held by an unverified owner', mode='maintenance',
         operation='disable', owner_pid=123, owner_start_identity='old',
         correlation_id='old-disable', owner_verified=False,
     )
-    assert result['kind'] == relay.LIFECYCLE_MAINTENANCE_KIND
+    assert result['kind'] == protocol.LIFECYCLE_MAINTENANCE_KIND
     assert result['active'] and result['retryable']
     assert result['operation'] is None and result['owner_pid'] is None
 

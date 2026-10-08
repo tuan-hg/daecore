@@ -141,7 +141,8 @@ def census() -> tuple[Catches, list[str]]:
     for root in _ROOTS:
         for path in sorted((_census.REPO / root).rglob('*.py')):
             relative = path.relative_to(_census.REPO)
-            if _census._EXCLUDED_PARTS.intersection(relative.parts):
+            if (_census._EXCLUDED_PARTS.intersection(relative.parts)
+                    or relative.as_posix() in _census.GENERATED_SOURCES):
                 continue
             untriaged, found = _file_census(
                 relative.as_posix(), path.read_text(encoding='utf-8'),

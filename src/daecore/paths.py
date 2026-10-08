@@ -2,8 +2,9 @@
 
 Every package consumer imports ``home()`` from here; no module re-implements
 the env+fallback dance. The rule itself lives in
-:func:`daecore.relay.daecore_home`, because the stable stdio relay must
-resolve the same directory while importing nothing from this package.
+:func:`daecore.relay_support.identity.daecore_home`, because the stable
+stdio relay must resolve the same directory while importing nothing from
+this package.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import os
 import stat
 from pathlib import Path
 
-from daecore.relay import daecore_home
+from daecore.relay_support.identity import daecore_home
 
 
 def home() -> Path:

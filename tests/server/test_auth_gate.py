@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from daecore import relay
+from daecore.relay_support import protocol
 from daecore.server import auth_gate
 
 _SECRET = 'per-run-attach-secret'
@@ -80,7 +80,7 @@ def _drive(method: str, path: str, *, headers=None, body: bytes = b'', chunks=No
 
 
 def _bearer(ticket: str = _TICKET) -> dict[str, str]:
-    return {relay.AUTHORIZATION_HEADER: f'{relay.BEARER_SCHEME} {ticket}'}
+    return {protocol.AUTHORIZATION_HEADER: f'{protocol.BEARER_SCHEME} {ticket}'}
 
 
 class TestPublicTier:
@@ -159,9 +159,9 @@ class TestRefusalEnvelope:
         assert status == 401
         assert headers['content-type'] == 'application/json'
         assert body['jsonrpc'] == '2.0' and body['id'] == 17
-        assert body['error']['code'] == relay.UNAUTHENTICATED_ERROR_CODE
+        assert body['error']['code'] == protocol.UNAUTHENTICATED_ERROR_CODE
         assert body['error']['data'] == {
-            'kind': relay.UNAUTHENTICATED_KIND, 'reconnect_required': True,
+            'kind': protocol.UNAUTHENTICATED_KIND, 'reconnect_required': True,
         }
         assert 'reconnect' in body['error']['message'].lower()
 
@@ -186,7 +186,7 @@ class TestRefusalEnvelope:
         status, _headers, body = _drive('POST', '/admin/replace', body=b'{}')
 
         assert status == 401
-        assert body == {'error': 'authentication required', 'kind': relay.UNAUTHENTICATED_KIND}
+        assert body == {'error': 'authentication required', 'kind': protocol.UNAUTHENTICATED_KIND}
 
     def test_a_refused_mcp_get_stream_does_not_read_a_body(self):
         status, _headers, body = _drive('GET', '/mcp')

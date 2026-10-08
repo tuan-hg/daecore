@@ -30,7 +30,7 @@ def _stop_with_pidfile(tmp_path, monkeypatch, content, *, health_owned=True,
     pidfile.parent.mkdir(parents=True, exist_ok=True)
     pidfile.write_text(content, encoding='utf-8')
     with mock.patch(
-             'daecore.relay.tcp_alive', return_value=True,
+             'daecore.relay_support.identity.tcp_alive', return_value=True,
          ), mock.patch(
              'daecore.daemon.process_control.daemon_health',
              return_value={
@@ -40,7 +40,7 @@ def _stop_with_pidfile(tmp_path, monkeypatch, content, *, health_owned=True,
                  'drain': {'state': 'running'},
              },
          ), mock.patch(
-             'daecore.relay.health_identifies_daecore',
+             'daecore.relay_support.identity.health_identifies_daecore',
              return_value=health_owned,
          ) as health_claims, mock.patch(
              'daecore.daemon.process_control.request_replacement',
@@ -123,7 +123,7 @@ def test_absent_listener_with_no_pidfile_is_a_clean_noop(tmp_path, monkeypatch):
         'daecore.daemon.process_control.resolve_endpoint',
         return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     ), mock.patch(
-        'daecore.relay.tcp_alive', return_value=False,
+        'daecore.relay_support.identity.tcp_alive', return_value=False,
     ):
         assert activation.request_daemon_stop() is False
 

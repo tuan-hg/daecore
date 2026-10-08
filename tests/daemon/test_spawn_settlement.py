@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore import relay
 from daecore.daemon import process_control as control
 from daecore.daemon import spawn_guard
+from daecore.relay_support import identity, protocol, startup
 from tests._helpers.runtime_targets import make_runtime_target
 
 
@@ -21,7 +21,7 @@ from tests._helpers.runtime_targets import make_runtime_target
 def isolated_home(tmp_path, monkeypatch):
     home = tmp_path / 'home'
     monkeypatch.setenv('DAECORE_HOME', str(home))
-    monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
+    monkeypatch.setattr(startup, '_windows_process_in_job', lambda: False)
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
     return home
 
@@ -39,7 +39,7 @@ def test_managed_start_cannot_import_the_callers_package(isolated_home, tmp_path
     (target.parent / 'current').write_text(str(target if not fallback else target.parent / 'missing'))
     output = tmp_path / 'import.json'
     probe = "import json, os, sys\nfrom pathlib import Path\nPath(os.environ['IMPORT_RESULT']).write_text(json.dumps({'source': __file__, 'isolated': sys.flags.isolated, 'prefix': sys.prefix}))\n"
-    installed = relay.installed_package_root(target)
+    installed = identity.installed_package_root(target)
     assert installed is not None
     (installed / 'cli.py').write_text(probe)
     caller_dir = tmp_path / 'caller'
@@ -93,7 +93,7 @@ def test_expired_caller_budget_cannot_begin_recovery(monkeypatch, expires_during
 
     monkeypatch.setattr(control, 'spawn_lock', election)
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
-    monkeypatch.setattr(relay, 'tcp_alive', lambda *_a: True)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_a: True)
     monkeypatch.setattr(control, 'daemon_trusted', trusted)
     recovered = []
     monkeypatch.setattr(control, 'recover_untrusted_daemon', lambda *_a: recovered.append(True) or True)
@@ -113,7 +113,7 @@ def test_expired_budget_after_last_probe_never_dispatches(monkeypatch):
         return False
 
     starts = []
-    monkeypatch.setattr(relay, 'tcp_alive', slow_probe)
+    monkeypatch.setattr(identity, 'tcp_alive', slow_probe)
     monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: starts.append(True))
     monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: False)
     assert not control.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=1, recover_untrusted=False)
@@ -122,7 +122,7 @@ def test_expired_budget_after_last_probe_never_dispatches(monkeypatch):
 
 def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeypatch):
     children = []
-    actual_spawn = relay.spawn_daemon_process
+    actual_spawn = startup.spawn_daemon_process
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
 
     def spawn(*_args, **_kwargs):
@@ -132,7 +132,7 @@ def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeyp
         children.append(attempt.process)
         return attempt
 
-    monkeypatch.setattr(relay, 'tcp_alive', lambda *_a: False)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_a: False)
     monkeypatch.setattr(control, 'spawn_detached', spawn)
     monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: False)
     try:
@@ -148,7 +148,7 @@ def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeyp
 
 def _sleeping_attempt():
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
-    accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), cwd=None, boot_log=None)
+    accepted, attempt = startup.spawn_daemon_process(command, env=dict(os.environ), cwd=None, boot_log=None)
     assert accepted
     return attempt
 
@@ -178,8 +178,8 @@ def test_verified_ready_child_is_preserved(isolated_home, monkeypatch):
     attempt = _sleeping_attempt()
     try:
         (isolated_home / 'daemon.pid').write_text(json.dumps({
-            'schema': relay.PIDFILE_SCHEMA, 'pid': attempt.pid,
-            'process_start_token': relay.process_start_token(attempt.pid),
+            'schema': protocol.PIDFILE_SCHEMA, 'pid': attempt.pid,
+            'process_start_token': identity.process_start_token(attempt.pid),
         }))
         assert attempt.finish()
         assert attempt.process.poll() is None
@@ -199,8 +199,8 @@ def test_retrying_ready_cleanup_preserves_the_adopted_daemon(isolated_home, monk
 
     try:
         (isolated_home / 'daemon.pid').write_text(json.dumps({
-            'schema': relay.PIDFILE_SCHEMA, 'pid': attempt.pid,
-            'process_start_token': relay.process_start_token(attempt.pid),
+            'schema': protocol.PIDFILE_SCHEMA, 'pid': attempt.pid,
+            'process_start_token': identity.process_start_token(attempt.pid),
         }))
         monkeypatch.setattr(Path, 'unlink', fail_pending_removal)
         assert not attempt.finish()
@@ -251,13 +251,13 @@ def test_handoff_successor_is_settled_after_its_predecessor_exits(isolated_home,
     for name in (('python.exe', 'pythonw.exe') if os.name == 'nt' else ('python',)):
         shutil.copy2(sys.executable, binaries / name)
     (target.parent / 'current').write_text(str(target))
-    installed = relay.installed_package_root(target)
+    installed = identity.installed_package_root(target)
     assert installed is not None
     (installed / 'cli.py').write_text('import time; time.sleep(60)')
     attempt = _sleeping_attempt()
     successor = []
     try:
-        monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, str(attempt.path))
+        monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, str(attempt.path))
         monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda process, *_a: successor.append(process) or False)
         divergence = spawn_guard.OutdatedRuntimeDivergence(target, 'old', 'new')
         assert not spawn_guard.hand_off_serve_to_current(divergence, host='127.0.0.1', port=12345)
@@ -278,7 +278,7 @@ def test_handoff_successor_is_settled_after_its_predecessor_exits(isolated_home,
 def test_settlement_stops_the_venv_redirectors_actual_child(isolated_home):
     import psutil
 
-    accepted, attempt = relay.spawn_daemon_process(
+    accepted, attempt = startup.spawn_daemon_process(
         [sys.executable, '-I', '-c', 'import time; time.sleep(60)'],
         env=dict(os.environ), cwd=None, boot_log=None,
     )

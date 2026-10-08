@@ -404,8 +404,9 @@ def test_daemon_transition_failure_makes_command_fail(tmp_path, monkeypatch, cap
 def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
     tmp_path, monkeypatch,
 ):
-    from daecore import lifecycle_gate, relay
+    from daecore import lifecycle_gate
     from daecore.daemon import process_control as control
+    from daecore.relay_support import identity
 
     released = []
     lease = SimpleNamespace(release=lambda: released.append(True))
@@ -419,11 +420,11 @@ def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
         "resolve_endpoint",
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
-    monkeypatch.setattr(relay, "tcp_alive", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(identity, "tcp_alive", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
         control, "daemon_health", lambda *_args, **_kwargs: {"service": "daecore"}
     )
-    monkeypatch.setattr(relay, "health_identifies_daecore", lambda _health: True)
+    monkeypatch.setattr(identity, "health_identifies_daecore", lambda _health: True)
     monkeypatch.setattr(
         control, "request_replacement", lambda *_args, **_kwargs: "accepted",
     )
@@ -453,8 +454,9 @@ def _stop_helper_seams(
     drain='accepted',
 ):
     """Wire `_stop_daemon_for_lifecycle`'s launcher seams; return the call log."""
-    from daecore import lifecycle_gate, relay
+    from daecore import lifecycle_gate
     from daecore.daemon import process_control as control
+    from daecore.relay_support import identity
 
     calls: dict = {'tcp_down': []}
     lease = SimpleNamespace(release=lambda: calls.setdefault('released', True))
@@ -469,13 +471,13 @@ def _stop_helper_seams(
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(
-        relay, "tcp_alive", lambda *_args, **_kwargs: tcp_alive
+        identity, "tcp_alive", lambda *_args, **_kwargs: tcp_alive
     )
     monkeypatch.setattr(
         control, "daemon_health", lambda *_args, **_kwargs: {"service": "daecore"}
     )
     monkeypatch.setattr(
-        relay, "health_identifies_daecore", lambda _health: health_owned,
+        identity, "health_identifies_daecore", lambda _health: health_owned,
     )
     monkeypatch.setattr(
         control,

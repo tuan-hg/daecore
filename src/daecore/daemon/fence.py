@@ -74,11 +74,11 @@ def _daemon_lock_context():
 
 def _daemon_service_was_running() -> bool:
     """Observe service posture after intent publication blocks new spawns."""
-    from daecore import relay
     from daecore.daemon import process_control as control
+    from daecore.relay_support import identity
 
     _url, host, port, _explicit_url = control.resolve_endpoint()
-    return bool(relay.tcp_alive(host, port))
+    return bool(identity.tcp_alive(host, port))
 
 
 def _admin_credential(
@@ -95,7 +95,7 @@ def _admin_credential(
     """
     import time
 
-    from daecore.relay import credential_header, daemon_secret_for
+    from daecore.relay_support.identity import credential_header, daemon_secret_for
 
     for attempt in range(max(1, attempts)):
         if attempt:
@@ -128,7 +128,7 @@ def _request_daemon_quiescence(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    from daecore.relay import http_url
+    from daecore.relay_support.protocol import http_url
 
     # Admin routes sit behind the authentication gate: the ticket is minted
     # from the secret the daemon published only after it proved that secret.
@@ -190,7 +190,7 @@ def _request_daemon_reopen(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    from daecore.relay import http_url
+    from daecore.relay_support.protocol import http_url
 
     # Reopening is the safety valve after a failed quiescence: give the
     # challenge a few attempts before declaring the daemon unreachable.
@@ -218,9 +218,9 @@ def _raise_quiescence_abort(
     port: int,
     intent: MaintenanceIntent,
 ) -> None:
-    from daecore import relay
+    from daecore.relay_support import identity
 
-    if not relay.tcp_alive(host, port):
+    if not identity.tcp_alive(host, port):
         raise _SafeMaintenanceEntryError(f"{message}; daemon is no longer serving")
     if _request_daemon_reopen(host, port, intent):
         raise _SafeMaintenanceEntryError(
@@ -234,14 +234,14 @@ def _quiesce_and_stop_daemon(
     *,
     timeout_sec: float,
 ) -> DaemonStopResult:
-    from daecore import relay
     from daecore.daemon import process_control as control
+    from daecore.relay_support import identity
 
     _url, host, port, _explicit_url = control.resolve_endpoint()
-    if not relay.tcp_alive(host, port):
+    if not identity.tcp_alive(host, port):
         return DaemonStopResult(False, f"{host}:{port} was not running")
     health = control.daemon_health(host, port)
-    if not relay.health_identifies_daecore(health):
+    if not identity.health_identifies_daecore(health):
         raise _SafeMaintenanceEntryError(
             f"{host}:{port} is bound but Daecore health is not proven"
         )
@@ -323,9 +323,9 @@ def _quiesce_and_stop_daemon(
 
 
 def _restart_daemon() -> bool:
-    from daecore import relay
     from daecore.daemon import process_control as control
     from daecore.daemon.spawn_guard import daemon_spawn_refusal, is_peer_startup
+    from daecore.relay_support import identity
 
     refusal = daemon_spawn_refusal()
     if refusal is not None and not is_peer_startup(refusal):
@@ -339,7 +339,7 @@ def _restart_daemon() -> bool:
         explicit_url=explicit_url,
     ):
         return True
-    if relay.tcp_alive(host, port):
+    if identity.tcp_alive(host, port):
         return False
     return bool(
         control.spawn_and_wait(host, port, explicit_url)

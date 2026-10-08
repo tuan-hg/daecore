@@ -310,9 +310,9 @@ def _read_daemon_pid(source: Path) -> int | None:
     a stale pidfile can name a recycled unrelated process, so relocation also
     requires a Daecore health response carrying the same PID and source home.
     """
-    from daecore import relay
     from daecore.daemon import process_control as control
     from daecore.daemon.pidfile import read_pidfile
+    from daecore.relay_support import identity
 
     try:
         record = read_pidfile(source / "daemon.pid")
@@ -335,7 +335,7 @@ def _read_daemon_pid(source: Path) -> int | None:
     # ``daecore_home`` is served only to an authenticated caller; the pidfile's
     # attach secret is the credential for the daemon that published it.
     health = control.daemon_health(host, port, secret=record.fields.get('attach_token'))
-    if not relay.health_identifies_daecore(health):
+    if not identity.health_identifies_daecore(health):
         return None
     try:
         health_pid = int(health['pid'])

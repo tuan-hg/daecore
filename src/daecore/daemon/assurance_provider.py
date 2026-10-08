@@ -180,7 +180,7 @@ def _read_health(
     """
     from http.client import HTTPConnection
 
-    from daecore.relay import HEALTH_ROUTE
+    from daecore.relay_support.protocol import HEALTH_ROUTE
 
     connection = HTTPConnection(host, port, timeout=timeout)
     try:
@@ -197,7 +197,7 @@ def _read_health(
 
 def _unanswered_probe(host: str, port: int, record) -> ServiceProbe:
     """Classify a listener whose authenticated tier did not answer in time."""
-    from daecore.relay import health_identifies_daecore
+    from daecore.relay_support.identity import health_identifies_daecore
 
     payload, _timed_out = _read_health(host, port, {}, timeout=_PUBLIC_HEALTH_SECONDS)
     busy = (
@@ -319,11 +319,11 @@ class BackgroundServicesProvider:
 
     def _probe_local_service(self) -> ServiceProbe:
         from daecore import __version__
-        from daecore.relay import (
-            TICKET_UNREACHABLE,
+        from daecore.relay_support.identity import (
             credential_header_detail,
             health_identifies_daecore,
         )
+        from daecore.relay_support.protocol import TICKET_UNREACHABLE
 
         host = '127.0.0.1'
         record = None

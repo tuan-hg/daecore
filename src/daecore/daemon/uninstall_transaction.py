@@ -19,7 +19,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
 from daecore.lifecycle_gate import (
     LifecycleMode,
@@ -27,11 +26,14 @@ from daecore.lifecycle_gate import (
     acquire_lifecycle_lease,
     lifecycle_state_dir,
 )
-from daecore.relay import UNINSTALL_JOURNAL_SCHEMA_VERSION as JOURNAL_SCHEMA_VERSION
+from daecore.relay_support import protocol
+from daecore.relay_support.protocol import (
+    UNINSTALL_JOURNAL_SCHEMA_VERSION as JOURNAL_SCHEMA_VERSION,
+)
 from daecore.time_utils import utc_now
 
 INSTALL_TRANSACTION_ENV_VAR = 'DAECORE_INSTALL_TRANSACTION_ID'
-_RECOVERABLE_PHASES = relay.UNINSTALL_RECOVERABLE_PHASES
+_RECOVERABLE_PHASES = protocol.UNINSTALL_RECOVERABLE_PHASES
 _TERMINAL_DISPOSITIONS = {
     'rolled_back',
     'uninstalled',
@@ -93,7 +95,7 @@ class RecoveryResult:
     applied: bool = False
 
     def as_dict(self) -> dict[str, Any]:
-        return relay.uninstall_recovery_refusal(
+        return protocol.uninstall_recovery_refusal(
             status=self.status.value,
             spawn_allowed=self.spawn_allowed,
             reason=self.reason,
@@ -111,7 +113,7 @@ RecoveryExecutor = Callable[
 
 def uninstall_journal_path() -> Path:
     """Return the external per-user uninstall transaction journal."""
-    return lifecycle_state_dir() / relay.UNINSTALL_JOURNAL_NAME
+    return lifecycle_state_dir() / protocol.UNINSTALL_JOURNAL_NAME
 
 
 def _fsync_parent(path: Path) -> None:
@@ -138,7 +140,7 @@ def _fsync_parent(path: Path) -> None:
 def _write_transaction(record: UninstallTransaction) -> None:
     path = uninstall_journal_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = relay.canonical_json_bytes(record.as_dict()) + b'\n'
+    payload = protocol.canonical_json_bytes(record.as_dict()) + b'\n'
     if not atomic_write_bytes(path, payload):
         raise UninstallTransactionError(
             f'could not durably publish uninstall transaction {path}',
@@ -147,7 +149,7 @@ def _write_transaction(record: UninstallTransaction) -> None:
 
 
 def _record_from_dict(value: Any) -> UninstallTransaction:
-    reason = relay.validate_uninstall_journal(value)
+    reason = protocol.validate_uninstall_journal(value)
     if reason is not None:
         raise TransactionIntegrityError(reason)
     record = UninstallTransaction(
@@ -180,7 +182,7 @@ def _validate_record_semantics(record: UninstallTransaction) -> None:
     passes through the shared structural validator first, so a malformed plan
     is refused before publication with the same wording a reader would use.
     """
-    reason = relay.validate_uninstall_journal(record.as_dict())
+    reason = protocol.validate_uninstall_journal(record.as_dict())
     if reason is not None:
         raise TransactionIntegrityError(reason)
     system_home = Path(record.intent['system_home'])
@@ -420,12 +422,12 @@ def verify_store_terminal_states(intent: dict[str, Any]) -> tuple[bool, str]:
 def begin_uninstall_transaction(intent: dict[str, Any]) -> UninstallTransaction:
     """Durably stage a prepared transaction without applying mutations."""
     # Canonical encoding doubles as a strict serialisability check.
-    relay.canonical_json_bytes(intent)
+    protocol.canonical_json_bytes(intent)
     now = utc_now().isoformat()
     record = UninstallTransaction(
         schema_version=JOURNAL_SCHEMA_VERSION,
         transaction_id=uuid.uuid4().hex,
-        plan_hash=relay.canonical_sha256(intent),
+        plan_hash=protocol.canonical_sha256(intent),
         phase='prepared',
         intent=intent,
         completed_steps=(),

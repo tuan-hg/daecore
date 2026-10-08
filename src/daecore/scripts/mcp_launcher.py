@@ -118,14 +118,15 @@ def _update_in_progress() -> bool:
     the updater must replace (relays respawn within seconds of a sweep —
     observed live), failing the install with EPERM. Hosts get a clean
     refusal instead and reconnect after the update finishes. The relay owns
-    the reader and its liveness rule (``daecore.relay.update_in_progress``);
+    the reader and its liveness rule
+    (``daecore.relay_support.startup.update_in_progress``);
     the probe deliberately differs from process control's liveness check,
     which grants a Windows ACCESS_DENIED carve-out for daemons a sandboxed
     host cannot inspect — an update-lock holder is always this user's own
     updater.
     """
     from daecore.paths import home
-    from daecore.relay import update_in_progress
+    from daecore.relay_support.startup import update_in_progress
 
     return update_in_progress(home())
 
@@ -225,8 +226,8 @@ def _route_and_run() -> None:
         _run_in_process_stdio()
         return
 
-    from daecore import relay
     from daecore.daemon import process_control as control
+    from daecore.relay_support import identity
 
     try:
         url, host, port, explicit_url = control.resolve_endpoint()
@@ -234,7 +235,7 @@ def _route_and_run() -> None:
         print(f'daecore launcher: invalid daemon endpoint ({exc}).', file=sys.stderr)
         sys.exit(2)
 
-    if relay.tcp_alive(host, port):
+    if identity.tcp_alive(host, port):
         if control.daemon_trusted(host, port, explicit_url=explicit_url):
             _run_proxy_hard(url, host, port, explicit_url=explicit_url)
             return
@@ -414,20 +415,20 @@ def _run_proxy_hard(
     contract. Hard errors replace silent in-process fallback so orphaned
     in-process daecore instances cannot accumulate.
     """
-    from daecore import relay
     from daecore.daemon import process_control as control
+    from daecore.relay_support import transport
 
     spawn_timeout = control.peer_spawn_wait_timeout()
     telemetry = _RelayTelemetry(url)
 
     try:
-        relay.force_utf8_stdio()
-        relay.start_parent_watchdog()
-        relay.start_readiness_reporter(
+        transport.force_utf8_stdio()
+        transport.start_parent_watchdog()
+        transport.start_readiness_reporter(
             host, port, spawn_timeout, label='daecore launcher',
         )
         telemetry.opened()
-        relay.run_relay(
+        transport.run_relay(
             url=url, host=host, port=port, spawn_timeout=spawn_timeout,
             observer=telemetry, hold_conversation=True,
             allow_spawn=not explicit_url, explicit=explicit_url,

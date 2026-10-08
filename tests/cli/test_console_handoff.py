@@ -18,8 +18,9 @@ from unittest.mock import Mock
 import pytest
 
 import _daecore_entry as entry
-from daecore import relay, term
+from daecore import term
 from daecore.cli import update_commands
+from daecore.relay_support import identity
 from tests._helpers.runtime_targets import make_runtime_target
 
 pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows console inheritance')
@@ -118,7 +119,7 @@ def test_consoleless_parent_preserves_a_real_stdio_round_trip(target, tmp_path, 
     if route == 'stub':
         shutil.copy2(Path(sys.prefix) / 'pyvenv.cfg', target / 'pyvenv.cfg')
         shutil.copy2(sys.executable, target / 'Scripts/python.exe')
-        package = relay.installed_package_root(target)
+        package = identity.installed_package_root(target)
         assert package is not None
         scripts = package / 'scripts'
         scripts.mkdir()

@@ -50,7 +50,7 @@ def test_probe_uses_ipv6_endpoint_from_complete_current_pidfile(tmp_path):
     ) as tcp, mock.patch(
         'http.client.HTTPConnection', return_value=_Connection(),
     ) as http, mock.patch(
-        'daecore.relay.credential_header_detail',
+        'daecore.relay_support.identity.credential_header_detail',
         return_value=({'Authorization': 'Bearer v1.t'}, 'ok'),
     ) as credential:
         result = BackgroundServicesProvider(tmp_path)._probe_local_service()
@@ -85,7 +85,7 @@ def test_probe_rejects_health_from_a_different_process(tmp_path):
     ), mock.patch(
         'http.client.HTTPConnection', return_value=_Connection(),
     ), mock.patch(
-        'daecore.relay.credential_header_detail', return_value=(None, 'unproven'),
+        'daecore.relay_support.identity.credential_header_detail', return_value=(None, 'unproven'),
     ):
         result = BackgroundServicesProvider(tmp_path)._probe_local_service()
 
@@ -128,7 +128,7 @@ def _probe(home, *, connections, credential):
     ), mock.patch(
         'http.client.HTTPConnection', side_effect=connections,
     ) as http, mock.patch(
-        'daecore.relay.credential_header_detail', return_value=credential,
+        'daecore.relay_support.identity.credential_header_detail', return_value=credential,
     ):
         return BackgroundServicesProvider(home)._probe_local_service(), http
 

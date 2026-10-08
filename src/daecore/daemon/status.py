@@ -82,7 +82,7 @@ def build_snapshot(
                     health_error = "daemon_health_invalid"
                     alive = False
     if isinstance(health, dict):
-        from daecore.relay import health_identifies_daecore
+        from daecore.relay_support.identity import health_identifies_daecore
 
         expected_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) else None
         if not health_identifies_daecore(health) or (
@@ -185,7 +185,8 @@ def _fetch_health(host: str, port: int, token: str | None = None) -> dict[str, A
     """
     from urllib.request import Request, urlopen
 
-    from daecore.relay import HEALTH_ROUTE, credential_header_detail, http_url
+    from daecore.relay_support.identity import credential_header_detail
+    from daecore.relay_support.protocol import HEALTH_ROUTE, http_url
 
     headers: dict[str, str] = {}
     if isinstance(token, str) and token:

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 
-from daecore.relay import parse_time
+from daecore.relay_support.protocol import parse_time
 
 # An ISO 8601 date and time that names its offset, at the start of a value.
 _LEADING_TIMESTAMP = re.compile(

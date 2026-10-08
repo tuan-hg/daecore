@@ -5,7 +5,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from daecore.daemon import drain
-from daecore.relay import (
+from daecore.relay_support.protocol import (
     ATTACH_ROUTE_CHALLENGE,
     ATTACH_ROUTE_READY,
     DRAIN_REFUSAL_ERROR,

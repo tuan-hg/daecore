@@ -20,16 +20,16 @@ class TestHealthTiers:
     """The real snapshot projects onto exactly the public field set."""
 
     def test_public_view_of_the_real_snapshot_is_the_allowed_key_set(self, monkeypatch, tmp_path):
-        from daecore import relay
+        from daecore.relay_support import identity, protocol
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         snap = server_health._build_health_snapshot()
-        view = relay.public_health_view(snap)
+        view = protocol.public_health_view(snap)
 
-        assert set(view) == set(relay.PUBLIC_HEALTH_FIELDS)
+        assert set(view) == set(protocol.PUBLIC_HEALTH_FIELDS)
         assert set(view['drain']) == {'state'}
-        assert relay.health_identifies_daecore(view)
+        assert identity.health_identifies_daecore(view)
         # The private tier is a strict superset carrying what only a
         # credentialed caller may learn.
         assert {'daecore_home', 'attachments', 'readiness', 'transport', 'posture'} <= set(snap)

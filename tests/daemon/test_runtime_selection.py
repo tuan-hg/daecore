@@ -11,14 +11,14 @@ from types import SimpleNamespace
 import pytest
 
 import _daecore_entry as entry
-from daecore import relay
 from daecore.daemon import runtime
+from daecore.relay_support import identity, startup
 from tests._helpers.runtime_targets import make_runtime_target
 
 
 @pytest.mark.parametrize(('target_version', 'caller_version'), [('3.12.7', (3, 14)), ('3.14.0', (3, 12))])
 @pytest.mark.parametrize('key', ['version', 'version_info'])
-@pytest.mark.parametrize('owner', [entry, relay], ids=['stub', 'relay'])
+@pytest.mark.parametrize('owner', [entry, identity], ids=['stub', 'relay'])
 def test_posix_selection_uses_the_targets_python_version(tmp_path, monkeypatch, target_version, caller_version, key, owner):
     target = tmp_path / 'runtime' / 'daecore-target'
     scripts = target / 'bin'
@@ -40,16 +40,20 @@ def test_posix_selection_uses_the_targets_python_version(tmp_path, monkeypatch, 
     _pointer(tmp_path, target)
     with monkeypatch.context() as platform:
         platform.setattr(owner, 'os', SimpleNamespace(**{**vars(os), 'name': 'posix'}))
-        platform.setattr(owner, 'sys', SimpleNamespace(**{**vars(sys), 'version_info': SimpleNamespace(major=caller_version[0], minor=caller_version[1])}))
+        if owner is entry:  # the stub reads the caller's interpreter version; the relay's identity never does
+            platform.setattr(owner, 'sys', SimpleNamespace(**{**vars(sys), 'version_info': SimpleNamespace(major=caller_version[0], minor=caller_version[1])}))
         assert owner.select_runtime(tmp_path).target == target
         assert owner.venv_base_python(target) == base / f'python{version}'
 
 
-@pytest.mark.parametrize('name', ['venv_base_python', 'suppress_windows_error_dialogs'])
-def test_standalone_platform_policy_parity(name):
+@pytest.mark.parametrize(('name', 'owner'), [
+    ('venv_base_python', Path(identity.__file__)),
+    ('suppress_windows_error_dialogs', Path(identity.__file__).parents[1] / '_error_mode.py'),
+], ids=['venv_base_python', 'suppress_windows_error_dialogs'])
+def test_standalone_platform_policy_parity(name, owner):
     nodes = []
-    for owner in (entry, relay):
-        tree = ast.parse(Path(owner.__file__).read_text(encoding='utf-8'))
+    for path in (Path(entry.__file__), owner):
+        tree = ast.parse(path.read_text(encoding='utf-8'))
         nodes.append(next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name))
     assert ast.dump(nodes[0]) == ast.dump(nodes[1])
 
@@ -67,7 +71,7 @@ def _receipt(home: Path, target: Path | str) -> None:
 
 
 def _break(target: Path, fault: str) -> None:
-    package = relay.installed_package_root(target)
+    package = identity.installed_package_root(target)
     assert package is not None
     dist = package.parent / 'daecore-1.0.0.dist-info'
     if fault == 'wrapper':
@@ -131,7 +135,7 @@ def test_selection_parity(tmp_path, monkeypatch, case):
         except OSError:
             pytest.skip('symlink creation is unavailable')
         assert entry._resolve_pointer(root / 'current') == expected
-        assert relay.read_runtime_pointer(root / 'current') == expected
+        assert identity.read_runtime_pointer(root / 'current') == expected
     elif case in {'outside', 'traversal'}:
         outside = make_runtime_target(tmp_path / 'outside')
         target = outside if case == 'outside' else root / '..' / '..' / 'outside/runtime' / outside.name
@@ -183,7 +187,7 @@ def test_selection_parity(tmp_path, monkeypatch, case):
 
     monkeypatch.setenv('DAECORE_HOME', str(home))
     observed = []
-    for owner in (entry, relay):
+    for owner in (entry, identity):
         selection = owner.select_runtime(home)
         assert selection.target == expected
         assert selection.managed is managed
@@ -197,10 +201,10 @@ def test_selection_parity(tmp_path, monkeypatch, case):
     if not managed:
         assert runtime.find_repair_target() is None
     if managed and expected is None:
-        with pytest.raises(relay.DaemonRuntimeError, match='repair'):
-            relay.select_runtime(home).require_target()
+        with pytest.raises(identity.DaemonRuntimeError, match='repair'):
+            identity.select_runtime(home).require_target()
     else:
-        assert relay.select_runtime(home).require_target() == expected
+        assert identity.select_runtime(home).require_target() == expected
 
 
 @pytest.mark.parametrize('fault', ['wrapper', 'pyvenv', 'python', 'two-distributions', 'record', 'version', 'package'])
@@ -211,7 +215,7 @@ def test_partial_current_uses_intact_receipt(tmp_path, monkeypatch, fault):
     _pointer(tmp_path, broken)
     _receipt(tmp_path, good)
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    for owner in (entry, relay):
+    for owner in (entry, identity):
         selection = owner.select_runtime(tmp_path)
         assert selection.target == good
         assert selection.is_fallback
@@ -297,8 +301,8 @@ def test_only_a_newer_reinstalled_seed_can_recover(tmp_path, monkeypatch, instal
         with pytest.raises(RuntimeError, match='newer than all committed managed evidence'):
             entry._reexec_target(home)
     # Reinstall recovery belongs to the CLI, never to relay daemon spawn.
-    with pytest.raises(relay.DaemonRuntimeError, match='repair'):
-        relay.select_runtime(home).require_target()
+    with pytest.raises(identity.DaemonRuntimeError, match='repair'):
+        identity.select_runtime(home).require_target()
 
 
 def test_selected_handoff_does_not_follow_the_running_interpreter_symlink(tmp_path, monkeypatch):
@@ -312,7 +316,7 @@ def test_selected_handoff_does_not_follow_the_running_interpreter_symlink(tmp_pa
 @pytest.mark.parametrize('payload', [[], {'runtime_target': 1}])
 def test_malformed_receipt_is_managed_evidence(tmp_path, payload):
     (tmp_path / 'update-state.json').write_text(json.dumps(payload), encoding='utf-8')
-    for owner in (entry, relay):
+    for owner in (entry, identity):
         result = owner.select_runtime(tmp_path)
         assert result.managed and result.target is None
         assert 'malformed' in result.refusal()
@@ -334,7 +338,7 @@ def test_a_receipt_naming_no_runtime_entry_leaves_the_installation_unmanaged(tmp
     elif target != 'absent':
         payload['runtime_target'] = target
     (tmp_path / 'update-state.json').write_text(json.dumps(payload), encoding='utf-8')
-    for owner in (entry, relay):
+    for owner in (entry, identity):
         result = owner.select_runtime(tmp_path)
         assert (result.managed, result.target) == (False, None), owner.__name__
 
@@ -368,7 +372,7 @@ def test_escaping_recorded_entry_remains_managed_evidence(
     _receipt(home, recorded)
     selected = make_runtime_target(home, 'daecore-intact') if fallback else None
     assert not (root / 'current').exists()
-    for owner in (entry, relay):
+    for owner in (entry, identity):
         result = owner.select_runtime(home)
         assert result.managed
         assert result.target == selected
@@ -383,8 +387,8 @@ def test_escaping_recorded_entry_remains_managed_evidence(
     monkeypatch.setattr(sys, 'argv', ['daecore-mcp'])
     monkeypatch.setattr(entry, '_run_real_mcp', lambda: pytest.fail('seed package ran'))
     if selected is None:
-        with pytest.raises(relay.DaemonRuntimeError, match='No intact managed runtime'):
-            relay._daecore_serve_commands()
+        with pytest.raises(identity.DaemonRuntimeError, match='No intact managed runtime'):
+            startup._daecore_serve_commands()
         with pytest.raises(SystemExit) as refused:
             entry.main()
         assert refused.value.code == 1
@@ -392,7 +396,7 @@ def test_escaping_recorded_entry_remains_managed_evidence(
         from unittest.mock import patch
 
         python = selected / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-        assert relay._daecore_serve_commands() == [[str(python), '-I', '-m', 'daecore.cli']]
+        assert startup._daecore_serve_commands() == [[str(python), '-I', '-m', 'daecore.cli']]
         # Capture dispatch, never execute a retained wrapper in this fixture.
         if os.name == 'nt':
             with patch('subprocess.run', return_value=SimpleNamespace(returncode=23)) as dispatch:
@@ -411,7 +415,7 @@ def test_receipt_outside_runtime_can_resolve_to_a_managed_entry(tmp_path):
     alias = tmp_path / 'recorded-alias'
     _directory_link(alias, target)
     _receipt(tmp_path, alias)
-    for owner in (entry, relay):
+    for owner in (entry, identity):
         result = owner.select_runtime(tmp_path)
         assert result.managed and result.target == target
 
@@ -426,7 +430,7 @@ def test_escaping_junction_is_not_a_runtime(tmp_path, monkeypatch):
     _directory_link(link, outside)
     _pointer(home, link)
     monkeypatch.setenv('DAECORE_HOME', str(home))
-    for owner in (entry, relay):
+    for owner in (entry, identity):
         selection = owner.select_runtime(home)
         assert selection.managed and selection.target is None
         assert 'not an immediate managed runtime child' in selection.refusal()
@@ -436,7 +440,7 @@ def test_escaping_junction_is_not_a_runtime(tmp_path, monkeypatch):
 
 def test_site_aliases_do_not_duplicate_the_installed_distribution(tmp_path):
     seed = make_runtime_target(tmp_path / 'pipx')
-    package = relay.installed_package_root(seed)
+    package = identity.installed_package_root(seed)
     assert package is not None
     alias = seed / 'lib64/python-alias'
     alias.parent.mkdir()
@@ -448,7 +452,7 @@ def test_site_aliases_do_not_duplicate_the_installed_distribution(tmp_path):
     _pointer(home, partial)
     for path in (partial, home / 'runtime', home / 'runtime/current'):
         os.utime(path, (1, 1))
-    for owner in (entry, relay):
+    for owner in (entry, identity):
         evidence = owner.installed_distribution_evidence(seed)
         assert evidence is not None
         assert evidence[0] == package
@@ -489,7 +493,7 @@ def test_seed_recovery_compares_all_surviving_evidence(
     for path in evidence.values():
         os.utime(path, (20, 20) if path == latest else (10, 10))
     os.utime(dist, (installed_at, installed_at))
-    for owner in (entry, relay):
+    for owner in (entry, identity):
         selection = owner.select_runtime(home)
         assert selection.managed and selection.target is None
         assert selection.evidence_mtime == 20_000_000_000
@@ -521,7 +525,7 @@ def test_seed_recovery_refuses_unreadable_timestamp_evidence(tmp_path, monkeypat
         return lstat(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, 'lstat', denied)
-    for owner in (entry, relay):
+    for owner in (entry, identity):
         selected = owner.select_runtime(home)
         assert selected.managed and selected.evidence_mtime is None
     monkeypatch.setenv('DAECORE_HOME', str(home))

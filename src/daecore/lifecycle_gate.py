@@ -19,7 +19,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from daecore import relay
+from daecore.relay_support import protocol, startup
 
 _SCHEMA_VERSION = 1
 _HEARTBEAT_SECONDS = 2.0
@@ -80,11 +80,11 @@ def _platform_lock_ops() -> tuple[Callable[[int], None], Callable[[int], None]]:
         import msvcrt
 
         def lock(fd: int) -> None:
-            os.lseek(fd, relay.LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
+            os.lseek(fd, protocol.LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
         def unlock(fd: int) -> None:
-            os.lseek(fd, relay.LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
+            os.lseek(fd, protocol.LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     else:
         import fcntl
@@ -107,22 +107,22 @@ def _external_dir(builder) -> Path:
 
     try:
         return builder(home())
-    except relay.UnsafeControlPathError as exc:
+    except startup.UnsafeControlPathError as exc:
         raise UnsafeControlPathError(str(exc)) from exc
 
 
 def lifecycle_control_dir() -> Path:
     """Return the per-user OS-lease directory independent of Daecore homes."""
-    return _external_dir(relay.lifecycle_control_dir)
+    return _external_dir(startup.lifecycle_control_dir)
 
 
 def lifecycle_state_dir() -> Path:
     """Return durable per-user lifecycle state that survives a POSIX reboot."""
-    return _external_dir(relay.lifecycle_state_dir)
+    return _external_dir(startup.lifecycle_state_dir)
 
 
 def lifecycle_lock_path() -> Path:
-    return lifecycle_control_dir() / relay.LIFECYCLE_LOCK_NAME
+    return lifecycle_control_dir() / protocol.LIFECYCLE_LOCK_NAME
 
 
 def host_config_lock_path() -> Path:

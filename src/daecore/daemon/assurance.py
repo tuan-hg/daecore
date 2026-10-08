@@ -15,7 +15,7 @@ from daecore.assurance.contracts import (
     StandardEvidencePolicy,
 )
 from daecore.assurance.declarations import FeatureDeclarations
-from daecore.relay import (
+from daecore.relay_support.protocol import (
     ATTACH_ROUTE_ACQUIRE,
     ATTACH_ROUTE_CHALLENGE,
     ATTACH_ROUTE_READY,

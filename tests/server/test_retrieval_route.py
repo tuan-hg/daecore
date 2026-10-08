@@ -224,7 +224,7 @@ def test_route_refuses_missing_attachment_identity(tmp_path, monkeypatch, regist
 
     # The authentication gate answers before the route: no span opened and
     # the refusal is the transport's typed envelope, not a retrieval failure.
-    from daecore.relay import UNAUTHENTICATED_KIND
+    from daecore.relay_support.protocol import UNAUTHENTICATED_KIND
 
     assert status == 401
     assert payload == {'error': 'authentication required', 'kind': UNAUTHENTICATED_KIND}

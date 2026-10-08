@@ -31,13 +31,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from daecore import relay
 from daecore.daemon import update_state
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.held_lock import (
     HeldFileLock,
     acquire_held_lock,
 )
+from daecore.relay_support import protocol, startup
 from daecore.subprocesses import no_window_kwargs
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
@@ -63,7 +63,7 @@ def acquire_update_lock(lock_path: Path, *, notice_only: bool = False) -> HeldFi
     """
     return acquire_held_lock(
         lock_path,
-        purpose=relay.RELEASE_NOTICE_LOCK_PURPOSE if notice_only else None,
+        purpose=protocol.RELEASE_NOTICE_LOCK_PURPOSE if notice_only else None,
     )
 
 
@@ -336,7 +336,7 @@ def refresh_release_notice(
         )
 
     from daecore.paths import home
-    lock = acquire_update_lock(relay.update_lock_path(home()), notice_only=True)
+    lock = acquire_update_lock(startup.update_lock_path(home()), notice_only=True)
     if lock is None:
         return False
     try:
@@ -397,7 +397,7 @@ def claim_human_release_notice(*, now: float | None = None) -> str | None:
         return None
 
     from daecore.paths import home
-    lock = acquire_update_lock(relay.update_lock_path(home()), notice_only=True)
+    lock = acquire_update_lock(startup.update_lock_path(home()), notice_only=True)
     if lock is None:
         return None
     try:
@@ -726,7 +726,7 @@ def update_in_progress() -> bool:
     """Whether a live explicit updater currently owns ``update.lock``."""
     from daecore.paths import home
 
-    return relay.update_in_progress(home())
+    return startup.update_in_progress(home())
 
 
 UPDATE_CONVERGENCE_ENV_VAR = 'DAECORE_UPDATE_CONVERGENCE'

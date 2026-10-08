@@ -11,12 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import relay
 from daecore.cli.daemon_commands.lifecycle import cmd_enable
 from daecore.cli.restart_commands import cmd_restart
 from daecore.daemon import fence, retrieval_client, spawn_guard
 from daecore.daemon import process_control as control
 from daecore.lifecycle_gate import LifecycleMode
+from daecore.relay_support import identity, startup
 from daecore.scripts import mcp_launcher
 from tests._helpers.processes import kill_process_tree
 
@@ -24,8 +24,8 @@ _PEER = r'''
 import contextlib, json, os, socket, sys, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from daecore import relay
 from daecore.config import authority_config_path
+from daecore.relay_support import startup
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.daemon.pidfile import running_record, write_pidfile
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
@@ -38,7 +38,7 @@ with socket.socket() as probe:
 with contextlib.ExitStack() as held:
     lease = None
     if sys.argv[1] == 'election':
-        assert held.enter_context(relay.daemon_spawn_election(home))
+        assert held.enter_context(startup.daemon_spawn_election(home))
     else:
         lease = acquire_lifecycle_lease(LifecycleMode.STARTUP, operation='serve').lease
         assert lease is not None
@@ -191,8 +191,8 @@ def test_restart_adopts_a_peer_published_during_old_daemon_cleanup(tmp_path, mon
         old_health = {'pid': 999999, 'version': 'test', 'drain': {}}
         health = control.daemon_health
         monkeypatch.setattr(control, 'daemon_health', lambda *_a, **_k: old_health)
-        alive = relay.tcp_alive
-        monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: True)
+        alive = identity.tcp_alive
+        monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: True)
         monkeypatch.setattr(control, 'owned_daemon_pid', lambda *_a, **_k: old_health['pid'])
         monkeypatch.setattr(control, 'serving_version', lambda: '1.0.0')
         monkeypatch.setattr(control, 'request_replacement', lambda *_a, **_k: 'accepted')
@@ -201,7 +201,7 @@ def test_restart_adopts_a_peer_published_during_old_daemon_cleanup(tmp_path, mon
         monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: pytest.fail('cleanup raced another child'))
 
         def publish_after_stop(*_a, **_k):
-            monkeypatch.setattr(relay, 'tcp_alive', alive)
+            monkeypatch.setattr(identity, 'tcp_alive', alive)
             monkeypatch.setattr(control, 'daemon_health', health)
             process.stdin.write('ready\n')
             process.stdin.flush()
@@ -220,11 +220,11 @@ def test_restart_adopts_a_peer_published_during_old_daemon_cleanup(tmp_path, mon
 
 def test_winner_holds_the_election_through_creation_and_readiness(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: False)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
     observed = []
 
     def check_held(phase):
-        with relay.daemon_spawn_election(relay.daecore_home()) as elected:
+        with startup.daemon_spawn_election(identity.daecore_home()) as elected:
             assert not elected
         observed.append(phase)
 
@@ -232,7 +232,7 @@ def test_winner_holds_the_election_through_creation_and_readiness(tmp_path, monk
     monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: check_held('ready') or True)
     assert control.spawn_and_wait('127.0.0.1', 12345, False)
     assert observed == ['created', 'ready']
-    with relay.daemon_spawn_election(relay.daecore_home()) as elected:
+    with startup.daemon_spawn_election(identity.daecore_home()) as elected:
         assert elected
 
 
@@ -282,11 +282,11 @@ def test_election_loser_keeps_the_default_peer_wait_allowance(monkeypatch):
 def test_peer_adoption_waits_again_if_startup_changes_during_verification(monkeypatch):
     from daecore.lifecycle_gate import MaintenanceDecision
 
-    startup = MaintenanceDecision(
+    starting = MaintenanceDecision(
         active=True, mode=LifecycleMode.STARTUP, retryable=True,
         owner_pid=1234, owner_start_identity='verified-start',
     )
-    decisions = iter([startup, startup, None])
+    decisions = iter([starting, starting, None])
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: next(decisions))
     waits = []
     monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **kw: waits.append(kw['timeout_sec']) or True)

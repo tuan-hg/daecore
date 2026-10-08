@@ -22,7 +22,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.shared.exceptions import MCPError
 from mcp.types import Implementation
 
-from daecore.relay import EPISODE_META_KEY
+from daecore.relay_support.protocol import EPISODE_META_KEY
 from daecore.server import tool_runtime
 
 

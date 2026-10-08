@@ -131,7 +131,7 @@ try:
     out["pidfile_schema"] = record.get("schema")
     out["pidfile_state"] = record.get("state")
     if os.name == 'nt' or sys.platform.startswith('linux'):
-        from daecore.relay import process_start_token
+        from daecore.relay_support.identity import process_start_token
         assert record.get('process_start_token') == process_start_token(record['pid'])
         assert record['process_start_token'], 'daemon published no native process identity'
     token = record.get("attach_token")
@@ -146,7 +146,8 @@ try:
     )
     out["ready_wrong_token_status"] = status
 
-    from daecore.relay import acquire_ticket, ticket_header
+    from daecore.relay_support.identity import acquire_ticket
+    from daecore.relay_support.protocol import ticket_header
 
     def auth():
         # Every request needs its own single-use ticket minted through the

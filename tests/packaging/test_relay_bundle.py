@@ -1,0 +1,84 @@
+"""The standalone relay is exactly what its source modules generate, and the generator refuses what it cannot flatten."""
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+
+_BOOTSTRAP = '"""Error mode."""\nimport os\n\n\ndef suppress_windows_error_dialogs() -> None:\n    return None\n'
+_PATH_RULE = 'def relay_artifact_path() -> Path:\n    return Path(__file__).resolve().parent.parent / "relay.py"\n'
+_SOURCES = {
+    'protocol': 'ROUTE = "/mcp"\n',
+    'identity': 'from daecore.relay_support import protocol\n\n\ndef url():\n    return protocol.ROUTE\n',
+    'startup': (
+        'from pathlib import Path\n\nfrom daecore.relay_support import identity\n\n\n'
+        f'{_PATH_RULE}\n\ndef start():\n    return identity.url()\n'
+    ),
+    'transport': (
+        'from daecore.relay_support import startup\n\n\ndef main():\n    return startup.start()\n\n\n'
+        'if __name__ == "__main__":\n    main()\n'
+    ),
+}
+
+
+def _tree(tmp_path: Path, **overrides: str) -> Path:
+    """A minimal source tree: the error-mode bootstrap and the four modules, any of them replaced."""
+    package = tmp_path / 'src' / 'daecore'
+    (package / 'relay_support').mkdir(parents=True)
+    (package / '_error_mode.py').write_bytes(_BOOTSTRAP.encode())
+    for name, body in {**_SOURCES, **overrides}.items():
+        text = f'"""{name.title()}."""\nfrom __future__ import annotations\n\n{body}'
+        (package / 'relay_support' / f'{name}.py').write_bytes(text.encode())
+    return tmp_path
+
+
+def test_the_committed_relay_is_what_its_sources_generate(relay_bundle):
+    assert not relay_bundle.stale(), 'regenerate the relay: python scripts/relay_bundle.py'
+
+
+def test_the_sources_flatten_into_one_module_that_runs_without_daecore(relay_bundle, tmp_path):
+    text = relay_bundle.generate(_tree(tmp_path)).decode('utf-8')
+    tree = ast.parse(text)
+    imported = [node for node in ast.walk(tree) if isinstance(node, ast.Import | ast.ImportFrom)]
+    assert all('daecore' not in ast.dump(node) for node in imported)
+    namespace = {'__name__': 'relay_under_test', '__file__': str(tmp_path / 'mcp_relay.py')}
+    exec(compile(text, 'mcp_relay.py', 'exec'), namespace)
+    assert namespace['main']() == '/mcp'
+    assert namespace['relay_artifact_path']() == (tmp_path / 'mcp_relay.py').resolve()
+
+
+@pytest.mark.parametrize(('module', 'body', 'refusal'), [
+    ('identity', 'from daecore.relay_support import protocol\n\nROUTE = 1\n', 'already bound'),
+    ('identity', _SOURCES['identity'] + '\n\ndef f():\n    global ROUTE\n    ROUTE = 2\n', 'already bound'),
+    ('identity', _SOURCES['identity'] + '\nVALUES = [(ROUTE := item) for item in (1, 2)]\n', 'already bound'),
+    ('identity', _SOURCES['identity'] + '\nf = lambda x=(ROUTE := "changed"): x\n', 'already bound'),
+    ('identity', _SOURCES['identity'] + '\n\nclass C((ROUTE := int)):\n    pass\n', 'already bound'),
+    ('identity', _SOURCES['identity'] + '\nVALUES = [protocol.ROUTE for ROUTE in (1, 2)]\n', 'would capture'),
+    ('protocol', 'ROUTE = "/mcp"\n\n\ndef len(value):\n    return 99\n', 'shadows a builtin'),
+    ('protocol', 'ROUTE = "/mcp"\nif "__main__" == __name__:\n    pass\n', '__name__ differs'),
+    ('protocol', 'from math import pow\n\nROUTE = "/mcp"\n', 'shadows a builtin'),
+    ('protocol', 'from math import __name__\n\nROUTE = "/mcp"\n', 'shadows a builtin'),
+    ('transport', _SOURCES['transport'].replace('    main()\n', '    len = 99\n    main()\n'), 'shadows a builtin'),
+    ('transport', _SOURCES['transport'].replace('    main()\n', '    main()\nelse:\n    IMPORTED_AS = __name__\n'),
+     '__name__ differs'),
+    ('transport', _SOURCES['transport'].replace('    main()\n', '    f = lambda x=(ROUTE := 1): x\n    main()\n'),
+     'already bound'),
+    ('identity', 'from daecore.relay_support import startup\n', 'not an earlier source'),
+    ('protocol', 'from os import *\n', 'wildcard import'),
+    ('protocol', 'import json as codec\n', 'aliased or dotted import'),
+    ('protocol', 'import yaml\n', 'not in the standard library'),
+    ('protocol', 'def f():\n    from daecore import paths\n', 'not in the standard library'),
+    ('identity', 'from daecore.relay_support import protocol\n\n\ndef f():\n    return protocol\n',
+     'used other than as'),
+    ('identity', 'from daecore.relay_support import protocol\n\n\ndef f():\n    protocol.ROUTE = 1\n',
+     'assigned or deleted'),
+    ('identity', 'from daecore.relay_support import protocol\n\n\ndef f():\n    return protocol.MISSING\n',
+     'defines no top-level'),
+    ('identity', _SOURCES['identity'] + '\n\ndef f(ROUTE):\n    return protocol.ROUTE\n', 'would capture'),
+    ('protocol', 'if __name__ == "__main__":\n    pass\n', '__main__ block'),
+    ('startup', _SOURCES['startup'].replace('.parent.parent / "relay.py"', ''), 'relay_artifact_path must'),
+])
+def test_the_generator_refuses_what_it_cannot_flatten(relay_bundle, tmp_path, module, body, refusal):
+    with pytest.raises(relay_bundle.BundleError, match=refusal):
+        relay_bundle.generate(_tree(tmp_path, **{module: body}))

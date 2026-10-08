@@ -24,7 +24,7 @@ from daecore.lifecycle_gate import (
     MaintenanceDecision,
     read_lifecycle_decision,
 )
-from daecore.relay import maintenance_refusal
+from daecore.relay_support.protocol import maintenance_refusal
 
 
 @dataclass(frozen=True)
@@ -61,7 +61,7 @@ def outdated_runtime_spawn_divergence(
     """
     from daecore import envconf
     from daecore.paths import home
-    from daecore.relay import select_runtime
+    from daecore.relay_support.identity import select_runtime
 
     current = select_runtime(home()).require_target()
     if current is None:
@@ -149,10 +149,10 @@ def hand_off_serve_to_current(
     import subprocess
 
     from daecore.paths import home
-    from daecore.relay import (
+    from daecore.relay_support.identity import select_runtime
+    from daecore.relay_support.startup import (
         SPAWN_OUTCOME_ENV,
         publish_spawn_outcome,
-        select_runtime,
         tracked_daemon_popen,
     )
 

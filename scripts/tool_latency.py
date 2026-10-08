@@ -91,7 +91,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
 
     from daecore.daemon.pidfile import daemon_attach_secret
     from daecore.daemon.ticket_auth import DaemonTicketAuth
-    from daecore.relay import parse_host_port
+    from daecore.relay_support.protocol import parse_host_port
 
     secret = daemon_attach_secret(Path(args.home) / 'daemon.pid')
     if not secret:

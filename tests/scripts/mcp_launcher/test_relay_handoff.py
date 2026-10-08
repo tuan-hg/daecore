@@ -2,22 +2,23 @@
 
 The launcher no longer carries an SDK proxy stack of its own. It keeps the
 pre-attach discipline (trust checks, replacement, spawn lock) and then hands the
-stdio pump to ``daecore.relay``, which owns reconnection, daemon recovery
+stdio pump to the relay's transport, which owns reconnection, daemon recovery
 and the at-most-once ``tools/call`` contract. What has to stay pinned here is
 the seam itself: the relay is driven with the endpoint the launcher resolved,
 the readiness diagnostic starts without gating the pump, and a relay that
 raises exits hard instead of falling back to an orphaned in-process server.
 
-The launcher imports ``daecore.relay`` inside the hand-off, so the seam is the
-real relay module -- not an attribute on the file-loaded launcher copy -- and
-the route is driven through ``main()`` with the owner's trust decision pinned.
+The launcher imports ``daecore.relay_support.transport`` inside the hand-off, so
+the seam is the real source module -- not an attribute on the file-loaded
+launcher copy -- and the route is driven through ``main()`` with the owner's
+trust decision pinned.
 """
 from __future__ import annotations
 
 import pytest
 
-from daecore import relay as mcp_relay
 from daecore.daemon import process_control as control
+from daecore.relay_support import identity, transport
 from tests.scripts.mcp_launcher._support import load_launcher
 
 URL = "http://127.0.0.1:7424/mcp"
@@ -59,14 +60,14 @@ def _install(monkeypatch, recorder: _RelayRecorder) -> _RelayRecorder:
     inside the hand-off resolves the real module every call, so a stale
     seam would let the genuine ``run_relay`` block on stdin.
     """
-    monkeypatch.setattr(mcp_relay, "force_utf8_stdio", recorder.force_utf8_stdio)
-    monkeypatch.setattr(mcp_relay, "start_parent_watchdog", recorder.start_parent_watchdog)
+    monkeypatch.setattr(transport, "force_utf8_stdio", recorder.force_utf8_stdio)
+    monkeypatch.setattr(transport, "start_parent_watchdog", recorder.start_parent_watchdog)
     monkeypatch.setattr(
-        mcp_relay,
+        transport,
         "start_readiness_reporter",
         recorder.start_readiness_reporter,
     )
-    monkeypatch.setattr(mcp_relay, "run_relay", recorder.run_relay)
+    monkeypatch.setattr(transport, "run_relay", recorder.run_relay)
     return recorder
 
 
@@ -75,7 +76,7 @@ def _trusted_route(monkeypatch, *, explicit: bool = False) -> None:
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
     monkeypatch.setenv("DAECORE_DAEMON_MODE", "auto")
     monkeypatch.setattr(control, "resolve_endpoint", lambda: (URL, HOST, PORT, explicit))
-    monkeypatch.setattr(mcp_relay, "tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
 
 
@@ -153,7 +154,7 @@ def test_proxy_hard_reports_a_failed_readiness_boundary_and_still_serves(
     lets each recall return the daemon's own structured refusal instead.
     """
     monkeypatch.setattr(
-        mcp_relay,
+        transport,
         '_wait_daemon_ready',
         lambda *_a, **_k: {
             'phase': 'failed',
@@ -162,7 +163,7 @@ def test_proxy_hard_reports_a_failed_readiness_boundary_and_still_serves(
         },
     )
 
-    reporter = mcp_relay.start_readiness_reporter(
+    reporter = transport.start_readiness_reporter(
         HOST, PORT, 1.0, label='daecore launcher',
     )
     reporter.join(timeout=5)
@@ -177,9 +178,9 @@ def test_proxy_hard_reports_a_failed_readiness_boundary_and_still_serves(
 
 def test_proxy_hard_stays_quiet_when_readiness_is_unavailable(monkeypatch, tmp_path, capsys):
     """A pre-schema daemon has no boundary (``None``); that is not a failure."""
-    monkeypatch.setattr(mcp_relay, '_wait_daemon_ready', lambda *_a, **_k: None)
+    monkeypatch.setattr(transport, '_wait_daemon_ready', lambda *_a, **_k: None)
 
-    reporter = mcp_relay.start_readiness_reporter(
+    reporter = transport.start_readiness_reporter(
         HOST, PORT, 1.0, label='daecore launcher',
     )
     reporter.join(timeout=5)

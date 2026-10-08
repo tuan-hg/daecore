@@ -41,17 +41,17 @@ class TicketVerifier:
     """A fake daemon's side of the ticket contract: answer challenges, accept
     each ticket once.
 
-    Uses the package's relay helpers, which are the same pure functions the
-    file-loaded relay under test uses, so a fake server speaks the exact
+    Uses the package's relay protocol helpers, the same pure functions the
+    file-loaded relay under test inlines, so a fake server speaks the exact
     wire contract without importing the module under test.
     """
 
     def __init__(self, secret: str) -> None:
         import time
 
-        from daecore import relay
+        from daecore.relay_support import protocol
 
-        self._relay = relay
+        self._protocol = protocol
         self._clock = time.monotonic
         self.secret = secret
         self.challenges = 0
@@ -64,11 +64,11 @@ class TicketVerifier:
         except ValueError:
             payload = {}
         client_nonce = payload.get("nonce") if isinstance(payload, dict) else None
-        if not self._relay.is_nonce(client_nonce):
+        if not self._protocol.is_nonce(client_nonce):
             return 400, {"error": "invalid challenge nonce"}
         self.challenges += 1
-        bucket = self._relay.challenge_bucket(self._clock())
-        return 200, {"nonce": self._relay.challenge_answer(self.secret, client_nonce, bucket)}
+        bucket = self._protocol.challenge_bucket(self._clock())
+        return 200, {"nonce": self._protocol.challenge_answer(self.secret, client_nonce, bucket)}
 
     def accept(self, authorization: str | None) -> bool:
         if not isinstance(authorization, str):
@@ -76,14 +76,14 @@ class TicketVerifier:
         scheme, _, ticket = authorization.partition(" ")
         if scheme.lower() != "bearer":
             return False
-        parsed = self._relay.parse_ticket(ticket.strip())
+        parsed = self._protocol.parse_ticket(ticket.strip())
         if parsed is None:
             return False
         client_nonce, answer, mac = parsed
-        if not self._relay.challenge_answer_matches(self.secret, client_nonce, answer):
+        if not self._protocol.challenge_answer_matches(self.secret, client_nonce, answer):
             return False
-        ok = self._relay.proof_matches(
-            self._relay.client_ticket_mac(self.secret, client_nonce, answer), mac,
+        ok = self._protocol.proof_matches(
+            self._protocol.client_ticket_mac(self.secret, client_nonce, answer), mac,
         ) and mac not in self.spent
         if ok:
             self.spent.add(mac)

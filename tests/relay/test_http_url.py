@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.relay import http_url
+from daecore.relay_support.protocol import http_url
 
 
 @pytest.mark.parametrize(

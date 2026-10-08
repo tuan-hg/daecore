@@ -11,9 +11,10 @@ from types import SimpleNamespace
 import pytest
 
 import daecore
-from daecore import relay
 from daecore.cli import daemon_commands, exit_codes
 from daecore.daemon import identity, process_control, spawn_guard, uninstall_transaction
+from daecore.relay_support import identity as relay_identity
+from daecore.relay_support import startup
 from tests._helpers.runtime_targets import make_runtime_target
 
 
@@ -42,30 +43,30 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
     (home / 'update-state.json').write_text(json.dumps({
         'runtime_target': str(selected if fallback == 'receipt' else home / 'runtime/daecore-missing'),
     }), encoding='utf-8')
-    package = relay.installed_package_root(selected)
+    package = relay_identity.installed_package_root(selected)
     assert package is not None
     monkeypatch.setattr(daecore, '__file__', str(package / '__init__.py'))
     monkeypatch.setattr(spawn_guard, 'hand_off_serve_to_current', lambda *_a, **_kw: pytest.fail('selected fallback handed off'))
     started = []
     monkeypatch.setattr(daemon_commands, '_cmd_serve_with_lifecycle_lease', lambda *_a, **_kw: started.append(selected) or 0)
-    monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
+    monkeypatch.setattr(startup, '_windows_process_in_job', lambda: False)
 
-    dispatch = relay.tracked_daemon_popen
+    dispatch = startup.tracked_daemon_popen
 
     def enter_selected_serve(command, **kwargs):
         assert Path(command[0]).parent.parent == selected
         assert command[1:] == ['-I', '-m', 'daecore.cli', 'serve']
         process = dispatch(command, **kwargs)
         with monkeypatch.context() as child:
-            child.setenv(relay.SPAWN_OUTCOME_ENV, kwargs['env'][relay.SPAWN_OUTCOME_ENV])
+            child.setenv(startup.SPAWN_OUTCOME_ENV, kwargs['env'][startup.SPAWN_OUTCOME_ENV])
             assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.OK
         return process
 
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: None))
-    monkeypatch.setattr(relay, 'tracked_daemon_popen', enter_selected_serve)
-    commands = relay._daecore_serve_commands()
+    monkeypatch.setattr(startup, 'tracked_daemon_popen', enter_selected_serve)
+    commands = startup._daecore_serve_commands()
     assert len(commands) == 1
-    accepted, attempt = relay.spawn_daemon_process([*commands[0], 'serve'], env=None, cwd=None, boot_log=None)
+    accepted, attempt = startup.spawn_daemon_process([*commands[0], 'serve'], env=None, cwd=None, boot_log=None)
     try:
         assert accepted and started == [selected]
     finally:
@@ -91,10 +92,10 @@ def test_refused_selection_cannot_enter_serve(admitted_home, monkeypatch, capsys
     monkeypatch.setenv('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', override)
     monkeypatch.setattr(daemon_commands, '_cmd_serve_with_lifecycle_lease', lambda *_a, **_kw: pytest.fail('refused runtime started'))
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: pytest.fail('refused runtime spawned'))
-    with pytest.raises(relay.DaemonRuntimeError, match='No intact managed runtime'):
+    with pytest.raises(relay_identity.DaemonRuntimeError, match='No intact managed runtime'):
         process_control.daemon_interpreter()
-    with pytest.raises(relay.DaemonRuntimeError, match='No intact managed runtime'):
-        relay._daecore_serve_commands()
+    with pytest.raises(relay_identity.DaemonRuntimeError, match='No intact managed runtime'):
+        startup._daecore_serve_commands()
     assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert 'reinstall' in capsys.readouterr().err
     assert process_control.serving_version() is None
@@ -117,7 +118,7 @@ def test_daemon_identity_never_treats_refused_selection_as_unknown(admitted_home
         tool_timeout_sec=30.0, version='1.0.0', runtime_fingerprint=fingerprint,
         python_executable=str(python), config=str(config), attach_token='test-attachment',
     ))
-    monkeypatch.setattr(relay, 'tcp_alive', lambda *_a: True)
+    monkeypatch.setattr(relay_identity, 'tcp_alive', lambda *_a: True)
     monkeypatch.setattr(process_control, 'process_alive', lambda _pid: True)
     monkeypatch.setattr(process_control, 'daemon_health', lambda *_a: {
         'pid': 4321, 'version': '1.0.0', 'drain': {}, 'runtime_fingerprint': fingerprint,

@@ -1,7 +1,8 @@
 """Windows error-dialog policy for every package entry; stdlib only.
 
-The stub (`_daecore_entry`) and the relay carry identical standalone copies,
-because neither may import this package; a parity test keeps the three equal.
+The stub (`_daecore_entry`) carries an identical standalone copy, because it
+may not import this package, and a parity test keeps the two equal. The
+standalone relay inlines this module (`scripts/relay_bundle.py`).
 """
 import os
 

@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore import relay
 from daecore.daemon import process_control as control
 from daecore.daemon.pidfile import running_record, write_pidfile
+from daecore.relay_support import identity, protocol
 from tests._helpers.runtime_targets import make_runtime_target
 
 HOST, PORT = "127.0.0.1", 7424
@@ -74,14 +74,14 @@ def home(monkeypatch, tmp_path) -> Path:
     home = tmp_path / "home"
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
-    monkeypatch.setattr(relay, "tcp_alive", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(identity, "tcp_alive", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(control, "process_alive", lambda _pid: True)
     monkeypatch.setattr("daecore.daemon.identity.runtime_fingerprint", lambda: "current")
     return home
 
 
 def _trusted(monkeypatch, health, **kwargs) -> bool:
-    monkeypatch.setattr(relay, "read_daemon_health", lambda *_args, **_kwargs: health)
+    monkeypatch.setattr(identity, "read_daemon_health", lambda *_args, **_kwargs: health)
     return control.daemon_trusted(HOST, PORT, explicit_url=False, **kwargs)
 
 
@@ -131,7 +131,7 @@ class OwnershipTests:
 
     def test_explicit_endpoint_is_trusted_on_tcp_alone(self, home, monkeypatch):
         monkeypatch.setattr(
-            relay, "read_daemon_health",
+            identity, "read_daemon_health",
             lambda *_a, **_k: pytest.fail("an explicit endpoint needs no health proof"),
         )
 
@@ -139,7 +139,7 @@ class OwnershipTests:
 
     def test_a_closed_port_is_never_trusted(self, home, monkeypatch):
         _publish_pidfile(home)
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_args, **_kwargs: False)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_args, **_kwargs: False)
 
         assert not _trusted(monkeypatch, _health())
 
@@ -184,7 +184,7 @@ class AdoptionTests:
 
     @pytest.fixture(autouse=True)
     def _protocol_seven(self, monkeypatch):
-        monkeypatch.setattr(relay, "RELAY_PROTOCOL_VERSION", 7)
+        monkeypatch.setattr(protocol, "RELAY_PROTOCOL_VERSION", 7)
 
     def test_adopts_a_compatible_protocol_across_fingerprints(self, home, monkeypatch):
         # A post-update daemon has a DIFFERENT install fingerprint but the SAME
@@ -197,11 +197,11 @@ class AdoptionTests:
         assert _trusted(monkeypatch, health, adopt_compatible=True)
         assert not _trusted(monkeypatch, health)
 
-    @pytest.mark.parametrize("protocol", [8, True])
-    def test_rejects_an_incompatible_or_malformed_protocol(self, home, monkeypatch, protocol):
+    @pytest.mark.parametrize("version", [8, True])
+    def test_rejects_an_incompatible_or_malformed_protocol(self, home, monkeypatch, version):
         monkeypatch.setattr("daecore.daemon.identity.runtime_fingerprint", lambda: "relay-old")
         _publish_pidfile(home, runtime_fingerprint="daemon-new")
-        health = _health(runtime_fingerprint="daemon-new", protocol_version=protocol)
+        health = _health(runtime_fingerprint="daemon-new", protocol_version=version)
 
         assert not _trusted(monkeypatch, health, adopt_compatible=True)
 

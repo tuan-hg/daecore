@@ -19,7 +19,7 @@ from daecore.operations.contract import (
     RecoveryKind,
     ResourceClaim,
 )
-from daecore.relay import (
+from daecore.relay_support.protocol import (
     ATTACH_ROUTE_ACQUIRE,
     ATTACH_ROUTE_CHALLENGE,
     ATTACH_ROUTE_READY,

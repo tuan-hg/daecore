@@ -245,8 +245,8 @@ def test_sdk_launcher_does_not_recreate_home_after_completed_purge(
     capsys: pytest.CaptureFixture[str],
     daemon_mode: str,
 ) -> None:
-    from daecore import relay
     from daecore.daemon import process_control as control
+    from daecore.relay_support import identity
     from daecore.scripts import mcp_launcher
 
     removed_home = tmp_path / 'removed-home'
@@ -265,7 +265,7 @@ def test_sdk_launcher_does_not_recreate_home_after_completed_purge(
         'resolve_endpoint',
         lambda: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     )
-    monkeypatch.setattr(relay, 'tcp_alive', lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_args, **_kwargs: False)
     monkeypatch.setattr(
         control,
         'spawn_lock',
@@ -297,15 +297,15 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from daecore import relay
     from daecore.daemon import process_control as control
     from daecore.daemon.uninstall_transaction import INSTALL_TRANSACTION_ENV_VAR
+    from daecore.relay_support import startup
 
     rebuilt_home = tmp_path / 'rebuilt-home'
     rebuilt_home.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(rebuilt_home))
     monkeypatch.delenv(INSTALL_TRANSACTION_ENV_VAR, raising=False)
-    monkeypatch.delenv(relay.SPAWN_OUTCOME_ENV, raising=False)
+    monkeypatch.delenv(startup.SPAWN_OUTCOME_ENV, raising=False)
     if os.name == 'nt':
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
     else:
@@ -316,7 +316,7 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
         control, 'daemon_interpreter', lambda: control.DaemonInterpreter(sys.executable),
     )
     monkeypatch.setattr(
-        'daecore.relay._windows_process_in_job', lambda: False,
+        'daecore.relay_support.startup._windows_process_in_job', lambda: False,
     )
     spawned: list[dict] = []
     child = SimpleNamespace(pid=12345, poll=lambda: None)
@@ -332,20 +332,20 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
         install_transaction_id='completed-purge',
     )
 
-    assert isinstance(decision, relay.DaemonSpawnAttempt)
+    assert isinstance(decision, startup.DaemonSpawnAttempt)
     try:
         assert decision.process is child
         assert len(spawned) == 1
         child_env = spawned[0]['env']
         assert child_env[INSTALL_TRANSACTION_ENV_VAR] == 'completed-purge'
-        assert child_env[relay.SPAWN_OUTCOME_ENV] == str(decision.path)
+        assert child_env[startup.SPAWN_OUTCOME_ENV] == str(decision.path)
         assert decision.path.parent == rebuilt_home / 'relay'
         reservation = json.loads(decision.path.read_text(encoding='utf-8'))
         assert reservation['attempt'] == decision.identity
         assert reservation['outcome'] == 'pending'
-        assert relay.spawn_wait_disposition(decision) == 'wait'
+        assert startup.spawn_wait_disposition(decision) == 'wait'
         assert INSTALL_TRANSACTION_ENV_VAR not in os.environ
-        assert relay.SPAWN_OUTCOME_ENV not in os.environ
+        assert startup.SPAWN_OUTCOME_ENV not in os.environ
     finally:
         decision.close()
     assert not decision.path.exists()
@@ -356,14 +356,14 @@ def test_native_free_relay_refuses_spawn_with_structured_maintenance(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore import relay as mcp_relay
+    from daecore.relay_support import startup
 
     monkeypatch.setattr(
-        mcp_relay, '_daecore_serve_commands', lambda: [[sys.executable]]
+        startup, '_daecore_serve_commands', lambda: [[sys.executable]]
     )
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
-    spawned = mcp_relay._maybe_spawn_daemon('127.0.0.1', 7424, 0.01)
+    spawned = startup._maybe_spawn_daemon('127.0.0.1', 7424, 0.01)
 
     assert spawned is False
     _assert_unattributed_refusal(capsys.readouterr().err)
@@ -372,15 +372,15 @@ def test_native_free_relay_refuses_spawn_with_structured_maintenance(
 def test_native_free_relay_delegates_dormant_intent_to_package_recovery(
     active_maintenance,
 ) -> None:
-    from daecore import relay as mcp_relay
+    from daecore.relay_support import startup
 
     active_maintenance.release()
     record = _publish_dormant_intent()
-    payload = mcp_relay._native_maintenance_artifact_refusal()
+    payload = startup._native_maintenance_artifact_refusal()
 
     assert payload is not None
     assert payload['correlation_id'] == record.correlation_id
-    assert mcp_relay._spawn_turn(
+    assert startup._spawn_turn(
         '127.0.0.1', 7424, deadline=time.monotonic() + 1,
     ) == 'lead'
 
@@ -388,21 +388,21 @@ def test_native_free_relay_delegates_dormant_intent_to_package_recovery(
 def test_native_free_relay_delegates_corrupt_intent_without_rewriting_it(
     active_maintenance,
 ) -> None:
-    from daecore import relay as mcp_relay
+    from daecore.relay_support import startup
 
     active_maintenance.release()
     path = maintenance_intent_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = b'{"schema_version":999}'
     path.write_bytes(raw)
-    payload = mcp_relay._native_maintenance_artifact_refusal()
+    payload = startup._native_maintenance_artifact_refusal()
 
     assert payload is not None
     assert payload['kind'] == 'daecore.lifecycle.maintenance'
     assert payload['active'] is True
     assert payload['retryable'] is True
     assert 'maintenance intent' in payload['reason']
-    assert mcp_relay._spawn_turn(
+    assert startup._spawn_turn(
         '127.0.0.1', 7424, deadline=time.monotonic() + 1,
     ) == 'lead'
     assert path.read_bytes() == raw
@@ -447,16 +447,16 @@ def test_package_spawn_refusal_keeps_the_owner_recovery_action(
 def test_native_free_relay_delegates_orphan_manifest_to_package_recovery(
     active_maintenance,
 ) -> None:
-    from daecore import relay as mcp_relay
+    from daecore.relay_support import startup
 
     active_maintenance.release()
     _publish_orphan_manifest()
-    payload = mcp_relay._native_maintenance_artifact_refusal()
+    payload = startup._native_maintenance_artifact_refusal()
 
     assert payload is not None
     assert payload['operation'] == 'daecore.cli.store.restore'
     assert 'manifest' in payload['reason']
-    assert mcp_relay._spawn_turn(
+    assert startup._spawn_turn(
         '127.0.0.1', 7424, deadline=time.monotonic() + 1,
     ) == 'lead'
 
@@ -464,14 +464,14 @@ def test_native_free_relay_delegates_orphan_manifest_to_package_recovery(
 def test_spawn_guards_return_structured_refusal_for_surrogate_intent(
     active_maintenance,
 ) -> None:
-    from daecore import relay as mcp_relay
     from daecore.daemon.spawn_guard import daemon_spawn_refusal
+    from daecore.relay_support import startup
 
     active_maintenance.release()
     _write_surrogate_intent()
 
     decision = daemon_spawn_refusal()
-    native = mcp_relay._native_maintenance_intent_refusal()
+    native = startup._native_maintenance_intent_refusal()
 
     assert decision is not None
     assert decision.active is True
@@ -523,15 +523,15 @@ def test_native_free_relay_fails_closed_on_tampered_uninstall_journal(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore import relay as mcp_relay
+    from daecore.relay_support import startup
 
     _write_invalid_uninstall_journal()
     monkeypatch.setattr(
-        mcp_relay, '_daecore_serve_commands', lambda: [[sys.executable]]
+        startup, '_daecore_serve_commands', lambda: [[sys.executable]]
     )
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
-    assert mcp_relay._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
+    assert startup._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
     payload = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
     assert payload['kind'] == 'daecore.lifecycle.uninstall-recovery'
     assert payload['status'] == 'failed'
@@ -542,15 +542,15 @@ def test_native_free_relay_fails_closed_on_hash_valid_semantic_tamper(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore import relay as mcp_relay
+    from daecore.relay_support import startup
 
     _write_current_journal_with_retired_scope_fields()
     monkeypatch.setattr(
-        mcp_relay, '_daecore_serve_commands', lambda: [[sys.executable]]
+        startup, '_daecore_serve_commands', lambda: [[sys.executable]]
     )
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
-    assert mcp_relay._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
+    assert startup._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
     payload = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
     assert payload['kind'] == 'daecore.lifecycle.uninstall-recovery'
     assert payload['status'] == 'failed'
@@ -584,12 +584,12 @@ def test_the_relay_and_the_daemon_read_one_journal_the_same_way(
     fails after the process exists rather than before it. Nothing about their
     shared shape catches that, so the agreement is asserted directly.
     """
-    from daecore import relay as mcp_relay
     from daecore.daemon.uninstall_transaction import (
         TransactionIntegrityError,
         build_uninstall_intent,
         inspect_uninstall_transaction,
     )
+    from daecore.relay_support import startup
 
     system_home = tmp_path / 'system-home'
     system_home.mkdir()
@@ -630,7 +630,7 @@ def test_the_relay_and_the_daemon_read_one_journal_the_same_way(
         'disposition': disposition,
     }), encoding='utf-8')
 
-    relay_refused = mcp_relay._native_uninstall_spawn_refusal() is not None
+    relay_refused = startup._native_uninstall_spawn_refusal() is not None
     try:
         daemon_refused = not inspect_uninstall_transaction().spawn_allowed
     except TransactionIntegrityError:
@@ -648,9 +648,9 @@ def test_restart_refuses_maintenance_before_stop_or_spawn(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore import relay
     from daecore.cli.restart_commands import cmd_restart
     from daecore.daemon import process_control as control
+    from daecore.relay_support import identity
 
     monkeypatch.setattr(
         control,
@@ -659,7 +659,7 @@ def test_restart_refuses_maintenance_before_stop_or_spawn(
     )
     monkeypatch.setattr(control, 'daemon_health', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        relay,
+        identity,
         'tcp_alive',
         lambda *_args, **_kwargs: pytest.fail('maintenance must precede daemon stop'),
     )
@@ -733,8 +733,8 @@ def test_real_client_relay_and_launcher_spawns_defer_during_destructive_window(
         _assert_refusal(client.stderr, operation=operation)
 
         relay_script = (
-            'from daecore import relay as mcp_relay\n'
-            'result = mcp_relay._maybe_spawn_daemon("127.0.0.1", 7424, 0.01)\n'
+            'from daecore.relay_support import startup\n'
+            'result = startup._maybe_spawn_daemon("127.0.0.1", 7424, 0.01)\n'
             'print("deferred" if result is False else "spawned")\n'
         )
         relay = subprocess.run(

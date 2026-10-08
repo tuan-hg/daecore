@@ -50,7 +50,7 @@ def test_stale_listener_is_replaced_before_spawn_and_failure_blocks_doctor(
     calls = []
     monkeypatch.setattr("daecore.daemon.process_control.daemon_trusted", lambda *_a, **_kw: False)
     listening = [True]
-    monkeypatch.setattr("daecore.relay.tcp_alive", lambda *_a, **_kw: listening[0])
+    monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a, **_kw: listening[0])
     monkeypatch.setattr(
         "daecore.daemon.process_control.resolve_endpoint",
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
@@ -104,7 +104,7 @@ def test_reinstall_passes_only_the_completed_transaction_to_spawn_and_clears_it_
     complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
     calls = []
     monkeypatch.setattr("daecore.daemon.process_control.daemon_trusted", lambda *_a, **_kw: False)
-    monkeypatch.setattr("daecore.relay.tcp_alive", lambda *_a: False)
+    monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a: False)
 
     def spawn(*_args, install_transaction_id, recover_untrusted):
         assert recover_untrusted is True

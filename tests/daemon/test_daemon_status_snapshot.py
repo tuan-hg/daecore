@@ -132,8 +132,8 @@ def test_health_probe_uses_the_bounded_one_second_budget(monkeypatch) -> None:
 def test_health_probe_mints_a_ticket_from_the_pidfile_secret(monkeypatch) -> None:
     import json
 
-    from daecore import relay
     from daecore.daemon.status import _fetch_health
+    from daecore.relay_support import protocol
 
     seen = []
 
@@ -153,10 +153,10 @@ def test_health_probe_mints_a_ticket_from_the_pidfile_secret(monkeypatch) -> Non
             return self._body
 
     def _urlopen(request, *, timeout):
-        if request.selector.endswith(relay.ATTACH_ROUTE_CHALLENGE):
+        if request.selector.endswith(protocol.ATTACH_ROUTE_CHALLENGE):
             client_nonce = json.loads(request.data.decode())["nonce"]
             return Response(json.dumps({
-                "nonce": relay.challenge_answer("run-secret", client_nonce, 0),
+                "nonce": protocol.challenge_answer("run-secret", client_nonce, 0),
             }).encode())
         seen.append(request.get_header("Authorization"))
         return Response(b'{"pid": 12345}')
@@ -168,7 +168,7 @@ def test_health_probe_mints_a_ticket_from_the_pidfile_secret(monkeypatch) -> Non
     _fetch_health("127.0.0.1", 7423, "")
 
     assert seen[0] is None and seen[2] is None
-    assert relay.parse_ticket(seen[1].split(" ", 1)[1]) is not None
+    assert protocol.parse_ticket(seen[1].split(" ", 1)[1]) is not None
 
 
 def test_health_probe_reports_an_unproven_listener_instead_of_reading_its_public_tier(
@@ -176,8 +176,8 @@ def test_health_probe_reports_an_unproven_listener_instead_of_reading_its_public
 ) -> None:
     import json
 
-    from daecore import relay
     from daecore.daemon.status import DaemonCredentialUnprovenError, _fetch_health
+    from daecore.relay_support import protocol
 
     seen = []
 
@@ -197,10 +197,10 @@ def test_health_probe_reports_an_unproven_listener_instead_of_reading_its_public
             return self._body
 
     def _urlopen(request, *, timeout):
-        if request.selector.endswith(relay.ATTACH_ROUTE_CHALLENGE):
+        if request.selector.endswith(protocol.ATTACH_ROUTE_CHALLENGE):
             client_nonce = json.loads(request.data.decode())["nonce"]
             return Response(json.dumps({
-                "nonce": relay.challenge_answer("squatter", client_nonce, 0),
+                "nonce": protocol.challenge_answer("squatter", client_nonce, 0),
             }).encode())
         seen.append(request.get_header("Authorization"))
         return Response(b'{"pid": 12345}')

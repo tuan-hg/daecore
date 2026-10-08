@@ -31,6 +31,12 @@ OLD_BRAND = 'me' + 'mex'
 RUNTIME_PAYLOAD: dict[str, bytes] = {
     '_daecore_entry.py': b'def main():\n    return 0\n',
     'daecore/__init__.py': b'__version__ = "9.9.9"\n',
+    'daecore/relay.py': b'def main():\n    return 0\n',
+    'daecore/relay_support/__init__.py': b'"""Relay sources."""\n',
+    'daecore/relay_support/protocol.py': b'RELAY_PROTOCOL_VERSION = 1\n',
+    'daecore/relay_support/identity.py': b'def tcp_alive():\n    return False\n',
+    'daecore/relay_support/startup.py': b'def relay_artifact_path():\n    return None\n',
+    'daecore/relay_support/transport.py': b'def main():\n    return 0\n',
     'daecore/setup/canonical_source_paths.json': b'{"paths": []}\n',
     'daecore/setup/templates/constitution-section.md.tmpl': b'# template\n',
     'daecore/scripts/mcp_launcher.py': b'def main():\n    return 0\n',
@@ -49,6 +55,8 @@ SDIST_METADATA: dict[str, bytes] = {
     'LIMITATIONS.md': b'# limitations\n',
     '.gitignore': b'dist/\n',
     'docs/quickstart.md': b'# quickstart\n',
+    'scripts/relay_build_hook.py': b'class RelayFreshness:\n    pass\n',
+    'scripts/relay_bundle.py': b'def require_fresh(root):\n    return None\n',
 }
 
 
@@ -316,6 +324,21 @@ def test_source_archive_missing_a_required_member_fails(build_release, tmp_path:
 
     with pytest.raises(build_release.ReleaseError, match='admission_student.json'):
         build_release.require_runtime_payload('source archive', contents.runtime)
+
+
+@pytest.mark.parametrize('omitted', ['scripts/relay_build_hook.py', 'scripts/relay_bundle.py'])
+def test_source_archive_missing_a_wheel_build_input_fails(build_release, tmp_path: Path, monkeypatch, omitted) -> None:
+    # The manifest records the incomplete archive itself, so only the build-input check can object.
+    monkeypatch.delitem(SDIST_METADATA, omitted)
+    packages, manifest = make_bundle(build_release, tmp_path)
+    refusal = f'source archive is missing its wheel build inputs: {omitted}'
+
+    with pytest.raises(build_release.ReleaseError, match=refusal):
+        build_release.require_sdist_build_inputs(
+            build_release.read_sdist(packages / f'daecore-{VERSION}.tar.gz', VERSION),
+        )
+    assert [problem for problem in build_release.verify_bundle(manifest, packages)
+            if problem.startswith(refusal)] != []
 
 
 def test_missing_template_directory_fails(build_release, tmp_path: Path) -> None:

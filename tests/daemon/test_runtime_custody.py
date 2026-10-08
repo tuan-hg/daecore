@@ -62,10 +62,10 @@ def _point_at(home: Path, target: Path) -> None:
 
 
 def _intact_relay(home: Path, name: str, body: bytes) -> tuple[Path, Path]:
-    from daecore import relay
+    from daecore.relay_support import identity
 
     target = make_runtime_target(home, name)
-    package = relay.installed_package_root(target)
+    package = identity.installed_package_root(target)
     assert package is not None
     source = package / 'relay.py'
     source.write_bytes(body)
@@ -79,10 +79,17 @@ def _stub_protocol() -> int:
 
 
 class RelaySourceResolutionTests:
-    def test_running_relay_is_the_imported_relay(self):
-        import daecore.relay as real_relay
+    def test_running_relay_is_the_relay_beside_the_imported_package(self):
+        import daecore
 
-        assert runtime.running_relay_source() == Path(real_relay.__file__).resolve()
+        assert runtime.running_relay_source() == Path(daecore.__file__).resolve().parent / 'relay.py'
+
+    def test_running_relay_refuses_a_package_without_its_relay(self, monkeypatch, tmp_path):
+        from daecore.relay_support import startup
+
+        monkeypatch.setattr(startup, 'relay_artifact_path', lambda: tmp_path / 'relay.py')
+        with pytest.raises(runtime.RuntimeCustodyError, match='has no relay module'):
+            runtime.running_relay_source()
 
     @pytest.mark.parametrize('layout', ['nt', 'posix'])
     def test_managed_runtime_layouts_resolve_by_path(self, tmp_path, layout):

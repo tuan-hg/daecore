@@ -1,7 +1,7 @@
 """The daemon's HTTP application: route table, drain gate, request spans and authentication."""
 from __future__ import annotations
 
-from daecore.relay import (
+from daecore.relay_support.protocol import (
     ATTACH_ROUTE_ACQUIRE,
     ATTACH_ROUTE_CHALLENGE,
     ATTACH_ROUTE_READY,

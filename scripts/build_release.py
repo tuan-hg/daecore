@@ -114,6 +114,8 @@ WHEEL_METADATA_MEMBERS = frozenset({
     'licenses/LICENSE',
     'licenses/NOTICE',
 })
+# The relay freshness hook a wheel built from the source archive runs, and the generator it loads.
+SDIST_BUILD_INPUTS = ('scripts/relay_build_hook.py', 'scripts/relay_bundle.py')
 SDIST_METADATA_FILES = frozenset({
     'PKG-INFO',
     'pyproject.toml',
@@ -123,20 +125,28 @@ SDIST_METADATA_FILES = frozenset({
     'CHANGELOG.md',
     'LIMITATIONS.md',
     '.gitignore',
+    *SDIST_BUILD_INPUTS,
 })
 SDIST_METADATA_PREFIXES = ('docs/',)
 
 # The runtime floor, in wheel coordinates: the console-script entry stub, the
-# package itself, the setup/launcher assets, the offline admission assets, the
+# package itself, the relay hosts launch and the source modules it is generated
+# from, the setup/launcher assets, the offline admission assets, the
 # configuration template that holds discovery's default ignore rules, and the
 # reranker's relevance calibration. Losing any of these produces an installable
-# package that cannot set itself up, classify offline, apply its default ignore
-# rules, or calibrate relevance (a missing calibration only degrades search,
-# silently), so their absence is a build failure rather than a reviewer's job to
-# notice.
+# package that cannot run its relay, set itself up, classify offline, apply its
+# default ignore rules, or calibrate relevance (a missing calibration only
+# degrades search, silently), so their absence is a build failure rather than a
+# reviewer's job to notice.
 REQUIRED_RUNTIME_FILES = (
     '_daecore_entry.py',
     'daecore/__init__.py',
+    'daecore/relay.py',
+    'daecore/relay_support/__init__.py',
+    'daecore/relay_support/protocol.py',
+    'daecore/relay_support/identity.py',
+    'daecore/relay_support/startup.py',
+    'daecore/relay_support/transport.py',
     'daecore/setup/canonical_source_paths.json',
     'daecore/scripts/mcp_launcher.py',
     'daecore/data/admission_prototypes.jsonl',
@@ -576,6 +586,16 @@ def require_runtime_payload(label: str, runtime: Sequence[Member]) -> None:
         )
 
 
+def require_sdist_build_inputs(sdist: ArchiveContents) -> None:
+    """Require what a wheel build from the source archive needs beyond its runtime payload."""
+    missing = [name for name in SDIST_BUILD_INPUTS if name not in sdist.metadata_members]
+    if missing:
+        raise ReleaseError(
+            f'source archive is missing its wheel build inputs: {", ".join(missing)}. '
+            'Check [tool.hatch.build.targets.sdist] only-include.'
+        )
+
+
 def require_clean_residue(result: residue.ScanResult) -> None:
     """Reject forbidden residue, and reject a verdict backed by no reading."""
     if result.members == 0:
@@ -975,6 +995,7 @@ def verify_bundle(manifest: dict, packages_dir: Path) -> list[str]:
             lambda: require_version_identity(version=version, wheel=wheel, sdist=sdist),
             lambda: require_runtime_payload('wheel', wheel.runtime),
             lambda: require_runtime_payload('source archive', sdist.runtime),
+            lambda: require_sdist_build_inputs(sdist),
             lambda: require_clean_residue(wheel.residue),
             lambda: require_clean_residue(sdist.residue),
             lambda: compare_runtime_payloads(wheel, sdist),
@@ -1080,6 +1101,7 @@ def _build_command(args: argparse.Namespace) -> int:
     _section('Required payload')
     require_runtime_payload('wheel', wheel.runtime)
     require_runtime_payload('source archive', sdist.runtime)
+    require_sdist_build_inputs(sdist)
     print(f'  Wheel runtime members:          {len(wheel.runtime)}')
     print(f'  Source-archive runtime members: {len(sdist.runtime)}')
 

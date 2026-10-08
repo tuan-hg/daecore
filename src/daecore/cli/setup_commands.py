@@ -13,7 +13,7 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data
-from daecore.relay import maintenance_refusal
+from daecore.relay_support.protocol import maintenance_refusal
 from daecore.setup import uninstall_execution
 
 

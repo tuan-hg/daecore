@@ -289,16 +289,18 @@ forwarding-only modules. Existing public package interfaces have named owners
 and removal conditions; the published interfaces of deep modules remain valid.
 
 ```
-root leaves   relay · paths · envconf · classifier_facets · cpu_capacity · document_formats · filesystem_walk
+root leaves   relay_support · paths · envconf · classifier_facets · cpu_capacity · document_formats · filesystem_walk
               · documents · file_hash · json_records · evidence_identity · chunk_identity · health_readiness
               · model_ids · source_identity · sqlite_identity · time_utils · term · _version
               · _branding · schema_versions · _durable_file
               · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock
               (import nothing but other leaves, at module load or at call time.
-              `relay` is the stdlib-only owner of the relay/daemon wire
-              contract; `paths` and `time_utils` import it so the published
-              relay copy and the package share one definition. `documents`
-              owns what an indexed document's normalized text, outline,
+              `relay_support` holds the stdlib-only modules the standalone
+              relay `daecore/relay.py` is generated from
+              (`scripts/relay_bundle.py`): its protocol owns the relay/daemon
+              wire contract, and `paths` and `time_utils` import it so the
+              published relay copy and the package share one definition.
+              `documents` owns what an indexed document's normalized text, outline,
               GitHub anchors, fingerprints and written links are, and where
               a written link lands, so indexing and reads apply one
               definition. `file_hash` owns the one streamed file hash that

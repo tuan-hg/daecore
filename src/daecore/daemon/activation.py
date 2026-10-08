@@ -58,9 +58,9 @@ def request_daemon_stop() -> bool:
     promotion-handoff pidfile shapes therefore have to agree with a live
     Daecore health response, including the PID, before a signal is sent.
     """
-    from daecore import relay
     from daecore.daemon import process_control as control
     from daecore.daemon.pidfile import read_pidfile, remove_pidfile
+    from daecore.relay_support import identity
 
     pidfile = paths.home() / "daemon.pid"
     record = read_pidfile(pidfile)
@@ -78,7 +78,7 @@ def request_daemon_stop() -> bool:
             _url, host, port, explicit = control.resolve_endpoint()
         except (TypeError, ValueError, OSError):
             return False
-        if not explicit and relay.tcp_alive(host, port):
+        if not explicit and identity.tcp_alive(host, port):
             # No verb of this runtime terminates a process it cannot tie to
             # the pidfile, so the remedy is the runtime that started it.
             raise RuntimeError(
@@ -103,7 +103,7 @@ def request_daemon_stop() -> bool:
             "daemon pidfile does not carry a valid endpoint; run "
             "`daecore restart` and try again"
         )
-    if not relay.tcp_alive(host, port):
+    if not identity.tcp_alive(host, port):
         if control.process_alive(record.pid):
             raise RuntimeError(
                 f"daemon pid {record.pid} is still alive without its listener; "
@@ -116,7 +116,7 @@ def request_daemon_stop() -> bool:
             )
         return False
     health = control.daemon_health(host, port)
-    if not relay.health_identifies_daecore(health):
+    if not identity.health_identifies_daecore(health):
         raise RuntimeError(
             f"{host}:{port} is live but does not prove Daecore identity; no "
             "process was stopped"

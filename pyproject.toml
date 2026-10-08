@@ -213,6 +213,10 @@ exclude = [
     "/src/daecore/eval",
 ]
 
+[tool.hatch.build.hooks.custom]
+# Refuses to build from a stale generated relay; `python scripts/relay_bundle.py --check` is the same check.
+path = "scripts/relay_build_hook.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/daecore"]
 # `daecore/setup/templates/**` is included so `daecore setup` can resolve
@@ -256,6 +260,9 @@ artifacts = [
 only-include = [
     "src/daecore",
     "src/_daecore_entry.py",
+    # Building a wheel from this archive runs the same relay freshness check.
+    "scripts/relay_build_hook.py",
+    "scripts/relay_bundle.py",
     "pyproject.toml",
     "README.md",
     "LICENSE",

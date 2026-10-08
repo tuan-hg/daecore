@@ -51,7 +51,7 @@ async def main():
     from mcp.shared._httpx_utils import create_mcp_http_client
     from daecore.daemon.pidfile import daemon_attach_secret
     from daecore.daemon.ticket_auth import DaemonTicketAuth
-    from daecore.relay import parse_host_port
+    from daecore.relay_support.protocol import parse_host_port
     url, host, port, explicit = process_control.resolve_endpoint()
     assert process_control.spawn_and_wait(host, port, explicit), 'daemon did not become ready'
     secret = daemon_attach_secret(pidfile)

@@ -18,9 +18,9 @@ MASTER_KEY = b"r" * 32
 @pytest.fixture(autouse=True)
 def _offline_restore_host(tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "destination"))
-    from daecore import relay
+    from daecore.relay_support import identity
 
-    monkeypatch.setattr(relay, 'tcp_alive', lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_args, **_kwargs: False)
 
 
 def _config(home):

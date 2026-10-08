@@ -127,7 +127,7 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
 
         from daecore.daemon.pidfile import daemon_attach_secret
         from daecore.daemon.ticket_auth import DaemonTicketAuth
-        from daecore.relay import parse_host_port
+        from daecore.relay_support.protocol import parse_host_port
 
         # The daemon's authentication gate admits one per-request ticket
         # minted from the current run's attach secret; the pidfile install

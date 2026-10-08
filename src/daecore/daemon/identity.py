@@ -6,11 +6,8 @@ from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
 
-from daecore.relay import (
-    RELAY_PROTOCOL_VERSION,
-    installed_distribution_evidence,
-    installed_package_root,
-)
+from daecore.relay_support.identity import installed_distribution_evidence, installed_package_root
+from daecore.relay_support.protocol import RELAY_PROTOCOL_VERSION
 
 REPLACEMENT_REQUEST_SCHEMA = 1
 

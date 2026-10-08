@@ -16,9 +16,9 @@ import json
 
 import pytest
 
-from daecore import relay
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.daemon.drain import get_controller
+from daecore.relay_support import identity, protocol
 from daecore.server import attachments as server_attachments
 from daecore.server import auth_gate
 from daecore.server import health as server_health
@@ -30,7 +30,7 @@ _SECRET = 'run-secret'
 _FULL_HEALTH = {
     'pid': 4321,
     'version': '0.2.0',
-    'protocol_version': relay.RELAY_PROTOCOL_VERSION,
+    'protocol_version': protocol.RELAY_PROTOCOL_VERSION,
     'runtime_fingerprint': 'fp',
     'started_at': 1_700_000_000.0,
     'drain': {'state': 'active', 'detail': 'private'},
@@ -148,14 +148,14 @@ def test_public_health_does_not_wait_for_private_resource_construction(monkeypat
     monkeypatch.setattr(context, 'config', config)
     with ThreadPoolExecutor(max_workers=1) as worker:
         with context._singleton_lock:
-            response = worker.submit(_drive, app, 'GET', relay.HEALTH_ROUTE)
+            response = worker.submit(_drive, app, 'GET', protocol.HEALTH_ROUTE)
             # The identity needed to authorize process control must remain
             # readable while another thread constructs the private resources.
             status, body = response.result(timeout=1.0)
     assert status == 200
     payload = json.loads(body)
-    assert set(payload) == set(relay.PUBLIC_HEALTH_FIELDS)
-    assert relay.health_identifies_daecore(payload)
+    assert set(payload) == set(protocol.PUBLIC_HEALTH_FIELDS)
+    assert identity.health_identifies_daecore(payload)
     assert not consulted_config.is_set()
 
 
@@ -200,7 +200,7 @@ def test_public_health_answers_while_mcp_reads_config_under_construction(
                 transport=httpx.ASGITransport(app=app),
                 base_url='http://localhost',
             ) as client:
-                response = await client.get(relay.HEALTH_ROUTE)
+                response = await client.get(protocol.HEALTH_ROUTE)
             observed['status'] = response.status_code
             observed['payload'] = response.json()
             answered.set()
@@ -222,8 +222,8 @@ def test_public_health_answers_while_mcp_reads_config_under_construction(
 
     assert within_budget, 'public health missed its two-second budget'
     assert observed['status'] == 200
-    assert set(observed['payload']) == set(relay.PUBLIC_HEALTH_FIELDS)
-    assert relay.health_identifies_daecore(observed['payload'])
+    assert set(observed['payload']) == set(protocol.PUBLIC_HEALTH_FIELDS)
+    assert identity.health_identifies_daecore(observed['payload'])
 
 
 _STREAMABLE_HTTP_VERBS = frozenset({'GET', 'POST', 'DELETE'})
@@ -246,11 +246,11 @@ class TestRouteEnumeration:
                 target = public if auth_gate.required_scope(route.path, method) is None else gated
                 target.add((route.path, method))
 
-        assert public == {(relay.HEALTH_ROUTE, 'GET'), (relay.ATTACH_ROUTE_CHALLENGE, 'POST')}
+        assert public == {(protocol.HEALTH_ROUTE, 'GET'), (protocol.ATTACH_ROUTE_CHALLENGE, 'POST')}
         assert gated >= {
-            (relay.MCP_ROUTE, 'GET'), (relay.MCP_ROUTE, 'POST'), (relay.MCP_ROUTE, 'DELETE'),
-            (relay.ATTACH_ROUTE_ACQUIRE, 'POST'), (relay.ATTACH_ROUTE_RENEW, 'POST'),
-            (relay.ATTACH_ROUTE_RELEASE, 'POST'), (relay.ATTACH_ROUTE_READY, 'POST'),
+            (protocol.MCP_ROUTE, 'GET'), (protocol.MCP_ROUTE, 'POST'), (protocol.MCP_ROUTE, 'DELETE'),
+            (protocol.ATTACH_ROUTE_ACQUIRE, 'POST'), (protocol.ATTACH_ROUTE_RENEW, 'POST'),
+            (protocol.ATTACH_ROUTE_RELEASE, 'POST'), (protocol.ATTACH_ROUTE_READY, 'POST'),
             ('/retrieval', 'POST'), ('/admin/replace', 'POST'),
             ('/admin/maintenance/quiesce', 'POST'), ('/admin/maintenance/reopen', 'POST'),
         }
@@ -287,19 +287,19 @@ class TestChallenge:
         registry = _registry()
         observed: dict = {}
         app = _build_app(monkeypatch, observed)
-        client_nonce = relay.new_nonce()
+        client_nonce = protocol.new_nonce()
 
         status, raw = _drive(
-            app, 'POST', relay.ATTACH_ROUTE_CHALLENGE,
+            app, 'POST', protocol.ATTACH_ROUTE_CHALLENGE,
             body=json.dumps({'nonce': client_nonce}).encode(),
         )
         body = json.loads(raw)
 
         assert status == 200
-        assert relay.is_nonce(body['nonce'])
-        assert relay.challenge_answer_matches(_SECRET, client_nonce, body['nonce'])
+        assert protocol.is_nonce(body['nonce'])
+        assert protocol.challenge_answer_matches(_SECRET, client_nonce, body['nonce'])
         assert 'proof' not in body
-        assert body['ttl_sec'] == relay.CHALLENGE_TTL_SEC
+        assert body['ttl_sec'] == protocol.CHALLENGE_TTL_SEC
         assert observed == {}
         assert get_controller().active_request_count == 0
         assert registry.snapshot()['active_requests'] == 0
@@ -312,21 +312,21 @@ class TestChallenge:
         get_controller().request_drain()
 
         status, _raw = _drive(
-            app, 'POST', relay.ATTACH_ROUTE_CHALLENGE,
-            body=json.dumps({'nonce': relay.new_nonce()}).encode(),
+            app, 'POST', protocol.ATTACH_ROUTE_CHALLENGE,
+            body=json.dumps({'nonce': protocol.new_nonce()}).encode(),
         )
         assert status == 200
 
-        status, raw = _drive(app, 'POST', relay.MCP_ROUTE, headers=_ticket(registry))
+        status, raw = _drive(app, 'POST', protocol.MCP_ROUTE, headers=_ticket(registry))
         assert status == 503
-        assert json.loads(raw)['error'] == relay.DRAIN_REFUSAL_ERROR
+        assert json.loads(raw)['error'] == protocol.DRAIN_REFUSAL_ERROR
 
     @pytest.mark.parametrize('body', [b'{}', b'not json', b'{"nonce": "short"}', b'[]'])
     def test_a_bad_nonce_is_refused_with_400(self, monkeypatch, body):
         _registry()
         app = _build_app(monkeypatch, {})
 
-        status, _raw = _drive(app, 'POST', relay.ATTACH_ROUTE_CHALLENGE, body=body)
+        status, _raw = _drive(app, 'POST', protocol.ATTACH_ROUTE_CHALLENGE, body=body)
 
         assert status == 400
 
@@ -334,8 +334,8 @@ class TestChallenge:
         app = _build_app(monkeypatch, {})
 
         status, _raw = _drive(
-            app, 'POST', relay.ATTACH_ROUTE_CHALLENGE,
-            body=json.dumps({'nonce': relay.new_nonce()}).encode(),
+            app, 'POST', protocol.ATTACH_ROUTE_CHALLENGE,
+            body=json.dumps({'nonce': protocol.new_nonce()}).encode(),
         )
 
         assert status == 503
@@ -357,7 +357,7 @@ class TestNegativeMatrix:
         observed: dict = {}
         app = _build_app(monkeypatch, observed)
 
-        status, _raw = _drive(app, 'POST', relay.MCP_ROUTE, headers=headers)
+        status, _raw = _drive(app, 'POST', protocol.MCP_ROUTE, headers=headers)
 
         assert status == 401
         assert observed == {}
@@ -370,8 +370,8 @@ class TestNegativeMatrix:
         app = _build_app(monkeypatch, observed)
         header = _ticket(registry)
 
-        assert _drive(app, 'POST', relay.MCP_ROUTE, headers=header)[0] == 200
-        assert _drive(app, 'POST', relay.MCP_ROUTE, headers=header)[0] == 401
+        assert _drive(app, 'POST', protocol.MCP_ROUTE, headers=header)[0] == 200
+        assert _drive(app, 'POST', protocol.MCP_ROUTE, headers=header)[0] == 401
         assert observed['reached'] == 1
 
     def test_a_ticket_older_than_its_window_is_refused(self, monkeypatch):
@@ -379,9 +379,9 @@ class TestNegativeMatrix:
         registry = _registry(clock)
         app = _build_app(monkeypatch, {})
         header = _ticket(registry)
-        clock.now += 2 * relay.CHALLENGE_TTL_SEC
+        clock.now += 2 * protocol.CHALLENGE_TTL_SEC
 
-        assert _drive(app, 'POST', relay.MCP_ROUTE, headers=header)[0] == 401
+        assert _drive(app, 'POST', protocol.MCP_ROUTE, headers=header)[0] == 401
 
     def test_a_ticket_for_a_stale_run_secret_is_refused_after_rotation(self, monkeypatch):
         registry = _registry()
@@ -391,9 +391,9 @@ class TestNegativeMatrix:
 
         registry.install_attach_token('next-run-secret')
 
-        assert _drive(app, 'POST', relay.MCP_ROUTE, headers=stale)[0] == 401
-        fresh = relay.ticket_header(mint_ticket(registry, 'next-run-secret'))
-        assert _drive(app, 'POST', relay.MCP_ROUTE, headers=fresh)[0] == 200
+        assert _drive(app, 'POST', protocol.MCP_ROUTE, headers=stale)[0] == 401
+        fresh = protocol.ticket_header(mint_ticket(registry, 'next-run-secret'))
+        assert _drive(app, 'POST', protocol.MCP_ROUTE, headers=fresh)[0] == 200
         assert observed['reached'] == 1
 
     def test_refusals_land_before_the_drain_gate(self, monkeypatch):
@@ -401,18 +401,18 @@ class TestNegativeMatrix:
         app = _build_app(monkeypatch, {})
         get_controller().request_drain()
 
-        status, raw = _drive(app, 'POST', relay.MCP_ROUTE)
+        status, raw = _drive(app, 'POST', protocol.MCP_ROUTE)
 
         # An unauthenticated caller learns nothing about drain state: the
         # answer is the gate's 401, not the drain gate's 503.
         assert status == 401
-        assert relay.is_unauthenticated_refusal(json.loads(raw))
+        assert protocol.is_unauthenticated_refusal(json.loads(raw))
 
     def test_without_a_registry_every_credential_fails_closed(self, monkeypatch):
         app = _build_app(monkeypatch, {})
 
         assert _drive(
-            app, 'POST', relay.MCP_ROUTE, headers={'Authorization': 'Bearer v1.a.b.c'},
+            app, 'POST', protocol.MCP_ROUTE, headers={'Authorization': 'Bearer v1.a.b.c'},
         )[0] == 401
 
 
@@ -421,11 +421,11 @@ class TestHealthTiers:
         _registry()
         app = _build_app(monkeypatch, {})
 
-        status, raw = _drive(app, 'GET', relay.HEALTH_ROUTE, body=b'')
+        status, raw = _drive(app, 'GET', protocol.HEALTH_ROUTE, body=b'')
         body = json.loads(raw)
 
         assert status == 200
-        assert set(body) == set(relay.PUBLIC_HEALTH_FIELDS)
+        assert set(body) == set(protocol.PUBLIC_HEALTH_FIELDS)
         assert body['drain'] == {'state': 'active'}
         assert 'daecore_home' not in body
 
@@ -434,7 +434,7 @@ class TestHealthTiers:
         app = _build_app(monkeypatch, {})
 
         status, raw = _drive(
-            app, 'GET', relay.HEALTH_ROUTE, headers=_ticket(registry), body=b'',
+            app, 'GET', protocol.HEALTH_ROUTE, headers=_ticket(registry), body=b'',
         )
 
         assert status == 200
@@ -445,11 +445,11 @@ class TestHealthTiers:
         app = _build_app(monkeypatch, {})
 
         status, raw = _drive(
-            app, 'GET', relay.HEALTH_ROUTE, headers={'Authorization': 'Bearer v1.a.b.c'}, body=b'',
+            app, 'GET', protocol.HEALTH_ROUTE, headers={'Authorization': 'Bearer v1.a.b.c'}, body=b'',
         )
 
         assert status == 200
-        assert set(json.loads(raw)) == set(relay.PUBLIC_HEALTH_FIELDS)
+        assert set(json.loads(raw)) == set(protocol.PUBLIC_HEALTH_FIELDS)
 
 
 class TestAttachRoutesTrustTheGate:
@@ -465,7 +465,7 @@ class TestAttachRoutesTrustTheGate:
         app = _build_app(monkeypatch, {})
 
         status, _raw = _drive(
-            app, 'POST', relay.ATTACH_ROUTE_READY,
+            app, 'POST', protocol.ATTACH_ROUTE_READY,
             headers=_ticket(registry), body=b'{"wait_sec": 1}',
         )
 
@@ -475,7 +475,7 @@ class TestAttachRoutesTrustTheGate:
         _registry()
         app = _build_app(monkeypatch, {})
 
-        status, raw = _drive(app, 'POST', relay.ATTACH_ROUTE_READY, body=b'{"wait_sec": 1}')
+        status, raw = _drive(app, 'POST', protocol.ATTACH_ROUTE_READY, body=b'{"wait_sec": 1}')
 
         assert status == 401
         assert b'attachment authentication failed' not in raw

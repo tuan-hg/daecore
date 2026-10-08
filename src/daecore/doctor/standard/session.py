@@ -59,7 +59,7 @@ _UNPROVEN_REASONS = frozenset({
 
 
 def _installation_disabled(home: Path) -> bool:
-    from daecore.relay import disable_sentinel_state, user_sentinel_path
+    from daecore.relay_support.identity import disable_sentinel_state, user_sentinel_path
 
     try:
         return disable_sentinel_state([user_sentinel_path(Path(home))]) == "disabled"

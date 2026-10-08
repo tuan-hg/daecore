@@ -7,12 +7,11 @@ from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from daecore.relay import (
+from daecore.relay_support.identity import credential_header, health_identifies_daecore
+from daecore.relay_support.protocol import (
     ATTACH_ROUTE_ACQUIRE,
     ATTACH_ROUTE_RELEASE,
     UNAUTHENTICATED_KIND,
-    credential_header,
-    health_identifies_daecore,
     http_url,
     parse_host_port,
 )

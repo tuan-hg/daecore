@@ -12,8 +12,8 @@ from http.server import BaseHTTPRequestHandler
 
 import pytest
 
-from daecore import relay as mcp_relay
 from daecore.daemon import pidfile as daemon_pidfile
+from daecore.relay_support import identity, protocol, startup, transport
 from tests.relay._attachment_support import TOKEN, TicketVerifier
 from tests.relay._support import load_relay as _load_relay
 from tests.relay._support import run_http_server
@@ -50,7 +50,7 @@ class _AttachmentHandler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802 - stdlib handler contract
         length = int(self.headers.get("Content-Length", "0") or 0)
         body = self.rfile.read(length) if length else b""
-        if self.path == mcp_relay.ATTACH_ROUTE_CHALLENGE:
+        if self.path == protocol.ATTACH_ROUTE_CHALLENGE:
             # Credential acquisition is not attachment traffic; it never
             # enters ``seen`` so the lease sequence below stays observable.
             status, answer = type(self).verifier.challenge(body)
@@ -130,7 +130,7 @@ def test_conversation_attachment_acquires_renews_and_releases(
                 attach_token=token,
             ),
         )
-        attachment = mcp_relay._ConversationAttachment(
+        attachment = transport._ConversationAttachment(
             "127.0.0.1",
             port,
             1.0,
@@ -146,9 +146,9 @@ def test_conversation_attachment_acquires_renews_and_releases(
 
 def test_conversation_attachment_reacquires_after_renewal_fails(monkeypatch):
     posts: list[tuple[str, str | None]] = []
-    attachment = mcp_relay._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    attachment = transport._ConversationAttachment("127.0.0.1", 7424, 1.0)
     monkeypatch.setattr(
-        mcp_relay,
+        identity,
         "_attachment_credentials",
         lambda *_args: ("127.0.0.1", 7424, TOKEN),
     )
@@ -162,7 +162,7 @@ def test_conversation_attachment_reacquires_after_renewal_fails(monkeypatch):
             return 200, {"attachment_id": f"lease-{count}", "expires_in_sec": 3.0}
         return (404, {}) if path == "/attach/renew" else (200, {})
 
-    monkeypatch.setattr(mcp_relay, "_post_attachment", _post)
+    monkeypatch.setattr(transport, "_post_attachment", _post)
     monkeypatch.setattr(
         attachment._stop,
         "wait",
@@ -176,9 +176,9 @@ def test_conversation_attachment_reacquires_after_renewal_fails(monkeypatch):
 
 
 def test_conversation_attachment_survives_an_expiry_beyond_float_range(monkeypatch):
-    attachment = mcp_relay._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    attachment = transport._ConversationAttachment("127.0.0.1", 7424, 1.0)
     monkeypatch.setattr(
-        mcp_relay,
+        identity,
         "_attachment_credentials",
         lambda *_args: ("127.0.0.1", 7424, TOKEN),
     )
@@ -198,7 +198,7 @@ def test_conversation_attachment_survives_an_expiry_beyond_float_range(monkeypat
         delays.append(delay)
         return attachment._stop.is_set()
 
-    monkeypatch.setattr(mcp_relay, "_post_attachment", _post)
+    monkeypatch.setattr(transport, "_post_attachment", _post)
     monkeypatch.setattr(attachment._stop, "wait", _wait)
 
     attachment._run()
@@ -209,11 +209,11 @@ def test_conversation_attachment_survives_an_expiry_beyond_float_range(monkeypat
 
 def test_conversation_attachment_reports_each_acquisition_and_renewal(monkeypatch):
     events: list[str] = []
-    attachment = mcp_relay._ConversationAttachment(
+    attachment = transport._ConversationAttachment(
         "127.0.0.1", 7424, 1.0, on_attached=lambda: events.append("attached"),
     )
     monkeypatch.setattr(
-        mcp_relay,
+        identity,
         "_attachment_credentials",
         lambda *_args: ("127.0.0.1", 7424, TOKEN),
     )
@@ -224,7 +224,7 @@ def test_conversation_attachment_reports_each_acquisition_and_renewal(monkeypatc
             attachment._stop.set()
         return 200, {"attachment_id": "lease", "expires_in_sec": 3.0}
 
-    monkeypatch.setattr(mcp_relay, "_post_attachment", _post)
+    monkeypatch.setattr(transport, "_post_attachment", _post)
     monkeypatch.setattr(attachment._stop, "wait", lambda _delay: attachment._stop.is_set())
 
     attachment._run()
@@ -237,13 +237,13 @@ def test_conversation_attachment_reports_each_acquisition_and_renewal(monkeypatc
 def test_a_later_disable_releases_the_conversation_lease(monkeypatch):
     posts: list[str] = []
     disabled: list[bool] = []
-    attachment = mcp_relay._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    attachment = transport._ConversationAttachment("127.0.0.1", 7424, 1.0)
     monkeypatch.setattr(
-        mcp_relay,
+        identity,
         "_attachment_credentials",
         lambda *_args: ("127.0.0.1", 7424, TOKEN),
     )
-    monkeypatch.setattr(mcp_relay, "_native_lifecycle_disabled", lambda: bool(disabled))
+    monkeypatch.setattr(startup, "_native_lifecycle_disabled", lambda: bool(disabled))
 
     def _post(_host, _port, path, _token, _payload, *, timeout):
         posts.append(path)
@@ -253,7 +253,7 @@ def test_a_later_disable_releases_the_conversation_lease(monkeypatch):
         attachment._stop.set()
         return 200, {}
 
-    monkeypatch.setattr(mcp_relay, "_post_attachment", _post)
+    monkeypatch.setattr(transport, "_post_attachment", _post)
     monkeypatch.setattr(attachment._stop, "wait", lambda _delay: attachment._stop.is_set())
 
     attachment._run()
@@ -262,11 +262,13 @@ def test_a_later_disable_releases_the_conversation_lease(monkeypatch):
 
 
 def test_disabled_conversation_is_neither_probed_nor_held(monkeypatch):
-    attachment = mcp_relay._ConversationAttachment("127.0.0.1", 7424, 1.0)
-    monkeypatch.setattr(mcp_relay, "_native_lifecycle_disabled", lambda: True)
-    for name in ("_attachment_credentials", "tcp_alive", "_maybe_spawn_daemon"):
+    attachment = transport._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    monkeypatch.setattr(startup, "_native_lifecycle_disabled", lambda: True)
+    for owner, name in (
+        (identity, "_attachment_credentials"), (identity, "tcp_alive"), (startup, "_maybe_spawn_daemon"),
+    ):
         monkeypatch.setattr(
-            mcp_relay, name,
+            owner, name,
             lambda *_a, _name=name, **_k: pytest.fail(f"disabled worker called {_name}"),
         )
     waits: list[float] = []
@@ -298,9 +300,9 @@ def test_run_relay_releases_the_conversation_attachment_on_eof(monkeypatch):
         def close(self):
             events.append("close")
 
-    monkeypatch.setattr(mcp_relay, "_ConversationAttachment", _Attachment)
+    monkeypatch.setattr(transport, "_ConversationAttachment", _Attachment)
 
-    mcp_relay.run_relay(
+    transport.run_relay(
         io.StringIO(""),
         io.StringIO(),
         url="http://127.0.0.1:7424/mcp",
@@ -320,11 +322,11 @@ def test_unavailable_attachment_boundary_backs_off_instead_of_busy_polling(
 ):
     waits: list[float] = []
     monkeypatch.setattr(
-        mcp_relay,
+        identity,
         "_attachment_credentials",
         lambda *_args, **_kwargs: None,
     )
-    attachment = mcp_relay._ConversationAttachment(
+    attachment = transport._ConversationAttachment(
         "127.0.0.1",
         7424,
         1.0,
@@ -350,14 +352,14 @@ def test_attachment_auto_spawn_stops_after_one_bounded_recovery_episode(
 ):
     attempts: list[float] = []
     monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "30")
-    attachment = mcp_relay._ConversationAttachment(
+    attachment = transport._ConversationAttachment(
         "127.0.0.1", 7424, 60.0,
     )
-    monkeypatch.setattr(mcp_relay, "tcp_alive", lambda *_a, **_k: False)
-    monkeypatch.setattr(mcp_relay, "_native_lifecycle_disabled", lambda: False)
-    monkeypatch.setattr(mcp_relay, "_update_in_progress", lambda: False)
+    monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(startup, "_native_lifecycle_disabled", lambda: False)
+    monkeypatch.setattr(startup, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
-        mcp_relay,
+        startup,
         "_maybe_spawn_daemon",
         lambda _host, _port, timeout: attempts.append(timeout) or False,
     )
@@ -373,14 +375,14 @@ def test_attachment_auto_spawn_stops_after_one_bounded_recovery_episode(
 def test_successful_attachment_reopens_the_budget_for_a_later_outage(monkeypatch):
     attempts: list[float] = []
     monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "30")
-    attachment = mcp_relay._ConversationAttachment(
+    attachment = transport._ConversationAttachment(
         "127.0.0.1", 7424, 1.0,
     )
-    monkeypatch.setattr(mcp_relay, "tcp_alive", lambda *_a, **_k: False)
-    monkeypatch.setattr(mcp_relay, "_native_lifecycle_disabled", lambda: False)
-    monkeypatch.setattr(mcp_relay, "_update_in_progress", lambda: False)
+    monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(startup, "_native_lifecycle_disabled", lambda: False)
+    monkeypatch.setattr(startup, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
-        mcp_relay,
+        startup,
         "_maybe_spawn_daemon",
         lambda _host, _port, timeout: attempts.append(timeout) or False,
     )
@@ -395,23 +397,23 @@ def test_successful_attachment_reopens_the_budget_for_a_later_outage(monkeypatch
 
 def test_close_catches_a_lease_published_at_the_join_boundary(monkeypatch):
     releases: list[str] = []
-    attachment = mcp_relay._ConversationAttachment(
+    attachment = transport._ConversationAttachment(
         "127.0.0.1", 7424, 1.0,
     )
 
     class _Thread:
         def join(self, *, timeout):
-            assert timeout == mcp_relay._ATTACH_CLOSE_WAIT_SEC
+            assert timeout == transport._ATTACH_CLOSE_WAIT_SEC
             attachment._lease = ("127.0.0.1", 7424, "late-lease", TOKEN)
 
     def _post(_host, _port, path, _token, payload, *, timeout):
-        assert timeout == mcp_relay._ATTACH_RELEASE_TIMEOUT_SEC
+        assert timeout == transport._ATTACH_RELEASE_TIMEOUT_SEC
         if path == "/attach/release":
             releases.append(payload["attachment_id"])
         return 200, {}
 
     attachment._thread = _Thread()
-    monkeypatch.setattr(mcp_relay, "_post_attachment", _post)
+    monkeypatch.setattr(transport, "_post_attachment", _post)
 
     attachment.close()
 

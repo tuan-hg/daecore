@@ -11,7 +11,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Final
 
-from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
@@ -24,10 +23,11 @@ from daecore.daemon.maintenance.intent import (
 )
 from daecore.lifecycle_gate import LifecycleLease, lifecycle_state_dir
 from daecore.operations.contract import OperationPolicyBinding, Posture
-from daecore.relay import canonical_json_bytes as _canonical_bytes
-from daecore.relay import canonical_sha256
-from daecore.relay import is_lower_hex as _is_lower_hex
-from daecore.relay import is_unicode_scalar_text as _is_unicode_scalar_text
+from daecore.relay_support import protocol
+from daecore.relay_support.protocol import canonical_json_bytes as _canonical_bytes
+from daecore.relay_support.protocol import canonical_sha256
+from daecore.relay_support.protocol import is_lower_hex as _is_lower_hex
+from daecore.relay_support.protocol import is_unicode_scalar_text as _is_unicode_scalar_text
 from daecore.time_utils import format_time, parse_time, utc_now
 
 # Version 2 added the operation policy binding (operation_type,
@@ -185,7 +185,7 @@ _IDENTITY_KEYS = frozenset(InstallationIdentity.__dataclass_fields__)
 
 def maintenance_manifest_path() -> Path:
     """Return the durable external maintenance-operation manifest path."""
-    return lifecycle_state_dir() / relay.MAINTENANCE_MANIFEST_NAME
+    return lifecycle_state_dir() / protocol.MAINTENANCE_MANIFEST_NAME
 
 
 def _nonblank(value: object) -> bool:

@@ -200,19 +200,19 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
         test_owner='tests/relay/test_protocol.py', rows={
-            'src/daecore/relay.py:RELAY_PROTOCOL_VERSION': 'relay.protocol',
+            'src/daecore/relay_support/protocol.py:RELAY_PROTOCOL_VERSION': 'relay.protocol',
         },
     ),
     **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
         test_owner='tests/relay/test_pidfile.py', rows={
-            'src/daecore/relay.py:PIDFILE_SCHEMA': 'daemon.pidfile',
+            'src/daecore/relay_support/protocol.py:PIDFILE_SCHEMA': 'daemon.pidfile',
         },
     ),
     **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
         test_owner='tests/relay/test_health_view.py', rows={
-            'src/daecore/relay.py:TICKET_VERSION': 'relay.ticket',
+            'src/daecore/relay_support/protocol.py:TICKET_VERSION': 'relay.ticket',
         },
     ),
     **_group(
@@ -232,14 +232,14 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
         test_owner='tests/relay/test_protocol.py', rows={
-            'src/daecore/relay.py:_SPAWN_REQUEST_SCHEMA':
+            'src/daecore/relay_support/startup.py:_SPAWN_REQUEST_SCHEMA':
                 'relay.spawn-request',
         },
     ),
     **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
         test_owner='tests/relay/test_spawn_outcomes.py', rows={
-            'src/daecore/relay.py:SPAWN_OUTCOME_SCHEMA_VERSION':
+            'src/daecore/relay_support/startup.py:SPAWN_OUTCOME_SCHEMA_VERSION':
                 'daemon.spawn-outcome',
         },
     ),
@@ -489,7 +489,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'daemon.drift-snapshot',
             'src/daecore/lifecycle_gate.py:_SCHEMA_VERSION':
                 'daemon.lifecycle-lease',
-            'src/daecore/relay.py:MAINTENANCE_INTENT_SCHEMA_VERSION':
+            'src/daecore/relay_support/protocol.py:MAINTENANCE_INTENT_SCHEMA_VERSION':
                 'daemon.maintenance-intent',
             'src/daecore/daemon/maintenance/manifest.py:'
             'MAINTENANCE_MANIFEST_SCHEMA_VERSION': 'daemon.maintenance-manifest',
@@ -519,7 +519,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         kind='persisted-schema', compatibility='exact',
         disposition='current',
         test_owner='tests/daemon/test_uninstall_transaction.py', rows={
-            'src/daecore/relay.py:UNINSTALL_JOURNAL_SCHEMA_VERSION':
+            'src/daecore/relay_support/protocol.py:UNINSTALL_JOURNAL_SCHEMA_VERSION':
                 'setup.uninstall-journal',
         },
     ),
@@ -610,9 +610,9 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'dependency.onnxruntime',
             'src/daecore/inference/hardware.py:VULKAN_PLUGIN_VERSION':
                 'dependency.onnxruntime-webgpu-plugin',
-            'src/daecore/relay.py:_MCP_PROTOCOL_VERSION':
+            'src/daecore/relay_support/transport.py:_MCP_PROTOCOL_VERSION':
                 'external.mcp-host-protocol',
-            'src/daecore/relay.py:_DAEMON_MCP_PROTOCOL_VERSION':
+            'src/daecore/relay_support/transport.py:_DAEMON_MCP_PROTOCOL_VERSION':
                 'external.mcp-daemon-protocol',
         },
     ),
@@ -813,7 +813,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/transfer/recovery.py:writer:schema_version=1': 2,
     }),
     **_literal_group(disposition='external', rows={
-        "src/daecore/relay.py:writer:version='0'": 1,
+        "src/daecore/relay_support/transport.py:writer:version='0'": 1,
     }),
     **_literal_group(
         disposition='current-digest-input',

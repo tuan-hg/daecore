@@ -172,7 +172,7 @@ def test_unfinished_acceleration_keeps_cpu_and_requires_real_readiness(
         monkeypatch.setattr(
             "daecore.daemon.process_control.daemon_trusted", lambda *_a, **_kw: False
         )
-        monkeypatch.setattr("daecore.relay.tcp_alive", lambda *_a: False)
+        monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a: False)
         monkeypatch.setattr(
             "daecore.daemon.process_control.spawn_and_wait", lambda *_a, **_kw: False
         )

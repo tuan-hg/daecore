@@ -307,8 +307,8 @@ class CrossReaderTrustTests:
         self, tmp_path, monkeypatch,
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore import relay
         from daecore.daemon import process_control as control
+        from daecore.relay_support import identity
 
         (tmp_path / 'daemon.pid').write_text(
             json.dumps({
@@ -318,9 +318,9 @@ class CrossReaderTrustTests:
             encoding='utf-8',
         )
         monkeypatch.setattr(control, 'process_alive', lambda _pid: True)
-        monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: True)
+        monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: True)
         monkeypatch.setattr(
-            relay, 'read_daemon_health',
+            identity, 'read_daemon_health',
             lambda *_a, **_k: {'pid': 4321, 'version': 'test', 'drain': {}},
         )
 
@@ -337,16 +337,16 @@ class CrossReaderTrustTests:
         self, tmp_path, monkeypatch, document,
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore import relay
         from daecore.daemon import process_control as control
+        from daecore.relay_support import identity
 
         (tmp_path / 'daemon.pid').write_text(
             json.dumps(document()), encoding='utf-8',
         )
         monkeypatch.setattr(control, 'process_alive', lambda _pid: True)
-        monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: True)
+        monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: True)
         monkeypatch.setattr(
-            relay, 'read_daemon_health',
+            identity, 'read_daemon_health',
             lambda *_a, **_k: {'pid': 4321, 'version': 'test', 'drain': {}},
         )
 

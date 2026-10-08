@@ -333,13 +333,13 @@ def _preserve_shutdown_identity(control, *, pid: int, host: str, port: int) -> N
 
 def _stop_daemon_for_lifecycle() -> DaemonControlResult:
     """Stop the owned singleton and hold off racing daemon startups."""
-    from daecore import relay
     from daecore.daemon import process_control as control
     from daecore.lifecycle_gate import (
         LifecycleGateError,
         LifecycleMode,
         acquire_lifecycle_lease,
     )
+    from daecore.relay_support import identity
 
     try:
         attempt = acquire_lifecycle_lease(
@@ -361,12 +361,12 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
     lease = attempt.lease
     try:
         _url, host, port, _explicit_url = control.resolve_endpoint()
-        if not relay.tcp_alive(host, port):
+        if not identity.tcp_alive(host, port):
             _drop_stale_pidfile(control)
             return DaemonControlResult('absent', f'{host}:{port} was not running')
 
         health = control.daemon_health(host, port)
-        health_owned = relay.health_identifies_daecore(health)
+        health_owned = identity.health_identifies_daecore(health)
         pid = (
             control.owned_daemon_pid(host, port, health=health)
             if health_owned

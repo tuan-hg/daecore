@@ -13,10 +13,10 @@ from unittest import mock
 
 import pytest
 
-from daecore import relay
 from daecore.daemon import process_control as control
 from daecore.daemon import retrieval_client
 from daecore.paths import home as daecore_home
+from daecore.relay_support import identity, startup
 
 HOST, PORT = "127.0.0.1", 7424
 ENDPOINT = ("http://127.0.0.1:7424/mcp", HOST, PORT, False)
@@ -46,7 +46,7 @@ def _managed_target(home: Path, label: str = "daecore-99.99.99", *, with_daecore
 
     target = make_runtime_target(home, label)
     if not with_daecore:
-        package = relay.installed_package_root(target)
+        package = identity.installed_package_root(target)
         assert package is not None
         (package / "__init__.py").unlink()
     interp = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -91,7 +91,7 @@ class DaemonInterpreterTests:
         else:
             target, _ = _managed_target(home, with_daecore=False)
         _point_at(home, target)
-        with pytest.raises(relay.DaemonRuntimeError, match="No intact managed runtime"):
+        with pytest.raises(identity.DaemonRuntimeError, match="No intact managed runtime"):
             control.daemon_python_executable()
 
     def test_current_target_spawn_env_removes_the_importing_checkout(self, home, monkeypatch):
@@ -112,7 +112,7 @@ class SpawnDetachedTests:
     def _unguarded(self, home, monkeypatch):
         home.mkdir(parents=True, exist_ok=True)
         monkeypatch.setattr("daecore.daemon.spawn_guard.daemon_spawn_refusal", lambda **_k: None)
-        monkeypatch.setattr("daecore.relay._windows_process_in_job", lambda: False)
+        monkeypatch.setattr("daecore.relay_support.startup._windows_process_in_job", lambda: False)
 
     def test_sends_daemon_stderr_to_the_boot_log(self, home, monkeypatch):
         captured: dict = {}
@@ -134,11 +134,11 @@ class SpawnDetachedTests:
 
         stderr = captured["stderr"]
         assert stderr is not subprocess.DEVNULL
-        assert Path(stderr.name) == relay.boot_log_path(daecore_home())
+        assert Path(stderr.name) == startup.boot_log_path(daecore_home())
         assert stderr.closed, "parent must release its boot-log handle after spawn"
         if os.name == "nt":
             assert captured["creationflags"] & subprocess.CREATE_BREAKAWAY_FROM_JOB
-        text = relay.boot_log_path(daecore_home()).read_text(encoding="utf-8")
+        text = startup.boot_log_path(daecore_home()).read_text(encoding="utf-8")
         assert text.startswith("--- spawn ")
         assert "serve" in text
 
@@ -150,7 +150,7 @@ class SpawnDetachedTests:
             boot_log.close()
             return True, None
 
-        monkeypatch.setattr(relay, "spawn_daemon_process", broker)
+        monkeypatch.setattr(startup, "spawn_daemon_process", broker)
 
         assert control.spawn_detached(HOST, PORT) is None
         assert captured["cmd"][-5:] == ["serve", "--host", HOST, "--port", "7424"]
@@ -290,7 +290,7 @@ class WaitForDaemonTests:
         process = mock.Mock(spec=subprocess.Popen)
         process.poll.return_value = 0
         process.outcome = lambda: "peer-startup"
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
         monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
         monkeypatch.setattr(
             lifecycle_gate, "read_lifecycle_decision",
@@ -303,7 +303,7 @@ class WaitForDaemonTests:
 
     def test_waits_for_a_trusted_and_healthy_daemon(self, home, monkeypatch, no_sleep):
         attempts = iter([False, False, True])
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
         monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: next(attempts))
 
         assert control.wait_for_daemon(HOST, PORT, timeout_sec=1.0)
@@ -315,7 +315,7 @@ class WaitForDaemonTests:
             lifecycle_gate.MaintenanceDecision(active=True, mode=lifecycle_gate.LifecycleMode.STARTUP),
             lifecycle_gate.MaintenanceDecision(active=False, mode=None),
         ])
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
         monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
         monkeypatch.setattr(lifecycle_gate, "read_lifecycle_decision", lambda: next(decisions))
 
@@ -328,7 +328,7 @@ class WaitForDaemonTests:
         from daecore import lifecycle_gate
 
         lifecycle_mode = getattr(lifecycle_gate.LifecycleMode, mode) if mode else None
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
         monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
         monkeypatch.setattr(
             lifecycle_gate, "read_lifecycle_decision",
@@ -340,7 +340,7 @@ class WaitForDaemonTests:
     def test_readiness_fails_closed_when_the_lifecycle_module_is_unavailable(
         self, home, monkeypatch, no_sleep,
     ):
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
         monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
         monkeypatch.setitem(sys.modules, "daecore.lifecycle_gate", None)
 
@@ -349,9 +349,9 @@ class WaitForDaemonTests:
     def test_trusts_an_explicit_url_after_tcp_bind(self, home, monkeypatch, no_sleep):
         from daecore import lifecycle_gate
 
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
         monkeypatch.setattr(
-            relay, "read_daemon_health",
+            identity, "read_daemon_health",
             lambda *_a, **_k: pytest.fail("an explicit daemon URL needs no health proof"),
         )
         monkeypatch.setattr(
@@ -370,7 +370,7 @@ class WaitForDaemonTests:
         process.poll.return_value = 0
         process.outcome = lambda: 'peer-startup'
         bound = iter([False, False, False])
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: next(bound, True))
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: next(bound, True))
         monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
         monkeypatch.setattr(
             lifecycle_gate, "read_lifecycle_decision",
@@ -384,7 +384,7 @@ class WaitForDaemonTests:
     def test_a_spawned_child_that_exits_stops_the_wait(self, home, monkeypatch):
         process = mock.Mock(spec=subprocess.Popen)
         process.poll.return_value = 9
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
         monkeypatch.setattr(time, "monotonic", mock.Mock(side_effect=[0.0, 0.0, 11.0]))
         sleep = mock.Mock()
         monkeypatch.setattr(time, "sleep", sleep)
@@ -397,7 +397,7 @@ class WaitForDaemonTests:
         process = mock.Mock(spec=subprocess.Popen)
         process.poll.return_value = 0
         process.outcome = lambda: outcome
-        monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: False)
+        monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
         monkeypatch.setattr(time, 'sleep', lambda _s: pytest.fail('terminal outcome waited'))
 
         assert not control.wait_for_daemon(HOST, PORT, timeout_sec=10, spawned_process=process)
@@ -415,7 +415,7 @@ class SpawnAndWaitBackoffTests:
         tcp = iter(list(tcp_alive_values))
         waits = iter(list(wait_results))
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", base_timeout)
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: next(tcp))
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: next(tcp))
         monkeypatch.setattr(control, "spawn_detached", lambda h, p, **_k: spawn_calls.append((h, p)))
         monkeypatch.setattr(control, "wait_for_daemon", lambda *_a, **_k: next(waits))
         return control.spawn_and_wait(HOST, PORT, False), spawn_calls
@@ -432,7 +432,7 @@ class SpawnAndWaitBackoffTests:
         clock = [100.0]
         listening = [True]
         monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
-        monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: listening[0])
+        monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: listening[0])
         monkeypatch.setattr(control, 'daemon_trusted', lambda *_a, **_k: False)
 
         def recover(*_a):
@@ -459,12 +459,12 @@ class SpawnAndWaitBackoffTests:
         self, home, monkeypatch, capsys, install_transaction_id,
     ):
         _point_at(home, home / 'runtime/daecore-missing')
-        monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: False)
+        monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
         monkeypatch.setattr('daecore.daemon.spawn_guard.daemon_spawn_refusal', lambda **_k: None)
         monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: pytest.fail('refused runtime spawned'))
         monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: pytest.fail('refusal waited'))
-        select = mock.Mock(wraps=relay.select_runtime)
-        monkeypatch.setattr(relay, 'select_runtime', select)
+        select = mock.Mock(wraps=identity.select_runtime)
+        monkeypatch.setattr(identity, 'select_runtime', select)
 
         assert control.spawn_and_wait(
             HOST, PORT, False, install_transaction_id=install_transaction_id,
@@ -485,7 +485,7 @@ class SpawnAndWaitBackoffTests:
         probes = mock.Mock(side_effect=[False, True, False])
         spawn = mock.Mock(return_value=None)
         listening = iter([already_listening])
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: next(listening, True))
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: next(listening, True))
         monkeypatch.setattr(control, "spawn_detached", spawn)
         monkeypatch.setattr(control, "daemon_trusted", probes)
 
@@ -496,7 +496,7 @@ class SpawnAndWaitBackoffTests:
     def test_timeout_doubles_on_each_attempt(self, monkeypatch):
         recorded = []
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "2")
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
         monkeypatch.setattr(control, "spawn_detached", lambda h, p, **_k: None)
         monkeypatch.setattr(
             control, "wait_for_daemon",
@@ -520,7 +520,7 @@ class SpawnAndWaitBackoffTests:
         process = mock.Mock(spec=subprocess.Popen)
         process.poll.return_value = 9
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "10")
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
         spawn = mock.Mock(return_value=process)
         wait = mock.Mock(return_value=False)
         monkeypatch.setattr(control, "spawn_detached", spawn)
@@ -536,7 +536,7 @@ class SpawnAndWaitBackoffTests:
         process.outcome = lambda: "peer-startup"
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "10")
         bound = iter([False, True])
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: next(bound))
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: next(bound))
         spawn = mock.Mock(return_value=process)
         wait = mock.Mock(side_effect=[False, True])
         monkeypatch.setattr(control, "spawn_detached", spawn)
@@ -556,7 +556,7 @@ class SpawnAndWaitBackoffTests:
 
         process = PidMonitor()
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "10")
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
         monkeypatch.setattr(control, "spawn_detached", lambda *_a, **_k: process)
         wait = mock.Mock(return_value=True)
         monkeypatch.setattr(control, "wait_for_daemon", wait)
@@ -573,7 +573,7 @@ class SpawnAndWaitBackoffTests:
     def test_the_per_attempt_ceiling_caps_large_base_timeouts(self, monkeypatch):
         recorded = []
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "200")
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
         monkeypatch.setattr(control, "spawn_detached", lambda h, p, **_k: None)
         monkeypatch.setattr(
             control, "wait_for_daemon",
@@ -596,7 +596,7 @@ class SpawnAndWaitBackoffTests:
         wait_timeouts: list[float] = []
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "10")
         monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "3")
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
         monkeypatch.setattr(control, "spawn_detached", lambda *_a, **_k: None)
         monkeypatch.setattr(
             control, "wait_for_daemon",
@@ -621,7 +621,7 @@ class SpawnAndWaitBackoffTests:
             ),
         ])
         wait_results = iter([True])
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
         monkeypatch.setattr(
             control, "spawn_detached", lambda *_a, **_k: calls.append("spawn") or next(spawn_results),
         )
@@ -652,7 +652,7 @@ class DemandStartTests:
         spawned: list[float] = []
         monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: next(trusted))
         monkeypatch.setattr(control, "spawn_lock", lambda **_k: pytest.fail('caller took the coordinator lock'))
-        monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
         def coordinator(*_a, **kwargs):
             assert kwargs['recover_untrusted'] is True
             spawned.append(kwargs['budget_sec'])

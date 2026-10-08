@@ -1,81 +1,53 @@
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from tests.architecture import _census
+
+ROOT = _census.REPO
+RELAY_STARTUP = 'src/daecore/relay_support/startup.py'
+
+
+class _CallSites(ast.NodeVisitor):
+    def __init__(self, relative: str, matches, found: set[str]) -> None:
+        self.relative, self.matches, self.found = relative, matches, found
+        self.scope: list[str] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.scope.append(node.name)
+        self.generic_visit(node)
+        self.scope.pop()
+
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if self.matches(node.func):
+            self.found.add(f"{self.relative}::{'.'.join(self.scope) or '<module>'}")
+        self.generic_visit(node)
+
+
+def _qualified_call_sites(matches) -> set[str]:
+    """Every production call whose callee ``matches``, as ``path::scope``.
+
+    The census reads authored source; the generated relay repeats ``relay_support`` byte for byte (its freshness
+    check guarantees it), so classifying the source modules classifies the artifact.
+    """
+    found: set[str] = set()
+    for path in _census.source_python_files():
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+        _CallSites(path.relative_to(ROOT).as_posix(), matches, found).visit(tree)
+    return found
 
 
 def _qualified_popen_sites() -> set[str]:
     """Return every direct ``subprocess.Popen``-style site in production."""
-    found: set[str] = set()
-    for path in (ROOT / 'src' / 'daecore').rglob('*.py'):
-        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-        relative = path.relative_to(ROOT).as_posix()
-
-        class Visitor(ast.NodeVisitor):
-            def __init__(self, source_id: str) -> None:
-                self.scope: list[str] = []
-                self.source_id = source_id
-
-            def visit_ClassDef(self, node: ast.ClassDef) -> None:
-                self.scope.append(node.name)
-                self.generic_visit(node)
-                self.scope.pop()
-
-            def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-                self.scope.append(node.name)
-                self.generic_visit(node)
-                self.scope.pop()
-
-            visit_AsyncFunctionDef = visit_FunctionDef
-
-            def visit_Call(self, node: ast.Call) -> None:
-                if isinstance(node.func, ast.Attribute) and node.func.attr == 'Popen':
-                    scope = '.'.join(self.scope) or '<module>'
-                    found.add(f'{self.source_id}::{scope}')
-                self.generic_visit(node)
-
-        Visitor(relative).visit(tree)
-    return found
+    return _qualified_call_sites(lambda func: isinstance(func, ast.Attribute) and func.attr == 'Popen')
 
 
 def _qualified_named_call_sites(name: str) -> set[str]:
-    found: set[str] = set()
-    for path in (ROOT / 'src' / 'daecore').rglob('*.py'):
-        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-        relative = path.relative_to(ROOT).as_posix()
-
-        class Visitor(ast.NodeVisitor):
-            def __init__(self, source_id: str) -> None:
-                self.scope: list[str] = []
-                self.source_id = source_id
-
-            def visit_ClassDef(self, node: ast.ClassDef) -> None:
-                self.scope.append(node.name)
-                self.generic_visit(node)
-                self.scope.pop()
-
-            def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-                self.scope.append(node.name)
-                self.generic_visit(node)
-                self.scope.pop()
-
-            visit_AsyncFunctionDef = visit_FunctionDef
-
-            def visit_Call(self, node: ast.Call) -> None:
-                called = (
-                    node.func.id if isinstance(node.func, ast.Name)
-                    else node.func.attr if isinstance(node.func, ast.Attribute)
-                    else None
-                )
-                if called == name:
-                    scope = '.'.join(self.scope) or '<module>'
-                    found.add(f'{self.source_id}::{scope}')
-                self.generic_visit(node)
-
-        Visitor(relative).visit(tree)
-    return found
+    return _qualified_call_sites(
+        lambda func: (func.id if isinstance(func, ast.Name) else getattr(func, 'attr', None)) == name,
+    )
 
 
 def _function_source(relative: str, qualified_name: str) -> str:
@@ -127,7 +99,7 @@ def test_process_spawn_site_census_is_exact() -> None:
     assert _qualified_popen_sites() == {
         'src/daecore/cli/relocate_commands/move.py::restart_daemon',
         'src/daecore/eval/shadow_replay/fixture_store.py::RealDaemonFixtureStore.ensure_initialized',
-        'src/daecore/relay.py::tracked_daemon_popen',
+        f'{RELAY_STARTUP}::tracked_daemon_popen',
     }
 
 
@@ -138,12 +110,8 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'daemon_spawn_refusal(',
         'spawn_daemon_process(',
     )
-    relay_spawn = _function_source(
-        'src/daecore/relay.py', '_spawn_elected_daemon',
-    )
-    relay_turn = _function_source(
-        'src/daecore/relay.py', '_spawn_turn',
-    )
+    relay_spawn = _function_source(RELAY_STARTUP, '_spawn_elected_daemon')
+    relay_turn = _function_source(RELAY_STARTUP, '_spawn_turn')
     # Election owns every lifecycle refusal; the outer spawn surface may
     # reach process creation only after that helper returns the leader token.
     assert '_native_maintenance_artifact_refusal()' in relay_turn
@@ -159,12 +127,12 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     # and the spawned `serve` process repeats the full startup gate below.
     assert _qualified_named_call_sites('spawn_daemon_process') == {
         'src/daecore/daemon/process_control.py::spawn_detached',
-        'src/daecore/relay.py::_spawn_elected_daemon',
+        f'{RELAY_STARTUP}::_spawn_elected_daemon',
     }
     assert _qualified_named_call_sites('tracked_daemon_popen') == {
         'src/daecore/daemon/spawn_guard.py::hand_off_serve_to_current',
-        'src/daecore/relay.py::_run_daemon_spawn_broker',
-        'src/daecore/relay.py::spawn_daemon_process',
+        f'{RELAY_STARTUP}::_run_daemon_spawn_broker',
+        f'{RELAY_STARTUP}::spawn_daemon_process',
     }
     _assert_guard_precedes_action(
         'src/daecore/cli/relocate_commands/move.py',

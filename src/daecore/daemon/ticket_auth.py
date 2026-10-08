@@ -19,7 +19,7 @@ import json
 
 import httpx2
 
-from daecore.relay import (
+from daecore.relay_support.protocol import (
     ATTACH_ROUTE_CHALLENGE,
     http_url,
     new_nonce,

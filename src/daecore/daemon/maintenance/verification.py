@@ -9,8 +9,8 @@ from typing import Any
 
 from daecore.daemon.maintenance.identity import capture_installation_identity
 from daecore.daemon.maintenance.manifest import InstallationIdentity
-from daecore.relay import canonical_json_bytes as _canonical_bytes
-from daecore.relay import is_lower_hex as _is_lower_hex
+from daecore.relay_support.protocol import canonical_json_bytes as _canonical_bytes
+from daecore.relay_support.protocol import is_lower_hex as _is_lower_hex
 
 
 class MaintenanceVerificationError(RuntimeError):

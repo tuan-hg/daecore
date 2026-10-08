@@ -140,7 +140,7 @@ def test_a_disabled_installation_explains_missing_proof_instead_of_failing(
     tmp_path, monkeypatch,
 ) -> None:
     from daecore.doctor.standard.session import run_standard_doctor
-    from daecore.relay import user_sentinel_path
+    from daecore.relay_support.identity import user_sentinel_path
 
     config = _fresh_authority(tmp_path, monkeypatch)
     before = run_standard_doctor(home_dir=tmp_path, config_override=config)
@@ -183,7 +183,7 @@ def test_a_disabled_installation_keeps_real_faults(tmp_path) -> None:
     from types import SimpleNamespace
 
     from daecore.doctor.standard.session import run_standard_doctor
-    from daecore.relay import user_sentinel_path
+    from daecore.relay_support.identity import user_sentinel_path
 
     meta = tmp_path / "meta.enc"
     meta.write_bytes(b"opaque encrypted authority")

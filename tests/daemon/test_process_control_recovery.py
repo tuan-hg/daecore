@@ -9,8 +9,8 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
-from daecore import relay
 from daecore.daemon import process_control as control
+from daecore.relay_support import identity
 
 HOST, PORT = "127.0.0.1", 7424
 
@@ -40,7 +40,7 @@ def _recoverable_daemon(home: Path, monkeypatch) -> Path:
     """Publish matching pidfile and public health observations for recovery."""
     pidfile = _publish_recovery_pidfile(home)
     monkeypatch.setattr(
-        relay, "read_daemon_health",
+        identity, "read_daemon_health",
         lambda *_args, **_kwargs: {"pid": 4321, "version": "0.1.0", "drain": {"state": "active"}},
     )
     monkeypatch.setattr(control, "process_alive", lambda _pid: True)
@@ -51,7 +51,7 @@ class RecoverUntrustedDaemonTests:
     def test_public_health_cannot_authorize_a_signal_without_the_secret_proof(self, home, monkeypatch):
         pidfile = _recoverable_daemon(home, monkeypatch)
         monkeypatch.setattr(control, "serving_version", lambda: "0.2.0")
-        monkeypatch.setattr(relay, "credential_header", lambda *_a, **_k: None)
+        monkeypatch.setattr(identity, "credential_header", lambda *_a, **_k: None)
         signalled = []
         monkeypatch.setattr(control, "terminate", lambda pid: signalled.append(pid) or False)
 
@@ -60,7 +60,7 @@ class RecoverUntrustedDaemonTests:
         assert pidfile.is_file()
 
     def test_requires_daecore_health(self, home, monkeypatch):
-        monkeypatch.setattr(relay, "read_daemon_health", lambda *_a, **_k: {"ok": True})
+        monkeypatch.setattr(identity, "read_daemon_health", lambda *_a, **_k: {"ok": True})
         monkeypatch.setattr(
             control, "terminate",
             lambda pid: pytest.fail("non-Daecore listener must not be terminated"),
@@ -69,7 +69,7 @@ class RecoverUntrustedDaemonTests:
         assert control.recover_untrusted_daemon(HOST, PORT) is False
 
     def test_never_signals_from_a_pidfile_alone(self, home, monkeypatch):
-        monkeypatch.setattr(relay, "read_daemon_health", lambda *_a, **_k: None)
+        monkeypatch.setattr(identity, "read_daemon_health", lambda *_a, **_k: None)
         monkeypatch.setattr(
             control, "owned_daemon_pid",
             lambda *_a, **_k: pytest.fail(
@@ -85,7 +85,7 @@ class RecoverUntrustedDaemonTests:
     def test_never_signals_a_pid_health_does_not_own(self, home, monkeypatch):
         pidfile = _publish_recovery_pidfile(home)
         monkeypatch.setattr(
-            relay, "read_daemon_health",
+            identity, "read_daemon_health",
             lambda *_a, **_k: {"pid": 9876, "version": "0.1.0", "drain": {"state": "active"}},
         )
         monkeypatch.setattr(control, "process_alive", lambda _pid: True)
@@ -249,9 +249,9 @@ def _pin_replace_transport(monkeypatch, outcome):
         return _FakeResponse(outcome)
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(relay, "daemon_secret_for", lambda _host, _port, **_kwargs: "secret")
+    monkeypatch.setattr(identity, "daemon_secret_for", lambda _host, _port, **_kwargs: "secret")
     monkeypatch.setattr(
-        relay, "credential_header_detail",
+        identity, "credential_header_detail",
         lambda _host, _port, _secret, *, timeout: ({"Authorization": "Bearer v1.ticket"}, "ok"),
     )
     return sent
@@ -293,7 +293,7 @@ class ReplacementRequestTests:
     def test_is_unproven_without_a_secret(self, monkeypatch):
         """No proved secret, no request: a squatter must never be asked to drain."""
         sent = _pin_replace_transport(monkeypatch, 200)
-        monkeypatch.setattr(relay, "daemon_secret_for", lambda _host, _port, **_kwargs: None)
+        monkeypatch.setattr(identity, "daemon_secret_for", lambda _host, _port, **_kwargs: None)
 
         assert control.request_replacement(HOST, PORT, expected_pid=4321) == "unproven"
         assert sent == []
@@ -301,7 +301,7 @@ class ReplacementRequestTests:
     def test_is_unproven_when_the_challenge_fails(self, monkeypatch):
         sent = _pin_replace_transport(monkeypatch, 200)
         monkeypatch.setattr(
-            relay, "credential_header_detail",
+            identity, "credential_header_detail",
             lambda _host, _port, _secret, *, timeout: (None, "unproven"),
         )
 
@@ -311,7 +311,7 @@ class ReplacementRequestTests:
     def test_a_successor_cannot_prove_the_captured_pid(self, home, monkeypatch):
         _recoverable_daemon(home, monkeypatch)
         monkeypatch.setattr(
-            relay, "credential_header",
+            identity, "credential_header",
             lambda *_a, **_k: pytest.fail("the successor must not be asked to drain"),
         )
 

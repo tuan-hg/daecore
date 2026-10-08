@@ -252,14 +252,14 @@ class ServingPathFailClosedTests(_SentinelTestBase):
         self.assertIn('failing closed', err.getvalue())
 
     def test_relay_native_probe_mirrors_the_tri_state(self) -> None:
-        from daecore import relay as mcp_relay
+        from daecore.relay_support import startup
 
-        self.assertEqual(mcp_relay._native_lifecycle_state(), 'enabled')
+        self.assertEqual(startup._native_lifecycle_state(), 'enabled')
         with self._unreadable():
-            self.assertEqual(mcp_relay._native_lifecycle_state(), 'indeterminate')
-            self.assertTrue(mcp_relay._native_lifecycle_disabled())
+            self.assertEqual(startup._native_lifecycle_state(), 'indeterminate')
+            self.assertTrue(startup._native_lifecycle_disabled())
         lifecycle.disable(scope='user')
-        self.assertEqual(mcp_relay._native_lifecycle_state(), 'disabled')
+        self.assertEqual(startup._native_lifecycle_state(), 'disabled')
 
     def test_stdio_transport_never_boots_on_an_unreadable_sentinel(self) -> None:
         import contextlib

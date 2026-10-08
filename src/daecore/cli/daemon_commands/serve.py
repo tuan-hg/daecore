@@ -9,7 +9,8 @@ from daecore import term
 from daecore.cli import data, exit_codes
 from daecore.cli.daemon_commands.key_cache import _PROJECT_KEY_CACHE
 from daecore.daemon.identity import runtime_fingerprint
-from daecore.relay import maintenance_refusal, publish_spawn_outcome, report_spawn_failure
+from daecore.relay_support.protocol import maintenance_refusal
+from daecore.relay_support.startup import publish_spawn_outcome, report_spawn_failure
 from daecore.security.key_material import validate_master
 
 
@@ -182,7 +183,7 @@ def cmd_serve(args):
     # already waiting on the port, so the successor satisfies them. A process
     # that IS a handoff successor and still diverges refuses instead of
     # hopping again.
-    from daecore.relay import DaemonRuntimeError
+    from daecore.relay_support.identity import DaemonRuntimeError
 
     try:
         divergence = outdated_runtime_spawn_divergence()
@@ -521,7 +522,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             finally:
                 probe.close()
 
-            from daecore.relay import http_url as _http_url
+            from daecore.relay_support.protocol import http_url as _http_url
 
             term.step(
                 'info', 'starting Daecore daemon',
@@ -599,7 +600,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             except Exception:  # noqa: BLE001 — pidfile must stay best-effort
                 _tool_timeout = None
             from daecore.daemon.pidfile import running_record, write_pidfile
-            from daecore.relay import process_start_token
+            from daecore.relay_support.identity import process_start_token
             pidfile_data = running_record(
                 pid=_os.getpid(),
                 host=host,
@@ -806,7 +807,8 @@ def _daemon_listener_owned(host: str, port: int, *, expected_pid: int) -> bool:
     from urllib.error import HTTPError, URLError
     from urllib.request import Request, urlopen
 
-    from daecore.relay import HEALTH_ROUTE, health_identifies_daecore, http_url
+    from daecore.relay_support.identity import health_identifies_daecore
+    from daecore.relay_support.protocol import HEALTH_ROUTE, http_url
 
     request = Request(http_url(host, port, HEALTH_ROUTE), method='GET')
     try:
@@ -860,10 +862,10 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
     """
     import os as _os
 
-    from daecore import relay as _relay
     from daecore.daemon import process_control as _control
     from daecore.daemon.pidfile import read_pidfile as _read_record
     from daecore.paths import paths_equal
+    from daecore.relay_support import identity
 
     try:
         record = _read_record(pidfile)
@@ -922,7 +924,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
         return 2
 
     # Is the daemon actually serving? The relay owns the TCP probe.
-    tcp_alive = _relay.tcp_alive(claimed_host, claimed_port, timeout=2.0)
+    tcp_alive = identity.tcp_alive(claimed_host, claimed_port, timeout=2.0)
 
     if tcp_alive and claimed_host == host and claimed_port == port:
         # A live PID plus a bound port is not one identity: either can be
@@ -933,7 +935,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
             health_pid = int(health['pid']) if isinstance(health, dict) else None
         except (KeyError, TypeError, ValueError):
             health_pid = None
-        if not _relay.health_identifies_daecore(health) or health_pid != pid:
+        if not identity.health_identifies_daecore(health) or health_pid != pid:
             term.step(
                 'fail', 'pidfile and daemon listener do not prove one process',
                 detail=(

@@ -8,16 +8,17 @@ from unittest.mock import Mock
 
 import pytest
 
-from daecore import lifecycle_gate, relay
+from daecore import lifecycle_gate
 from daecore.cli import daemon_commands, exit_codes
 from daecore.daemon import automatic_recovery, spawn_guard, uninstall_transaction
+from daecore.relay_support import identity, startup
 
 
 @pytest.fixture
 def attempt(monkeypatch):
     env = {}
-    result = relay.DaemonSpawnAttempt(env)
-    monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, env[relay.SPAWN_OUTCOME_ENV])
+    result = startup.DaemonSpawnAttempt(env)
+    monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, env[startup.SPAWN_OUTCOME_ENV])
     monkeypatch.setattr(uninstall_transaction, 'recover_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
     monkeypatch.setattr(uninstall_transaction, 'completed_uninstall_allows_install_start', lambda *_a, **_k: False)
     monkeypatch.setattr(automatic_recovery, 'attempt_automatic_maintenance_recovery', lambda **_k: SimpleNamespace(state=None))
@@ -58,7 +59,7 @@ def test_durable_barrier_publishes_its_own_outcome(attempt, monkeypatch, barrier
 def _handoff_target(monkeypatch, tmp_path):
     from tests._helpers.runtime_targets import make_runtime_target
 
-    target = make_runtime_target(relay.daecore_home())
+    target = make_runtime_target(identity.daecore_home())
     (target.parent / 'current').write_text(str(target), encoding='utf-8')
     monkeypatch.setattr(spawn_guard, 'outdated_runtime_spawn_divergence', lambda: SimpleNamespace(
         running_fingerprint='old', current_fingerprint='new', current_target=target,
@@ -73,26 +74,26 @@ def test_successor_outcome_survives_predecessor_exit(
 ):
     _handoff_target(monkeypatch, tmp_path)
 
-    dispatch = relay.tracked_daemon_popen
+    dispatch = startup.tracked_daemon_popen
 
     def start_successor(argv, **kwargs):
         assert attempt.outcome() == 'handed-off'
-        assert kwargs['env'][relay.SPAWN_OUTCOME_ENV] == str(attempt.path)
+        assert kwargs['env'][startup.SPAWN_OUTCOME_ENV] == str(attempt.path)
         process = dispatch(argv, **kwargs)
         if successor_outcome == 'failed':
             # A successor can fail before it classifies its own admission.
-            relay.report_spawn_failure(lambda: exit_codes.FAILED)()
+            startup.report_spawn_failure(lambda: exit_codes.FAILED)()
         else:
-            relay.publish_spawn_outcome(successor_outcome)
+            startup.publish_spawn_outcome(successor_outcome)
         return process
 
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: 1))
-    monkeypatch.setattr(relay, 'tracked_daemon_popen', start_successor)
+    monkeypatch.setattr(startup, 'tracked_daemon_popen', start_successor)
     monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda *_a: handed_off)
     code = daemon_commands.cmd_serve(SimpleNamespace())
     assert code == (exit_codes.OK if handed_off else exit_codes.FAILED)
     assert attempt.outcome() == successor_outcome
-    assert relay.SPAWN_OUTCOME_ENV not in os.environ
+    assert startup.SPAWN_OUTCOME_ENV not in os.environ
 
 
 @pytest.mark.parametrize('failure', ['missing-interpreter', 'creation-error', 'handoff-loop'])
@@ -118,7 +119,7 @@ def test_unconfirmed_handoff_keeps_waiting_for_successor(attempt, monkeypatch, t
     monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda *_a: False)
     assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert attempt.outcome() == 'handed-off'
-    assert relay.spawn_wait_disposition(attempt) == 'wait'
+    assert startup.spawn_wait_disposition(attempt) == 'wait'
 
 
 @pytest.mark.parametrize('mode', [lifecycle_gate.LifecycleMode.STARTUP, lifecycle_gate.LifecycleMode.MAINTENANCE, None])

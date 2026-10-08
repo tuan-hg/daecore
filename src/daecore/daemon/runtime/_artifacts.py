@@ -9,8 +9,8 @@ console wrapper runs before redirecting into the selected runtime.
 
 A managed runtime's artifacts are located from its root by path arithmetic,
 never by import: the publishing process may still have an older runtime's
-modules loaded, so ``import daecore.relay`` could resolve to the wrong copy,
-and the relay module must stay import-free of ``daecore`` regardless of who
+modules loaded, so importing the relay could resolve to the wrong copy, and
+the generated relay must stay import-free of ``daecore`` regardless of who
 copies it. The relay hosts must launch is the one of the runtime the pointer
 selects, because that is the daemon they will reach
 (:func:`selected_relay_source`); only an installation with no selection yet
@@ -110,13 +110,14 @@ def relay_source(root: Path) -> Path:
 def running_relay_source() -> Path:
     """The relay module of the ``daecore`` package this process imported.
 
-    Located beside the imported package, so every installation layout the
-    interpreter can import from is covered without a layout rule. Raises when
-    the package carries no relay module.
+    Located beside the imported package by the rule the Windows broker launches
+    (``relay_support.startup.relay_artifact_path``), so every installation
+    layout the interpreter can import from is covered without a layout rule.
+    Raises when the package carries no relay module.
     """
-    import daecore
+    from daecore.relay_support import startup
 
-    source = Path(daecore.__file__).resolve().parent / 'relay.py'
+    source = startup.relay_artifact_path()
     if not source.is_file():
         raise RuntimeCustodyError(
             f'the running daecore package at {source.parent} has no relay module'
@@ -133,7 +134,7 @@ def selected_relay_source() -> Path:
     the running package. A refused selection never publishes another relay.
     """
     from daecore.paths import home
-    from daecore.relay import DaemonRuntimeError, select_runtime
+    from daecore.relay_support.identity import DaemonRuntimeError, select_runtime
 
     try:
         target = select_runtime(home()).require_target()

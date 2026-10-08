@@ -1,8 +1,8 @@
 """The registry's stateless challenge: answers, single-use tickets, and the window."""
 from __future__ import annotations
 
-from daecore import relay
 from daecore.daemon.attachments import AttachmentRegistry
+from daecore.relay_support import protocol
 
 _SECRET = 'attach-secret-under-test'
 
@@ -23,9 +23,9 @@ def _registry(clock: _Clock | None = None) -> AttachmentRegistry:
 
 def _ticket(registry: AttachmentRegistry, secret: str = _SECRET) -> str:
     """Derive a ticket exactly as every first-party client does."""
-    client_nonce = relay.new_nonce()
+    client_nonce = protocol.new_nonce()
     answer = registry.issue_challenge(client_nonce)
-    ticket = relay.ticket_from_challenge(secret, client_nonce, answer)
+    ticket = protocol.ticket_from_challenge(secret, client_nonce, answer)
     assert ticket is not None
     return ticket
 
@@ -33,14 +33,14 @@ def _ticket(registry: AttachmentRegistry, secret: str = _SECRET) -> str:
 def test_a_challenge_answers_with_this_buckets_keyed_answer_and_stores_nothing():
     clock = _Clock()
     registry = _registry(clock)
-    client_nonce = relay.new_nonce()
+    client_nonce = protocol.new_nonce()
 
     answer = registry.issue_challenge(client_nonce)
 
-    assert answer == relay.challenge_answer(
-        _SECRET, client_nonce, relay.challenge_bucket(clock.now),
+    assert answer == protocol.challenge_answer(
+        _SECRET, client_nonce, protocol.challenge_bucket(clock.now),
     )
-    assert relay.is_nonce(answer) and answer != client_nonce
+    assert protocol.is_nonce(answer) and answer != client_nonce
     assert registry.issue_challenge(client_nonce) == answer
     assert registry._spent == {}
 
@@ -48,11 +48,11 @@ def test_a_challenge_answers_with_this_buckets_keyed_answer_and_stores_nothing()
 def test_malformed_nonces_and_a_missing_secret_issue_nothing():
     registry = _registry()
     assert registry.issue_challenge('short') is None
-    assert registry.issue_challenge(relay.new_nonce().upper()) is None
+    assert registry.issue_challenge(protocol.new_nonce().upper()) is None
     assert registry.issue_challenge(None) is None
 
     bare = AttachmentRegistry()
-    assert bare.issue_challenge(relay.new_nonce()) is None
+    assert bare.issue_challenge(protocol.new_nonce()) is None
 
 
 def test_a_ticket_is_valid_exactly_once():
@@ -65,12 +65,12 @@ def test_a_ticket_is_valid_exactly_once():
 
 def test_a_forged_authenticator_neither_passes_nor_spends_the_honest_ticket():
     registry = _registry()
-    client_nonce = relay.new_nonce()
+    client_nonce = protocol.new_nonce()
     answer = registry.issue_challenge(client_nonce)
-    forged = relay.format_ticket(
-        client_nonce, answer, relay.client_ticket_mac('other', client_nonce, answer),
+    forged = protocol.format_ticket(
+        client_nonce, answer, protocol.client_ticket_mac('other', client_nonce, answer),
     )
-    honest = relay.ticket_from_challenge(_SECRET, client_nonce, answer)
+    honest = protocol.ticket_from_challenge(_SECRET, client_nonce, answer)
 
     assert registry.ticket_valid(forged) is False
     assert registry.ticket_valid(honest) is True
@@ -79,22 +79,22 @@ def test_a_forged_authenticator_neither_passes_nor_spends_the_honest_ticket():
 def test_an_answer_minted_by_another_secret_is_refused():
     clock = _Clock()
     registry = _registry(clock)
-    client_nonce = relay.new_nonce()
-    answer = relay.challenge_answer('squatter', client_nonce, relay.challenge_bucket(clock.now))
+    client_nonce = protocol.new_nonce()
+    answer = protocol.challenge_answer('squatter', client_nonce, protocol.challenge_bucket(clock.now))
 
-    assert relay.ticket_from_challenge(_SECRET, client_nonce, answer) is None
-    assert registry.ticket_valid(relay.format_ticket(
-        client_nonce, answer, relay.client_ticket_mac(_SECRET, client_nonce, answer),
+    assert protocol.ticket_from_challenge(_SECRET, client_nonce, answer) is None
+    assert registry.ticket_valid(protocol.format_ticket(
+        client_nonce, answer, protocol.client_ticket_mac(_SECRET, client_nonce, answer),
     )) is False
 
 
 def test_a_ticket_bound_to_another_client_nonce_is_refused():
     registry = _registry()
-    answer = registry.issue_challenge(relay.new_nonce())
-    other = relay.new_nonce()
+    answer = registry.issue_challenge(protocol.new_nonce())
+    other = protocol.new_nonce()
 
-    assert registry.ticket_valid(relay.format_ticket(
-        other, answer, relay.client_ticket_mac(_SECRET, other, answer),
+    assert registry.ticket_valid(protocol.format_ticket(
+        other, answer, protocol.client_ticket_mac(_SECRET, other, answer),
     )) is False
 
 
@@ -103,10 +103,10 @@ def test_an_answer_verifies_through_the_next_bucket_and_not_beyond():
     registry = _registry(clock)
     kept = _ticket(registry)
     expired = _ticket(registry)
-    clock.now += relay.CHALLENGE_TTL_SEC
+    clock.now += protocol.CHALLENGE_TTL_SEC
 
     assert registry.ticket_valid(kept) is True
-    clock.now += relay.CHALLENGE_TTL_SEC
+    clock.now += protocol.CHALLENGE_TTL_SEC
     assert registry.ticket_valid(expired) is False
 
 
@@ -115,7 +115,7 @@ def test_spent_tickets_are_forgotten_once_their_window_closes():
     registry = _registry(clock)
     assert registry.ticket_valid(_ticket(registry)) is True
     assert len(registry._spent) == 1
-    clock.now += 2 * relay.CHALLENGE_TTL_SEC
+    clock.now += 2 * protocol.CHALLENGE_TTL_SEC
 
     assert registry.ticket_valid(_ticket(registry)) is True
     assert len(registry._spent) == 1

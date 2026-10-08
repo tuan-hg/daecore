@@ -85,8 +85,8 @@ class ServeKeyMaterialTests:
         monkeypatch,
         published,
     ) -> None:
-        from daecore import relay
         from daecore.cli import daemon_commands
+        from daecore.relay_support import startup
         from daecore.security import lock_state
         from daecore.security.key_material import KeyMaterialUnavailableError
 
@@ -108,8 +108,8 @@ class ServeKeyMaterialTests:
         lease = mock.MagicMock()
         missing = KeyMaterialUnavailableError('test key unavailable')
         env = {}
-        attempt = relay.DaemonSpawnAttempt(env)
-        monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, env[relay.SPAWN_OUTCOME_ENV])
+        attempt = startup.DaemonSpawnAttempt(env)
+        monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, env[startup.SPAWN_OUTCOME_ENV])
 
         def run_service(**_kwargs):
             if published:
@@ -120,9 +120,9 @@ class ServeKeyMaterialTests:
                 writer()
                 # A child started after publication inherits no startup
                 # channel, and returning from serving must not publish failed.
-                assert relay.SPAWN_OUTCOME_ENV not in os.environ.copy()
+                assert startup.SPAWN_OUTCOME_ENV not in os.environ.copy()
             else:
-                assert os.environ[relay.SPAWN_OUTCOME_ENV] == str(attempt.path)
+                assert os.environ[startup.SPAWN_OUTCOME_ENV] == str(attempt.path)
 
         lock_state.clear_locked()
         try:
@@ -157,7 +157,7 @@ class ServeKeyMaterialTests:
             ), mock.patch(
                 'daecore.server.transport.run_http', side_effect=run_service,
             ) as run_http:
-                rc = relay.report_spawn_failure(daemon_commands._cmd_serve_with_lifecycle_lease)(
+                rc = startup.report_spawn_failure(daemon_commands._cmd_serve_with_lifecycle_lease)(
                     args,
                     startup_lease=lease,
                 )

@@ -53,7 +53,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from daecore.relay import (
+from daecore.relay_support.identity import (
     disable_sentinel_state,
     project_sentinel_path,
     user_sentinel_path,
@@ -93,7 +93,8 @@ def sentinel_path(scope: Scope, project_root: Path | None = None) -> Path:
 def sentinel_state(*, scope: Scope, project_root: Path | None = None) -> SentinelState:
     """Three-state probe of one scope's sentinel.
 
-    The probe is the relay's :func:`daecore.relay.disable_sentinel_state`, so
+    The probe is the relay's
+    :func:`daecore.relay_support.identity.disable_sentinel_state`, so
     the launcher, the relay, and the CLI read one rule: an absent path is
     ``enabled``, a present one ``disabled``, and a path the filesystem refuses
     to answer for ``indeterminate``. Callers guarding mutations treat

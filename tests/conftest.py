@@ -538,8 +538,9 @@ def _daecore_env_isolation(tmp_path):
         'DAECORE_REINDEX_LOG_PATH': str(isolated / 'reindex_events.jsonl'),
     })
     os.environ.pop('XDG_RUNTIME_DIR', None)
-    from daecore import paths, relay
+    from daecore import paths
     from daecore.filesystem_walk import resolved_logical_path
+    from daecore.relay_support import identity
 
     resolve_home = paths.daecore_home
     sandbox = resolved_logical_path(tmp_path.parent)
@@ -556,7 +557,7 @@ def _daecore_env_isolation(tmp_path):
 
     home_guard = pytest.MonkeyPatch()
     home_guard.setattr(paths, 'daecore_home', checked_home)
-    home_guard.setattr(relay, 'daecore_home', checked_home)
+    home_guard.setattr(identity, 'daecore_home', checked_home)
     try:
         yield
     finally:
@@ -724,9 +725,9 @@ def instance_index_path(request, tmp_path):
 @pytest.fixture
 def isolated_daemon_endpoint(monkeypatch):
     """Report the daemon endpoint as down, so a test never reaches the operator's daemon."""
-    from daecore import relay
+    from daecore.relay_support import identity
 
-    monkeypatch.setattr(relay, 'tcp_alive', lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_args, **_kwargs: False)
 
 
 @pytest.fixture

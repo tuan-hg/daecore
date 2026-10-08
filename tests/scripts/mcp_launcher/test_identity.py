@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore import relay
+from daecore.relay_support import identity
 from tests.scripts.mcp_launcher._support import LAUNCHER, ROOT, load_launcher
 
 SOURCE_ENTRYPOINT = ROOT / "scripts" / "mcp_launcher.py"
@@ -26,7 +26,7 @@ def test_user_disabled_launcher_exits_before_proxy_or_spawn(monkeypatch, tmp_pat
     home.mkdir(parents=True, exist_ok=True)
     (home / "disabled").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(
-        relay, "tcp_alive", lambda *_args, **_kwargs: pytest.fail("disabled launcher must not probe"),
+        identity, "tcp_alive", lambda *_args, **_kwargs: pytest.fail("disabled launcher must not probe"),
     )
 
     with pytest.raises(SystemExit) as exc:
@@ -45,7 +45,7 @@ def test_project_disabled_launcher_exits_without_stopping_shared_daemon(
     (project / ".daecore" / "disabled").write_text("{}", encoding="utf-8")
     monkeypatch.chdir(project)
     monkeypatch.setattr(
-        relay, "tcp_alive", lambda *_args, **_kwargs: pytest.fail("disabled project must not proxy"),
+        identity, "tcp_alive", lambda *_args, **_kwargs: pytest.fail("disabled project must not proxy"),
     )
 
     with pytest.raises(SystemExit) as exc:
