@@ -45,16 +45,6 @@ def isolated_home(monkeypatch, tmp_path):
     yield home
 
 
-@pytest.fixture(autouse=True)
-def _clear_proof_cache():
-    """Drop the per-process ciphertext-proof memo between tests."""
-    from daecore.security import key_material as km
-
-    km._proved.clear()
-    yield
-    km._proved.clear()
-
-
 class FakeKeyring:
     """An in-memory stand-in for the OS credential store."""
 

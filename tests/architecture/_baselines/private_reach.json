@@ -592,24 +592,13 @@
   "_run_proxy_hard"
  ],
  "daecore.security.key_material": [
-  "_ciphertext_witnesses",
   "_dpapi",
   "_machine",
   "_os_keychain",
-  "_proved",
   "_registry"
  ],
- "daecore.security.key_material._machine": [
-  "_host_id"
- ],
  "daecore.security.posture": [
-  "_current_user_sid",
-  "_host_sandbox_label",
-  "_inspect_posix",
-  "_normalized_principals",
-  "_normalized_sandboxes",
-  "_principal_is_configured",
-  "_windows_security"
+  "_inspect_posix"
  ],
  "daecore.server.attachments": [
   "_attach_ready_wait",

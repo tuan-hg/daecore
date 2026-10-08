@@ -1,8 +1,11 @@
 """Private filesystem posture: POSIX mode logic everywhere, real ACLs on Windows."""
 from __future__ import annotations
 
+import importlib
 import os
 import stat
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -135,8 +138,14 @@ class TestPosixModes:
         assert set(payload['items'][0]) == {'label', 'kind', 'state', 'detail'}
 
 
+try:
+    _ACL_MODULES = tuple(importlib.import_module(name) for name in ('win32api', 'win32security', 'ntsecuritycon'))
+except ImportError:
+    _ACL_MODULES = ()
+
+
 requires_windows_acl = pytest.mark.skipif(
-    os.name != 'nt' or posture._windows_security() is None,
+    os.name != 'nt' or not _ACL_MODULES,
     reason='Windows ACL inspection requires Windows with pywin32',
 )
 
@@ -194,12 +203,15 @@ def _set_private_acl(path) -> None:
     """
     from pathlib import Path
 
-    api = posture._windows_security()
-    assert api is not None, 'Windows ACL tests require pywin32'
-    win32api, win32security, ntsecuritycon = api
+    win32api, win32security, ntsecuritycon = _ACL_MODULES
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    try:
+        user_sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    finally:
+        token.Close()
     target = Path(path)
     trusted = (
-        posture._current_user_sid(win32api, win32security),
+        user_sid,
         win32security.ConvertStringSidToSid('S-1-5-18'),
         win32security.ConvertStringSidToSid('S-1-5-32-544'),
     )
@@ -332,53 +344,78 @@ class TestWindowsAcl:
         assert 'Everyone' in home_item.detail or 'S-1-1-0' in home_item.detail
 
 
-def test_host_sandbox_matching_requires_the_local_authority():
-    sandboxes = posture._normalized_sandboxes(
-        ((' CodexSandboxUsers ', 'Codex sandbox'), ('', 'ignored')),
+def _windows_trustee(monkeypatch, *, trustee, sid, machine):
+    """One foreign ACE, supplied at the pywin32 boundary on every platform."""
+    def machine_name():
+        if machine is None:
+            raise OSError('machine name unavailable')
+        return machine
+
+    domain, _, account_name = trustee.rpartition('\\')
+    dacl = SimpleNamespace(GetAceCount=lambda: 1, GetAce=lambda _index: ((0, 0), 1, sid))
+    descriptor = SimpleNamespace(GetSecurityDescriptorOwner=lambda: 'owner', GetSecurityDescriptorDacl=lambda: dacl)
+    api = SimpleNamespace(GetComputerName=machine_name, GetCurrentProcess=lambda: 'process')
+    security = SimpleNamespace(
+        TOKEN_QUERY=1, TokenUser=2, DACL_SECURITY_INFORMATION=4, OWNER_SECURITY_INFORMATION=8,
+        OpenProcessToken=lambda *_args: SimpleNamespace(Close=lambda: None),
+        GetTokenInformation=lambda *_args: ('user',), GetFileSecurity=lambda *_args: descriptor,
+        ConvertSidToStringSid=lambda value: value, LookupAccountSid=lambda *_args: (account_name, domain, 0),
     )
-
-    def label(trustee, machine_name='MACHINE'):
-        return posture._host_sandbox_label(sandboxes, trustee, machine_name=machine_name)
-
-    assert label('machine\\codexsandboxusers') == 'Codex sandbox'
-    assert label('MACHINE\\CodexSandboxUsers') == 'Codex sandbox'
-    # A bare name is how an unresolvable SID reports; a sandbox is matched
-    # only under this machine's authority, never by SID or another authority.
-    assert label('CodexSandboxUsers') is None
-    assert label('CORP\\CodexSandboxUsers') is None
-    assert label('BUILTIN\\CodexSandboxUsers') is None
-    assert label('OTHERPC\\CodexSandboxUsers') is None
-    assert label('MACHINE\\CodexSandboxUsers', machine_name=None) is None
-    assert label('MACHINE\\Everyone') is None
-    assert posture._host_sandbox_label(
-        {}, 'MACHINE\\CodexSandboxUsers', machine_name='MACHINE',
-    ) is None
+    monkeypatch.setattr(posture, 'os', SimpleNamespace(name='nt'))
+    for name, module in (('win32api', api), ('win32security', security),
+                         ('ntsecuritycon', SimpleNamespace(ACCESS_ALLOWED_ACE_TYPE=0))):
+        monkeypatch.setitem(sys.modules, name, module)
 
 
-def test_principal_matching_accepts_a_local_name_without_its_machine_prefix():
-    configured = posture._normalized_principals(
-        (' CodexSandboxUsers ', 'S-1-5-21-7-1001', 'CORP\\Build'),
-    )
+@pytest.mark.parametrize('trustee,machine,enabled,expected', [
+    ('machine\\codexsandboxusers', 'MACHINE', True, True),
+    ('MACHINE\\CodexSandboxUsers', 'MACHINE', True, True),
+    ('CodexSandboxUsers', 'MACHINE', True, False),
+    ('CORP\\CodexSandboxUsers', 'MACHINE', True, False),
+    ('BUILTIN\\CodexSandboxUsers', 'MACHINE', True, False),
+    ('OTHERPC\\CodexSandboxUsers', 'MACHINE', True, False),
+    ('MACHINE\\CodexSandboxUsers', None, True, False),
+    ('MACHINE\\Everyone', 'MACHINE', True, False),
+    ('MACHINE\\CodexSandboxUsers', 'MACHINE', False, False),
+])
+def test_host_sandbox_grant_requires_the_local_authority(monkeypatch, tmp_path, trustee, machine, enabled, expected):
+    _windows_trustee(monkeypatch, trustee=trustee, sid='S-1-5-21-7-2002', machine=machine)
+    sandboxes = ((' CodexSandboxUsers ', 'Codex sandbox'), ('', 'ignored')) if enabled else ()
 
-    def declared(sid_text, trustee, machine_name='MACHINE'):
-        return posture._principal_is_configured(
-            configured, sid_text, trustee, machine_name=machine_name,
-        )
+    report = posture.inspect_posture(tmp_path, host_sandboxes=sandboxes)
 
-    assert declared('S-1-5-21-7-2002', 'machine\\codexsandboxusers')
-    assert declared('S-1-5-21-7-2002', 'CodexSandboxUsers')
-    assert declared('S-1-5-21-7-1001', 'MACHINE\\Other')
-    assert declared('S-1-5-21-9-5', 'corp\\build')
-    # A same-named principal of another authority never inherits a local
-    # grant, and an unknown machine name matches full names and SIDs only.
-    assert not declared('S-1-5-21-9-7', 'CORP\\CodexSandboxUsers')
-    assert not declared('S-1-5-32-9', 'BUILTIN\\CodexSandboxUsers')
-    assert not declared('S-1-5-21-8-2', 'OTHERPC\\CodexSandboxUsers')
-    assert not declared('S-1-5-21-7-2002', 'MACHINE\\CodexSandboxUsers', machine_name=None)
-    assert not declared('S-1-1-0', 'Everyone')
-    assert not posture._principal_is_configured(
-        frozenset(), 'S-1-1-0', 'CodexSandboxUsers', machine_name='MACHINE',
-    )
+    assert report.private is expected
+    home = next(item for item in report.items if item.label == 'home')
+    if expected:
+        assert 'Codex sandbox' in home.detail and 'known host sandbox' in home.detail
+    else:
+        assert home.state == 'exposed' and trustee in home.detail
+
+
+@pytest.mark.parametrize('sid,trustee,machine,enabled,expected', [
+    ('S-1-5-21-7-2002', 'machine\\codexsandboxusers', 'MACHINE', True, True),
+    ('S-1-5-21-7-2002', 'CodexSandboxUsers', 'MACHINE', True, True),
+    ('S-1-5-21-7-1001', 'MACHINE\\Other', 'MACHINE', True, True),
+    ('S-1-5-21-9-5', 'corp\\build', 'MACHINE', True, True),
+    ('S-1-5-21-9-7', 'CORP\\CodexSandboxUsers', 'MACHINE', True, False),
+    ('S-1-5-32-9', 'BUILTIN\\CodexSandboxUsers', 'MACHINE', True, False),
+    ('S-1-5-21-8-2', 'OTHERPC\\CodexSandboxUsers', 'MACHINE', True, False),
+    ('S-1-5-21-7-2002', 'MACHINE\\CodexSandboxUsers', None, True, False),
+    ('S-1-1-0', 'Everyone', 'MACHINE', True, False),
+    ('S-1-1-0', 'CodexSandboxUsers', 'MACHINE', False, False),
+])
+def test_declared_principal_grant_matches_its_own_authority(monkeypatch, tmp_path, sid, trustee, machine, enabled, expected):
+    _windows_trustee(monkeypatch, trustee=trustee, sid=sid, machine=machine)
+    configured = (' CodexSandboxUsers ', 'S-1-5-21-7-1001', 'CORP\\Build') if enabled else ()
+
+    report = posture.inspect_posture(tmp_path, trusted_principals=configured)
+
+    assert report.private is expected
+    home = next(item for item in report.items if item.label == 'home')
+    if expected:
+        assert 'trusted_principals' in home.detail and trustee in home.detail
+    else:
+        assert home.state == 'exposed' and trustee in home.detail
 
 
 def test_concerns_name_every_exposed_and_unverified_path():

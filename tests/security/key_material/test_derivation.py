@@ -7,6 +7,7 @@ retrieval index.
 """
 from __future__ import annotations
 
+import os
 import string
 from unittest import mock
 
@@ -15,7 +16,6 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from daecore.security import key_material as km
-from daecore.security.key_material import _machine
 
 _PROFILE = settings(max_examples=40, deadline=2000)
 
@@ -74,14 +74,20 @@ class TestMasterValidation:
             km.derive_project_key(_MASTER, '')
 
 
-# host_id is ``f"{hostname}|{username}"``; keep to printable ASCII so the
-# strategy stays close to production values without introducing encoding
-# edge-cases unrelated to the KDF contract.
-_HOST_ID = st.text(
+# Keep generated hostnames printable to avoid encoding cases unrelated to
+# the KDF contract; the public resolver combines them with the username.
+_HOSTNAME = st.text(
     alphabet=string.ascii_letters + string.digits + '._-|',
     min_size=1,
     max_size=64,
 )
+
+
+def _development_key(hostname, *, username='test-user'):
+    with mock.patch.dict(os.environ, {
+        'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK': '1', 'USERNAME': username, 'USER': username,
+    }), mock.patch('socket.gethostname', return_value=hostname):
+        return km.resolve_master().key
 
 
 @pytest.mark.property
@@ -94,48 +100,39 @@ class TestDevelopmentKeyProperties:
     """
 
     @_PROFILE
-    @given(host_id=_HOST_ID)
+    @given(host_id=_HOSTNAME)
     def test_the_same_host_derives_the_same_key(self, host_id):
-        with mock.patch.object(_machine, '_host_id', return_value=host_id):
-            assert _machine.derive() == _machine.derive()
+        assert _development_key(host_id) == _development_key(host_id)
 
     @_PROFILE
-    @given(host_id=_HOST_ID)
+    @given(host_id=_HOSTNAME)
     def test_the_derived_key_is_32_bytes(self, host_id):
-        with mock.patch.object(_machine, '_host_id', return_value=host_id):
-            assert len(_machine.derive()) == _machine.KEY_BYTES
+        assert len(_development_key(host_id)) == km.MASTER_KEY_BYTES
 
     @_PROFILE
-    @given(a=_HOST_ID, b=_HOST_ID)
+    @given(a=_HOSTNAME, b=_HOSTNAME)
     def test_distinct_hosts_derive_distinct_keys(self, a, b):
         if a == b:
             return
-        with mock.patch.object(_machine, '_host_id', return_value=a):
-            key_a = _machine.derive()
-        with mock.patch.object(_machine, '_host_id', return_value=b):
-            key_b = _machine.derive()
+        key_a = _development_key(a)
+        key_b = _development_key(b)
 
         assert key_a != key_b, f'{a!r} and {b!r} produced the same key'
 
 
 class TestDevelopmentKeyConvention:
-    def test_the_pepper_is_the_hmac_key_and_the_host_is_the_data(self, monkeypatch):
+    def test_the_pepper_is_the_hmac_key_and_the_host_is_the_data(self):
         """Guards the arg order: reversing it silently weakens the KDF."""
         import hashlib
         import hmac
 
-        monkeypatch.setattr(_machine, '_host_id', lambda: 'fixed-host|fixed-user')
         expected = hmac.new(
-            _machine._PEPPER,
+            hashlib.sha256(b'daecore-keystore-v1').digest(),
             b'fixed-host|fixed-user',
             hashlib.sha256,
-        ).digest()[:_machine.KEY_BYTES]
+        ).digest()[:32]
 
-        assert _machine.derive() == expected
-
-    def test_the_pepper_is_a_hashed_label_not_the_raw_ascii(self):
-        assert len(_machine._PEPPER) == 32
-        assert _machine._PEPPER != b'daecore-keystore-v1'
+        assert _development_key('fixed-host', username='fixed-user') == expected
 
     def test_the_pepper_is_not_part_of_the_public_interface(self):
         """Exporting it would make a future rotation a breaking change."""

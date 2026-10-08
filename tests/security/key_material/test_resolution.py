@@ -337,7 +337,6 @@ class TestWitnessCoverage:
         keystore.mkdir(exist_ok=True)
         (keystore / 'windows-dpapi.sealed').write_bytes(b'sealed-by-a-provider')
         assert km.encrypted_artifacts_present(isolated_home)
-        assert km._ciphertext_witnesses(isolated_home) == []
 
         assert km.bootstrap_master().key == master.key
         assert km.provider_record_path().is_file()
