@@ -231,7 +231,7 @@ def _raise_quiescence_abort(
     raise MaintenanceFenceError(f"{message}; cancellation was not proven")
 
 
-def _quiesce_and_stop_daemon(
+def quiesce_and_stop_daemon(
     intent: MaintenanceIntent,
     *,
     timeout_sec: float,
@@ -324,7 +324,7 @@ def _quiesce_and_stop_daemon(
     return DaemonStopResult(True, f"{host}:{port} stopped after quiescence")
 
 
-def _restart_daemon() -> bool:
+def restart_daemon() -> bool:
     from daecore.daemon import process_control as control
     from daecore.daemon.spawn_guard import daemon_spawn_refusal, is_peer_startup
     from daecore.relay_support import identity
@@ -697,7 +697,7 @@ class OfflineMaintenanceFence:
         from daecore.testing.crashpoints import crashpoint
 
         crashpoint('maintenance-reopened')
-        if should_restart and not _restart_daemon():
+        if should_restart and not restart_daemon():
             from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
 
             if user_disabled_spawn_refusal() is None:
@@ -810,7 +810,7 @@ def enter_offline_maintenance(
             original_owner_identity=manifest.original_owner_start_identity,
         )
         try:
-            stopped = _quiesce_and_stop_daemon(intent, timeout_sec=timeout_sec)
+            stopped = quiesce_and_stop_daemon(intent, timeout_sec=timeout_sec)
         except _SafeMaintenanceEntryError:
             raise
         except Exception:
@@ -886,7 +886,7 @@ def enter_offline_maintenance(
             and daemon_was_running
             and intent is not None
             and not intent.preexisting_user_disabled
-            and not _restart_daemon()
+            and not restart_daemon()
         ):
             from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
 
@@ -976,5 +976,7 @@ __all__ = [
     "MaintenanceFenceError",
     "OfflineMaintenanceFence",
     "enter_offline_maintenance",
+    "quiesce_and_stop_daemon",
     "release_completed_work",
+    "restart_daemon",
 ]

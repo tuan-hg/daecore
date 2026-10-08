@@ -24,6 +24,7 @@ from daecore.inference.residency import (
 )
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
+from daecore.relay_support import identity as relay_identity
 from daecore.retrieval import rebuild
 from daecore.storage.index.schema import SCHEMA_VERSION
 
@@ -524,10 +525,10 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
     from daecore.daemon.maintenance.records import MaintenancePhase
 
     monkeypatch.setattr(
-        fence_module, "_quiesce_and_stop_daemon",
+        fence_module, "quiesce_and_stop_daemon",
         lambda _i, *, timeout_sec: fence_module.DaemonStopResult(False, "not running"),
     )
-    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: False)
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(fence_module, "capture_installation_identity", lambda _c: _identity())
     monkeypatch.setattr(fence_module, "verify_reopen_state", lambda *a, **k: _verification())
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore import daemon_lock as daemon_locks
 from daecore.daemon import fence as fence_module
 from daecore.daemon import recovery as recovery_module
 from daecore.daemon.fence import DaemonStopResult, MaintenanceFenceError
@@ -136,8 +137,8 @@ def _crashed_fence(*, phase: MaintenancePhase = MaintenancePhase.FENCED):
 def _isolate_recovery_io(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     events: list[str] = []
     monkeypatch.setattr(
-        recovery_module,
-        "_quiesce_and_stop_daemon",
+        fence_module,
+        "quiesce_and_stop_daemon",
         lambda _intent, *, timeout_sec: DaemonStopResult(False, "already stopped"),
     )
 
@@ -149,7 +150,7 @@ def _isolate_recovery_io(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         finally:
             events.append("lock-exit")
 
-    monkeypatch.setattr(recovery_module, "_daemon_lock_context", daemon_lock)
+    monkeypatch.setattr(daemon_locks, "acquire_exclusive", lambda _path: daemon_lock())
     return events
 
 
@@ -253,7 +254,7 @@ def test_recovered_reopening_reverifies_then_restores_original_service(
     restarted: list[bool] = []
     monkeypatch.setattr(
         fence_module,
-        "_restart_daemon",
+        "restart_daemon",
         lambda: restarted.append(True) or True,
     )
     with recovery_operation_scope(
@@ -318,8 +319,8 @@ def test_recovery_blocked_event_reports_the_actual_failure(
         lambda kind, *args, **fields: emitted.append((kind, fields)),
     )
     monkeypatch.setattr(
-        recovery_module,
-        "_quiesce_and_stop_daemon",
+        fence_module,
+        "quiesce_and_stop_daemon",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             MaintenanceFenceError("daemon quiescence timed out")
         ),
@@ -387,7 +388,7 @@ def test_operator_recovery_selects_exact_frozen_identity_and_reopens(
             verification_sha256="f" * 64,
         ),
     )
-    monkeypatch.setattr(fence_module, "_restart_daemon", lambda: True)
+    monkeypatch.setattr(fence_module, "restart_daemon", lambda: True)
 
     decision = recover_offline_maintenance(SimpleNamespace(), apply=True)
 
@@ -414,8 +415,8 @@ def test_operator_recovery_aborts_exact_pre_frozen_entry(
     lease.release()
     restarted: list[bool] = []
     monkeypatch.setattr(
-        recovery_module,
-        "_restart_daemon",
+        fence_module,
+        "restart_daemon",
         lambda: restarted.append(True) or True,
     )
 
@@ -573,7 +574,7 @@ def test_operator_recovery_applies_domain_journal_before_reopening(
         )
 
     monkeypatch.setattr(fence_module, "verify_reopen_state", verify)
-    monkeypatch.setattr(fence_module, "_restart_daemon", lambda: True)
+    monkeypatch.setattr(fence_module, "restart_daemon", lambda: True)
 
     decision = recover_offline_maintenance(SimpleNamespace(), apply=True)
 
@@ -655,7 +656,7 @@ def test_post_commit_recovery_reobserves_after_the_domain_apply(
         )
 
     monkeypatch.setattr(fence_module, "verify_reopen_state", verify)
-    monkeypatch.setattr(fence_module, "_restart_daemon", lambda: True)
+    monkeypatch.setattr(fence_module, "restart_daemon", lambda: True)
 
     decision = recover_offline_maintenance(SimpleNamespace(), apply=True)
 

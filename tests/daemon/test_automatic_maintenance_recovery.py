@@ -28,7 +28,7 @@ def test_no_barrier_returns_before_config_or_recovery(monkeypatch) -> None:
         lambda: _status(active=False),
     )
     monkeypatch.setattr(
-        "daecore.daemon.automatic_recovery._recovery_config",
+        "daecore.config.load_config",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("an open installation needs no recovery config")
         ),
@@ -77,7 +77,7 @@ def test_exact_recovery_runs_once_and_reports_the_adjudicated_owner(monkeypatch)
         lambda: _status(),
     )
     monkeypatch.setattr(
-        "daecore.daemon.automatic_recovery._recovery_config",
+        "daecore.config.load_config",
         lambda *_args, **_kwargs: config,
     )
     monkeypatch.setattr(
@@ -122,7 +122,7 @@ def test_failed_recovery_preserves_the_barrier_and_owner_action(monkeypatch) -> 
         lambda: _status(),
     )
     monkeypatch.setattr(
-        "daecore.daemon.automatic_recovery._recovery_config",
+        "daecore.config.load_config",
         lambda *_args, **_kwargs: object(),
     )
     monkeypatch.setattr(

@@ -9,14 +9,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+from daecore.daemon import fence
 from daecore.daemon.fence import (
     MAINTENANCE_RELEASE_KIND,
     MaintenanceFenceError,
     OfflineMaintenanceFence,
     _daemon_lock_context,
-    _quiesce_and_stop_daemon,
     _request_daemon_reopen,
-    _restart_daemon,
     release_completed_work,
 )
 from daecore.daemon.maintenance.adjudication import adjudicate_maintenance_recovery
@@ -197,7 +196,7 @@ def adopt_offline_maintenance(
             raise MaintenanceFenceError(
                 "maintenance recovery decision does not authorize adoption"
             )
-        _quiesce_and_stop_daemon(intent, timeout_sec=timeout_sec)
+        fence.quiesce_and_stop_daemon(intent, timeout_sec=timeout_sec)
         daemon_lock = _daemon_lock_context()
         daemon_lock.__enter__()
         remaining = max(0.0, timeout_sec - (time.monotonic() - started_at))
@@ -421,7 +420,7 @@ def abort_provisional_maintenance(
         manifest.daemon_was_running
         and not intent.preexisting_user_disabled
     )
-    if should_restart and not _restart_daemon():
+    if should_restart and not fence.restart_daemon():
         from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
 
         if user_disabled_spawn_refusal() is None:

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import contextlib
+import io
+import json
 import logging
 import os
 from pathlib import Path
@@ -9,7 +11,9 @@ from uuid import uuid4
 
 import pytest
 
+from daecore import daemon_lock as daemon_locks
 from daecore.daemon import fence as fence_module
+from daecore.daemon import process_control
 from daecore.daemon.fence import (
     DaemonStopResult,
     MaintenanceFenceError,
@@ -29,6 +33,7 @@ from daecore.lifecycle_gate import read_lifecycle_decision
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
+from daecore.relay_support import identity as relay_identity
 from daecore.storage.index.schema import SCHEMA_VERSION
 
 _CLASSIFIER_OPERATION = "daecore.cli.memory.reclassify.apply"
@@ -70,6 +75,39 @@ def _verification(seed: str = "b") -> MaintenanceVerification:
     )
 
 
+@pytest.fixture
+def serving_daemon(tmp_path, monkeypatch):
+    """A proven listener at the public process/HTTP boundaries; no daemon runs."""
+    import urllib.request
+
+    from daecore import lifecycle_gate
+
+    observed = SimpleNamespace(requests=[], terminated=[])
+    host, port = "127.0.0.1", 12348
+    monkeypatch.setattr(process_control, "resolve_endpoint", lambda: (f"http://{host}:{port}", host, port, False))
+    monkeypatch.setattr(process_control, "pidfile_path", lambda: tmp_path / "daemon.pid")
+    monkeypatch.setattr(process_control, "daemon_health", lambda *_a, **_k: {"version": "test", "pid": 101, "drain": {}})
+    monkeypatch.setattr(process_control, "owned_daemon_pid", lambda *_a, **_k: 101)
+    monkeypatch.setattr(process_control, "terminate", lambda pid: observed.terminated.append(pid) or True)
+    monkeypatch.setattr(process_control, "wait_for_endpoint_down", lambda *_a, **_k: True)
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(relay_identity, "daemon_secret_for", lambda *_a: "fixture-secret")
+    monkeypatch.setattr(relay_identity, "credential_header", lambda *_a, **_k: {"Authorization": "Ticket fixture"})
+    process_identity = lifecycle_gate.process_start_identity
+    monkeypatch.setattr(lifecycle_gate, "process_start_identity", lambda pid: "fixture-start" if pid == 101 else process_identity(pid))
+
+    def response(request, *, timeout):
+        payload = json.loads(request.data)
+        observed.requests.append((request.full_url, payload, request.get_header("Authorization"), timeout))
+        field = "quiesced" if request.full_url.endswith("/quiesce") else "reopened"
+        body = io.BytesIO(json.dumps({field: True}).encode())
+        body.status = 200
+        return body
+
+    monkeypatch.setattr(urllib.request, "urlopen", response)
+    return observed
+
+
 def _completed_restore_with_snapshot(tmp_path, monkeypatch, *, legacy=False):
     """Use the real fence and work protocol with fixed installation proof inputs."""
     from daecore.backup.core import _RESTORE_ROLLBACK_FAMILY
@@ -77,9 +115,9 @@ def _completed_restore_with_snapshot(tmp_path, monkeypatch, *, legacy=False):
     home = tmp_path / 'owner-home'
     monkeypatch.setenv('DAECORE_HOME', str(home))
     config = SimpleNamespace(memory_root=home / 'memory', index_path=home / 'index.db')
-    monkeypatch.setattr(fence_module, '_daemon_service_was_running', lambda: False)
-    monkeypatch.setattr(fence_module, '_quiesce_and_stop_daemon', lambda *_a, **_k: DaemonStopResult(False, 'offline'))
-    monkeypatch.setattr(fence_module, '_daemon_lock_context', contextlib.nullcontext)
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(fence_module, 'quiesce_and_stop_daemon', lambda *_a, **_k: DaemonStopResult(False, 'offline'))
+    monkeypatch.setattr(daemon_locks, 'acquire_exclusive', lambda _path: contextlib.nullcontext())
     monkeypatch.setattr(fence_module, 'capture_installation_identity', lambda _config: _identity())
     monkeypatch.setattr(fence_module, 'verify_reopen_state', lambda *_a, **_k: _verification('a'))
     journal_id = uuid4().hex
@@ -167,16 +205,18 @@ def test_process_death_after_completion_leaves_a_collectable_rollback_copy(
 import contextlib, json, sys
 from pathlib import Path
 from types import SimpleNamespace
+from daecore import daemon_lock as daemon_locks
 from daecore.daemon import fence
+from daecore.relay_support import identity as relay_identity
 from daecore.daemon.maintenance.records import InstallationIdentity
 from daecore.daemon.maintenance.verification import MaintenanceVerification, installation_identity_sha256
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
 home = Path(sys.argv[1])
 identity = InstallationIdentity(**json.loads(sys.argv[3]))
-fence._daemon_service_was_running = lambda: False
-fence._quiesce_and_stop_daemon = lambda *_a, **_k: fence.DaemonStopResult(False, 'offline')
-fence._daemon_lock_context = contextlib.nullcontext
+relay_identity.tcp_alive = lambda *_a, **_k: False
+fence.quiesce_and_stop_daemon = lambda *_a, **_k: fence.DaemonStopResult(False, 'offline')
+daemon_locks.acquire_exclusive = lambda _path: contextlib.nullcontext()
 fence.capture_installation_identity = lambda _config: identity
 fence.verify_reopen_state = lambda *_a, **_k: MaintenanceVerification(
     identity, installation_identity_sha256(identity), 'e' * 64, 'f' * 64)
@@ -291,9 +331,9 @@ def test_entry_stops_daemon_holds_lock_then_captures_frozen_identity(
         finally:
             events.append("lock-exit")
 
-    monkeypatch.setattr(fence_module, "_quiesce_and_stop_daemon", stop)
-    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: True)
-    monkeypatch.setattr(fence_module, "_daemon_lock_context", daemon_lock)
+    monkeypatch.setattr(fence_module, "quiesce_and_stop_daemon", stop)
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(daemon_locks, "acquire_exclusive", lambda _path: daemon_lock())
     monkeypatch.setattr(
         fence_module,
         "capture_installation_identity",
@@ -332,10 +372,10 @@ def test_entry_never_extends_the_caller_timeout_for_admission(
 
     monkeypatch.setattr(
         fence_module,
-        "_quiesce_and_stop_daemon",
+        "quiesce_and_stop_daemon",
         lambda _intent, *, timeout_sec: DaemonStopResult(False, "not running"),
     )
-    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: False)
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
         fence_module,
         "capture_installation_identity",
@@ -371,53 +411,41 @@ def test_entry_never_extends_the_caller_timeout_for_admission(
 
 
 def test_safe_entry_failure_removes_provisional_barriers(
-    isolated_control: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_control, tmp_path, monkeypatch, serving_daemon,
 ) -> None:
-    def fail_stop(_intent, *, timeout_sec):
-        raise fence_module._SafeMaintenanceEntryError("daemon quiescence failed")
-
-    monkeypatch.setattr(fence_module, "_quiesce_and_stop_daemon", fail_stop)
-    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: False)
-
+    monkeypatch.setattr(process_control, "daemon_health", lambda *_a, **_k: {})
     with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
-        with pytest.raises(MaintenanceFenceError, match="quiescence failed"):
+        with pytest.raises(MaintenanceFenceError, match="health is not proven"):
             enter_offline_maintenance(
-                _config(tmp_path),
-                operation_context=operation,
-                operation_journal_kind="store-restore",
-                operation_journal_id=uuid4().hex,
+                _config(tmp_path), operation_context=operation,
+                operation_journal_kind="store-restore", operation_journal_id=uuid4().hex,
             )
-
+    assert serving_daemon.requests == []
+    assert serving_daemon.terminated == []
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None
     assert read_lifecycle_decision().active is False
 
 
 def test_unproven_daemon_identity_is_a_safe_entry_abort(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_control, tmp_path, monkeypatch, serving_daemon,
 ) -> None:
-    """Nothing was sent to a listener that cannot prove the secret, so the
-    provisional entry unwinds instead of leaving the installation awaiting
-    recovery; the challenge is retried before giving up."""
-    seen_attempts: list[int] = []
-
-    def no_credential(_host, _port, *, timeout, attempts=1):
-        seen_attempts.append(attempts)
-        return None
-
-    monkeypatch.setattr(fence_module, "_admin_credential", no_credential)
-    intent = SimpleNamespace(intent_hash="a" * 64, correlation_id="b" * 32)
-
-    with pytest.raises(
-        fence_module._SafeMaintenanceEntryError, match="did not prove its identity",
-    ):
-        fence_module._request_daemon_quiescence(
-            "127.0.0.1", 7424, intent, timeout_sec=3.0,
-        )
-
-    assert seen_attempts == [3]
+    """An unproven listener gets three identity attempts, no request or signal."""
+    proofs = []
+    monkeypatch.setattr(relay_identity, "daemon_secret_for", lambda *_a: proofs.append(1))
+    monkeypatch.setattr(relay_identity, "credential_header", lambda *_a, **_k: pytest.fail("no challenge without a proven secret"))
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        with pytest.raises(MaintenanceFenceError, match="did not prove its identity"):
+            enter_offline_maintenance(
+                _config(tmp_path), operation_context=operation,
+                operation_journal_kind="store-restore", operation_journal_id=uuid4().hex,
+            )
+    assert len(proofs) == 3
+    assert serving_daemon.requests == []
+    assert serving_daemon.terminated == []
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
+    assert read_lifecycle_decision().active is False
 
 
 def test_ambiguous_entry_failure_leaves_durable_recovery_barrier(
@@ -428,8 +456,8 @@ def test_ambiguous_entry_failure_leaves_durable_recovery_barrier(
     def fail_stop(_intent, *, timeout_sec):
         raise MaintenanceFenceError("daemon quiescence outcome is unknown")
 
-    monkeypatch.setattr(fence_module, "_quiesce_and_stop_daemon", fail_stop)
-    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: True)
+    monkeypatch.setattr(fence_module, "quiesce_and_stop_daemon", fail_stop)
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
 
     with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
         with pytest.raises(MaintenanceFenceError, match="outcome is unknown"):
@@ -477,11 +505,11 @@ def test_a_failed_recovery_mark_and_log_keep_the_entry_error_and_release_control
 
     monkeypatch.setattr(
         fence_module,
-        "_quiesce_and_stop_daemon",
+        "quiesce_and_stop_daemon",
         lambda _intent, *, timeout_sec: DaemonStopResult(was_running=True, detail="stopped"),
     )
-    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: True)
-    monkeypatch.setattr(fence_module, "_daemon_lock_context", daemon_lock)
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(daemon_locks, "acquire_exclusive", lambda _path: daemon_lock())
     monkeypatch.setattr(fence_module, "capture_installation_identity", unreadable_identity)
     monkeypatch.setattr(fence_module, "abort_maintenance_entry", lambda **_kwargs: False)
     monkeypatch.setattr(fence_module, "transition_maintenance_manifest", refuse_recovery_mark)
@@ -516,10 +544,10 @@ def test_reopen_treats_mid_window_user_disable_as_deliberate_service_posture(
 
     monkeypatch.setattr(
         fence_module,
-        "_quiesce_and_stop_daemon",
+        "quiesce_and_stop_daemon",
         lambda _intent, *, timeout_sec: DaemonStopResult(True, "stopped"),
     )
-    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: True)
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(
         fence_module,
         "capture_installation_identity",
@@ -552,44 +580,16 @@ def test_reopen_treats_mid_window_user_disable_as_deliberate_service_posture(
 
 
 def test_daemon_identity_change_during_quiescence_refuses_termination(
-    isolated_control: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_control, monkeypatch, serving_daemon,
 ) -> None:
-    from daecore.daemon import process_control as control
-    from daecore.relay_support import identity
-
     pid_reads = iter((101, 202))
-    terminated: list[int] = []
     intent = SimpleNamespace(intent_hash="a" * 64, correlation_id="b" * 32)
-
-    monkeypatch.setattr(
-        control,
-        "resolve_endpoint",
-        lambda: ("http://127.0.0.1:7424", "127.0.0.1", 7424, False),
-    )
-    monkeypatch.setattr(identity, "tcp_alive", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(
-        control,
-        "daemon_health",
-        lambda *_args, **_kwargs: {"version": "1", "drain": {}},
-    )
-    monkeypatch.setattr(identity, "health_identifies_daecore", lambda _health: True)
-    monkeypatch.setattr(control, "owned_daemon_pid", lambda *_a, **_k: next(pid_reads))
-    monkeypatch.setattr(
-        fence_module,
-        "_request_daemon_quiescence",
-        lambda *_args, **_kwargs: None,
-    )
-    monkeypatch.setattr(
-        control,
-        "terminate",
-        lambda pid: terminated.append(pid) or True,
-    )
-
+    monkeypatch.setattr(process_control, "owned_daemon_pid", lambda *_a, **_k: next(pid_reads))
     with pytest.raises(MaintenanceFenceError, match="changed while quiescing"):
-        fence_module._quiesce_and_stop_daemon(intent, timeout_sec=3.0)
-
-    assert terminated == []
+        fence_module.quiesce_and_stop_daemon(intent, timeout_sec=3.0)
+    assert serving_daemon.terminated == []
+    assert [request[0].rsplit("/", 1)[-1] for request in serving_daemon.requests] == ["quiesce", "reopen"]
+    assert all(request[1]["intent_hash"] == intent.intent_hash for request in serving_daemon.requests)
 
 
 def test_verified_reopen_clears_barriers_before_restarting_prior_daemon(
@@ -602,10 +602,10 @@ def test_verified_reopen_clears_barriers_before_restarting_prior_daemon(
 
     monkeypatch.setattr(
         fence_module,
-        "_quiesce_and_stop_daemon",
+        "quiesce_and_stop_daemon",
         lambda _intent, *, timeout_sec: DaemonStopResult(True, "stopped"),
     )
-    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: True)
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(
         fence_module,
         "capture_installation_identity",
@@ -624,7 +624,7 @@ def test_verified_reopen_clears_barriers_before_restarting_prior_daemon(
         restarted.append(True)
         return True
 
-    monkeypatch.setattr(fence_module, "_restart_daemon", restart)
+    monkeypatch.setattr(fence_module, "restart_daemon", restart)
 
     with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
         handle = enter_offline_maintenance(
@@ -655,10 +655,10 @@ def test_recovery_artifacts_finalize_only_after_selected_identity_is_sealed(
     events: list[str] = []
     monkeypatch.setattr(
         fence_module,
-        "_quiesce_and_stop_daemon",
+        "quiesce_and_stop_daemon",
         lambda _intent, *, timeout_sec: DaemonStopResult(False, "not running"),
     )
-    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: False)
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
         fence_module,
         "capture_installation_identity",
@@ -702,10 +702,10 @@ def test_reopen_restart_failure_is_reported_after_safe_barrier_clear(
 ) -> None:
     monkeypatch.setattr(
         fence_module,
-        "_quiesce_and_stop_daemon",
+        "quiesce_and_stop_daemon",
         lambda _intent, *, timeout_sec: DaemonStopResult(True, "stopped"),
     )
-    monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: True)
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(
         fence_module,
         "capture_installation_identity",
@@ -716,7 +716,7 @@ def test_reopen_restart_failure_is_reported_after_safe_barrier_clear(
         "verify_reopen_state",
         lambda *_args, **_kwargs: _verification("a"),
     )
-    monkeypatch.setattr(fence_module, "_restart_daemon", lambda: False)
+    monkeypatch.setattr(fence_module, "restart_daemon", lambda: False)
     with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
         handle = enter_offline_maintenance(
             _config(tmp_path),
@@ -738,18 +738,11 @@ def test_reopen_restart_failure_is_reported_after_safe_barrier_clear(
 
 
 def test_admin_credential_retries_the_identity_proof_not_only_the_challenge(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch, serving_daemon,
 ) -> None:
-    """A daemon still loading its models answers /health late, so the first
-    pidfile-to-health proof can fail; the proof is retried with the challenge
-    instead of one late answer reading as a listener that never proves
-    itself."""
-    import time as time_module
-
-    from daecore.relay_support import identity
-
-    proofs = iter([None, None, "secret"])
-    seen: list[str] = []
+    """Retry the pidfile/health proof before issuing the one authenticated request."""
+    proofs = iter([None, None, "fixture-secret"])
+    seen = []
 
     def secret_for(_host, _port):
         value = next(proofs)
@@ -757,39 +750,19 @@ def test_admin_credential_retries_the_identity_proof_not_only_the_challenge(
         return value
 
     def header(_host, _port, secret, *, timeout):
-        seen.append(f"challenge:{secret}")
-        return {"Authorization": "Ticket t"}
+        assert secret == "fixture-secret" and timeout == 5.0
+        seen.append("challenge")
+        return {"Authorization": "Ticket fixture"}
 
-    monkeypatch.setattr(identity, "daemon_secret_for", secret_for)
-    monkeypatch.setattr(identity, "credential_header", header)
-    monkeypatch.setattr(time_module, "sleep", lambda _seconds: None)
-
-    credential = fence_module._admin_credential(
-        "127.0.0.1", 7424, timeout=5.0, attempts=3,
-    )
-
-    assert credential == {"Authorization": "Ticket t"}
-    assert seen == ["proof:none", "proof:none", "proof:ok", "challenge:secret"]
-
-
-def test_admin_credential_gives_up_after_its_attempts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import time as time_module
-
-    from daecore.relay_support import identity
-
-    proofs: list[int] = []
-    monkeypatch.setattr(
-        identity, "daemon_secret_for", lambda _h, _p: proofs.append(1),
-    )
-    monkeypatch.setattr(
-        identity, "credential_header",
-        lambda *_a, **_k: pytest.fail("no challenge without a proven secret"),
-    )
-    monkeypatch.setattr(time_module, "sleep", lambda _seconds: None)
-
-    assert fence_module._admin_credential(
-        "127.0.0.1", 7424, timeout=5.0, attempts=3,
-    ) is None
-    assert len(proofs) == 3
+    monkeypatch.setattr(relay_identity, "daemon_secret_for", secret_for)
+    monkeypatch.setattr(relay_identity, "credential_header", header)
+    intent = SimpleNamespace(intent_hash="a" * 64, correlation_id="b" * 32)
+    result = fence_module.quiesce_and_stop_daemon(intent, timeout_sec=3.0)
+    assert result.was_running is True
+    assert serving_daemon.terminated == [101]
+    assert seen == ["proof:none", "proof:none", "proof:ok", "challenge"]
+    assert len(serving_daemon.requests) == 1
+    url, payload, credential, timeout = serving_daemon.requests[0]
+    assert url.endswith("/admin/maintenance/quiesce")
+    assert payload == {"intent_hash": intent.intent_hash, "correlation_id": intent.correlation_id, "timeout_sec": 3.0}
+    assert credential == "Ticket fixture" and timeout == 4.0

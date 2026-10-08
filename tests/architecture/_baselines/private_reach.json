@@ -192,23 +192,6 @@
   "_update_receipt",
   "_venv_root"
  ],
- "daecore.daemon.automatic_recovery": [
-  "_recovery_config"
- ],
- "daecore.daemon.fence": [
-  "_SafeMaintenanceEntryError",
-  "_admin_credential",
-  "_daemon_lock_context",
-  "_daemon_service_was_running",
-  "_quiesce_and_stop_daemon",
-  "_request_daemon_quiescence",
-  "_restart_daemon"
- ],
- "daecore.daemon.recovery": [
-  "_daemon_lock_context",
-  "_quiesce_and_stop_daemon",
-  "_restart_daemon"
- ],
  "daecore.daemon.refresh_recovery": [
   "_verified_served_generation"
  ],

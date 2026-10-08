@@ -137,7 +137,7 @@ def test_election_loser_adopts_a_real_peer_without_starting_a_child(tmp_path, mo
         elif caller == 'demand':
             assert retrieval_client.ensure_daemon_for_demand(budget_sec=15) == endpoint
         elif caller == 'maintenance':
-            assert fence._restart_daemon()
+            assert fence.restart_daemon()
         else:
             monkeypatch.setenv('DAECORE_DAEMON_MODE', 'auto')
             attached = []
@@ -164,7 +164,7 @@ def test_restart_adopts_verified_startup_or_reports_peer_failure(
                 lambda **_k: [SimpleNamespace(scope='user', status='noop')],
             )
         if caller == 'maintenance':
-            assert fence._restart_daemon() is (action == 'ready')
+            assert fence.restart_daemon() is (action == 'ready')
         else:
             handler = cmd_enable if caller == 'enable' else cmd_restart
             assert handler(Namespace()) == (0 if action == 'ready' else 1)
