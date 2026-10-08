@@ -544,6 +544,21 @@ def test_unavailable_daemon_at_the_handshake_is_answered_without_tools(monkeypat
     assert calls == ["server/discover"]
 
 
+def test_explicit_endpoint_handshake_keeps_the_refusal_while_unavailable(monkeypatch):
+    """No worker can announce a remote endpoint's tools later, so its handshake
+    is refused rather than answered without tools."""
+    relay = _load_relay()
+    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "disabled")
+    out = io.StringIO()
+    relay.run_relay(
+        io.StringIO(json.dumps(dict(_INIT_FRAME)) + "\n"), out,
+        url="http://x/mcp", host="127.0.0.1", port=7424, timeout=5.0, allow_spawn=False,
+    )
+    answer = json.loads(out.getvalue())
+    assert answer["error"]["code"] == -32000
+    assert "daecore enable" in answer["error"]["message"]
+
+
 def test_disabled_relay_never_probes_or_proxies_a_reachable_daemon(monkeypatch):
     """A workspace sentinel leaves the shared daemon running; the relay stays
     quiet anyway: a handshake without tools, no tools, and calls refused."""

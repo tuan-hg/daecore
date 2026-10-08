@@ -1701,6 +1701,8 @@ class _ConversationAttachment:
             except (TypeError, ValueError, OverflowError):
                 renew_after = 30.0
             while not self._stop.wait(renew_after):
+                if _native_lifecycle_disabled():
+                    break  # a later disable releases the lease below
                 current = _attachment_credentials(self._host, self._port)
                 if current is None or current != (attach_host, attach_port, token):
                     break
@@ -2354,38 +2356,42 @@ _UNAVAILABLE_INSTRUCTIONS = (
 )
 
 
-def _settle_unavailable(out, state: _RelayState, session: dict, frame: dict) -> None:
-    """Answer a request while the daemon is disabled, unreachable, or mid-update.
+def _answer_locally(out, state: _RelayState, request_id, result: dict) -> None:
+    """Answer a request in the daemon's place: a relay-authored settle."""
+    global _RETRY_ME_COUNT
+    _RETRY_ME_COUNT += 1
+    state.settle(request_id)
+    _write_frame(out, {"jsonrpc": "2.0", "id": request_id, "result": result})
 
-    Hosts such as Claude Code do not retry a failed handshake, so
-    ``initialize`` is accepted locally without tools and the session awaits
-    them; ``tools/list`` stays empty until the conversation worker announces
-    the daemon's tools. The relay owns ``ping``. Every other request is told
-    to retry.
+
+def _settle_unavailable(out, state: _RelayState, session: dict, frame: dict) -> None:
+    """Settle a frame while the daemon is disabled, unreachable, or mid-update.
+
+    Hosts such as Claude Code do not retry a failed handshake, so the
+    installation's own endpoint accepts ``initialize`` locally without tools
+    and the session awaits them until the conversation worker announces them.
+    An explicit endpoint has no worker that could, so its handshake is told to
+    retry like every other request. The relay owns ``ping``.
     """
     global _RETRY_ME_COUNT
     request_id = _frame_id(frame)
     if request_id is None:
+        # A dropped notification was not delivered either.
+        _RETRY_ME_COUNT += 1
         return
-    state.settle(request_id)
     method = _frame_method(frame)
-    if method == "initialize":
-        result = _initialize_result_from_discover(
+    if method == "initialize" and session.get("installation_endpoint"):
+        _answer_locally(out, state, request_id, _initialize_result_from_discover(
             {"instructions": _UNAVAILABLE_INSTRUCTIONS}, frame,
-        )
-    elif method == "tools/list" and session.get("awaiting_tools"):
-        result = {"tools": []}
-    elif method == "ping":
-        result = {}
-    else:
-        _write_frame(out, _retry_me_error(request_id))
-        return
-    _RETRY_ME_COUNT += 1
-    _write_frame(out, {"jsonrpc": "2.0", "id": request_id, "result": result})
-    if method == "initialize":
+        ))
         # Set only once the answer is written: the worker's announcement must
         # never reach the host ahead of its handshake.
         session["awaiting_tools"] = True
+    elif method == "ping":
+        _answer_locally(out, state, request_id, {})
+    else:
+        state.settle(request_id)
+        _write_frame(out, _retry_me_error(request_id))
 
 
 # --------------------------------------------------------------------------- #
@@ -2776,10 +2782,10 @@ def _forward_request(
     sessionless one, so the relay translates. ``initialize`` is answered
     locally from the cached ``server/discover`` result -- or with the
     daemon's own typed refusal of the probe, or with the unserviceable error
-    naming what answered instead of a daemon. Only a disabled or unavailable
-    daemon's handshake is accepted without tools (``_settle_unavailable``);
-    nothing is probed or proxied while Daecore is disabled. ``ping`` is
-    answered locally (the 2026 surface
+    naming what answered instead of a daemon. Only the installation's own
+    endpoint, disabled or unavailable, accepts the handshake without tools
+    (``_settle_unavailable``); nothing is probed or proxied while Daecore is
+    disabled. ``ping`` is answered locally (the 2026 surface
     does not define it; the daemon would answer METHOD_NOT_FOUND). ALL
     notifications are dropped: the protocol defines no client->server
     notifications over HTTP, so POSTing one only draws a malformed-request
@@ -2788,8 +2794,10 @@ def _forward_request(
     Everything else posts with the daemon envelope. If the pidfile already
     proves a generation change before this frame is posted, the relay
     re-discovers first. ``_DaemonUnreachable`` propagates unchanged so
-    run_relay's recovery path applies.
+    run_relay's recovery path applies. Every frame settled without reaching
+    the daemon counts as relay-authored, so it never closes an outage.
     """
+    global _RETRY_ME_COUNT
     # Stamp transport meta (cwd + episode) BEFORE observe_downstream records
     # the frame, so both ride along on a recovery replay too
     # (observe_downstream stores the same dict reference into state.pending /
@@ -2798,12 +2806,13 @@ def _forward_request(
     state.observe_downstream(frame)
     method = _frame_method(frame)
     rid = _frame_id(frame)
-    if _native_lifecycle_disabled() or (
-        method == "tools/list" and session.get("awaiting_tools")
-    ):
-        # A disabled installation or workspace is never probed or proxied,
-        # and a session awaiting its tools lists none until the worker
-        # announces them.
+    if method == "tools/list" and rid is not None and session.get("awaiting_tools"):
+        # Until the worker announces the daemon's tools, the session lists
+        # none; the worker clears the flag before it writes the announcement.
+        _answer_locally(out, state, rid, {"tools": []})
+        return
+    if _native_lifecycle_disabled():
+        # A disabled installation or workspace is never probed or proxied.
         _settle_unavailable(out, state, session, frame)
         return
     probed = _preflight_attach(url, frame, state, session, out)
@@ -2844,10 +2853,10 @@ def _forward_request(
         })
         return
     if _is_notification(frame):
+        _RETRY_ME_COUNT += 1  # dropped: nothing reached the daemon
         return
     if method == "ping":
-        state.settle(rid)
-        _write_frame(out, {"jsonrpc": "2.0", "id": rid, "result": {}})
+        _answer_locally(out, state, rid, {})
         return
     name_key = _NAME_BEARING_METHODS.get(method) if isinstance(method, str) else None
     if name_key:
@@ -2857,6 +2866,7 @@ def _forward_request(
             # The value must ride the Mcp-Name header verbatim; an unsendable
             # value can never succeed, so answer honestly instead of letting
             # http.client raise inside the POST and the host loop on retry-me.
+            _RETRY_ME_COUNT += 1
             state.settle(rid)
             _write_frame(out, {
                 "jsonrpc": "2.0", "id": rid,
@@ -2923,9 +2933,9 @@ def _recover_unreachable_daemon(
     only fail to bind the in-use port and churn -- and recover by re-attaching
     to the live daemon.
 
-    The host's handshake never waits for a daemon start: it is accepted
-    without tools, and the conversation worker starts the daemon and
-    announces them (``_settle_unavailable``).
+    The host's handshake never waits here for a daemon start: the
+    installation's endpoint accepts it without tools, and the conversation
+    worker starts the daemon and announces them (``_settle_unavailable``).
     """
     request_id = _frame_id(frame)
     if _native_lifecycle_disabled():
@@ -2935,14 +2945,15 @@ def _recover_unreachable_daemon(
     if _update_in_progress():
         _settle_unavailable(out, state, session, frame)
         return False
-    if draining and daemon_alive:
+    if draining and daemon_alive and _frame_method(frame) != "initialize":
         # A draining daemon still accepts TCP while it refuses work, so the
         # aliveness probe alone would misread it as "slow, not down", skip
         # the respawn, and bounce the frame off the same refusal. The drain
         # ends with the process exiting (final-detach) or being terminated
         # by its replacer: wait — bounded — for the port to actually drop,
         # then take the ordinary demand-start path so the never-sent frame
-        # really is delivered exactly once to the successor.
+        # really is delivered exactly once to the successor. The handshake
+        # does not wait: the drain refusal settles it without tools.
         drain_deadline = time.monotonic() + min(30.0, max(5.0, spawn_timeout))
         while time.monotonic() < drain_deadline:
             if not tcp_alive(host, port, timeout=0.5):
@@ -3156,6 +3167,9 @@ def run_relay(
         "discover": None,
         "discover_error": None,
         "unserviceable": None,
+        # Only the installation's own endpoint has a worker that can announce
+        # tools to a handshake answered without them.
+        "installation_endpoint": allow_spawn,
     }
     # One outage spans every consecutive unreachable episode; it closes only
     # when a later frame demonstrably succeeds end to end, so a respawn that
@@ -5697,15 +5711,44 @@ def force_utf8_stdio() -> None:
             pass
 
 
+# Hosts allow a stdio server about 30 seconds to answer its handshake.
+_HANDSHAKE_START_WAIT_SEC = 20.0
+
+
+def _start_daemon_for_handshake(host: str, port: int, spawn_timeout: float) -> bool:
+    """Start the daemon, waiting no longer than a host's handshake allows.
+
+    The start keeps its whole budget on a background thread. One still running
+    after the wait leaves the handshake to be answered without tools, and the
+    conversation worker announces them once the daemon attaches.
+    """
+    started = threading.Event()
+    finished = threading.Event()
+
+    def _start() -> None:
+        try:
+            if _maybe_spawn_daemon(host, port, spawn_timeout):
+                started.set()
+        finally:
+            finished.set()
+
+    try:
+        threading.Thread(target=_start, name="daecore-relay-start", daemon=True).start()
+    except RuntimeError:
+        _start()
+    finished.wait(_HANDSHAKE_START_WAIT_SEC)
+    return started.is_set()
+
+
 def main() -> None:
     """Console / module entry point for the native-free relay.
 
-    Resolves the endpoint, (best-effort) starts the daemon, then runs the
-    stdio<->HTTP pump. Hosts such as Claude Code do not restart a stdio
-    server that exited, so a disabled installation, an update in progress,
-    or a daemon that could not start does not end the relay: the pump
-    accepts the handshake without tools, and its conversation worker
-    announces them once the daemon is reachable.
+    Resolves the endpoint, (best-effort) starts the daemon within the
+    handshake's allowance, then runs the stdio<->HTTP pump. Hosts such as
+    Claude Code do not restart a stdio server that exited, so a disabled
+    installation, an update in progress, or a daemon that has not started
+    does not end the relay: the pump accepts the handshake without tools, and
+    its conversation worker announces them once the daemon is reachable.
     """
     force_utf8_stdio()
     start_parent_watchdog()
@@ -5741,11 +5784,11 @@ def main() -> None:
                 file=sys.stderr,
             )
             sys.exit(2)
-        available = _maybe_spawn_daemon(host, port, spawn_timeout)
+        available = _start_daemon_for_handshake(host, port, spawn_timeout)
         if not available:
             print(
-                f"daecore relay: no daemon at {host}:{port} and could not start "
-                "one; Daecore tools appear once it starts (`daecore restart`).",
+                f"daecore relay: no daemon answers at {host}:{port} yet; Daecore "
+                "tools appear once it starts (run `daecore restart` if they do not).",
                 file=sys.stderr,
             )
     elif not explicit and not _wait_local_daemon_identity(

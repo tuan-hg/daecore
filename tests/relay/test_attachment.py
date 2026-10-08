@@ -234,6 +234,33 @@ def test_conversation_attachment_reports_each_acquisition_and_renewal(monkeypatc
     ]
 
 
+def test_a_later_disable_releases_the_conversation_lease(monkeypatch):
+    posts: list[str] = []
+    disabled: list[bool] = []
+    attachment = mcp_relay._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    monkeypatch.setattr(
+        mcp_relay,
+        "_attachment_credentials",
+        lambda *_args: ("127.0.0.1", 7424, TOKEN),
+    )
+    monkeypatch.setattr(mcp_relay, "_native_lifecycle_disabled", lambda: bool(disabled))
+
+    def _post(_host, _port, path, _token, _payload, *, timeout):
+        posts.append(path)
+        if path == "/attach":
+            disabled.append(True)  # the operator disables while the lease is held
+            return 200, {"attachment_id": "lease", "expires_in_sec": 3.0}
+        attachment._stop.set()
+        return 200, {}
+
+    monkeypatch.setattr(mcp_relay, "_post_attachment", _post)
+    monkeypatch.setattr(attachment._stop, "wait", lambda _delay: attachment._stop.is_set())
+
+    attachment._run()
+
+    assert posts == ["/attach", "/attach/release"]
+
+
 def test_disabled_conversation_is_neither_probed_nor_held(monkeypatch):
     attachment = mcp_relay._ConversationAttachment("127.0.0.1", 7424, 1.0)
     monkeypatch.setattr(mcp_relay, "_native_lifecycle_disabled", lambda: True)

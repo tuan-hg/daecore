@@ -293,6 +293,32 @@ class DrainingRecoveryTests:
         )
         assert spawned == [True]
 
+    def test_the_handshake_does_not_wait_for_a_drain(self, monkeypatch):
+        monkeypatch.setattr(mcp_relay, 'tcp_alive', lambda *a, **k: True)
+        monkeypatch.setattr(mcp_relay, '_native_lifecycle_disabled', lambda: False)
+        monkeypatch.setattr(mcp_relay, '_update_in_progress', lambda: False)
+        monkeypatch.setattr(mcp_relay, '_local_daemon_identity', lambda *a, **k: True)
+
+        def _draining(*_a, **_k):
+            raise mcp_relay._DaemonUnreachable('draining', never_sent=True, draining=True)
+
+        monkeypatch.setattr(mcp_relay, '_post_jsonrpc', _draining)
+        monkeypatch.setattr(
+            mcp_relay.time, 'sleep', lambda _s: pytest.fail('the handshake waited for a drain'),
+        )
+        out = io.StringIO()
+
+        mcp_relay._recover_unreachable_daemon(
+            'http://127.0.0.1:1/mcp', '127.0.0.1', 1,
+            {'jsonrpc': '2.0', 'id': 7, 'method': 'initialize', 'params': {}},
+            mcp_relay._RelayState(),
+            {'timeout': 1.0, 'attached': False, 'discover': None, 'installation_endpoint': True},
+            out, 0.2, never_sent=True, draining=True,
+        )
+
+        answer = json.loads(out.getvalue())
+        assert answer['result']['instructions'] == mcp_relay._UNAVAILABLE_INSTRUCTIONS
+
     def test_plain_slow_daemon_is_not_respawned(self, monkeypatch):
         spawned = self._recover(
             monkeypatch, draining=False, alive_sequence=[True],
@@ -402,6 +428,72 @@ def test_successful_in_band_recovery_closes_the_same_outage(monkeypatch):
     )
 
     assert events == ['outage', 'recovered']
+
+
+def test_a_frame_the_relay_settles_while_disabled_leaves_the_outage_open(monkeypatch):
+    events: list[str] = []
+    disabled: list[bool] = []
+
+    def _unreachable(*_a, **_k):
+        raise mcp_relay._DaemonUnreachable('down', never_sent=True)
+
+    def _recover(*_a, **_k):
+        disabled.append(True)  # the operator disables during the outage
+        return False
+
+    monkeypatch.setattr(mcp_relay, '_post_jsonrpc', _unreachable)
+    monkeypatch.setattr(mcp_relay, '_recover_unreachable_daemon', _recover)
+    monkeypatch.setattr(mcp_relay, '_native_lifecycle_disabled', lambda: bool(disabled))
+
+    mcp_relay.run_relay(
+        io.StringIO(
+            json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call'}) + '\n'
+            + json.dumps({'jsonrpc': '2.0', 'method': 'notifications/cancelled'}) + '\n'
+        ),
+        io.StringIO(),
+        url='http://127.0.0.1:7424/mcp',
+        host='127.0.0.1',
+        port=7424,
+        timeout=1.0,
+        spawn_timeout=1.0,
+        observer=lambda event, **_fields: events.append(event),
+    )
+
+    assert events == ['outage']
+
+
+@pytest.mark.parametrize('frame', [
+    {'jsonrpc': '2.0', 'id': 2, 'method': 'ping'},
+    {'jsonrpc': '2.0', 'method': 'notifications/cancelled'},
+    {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'bad\r\nname'}},
+], ids=['ping', 'notification', 'unsendable-name'])
+def test_a_frame_answered_without_the_daemon_leaves_the_outage_open(monkeypatch, frame):
+    events: list[str] = []
+
+    def _post(url, payload, *, timeout, explicit=None):
+        if payload['method'] == 'server/discover':
+            return [{'jsonrpc': '2.0', 'id': payload['id'], 'result': {'capabilities': {'tools': {}}}}]
+        raise mcp_relay._DaemonUnreachable('down', never_sent=True)
+
+    monkeypatch.setattr(mcp_relay, '_post_jsonrpc', _post)
+    monkeypatch.setattr(mcp_relay, '_recover_unreachable_daemon', lambda *_a, **_k: False)
+    monkeypatch.setattr(mcp_relay, '_native_lifecycle_disabled', lambda: False)
+
+    mcp_relay.run_relay(
+        io.StringIO(
+            json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'recall'}})
+            + '\n' + json.dumps(frame) + '\n'
+        ),
+        io.StringIO(),
+        url='http://127.0.0.1:7424/mcp',
+        host='127.0.0.1',
+        port=7424,
+        timeout=1.0,
+        spawn_timeout=1.0,
+        observer=lambda event, **_fields: events.append(event),
+    )
+
+    assert events == ['outage']
 
 
 def test_failed_in_band_recovery_leaves_the_outage_open(monkeypatch):

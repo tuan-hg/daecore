@@ -274,10 +274,50 @@ def test_main_keeps_the_relay_up_when_the_daemon_is_unavailable(relay, monkeypat
     )
     monkeypatch.setattr(relay, "run_relay", lambda **kwargs: pumped.append(kwargs))
 
+    started = time.monotonic()
     relay.main()
 
+    assert time.monotonic() - started < 5.0, "a finished start must not wait out the allowance"
     assert spawned == ([] if condition == "update-in-progress" else [("127.0.0.1", 7424, 60.0)])
     assert len(pumped) == 1
+
+
+def test_main_answers_the_handshake_while_a_slow_start_continues(relay, monkeypatch):
+    """The host's handshake deadline starts at launch: a daemon start that
+    outlasts the allowance keeps running while the pump answers."""
+    release = threading.Event()
+    spawned = []
+    pumped = []
+    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
+    monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
+    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
+    monkeypatch.setattr(
+        relay,
+        "_resolve_daemon_url",
+        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+    )
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(relay, "_HANDSHAKE_START_WAIT_SEC", 0.2)
+    monkeypatch.setattr(
+        relay, "_maybe_spawn_daemon", lambda *args: spawned.append(args) or release.wait(10),
+    )
+    monkeypatch.setattr(
+        relay, "start_readiness_reporter",
+        lambda *_a, **_k: pytest.fail("no daemon to report readiness for"),
+    )
+    monkeypatch.setattr(relay, "run_relay", lambda **kwargs: pumped.append(kwargs))
+
+    started = time.monotonic()
+    try:
+        relay.main()
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+
+    assert spawned == [("127.0.0.1", 7424, 60.0)]
+    assert len(pumped) == 1
+    assert elapsed < 5.0
 
 
 def _spawn_guards_open(relay, monkeypatch):
