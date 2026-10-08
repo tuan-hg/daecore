@@ -8,8 +8,8 @@ re-allow content beneath it — ``tests/`` must stay traversable while
 """
 from __future__ import annotations
 
-import daecore.admission.ignore_policy as ignore_policy
-from daecore.admission.ignore_policy import (
+import daecore.ignore_policy as ignore_policy
+from daecore.ignore_policy import (
     _compile_ignore,
     compile_pattern_layers,
     dir_is_pruned,

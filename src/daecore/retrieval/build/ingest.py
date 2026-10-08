@@ -212,7 +212,7 @@ def _reconcile_discovered_admission(
     bands = admission_bands(config.embedder_model)
     embedder_fingerprint = admission_embedder_fingerprint(config.embedder_model)
     try:
-        from daecore.admission.ignore_policy import compiled_patterns_cached
+        from daecore.ignore_policy import compiled_patterns_cached
 
         # Re-admission must run under the SAME carried corpus policy the
         # build pinned; the fallback rules would stamp a different inventory

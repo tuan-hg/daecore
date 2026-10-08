@@ -55,7 +55,7 @@ def _fallback_ignore_rules(repo_root: Path) -> list[tuple[bool, str]]:
     authority is the only policy source.
     """
     del repo_root
-    from daecore.admission.ignore_policy import compile_pattern_layers
+    from daecore.ignore_policy import compile_pattern_layers
 
     return compile_pattern_layers(DEFAULT_NOISE_IGNORE_PATTERNS)
 
@@ -600,7 +600,7 @@ def consider_discovery_file(
     size, and empty-file rules.
     """
 
-    from daecore.admission.ignore_policy import (
+    from daecore.ignore_policy import (
         dir_is_pruned,
         negation_descend_prefixes,
     )
@@ -681,7 +681,7 @@ def discover_candidates_with_report(
     content beneath it. Intrinsic boundaries prune regardless of policy.
     """
 
-    from daecore.admission.ignore_policy import (
+    from daecore.ignore_policy import (
         dir_is_pruned,
         negation_descend_prefixes,
     )

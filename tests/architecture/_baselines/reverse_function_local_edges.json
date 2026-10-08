@@ -39,9 +39,6 @@
   "assurance/census.py",
   "assurance/provider_set.py"
  ],
- "config->admission": [
-  "config/authority.py"
- ],
  "config->daemon": [
   "config/assurance_provider.py"
  ],

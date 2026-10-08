@@ -12,7 +12,6 @@ import re
 
 import pytest
 
-from daecore.admission.ignore_policy import is_ignored
 from daecore.config import (
     AuthorityConfigError,
     packaged_default_ignore_patterns,
@@ -20,6 +19,7 @@ from daecore.config import (
     resolve_workspace_policy,
     workspace_policy_hash,
 )
+from daecore.ignore_policy import is_ignored
 
 
 def _doc(payload: str):

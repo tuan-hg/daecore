@@ -689,7 +689,7 @@ def _merge_discovery_lane(
     if skip_discovery_lane:
         return cfg
 
-    import daecore.admission.ignore_policy as _ignore_policy
+    import daecore.ignore_policy as _ignore_policy
     from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
     from daecore.retrieval.build import discovery as discovery_module
 

@@ -36,7 +36,7 @@ def ws_discovery_inventory_key(workspace_id: str) -> str:
 def discovery_candidate_inventory(config: Config) -> dict:
     """Return a fresh content-addressed candidate inventory."""
     from daecore.admission.discovery import capture_discovery_inventory
-    from daecore.admission.ignore_policy import compiled_patterns_cached
+    from daecore.ignore_policy import compiled_patterns_cached
 
     return _discovery_inventory_payload(
         capture_discovery_inventory(
@@ -140,7 +140,7 @@ def _validated_discovery_inventory(config: Config) -> dict:
     if frozen is None:
         return _frozen_discovery_inventory(config)
     from daecore.admission.discovery import capture_discovery_inventory
-    from daecore.admission.ignore_policy import compiled_patterns_cached
+    from daecore.ignore_policy import compiled_patterns_cached
 
     current = capture_discovery_inventory(
         Path(config.repo_root),

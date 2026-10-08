@@ -293,7 +293,7 @@ root leaves   relay_support · paths · envconf · classifier_facets · cpu_capa
               · documents · file_hash · json_records · evidence_identity · chunk_identity · health_readiness
               · model_ids · source_identity · sqlite_identity · time_utils · term · _version
               · _branding · schema_versions · _durable_file
-              · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock
+              · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock · ignore_policy
               (import nothing but other leaves, at module load or at call time.
               `relay_support` holds the stdlib-only modules the standalone
               relay `daecore/relay.py` is generated from
@@ -308,7 +308,9 @@ root leaves   relay_support · paths · envconf · classifier_facets · cpu_capa
               the local import-source ID grammar shared by discovery,
               consent, memory and document reads.
               `chunk_identity` owns the chunk and passage identity hashes over
-              `evidence_identity`'s grammar. The cross-process locks every
+              `evidence_identity`'s grammar. `ignore_policy` owns the gitignore-style
+              pattern grammar that configuration, admission, builds and the
+              watcher share. The cross-process locks every
               package shares sit at the root: the exclusive and daemon locks,
               the held-handle lock, the lifecycle gate and the path lock)
 

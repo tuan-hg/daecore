@@ -43,8 +43,8 @@ from daecore.admission.cascade import (
     build_config_data,
     classify_workspace,
 )
-from daecore.admission.ignore_policy import _compile_ignore, is_ignored
 from daecore.admission.prototypes import RELEASE_BANDS
+from daecore.ignore_policy import _compile_ignore, is_ignored
 from tests._helpers.embedders import FakeEmbedder
 from tests.admission._support import (
     _JUNK,
@@ -278,7 +278,7 @@ def test_ignore_policy_rejects_matching_file_under_knowledge_root(tmp_path):
     # An operator can ignore a path even under docs/ (the ignore check runs
     # before any content model). The ignored file routes through
     # a Stage-1 reject -> it lands in the synthetic source's exclude_globs.
-    from daecore.admission.ignore_policy import compile_pattern_layers
+    from daecore.ignore_policy import compile_pattern_layers
 
     _write(
         tmp_path, "docs/real.md",
@@ -305,7 +305,7 @@ def test_ignored_directory_is_pruned_before_admission(tmp_path):
     # walk prunes it (walker-excluded evidence), so its files never reach the
     # content gates at all. Non-recursive synthetic sources cannot re-reach a
     # pruned subtree, so the coverage identity holds without per-file rejects.
-    from daecore.admission.ignore_policy import compile_pattern_layers
+    from daecore.ignore_policy import compile_pattern_layers
 
     _write(
         tmp_path, "docs/real.md",

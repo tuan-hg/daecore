@@ -115,7 +115,7 @@ def _config_ignore_rules(config: Config) -> tuple[tuple[bool, str], ...]:
     Repository-local policy files are inert; the only ignore policy is the
     authority-composed pattern tuple carried on the resolved config.
     """
-    from daecore.admission.ignore_policy import compiled_patterns_cached
+    from daecore.ignore_policy import compiled_patterns_cached
 
     return compiled_patterns_cached(tuple(getattr(config, 'ignore_patterns', ())))
 
@@ -142,10 +142,10 @@ def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
             source, _source_path = match
             return "discovered" if source.origin == "discovered" else "declared"
 
-    import daecore.admission.ignore_policy as admission
+    from daecore.ignore_policy import is_ignored
 
     ignore_rules = _config_ignore_rules(config)
-    if ignore_rules and admission.is_ignored(rel_path, list(ignore_rules)):
+    if ignore_rules and is_ignored(rel_path, list(ignore_rules)):
         return None
     if _report_discovery_owns_path(config, rel_path):
         return "discovered"
@@ -166,14 +166,14 @@ def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
 def _corpus_event_is_ignored(config: Config, abs_path: Path) -> bool:
     """Distinguish an ignored deleted path from the legacy delete fallback."""
 
-    import daecore.admission.ignore_policy as admission
+    from daecore.ignore_policy import is_ignored
 
     try:
         rel_path = logical_relative_path(abs_path, config.repo_root)
     except (OSError, ValueError):
         return False
     ignore_rules = _config_ignore_rules(config)
-    return bool(ignore_rules and admission.is_ignored(rel_path, list(ignore_rules)))
+    return bool(ignore_rules and is_ignored(rel_path, list(ignore_rules)))
 
 
 def _latch_corpus_pause_guarded(

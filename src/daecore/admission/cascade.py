@@ -293,7 +293,7 @@ def _format_verdict_confidence(verdict: FileVerdict) -> str:
 
 # Keep ignore-policy ownership separate so the config-load hot path can read a
 # small file without importing this cascade, the prototype scorer, or numpy.
-import daecore.admission.ignore_policy as _ignore_policy  # noqa: E402
+import daecore.ignore_policy as _ignore_policy  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Stage-1: pure-Python path / extension / data-dump sniff

@@ -513,7 +513,7 @@ def resolve_workspace_policy(
             'configuration authority',
         )
 
-    from daecore.admission.ignore_policy import compile_pattern_layers
+    from daecore.ignore_policy import compile_pattern_layers
 
     global_patterns = effective_global_ignore_patterns(doc)
     composed_patterns = global_patterns + tuple(

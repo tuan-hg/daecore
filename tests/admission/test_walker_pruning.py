@@ -17,7 +17,7 @@ from daecore.admission.discovery import (
     consider_discovery_file,
     discover_candidates_with_report,
 )
-from daecore.admission.ignore_policy import compile_pattern_layers
+from daecore.ignore_policy import compile_pattern_layers
 
 
 def _repo(tmp_path: Path) -> Path:

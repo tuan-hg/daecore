@@ -22,10 +22,6 @@
   "_snapshot_candidate",
   "_snapshot_job_windows"
  ],
- "daecore.admission.ignore_policy": [
-  "_compile_ignore",
-  "_glob_matches"
- ],
  "daecore.admission.prototypes": [
   "_band_for_score",
   "_load_prototypes_cached",
@@ -308,6 +304,10 @@
  ],
  "daecore.eval.shadow_replay.stats": [
   "_trace_family"
+ ],
+ "daecore.ignore_policy": [
+  "_compile_ignore",
+  "_glob_matches"
  ],
  "daecore.inference.assurance_provider": [
   "_embedder_anchor",
