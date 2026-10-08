@@ -24,14 +24,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from daecore.memory import consent as _consent
 from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
+from daecore.memory.native_import.contracts import (
+    NativeImportReport,
+    NativeMemoryChunk,
+    NativeMemoryFile,
+    NativeMemorySource,
+    NativeReconciliation,
+)
 from daecore.memory.native_import.discovery import (  # noqa: F401
     consented_native_memory_routes,
     discover_native_memory_sources,
@@ -48,131 +53,10 @@ from daecore.memory.native_import.reconcile import (
 from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 from daecore.paths import home
 
-DEFAULT_MIRROR_EPOCH_SEPARATION = timedelta(seconds=10)
-
 # Default for `import_native_memory_sources(classifier=...)`: resolve via
 # `load_default()`. An explicit instance (seam tests inject a deterministic one)
 # or `None` (force the observation-residual degraded path) is used verbatim.
 _AUTO_CLASSIFIER: Any = object()
-
-
-@dataclass(frozen=True)
-class NativeMemoryFile:
-    """One importable native-memory file."""
-
-    path: Path
-    basename: str
-    prefix: str
-    memory_type: str
-
-
-@dataclass(frozen=True)
-class NativeMemoryChunk:
-    """One parser-normalized chunk from a native-memory file."""
-
-    content: str
-    index: int
-    count: int
-    chunk_hash: str
-    section_path: str | None = None
-    title: str | None = None
-    date: str | None = None
-    parser_type: str | None = None
-    parser_source_path: str | None = None
-    # Length of the title and heading frame the parser prepended to ``content``.
-    header_length: int = 0
-
-
-@dataclass(frozen=True)
-class NativeMemorySource:
-    """One physical directory belonging to a logical native source."""
-
-    kind: str
-    path: Path
-    files: tuple[NativeMemoryFile, ...]
-    consent_key: str
-    # Origin-workspace attribution for imported records: the registered
-    # workspace containing the source's project root, or None when the root
-    # is unknown or unregistered (never an invented identity).
-    workspace_id: str | None = None
-    readable: bool = True
-    scan_complete: bool = True
-    # A complete scan is also authoritative for deletion by default. A known
-    # per-file refusal can make the import incomplete without making unrelated
-    # files unsafe to reconcile; blocked_files preserves only those rows.
-    withdrawal_safe: bool | None = None
-    blocked_files: tuple[Path, ...] = ()
-    # Claude can create one physical project directory for each cwd used inside
-    # a workspace.  Those directories share one workspace-level consent unit,
-    # while this key keeps same-named files in different directories distinct.
-    segment_key: str = ''
-
-    @property
-    def provenance(self) -> str:
-        return f'imported:{self.kind}'
-
-    @property
-    def withdrawal_authoritative(self) -> bool:
-        safe = self.scan_complete if self.withdrawal_safe is None else self.withdrawal_safe
-        return self.readable and safe
-
-    @property
-    def prefix_counts(self) -> dict[str, int]:
-        counts: dict[str, int] = {}
-        for item in self.files:
-            counts[item.prefix] = counts.get(item.prefix, 0) + 1
-        return counts
-
-
-@dataclass
-class NativeImportReport:
-    """Aggregate result of one native-memory import pass."""
-
-    sources_detected: int = 0
-    sources_selected: int = 0
-    files_seen: int = 0
-    records_imported: int = 0
-    records_updated: int = 0
-    skipped_unchanged: int = 0
-    skipped_oversize: int = 0
-    records_withdrawn: int = 0
-    records_pending_removal: int = 0
-    transient_unavailable_sources: int = 0
-    errors: list[str] = field(default_factory=list)
-    # Telemetry only: files replayed with every chunk byte-unchanged, and the
-    # milliseconds spent per stage (read, parse, compare, classify, write).
-    # Neither value changes any import decision.
-    unchanged_replays: int = 0
-    stage_ms: dict[str, float] = field(default_factory=dict)
-
-    def add_stage_ms(self, stage: str, elapsed_ms: float) -> None:
-        self.stage_ms[stage] = self.stage_ms.get(stage, 0.0) + elapsed_ms
-
-    @property
-    def changed_records(self) -> int:
-        return (
-            self.records_imported
-            + self.records_updated
-            + self.records_withdrawn
-        )
-
-
-@dataclass(frozen=True)
-class NativeReconciliation:
-    """Identity and timing evidence for one native-mirror observation pass."""
-
-    epoch_id: str
-    observed_at: datetime
-    minimum_epoch_separation: timedelta = DEFAULT_MIRROR_EPOCH_SEPARATION
-    positive_removed_paths: tuple[Path, ...] = ()
-
-    def __post_init__(self) -> None:
-        if not self.epoch_id.strip():
-            raise ValueError('native reconciliation epoch id must not be empty')
-        if self.observed_at.tzinfo is None:
-            raise ValueError('native reconciliation observed_at must be timezone-aware')
-        if self.minimum_epoch_separation.total_seconds() < 0:
-            raise ValueError('native reconciliation separation must not be negative')
 
 
 def native_mirror_record_ids(

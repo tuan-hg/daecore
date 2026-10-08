@@ -4,25 +4,22 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from daecore.memory.canonical.mirror_evidence import MirrorObservation, observe_mirror_presence
+from daecore.memory.native_import.contracts import (
+    NativeImportReport,
+    NativeMemorySource,
+    NativeReconciliation,
+)
 from daecore.memory.records.schema import MemoryEvent, MemoryEventType, MemoryRecord
 from daecore.memory.store import MemoryStore
 
-if TYPE_CHECKING:
-    from daecore.memory.native_import import (
-        NativeImportReport,
-        NativeMemorySource,
-        NativeReconciliation,
-    )
-
 
 def _new_reconciliation(config: Any) -> NativeReconciliation:
-    import daecore.memory.native_import as _pkg
     live_reindex = getattr(config, 'live_reindex', None)
     quiet_ms = int(getattr(live_reindex, 'quiet_window_ms', 10_000))
-    return _pkg.NativeReconciliation(
+    return NativeReconciliation(
         epoch_id=f'native-sync:{uuid.uuid4().hex}',
         observed_at=datetime.now(tz=UTC),
         minimum_epoch_separation=timedelta(milliseconds=max(0, quiet_ms)),

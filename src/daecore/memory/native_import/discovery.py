@@ -5,10 +5,14 @@ import os
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 from daecore.memory import consent as _consent
 from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
+from daecore.memory.native_import.contracts import (
+    NativeMemoryFile,
+    NativeMemorySource,
+)
 from daecore.memory.native_providers import (
     NATIVE_MEMORY_PROVIDERS,
     SOURCE_CLAUDE,
@@ -18,12 +22,6 @@ from daecore.memory.native_providers import (
     validate_provider_identity,
 )
 from daecore.workspace.identity import root_key
-
-if TYPE_CHECKING:
-    from daecore.memory.native_import import (
-        NativeMemoryFile,
-        NativeMemorySource,
-    )
 
 _SKIP_DIR_NAMES = {'.git', 'rollout_summaries', 'skills', 'extensions', '__pycache__'}
 _TEXT_SUFFIXES = {'.md', '.txt', '.json', '.jsonl'}
@@ -58,8 +56,6 @@ def select_consented_native_memory_sources(
     include_all_consent: bool,
 ) -> list[NativeMemorySource]:
     """Select enabled sources from one already-completed discovery pass."""
-    import daecore.memory.native_import as _pkg
-
     by_key: dict[str, list[NativeMemorySource]] = {}
     for source in discovered:
         by_key.setdefault(source.consent_key, []).append(source)
@@ -113,7 +109,7 @@ def select_consented_native_memory_sources(
         for source_path in source_paths:
             if _route_path_key(source_path) in live_path_keys:
                 continue
-            out.append(_pkg.NativeMemorySource(
+            out.append(NativeMemorySource(
                 kind=kind,
                 path=Path(str(source_path)),
                 files=(),
@@ -140,8 +136,6 @@ def consented_native_memory_routes() -> list[NativeMemorySource]:
     expensive. These intentionally file-empty descriptors must be refreshed
     immediately before import.
     """
-    import daecore.memory.native_import as _pkg
-
     routes: list[NativeMemorySource] = []
     for consent_key, entry in sorted(_consent.consent_state().items()):
         if entry.get('enabled') is not True:
@@ -162,7 +156,7 @@ def consented_native_memory_routes() -> list[NativeMemorySource]:
                 readable = path.is_dir()
             except OSError:
                 readable = False
-            routes.append(_pkg.NativeMemorySource(
+            routes.append(NativeMemorySource(
                 kind=kind,
                 path=path,
                 files=(),
@@ -211,7 +205,6 @@ def _discover_claude_sources(
     include_empty: bool,
     registry: object | None = None,
 ) -> list[NativeMemorySource]:
-    import daecore.memory.native_import as _pkg
     projects_root = root / '.claude' / 'projects'
     if not projects_root.is_dir():
         return []
@@ -272,7 +265,7 @@ def _discover_claude_sources(
                 if persisted is not None
                 else proposed_segment
             )
-            sources.append(_pkg.NativeMemorySource(
+            sources.append(NativeMemorySource(
                 kind=SOURCE_CLAUDE,
                 path=memory_dir,
                 files=tuple(files),
@@ -289,7 +282,6 @@ def _discover_claude_sources(
 
 
 def _discover_codex_source(root: Path, *, include_empty: bool) -> NativeMemorySource | None:
-    import daecore.memory.native_import as _pkg
     override = os.environ.get('CODEX_HOME')
     codex_home = Path(override).expanduser() if override else root / '.codex'
     memory_dir = codex_home / 'memories'
@@ -304,7 +296,7 @@ def _discover_codex_source(root: Path, *, include_empty: bool) -> NativeMemorySo
     ) = _scan_importable_files(memory_dir, SOURCE_CODEX)
     if not files and not include_empty:
         return None
-    return _pkg.NativeMemorySource(
+    return NativeMemorySource(
         kind=SOURCE_CODEX,
         path=memory_dir,
         files=tuple(files),
@@ -331,7 +323,6 @@ def _scan_importable_files(
     memory_dir: Path,
     kind: str,
 ) -> tuple[list[NativeMemoryFile], bool, bool, bool, tuple[Path, ...]]:
-    import daecore.memory.native_import as _pkg
     root = _safe_resolve(memory_dir)
     if root is None:
         return [], False, False, False, ()
@@ -389,7 +380,7 @@ def _scan_importable_files(
             complete = False
             blocked_files.append(resolved)
             continue
-        items.append(_pkg.NativeMemoryFile(
+        items.append(NativeMemoryFile(
             path=resolved,
             basename=resolved.name,
             prefix=mapped[0],

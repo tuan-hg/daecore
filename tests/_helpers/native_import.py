@@ -100,12 +100,15 @@ def _parse_every_chunk_as(monkeypatch, content: str) -> None:
     importer's own refusal of one is reached through a real import.
     """
     chunk_type = native_import.NativeMemoryChunk
+    construct = chunk_type.__init__
     chunk_hash = 'sha256:' + hashlib.sha256(content.encode('utf-8')).hexdigest()
-    monkeypatch.setattr(
-        native_import,
-        'NativeMemoryChunk',
-        lambda **fields: chunk_type(**{**fields, 'content': content, 'chunk_hash': chunk_hash, 'header_length': 0}),
-    )
+
+    def with_content(self, **fields):
+        construct(self, **{**fields, 'content': content, 'chunk_hash': chunk_hash, 'header_length': 0})
+
+    # Patch the published constructor itself, so every importer of the class
+    # observes the injected result without depending on where it was bound.
+    monkeypatch.setattr(chunk_type, '__init__', with_content)
 
 
 def _import_native_file(root: Path, monkeypatch, text: str):

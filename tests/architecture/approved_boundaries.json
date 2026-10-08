@@ -79,12 +79,6 @@
           "daecore.memory.store"
         ],
         [
-          "daecore.memory.native_import",
-          "daecore.memory.native_import.discovery",
-          "daecore.memory.native_import.mapping",
-          "daecore.memory.native_import.reconcile"
-        ],
-        [
           "daecore.memory.records.citations",
           "daecore.memory.records.coordinates",
           "daecore.memory.records.lifecycle",

@@ -14,6 +14,12 @@ from daecore.chunking.structural import validate_header_length
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.memory.consent import utc_timestamp
 from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
+from daecore.memory.native_import.contracts import (
+    NativeImportReport,
+    NativeMemoryChunk,
+    NativeMemoryFile,
+    NativeMemorySource,
+)
 from daecore.memory.records.coordinates import (
     ContentType,
     Origin,
@@ -42,12 +48,6 @@ from daecore.memory.store import MemoryStore
 if TYPE_CHECKING:
     from daecore.documents.outline import DocumentOutline
     from daecore.inference.roles.classifier import FacetClassifier
-    from daecore.memory.native_import import (
-        NativeImportReport,
-        NativeMemoryChunk,
-        NativeMemoryFile,
-        NativeMemorySource,
-    )
 
 
 # Mirrored memory chunks are read back as recall excerpts, so each one opens
@@ -182,7 +182,6 @@ def _parse_native_chunks(
     *,
     content_hash: str,
 ) -> list[NativeMemoryChunk]:
-    import daecore.memory.native_import as _pkg
     try:
         from daecore.parsers.auto import parse_auto_outcome
         outcome = parse_auto_outcome(
@@ -227,7 +226,7 @@ def _parse_native_chunks(
         leading = len(raw_content) - len(raw_content.lstrip())
         frame = validate_header_length(raw_content, raw_chunk.get('header_length', 0))
         header_length = min(max(frame - leading, 0), len(chunk_content))
-        chunks.append(_pkg.NativeMemoryChunk(
+        chunks.append(NativeMemoryChunk(
             content=chunk_content,
             index=index,
             count=count,
@@ -245,8 +244,7 @@ def _parse_native_chunks(
 
 
 def _native_chunk_from_content(content: str, *, index: int, count: int) -> NativeMemoryChunk:
-    import daecore.memory.native_import as _pkg
-    return _pkg.NativeMemoryChunk(
+    return NativeMemoryChunk(
         content=content,
         index=index,
         count=count,
