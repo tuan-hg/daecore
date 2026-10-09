@@ -6,7 +6,7 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -18,6 +18,7 @@ from daecore.admission.discovery import (
     DiscoveryInventory,
     ExcludedPath,
 )
+from daecore.admission.report_codec import report_from_payload, report_to_payload
 from daecore.config import SourceConfig
 from daecore.parsers.auto import parse_auto_outcome
 from daecore.paths import home
@@ -125,7 +126,7 @@ def test_unavailable_root_is_an_explicit_frozen_exclusion(tmp_path, install_work
         frozen.cleanup()
 
 
-def test_admission_report_payload_round_trips_content_free_evidence(tmp_path: Path):
+def test_admission_codec_round_trips_content_free_refresh_evidence(tmp_path: Path):
     inventory = DiscoveryInventory(
         candidates=(CandidateFingerprint("docs/guide.md", "a" * 64),),
         ignore_sha256="b" * 64,
@@ -153,8 +154,8 @@ def test_admission_report_payload_round_trips_content_free_evidence(tmp_path: Pa
         student_error=None,
     )
 
-    payload = refresh_snapshot._admission_payload(report)
-    restored = refresh_snapshot._admission_from_payload(payload, root=tmp_path)
+    payload = report_to_payload(report)
+    restored = report_from_payload(payload, root=tmp_path)
 
     assert restored is not None
     assert restored.root == tmp_path
@@ -233,16 +234,16 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
         "schema_version": refresh_snapshot._SCHEMA_VERSION,
         "embedder_model": "test-embedder",
         "authority": authority_path.read_text(encoding="utf-8"),
-        "registry": refresh_snapshot._registry_payload(registry),
+        "registry": asdict(registry),
         "workspaces": [{
             "workspace_id": "ws-a",
             "root_path": str(workspace),
             "policy_hash": policy_hash,
             "sources": sources_to_manifest_data((source,)),
-            "discovery_inventory": refresh_snapshot._admission_payload(report)[
+            "discovery_inventory": report_to_payload(report)[
                 "discovery_inventory"
             ],
-            "admission_report": refresh_snapshot._admission_payload(report),
+            "admission_report": report_to_payload(report),
             "snapshot_dir": snapshot_dir,
             "snapshot": exported,
         }],

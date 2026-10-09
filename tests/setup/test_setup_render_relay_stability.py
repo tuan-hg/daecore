@@ -12,6 +12,7 @@ at the STABLE, version-independent ``daecore.paths.relay_script_path()``
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -25,8 +26,10 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from daecore.daemon import runtime  # noqa: E402
 from daecore.paths import relay_script_path  # noqa: E402
 from daecore.setup import render as render_mod  # noqa: E402
+from tests.setup._rendering import interpreter_layout  # noqa: E402
 
 
 class RendererEmitsStablePathTests:
@@ -40,9 +43,10 @@ class RendererEmitsStablePathTests:
             tmp_path / 'runtime' / 'daecore-0.1.0+src82df21a3' / 'Lib'
             / 'site-packages' / 'daecore' / 'relay.py'
         )
-        monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: versioned_relay)
+        monkeypatch.setattr(runtime, 'selected_relay_source', lambda: Path(versioned_relay))
 
-        _command, args = render_mod._mcp_invocation('ignored')
+        params = render_mod.build_render_params(daecore_version='test')
+        args = json.loads(params.mcp_json_args)
 
         assert args == [str(relay_script_path())]
         rendered_arg = args[0].replace('\\', '/')
@@ -57,37 +61,31 @@ class RendererEmitsStablePathTests:
         `_daecore_entry.py`), the seed's own script -- which re-resolves
         `runtime/current` on every future invocation -- must win over the
         plain venv-relative lookup."""
-        monkeypatch.setattr(render_mod.sys, 'platform', 'win32')
+        interpreter_layout(monkeypatch, tmp_path, platform='win32')
         seed_venv = tmp_path / 'pipx' / 'venvs' / 'daecore'
         seed_scripts = seed_venv / 'Scripts'
         seed_scripts.mkdir(parents=True)
         seed_daecore = seed_scripts / 'daecore.exe'
         seed_daecore.write_text('', encoding='utf-8')
         monkeypatch.setenv('DAECORE_SEED_VENV', str(seed_venv))
-        # The plain venv-relative resolver must NOT win once a seed is known --
-        # stub it to the versioned runtime's own script to prove the seed wins.
-        monkeypatch.setattr(
-            render_mod, '_console_script',
-            lambda name: str(tmp_path / 'runtime' / 'daecore-0.2.0' / 'Scripts' / f'{name}.exe'),
-        )
+        versioned = Path(render_mod.sys.executable).with_name('daecore.exe')
+        versioned.touch()
 
-        command = render_mod._daecore_cli_command()
+        command = render_mod.build_render_params(daecore_version='test').daecore_command
 
         assert command == str(seed_daecore)
         assert 'runtime' not in Path(command).parts
 
-    def test_daecore_cli_falls_back_without_seed_venv(self, monkeypatch, tmp_path):
+    def test_daecore_cli_falls_back_without_seed_venv(self, monkeypatch, tmp_path, relay_renderer):
         """No `DAECORE_SEED_VENV` (before first managed update; dev/editable
         runs) -- the existing venv-relative behavior is unchanged."""
         monkeypatch.delenv('DAECORE_SEED_VENV', raising=False)
         monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
-        fallback = (tmp_path / 'daecore.exe').as_posix()
-        monkeypatch.setattr(
-            render_mod, '_console_script',
-            lambda name: fallback if name == 'daecore' else None,
-        )
+        name = 'daecore.exe' if render_mod.sys.platform == 'win32' else 'daecore'
+        fallback = Path(render_mod.sys.executable).with_name(name)
+        fallback.touch()
 
-        assert render_mod._daecore_cli_command() == fallback
+        assert render_mod.build_render_params(daecore_version='test').daecore_command == str(fallback)
 
 
 class SetupCliProvisionsStableRelayEndToEndTests:
@@ -151,30 +149,12 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         monkeypatch.chdir(tmp_path)
         return codex_home
 
-    def _force_relay_branch(self, monkeypatch, tmp_path) -> None:
-        """Make `_mcp_invocation` resolve the relay branch deterministically,
-        regardless of whether this test process happens to be a venv with a
-        resolvable base interpreter -- mirrors
-        `test_mcp_invocation_arg_is_the_stable_relay_path` above. Without
-        this, codex's rendered config might fall back to the console-script
-        launcher in some test environments, which never references the
-        relay and would make the guard this test targets a no-op."""
-        fake_relay_source = tmp_path / 'fake-relay' / 'mcp_relay.py'
-        fake_relay_source.parent.mkdir(parents=True)
-        fake_relay_source.write_text('# fake relay\n', encoding='utf-8')
-        base_python = tmp_path / 'pythonw.exe'
-        base_python.touch()
-        monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: str(fake_relay_source))
-        monkeypatch.setattr(
-            render_mod, '_base_python_executable',
-            lambda: str(base_python),
-        )
 
     def test_provision_failure_with_codex_enabled_fails_the_run(self, monkeypatch, tmp_path, capsys):
         from daecore.setup import cli
 
         codex_home = self._wire_fake_home(monkeypatch, tmp_path)
-        self._force_relay_branch(monkeypatch, tmp_path)
+        interpreter_layout(monkeypatch, tmp_path)
         from daecore.daemon import runtime
 
         def _refuse(**_kw):
@@ -200,7 +180,7 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         from daecore.setup import cli
 
         codex_home = self._wire_fake_home(monkeypatch, tmp_path)
-        self._force_relay_branch(monkeypatch, tmp_path)
+        interpreter_layout(monkeypatch, tmp_path)
 
         rc = cli.main(['--host', 'codex', '--yes'])
 

@@ -135,7 +135,7 @@ def test_setup_refusal_uses_the_designed_error_frame(monkeypatch, capsys):
     def _refuse(_options, **_kwargs):
         raise ValueError('editable runtime requires an explicit override')
 
-    monkeypatch.setattr(cli, '_run', _refuse)
+    monkeypatch.setattr(cli, 'resolve_setup_plan', _refuse)
 
     code = cli.main(['--check', '--host', 'claude'])
 
@@ -400,37 +400,35 @@ def test_invalid_utf8_in_a_selected_host_is_a_failed_preflight(wired, capsys):
     assert not wired.codex_config.exists()
 
 
-def test_only_install_rebuild_may_apply_setup_behind_completed_uninstall(monkeypatch):
+def test_only_install_rebuild_may_apply_setup_behind_completed_uninstall(monkeypatch, tmp_path):
     from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
+    from daecore.setup.execute import ApplyReport
 
     recovery = RecoveryResult(
-        RecoveryStatus.UNINSTALLED,
-        False,
-        'system was uninstalled',
-        disposition='uninstalled',
+        RecoveryStatus.UNINSTALLED, False, 'system was uninstalled', disposition='uninstalled',
     )
     monkeypatch.setattr(
-        'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
-        lambda: recovery,
+        'daecore.daemon.uninstall_transaction.recover_uninstall_transaction', lambda: recovery,
     )
-    released: list[bool] = []
+    released = []
     lease = SimpleNamespace(release=lambda: released.append(True))
     monkeypatch.setattr(
         'daecore.lifecycle_gate.acquire_host_config_lease',
         lambda **_kwargs: SimpleNamespace(lease=lease, decision=None),
     )
-    applied: list[object] = []
-    monkeypatch.setattr(
-        cli, '_apply_setup_plan_locked',
-        lambda plan, **_kwargs: applied.append(plan) or 0,
+    applied = []
+    monkeypatch.setattr(cli, 'apply_plans', lambda plans, **_kw: applied.append(plans) or ApplyReport())
+    plan = cli.ResolvedSetupPlan(
+        options=_options(), host_plans=(),
+        relay=cli.StableRelayPlan(
+            source=None, destination=tmp_path / 'relay.py', needs_write=False, applicable=False,
+        ),
     )
-    plan = SimpleNamespace(options=SimpleNamespace())
 
     assert cli.apply_setup_plan(plan) == 1
     assert applied == []
-
     assert cli.apply_setup_plan(plan, allow_completed_uninstall=True) == 0
-    assert applied == [plan]
+    assert applied == [[]]
     assert released == [True]
 
 
@@ -443,7 +441,7 @@ def test_unusable_host_interpreter_refuses_before_writing_configuration(wired, t
     scripts.mkdir(parents=True)
     (scripts / 'python.exe').touch()
     (scripts / 'pythonw.exe').touch()
-    monkeypatch.setattr(sys, 'executable', str(scripts / 'python.exe'))
+    monkeypatch.setattr(render_mod.sys, 'executable', str(scripts / 'python.exe'))
 
     assert cli.main(['--host', 'codex', '--yes']) == 1
     assert 'repair the venv base interpreter' in capsys.readouterr().err
@@ -457,7 +455,9 @@ def test_mcp_registration_depends_on_the_stable_relay(wired, monkeypatch):
     relay_source = wired.home / 'fake-relay' / 'mcp_relay.py'
     relay_source.parent.mkdir(parents=True)
     relay_source.write_text('# fake relay\n', encoding='utf-8')
-    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: str(relay_source))
+    from daecore.daemon import runtime
+
+    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: relay_source)
 
     resolved = cli.resolve_setup_plan(_options(hosts=('claude',)), connected=True)
 
@@ -594,7 +594,7 @@ def test_plan_file_selection_drives_the_apply(wired, tmp_path):
 # === Interactive picker ===
 
 
-def test_interactive_picker_offers_one_user_scope_group(monkeypatch, capsys):
+def test_interactive_picker_offers_one_user_scope_group(wired, monkeypatch, capsys):
     captured: dict[str, object] = {}
 
     class Separator:
@@ -618,7 +618,10 @@ def test_interactive_picker_offers_one_user_scope_group(monkeypatch, capsys):
         host: SimpleNamespace(detected=host == 'codex') for host in HOST_KEYS
     }
 
-    selected = cli._interactive_pick(signals)
+    monkeypatch.setattr(cli, 'detect_all', lambda: signals)
+    plan = cli.resolve_setup_plan(_options(interactive=True))
+    assert isinstance(plan, cli.ResolvedSetupPlan)
+    selected = {host.host: host.enabled for host in plan.host_plans}
 
     assert selected == {'claude': False, 'cursor': False, 'codex': True, 'copilot': False}
     assert captured['message'] == 'Select hosts to set up:'
@@ -635,7 +638,7 @@ def test_interactive_picker_offers_one_user_scope_group(monkeypatch, capsys):
     capsys.readouterr()
 
 
-def test_connected_picker_does_not_repeat_the_command_header(monkeypatch, capsys):
+def test_connected_picker_does_not_repeat_the_command_header(wired, monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, 'questionary', SimpleNamespace(
         Separator=lambda title: SimpleNamespace(title=title),
         Choice=lambda title, **kwargs: SimpleNamespace(title=title, **kwargs),
@@ -643,7 +646,10 @@ def test_connected_picker_does_not_repeat_the_command_header(monkeypatch, capsys
     ))
     signals = {host: SimpleNamespace(detected=False) for host in HOST_KEYS}
 
-    cli._interactive_pick(signals, connected=True)
+    monkeypatch.setattr(cli, 'detect_all', lambda: signals)
+    plan = cli.resolve_setup_plan(_options(interactive=True), connected=True)
+    assert isinstance(plan, cli.ResolvedSetupPlan)
+    assert not any(host.enabled for host in plan.host_plans)
 
     assert 'daecore setup' not in capsys.readouterr().err
 
@@ -652,7 +658,6 @@ def test_connected_picker_does_not_repeat_the_command_header(monkeypatch, capsys
 
 
 def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, capsys):
-    from daecore import term
     from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
 
     recovery = RecoveryResult(
@@ -675,8 +680,7 @@ def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, cap
 
     monkeypatch.setattr(cli, 'apply_setup_plan', apply_setup_plan)
 
-    with term.lifecycle('daecore setup') as flow:
-        rc = cli._run(SimpleNamespace(check=False), flow=flow)
+    rc = cli.main(['--host', 'codex', '--yes'])
 
     rendered = capsys.readouterr().out
     assert rc == 0
@@ -688,7 +692,6 @@ def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, cap
 def test_previously_completed_rollback_does_not_print_an_applied_receipt(
     monkeypatch, capsys,
 ):
-    from daecore import term
     from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
 
     recovery = RecoveryResult(
@@ -708,43 +711,51 @@ def test_previously_completed_rollback_does_not_print_an_applied_receipt(
     )
     monkeypatch.setattr(cli, 'apply_setup_plan', lambda *_a, **_kw: 0)
 
-    with term.lifecycle('daecore setup') as flow:
-        rc = cli._run(SimpleNamespace(check=False), flow=flow)
+    rc = cli.main(['--host', 'codex', '--yes'])
 
     assert rc == 0
     assert 'prior uninstall recovery applied' not in capsys.readouterr().out
 
 
-def test_cursor_node_advisory_fires_only_for_cursor_without_node(monkeypatch):
-    """The Cursor hook is the one surface needing a runtime interpreter, so
-    the missing-`node` gap is warned about instead of read back as a green
-    check — and never warned for hosts that deliver statically."""
-    cursor = SimpleNamespace(enabled=True, host='cursor')
-    claude = SimpleNamespace(enabled=True, host='claude')
+@pytest.mark.parametrize('selected,node,warning', [
+    (['claude'], None, False), (['claude', 'cursor'], None, True),
+    (['claude', 'cursor'], 'C:/tools/node.exe', False),
+])
+def test_cursor_node_advisory_fires_only_for_cursor_without_node(monkeypatch, capsys, selected, node, warning):
+    plans = [SimpleNamespace(enabled=True, host=host) for host in selected]
+    monkeypatch.setattr(cli, 'resolve_setup_plan', lambda *_a, **_kw: SimpleNamespace(
+        host_plans=plans, has_actions=False,
+    ))
+    monkeypatch.setattr(cli, 'apply_setup_plan', lambda *_a, **_kw: 0)
+    monkeypatch.setattr('shutil.which', lambda _name: node)
 
-    monkeypatch.setattr('shutil.which', lambda _name: None)
-    assert cli._cursor_node_advisory([claude]) is None
-    advisory = cli._cursor_node_advisory([claude, cursor])
-    assert advisory is not None and 'node' in advisory
-
-    monkeypatch.setattr('shutil.which', lambda _name: 'C:/tools/node.exe')
-    assert cli._cursor_node_advisory([claude, cursor]) is None
+    assert cli.main(['--host', 'detected', '--yes']) == 0
+    output = capsys.readouterr().out
+    assert ('cursor hook runtime' in output) is warning
+    if warning:
+        assert "'node' was not found on PATH" in output
 
 
-def test_host_sandbox_notes_name_the_sandbox_of_a_selected_host_on_its_platform():
-    """Codex's Windows sandbox reaches the daemon through a grant the
-    operator never made, so setup says how that grant will be reported —
-    only for a selected Codex, and only on the platform the sandbox exists."""
-    codex = SimpleNamespace(enabled=True, host='codex')
-    claude = SimpleNamespace(enabled=True, host='claude')
-    skipped_codex = SimpleNamespace(enabled=False, host='codex')
+@pytest.mark.parametrize('platform,selected,enabled,expected', [
+    ('nt', ['claude'], True, False), ('nt', ['codex'], False, False),
+    ('posix', ['claude', 'codex'], True, False), ('nt', ['claude', 'codex'], True, True),
+])
+def test_host_sandbox_notes_name_the_sandbox_of_a_selected_host_on_its_platform(
+    monkeypatch, capsys, platform, selected, enabled, expected,
+):
+    from daecore.setup import hosts
 
-    assert cli._host_sandbox_notes([claude], platform='nt') == []
-    assert cli._host_sandbox_notes([skipped_codex], platform='nt') == []
-    assert cli._host_sandbox_notes([claude, codex], platform='posix') == []
+    host_sandboxes = hosts.host_sandboxes
+    monkeypatch.setattr(hosts, 'host_sandboxes', lambda names, **_kw: host_sandboxes(names, platform=platform))
+    monkeypatch.setattr(cli, 'resolve_setup_plan', lambda *_a, **_kw: SimpleNamespace(
+        host_plans=[SimpleNamespace(enabled=enabled, host=host) for host in selected], has_actions=False,
+    ))
+    monkeypatch.setattr(cli, 'apply_setup_plan', lambda *_a, **_kw: 0)
 
-    (note,) = cli._host_sandbox_notes([claude, codex], platform='nt')
-    assert note[0] == 'codex sandbox'
-    assert 'CodexSandboxUsers' in note[1]
-    assert 'Codex sandbox' in note[1]
-    assert 'not as exposure' in note[1]
+    assert cli.main(['--host', 'detected', '--yes']) == 0
+    output = capsys.readouterr().out
+    assert ('codex sandbox' in output) is expected
+    if expected:
+        assert 'CodexSandboxUsers' in output
+        assert 'Codex sandbox' in output
+        assert 'not as exposure' in output

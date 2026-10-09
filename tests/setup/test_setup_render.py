@@ -9,9 +9,11 @@ from pathlib import Path
 import pytest
 
 from daecore.agent_use.constitution import render_constitution
+from daecore.daemon import runtime
 from daecore.setup import render as render_mod
 from daecore.setup import template_root
 from daecore.setup.render import build_render_params, render
+from tests.setup._rendering import interpreter_layout
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -90,77 +92,44 @@ def test_render_leaves_unknown_placeholders_intact():
 
 
 def test_claude_mcp_config_uses_the_installed_console_script(monkeypatch, tmp_path):
-    """Rendered MCP config must not bake a source-checkout launcher path.
+    """A non-venv fallback renders the installed launcher and its complete env."""
+    interpreter = interpreter_layout(monkeypatch, tmp_path, platform='linux')
+    interpreter.base_prefix = interpreter.prefix
+    mcp_script = Path(interpreter.executable).with_name('daecore-mcp')
+    mcp_script.touch()
 
-    Forces the console-script fallback (non-venv install) by stubbing the
-    relay resolvers absent; the relay branch has its own test below.
-    """
-    monkeypatch.setattr(render_mod.sys, 'platform', 'linux')
-    mcp_script = (tmp_path / 'daecore-mcp.exe').as_posix()
-    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
-    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
-    monkeypatch.setattr(
-        render_mod, '_console_script',
-        lambda name: (
-            mcp_script if name == 'daecore-mcp'
-            else (tmp_path / f'{name}.exe').as_posix()
-        ),
-    )
-    rendered = render(
-        _load_claude_mcp_template(),
-        build_render_params(daecore_version='0.0.0-test'),
-    )
+    def missing_relay():
+        raise runtime.RuntimeCustodyError('missing relay')
 
+    monkeypatch.setattr(runtime, 'selected_relay_source', missing_relay)
+    rendered = render(_load_claude_mcp_template(), build_render_params(daecore_version='0.0.0-test'))
     value = json.loads(rendered)['patches'][0]['value']
     env = value['env']
-    assert value['command'] == mcp_script
+    assert value['command'] == mcp_script.as_posix()
     assert value['args'] == []
     assert env['DAECORE_DAEMON_PORT'] == '7424'
-    assert env['DAECORE_SPAWN_TIMEOUT'] == '60', (
-        'DAECORE_SPAWN_TIMEOUT must be present so users inherit the 60s default '
-        'rather than the 15s registry default that predates this fix'
-    )
+    assert env['DAECORE_SPAWN_TIMEOUT'] == '60'
     assert env['DAECORE_MCP_RATE_LIMIT_PER_MIN'] == '180'
     assert 'DAECORE_CONFIG' not in env
-    for retired in (
-        'DAECORE_EMBED_MODEL',
-        'DAECORE_RERANKER',
-        'DAECORE_LORA_ONNX_DIR',
-        'DAECORE_LORA_RERANKER_DIR',
-    ):
-        assert retired not in env, 'MCP host env must not carry a retired selector'
+    for retired in ('DAECORE_EMBED_MODEL', 'DAECORE_RERANKER',
+                    'DAECORE_LORA_ONNX_DIR', 'DAECORE_LORA_RERANKER_DIR'):
+        assert retired not in env
 
 
-def test_claude_mcp_template_renders_relay_and_daecore_cli(monkeypatch, tmp_path):
-    """With the relay resolvers active, the template must render the non-venv
-    relay command against the STABLE relay path plus the DAECORE_CLI env so
-    the relay can cold-start the daemon."""
+def test_claude_mcp_template_renders_relay_and_daecore_cli(monkeypatch, tmp_path, relay_renderer):
+    """A real venv layout renders a stable relay and the CLI's installed script."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
-    base = tmp_path / 'base'
-    base.mkdir()
-    (base / 'pythonw.exe').touch()
-    base_python = str(base / 'pythonw.exe')
-    versioned_relay = (tmp_path / 'mcp_relay.py').as_posix()
-    daecore_cli = (tmp_path / 'daecore.exe').as_posix()
-    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: base_python)
-    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: versioned_relay)
-    monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
-    monkeypatch.setattr(
-        render_mod, '_console_script',
-        lambda name: daecore_cli if name == 'daecore' else None,
-    )
-    rendered = render(
-        _load_claude_mcp_template(),
-        build_render_params(daecore_version='0.0.0-test'),
-    )
-
+    versioned_relay = tmp_path / 'mcp_relay.py'
+    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: versioned_relay)
+    name = 'daecore.exe' if render_mod.sys.platform == 'win32' else 'daecore'
+    daecore_cli = Path(render_mod.sys.executable).with_name(name)
+    daecore_cli.touch()
+    rendered = render(_load_claude_mcp_template(), build_render_params(daecore_version='0.0.0-test'))
     value = json.loads(rendered)['patches'][0]['value']
-    assert value['command'] == Path(base_python).as_posix()
+    assert value['command'] == relay_renderer.as_posix()
     assert value['args'] == [str(render_mod.relay_script_path())]
-    assert value['args'] != [versioned_relay], (
-        'must not bake the versioned-runtime relay path'
-    )
-    assert value['env']['DAECORE_CLI'] == daecore_cli
+    assert value['args'] != [str(versioned_relay)]
+    assert value['env']['DAECORE_CLI'] == daecore_cli.as_posix()
     assert 'DAECORE_CONFIG' not in value['env']
 
 
@@ -171,54 +140,32 @@ def test_claude_mcp_template_renders_relay_and_daecore_cli(monkeypatch, tmp_path
 # `test_setup_render_relay_stability.py`; only the fallbacks live here.
 
 
-def test_mcp_invocation_falls_back_to_console_script_without_base_python(
-    monkeypatch, tmp_path,
-):
-    """On a non-venv install (no base interpreter to escape to), the legacy
-    console-script path is correct -- there is no sweep to dodge."""
-    monkeypatch.setattr(render_mod.sys, 'platform', 'linux')
-    mcp_script = (tmp_path / 'daecore-mcp.exe').as_posix()
-    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
-    monkeypatch.setattr(
-        render_mod, '_resolve_relay_path',
-        lambda: (tmp_path / 'mcp_relay.py').as_posix(),
-    )
-    monkeypatch.setattr(
-        render_mod, '_console_script',
-        lambda name: mcp_script if name == 'daecore-mcp' else None,
-    )
+def test_mcp_invocation_falls_back_to_console_script_without_base_python(monkeypatch, tmp_path):
+    """An existing relay cannot require a base interpreter outside a non-venv."""
+    interpreter = interpreter_layout(monkeypatch, tmp_path, platform='linux')
+    interpreter.base_prefix = interpreter.prefix
+    mcp_script = Path(interpreter.executable).with_name('daecore-mcp')
+    mcp_script.touch()
+    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: tmp_path / 'relay.py')
 
-    command, args = render_mod._mcp_invocation('ignored')
+    params = build_render_params(daecore_version='test')
 
-    assert command == mcp_script
-    assert args == []
+    assert params.mcp_command == str(mcp_script)
+    assert json.loads(params.mcp_json_args) == []
 
 
 def test_mcp_invocation_falls_back_to_the_module_launcher(monkeypatch, tmp_path):
-    monkeypatch.setattr(render_mod.sys, 'platform', 'linux')
-    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
-    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
-    monkeypatch.setattr(render_mod, '_console_script', lambda _name: None)
+    interpreter = interpreter_layout(monkeypatch, tmp_path, platform='linux')
+    interpreter.base_prefix = interpreter.prefix
 
-    command, args = render_mod._mcp_invocation(str(tmp_path / 'python.exe'))
+    def missing_relay():
+        raise runtime.RuntimeCustodyError('missing relay')
 
-    assert command == str(tmp_path / 'python.exe')
-    assert args == ['-m', 'daecore.scripts.mcp_launcher']
+    monkeypatch.setattr(runtime, 'selected_relay_source', missing_relay)
+    params = build_render_params(daecore_version='test')
 
-
-def test_base_python_executable_none_when_not_venv(monkeypatch):
-    """No venv (base_prefix == prefix) means no sweep to escape -> None."""
-    monkeypatch.setattr(render_mod.sys, 'base_prefix', render_mod.sys.prefix)
-
-    assert render_mod._base_python_executable() is None
-
-
-def test_resolve_relay_path_finds_the_selected_relay():
-    path = render_mod._resolve_relay_path()
-
-    assert path is not None
-    assert path.replace('\\', '/').endswith('daecore/relay.py')
-    assert Path(path).is_file()
+    assert params.mcp_command == interpreter.executable
+    assert json.loads(params.mcp_json_args) == ['-m', 'daecore.scripts.mcp_launcher']
 
 
 def test_build_render_params_uses_base_pythonw_for_windows_mcp(monkeypatch, tmp_path):
@@ -232,11 +179,10 @@ def test_build_render_params_uses_base_pythonw_for_windows_mcp(monkeypatch, tmp_
     (base / 'python').touch()  # Also model the base when this Windows policy test runs on POSIX.
     (base / 'pythonw.exe').touch()
     (scripts.parent / 'pyvenv.cfg').write_text(f'home = {base}\n')
-    monkeypatch.setattr(render_mod.sys, 'platform', 'win32')
+    interpreter_layout(monkeypatch, tmp_path, platform='win32')
     monkeypatch.setattr(render_mod.sys, 'executable', str(scripts / 'python.exe'))
-    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
-    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: 'relay.py')
-    monkeypatch.setattr(render_mod, '_console_script', lambda _name: None)
+    monkeypatch.setattr(render_mod.sys, 'base_prefix', render_mod.sys.prefix)
+    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: tmp_path / 'relay.py')
 
     params = build_render_params(daecore_version='0.0.0-test')
 
@@ -255,11 +201,9 @@ def test_windows_host_configuration_refuses_interactive_fallbacks(monkeypatch, t
         (scripts.parent / 'pyvenv.cfg').write_text(f'home = {base}\n')
     if fault == 'missing-base-windowless':
         (base / 'python.exe').touch()
-    monkeypatch.setattr(render_mod.sys, 'platform', 'win32')
+    interpreter_layout(monkeypatch, tmp_path, platform='win32')
     monkeypatch.setattr(render_mod.sys, 'executable', str(scripts / 'python.exe'))
-    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
-    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
-    monkeypatch.setattr(render_mod, '_console_script', lambda _name: None)
+    monkeypatch.setattr(render_mod.sys, 'base_prefix', render_mod.sys.prefix)
 
     with pytest.raises(RuntimeError, match='repair'):
         build_render_params(daecore_version='0.0.0-test')

@@ -781,21 +781,23 @@ def _ambient_operation_authority():
         yield
 
 
-def test_interactive_install_closes_with_one_wordmark(monkeypatch, tmp_path):
+def test_interactive_install_closes_with_one_wordmark(monkeypatch, install_project):
     from daecore.setup import install
     from tests.cli.test_update_progress_composition import _InteractiveStream
 
     output = _InteractiveStream()
     monkeypatch.setattr(install.sys, "stdout", output)
 
-    def apply(opts, *, flow):
-        assert opts.project_root == tmp_path
+    def apply(plan, *, flow):
+        assert plan.options.project_root == install_project
         flow.finish("ready", detail="ready for agent sessions")
-        return 0
+        return SimpleNamespace(exit_code=0)
 
-    monkeypatch.setattr(install, "_run_install", apply)
+    monkeypatch.setattr(install, "apply_install", apply)
     opts = install_types.InstallOptions(
-        skip=frozenset(), yes=True, refresh_templates=False, project_root=tmp_path, host=(), commands=unreachable_install_commands()
+        skip=frozenset({'models', 'setup', 'refresh', 'doctor', 'absorb'}),
+        yes=True, refresh_templates=False, project_root=install_project, host=(),
+        commands=unreachable_install_commands(), allow_editable_runtime=True,
     )
     assert install.run_install(opts) == 0
     rendered = output.getvalue()

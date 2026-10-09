@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import importlib.resources as resources
+import json
 
 import pytest
 
 from daecore.setup.canonical_paths import (
     CANONICAL_SOURCE_PATHS_VERSION,
-    _parse_policy,
     load_canonical_source_paths,
 )
 
@@ -55,13 +55,16 @@ def test_canonical_source_paths_classifies_allowed_and_forbidden_paths() -> None
 
 
 @pytest.mark.parametrize('version', [2, '1', True, None])
-def test_canonical_source_paths_refuses_non_current_versions(version) -> None:
-    with pytest.raises(ValueError, match='unsupported version'):
-        _parse_policy({
-            'version': version,
-            'include': [],
-            'exclude_within_canonical': [],
-            'hard_never_index': [],
-            'extension_allowlist': [],
-            'single_file_allowlist': [],
-        })
+def test_canonical_source_paths_refuses_non_current_versions(version, tmp_path, monkeypatch):
+    resource = tmp_path / 'canonical_source_paths.json'
+    resource.write_text(json.dumps({
+        'version': version, 'include': [], 'exclude_within_canonical': [],
+        'hard_never_index': [], 'extension_allowlist': [], 'single_file_allowlist': [],
+    }), encoding='utf-8')
+    monkeypatch.setattr(resources, 'files', lambda _package: tmp_path)
+    load_canonical_source_paths.cache_clear()
+    try:
+        with pytest.raises(ValueError, match='unsupported version'):
+            load_canonical_source_paths()
+    finally:
+        load_canonical_source_paths.cache_clear()

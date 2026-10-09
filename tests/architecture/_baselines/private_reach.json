@@ -195,10 +195,6 @@
  "daecore.daemon.refresh_recovery": [
   "_verified_served_generation"
  ],
- "daecore.daemon.relocation_recovery": [
-  "_journal_bound_backups",
-  "_restore_backup_if_absent"
- ],
  "daecore.daemon.spawn_guard": [
   "_wait_for_successor_bind"
  ],
@@ -378,39 +374,8 @@
   "_active_worker_count",
   "_release_worker_slot"
  ],
- "daecore.setup.assurance_provider": [
-  "_plan_host_inventory"
- ],
- "daecore.setup.canonical_paths": [
-  "_parse_policy"
- ],
  "daecore.setup.cli": [
-  "_apply_setup_plan_locked",
-  "_cursor_node_advisory",
-  "_host_sandbox_notes",
-  "_interactive_pick",
-  "_print_apply_report",
-  "_run"
- ],
- "daecore.setup.install": [
-  "_run_install"
- ],
- "daecore.setup.refresh_snapshot": [
-  "_admission_from_payload",
-  "_admission_payload",
-  "_registry_payload"
- ],
- "daecore.setup.render": [
-  "_base_python_executable",
-  "_console_script",
-  "_daecore_cli_command",
-  "_mcp_invocation",
-  "_resolve_relay_path"
- ],
- "daecore.setup.uninstall": [
-  "_dangerous_root_reason",
-  "_is_fs_link",
-  "_remove_path"
+  "_print_apply_report"
  ],
  "daecore.status": [
   "_served_generation"

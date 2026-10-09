@@ -45,8 +45,7 @@ def user_env(tmp_path, monkeypatch, relay_renderer) -> dict[str, Path]:
     monkeypatch.setenv('COPILOT_HOME', str(copilot_home))
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'daecore-home'))
     # The relay fixture pins the base interpreter independently of this venv.
-    monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
-    monkeypatch.setattr(render_mod, '_console_script', lambda name: f'C:/bin/{name}.exe')
+    monkeypatch.setattr(render_mod.shutil, 'which', lambda name: f'C:/bin/{name}.exe')
     return {
         'home': home,
         'claude': claude_home,

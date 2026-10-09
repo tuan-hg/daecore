@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import types
@@ -436,7 +437,7 @@ def test_dangerous_root_refuses_ancestor_of_cwd(tmp_path, monkeypatch):
     nested_cwd.mkdir(parents=True)
     monkeypatch.chdir(nested_cwd)
 
-    reason = uninstall._dangerous_root_reason(target)
+    reason = uninstall.preflight_home_reduction(target)
 
     assert reason is not None
     assert 'current working directory' in reason
@@ -451,7 +452,7 @@ def test_dangerous_root_refuses_ancestor_of_home(tmp_path, monkeypatch):
     fake_home.mkdir(parents=True)
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: fake_home))
 
-    reason = uninstall._dangerous_root_reason(target)
+    reason = uninstall.preflight_home_reduction(target)
 
     assert reason is not None
     assert 'user home' in reason
@@ -575,7 +576,7 @@ def test_reduce_linked_projects_root_never_deletes_through_link(tmp_path):
     # Nothing behind the link is touched — not even the non-store child.
     assert (stray / 'precious.txt').exists()
     assert (external / 'default' / 'store.enc').exists()
-    assert uninstall._is_fs_link(home / 'projects')  # link itself preserved
+    assert os.path.islink(home / 'projects') or getattr(home / 'projects', 'is_junction', lambda: False)()  # link itself preserved
     # The refusal is loud, and the rest of the sweep still ran.
     assert any(r.status == 'skip' and 'link' in r.detail for r in reports)
     assert not (home / 'index.db').exists()
@@ -590,11 +591,12 @@ def test_reduce_linked_projects_child_removes_link_only(tmp_path):
     if not _make_link(link, external):
         pytest.skip('platform cannot create directory links')
 
-    uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
+    reports = uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
 
     # The stray link is swept as a LINK; the tree it pointed at is intact.
-    assert not link.exists() and not uninstall._is_fs_link(link)
+    assert not link.exists() and not os.path.lexists(link)
     assert (external / 'data.txt').exists()
+    assert any(r.item.target_path == link and r.status == 'removed' for r in reports)
     assert (home / 'projects' / 'default' / 'store.enc').exists()
 
 
@@ -612,23 +614,8 @@ def test_reduce_linked_store_child_is_preserved(tmp_path):
 
     uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
 
-    assert uninstall._is_fs_link(link)
+    assert (link.is_symlink() or getattr(link, 'is_junction', lambda: False)())
     assert (external / 'store.enc').exists()
-
-
-def test_remove_path_unlinks_dir_link_without_touching_target(tmp_path):
-    target = tmp_path / 'target'
-    target.mkdir()
-    (target / 'f.txt').write_text('x', encoding='utf-8')
-    link = tmp_path / 'link'
-    if not _make_link(link, target):
-        pytest.skip('platform cannot create directory links')
-
-    report = uninstall._remove_path(link, dry_run=False)
-
-    assert report.status == 'removed'
-    assert not link.exists() and not uninstall._is_fs_link(link)
-    assert (target / 'f.txt').exists()
 
 
 def test_purge_linked_store_removes_link_and_warns(tmp_path):
@@ -647,7 +634,7 @@ def test_purge_linked_store_removes_link_and_warns(tmp_path):
     reports = uninstall.remove_bundle_payload(home, dry_run=False)
 
     assert (external / 'store.enc').exists()
-    assert not uninstall._is_fs_link(link)
+    assert not os.path.lexists(link)
     assert any(
         r.status == 'warn' and 'remove them manually' in r.detail for r in reports
     )

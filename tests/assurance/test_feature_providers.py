@@ -530,12 +530,16 @@ def test_owned_hosts_is_a_marker_fact_shared_by_doctor_and_the_daemon(monkeypatc
         [plan("codex", MergeAction.STALE_REFRESH, retires=object())],
     ) == frozenset()
 
-    monkeypatch.setattr(assurance_provider, "_plan_host_inventory", lambda: plans)
-    assert assurance_provider.managed_host_sandboxes() == host_sandboxes(["claude", "codex"])
+    from daecore.setup import hosts
+    from daecore.setup import plan as host_planning
+
+    monkeypatch.setattr(hosts, "host_sandboxes", lambda names: host_sandboxes(names, platform="nt"))
+    monkeypatch.setattr(host_planning, "build_plan", lambda **_kwargs: plans)
+    assert assurance_provider.managed_host_sandboxes() == host_sandboxes(["claude", "codex"], platform="nt")
 
     monkeypatch.setattr(
-        assurance_provider, "_plan_host_inventory",
-        lambda: [plan("codex", MergeAction.CREATE)],
+        host_planning, "build_plan",
+        lambda **_kwargs: [plan("codex", MergeAction.CREATE)],
     )
     assert assurance_provider.managed_host_sandboxes() == ()
 

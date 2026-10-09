@@ -17,7 +17,7 @@ import pytest
 from daecore.setup.cli import (
     ResolvedSetupPlan,
     StableRelayPlan,
-    _apply_setup_plan_locked,
+    apply_setup_plan,
 )
 from daecore.setup.hosts import HOST_INTEGRATIONS, HOST_KEYS
 from daecore.setup.merge.types import MergeAction, MergePlan
@@ -76,7 +76,7 @@ def test_duplicate_target_plan_is_refused_before_first_write(tmp_path: Path) -> 
         ),
     )
 
-    assert _apply_setup_plan_locked(plan) == 1
+    assert apply_setup_plan(plan) == 1
     assert target.read_text(encoding='utf-8') == 'original'
 
 

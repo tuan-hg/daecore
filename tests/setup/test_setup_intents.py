@@ -17,8 +17,8 @@ def test_setup_materializes_optional_capability_defaults(tmp_path, monkeypatch, 
     monkeypatch.setenv("COPILOT_HOME", str(user_home / ".copilot"))
     monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
     monkeypatch.setattr(
-        render_mod,
-        "_console_script",
+        render_mod.shutil,
+        "which",
         lambda name: f"C:/bin/{name}.exe",
     )
 

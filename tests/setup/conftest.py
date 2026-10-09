@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import logging
-import os
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -12,19 +11,17 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.setup import render as render_mod
+from tests.setup._rendering import interpreter_layout
 
 
 @pytest.fixture
 def relay_renderer(tmp_path, monkeypatch):
     """A stable base interpreter for host rendering; no process is launched."""
-    from daecore.setup import render
+    from pathlib import Path
 
-    base = tmp_path / 'base-python'
-    base.mkdir()
-    executable = base / ('pythonw.exe' if os.name == 'nt' else 'python')
-    executable.touch()
-    monkeypatch.setattr(render, '_base_python_executable', lambda: str(executable))
-    return executable
+    runtime = interpreter_layout(monkeypatch, tmp_path)
+    base = Path(runtime.base_prefix)
+    return base / ('pythonw.exe' if runtime.platform == 'win32' else 'python')
 
 
 @pytest.fixture
@@ -46,8 +43,7 @@ def wired(tmp_path, monkeypatch, relay_renderer):
     monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
     monkeypatch.chdir(tmp_path)
     # The relay fixture pins the base interpreter; public CLI hooks stay stable.
-    monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
-    monkeypatch.setattr(render_mod, '_console_script', lambda name: f'C:/bin/{name}.exe')
+    monkeypatch.setattr(render_mod.shutil, 'which', lambda name: f'C:/bin/{name}.exe')
     return SimpleNamespace(
         home=home,
         codex=codex,

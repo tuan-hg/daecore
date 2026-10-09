@@ -16,7 +16,6 @@ from daecore.cli.relocate_commands import (
 from daecore.daemon.relocation_recovery import (
     HOME_RELOCATION_RECOVERY_ADAPTER as ADAPTER,
 )
-from daecore.daemon.relocation_recovery import _journal_bound_backups
 from daecore.operations.context import current_operation_context
 from daecore.operations.recovery_contracts import (
     OperationRecoveryError,
@@ -110,7 +109,9 @@ class HomeRelocationRecoveryTests:
             target=tmp_path / "target",
         )
 
-        assert _journal_bound_backups(source, _JOURNAL_ID) == [backup]
+        plan = ADAPTER.inspect(_relocation_identity_config(source), _request())
+        assert plan.disposition == "roll_back"
+        assert plan.artifact_sha256
 
     def test_rollback_restores_missing_files_and_keeps_marker_out(
         self,
@@ -151,38 +152,26 @@ class HomeRelocationRecoveryTests:
         interrupted_move,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from daecore.daemon import relocation_recovery
         from daecore.daemon.relocation_state import read_relocation_marker
 
-        config, source, _backup, target = interrupted_move
+        config, source, backup, target = interrupted_move
         plan = ADAPTER.inspect(config, _request())
-        real_restore = relocation_recovery._restore_backup_if_absent
-        restores: list[Path] = []
+        real_copy = shutil.copy2
+        restores = []
 
-        def observe_restore(backup: Path, restore_source: Path) -> None:
-            restores.append(backup)
-            assert restore_source == source
-            marker = read_relocation_marker(target)
-            assert marker is not None
-            assert marker.state == "residual"
-            real_restore(backup, restore_source)
+        def observe_copy(src, dest, *args, **kwargs):
+            if Path(src).is_relative_to(backup) and Path(dest).is_relative_to(source):
+                restores.append(Path(dest))
+                marker = read_relocation_marker(target)
+                assert marker is not None and marker.state == "residual"
+            return real_copy(src, dest, *args, **kwargs)
 
-        monkeypatch.setattr(
-            relocation_recovery,
-            "_restore_backup_if_absent",
-            observe_restore,
-        )
+        monkeypatch.setattr(shutil, "copy2", observe_copy)
+        ADAPTER.apply(config, plan, operation_context=current_operation_context())
 
-        ADAPTER.apply(
-            config,
-            plan,
-            operation_context=current_operation_context(),
-        )
+        assert restores == [source / "config.toml"]
+        assert (source / "config.toml").read_bytes() == (backup / "config.toml").read_bytes()
 
-        # The routed seam must actually fire: a de-routed bare-name call in
-        # recovery.py would still restore correctly but bypass this patch,
-        # leaving every assertion inside the wrapper unexecuted.
-        assert restores, "_restore_backup_if_absent patch was not reached"
 
     def test_recovery_preserves_extra_legacy_target_paths(
         self,
