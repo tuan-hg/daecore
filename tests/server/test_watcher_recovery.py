@@ -60,6 +60,7 @@ def test_only_a_later_publication_rearms_a_blocked_scope(watched_corpus, monkeyp
                                if 'scope blocked' in row.get('error', '')])
     initial_attempts = len(attempts)
     assert initial_attempts >= 3
+    assert 'resumes on its next change' in blocked[0]['error']
     assert 'daecore refresh' in blocked[0]['error']
     broken = False
 
@@ -88,6 +89,32 @@ def test_only_a_later_publication_rearms_a_blocked_scope(watched_corpus, monkeyp
     assert len(harness.receipts('watcher_unblocked')) == 1
     assert len(attempts) == initial_attempts + 1
     assert serving.watchers.snapshot()['corpus']['blocked_scopes'] == 0
+
+
+def test_a_change_after_the_cooldown_rearms_a_blocked_scope(watched_corpus, monkeypatch):
+    harness = watched_corpus
+    monkeypatch.setattr(watch_queues, 'BLOCKED_SCOPE_COOLDOWN_SECONDS', 0.0)
+    document = harness.root / 'docs' / 'guide.md'
+    document.write_text('# Guide\n', encoding='utf-8')
+    broken = True
+
+    def delta(_config, _path, **_kwargs):
+        if broken:
+            raise OSError('index is temporarily unreadable')
+        return {'action': 'modified', 'source_path': 'docs/guide.md',
+                'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
+
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
+    harness.emit(FileModifiedEvent(str(document)))
+    wait_for(lambda: [row for row in harness.receipts('error') if 'scope blocked' in row.get('error', '')])
+    broken = False
+    document.write_text('# Guide, repaired\n', encoding='utf-8')
+    harness.emit(FileModifiedEvent(str(document)))
+    wait_for(lambda: harness.receipts('watcher_recovered'))
+    assert [(row['scope'], row['recovery']) for row in harness.receipts('watcher_unblocked')] == [
+        ('ws-test', 'change-after-cooldown'),
+    ]
+    assert harness.serving.watchers.snapshot()['corpus']['blocked_scopes'] == 0
 
 
 @pytest.mark.parametrize('overflow', [False, True])

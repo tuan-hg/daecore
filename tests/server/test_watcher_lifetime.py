@@ -184,3 +184,107 @@ def test_unexpected_dispatcher_exit_retires_emitters_and_clears_reported_coverag
     assert harness.serving.watchers.snapshot()['corpus']['watch_count'] == 0
     assert all(not emitter.is_alive() for emitter in emitters)
     assert any('observer thread terminated' in row['error'] for row in harness.receipts('watcher_failed'))
+
+
+@pytest.mark.parametrize('failure', ['none', 'cleanup', 'start'])
+def test_a_stopped_corpus_observer_starts_again_without_a_restart(watched_corpus, monkeypatch, failure):
+    from daecore.server import workspace_lifecycle
+    from daecore.workspace.filesystem import inspect_root
+    from daecore.workspace.probes import RootProbePool
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.watching import wait_for
+
+    harness = watched_corpus
+    requests = []
+    queue_coverage = workspace_lifecycle.WorkspaceLifecycle.queue_coverage
+
+    def recorded(lifecycle):
+        requests.append(lifecycle)
+        queue_coverage(lifecycle)
+
+    def ticking(until):
+        def check():
+            # The daemon's maintenance tick, as often as the wait polls.
+            harness.serving.watchers.reconcile_corpus()
+            return until()
+        return check
+
+    monkeypatch.setattr(RootProbePool, 'poll', lambda _pool, entries, **_kwargs: [
+        (entry, inspect_root(entry.root_path, entry.root_identity)) for entry in entries])
+    monkeypatch.setattr(workspace_lifecycle.WorkspaceLifecycle, 'queue_coverage', recorded)
+    # The first ticks verify the workspace root and ask for coverage; after
+    # them, only the observer's death can ask again.
+    wait_for(ticking(lambda: requests and requests[0].verified_for_watching(load_registry().get('ws-test'))))
+    requested = len(requests)
+    original_start, original_stop = PollingObserver.start, PollingObserver.stop
+    calls = {'start': 0, 'cleanup': 0}
+
+    def start(observer):
+        calls['start'] += 1
+        if failure == 'start' and calls['start'] == 1:
+            raise RuntimeError('dispatcher start failed')
+        original_start(observer)
+
+    def stop(observer):
+        calls['cleanup'] += 1
+        if failure == 'cleanup' and calls['cleanup'] == 1:
+            raise OSError('observer cleanup interrupted')
+        original_stop(observer)
+
+    monkeypatch.setattr(PollingObserver, 'start', start)
+    monkeypatch.setattr(PollingObserver, 'stop', stop)
+    observer = harness.observers[0]
+    observer.stopped_event.set()
+    observer.event_queue.put_nowait(observer.stop_event)
+    observer.join(timeout=1)
+    wait_for(ticking(lambda: len(harness.receipts('watcher_started')) == 2), timeout=20)
+    assert len(requests) > requested, 'the stopped observer did not ask for coverage'
+    assert harness.observers[-1].is_alive()
+    assert harness.serving.watchers.snapshot()['corpus']['state'] == 'active'
+    # A stopped observer whose cleanup failed is retired before another starts.
+    assert not observer.emitters
+    failed = [row['error'] for row in harness.receipts('watcher_failed')]
+    assert failed[0] == 'observer thread terminated'
+    assert any('cleanup incomplete' in error for error in failed) is (failure == 'cleanup')
+    assert any('dispatcher start failed' in error for error in failed) is (failure == 'start')
+
+
+def test_each_restarted_corpus_observer_is_supervised_again(watched_corpus, monkeypatch):
+    from daecore.server import workspace_lifecycle
+    from daecore.workspace.filesystem import inspect_root
+    from daecore.workspace.probes import RootProbePool
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.watching import wait_for
+
+    harness = watched_corpus
+    lifecycles = []
+    queue_coverage = workspace_lifecycle.WorkspaceLifecycle.queue_coverage
+
+    def started():
+        return len(harness.receipts('watcher_started'))
+
+    def slow_to_return(lifecycle):
+        lifecycles.append(lifecycle)
+        before = started()
+        queue_coverage(lifecycle)
+        if threading.current_thread().name.startswith('daecore-watcher-supervisor'):
+            # The stopped observer's supervisor returns only after its replacement started.
+            wait_for(lambda: started() > before, timeout=15)
+
+    def ticking(until):
+        def check():
+            harness.serving.watchers.reconcile_corpus()
+            return until()
+        return check
+
+    monkeypatch.setattr(RootProbePool, 'poll', lambda _pool, entries, **_kwargs: [
+        (entry, inspect_root(entry.root_path, entry.root_identity)) for entry in entries])
+    monkeypatch.setattr(workspace_lifecycle.WorkspaceLifecycle, 'queue_coverage', slow_to_return)
+    wait_for(ticking(lambda: lifecycles and lifecycles[0].verified_for_watching(load_registry().get('ws-test'))))
+    for death in (1, 2):
+        observer = harness.observers[-1]
+        observer.stopped_event.set()
+        observer.event_queue.put_nowait(observer.stop_event)
+        observer.join(timeout=1)
+        wait_for(ticking(lambda death=death: started() == death + 1), timeout=20)
+        assert harness.observers[-1].is_alive()

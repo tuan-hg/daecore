@@ -196,9 +196,9 @@ def _queue_exhausted(
     attempts: int,
     reason: str,
     *,
-    required_action: str,
+    resumes: str,
 ) -> None:
-    """Persist a visible terminal receipt after bounded recovery attempts."""
+    """Persist a visible receipt after bounded recovery attempts, naming what resumes the scope."""
     # attempts == 0 means the work never got a recovery attempt at all — a
     # shutdown drain retained it (e.g. admission fenced while the daemon was
     # stopping); "blocked after 0 recovery attempts" would misread as a
@@ -215,21 +215,29 @@ def _queue_exhausted(
         'deleted': 0,
         'unchanged': 0,
         'chunk_count': 0,
-        'error': f'{detail}; run `{required_action}`',
+        'error': f'{detail}; {resumes}',
     })
 
 
 def _native_queue_exhausted(scope: str, attempts: int, reason: str) -> None:
     # Maintenance-fence refusals DEFER (never exhaust), so reaching here means
-    # the native sync itself failed repeatedly. Nothing outside this process
-    # can re-arm the in-memory queue, so the honest remedy is a daemon
-    # restart: startup reconciliation then resynchronizes the whole source.
+    # the native sync itself failed repeatedly, each time against a freshly
+    # read file list.
     _queue_exhausted(
         scope,
         attempts,
         reason,
-        required_action='daecore restart',
+        resumes='it resumes on its next change after a short cooldown or after the next full native-memory sync',
     )
+
+
+def _scope_rearmed(scope: str) -> None:
+    """A change after a blocked scope's cooldown re-armed its recovery."""
+    append_reindex_event({
+        'kind': 'watcher_unblocked',
+        'scope': scope,
+        'recovery': 'change-after-cooldown',
+    })
 
 
 def _on_corpus_queue_overflow(scope: str, dropped: int) -> None:

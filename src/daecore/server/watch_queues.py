@@ -20,6 +20,10 @@ CORPUS_CHANGE_QUEUE_LIMIT = 2048
 
 NATIVE_CHANGE_QUEUE_LIMIT = 256
 
+# How long a scope that exhausted its recovery attempts stays blocked before a
+# new change to it re-arms recovery.
+BLOCKED_SCOPE_COOLDOWN_SECONDS = 60.0
+
 
 class WatchQueues:
     """Own the corpus and native-memory change queues and the recovery of their scopes.
@@ -99,7 +103,10 @@ class WatchQueues:
             scope,
             attempts,
             reason,
-            required_action='daecore refresh',
+            resumes=(
+                'it resumes on its next change after a short cooldown or after the next '
+                'index publication, such as `daecore refresh`'
+            ),
         )
 
     def maybe_unblock_corpus_scope(self, queue, scope: str) -> None:
@@ -131,6 +138,29 @@ class WatchQueues:
                 'scope': scope,
                 'recovery': 'workspace-inventory-rescan',
             })
+
+    def _corpus_scope_rearmed(self, scope: str) -> None:
+        with self._change_queues_lock:
+            queue = self._corpus_queue
+            # The queue re-armed the scope itself, so a later publication has
+            # nothing to unblock, unless the scope has already blocked again.
+            if queue is None or scope not in queue.snapshot().blocked_scopes:
+                self._corpus_blocked_identities.pop(scope, None)
+        watch_events._scope_rearmed(scope)
+
+    def unblock_native_scopes(self) -> None:
+        """Re-arm every blocked native scope after a full native-memory sync completed."""
+        with self._change_queues_lock:
+            native_queue = self._native_queue
+        if native_queue is None:
+            return
+        for scope in native_queue.snapshot().blocked_scopes:
+            if native_queue.unblock_scope(scope):
+                watch_events.append_reindex_event({
+                    'kind': 'watcher_unblocked',
+                    'scope': scope,
+                    'recovery': 'native-full-sync',
+                })
 
     def unblock_recovered_scopes(self) -> None:
         """Re-arm every blocked corpus scope whose served generation has since changed."""
@@ -168,7 +198,9 @@ class WatchQueues:
                     on_overflow=watch_events._on_corpus_queue_overflow,
                     on_error=watch_events._queue_error,
                     on_exhausted=self._corpus_queue_exhausted,
+                    on_rearmed=self._corpus_scope_rearmed,
                     merge_scope_retry=watch_routing._merge_corpus_scope_retry,
+                    blocked_cooldown_seconds=BLOCKED_SCOPE_COOLDOWN_SECONDS,
                 )
                 self._corpus_queue = queue
             return queue
@@ -195,6 +227,8 @@ class WatchQueues:
                     on_overflow=watch_events._on_native_queue_overflow,
                     on_error=watch_events._queue_error,
                     on_exhausted=watch_events._native_queue_exhausted,
+                    on_rearmed=watch_events._scope_rearmed,
+                    blocked_cooldown_seconds=BLOCKED_SCOPE_COOLDOWN_SECONDS,
                 )
                 self._native_queue = queue
             return queue

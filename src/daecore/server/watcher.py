@@ -24,6 +24,7 @@ from pathlib import Path
 
 from daecore.config import Config
 from daecore.document_formats import ADMISSION_ELIGIBLE_SUFFIXES
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events, watch_routing
 from daecore.server.corpus_mutation import CorpusMutation
 from daecore.server.native_sync import NativeSync
@@ -31,6 +32,8 @@ from daecore.server.watch_queues import WatchQueues
 
 # Native-memory size refusals the health snapshot names; the rest are counted.
 _SKIPPED_SHOWN = 20
+# Seconds between retries of a stopped native observer's failed cleanup.
+_NATIVE_RETIRE_RETRY_SECONDS = 30.0
 
 
 class WatcherService:
@@ -54,8 +57,14 @@ class WatcherService:
         self._native_watcher_started_lock: threading.Lock = threading.Lock()
         self._native_watcher_watch_count: int = 0
         self._native_watcher_requested_watch_count: int = 0
+        # When a stopped native observer whose cleanup failed may be retired again.
+        self._native_retire_after = 0.0
         self._lifecycle_stopping: threading.Event = threading.Event()
-        self._native_sync = NativeSync(serving, self._lifecycle_stopping)
+        # A full native-memory sync covers every scope a failure blocked.
+        self._native_sync = NativeSync(
+            serving, self._lifecycle_stopping,
+            on_reconciled=lambda: self._watch_queues.unblock_native_scopes(),
+        )
         self._corpus_mutation = CorpusMutation(self, serving)
         self._watch_queues = WatchQueues(
             self, serving, stopping=self._lifecycle_stopping,
@@ -281,16 +290,14 @@ class WatcherService:
         route = self._matching_native_memory_source(config, path)
         if route is not None:
             try:
-                from daecore.memory.native_import import (
-                    is_importable_native_memory_file,
-                    refresh_native_memory_source,
-                )
+                from daecore.memory.native_import import is_importable_native_memory_file
+
                 if is_importable_native_memory_file(route.kind, path):
-                    source_group = (refresh_native_memory_source(route),)
+                    # The route's files are read again before every attempt.
                     native_queue = self._watch_queues.native_queue(config)
                     if native_queue is not None:
                         native_queue.enqueue(
-                            str(path), scope=str(route.path), payload=source_group,
+                            str(path), scope=str(route.path), payload=(route,),
                         )
                     return False
             except Exception:  # noqa: BLE001 - native routing is best-effort
@@ -587,6 +594,11 @@ class WatcherService:
             if self._lifecycle_stopping.is_set():
                 return False
             if not self._watcher_started:
+                stopped = self._watcher_observer
+                if stopped is not None:
+                    # A stopped observer whose cleanup failed refuses every
+                    # start; retire it first, or retry with the next pass.
+                    self._cleanup_failed_start('corpus', stopped)
                 self.start_corpus()
                 return self._watcher_started
             observer = self._watcher_observer
@@ -650,7 +662,8 @@ class WatcherService:
                 config = self._serving.config()
             except Exception:  # noqa: BLE001 - the next lifecycle tick retries
                 return
-            self._start_native_memory_watcher(config)
+            if self._retire_stopped_native_observer():
+                self._start_native_memory_watcher(config)
             return
         observer = self._native_watcher_observer
         handler = self._native_watcher_handler
@@ -692,6 +705,24 @@ class WatcherService:
             else:
                 watches[key] = watch
         self._native_watcher_watch_count = len(desired & set(watches))
+
+
+    def _retire_stopped_native_observer(self) -> bool:
+        """Whether no stopped native observer is left to refuse a start.
+
+        One whose cleanup failed is retired again, at most every 30 s: this runs
+        on the daemon's one-second tick, and a cleanup can wait 2 s.
+        """
+        with self._native_watcher_started_lock:
+            stopped = self._native_watcher_observer
+            if stopped is None or self._native_watcher_started:
+                return stopped is None
+            now = time.monotonic()
+            if now < self._native_retire_after:
+                return False
+            self._native_retire_after = now + _NATIVE_RETIRE_RETRY_SECONDS
+            self._cleanup_failed_start('native', stopped)
+            return self._native_watcher_observer is None
 
 
     def _startup_changed_paths(self, config: Config) -> watch_routing._StartupSweep:
@@ -848,8 +879,10 @@ class WatcherService:
                 'watch_count': len(scheduled),
                 'requested_watch_count': len(specs),
             })
+            # Each observer has its own supervisor: a stopped one's may still be
+            # returning when its replacement starts.
             self._serving.run_background(
-                'daecore-native-watcher-supervisor',
+                f'daecore-native-watcher-supervisor-{id(observer)}',
                 lambda: self._native_watcher_supervisor(observer),
             )
 
@@ -945,10 +978,9 @@ class WatcherService:
                 # An observer with no scheduled watches starts cleanly and observes
                 # nothing — indistinguishable from a healthy watcher unless the
                 # count is recorded.
-                print(
+                stderr_note(
                     "daecore live-reindex: no watch could be scheduled; "
-                    "live updates disabled this session",
-                    file=sys.stderr,
+                    "it is tried again automatically"
                 )
                 watch_events._append_watcher_failed('every watch failed to schedule')
                 return
@@ -956,10 +988,9 @@ class WatcherService:
             try:
                 observer.start()
             except Exception as e:  # noqa: BLE001 — every failed start is observable
-                print(
+                stderr_note(
                     f"daecore live-reindex: Observer.start failed ({e}); "
-                    "live updates disabled this session",
-                    file=sys.stderr,
+                    "it is tried again automatically"
                 )
                 watch_events._append_watcher_failed(str(e))
                 self._cleanup_failed_start('corpus', observer)
@@ -980,9 +1011,9 @@ class WatcherService:
             # discovered a returned root, and folding that transition into a new
             # baseline would lose the pending workspace catch-up.
             # Recovery marker for doctor's event-log view: a successful start clears
-            # any prior watcher_failed. The watcher does not self-restart after the
-            # observer thread dies, so a failure latches until the daemon restarts
-            # and re-enters this path.
+            # any prior watcher_failed. After a failed start or the observer
+            # thread's death, workspace coverage re-enters this path every 5 s
+            # until a start succeeds.
             watch_events.append_reindex_event({
                 'kind': 'watcher_started',
                 'pid': os.getpid(),
@@ -1006,8 +1037,10 @@ class WatcherService:
 
         try:
             with self._serving.request():
+                # Each observer has its own supervisor: a stopped one's may
+                # still be returning when its replacement starts.
                 self._serving.run_background(
-                    'daecore-watcher-supervisor',
+                    f'daecore-watcher-supervisor-{id(observer)}',
                     lambda: self._watcher_supervisor(observer),
                 )
                 # Replay edits/deletions made while no observer was registered,
@@ -1052,16 +1085,18 @@ class WatcherService:
                 return
         if self._lifecycle_stopping.is_set():
             return
-        print(
-            "daecore: live reindex watcher died; live updates paused. "
-            "Restart daecore-mcp to resume.",
-            file=sys.stderr,
-        )
+        stderr_note("daecore: live reindex watcher stopped; it starts again automatically")
         watch_events._append_watcher_failed('observer thread terminated')
         with self._watcher_started_lock:
             self._watcher_started = False
             self._cleanup_failed_start('corpus', observer)
             self._watcher_watch_count = 0
+        # Workspace coverage starts it again, retrying until it runs. Before
+        # the first maintenance tick there is no lifecycle yet; its first pass
+        # reconciles coverage anyway.
+        lifecycle = self._workspace_lifecycle
+        if lifecycle is not None:
+            lifecycle.queue_coverage()
 
 
     def _native_watcher_supervisor(self, observer) -> None:

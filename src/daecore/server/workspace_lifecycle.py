@@ -114,7 +114,7 @@ class WorkspaceLifecycle:
             self._observed[entry.workspace_id] = (updated, observation)
         if updated != entry or prior != (updated, observation):
             self._on_change()
-            self._queue_coverage()
+            self.queue_coverage()
         if observation.detail:
             self._error(entry.workspace_id, observation.detail, source='probe')
         elif root_key(observation.path) == root_key(updated.root_path):
@@ -134,7 +134,7 @@ class WorkspaceLifecycle:
         automatic = read_sync_policy().automatic
         if automatic != self._automatic:
             self._automatic = automatic
-            self._queue_coverage()
+            self.queue_coverage()
         current = {(entry.workspace_id, entry.availability_revision) for entry in registry.workspaces}
         self._dispatched.intersection_update(current)
         for entry in registry.workspaces:
@@ -160,7 +160,8 @@ class WorkspaceLifecycle:
             self._action_thread = threading.Thread(target=self._run_actions, name='daecore-workspace-lifecycle', daemon=True)
             self._action_thread.start()
 
-    def _queue_coverage(self) -> None:
+    def queue_coverage(self) -> None:
+        """Reconcile watch coverage on the action thread, every 5 s until it completes."""
         if self._on_watch is None or self._stop.is_set():
             return
         with self._lock:

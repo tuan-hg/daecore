@@ -493,6 +493,177 @@ def test_unblock_scope_rearms_with_fresh_bounded_attempts():
     assert queue.snapshot().blocked_scopes == ()
 
 
+def test_a_change_after_the_cooldown_rearms_a_blocked_scope():
+    clock = _Clock()
+    calls, rearmed = [], []
+
+    def _recover(scope, payload):
+        calls.append((scope, payload))
+        return QueueOutcome.RETRY if len(calls) == 1 else QueueOutcome.APPLIED
+
+    queue = CoalescingChangeQueue(
+        name='cooldown',
+        quiet_seconds=1.0,
+        max_wait_seconds=10.0,
+        limit=1,
+        apply=lambda *_args: QueueOutcome.APPLIED,
+        recover=_recover,
+        on_rearmed=rearmed.append,
+        max_attempts=1,
+        retry_base_seconds=1.0,
+        blocked_cooldown_seconds=30.0,
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='old')
+    queue.enqueue('b.md', scope='ws-a', payload='overflow')
+    clock.now = 1.0
+    queue.drain_ready(now=clock.now)
+    assert queue.snapshot().blocked_scopes == ('ws-a',)
+
+    # Inside the cooldown a change is held; the scope stays blocked.
+    clock.now = 30.9
+    assert queue.enqueue('c.md', scope='ws-a', payload='inside') is True
+    assert queue.snapshot().blocked_scopes == ('ws-a',)
+    assert rearmed == []
+
+    clock.now = 31.0
+    assert queue.enqueue('d.md', scope='ws-a', payload='after') is True
+    assert rearmed == ['ws-a']
+    snapshot = queue.snapshot()
+    assert snapshot.blocked_scopes == () and snapshot.dirty_scopes == ('ws-a',)
+    # The re-armed recovery waits out its quiet window like any new change.
+    queue.drain_ready(now=31.5)
+    assert len(calls) == 1
+    queue.drain_ready(now=32.0)
+    assert calls[-1] == ('ws-a', 'after')
+    assert queue.snapshot().blocked_scopes == ()
+
+
+def test_a_change_held_during_the_cooldown_rearms_the_scope_when_it_ends():
+    clock = _Clock()
+    calls, rearmed = [], []
+
+    def _recover(scope, payload):
+        calls.append((scope, payload))
+        return QueueOutcome.RETRY if len(calls) == 1 else QueueOutcome.APPLIED
+
+    queue = CoalescingChangeQueue(
+        name='held',
+        quiet_seconds=1.0,
+        max_wait_seconds=10.0,
+        limit=1,
+        apply=lambda *_args: QueueOutcome.APPLIED,
+        recover=_recover,
+        on_rearmed=rearmed.append,
+        max_attempts=1,
+        retry_base_seconds=1.0,
+        blocked_cooldown_seconds=30.0,
+        clock=clock,
+        autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='old')
+    queue.enqueue('b.md', scope='ws-a', payload='overflow')
+    clock.now = 1.0
+    queue.drain_ready(now=clock.now)
+    clock.now = 30.0
+    queue.enqueue('c.md', scope='ws-a', payload='repaired')
+    clock.now = 30.5
+    queue.enqueue('d.md', scope='ws-a', payload='newest')
+    queue.drain_ready(now=30.9)
+    assert queue.snapshot().blocked_scopes == ('ws-a',) and rearmed == []
+    # No further change arrives; the held ones re-arm one recovery at the
+    # cooldown's end, after their own quiet window.
+    queue.drain_ready(now=31.0)
+    assert rearmed == ['ws-a'] and len(calls) == 1
+    queue.drain_ready(now=31.5)
+    assert calls == [('ws-a', 'overflow'), ('ws-a', 'newest')]
+    assert queue.snapshot().blocked_scopes == ()
+
+
+def test_a_change_during_the_failed_attempt_is_held_until_the_cooldown_ends():
+    clock = _Clock()
+    calls = []
+    queue = None
+
+    def _recover(scope, payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            queue.enqueue('late.md', scope=scope, payload='concurrent')
+            return QueueOutcome.RETRY
+        return QueueOutcome.APPLIED
+
+    queue = CoalescingChangeQueue(
+        name='held-late', quiet_seconds=1.0, max_wait_seconds=10.0, limit=1,
+        apply=lambda *_args: QueueOutcome.APPLIED, recover=_recover,
+        max_attempts=1, retry_base_seconds=1.0, blocked_cooldown_seconds=30.0,
+        clock=clock, autostart=False,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='old')
+    queue.enqueue('b.md', scope='ws-a', payload='overflow')
+    clock.now = 1.0
+    queue.drain_ready(now=clock.now)
+    assert queue.snapshot().blocked_scopes == ('ws-a',)
+    queue.drain_ready(now=30.9)
+    assert calls == ['overflow']
+    queue.drain_ready(now=31.0)
+    assert calls == ['overflow', 'concurrent']
+
+
+def test_the_worker_wakes_for_a_held_change_with_no_later_event():
+    recovered = threading.Event()
+    calls = []
+
+    def _recover(_scope, payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            return QueueOutcome.RETRY
+        recovered.set()
+        return QueueOutcome.APPLIED
+
+    queue = CoalescingChangeQueue(
+        name='held-worker', quiet_seconds=0.01, max_wait_seconds=0.05, limit=1,
+        apply=lambda *_args: QueueOutcome.APPLIED, recover=_recover,
+        max_attempts=1, retry_base_seconds=0.01, blocked_cooldown_seconds=0.3,
+    )
+    try:
+        queue.enqueue('a.md', scope='ws-a', payload='old')
+        queue.enqueue('b.md', scope='ws-a', payload='overflow')
+        for _ in range(500):
+            if queue.snapshot().blocked_scopes:
+                break
+            threading.Event().wait(0.01)
+        queue.enqueue('c.md', scope='ws-a', payload='repaired')
+        assert recovered.wait(5)
+        assert calls == ['overflow', 'repaired']
+    finally:
+        queue.close(timeout=5)
+
+
+def test_a_shutdown_drain_finishes_and_keeps_a_held_change_blocked():
+    calls = []
+
+    def _recover(_scope, payload):
+        calls.append(payload)
+        return QueueOutcome.RETRY
+
+    queue = CoalescingChangeQueue(
+        name='held-shutdown', quiet_seconds=0.01, max_wait_seconds=0.05, limit=1,
+        apply=lambda *_args: QueueOutcome.APPLIED, recover=_recover,
+        max_attempts=1, retry_base_seconds=0.01, blocked_cooldown_seconds=60.0,
+    )
+    queue.enqueue('a.md', scope='ws-a', payload='old')
+    queue.enqueue('b.md', scope='ws-a', payload='overflow')
+    for _ in range(500):
+        if queue.snapshot().blocked_scopes:
+            break
+        threading.Event().wait(0.01)
+    queue.enqueue('c.md', scope='ws-a', payload='held')
+    queue.close(drain=True, timeout=2)
+    assert calls == ['overflow']
+    assert queue.snapshot().blocked_scopes == ('ws-a',)
+
+
 def test_scope_retry_merger_reconciles_narrowed_payload_with_concurrent_paths():
     clock = _Clock()
     calls = []

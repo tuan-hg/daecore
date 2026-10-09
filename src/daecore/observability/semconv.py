@@ -535,8 +535,9 @@ _REINDEX_EVENTS = {
         # per-path stat/compare/enqueue work aggregated across the rescan.
         'substages': DICT,
     }),
-    # A blocked scope re-armed after evidence its cause was repaired
-    # (a new index generation published since the block).
+    # A blocked scope re-armed: a new index generation was published since
+    # the block, a full native-memory sync completed, or a change arrived
+    # after the blocked cooldown.
     'watcher_unblocked': _schema({
         'scope': STR,
         'recovery': STR,

@@ -15,9 +15,11 @@ NATIVE_DISCOVERY_RETRY_SECONDS = 5 * 60
 
 
 class NativeSync:
-    def __init__(self, serving, stopping):
+    def __init__(self, serving, stopping, *, on_reconciled=None):
         self._serving = serving
         self._lifecycle_stopping = stopping
+        # Called after a full sync of every consented source succeeds.
+        self._on_reconciled = on_reconciled
         # Items refused for their size, by file, as the latest-started import of
         # each file found them: (that import's order, its refusals). Imports
         # overlap, so finishing later does not make a judgement newer.
@@ -66,8 +68,11 @@ class NativeSync:
             from daecore.memory.native_import import (
                 NativeReconciliation,
                 import_native_memory_sources,
+                refresh_native_memory_source,
             )
-            source_group = tuple(sources)
+            # Read each route's files now: a list captured when the event was
+            # routed goes stale, and a file deleted since would fail every retry.
+            source_group = tuple(refresh_native_memory_source(source) for source in sources)
             positive_paths = (
                 (abs_path,)
                 if source_group
@@ -187,7 +192,10 @@ class NativeSync:
                 f"{report.records_withdrawn} withdrawn)",
                 file=sys.stderr,
             )
-        return not (report.errors or report.transient_unavailable_sources)
+        synchronized = not (report.errors or report.transient_unavailable_sources)
+        if synchronized and self._on_reconciled is not None:
+            self._on_reconciled()
+        return synchronized
 
 
     def synchronize(self, config: Config, *, startup: bool = True) -> bool:

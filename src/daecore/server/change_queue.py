@@ -72,6 +72,9 @@ class _Pending:
     not_before: float = 0.0
     # Clock time of the FIRST fence deferral; 0.0 when never deferred.
     deferred_since: float = 0.0
+    # A blocked scope received a change it has not applied: it re-arms with
+    # that change when its cooldown (``not_before``) ends.
+    held_change: bool = False
 
 
 class CoalescingChangeQueue:
@@ -89,12 +92,14 @@ class CoalescingChangeQueue:
         on_overflow: Callable[[str, int], None] | None = None,
         on_error: Callable[[str, str, BaseException], None] | None = None,
         on_exhausted: Callable[[str, int, str], None] | None = None,
+        on_rearmed: Callable[[str], None] | None = None,
         merge_scope_retry: (
             Callable[[Any, list[tuple[str, Any]], Any | None], Any] | None
         ) = None,
         max_attempts: int = 3,
         retry_base_seconds: float | None = None,
         retry_max_seconds: float | None = None,
+        blocked_cooldown_seconds: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
         autostart: bool = True,
     ) -> None:
@@ -113,6 +118,10 @@ class CoalescingChangeQueue:
         self._on_overflow = on_overflow
         self._on_error = on_error
         self._on_exhausted = on_exhausted
+        self._on_rearmed = on_rearmed
+        # A blocked scope stays blocked this long; a change after it re-arms
+        # one full bounded recovery instead of waiting for a restart.
+        self._blocked_cooldown = max(0.0, float(blocked_cooldown_seconds))
         # Called under the queue lock when a scope retry must reconcile the
         # recovery callback's (possibly narrowed) payload with events that
         # arrived while the recovery ran: (retry_payload, [(key, payload)...],
@@ -153,18 +162,32 @@ class CoalescingChangeQueue:
         scope = str(scope)
         now = self._clock()
         overflow: tuple[str, int] | None = None
+        rearmed = False
         with self._condition:
             if self._closing or self._closed:
                 return False
             blocked = self._blocked.get(scope)
-            if blocked is not None:
-                # Retain the newest authoritative-recovery payload without
-                # rearming a scope whose bounded attempts are exhausted.
+            if blocked is not None and now < blocked.not_before:
+                # Hold the newest change until the cooldown ends; the scope then
+                # re-arms with it, so a repair that arrives early is not lost.
                 blocked.last_seen = now
                 blocked.payload = payload
+                blocked.held_change = True
+                self._ensure_worker_locked()
+                self._condition.notify_all()
                 return True
             dirty = self._dirty.get(scope)
-            if dirty is not None:
+            if blocked is not None:
+                # A change after the cooldown re-arms one full bounded recovery,
+                # waiting out its quiet window like any new change: the cause may
+                # be repaired, and a scope still broken blocks again with a fresh
+                # receipt.
+                del self._blocked[scope]
+                self._dirty[scope] = _Pending(
+                    scope=scope, payload=payload, first_seen=now, last_seen=now,
+                )
+                rearmed = True
+            elif dirty is not None:
                 dirty.last_seen = now
                 # A blind newest-event overwrite would discard a payload the
                 # recovery callback deliberately narrowed (a QueueRetry
@@ -237,6 +260,8 @@ class CoalescingChangeQueue:
             self._condition.notify_all()
         if overflow is not None:
             self._report(self._on_overflow, *overflow)
+        if rearmed:
+            self._report(self._on_rearmed, scope)
         return True
 
     def request_scope_recovery(self, scope: str, *, payload: Any) -> bool:
@@ -324,6 +349,16 @@ class CoalescingChangeQueue:
         """Synchronously apply work whose quiet/max-wait deadline has arrived."""
         effective_now = self._clock() if now is None else float(now)
         with self._condition:
+            rearmed = [
+                scope for scope, item in self._blocked.items()
+                if item.held_change and item.not_before <= effective_now
+            ]
+            for scope in rearmed:
+                held = self._blocked.pop(scope)
+                self._dirty[scope] = _Pending(
+                    scope=scope, payload=held.payload,
+                    first_seen=held.last_seen, last_seen=held.last_seen,
+                )
             ready_paths = [
                 (key, item)
                 for key, item in self._pending.items()
@@ -339,6 +374,8 @@ class CoalescingChangeQueue:
             for scope, _item in ready_scopes:
                 self._dirty.pop(scope, None)
             self._inflight += len(ready_paths) + len(ready_scopes)
+        for scope in rearmed:
+            self._report(self._on_rearmed, scope)
         try:
             self._run_batch(ready_paths, ready_scopes)
         finally:
@@ -419,11 +456,10 @@ class CoalescingChangeQueue:
                 with self._condition:
                     if self._closed or (self._closing and not self._drain_on_close):
                         return
-                    items = [*self._pending.values(), *self._dirty.values()]
-                    if not items:
+                    deadlines = self._deadlines_locked()
+                    if not deadlines:
                         return
-                    deadline = min(self._deadline(item) for item in items)
-                    delay = max(0.0, deadline - self._clock())
+                    delay = max(0.0, min(deadlines) - self._clock())
                     if delay > 0 and not self._closing:
                         self._condition.wait(timeout=delay)
                         continue
@@ -440,8 +476,19 @@ class CoalescingChangeQueue:
                 # An enqueue can land while the worker is leaving its final
                 # iteration.  Re-arm under the same lock so buffered work never
                 # waits for an unrelated future event.
-                if not self._closing and not self._closed and (self._pending or self._dirty):
+                if not self._closing and not self._closed and self._deadlines_locked():
                     self._ensure_worker_locked()
+
+    def _deadlines_locked(self) -> list[float]:
+        """When each buffered change, and each change a blocked scope holds, falls due."""
+        # A shutdown drain retains blocked scopes, held changes included.
+        held = () if self._closing else (
+            item.not_before for item in self._blocked.values() if item.held_change
+        )
+        return [
+            *(self._deadline(item) for item in (*self._pending.values(), *self._dirty.values())),
+            *held,
+        ]
 
     @staticmethod
     def _retry_reason(error: BaseException | None) -> str:
@@ -767,6 +814,10 @@ class CoalescingChangeQueue:
                         first_seen=first_seen,
                         last_seen=last_seen,
                         attempts=attempts,
+                        not_before=now + self._blocked_cooldown,
+                        # A change that landed during the failed attempt may
+                        # never have been applied.
+                        held_change=len(candidates) > 1,
                     )
                     reason = (
                         f'{type(error).__name__}: {error}'

@@ -98,7 +98,9 @@ def test_native_overflow_retries_only_its_root_without_false_removal_or_recovery
     if permanent:
         rows = wait_for(lambda: [row for row in harness.receipts('error')
                                 if 'scope blocked' in row.get('error', '')])
-        assert 'daecore restart' in rows[0]['error']
+        # A blocked scope resumes by itself; nothing sends the operator to a restart.
+        assert 'resumes on its next change' in rows[0]['error']
+        assert 'restart' not in rows[0]['error']
         assert not harness.receipts('native_watcher_recovered')
         assert len(attempts) == 3
     else:
@@ -108,6 +110,90 @@ def test_native_overflow_retries_only_its_root_without_false_removal_or_recovery
         assert len(group) == 1 and group[0].path == sources[0].path
         assert kwargs['complete_source_set'] is False
         assert kwargs['reconciliation'].positive_removed_paths == ()
+
+
+@pytest.mark.parametrize('resume', ['native-full-sync', 'change-after-cooldown'])
+def test_a_blocked_native_scope_resumes_without_a_restart(native_events, monkeypatch, resume):
+    from daecore.sync import discovery
+
+    harness, sources = native_events
+    monkeypatch.setattr(watch_queues, 'NATIVE_CHANGE_QUEUE_LIMIT', 1)
+    monkeypatch.setattr(watch_queues, 'BLOCKED_SCOPE_COOLDOWN_SECONDS', 0.0 if resume == 'change-after-cooldown' else 3600.0)
+    monkeypatch.setattr(discovery, 'seconds_until_native_discovery', lambda: 86400)
+    paths = [native_file(sources[0], name) for name in ('feedback_a.md', 'feedback_b.md')]
+    broken = True
+
+    def imported(_config, _group, **_kwargs):
+        if broken:
+            return native_import.NativeImportReport(errors=['source temporarily unreadable'])
+        return native_import.NativeImportReport(records_updated=1)
+
+    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    harness.emit(*(FileCreatedEvent(str(path)) for path in paths), observer=harness.observers[1])
+    wait_for(lambda: [row for row in harness.receipts('error') if 'scope blocked' in row.get('error', '')])
+    assert harness.serving.watchers.snapshot()['native_memory']['blocked_scopes'] == 1
+    broken = False
+    if resume == 'native-full-sync':
+        harness.serving.watchers.start_native()
+    else:
+        paths[0].write_text('# A changed preference\n', encoding='utf-8')
+        harness.emit(FileModifiedEvent(str(paths[0])), observer=harness.observers[1])
+    wait_for(lambda: harness.receipts('native_watcher_recovered'))
+    assert [(row['scope'], row['recovery']) for row in harness.receipts('watcher_unblocked')] == [
+        (str(sources[0].path), resume),
+    ]
+    assert harness.serving.watchers.snapshot()['native_memory']['blocked_scopes'] == 0
+
+
+def test_a_stopped_native_observer_whose_cleanup_failed_starts_again(native_events, monkeypatch):
+    from watchdog.observers.polling import PollingObserver
+
+    harness, _sources = native_events
+    observer = harness.observers[1]
+    original_stop = PollingObserver.stop
+    stops = 0
+
+    def stop(target):
+        nonlocal stops
+        stops += 1
+        if stops == 1:
+            raise OSError('observer cleanup interrupted')
+        original_stop(target)
+
+    monkeypatch.setattr(PollingObserver, 'stop', stop)
+    observer.stopped_event.set()
+    observer.event_queue.put_nowait(observer.stop_event)
+    observer.join(timeout=1)
+    wait_for(lambda: [row for row in harness.receipts('native_watcher_failed')
+                      if 'cleanup incomplete' in row['error']], timeout=7)
+
+    def tick():
+        # The daemon's maintenance tick, as often as the wait polls.
+        harness.serving.watchers.reconcile_native_coverage()
+        return len(harness.observers) == 3
+
+    wait_for(tick)
+    assert harness.observers[2].is_alive() and not observer.emitters
+    assert harness.serving.watchers.snapshot()['native_memory']['state'] == 'active'
+
+
+def test_each_native_attempt_reads_its_source_files_again(native_events, monkeypatch):
+    harness, sources = native_events
+    kept, deleted = (native_file(sources[0], name) for name in ('feedback_a.md', 'feedback_b.md'))
+    seen = []
+
+    def imported(_config, group, **_kwargs):
+        seen.append({item.path for item in group[0].files})
+        if len(seen) == 1:
+            deleted.unlink()
+            return native_import.NativeImportReport(errors=['a file vanished while it was read'])
+        return native_import.NativeImportReport(records_updated=1)
+
+    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    harness.emit(FileCreatedEvent(str(kept)), observer=harness.observers[1])
+    wait_for(lambda: len(seen) == 2)
+    # The retry sees the file deleted since the event was routed.
+    assert seen == [{kept, deleted}, {kept}]
 
 
 def test_a_size_refusal_finishes_the_scope_without_a_retry(native_events, monkeypatch):
