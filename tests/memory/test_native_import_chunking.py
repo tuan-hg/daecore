@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.chunking.structural import MAX_SECTION_CHARS, TextPart
+from daecore.chunking.structural import MAX_SECTION_CHARS
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
+from daecore.parsers import builtin
 from daecore.parsers.auto import parse_auto
-from daecore.parsers.builtin import _pack_paragraphs
 from tests._helpers.native_import import _import_native_file, _in_file_order
 
 
@@ -59,10 +59,21 @@ def _write_memory_file(root: Path) -> Path:
     return path
 
 
-def test_pack_paragraphs_never_starts_a_part_mid_paragraph() -> None:
+def _packed(tmp_path, monkeypatch, body: str, budget: int) -> list[str]:
+    """Pack one heading-free note through the paragraph parser at a chosen budget."""
+    monkeypatch.setattr(builtin, 'MAX_SECTION_CHARS', budget)
+    path = tmp_path / 'note.md'
+    path.write_bytes(body.encode('utf-8'))
+    chunks = builtin.parse_sections(
+        path, 'docs', {'chunking': 'paragraph', 'doc_title_from_first_h1': False}, tmp_path,
+    )
+    return [chunk['content'] for chunk in chunks]
+
+
+def test_pack_paragraphs_never_starts_a_part_mid_paragraph(tmp_path, monkeypatch) -> None:
     paragraphs = [_paragraph(index, 700) for index in range(12)]
     body = '\n\n'.join(paragraphs)
-    parts = [part.text for part in _pack_paragraphs(TextPart(body), 2_000)]
+    parts = _packed(tmp_path, monkeypatch, body, 2_000)
     assert len(parts) > 1
     assert all(len(part) <= 2_000 for part in parts)
     starts = {paragraph[:40] for paragraph in paragraphs}
@@ -71,12 +82,12 @@ def test_pack_paragraphs_never_starts_a_part_mid_paragraph() -> None:
     assert '\n\n'.join(parts).split('\n\n') == paragraphs
 
 
-def test_pack_paragraphs_returns_a_fitting_body_untouched() -> None:
+def test_pack_paragraphs_returns_a_fitting_body_untouched(tmp_path, monkeypatch) -> None:
     body = 'one short paragraph.\n\nand another.'
-    assert _pack_paragraphs(TextPart(body), 2_000) == [TextPart(body)]
+    assert _packed(tmp_path, monkeypatch, body, 2_000) == [body]
 
 
-def test_pack_paragraphs_keeps_a_fenced_block_whole() -> None:
+def test_pack_paragraphs_keeps_a_fenced_block_whole(tmp_path, monkeypatch) -> None:
     """A blank line inside a code fence separates no paragraphs: the block
     travels in one part with balanced fences, and the parts around it still
     start at paragraphs."""
@@ -86,26 +97,28 @@ def test_pack_paragraphs_keeps_a_fenced_block_whole() -> None:
     intro = ('Intro sentence about the fence. ' * 6).strip()
     outro = ('Outro sentence after the fence. ' * 6).strip()
     body = f'{intro}\n\n{fence}\n\n{outro}'
-    parts = [part.text for part in _pack_paragraphs(TextPart(body), len(fence) + 20)]
+    parts = _packed(tmp_path, monkeypatch, body, len(fence) + 20)
     assert len(parts) == 3
     assert parts[1] == fence
     assert all(part.count('```') % 2 == 0 for part in parts)
 
 
-def test_pack_paragraphs_keeps_indentation_when_a_code_paragraph_opens_a_part() -> None:
+def test_pack_paragraphs_keeps_indentation_when_a_code_paragraph_opens_a_part(
+    tmp_path, monkeypatch,
+) -> None:
     body = 'A' * 100 + '\n\n    indented = True\n    return indented'
-    assert [part.text for part in _pack_paragraphs(TextPart(body), 110)] == [
+    assert _packed(tmp_path, monkeypatch, body, 110) == [
         'A' * 100, '    indented = True\n    return indented',
     ]
 
 
-def test_pack_paragraphs_frames_a_fence_longer_than_the_budget() -> None:
+def test_pack_paragraphs_frames_a_fence_longer_than_the_budget(tmp_path, monkeypatch) -> None:
     """Only a single block above the budget reaches the structural splitter,
     which closes and reopens the fence in every bounded part."""
     fence = '```text\n' + '\n\n'.join(
         f'line {index} ' + 'x' * 60 for index in range(60)
     ) + '\n```'
-    parts = [part.text for part in _pack_paragraphs(TextPart('lead paragraph.\n\n' + fence), 1_000)]
+    parts = _packed(tmp_path, monkeypatch, 'lead paragraph.\n\n' + fence, 1_000)
     assert len(parts) > 2
     assert all(len(part) <= 1_000 for part in parts)
     assert all(part.count('```') % 2 == 0 for part in parts[1:])
@@ -132,26 +145,25 @@ def test_native_chunks_open_with_title_and_description_and_start_at_paragraphs(
         assert '# Recall-path trace' not in content
 
 
-def test_frontmatter_lead_ignores_block_scalars_and_empty_values() -> None:
+@pytest.mark.parametrize(('head', 'lead'), [
+    ('---\ndescription: >\n  folded text\n---\n', 'T'),
+    ('---\ndescription: |-\n  literal text\n---\n', 'T'),
+    # The empty description leaves the frontmatter title as the whole lead.
+    ('---\ndescription:\ntitle: N\n---\n', 'N'),
+    ('---\ndescription: "quoted value"\n---\n', 'T — quoted value'),
+    ('---\ndescription = "toml value"\n---\n', 'T — toml value'),
+])
+def test_frontmatter_lead_ignores_block_scalars_and_empty_values(tmp_path, head, lead) -> None:
     """A folded or literal description carries its text on later lines, and an
     empty value must not capture the next frontmatter line as the lead."""
-    from daecore.parsers.builtin import _frontmatter_field
-
-    assert _frontmatter_field(
-        '---\ndescription: >\n  folded text\n---\n# T\n', 'description',
-    ) is None
-    assert _frontmatter_field(
-        '---\ndescription: |-\n  literal text\n---\n# T\n', 'description',
-    ) is None
-    assert _frontmatter_field(
-        '---\ndescription:\ntitle: N\n---\n# T\n', 'description',
-    ) is None
-    assert _frontmatter_field(
-        '---\ndescription: "quoted value"\n---\n# T\n', 'description',
-    ) == 'quoted value'
-    assert _frontmatter_field(
-        '---\ndescription = "toml value"\n---\n# T\n', 'description',
-    ) == 'toml value'
+    path = tmp_path / 'note.md'
+    path.write_bytes(
+        (head + '# T\n\nA retained body with more than thirty characters.\n').encode('utf-8'),
+    )
+    chunks = builtin.parse_sections(
+        path, 'docs', {'lead_field': 'description', 'strip_document_head': True}, tmp_path,
+    )
+    assert chunks and all(chunk['content'].startswith(lead + '\n') for chunk in chunks)
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

@@ -29,16 +29,15 @@ class ExpandPathTraversalTests(unittest.TestCase):
                 affects_completeness=False,
             ),),
         )
-        with mock.patch.object(
-            parsers,
-            "walk_files",
-            return_value=TraversalResult(files=(), report=report),
-        ), self.assertRaisesRegex(ValueError, "outside"):
-            parsers._walk_declared(
-                Path("docs"),
-                recursive=True,
-                repo_root=Path("."),
-            )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "docs").mkdir()
+            with mock.patch.object(
+                parsers,
+                "walk_files",
+                return_value=TraversalResult(files=(), report=report),
+            ), self.assertRaisesRegex(ValueError, "outside"):
+                list(parsers.expand_paths("docs", None, None, True, repo))
 
     def test_declared_directory_alias_outside_repo_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

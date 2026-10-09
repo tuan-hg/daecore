@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.chunking.structural import _markdown_table_cells
 from daecore.parsers import builtin
 
 
@@ -135,8 +134,10 @@ def test_single_giant_table_row_has_local_segment_identity(tmp_path):
     ]
     assert detail_matches
     total = int(detail_matches[0].group(2))
+    # The value holds no pipe or code span, so each rendered row is exactly
+    # `| key | segment |`; continuation rows leave the key cell empty.
     detail_parts = {
-        int(match.group(1)): _markdown_table_cells(match.group(3))[1]
+        int(match.group(1)): re.fullmatch(r"\|[^|]*\| (.*) \|", match.group(3)).group(1)
         for match in detail_matches
     }
     assert len(detail_parts) == len(detail_matches) == total

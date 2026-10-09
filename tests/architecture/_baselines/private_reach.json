@@ -26,9 +26,6 @@
   "_enforce_erasure_authority",
   "_rebuild_derived_index"
  ],
- "daecore.chunking.structural": [
-  "_markdown_table_cells"
- ],
  "daecore.cli.backup_commands": [
   "_checkpoint_engine",
   "_load_config",
@@ -257,15 +254,6 @@
   "_checked_while_disabled_policy",
   "_cli_types",
   "_permits"
- ],
- "daecore.parsers": [
-  "_walk_declared"
- ],
- "daecore.parsers.builtin": [
-  "_atomic_spans",
-  "_frontmatter_field",
-  "_pack_paragraphs",
-  "_split_long_body"
  ],
  "daecore.relay_support.startup": [
   "_native_maintenance_artifact_refusal",

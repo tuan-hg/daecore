@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from daecore import parsers
+from daecore.chunking import structural
 from daecore.parsers import builtin
 
 
@@ -684,7 +685,7 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
             f'```text\n{"x" * (builtin.MAX_SECTION_CHARS + 500)}\n```'
             for _ in range(4)
         )
-        real_atomic_spans = builtin._atomic_spans
+        real_atomic_spans = structural.atomic_spans
         calls = 0
 
         def counted_atomic_spans(value):
@@ -693,7 +694,7 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
             return real_atomic_spans(value)
 
         with mock.patch('daecore.chunking.structural.atomic_spans', side_effect=counted_atomic_spans):
-            chunks = builtin._split_long_body(body)
+            chunks = structural.split_long_body(body)
 
         self.assertTrue(chunks)
         self.assertEqual(calls, 1)
@@ -703,7 +704,7 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
             'x' * (builtin.MAX_SECTION_CHARS + 500)
             for _ in range(4)
         )
-        real_atomic_spans = builtin._atomic_spans
+        real_atomic_spans = structural.atomic_spans
         calls = 0
 
         def counted_atomic_spans(value):
@@ -712,7 +713,7 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
             return real_atomic_spans(value)
 
         with mock.patch('daecore.chunking.structural.atomic_spans', side_effect=counted_atomic_spans):
-            chunks = builtin._split_long_body(body)
+            chunks = structural.split_long_body(body)
 
         self.assertTrue(chunks)
         self.assertEqual(calls, 1)
@@ -807,14 +808,14 @@ class ChunkTableIntegrityTests(unittest.TestCase):
     def test_gfm_short_delimiters_receive_table_atomicity(self):
         for separator in ('| - | -- |', '| :-: | :-: |'):
             body = f'| A | B |\n{separator}\n| one | two |\n'
-            spans = builtin._atomic_spans(body)
+            spans = structural.atomic_spans(body)
             self.assertEqual(len(spans), 1)
             self.assertEqual(spans[0].kind, 'table')
 
     def test_pipe_leading_block_without_delimiter_receives_table_atomicity(self):
         body = '| command | purpose |\n| build | compile |\n| test | verify |\n'
 
-        spans = builtin._atomic_spans(body)
+        spans = structural.atomic_spans(body)
 
         self.assertEqual(len(spans), 1)
         self.assertEqual(spans[0].kind, 'table')
@@ -824,7 +825,7 @@ class ChunkTableIntegrityTests(unittest.TestCase):
         wide_row = '| ' + ' | '.join([''] * 3000 + ['TAIL-SENTINEL']) + ' |'
         body = f'| A |\n| --- |\n{wide_row}\n'
 
-        parts = builtin._split_long_body(body)
+        parts = structural.split_long_body(body)
 
         self.assertTrue(parts)
         self.assertTrue(all(len(part) <= builtin.MAX_SECTION_CHARS for part in parts))
@@ -834,7 +835,7 @@ class ChunkTableIntegrityTests(unittest.TestCase):
         header = '| ' + ('H' * (builtin.MAX_SECTION_CHARS - 180)) + ' |'
         body = f'{header}\n| - |\n| ROW-SENTINEL {"x" * 500} |\n'
 
-        parts = builtin._split_long_body(body)
+        parts = structural.split_long_body(body)
 
         self.assertTrue(parts)
         self.assertTrue(all(len(part) <= builtin.MAX_SECTION_CHARS for part in parts))
