@@ -61,10 +61,10 @@ def free_port() -> int:
 def cli_operation(path: str) -> Iterator[None]:
     """Admit the engine the way the CLI dispatcher does for ``daecore <path>``."""
     from daecore.operations.contract import Initiator
-    from daecore.operations.registry import _cli_types
+    from daecore.operations.registry import CLI_ENTRYPOINT_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
 
-    (operation_type,) = _cli_types(path)
+    (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES[path]
     with operation_scope(operation_type, initiator=Initiator.CLI):
         yield
 

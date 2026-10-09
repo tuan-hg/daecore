@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +19,9 @@ from daecore.relay_support import identity, protocol, startup, transport
 from daecore.scripts import mcp_launcher
 from tests.relay._attachment_support import current_pidfile_document, write_pidfile
 from tests.relay._http import install_json_transport
+
+# The maintenance owner's intent, which marks an outage as planned.
+_MAINTENANCE_INTENT = 'daecore.daemon.maintenance.intent.read_maintenance_intent'
 
 
 def _frames(count: int) -> io.StringIO:
@@ -144,9 +148,7 @@ def _kinds(home) -> list[str]:
 
 class RelayTelemetryRecorderTests:
     def test_outage_and_recovery_share_one_correlation(self, telemetry_home, monkeypatch):
-        monkeypatch.setattr(
-            mcp_launcher, '_active_maintenance_correlation_id', lambda: None,
-        )
+        monkeypatch.setattr(_MAINTENANCE_INTENT, lambda: None)
         telemetry = mcp_launcher._RelayTelemetry('http://127.0.0.1:1/mcp')
         telemetry('outage', reason='daemon unreachable')
         telemetry('recovered')
@@ -159,7 +161,7 @@ class RelayTelemetryRecorderTests:
 
     def test_active_maintenance_marks_the_episode_planned(self, telemetry_home, monkeypatch):
         monkeypatch.setattr(
-            mcp_launcher, '_active_maintenance_correlation_id', lambda: 'm-123',
+            _MAINTENANCE_INTENT, lambda: SimpleNamespace(correlation_id='m-123'),
         )
         telemetry = mcp_launcher._RelayTelemetry('http://127.0.0.1:1/mcp')
         telemetry('outage', reason='daemon replaced')
@@ -184,9 +186,7 @@ class RelayTelemetryRecorderTests:
         assert state['recent'][-1]['reason'] == 'stdio_closed'
 
     def test_failed_close_keeps_the_outage_episode_open(self, telemetry_home, monkeypatch):
-        monkeypatch.setattr(
-            mcp_launcher, '_active_maintenance_correlation_id', lambda: None,
-        )
+        monkeypatch.setattr(_MAINTENANCE_INTENT, lambda: None)
         telemetry = mcp_launcher._RelayTelemetry('http://127.0.0.1:1/mcp')
         telemetry.closed(reason='proxy_failed', level='error', error='X: boom')
         rows = _event_rows(telemetry_home)
@@ -321,9 +321,7 @@ class ProxyWiringTests:
             raise RuntimeError('pump died')
 
         monkeypatch.setattr(transport, 'run_relay', exploding_run_relay)
-        monkeypatch.setattr(
-            mcp_launcher, '_active_maintenance_correlation_id', lambda: None,
-        )
+        monkeypatch.setattr(_MAINTENANCE_INTENT, lambda: None)
         with pytest.raises(SystemExit) as excinfo:
             mcp_launcher._run_proxy_hard('http://127.0.0.1:9/mcp', '127.0.0.1', 9)
         assert excinfo.value.code == 2

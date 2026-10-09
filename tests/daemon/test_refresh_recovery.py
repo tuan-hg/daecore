@@ -9,23 +9,6 @@ from daecore.daemon import refresh_recovery as rr
 from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
 
 
-def test_adapter_for_resolves_resource_escalated_refresh():
-    # Oracle: the recovery framework can select this operation's adapter.
-    # Killing mutation: forgetting the _ADAPTER_SPECS registration.
-    from daecore.operations.recovery import _adapter_for
-    from daecore.operations.recovery_contracts import OperationRecoveryRequest
-
-    request = OperationRecoveryRequest(
-        operation_type=REFRESH_OFFLINE_OPERATION_TYPE,
-        journal_kind=rr.RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND,
-        journal_id="refresh-1",
-        manifest_hash="a" * 64,
-        manifest_phase="cutover",
-        frozen_identity_sha256="b" * 64,
-    )
-    assert _adapter_for(request) is rr.RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER
-
-
 def test_adapter_finishes_and_reobserves_a_published_generation(
     tmp_path,
     monkeypatch,

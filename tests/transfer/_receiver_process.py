@@ -30,11 +30,11 @@ def main() -> int:
 
     print(f'[runtime] {runtime_fingerprint()} {Path(resource_posture.__file__).parent.parent}', file=sys.stderr)
     from daecore.operations.contract import Initiator
-    from daecore.operations.registry import _cli_types
+    from daecore.operations.registry import CLI_ENTRYPOINT_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
 
     # Admitted exactly as the CLI dispatcher admits `daecore store import`.
-    (operation_type,) = _cli_types('store import')
+    (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES['store import']
     with model_free_release_stack(), operation_scope(operation_type, initiator=Initiator.CLI):
         outcome = receive_continuity(
             load_config(),

@@ -15,14 +15,14 @@ from pathlib import Path
 def main() -> int:
     from daecore.config import load_config
     from daecore.operations.contract import Initiator
-    from daecore.operations.registry import _cli_types
+    from daecore.operations.registry import CLI_ENTRYPOINT_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
     from daecore.transfer.sender import send_continuity
 
     receive_file = Path(sys.argv[1])
     decision = sys.argv[2] if len(sys.argv) > 2 else 'approve'
     # Admitted exactly as the CLI dispatcher admits `daecore store export`.
-    (operation_type,) = _cli_types('store export')
+    (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES['store export']
     with operation_scope(operation_type, initiator=Initiator.CLI):
         outcome = send_continuity(
             load_config(),

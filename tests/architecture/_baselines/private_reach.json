@@ -247,12 +247,8 @@
  "daecore.observability.mcp_connections": [
   "_pid_alive"
  ],
- "daecore.operations.recovery": [
-  "_adapter_for"
- ],
  "daecore.operations.registry": [
   "_checked_while_disabled_policy",
-  "_cli_types",
   "_permits"
  ],
  "daecore.relay_support.startup": [
@@ -313,7 +309,6 @@
  ],
  "daecore.scripts.mcp_launcher": [
   "_RelayTelemetry",
-  "_active_maintenance_correlation_id",
   "_run_proxy_hard"
  ],
  "daecore.security.key_material": [
@@ -331,9 +326,6 @@
  ],
  "daecore.setup.cli": [
   "_print_apply_report"
- ],
- "daecore.status": [
-  "_served_generation"
  ],
  "daecore.storage.database.fs_safety": [
   "_monotonic"
