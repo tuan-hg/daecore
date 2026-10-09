@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 
 import pytest
@@ -17,6 +18,7 @@ from daecore.daemon.attachments import (
 )
 from daecore.daemon.drain import DrainState
 from daecore.daemon.pidfile import PIDFILE_SCHEMA, STATE_RUNNING, write_pidfile
+from tests._helpers.broken_stream import BrokenStream
 
 
 class _Clock:
@@ -173,7 +175,8 @@ class FinalDetachTests:
         assert attempts == ['final-detach', 'final-detach']
         assert registry.snapshot()['shutdown_pending'] is True
 
-    def test_a_shutdown_exception_reopens_and_retries(self, capsys):
+    @pytest.mark.parametrize('stream_state', ['open', 'closed', 'broken-pipe'])
+    def test_a_shutdown_exception_reopens_and_retries(self, capsys, monkeypatch, stream_state):
         registry = AttachmentRegistry(grace_sec=0.05)
         attempts: list[str] = []
         completed = threading.Event()
@@ -185,12 +188,18 @@ class FinalDetachTests:
             completed.set()
             return True
 
-        registry.install_shutdown(_shutdown)
-        registry.mark_service_started()
-
-        assert completed.wait(timeout=5.0)
+        with monkeypatch.context() as patch:
+            if stream_state != 'open':
+                error = ValueError('closed') if stream_state == 'closed' else BrokenPipeError('gone')
+                patch.setattr(sys, 'stderr', BrokenStream(error))
+            registry.install_shutdown(_shutdown)
+            registry.mark_service_started()
+            assert completed.wait(timeout=5.0), 'the failed shutdown was not retried'
         assert attempts == ['final-detach', 'final-detach']
-        assert 'retrying after grace' in capsys.readouterr().err
+        captured = capsys.readouterr()
+        if stream_state == 'open':
+            assert 'retrying after grace' in captured.err
+        assert captured.out == ''
 
     def test_keep_running_suppresses_final_detach(self):
         registry, clock = _registry(keep_running=True, grace_sec=0.05)
@@ -373,7 +382,14 @@ def serving():
     return get_context()
 
 
-def test_final_detach_publishes_draining_before_wait_and_exit(monkeypatch, tmp_path, serving):
+@pytest.mark.parametrize('stderr_state', ['open', 'closed', 'broken-pipe', 'missing'])
+def test_final_detach_publishes_draining_before_wait_and_exit(
+    monkeypatch, tmp_path, serving, capsys, stderr_state,
+):
+    import sys
+
+    from tests._helpers.broken_stream import BrokenStream
+
     events: list[str] = []
     pidfile = tmp_path / 'daemon.pid'
     _write_owned_pidfile(pidfile)
@@ -409,13 +425,18 @@ def test_final_detach_publishes_draining_before_wait_and_exit(monkeypatch, tmp_p
         'daecore.server.watcher.WatcherService.close',
         lambda *_a, **_k: events.append('stop-watchers'),
     )
-    monkeypatch.setattr(serve.term, 'step', lambda *_a, **_k: None)
-
-    serve._drain_and_exit(
-        pidfile,
-        reason='final-detach',
-        exit_process=lambda code: events.append(f'exit-{code}'),
-    )
+    with monkeypatch.context() as streams:
+        if stderr_state != 'open':
+            streams.setattr(sys, 'stderr', {
+                'closed': BrokenStream(ValueError('closed stderr')),
+                'broken-pipe': BrokenStream(BrokenPipeError('broken stderr')),
+                'missing': None,
+            }[stderr_state])
+        serve._drain_and_exit(
+            pidfile,
+            reason='final-detach',
+            exit_process=lambda code: events.append(f'exit-{code}'),
+        )
 
     assert events == [
         'request-drain',
@@ -427,6 +448,13 @@ def test_final_detach_publishes_draining_before_wait_and_exit(monkeypatch, tmp_p
         'exit-0',
     ]
     assert not pidfile.exists()
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    if stderr_state == 'open':
+        assert 'daemon shutting down' in captured.err
+        assert 'final-detach; a new attachment will demand-start a successor' in captured.err
+    else:
+        assert captured.err == ''
 
 
 def test_final_detach_reopens_and_retries_when_durable_work_is_active(
@@ -484,7 +512,7 @@ def test_final_detach_reopens_and_retries_when_durable_work_is_active(
         'daecore.server.watcher.WatcherService.close',
         lambda *_a, **_k: events.append('watchers-stopped'),
     )
-    monkeypatch.setattr(serve.term, 'step', lambda *_a, **_k: events.append('waiting'))
+    monkeypatch.setattr(serve, 'stderr_note', lambda _message: events.append('waiting'))
 
     completed = serve._drain_and_exit(
         pidfile, reason='final-detach',
@@ -530,8 +558,6 @@ def test_final_detach_reopens_instead_of_killing_a_forced_request(
         'daecore.server.watcher.WatcherService.close',
         lambda *_a, **_k: events.append('watchers-stopped'),
     )
-    monkeypatch.setattr(serve.term, 'step', lambda *_a, **_k: None)
-
     completed = serve._drain_and_exit(
         pidfile, reason='final-detach',
         exit_process=lambda _code: events.append('exited'),

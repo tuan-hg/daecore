@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from daecore import envconf
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.freshness import index_is_stale
 from daecore.retrieval.reranking import resolve_rerank_mode
 from daecore.server import boot_profile
@@ -95,7 +95,7 @@ class Warmup:
         boot_profile.stage('index_path_check', (time.perf_counter() - t) * 1000)
 
         if is_first_build:
-            print('daecore: building the first index in the background...', file=sys.stderr)
+            stderr_note('daecore: building the first index in the background...')
             t = time.perf_counter()
             self._serving.index_rebuilds.start_first_build()
             boot_profile.stage('first_build_dispatch', (time.perf_counter() - t) * 1000)
@@ -220,35 +220,33 @@ class Warmup:
             # first-inference work can fail only when embed() actually runs. Never
             # publish a full posture from an object that failed this execution or
             # push the same failure onto the first recall.
-            print(f"daecore: embedder warmup failed ({embed_err[0]})", file=sys.stderr)
+            stderr_note(f"daecore: embedder warmup failed ({embed_err[0]})")
             raise RuntimeError(
                 f'critical embedder warm-up failed: {embed_err[0]}'
             ) from embed_err[0]
         if rerank_err:
             # Reranker failure is non-fatal: retrieval keeps the fused order and
             # exposes the degradation on the response and diagnostic surfaces.
-            print(f"daecore: reranker warmup failed ({rerank_err[0]})", file=sys.stderr)
+            stderr_note(f"daecore: reranker warmup failed ({rerank_err[0]})")
 
         # Existing stale snapshots serve as-is by default. Operators who explicitly
         # opt into AUTO_REFRESH get a temp-file rebuild + atomic swap; ordinary
         # recall/read access does not start rebuild work.
         if is_stale and not is_first_build:
             if envconf.get('DAECORE_AUTO_REFRESH_ON_STALE') and not skip:
-                print(
+                stderr_note(
                     "daecore: index stale; rebuilding in background because "
                     "DAECORE_AUTO_REFRESH_ON_STALE=1 (serving existing snapshot "
                     "until swap)...",
-                    file=sys.stderr,
                 )
                 t = time.perf_counter()
                 self._serving.index_rebuilds.start_background_rebuild("warmup_stale_index_opt_in")
                 boot_profile.stage('background_rebuild_dispatch', (time.perf_counter() - t) * 1000)
             else:
-                print(
+                stderr_note(
                     "daecore: WARNING — index is stale; serving as-is per "
                     f"{'DAECORE_WARMUP_SKIP_REBUILD=1' if skip else 'default no-auto-refresh'}. "
                     "Run `daecore refresh` when ready.",
-                    file=sys.stderr,
                 )
 
         self._search_warmed = True
@@ -280,7 +278,7 @@ class Warmup:
             boot_profile.state(search_preload_skipped='stopping')
         except Exception as exc:  # noqa: BLE001 - optional warming cannot refuse a healthy request
             boot_profile.state(search_preload_skipped=type(exc).__name__)
-            print(f'daecore: search preload could not start ({exc})', file=sys.stderr)
+            stderr_note(f'daecore: search preload could not start ({exc})')
 
     def _preload_search(self, searcher) -> None:
         """Warm sign codes, the keyword reader and resident rows before the first recall."""
@@ -298,11 +296,10 @@ class Warmup:
         except (errors.SchemaMismatchError, errors.EmbedderMismatchError, ValueError) as exc:
             # Preload is a read: the operator's explicit refresh owns repair.
             boot_profile.state(search_preload_failed=type(exc).__name__)
-            print(f'daecore: search preload found an invalid index ({exc}); run `daecore refresh --all`.',
-                  file=sys.stderr)
+            stderr_note(f'daecore: search preload found an invalid index ({exc}); run `daecore refresh --all`.')
             return
         except Exception as exc:  # noqa: BLE001 — availability work; a failure never blocks serving
-            print(f"daecore: search preload failed ({exc})", file=sys.stderr)
+            stderr_note(f"daecore: search preload failed ({exc})")
             return
         boot_profile.stage('search_preload', (time.perf_counter() - t) * 1000)
         if report is not None:

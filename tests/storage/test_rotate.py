@@ -6,6 +6,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from tests._helpers.broken_stream import BrokenStream
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -82,6 +86,34 @@ class AppendAfterRotateTests:
         append_with_rotation(log, 'first\n', max_bytes=1024, max_rolls=3)
         assert log.read_text(encoding='utf-8') == 'first\n'
         assert not log.with_suffix(log.suffix + '.1').exists()
+
+
+@pytest.mark.parametrize('stream_state', ['open', 'closed', 'broken-pipe'])
+def test_failed_archival_keeps_the_old_roll_and_still_appends(
+    tmp_path, monkeypatch, capsys, stream_state,
+):
+    log = tmp_path / 'events.jsonl'
+    log.write_text('active\n', encoding='utf-8')
+    oldest = log.with_suffix('.jsonl.1')
+    oldest.write_text('history\n', encoding='utf-8')
+    attempted = []
+
+    def unavailable(path):
+        attempted.append(path)
+        raise OSError('archive unavailable')
+
+    with monkeypatch.context() as patch:
+        if stream_state != 'open':
+            error = ValueError('closed') if stream_state == 'closed' else BrokenPipeError('gone')
+            patch.setattr(sys, 'stderr', BrokenStream(error))
+        append_with_rotation(log, 'new\n', max_bytes=5, max_rolls=1, on_evict=unavailable)
+    assert attempted == [oldest]
+    assert oldest.read_text(encoding='utf-8') == 'history\n'
+    assert log.read_text(encoding='utf-8') == 'active\nnew\n'
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    if stream_state == 'open':
+        assert 'kept events.jsonl unrotated (archival failed: archive unavailable)' in captured.err
 
 
 def test_rotated_log_paths_are_oldest_to_active(tmp_path):

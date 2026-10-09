@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +11,7 @@ from daecore.cli.daemon_commands import serve
 from daecore.server import boot as server_boot
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.boot import isolated_content_plane
+from tests._helpers.broken_stream import BrokenStream
 
 
 def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypatch):
@@ -123,6 +125,52 @@ def test_post_bind_service_construction_never_blocks_the_listener(monkeypatch):
         stop.set()
         release.set()
         thread.join(timeout=5.0)
+
+
+@pytest.mark.parametrize('failed_service', ['scheduler', 'assurance', 'convergence'])
+@pytest.mark.parametrize('stderr_state', ['open', 'closed', 'broken-pipe', 'missing'])
+def test_post_bind_service_failures_do_not_skip_independent_services(
+    tmp_path, monkeypatch, capsys, failed_service, stderr_state,
+):
+    import sys
+
+    from daecore.cli import daemon_commands
+
+    calls = []
+
+    def service(name):
+        def start(*_args, **_kwargs):
+            calls.append(name)
+            if name == failed_service:
+                raise RuntimeError('service unavailable')
+        return start
+
+    monkeypatch.setattr(daemon_commands, '_start_scheduler', service('scheduler'))
+    monkeypatch.setattr(daemon_commands, '_start_assurance_monitor_loop', service('assurance'))
+    monkeypatch.setattr(daemon_commands, '_start_convergence_executor', service('convergence'))
+    monkeypatch.setattr(
+        'daecore.assurance.access.resolve_assurance_home', lambda **_kw: tmp_path,
+    )
+    with monkeypatch.context() as streams:
+        if stderr_state != 'open':
+            streams.setattr(sys, 'stderr', {
+                'closed': BrokenStream(ValueError('closed stderr')),
+                'broken-pipe': BrokenStream(BrokenPipeError('broken stderr')),
+                'missing': None,
+            }[stderr_state])
+        serve._start_noncritical_daemon_services(
+            args=SimpleNamespace(), config=SimpleNamespace(), master_key=b'key',
+            stop_event=threading.Event(),
+        )
+    assert calls == ['scheduler', 'assurance', 'convergence']
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    if stderr_state == 'open':
+        assert 'startup skipped' in captured.err
+        assert 'service unavailable' in captured.err
+        assert failed_service in captured.err
+    else:
+        assert captured.err == ''
 
 
 def test_boot_refuses_when_read_only_model_enforcement_cannot_arm(monkeypatch):

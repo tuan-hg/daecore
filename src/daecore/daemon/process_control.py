@@ -33,6 +33,7 @@ from typing import Literal, NamedTuple
 from daecore import envconf
 from daecore.paths import home, paths_equal
 from daecore.relay_support import identity, protocol, startup
+from daecore.relay_support.diagnostics import stderr_note
 
 # Replacement waits for accepted calls within the daemon's 30 s force-close
 # budget. A caller must allow that whole interval before termination.
@@ -783,34 +784,30 @@ def recover_untrusted_daemon(host: str, port: int) -> bool:
     if pid is None:
         return False
 
-    print(
+    stderr_note(
         f"daecore:replacing daemon at {host}:{port} because it "
         "does not match the current launcher environment.",
-        file=sys.stderr,
     )
     candidate_version = serving_version()
     if candidate_version is None:
-        print(
+        stderr_note(
             "daecore:replacement refused because the active runtime "
             "version could not be verified; run `daecore update`.",
-            file=sys.stderr,
         )
         return False
     drain = request_replacement(
         host, port, expected_pid=pid, target_version=candidate_version,
     )
     if drain == "unproven":
-        print(
+        stderr_note(
             "daecore:daemon identity could not be authenticated; no process "
             "was terminated. Inspect `daecore status` before retrying.",
-            file=sys.stderr,
         )
         return False
     if drain == "refused":
-        print(
+        stderr_note(
             "daecore:the running daemon is newer than the active "
             "runtime; run `daecore update` to converge them.",
-            file=sys.stderr,
         )
         return False
     if not terminate(pid):
@@ -1105,19 +1102,18 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
                     last_permission_error = exc
                 time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
             except OSError as exc:
-                print(
+                stderr_note(
                     f"daecore: cannot acquire spawn lock {lockfile} "
-                    f"({exc.__class__.__name__}: {exc}).", file=sys.stderr,
+                    f"({exc.__class__.__name__}: {exc}).",
                 )
                 break
             else:
                 yield startup.settle_pending_spawn(home())
                 return
         if last_permission_error is not None:
-            print(
+            stderr_note(
                 f"daecore: cannot acquire spawn lock {lockfile} "
                 f"({last_permission_error.__class__.__name__}: {last_permission_error}).",
-                file=sys.stderr,
             )
         yield False
 
@@ -1178,7 +1174,7 @@ def wait_for_peer_daemon(
         remaining = max(0.0, deadline - time.monotonic())
     pending = startup.pending_spawn_message(home())
     if pending:
-        print(pending, file=sys.stderr)
+        stderr_note(pending)
         return False
     if sys.stderr is not None:
         with contextlib.suppress(OSError, ValueError):
@@ -1233,7 +1229,7 @@ def spawn_and_wait(
     awaiting_peer = False
     with contextlib.ExitStack() as cleanup:
         if budget.exceeded:
-            print(budget_exceeded_message(host, port), file=sys.stderr)
+            stderr_note(budget_exceeded_message(host, port))
             return False
         elected = cleanup.enter_context(spawn_lock(timeout_sec=budget.cap_timeout(5.0)))
         if not elected:
@@ -1257,10 +1253,10 @@ def spawn_and_wait(
                 # Election and identity probes can exhaust an explicit caller
                 # deadline. Never begin a destructive drain after it expires.
                 if budget_sec is not None and budget.exceeded:
-                    print(budget_exceeded_message(host, port), file=sys.stderr)
+                    stderr_note(budget_exceeded_message(host, port))
                     return False
                 if not recover_untrusted_daemon(host, port):
-                    print(f'daecore: daemon at {host}:{port} could not be replaced safely.', file=sys.stderr)
+                    stderr_note(f'daecore: daemon at {host}:{port} could not be replaced safely.')
                     return False
                 if budget_sec is None:
                     # Graceful drain can consume the whole default startup
@@ -1269,7 +1265,7 @@ def spawn_and_wait(
                     budget = SpawnBudget(budget.total_seconds)
         for attempt in range(1, 4):  # 3 attempts total
             if budget.exceeded:
-                print(budget_exceeded_message(host, port), file=sys.stderr)
+                stderr_note(budget_exceeded_message(host, port))
                 return False
             if attempt > 1:
                 # Don't re-spawn if a previous attempt's daemon eventually bound
@@ -1284,7 +1280,7 @@ def spawn_and_wait(
                     return ready
             if spawned_process is None and not awaiting_peer and not identity.tcp_alive(host, port):
                 if budget.exceeded:
-                    print(budget_exceeded_message(host, port), file=sys.stderr)
+                    stderr_note(budget_exceeded_message(host, port))
                     return False
                 try:
                     spawn_refusal = (
@@ -1320,7 +1316,7 @@ def spawn_and_wait(
                     awaiting_peer = True
             timeout = budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING))
             if timeout <= 0:
-                print(budget_exceeded_message(host, port), file=sys.stderr)
+                stderr_note(budget_exceeded_message(host, port))
                 return False
             wait_kwargs = {
                 'timeout_sec': timeout,
@@ -1334,19 +1330,17 @@ def spawn_and_wait(
                 # that success, outside the wait's retry and deadline handling.
                 return True
             if startup.spawn_wait_disposition(spawned_process) != 'wait':
-                print(
+                stderr_note(
                     'daecore: daemon refused or exited during startup; check '
                     f'{startup.boot_log_path(home())} for the startup result.',
-                    file=sys.stderr,
                 )
                 return False
-            print(
+            stderr_note(
                 f"daecore:attempt {attempt} timed out after {timeout:.0f}s; "
                 f"{'retrying' if attempt < 3 else 'giving up'}.",
-                file=sys.stderr,
             )
             if budget.exceeded:
-                print(budget_exceeded_message(host, port), file=sys.stderr)
+                stderr_note(budget_exceeded_message(host, port))
                 return False
         return False
 

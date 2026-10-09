@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from collections.abc import Callable
@@ -13,6 +12,7 @@ from pathlib import Path
 
 from daecore import envconf
 from daecore.config import Config
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.freshness import index_is_stale
 from daecore.retrieval.reranking import RerankerLifetime
 from daecore.retrieval.searcher import SemanticSearcher
@@ -519,25 +519,23 @@ class ServingContext:
             with self._rebuild_lock:
                 if not self._stale_check_done and index_is_stale(config):
                     if envconf.get('DAECORE_AUTO_REFRESH_ON_STALE'):
-                        print(
+                        stderr_note(
                             "daecore: index stale; scheduling background rebuild "
                             "because DAECORE_AUTO_REFRESH_ON_STALE=1 "
                             "(serving existing snapshot until swap)...",
-                            file=sys.stderr,
                         )
                         self._index_rebuilds.start_background_rebuild("stale_index_opt_in")
                     elif envconf.get('DAECORE_WARMUP_SKIP_REBUILD'):
-                        print(
+                        stderr_note(
                             "daecore: WARNING — index is stale; serving as-is per "
                             "DAECORE_WARMUP_SKIP_REBUILD=1. Run `daecore refresh` "
                             "when ready — but if the drift is a dense "
                             "sequence-budget/clamp change (embedder model id "
                             "unchanged), run `daecore refresh` and Daecore will "
                             "widen or reuse automatically.",
-                            file=sys.stderr,
                         )
                     else:
-                        print(
+                        stderr_note(
                             "daecore: WARNING — index is stale; serving the "
                             "existing snapshot. Live reindex handles edits while "
                             "the daemon is running; otherwise run `daecore "
@@ -545,7 +543,6 @@ class ServingContext:
                             "sequence-budget/clamp change (embedder model id "
                             "unchanged), run `daecore refresh` and Daecore will "
                             "widen or reuse automatically.",
-                            file=sys.stderr,
                         )
                 with self._singleton_lock:
                     self._stale_check_done = True
@@ -611,10 +608,7 @@ class ServingContext:
         # under this runtime. Do not repair it from a read tool; preserve the
         # original exception so callers get a bounded, truthful failure and the
         # operator can run explicit refresh.
-        print(
-            f"daecore: {index_drift_error} — run `daecore refresh` to rebuild.",
-            file=sys.stderr,
-        )
+        stderr_note(f"daecore: {index_drift_error} — run `daecore refresh` to rebuild.")
         raise index_drift_error
 
 
@@ -636,7 +630,7 @@ class ServingContext:
                 try:
                     self.start_warm()
                 except Exception as exc:  # noqa: BLE001 - the request still reports warming; a later one retries
-                    print(f'daecore: background warm-up could not start ({exc})', file=sys.stderr)
+                    stderr_note(f'daecore: background warm-up could not start ({exc})')
                 raise ServingWarming(cold)
         return searcher
 
@@ -717,7 +711,7 @@ class ServingContext:
             try:
                 self.warm()
             except Exception as exc:  # noqa: BLE001 - a failed background warm-up is reported; a later request retries
-                print(f"daecore: recall warm-up failed ({exc})", file=sys.stderr)
+                stderr_note(f"daecore: recall warm-up failed ({exc})")
 
         self.run_background('daecore-recall-warm', run)
 

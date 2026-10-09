@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import time
 from pathlib import Path
@@ -153,10 +152,10 @@ def _report_home_posture() -> None:
     try:
         report = _home_posture()
     except Exception as exc:  # noqa: BLE001 - posture is observed; boot never depends on it
-        print(f"daecore: home posture unverified ({exc})", file=sys.stderr)
+        stderr_note(f"daecore: home posture unverified ({exc})")
         return
     if not report.private:
-        print(f"daecore: home posture not private ({report.concerns})", file=sys.stderr)
+        stderr_note(f"daecore: home posture not private ({report.concerns})")
 
 
 def host_sandboxes_cached(
@@ -202,7 +201,7 @@ def host_sandboxes_cached(
         )
     except Exception as exc:  # noqa: BLE001 - a later health read retries an unavailable worker
         started = False
-        print(f'daecore: host sandbox planning deferred ({exc})', file=sys.stderr)
+        stderr_note(f'daecore: host sandbox planning deferred ({exc})')
     if not started:
         with _HOST_SANDBOXES_LOCK:
             _HOST_SANDBOXES_PLANNING = False

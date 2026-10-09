@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from collections.abc import Callable
 
 from daecore.config import Config
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import boot_profile
 from daecore.server.work import ServingClosed, ServingWork
 
@@ -77,12 +77,11 @@ class IndexRebuilds:
         try:
             swapped = self._run_automatic_index_build()
         except Exception as exc:  # noqa: BLE001 - a failed first build is reported; refresh can retry it
-            print(f'daecore: first index build failed ({exc})', file=sys.stderr)
+            stderr_note(f'daecore: first index build failed ({exc})')
             return
-        print(
+        stderr_note(
             'daecore: first index build complete' if swapped else
             'daecore: first index build deferred or failed; run `daecore refresh`',
-            file=sys.stderr,
         )
 
     def _run_automatic_index_build(self) -> bool:
@@ -125,15 +124,11 @@ class IndexRebuilds:
             # event is appended for it.
             skip_recorded = record_daemon_residency_skip(config, decision)
             if not skip_recorded:
-                print(
+                stderr_note(
                     'daecore: residency skip marker could not be recorded; '
                     'status and doctor may not show this deferred rebuild',
-                    file=sys.stderr,
                 )
-            print(
-                f'daecore: automatic index build deferred ({decision.reason})',
-                file=sys.stderr,
-            )
+            stderr_note(f'daecore: automatic index build deferred ({decision.reason})')
             return False
         try:
             with gens.generation_lease(config.index_path):
@@ -143,7 +138,7 @@ class IndexRebuilds:
                     else self._background_rebuild_and_swap_leased(config)
                 )
         except gens.GenerationLeaseHeldError as exc:
-            print(f'daecore: background rebuild skipped ({exc})', file=sys.stderr)
+            stderr_note(f'daecore: background rebuild skipped ({exc})')
             return False
         except BuildCancelled:
             # The build yielded to a manual refresh's priority fence at a durable
@@ -154,10 +149,7 @@ class IndexRebuilds:
             # with a traceback. No retry storm follows: while the fence is up,
             # new automatic builds are refused at quiescence admission, so the
             # next attempt runs after the manual refresh completes.
-            print(
-                'daecore: automatic index build yielded to a manual refresh',
-                file=sys.stderr,
-            )
+            stderr_note('daecore: automatic index build yielded to a manual refresh')
             return False
         except ResidencyEscalationRequired as exc:
             # Backstop: the build kernel resolved `offline-required` mid-build (a
@@ -165,15 +157,11 @@ class IndexRebuilds:
             # self-fences, so record the deferral and leave the index unchanged.
             skip_recorded = record_daemon_residency_skip(config, exc.decision)
             if not skip_recorded:
-                print(
+                stderr_note(
                     'daecore: residency skip marker could not be recorded; '
                     'status and doctor may not show this deferred rebuild',
-                    file=sys.stderr,
                 )
-            print(
-                f'daecore: automatic index build deferred ({exc.decision.reason})',
-                file=sys.stderr,
-            )
+            stderr_note(f'daecore: automatic index build deferred ({exc.decision.reason})')
             return False
         if swapped:
             clear_daemon_residency_skip(config)
@@ -220,10 +208,7 @@ class IndexRebuilds:
                 else:
                     category = "build failed"
                 _record_build_error(f"{category}: {type(exc).__name__}")
-                print(
-                    f"daecore: background {category} ({exc}); existing index unchanged",
-                    file=sys.stderr,
-                )
+                stderr_note(f"daecore: background {category} ({exc}); existing index unchanged")
                 return False
             if result.get("memory_projection_degraded"):
                 error_type = str(
@@ -232,10 +217,9 @@ class IndexRebuilds:
                 _record_build_error(
                     f"memory projection degraded: {error_type}", int(result.get("chunk_count", 0)),
                 )
-                print(
+                stderr_note(
                     f"daecore: background rebuild published with memory projection "
                     f"degraded ({error_type})",
-                    file=sys.stderr,
                 )
             publication_incomplete = result.get("publication_incomplete")
             if publication_incomplete:
@@ -248,15 +232,13 @@ class IndexRebuilds:
                 _record_build_error(
                     f"publication incomplete: {publication_incomplete}", int(result.get("chunk_count", 0)),
                 )
-                print(
+                stderr_note(
                     f"daecore: background rebuild published with its publication "
                     f"incomplete ({publication_incomplete})",
-                    file=sys.stderr,
                 )
             self._retire_searcher()
-        print(
+        stderr_note(
             f"daecore: background rebuild + install complete in "
             f"{time.perf_counter() - t0:.1f}s",
-            file=sys.stderr,
         )
         return True

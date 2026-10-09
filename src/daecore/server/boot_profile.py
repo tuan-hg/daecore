@@ -1,10 +1,9 @@
 """Bounded startup timing and state observations, independent of resource ownership."""
 from __future__ import annotations
 
-import sys
-
 from daecore import envconf
 from daecore.observability import profile_io
+from daecore.relay_support.diagnostics import stderr_note
 
 
 def stage(stage: str, dt_ms: float) -> None:
@@ -35,7 +34,7 @@ def stage(stage: str, dt_ms: float) -> None:
         pass
     if not envconf.get('DAECORE_PROFILE_WARMUP'):
         return
-    print(line, file=sys.stderr)
+    stderr_note(line)
 
 
 def state(**state: object) -> None:
@@ -49,6 +48,6 @@ def state(**state: object) -> None:
     profile_io.profile_write(line)
     if not envconf.get('DAECORE_PROFILE_WARMUP'):
         return
-    print(line, file=sys.stderr)
+    stderr_note(line)
 
 

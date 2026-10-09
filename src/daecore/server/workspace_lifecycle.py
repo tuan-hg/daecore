@@ -6,10 +6,10 @@ observation. Durable registry states, not this queue, own restart recovery.
 """
 from __future__ import annotations
 
-import sys
 import threading
 import time
 
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.workspace.availability import record_observation, removal_due
 from daecore.workspace.identity import root_key
 from daecore.workspace.probes import RootProbePool, probe_workspaces
@@ -69,7 +69,7 @@ class WorkspaceLifecycle:
             previous = self._errors.get(workspace_id, {})
             self._errors[workspace_id] = {**previous, source: detail}
         if previous.get(source) != detail:
-            print(f'daecore workspace lifecycle: {workspace_id}: {detail}', file=sys.stderr)
+            stderr_note(f'daecore workspace lifecycle: {workspace_id}: {detail}')
 
     def _clear_error(self, workspace_id: str, source: str) -> None:
         with self._lock:

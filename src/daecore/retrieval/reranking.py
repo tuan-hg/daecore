@@ -7,7 +7,6 @@ the warm-up probe. A degraded reranker leaves recall in fusion order, and `Reran
 from __future__ import annotations
 
 import math
-import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -15,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore import envconf
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.storage.index import model_policy
 
 _RERANK_MODES = frozenset({'replace', 'off'})
@@ -202,10 +202,9 @@ class RerankerLifetime:
             # accounting, no retry churn, no degradation record.
             if not self._fusion_only_noted:
                 self._fusion_only_noted = True
-                print(
+                stderr_note(
                     f"daecore: reranking is not served by the active "
                     f"execution profile ({rerank_placement.detail}); serving fusion order",
-                    file=sys.stderr,
                 )
             self._session = None
             self._warmed = False
@@ -245,17 +244,15 @@ class RerankerLifetime:
             if getattr(e, 'degradation_code', None) == (
                 'reranker-provider-unavailable'
             ):
-                print(
+                stderr_note(
                     f"daecore: reranker skipped ({e}); serving fusion-only "
                     f"retrieval (breaker {snapshot.state})",
-                    file=sys.stderr,
                 )
             else:
-                print(
+                stderr_note(
                     f"daecore: reranker init failed ({reason}); "
                     f"falling back to fusion-only retrieval "
                     f"(breaker {snapshot.state})",
-                    file=sys.stderr,
                 )
             self._session = None
             self._warmed = False
@@ -310,10 +307,7 @@ class RerankerLifetime:
                     self._session = None
                 self._failed = True
                 self._degradation = degradation
-                print(
-                    f'daecore: reranker failed ({detail}); returning fusion-order candidates',
-                    file=sys.stderr,
-                )
+                stderr_note(f'daecore: reranker failed ({detail}); returning fusion-order candidates')
         return degradation
 
     def succeeded(self, session) -> bool:

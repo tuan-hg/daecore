@@ -74,7 +74,6 @@ readers for back-compat with older entries.
 from __future__ import annotations
 
 import json
-import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -97,6 +96,7 @@ from daecore.observability.telemetry_seal import (
     telemetry_key,
 )
 from daecore.path_lock import serialized_path
+from daecore.relay_support.diagnostics import stderr_note
 
 # Default report window (a view, not retention — telemetry is kept forever).
 ACTIVITY_WINDOW_DAYS: int = 30
@@ -174,17 +174,13 @@ def append_recall(
         )
         issues = validate_event_record('queries', entry, file=path.name)
         if issues:
-            print(
-                f'daecore query_log: dropped invalid event ({issues[0].message})',
-                file=sys.stderr,
-            )
+            stderr_note(f'daecore query_log: dropped invalid event ({issues[0].message})')
             return None
         key = telemetry_key()
         if key is None:
-            print(
+            stderr_note(
                 'daecore query_log: dropped event (telemetry key unavailable; '
                 'content-bearing telemetry is never written in plaintext)',
-                file=sys.stderr,
             )
             return None
         plaintext = json.dumps(entry, ensure_ascii=False, separators=(',', ':'))
@@ -194,10 +190,7 @@ def append_recall(
             on_evict=lambda oldest: archive_sealed_segment(oldest, base_path=path),
         )
     except Exception as e:  # noqa: BLE001 - telemetry cannot break recall
-        print(
-            f'daecore query_log: append failed ({type(e).__name__}: {e})',
-            file=sys.stderr,
-        )
+        stderr_note(f'daecore query_log: append failed ({type(e).__name__}: {e})')
         return None
     return entry['id']
 

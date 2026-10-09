@@ -23,11 +23,12 @@ to the client that owns them; snapshots expose counts only.
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 import uuid
 from collections.abc import Callable
+
+from daecore.relay_support.diagnostics import stderr_note
 
 FINAL_DETACH_GRACE_SEC = 30.0
 """Fixed final-detach grace. Product-owned; deliberately not configurable."""
@@ -332,10 +333,9 @@ class AttachmentRegistry:
                 try:
                     completed = shutdown('final-detach')
                 except Exception as exc:  # noqa: BLE001 - retry a failed shutdown attempt
-                    print(
+                    stderr_note(
                         'daecore: final-detach shutdown attempt failed '
                         f'({type(exc).__name__}: {exc}); retrying after grace',
-                        file=sys.stderr,
                     )
                     completed = False
                 if completed is False:

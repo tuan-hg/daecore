@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import health as server_health
 from daecore.server.lifecycle import get_context
 
@@ -29,7 +30,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
         try:
             server_health.accelerator_info_cached()
         except Exception as exc:  # noqa: BLE001 - visibility is noncritical
-            print(f"daecore: accelerator visibility skipped ({exc})", file=sys.stderr)
+            stderr_note(f"daecore: accelerator visibility skipped ({exc})")
         # Recognising a managed host's sandbox on the private-posture read
         # needs the host inventory planned, which parses every host file.
         # Plan it here, off the /health path, so a read only compares stamps.
@@ -38,14 +39,14 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
             server_health.host_sandboxes_cached(wait=True)
             _profile('host_sandboxes_plan', (time.perf_counter() - t) * 1000)
         except Exception as exc:  # noqa: BLE001 - a grant then reads as exposure
-            print(f"daecore: host sandbox recognition skipped ({exc})", file=sys.stderr)
+            stderr_note(f"daecore: host sandbox recognition skipped ({exc})")
         server_health._report_home_posture()
         try:
             t = time.perf_counter()
             get_context().watchers.start_corpus()
             _profile('file_watcher_start', (time.perf_counter() - t) * 1000)
         except Exception as exc:  # noqa: BLE001 - one service failing to start must not stop boot
-            print(f"daecore: file watcher boot failed ({exc})", file=sys.stderr)
+            stderr_note(f"daecore: file watcher boot failed ({exc})")
         # Sibling to the watcher, never nested inside it: a corpus-watching
         # failure must not strand mirrored native memory.
         try:
@@ -53,7 +54,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
             get_context().watchers.start_native()
             _profile('native_memory_sync_start', (time.perf_counter() - t) * 1000)
         except Exception as exc:  # noqa: BLE001 - one service failing to start must not stop boot
-            print(f"daecore: native memory sync boot failed ({exc})", file=sys.stderr)
+            stderr_note(f"daecore: native memory sync boot failed ({exc})")
     _run_boot_housekeeping(_profile)
 
 
@@ -82,10 +83,7 @@ def _run_boot_housekeeping(profile) -> None:
             get_context().memory_store()
         profile('erasure_startup_convergence', (time.perf_counter() - t) * 1000)
     except Exception as exc:  # noqa: BLE001 — tool entry remains fail-closed
-        print(
-            f"daecore: startup erasure convergence deferred ({exc})",
-            file=sys.stderr,
-        )
+        stderr_note(f"daecore: startup erasure convergence deferred ({exc})")
 
     try:
         from daecore.daemon.drift_state import capture as _capture_drift
@@ -95,12 +93,12 @@ def _run_boot_housekeeping(profile) -> None:
         t = time.perf_counter()
         with background_mutation_unit('package-convergence') as admitted:
             if not admitted:
-                print('daecore: startup drift snapshot deferred by maintenance', file=sys.stderr)
+                stderr_note('daecore: startup drift snapshot deferred by maintenance')
                 return
             _capture_drift(get_context().config(), source='daemon', include_store_axis=True)
         profile('drift_snapshot', (time.perf_counter() - t) * 1000)
     except Exception as exc:  # noqa: BLE001 — boot must survive a detection hiccup
-        print(f"daecore: startup drift snapshot skipped ({exc})", file=sys.stderr)
+        stderr_note(f"daecore: startup drift snapshot skipped ({exc})")
 
 
 def common_boot(*, start_lifecycle_services: bool = True) -> None:
@@ -149,7 +147,7 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
             if admitted:
                 get_context().memory_store().list_records(include_inactive=True)
     except Exception as exc:  # noqa: BLE001 - health reports an unavailable plane
-        print(f"daecore: memory store initialization skipped ({exc})", file=sys.stderr)
+        stderr_note(f"daecore: memory store initialization skipped ({exc})")
 
     # Arm the cold-model admission gate for recall-class tools. Daemon serve
     # paths only: from here a cold singleton means a real multi-second ONNX
@@ -164,7 +162,7 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
         from daecore.inference.model.assets import suppress_staging_progress
         suppress_staging_progress()
     except Exception as exc:  # noqa: BLE001 — quieting is best-effort
-        print(f"daecore: staging progress not suppressed ({exc})", file=sys.stderr)
+        stderr_note(f"daecore: staging progress not suppressed ({exc})")
 
     # One readiness owner drives the critical recall warm-up (or the
     # model-free / integrity-failure resolution) off the request path.
@@ -180,7 +178,7 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
             lambda: _background_boot(start_lifecycle_services=start_lifecycle_services),
         )
     except RuntimeError as exc:
-        print(f'daecore: background boot skipped ({exc})', file=sys.stderr)
+        stderr_note(f'daecore: background boot skipped ({exc})')
 
 
 def _reassert_execution_profile() -> None:
@@ -196,10 +194,9 @@ def _reassert_execution_profile() -> None:
     active = execution_profile.active_profile()
     if active.provenance != 'record':
         if active.detail:
-            print(
+            stderr_note(
                 f"daecore: execution profile serves the CPU floor "
                 f"({active.provenance}): {active.detail}",
-                file=sys.stderr,
             )
         return
     try:
@@ -278,7 +275,7 @@ def _reassert_execution_profile() -> None:
         reason = '; '.join(mismatches) + (
             f'; repair: {execution_profile.PROFILE_STATE_REPAIR}'
         )
-        print(f"daecore: {reason}", file=sys.stderr)
+        stderr_note(f"daecore: {reason}")
         execution_profile.record_suspect('profile', reason)
         return
     if record is not None and 'profile' in (record.suspect or {}):

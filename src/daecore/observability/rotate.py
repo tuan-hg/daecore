@@ -16,11 +16,11 @@ its rolls.
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Callable
 from pathlib import Path
 
 from daecore import path_lock
+from daecore.relay_support.diagnostics import stderr_note
 
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_MAX_ROLLS = 3
@@ -90,10 +90,9 @@ def _append_with_rotation_locked(
         try:
             _rotate(path, max_rolls, on_evict=on_evict)
         except _EvictionFailed as exc:
-            print(
+            stderr_note(
                 f'daecore rotate: kept {path.name} unrotated '
                 f'(archival failed: {exc.__cause__})',
-                file=sys.stderr,
             )
 
     with path.open('a', encoding='utf-8') as fh:

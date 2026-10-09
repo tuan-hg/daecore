@@ -1,5 +1,6 @@
 """Profiling through actual warm-up and retrieval, independently of stderr."""
 import re
+import sys
 import threading
 from contextlib import closing
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server import lifecycle, model_residency
 from daecore.server.warmup import Warmup
 from daecore.storage.index import chunk_projection, connections, errors
+from tests._helpers.broken_stream import BrokenStream
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.serving_index import config_for_index, create_index
 
@@ -26,8 +28,15 @@ def profile_path(tmp_path, monkeypatch):
     return path
 
 
-@pytest.mark.parametrize('gate', [None, '0', '1'])
-def test_warmup_records_real_stages_and_only_opt_in_enables_stderr(profile_path, tmp_path, monkeypatch, capsys, gate):
+@pytest.mark.parametrize(('gate', 'stderr_failure'), [
+    (None, None), ('0', None), ('1', None),
+    pytest.param('1', ValueError('closed stderr'), id='closed'),
+    pytest.param('1', BrokenPipeError('broken stderr'), id='broken-pipe'),
+    pytest.param('1', 'missing', id='missing'),
+])
+def test_warmup_records_real_stages_and_only_opt_in_enables_stderr(
+    profile_path, tmp_path, monkeypatch, capsys, gate, stderr_failure,
+):
     if gate is not None:
         monkeypatch.setenv('DAECORE_PROFILE_WARMUP', gate)
     monkeypatch.setenv('DAECORE_WARMUP_SKIP_REBUILD', '0')
@@ -38,17 +47,23 @@ def test_warmup_records_real_stages_and_only_opt_in_enables_stderr(profile_path,
     ))
     base = tmp_path / 'index.db'
     create_index(base)
-    with lifecycle.ServingContext(config_for_index(base)) as serving:
-        serving.warm()
-        budget = dense.DENSE_CACHE.budget
-        assert budget is not None and dense.DENSE_CACHE.configured == budget.dense_bytes
+    with monkeypatch.context() as streams:
+        if stderr_failure is not None:
+            streams.setattr(sys, 'stderr',
+                            None if stderr_failure == 'missing' else BrokenStream(stderr_failure))
+        with lifecycle.ServingContext(config_for_index(base)) as serving:
+            serving.warm()
+            budget = dense.DENSE_CACHE.budget
+            assert budget is not None and dense.DENSE_CACHE.configured == budget.dense_bytes
     output = profile_path.read_text(encoding='utf-8')
     assert re.search(r'daecore profile: config_load \d+\.\dms', output)
     assert re.search(r'daecore profile: search_budget \d+\.\dms', output)
     assert re.search(r'daecore profile: embedder_warmup \d+\.\dms', output)
     assert 'first_build=False' in output and 'skip=False' in output
     assert f'search_budget_source={budget.source}' in output
-    assert ('daecore profile:' in capsys.readouterr().err) is (gate == '1')
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert ('daecore profile:' in captured.err) is (gate == '1' and stderr_failure is None)
 
 
 def test_warmup_preloads_search_state_on_a_background_worker(profile_path, tmp_path, monkeypatch):
@@ -162,8 +177,15 @@ def test_preload_damage_names_explicit_refresh_without_mutating(profile_path, ca
     assert 'daecore refresh --all' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('gate', [None, 'warmup-only', '1'])
-def test_recall_records_real_ranking_stages_with_an_independent_stderr_gate(profile_path, tmp_path, monkeypatch, capsys, gate):
+@pytest.mark.parametrize(('gate', 'stderr_failure'), [
+    (None, None), ('warmup-only', None), ('1', None),
+    pytest.param('1', ValueError('closed stderr'), id='closed'),
+    pytest.param('1', BrokenPipeError('broken stderr'), id='broken-pipe'),
+    pytest.param('1', 'missing', id='missing'),
+])
+def test_recall_records_real_ranking_stages_with_an_independent_stderr_gate(
+    profile_path, tmp_path, monkeypatch, capsys, gate, stderr_failure,
+):
     if gate == 'warmup-only':
         monkeypatch.setenv('DAECORE_PROFILE_WARMUP', '1')
     elif gate:
@@ -175,8 +197,14 @@ def test_recall_records_real_ranking_stages_with_an_independent_stderr_gate(prof
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.0] * 768, now_epoch=1)
         conn.commit()
     with SemanticSearcher(base, announce_drift=False) as searcher:
-        assert searcher.hybrid_search('evidence', None)
+        with monkeypatch.context() as streams:
+            if stderr_failure is not None:
+                streams.setattr(sys, 'stderr',
+                                None if stderr_failure == 'missing' else BrokenStream(stderr_failure))
+            assert searcher.hybrid_search('evidence', None)
     output = profile_path.read_text(encoding='utf-8')
     assert re.search(r'daecore recall profile: search_dense \d+\.\dms', output)
     assert re.search(r'daecore recall profile: search_bm25 \d+\.\dms', output)
-    assert ('daecore recall profile:' in capsys.readouterr().err) is (gate == '1')
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert ('daecore recall profile:' in captured.err) is (gate == '1' and stderr_failure is None)

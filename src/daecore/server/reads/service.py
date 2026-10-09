@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 import time
 from dataclasses import dataclass
 from typing import Any
 
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
 from daecore.retrieval.presentation import evidence_kind, evidence_reference
@@ -67,10 +67,9 @@ class RetrievalExecution:
 
 
 def _memory_unavailable(reason: str, detail: str, exc: Exception) -> dict[str, Any]:
-    print(
+    stderr_note(
         f'daecore: retrieval memory channel {reason} '
         f'({exc.__class__.__name__}: {exc}); corpus served when available',
-        file=sys.stderr,
     )
     return {
         'items': [],
@@ -385,10 +384,9 @@ def _execute_search(
         # Ranked corpus and memory share the derived index. Its failure cannot
         # introduce unscored canonical records; only the pending-write sidecar
         # remains available from the store.
-        print(
+        stderr_note(
             'daecore: derived retrieval index unavailable; '
             f'serving available channels ({exc.__class__.__name__}: {exc})',
-            file=sys.stderr,
         )
         corpus_results = []
         memory_hits = None

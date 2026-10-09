@@ -741,6 +741,37 @@ def test_stop_helper_confirmed_terminate_skips_the_process_exit_poll(
     assert "process_down" not in calls
 
 
+@pytest.mark.parametrize('stderr_state', ['open', 'closed', 'broken-pipe', 'missing'])
+def test_unreadable_lifecycle_note_does_not_interrupt_the_next_tick(
+    tmp_path, monkeypatch, capsys, stderr_state,
+):
+    import sys
+
+    from tests._helpers.broken_stream import BrokenStream
+
+    states = iter(['enabled', 'indeterminate', 'enabled', 'indeterminate', 'enabled'])
+    monkeypatch.setattr('daecore.enablement.sentinel_state', lambda **_kw: next(states))
+    with monkeypatch.context() as streams:
+        if stderr_state != 'open':
+            streams.setattr(sys, 'stderr', {
+                'closed': BrokenStream(ValueError('closed stderr')),
+                'broken-pipe': BrokenStream(BrokenPipeError('broken stderr')),
+                'missing': None,
+            }[stderr_state])
+        for _ in range(5):
+            assert daemon_commands._shutdown_daemon_if_lifecycle_fenced(
+                tmp_path / 'daemon.pid',
+                exit_process=lambda _code: pytest.fail('an unreadable sentinel cannot exit'),
+            ) is False
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    if stderr_state == 'open':
+        assert captured.err.count('lifecycle sentinel unreadable') == 2
+        assert captured.err.count('background mutations stay fenced until it can be read') == 2
+    else:
+        assert captured.err == ''
+
+
 def test_stop_helper_errors_naming_both_facts_when_the_port_stays_bound(
     tmp_path, monkeypatch,
 ):

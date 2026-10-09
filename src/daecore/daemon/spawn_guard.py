@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -24,6 +25,7 @@ from daecore.lifecycle_gate import (
     MaintenanceDecision,
     read_lifecycle_decision,
 )
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import maintenance_refusal
 
 
@@ -431,8 +433,10 @@ def render_daemon_spawn_refusal(
     *,
     stream: TextIO | None = None,
 ) -> None:
-    """Emit the stable machine-readable maintenance result."""
+    """Best-effort emission of the stable machine-readable maintenance result."""
     target = sys.stderr if stream is None else stream
+    if target is None:
+        return
     payload = decision.as_dict()
     if isinstance(decision, MaintenanceDecision):
         payload = maintenance_refusal(**payload)
@@ -446,8 +450,16 @@ def render_daemon_spawn_refusal(
             if action is not None:
                 payload['action'] = action
     from daecore import term
-    with term.suspend_live_output(stream=target):
-        print(json.dumps(payload, sort_keys=True), file=target)
+
+    message = json.dumps(payload, sort_keys=True)
+    # Suspending or resuming a live terminal can write too; contain the whole
+    # diagnostic, so a closed stream never replaces the spawn refusal.
+    with suppress(OSError, ValueError):
+        with term.suspend_live_output(stream=target):
+            if stream is None:
+                stderr_note(message)
+            else:
+                print(message, file=target)
 
 
 __all__ = [

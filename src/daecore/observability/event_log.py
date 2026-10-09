@@ -23,12 +23,12 @@ All three are tailed by ``daecore doctor`` with ``level >= "error"`` filtering.
 from __future__ import annotations
 
 import json
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.observability.rotate import append_with_rotation, read_rotated_lines
 from daecore.observability.semconv import runtime_issues_for_path
+from daecore.relay_support.diagnostics import stderr_note
 
 # Log file names rooted under DAECORE_HOME.
 _MCP_EVENTS = "mcp_events.jsonl"
@@ -102,10 +102,9 @@ def append_event(
         # connection close into an operational failure. Most callers cannot
         # consume the False return, so stderr keeps the loss operationally
         # visible without changing their control flow.
-        print(
+        stderr_note(
             f'daecore event_log: append failed '
             f'({type(exc).__name__}: {exc})',
-            file=sys.stderr,
         )
         return False
     return True

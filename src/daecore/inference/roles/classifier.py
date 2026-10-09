@@ -53,7 +53,6 @@ from __future__ import annotations
 
 import json
 import math
-import sys
 import threading
 import time
 import weakref
@@ -86,6 +85,7 @@ from daecore.inference.sessions.provider_faults import (
     RETRYABLE,
     classify_fault,
 )
+from daecore.relay_support.diagnostics import stderr_note
 
 # The asserted facets (single taxonomy source: daecore/classifier_facets.py), in
 # instrument order. `observation` is the residual stamp when nothing clears
@@ -760,10 +760,9 @@ class FacetClassifier:
             if provider == CPU_PROVIDER or provider in loadable:
                 usable.append(provider)
             else:
-                print(
+                stderr_note(
                     f'daecore: classifier {self._role.value} fallback tier '
                     f'{provider} is not loadable in this runtime and is skipped',
-                    file=sys.stderr,
                 )
         return usable
 
@@ -778,10 +777,9 @@ class FacetClassifier:
                 return index
             decision = self._provider_admission(circuits, provider)
             if decision.use == execution_profile.BLOCKED:
-                print(
+                stderr_note(
                     f'daecore: classifier {self._role.value} skips {provider} '
                     f'({decision.reason})',
-                    file=sys.stderr,
                 )
                 continue
             return index
@@ -873,10 +871,9 @@ class FacetClassifier:
             return False
         previous = self._tiers[self._tier_index]
         self._tier_index += 1
-        print(
+        stderr_note(
             f'daecore: classifier {self._role.value} falls through '
             f'{previous} -> {self._tiers[self._tier_index]} ({reason})',
-            file=sys.stderr,
         )
         return True
 

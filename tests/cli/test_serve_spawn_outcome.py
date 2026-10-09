@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -12,6 +13,7 @@ from daecore import exit_codes, lifecycle_gate
 from daecore.cli import daemon_commands
 from daecore.daemon import automatic_recovery, spawn_guard, uninstall_transaction
 from daecore.relay_support import identity, startup
+from tests._helpers.broken_stream import BrokenStream
 
 
 @pytest.fixture
@@ -37,14 +39,27 @@ def attempt(monkeypatch):
 
 
 @pytest.mark.parametrize('uninstalled', [True, False])
-def test_uninstall_outcome_is_distinct_from_peer_startup(attempt, monkeypatch, uninstalled):
+@pytest.mark.parametrize('stderr_state', ['open', 'closed', 'broken-pipe', 'missing'])
+def test_uninstall_outcome_is_distinct_from_peer_startup(
+    attempt, monkeypatch, uninstalled, capsys, stderr_state,
+):
     status = uninstall_transaction.RecoveryStatus.UNINSTALLED if uninstalled else None
     monkeypatch.setattr(uninstall_transaction, 'recover_uninstall_transaction', lambda: SimpleNamespace(
         spawn_allowed=False, status=status, as_dict=lambda: {'spawn_allowed': False},
     ))
-    code = daemon_commands.cmd_serve(SimpleNamespace())
+    with monkeypatch.context() as streams:
+        if stderr_state != 'open':
+            streams.setattr(sys, 'stderr', {
+                'closed': BrokenStream(ValueError('closed stderr')),
+                'broken-pipe': BrokenStream(BrokenPipeError('broken stderr')),
+                'missing': None,
+            }[stderr_state])
+        code = daemon_commands.cmd_serve(SimpleNamespace())
     assert code == (exit_codes.OK if uninstalled else exit_codes.FAILED)
     assert attempt.outcome() == ('uninstalled' if uninstalled else 'maintenance')
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert captured.err == ('{"spawn_allowed": false}\n' if stderr_state == 'open' else '')
 
 
 @pytest.mark.parametrize('barrier', ['disabled', 'maintenance'])

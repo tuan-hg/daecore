@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 import threading
 import time
 from collections.abc import Callable
@@ -12,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
+from daecore.relay_support.diagnostics import stderr_note
 
 _DATABASE_RETRY_SECONDS = 30.0
 """Delay for database faults requiring recovery; brief lock contention polls sooner."""
@@ -480,10 +480,9 @@ class OutboxDrainer:
                         item.seq, _failure_detail(exc), spend_attempt=False,
                     )
                 except Exception as record_exc:  # noqa: BLE001 - reported; losing the record never stops the drain
-                    print(
+                    stderr_note(
                         'daecore: could not record deferred classification for '
                         f'outbox seq {item.seq}: {_failure_detail(record_exc)}',
-                        file=sys.stderr,
                     )
                 continue
             except Exception as exc:  # noqa: BLE001 — retry is the contract
@@ -512,10 +511,9 @@ class OutboxDrainer:
                             item.seq, _failure_detail(exc), spend_attempt=False,
                         )
                     except Exception as record_exc:  # noqa: BLE001 - reported; losing the record never stops the drain
-                        print(
+                        stderr_note(
                             'daecore: could not record deferred projection for '
                             f'outbox seq {item.seq}: {_failure_detail(record_exc)}',
-                            file=sys.stderr,
                         )
                     break
                 try:
@@ -523,10 +521,9 @@ class OutboxDrainer:
                 except Exception as record_exc:  # noqa: BLE001 - reported; losing the record never stops the drain
                     # The attempt counter is what caps retries and what doctor
                     # reads; losing it silently would mask a wedged outbox.
-                    print(
+                    stderr_note(
                         'daecore: could not record projection failure for '
                         f'outbox seq {item.seq}: {_failure_detail(record_exc)}',
-                        file=sys.stderr,
                     )
         completed += self._drain_query_withdrawals(limit=limit)
         return completed
@@ -552,10 +549,7 @@ class OutboxDrainer:
             # A publisher owns the generation briefly; the journal remains
             # available once that lease ends. Keep the ordinary poll delay.
             if not isinstance(exc, GenerationLeaseHeldError):
-                print(
-                    f'daecore: query-withdrawal journal unavailable ({exc})',
-                    file=sys.stderr,
-                )
+                stderr_note(f'daecore: query-withdrawal journal unavailable ({exc})')
             return 0
         for item in pending:
             try:
@@ -570,10 +564,7 @@ class OutboxDrainer:
                     time.monotonic() + _QUERY_WITHDRAWAL_POLL_SECONDS
                 )
                 if not isinstance(exc, GenerationLeaseHeldError):
-                    print(
-                        f'daecore: query-withdrawal cleanup deferred ({exc})',
-                        file=sys.stderr,
-                    )
+                    stderr_note(f'daecore: query-withdrawal cleanup deferred ({exc})')
                 break
         if len(pending) < limit and time.monotonic() >= self._withdrawal_poll_at:
             self._withdrawal_poll_at = (
@@ -630,7 +621,7 @@ class OutboxDrainer:
             try:
                 self._drain_if_pending()
             except Exception as exc:  # noqa: BLE001 - the durable outbox must survive a failed poll
-                print(f'daecore: projection polling failed; retrying ({exc})', file=sys.stderr)
+                stderr_note(f'daecore: projection polling failed; retrying ({exc})')
                 if self._stop.wait(retry_delay):
                     break
                 retry_delay = min(30.0, retry_delay * 2)

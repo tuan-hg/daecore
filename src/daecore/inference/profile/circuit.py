@@ -11,12 +11,12 @@ provider failure. Pressure cannot replace a still-active native-fault diagnosis.
 """
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from dataclasses import dataclass
 
 from daecore.inference.profile.contracts import ModelRole
+from daecore.relay_support.diagnostics import stderr_note
 
 RETRY_COOLDOWN_SECONDS = 60.0
 CAPACITY_RETRY_COOLDOWN_SECONDS = 2.0
@@ -96,10 +96,7 @@ def _persist_suspect(role: ModelRole, reason: str) -> None:
     try:
         profile_state.record_suspect(role, reason)
     except Exception as exc:  # noqa: BLE001 - durable record is best-effort
-        print(
-            f"daecore: could not persist suspect state for {role.value}: {exc}",
-            file=sys.stderr,
-        )
+        stderr_note(f"daecore: could not persist suspect state for {role.value}: {exc}")
 
 
 def _clear_persisted_suspect(role: ModelRole) -> None:

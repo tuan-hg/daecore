@@ -31,7 +31,6 @@ import contextlib
 import datetime
 import json
 import math
-import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -41,6 +40,7 @@ from daecore import paths
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_exclusive
 from daecore.inference.profile.contracts import ModelRole
+from daecore.relay_support.diagnostics import stderr_note
 
 FILENAME = 'provider-circuits.json'
 _SCHEMA = 2
@@ -226,7 +226,7 @@ class ProviderCircuits:
         except ValueError as exc:
             # A malformed ledger is not the serving truth; it is replaced by
             # the next transition and the loss is announced once.
-            print(f'daecore: provider-circuit ledger at {path} ignored ({exc})', file=sys.stderr)
+            stderr_note(f'daecore: provider-circuit ledger at {path} ignored ({exc})')
         self._circuits = circuits
         self._signature = signature
         return circuits
@@ -238,7 +238,7 @@ class ProviderCircuits:
         with self._lock:
             self._availability_epochs[key] = self._availability_epochs.get(key, 0) + 1
             if self._unavailable.get(key, {}).get('reason') != reason:
-                print(f'daecore: {reason}; classifier will use its CPU floor', file=sys.stderr)
+                stderr_note(f'daecore: {reason}; classifier will use its CPU floor')
             self._unavailable[key] = {
                 'reason': reason,
                 'recorded_at': datetime.datetime.fromtimestamp(self._clock(), datetime.UTC).isoformat(),

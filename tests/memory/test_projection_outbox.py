@@ -813,11 +813,16 @@ def test_idle_query_withdrawal_probe_is_rate_limited() -> None:
 
 @pytest.mark.parametrize('stage', ['pending', 'apply'])
 @pytest.mark.parametrize('contended', [True, False])
-def test_withdrawal_backpressure_retries_without_reporting_unavailability(monkeypatch, capsys, stage, contended):
+@pytest.mark.parametrize('stream_state', ['open', 'closed', 'broken-pipe'])
+def test_withdrawal_backpressure_retries_without_reporting_unavailability(
+    monkeypatch, capsys, stage, contended, stream_state,
+):
+    import sys
     from types import SimpleNamespace
 
     from daecore.memory import projection_outbox
     from daecore.storage.index.generations import GenerationLeaseHeldError
+    from tests._helpers.broken_stream import BrokenStream
 
     clock = [100.0]
     monkeypatch.setattr(projection_outbox.time, 'monotonic', lambda: clock[0])
@@ -852,14 +857,19 @@ def test_withdrawal_backpressure_retries_without_reporting_unavailability(monkey
         remove=lambda _id: pytest.fail('no record removal is owed'),
         withdrawal_journal=journal, withdraw_results=withdrawn.append,
     )
-    assert drainer.drain_once() == 0
+    with monkeypatch.context() as patch:
+        if stream_state != 'open':
+            error = ValueError('closed') if stream_state == 'closed' else BrokenPipeError('gone')
+            patch.setattr(sys, 'stderr', BrokenStream(error))
+        assert drainer.drain_once() == 0
     assert not journal.done and not withdrawn
-    message = capsys.readouterr().err
-    if contended:
-        assert message == ''
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    if contended or stream_state != 'open':
+        assert captured.err == ''
     else:
         expected = 'journal unavailable' if stage == 'pending' else 'cleanup deferred'
-        assert expected in message and 'journal I/O failed' in message
+        assert expected in captured.err and 'journal I/O failed' in captured.err
     first_calls = list(calls)
     clock[0] += 2.9
     assert drainer.drain_once() == 0
@@ -867,8 +877,6 @@ def test_withdrawal_backpressure_retries_without_reporting_unavailability(monkey
     clock[0] += 0.1
     assert drainer.drain_once() == 1
     assert withdrawn == [item.result_ids] and journal.done
-
-
 
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')

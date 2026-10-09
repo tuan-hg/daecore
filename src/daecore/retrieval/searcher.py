@@ -15,7 +15,6 @@ Result shape:
 import hashlib
 import json
 import sqlite3
-import sys
 import threading
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -27,6 +26,7 @@ from typing import Any
 from daecore import envconf
 from daecore.memory.records.coordinates import governance
 from daecore.observability import profile_io as _profile_io
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.channel_fusion import (
     RERANK_MAX,
     FusedSearchResults,
@@ -86,8 +86,7 @@ def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
     _profile_io.profile_write(line)
     if not envconf.get('DAECORE_PROFILE_RECALL'):
         return
-    from daecore.term import emit_line
-    emit_line(line, stream=sys.stderr)
+    stderr_note(line)
 
 RRF_K_DEFAULT = 60  # Cormack 2009 — do not tune down without evidence.
 
@@ -109,10 +108,9 @@ def _degrade_note(searcher, detail: str) -> None:
     if getattr(searcher, '_schema_shape_noted', False):
         return
     searcher._schema_shape_noted = True
-    print(
+    stderr_note(
         f"daecore: index degraded — a query hit a missing column ({detail}); "
         f"serving partial/empty results. Run `daecore refresh` to rebuild.",
-        file=sys.stderr,
     )
 
 
@@ -411,8 +409,7 @@ class SemanticSearcher:
             self.conn.payloads.pause()
         if report.degraded and self._announce_drift:
             # Loud like the reranker fallback — a degrade must never be silent.
-            from daecore.term import emit_line
-            emit_line(f"daecore: index degraded — {report.message}", stream=sys.stderr)
+            stderr_note(f"daecore: index degraded — {report.message}")
 
     def reload(self):
         """Re-open after an out-of-process reindex."""
@@ -601,10 +598,10 @@ class SemanticSearcher:
                 code='rerank-query-overflow',
                 reason=f'query has {exc.actual_tokens} content tokens; limit {exc.limit}',
             )
-            print(
+            stderr_note(
                 f'daecore: reranker bypassed because the query has '
                 f'{exc.actual_tokens} content tokens (limit {exc.limit}); '
-                'returning fusion-order candidates', file=sys.stderr,
+                'returning fusion-order candidates',
             )
             return None, degradation
         except Exception as exc:  # noqa: BLE001 - model failure keeps fusion order
