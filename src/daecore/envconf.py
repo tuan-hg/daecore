@@ -5,7 +5,7 @@ Every env var Daecore reads must appear in :data:`REGISTRY`. The doctor
 ``DAECORE_*`` key not in the registry — typos like
 ``DAECORE_RERANK_MOD=cross-encoder`` would otherwise be silently ignored.
 
-Type coercion (str → int/bool/float/Path/list) lives here; callers go
+Type coercion (str → int/bool/float/Path) lives here; callers go
 through :func:`get` and receive a typed value. Defaults live alongside
 the spec so every consumer reads the same fallback.
 
@@ -64,11 +64,6 @@ def _coerce(raw: str, type_: type) -> Any:
         return _bool(raw)
     if type_ is Path:
         return Path(raw).expanduser()
-    if type_ is list:
-        # Convention: comma-separated str list. No list[int] / list[Path]
-        # Typed lists would need explicit (list, int)-tuple
-        # registry encoding, not a coercion-side change.
-        return [s.strip() for s in raw.split(',') if s.strip()]
     raise ValueError(f'unsupported envconf type: {type_}')
 
 

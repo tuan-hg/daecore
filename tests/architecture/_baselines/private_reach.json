@@ -7,7 +7,6 @@
  ],
  "daecore": [
   "_atomic_file",
-  "_branding",
   "_durable_file"
  ],
  "daecore._durable_file": [
@@ -198,9 +197,6 @@
   "_state",
   "_verify_candidate",
   "_write"
- ],
- "daecore.envconf": [
-  "_coerce"
  ],
  "daecore.eval.retrieval": [
   "_retrieve_text_ids"

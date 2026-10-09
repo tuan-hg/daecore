@@ -175,19 +175,5 @@ class RegistryReadOnlyTests(unittest.TestCase):
             del envconf.REGISTRY['DAECORE_HOME']  # type: ignore[attr-defined]
 
 
-# === List coercion (comma-split) ===
-
-
-class ListCoercionTests(unittest.TestCase):
-    def test_list_basic(self):
-        self.assertEqual(envconf._coerce('a,b,c', list), ['a', 'b', 'c'])
-
-    def test_list_strips_whitespace(self):
-        self.assertEqual(envconf._coerce(' a , b , c ', list), ['a', 'b', 'c'])
-
-    def test_list_empty_input(self):
-        self.assertEqual(envconf._coerce('', list), [])
-
-
 if __name__ == '__main__':
     unittest.main()
