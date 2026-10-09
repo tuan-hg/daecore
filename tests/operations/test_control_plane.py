@@ -596,14 +596,14 @@ def test_generation_publication_rejects_missing_operation_context(
 def test_configuration_publish_requires_matching_operation_authority(
     isolated_control: Path,
 ) -> None:
-    from daecore.workspace.registry import Registry, _save_registry_unlocked
+    from daecore.workspace.registry import Registry, save_registry_unlocked
 
     registry = Registry(workspaces=())
     with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        _save_registry_unlocked(registry)
+        save_registry_unlocked(registry)
 
     with operation_scope("daecore.cli.absorb", initiator=Initiator.CLI):
-        written = _save_registry_unlocked(registry)
+        written = save_registry_unlocked(registry)
     assert written.is_file()
 
 

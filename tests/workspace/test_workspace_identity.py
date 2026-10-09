@@ -15,9 +15,6 @@ import pytest
 
 from daecore.workspace import identity as ident_mod
 from daecore.workspace.identity import (
-    _normalize_remote as normalize_remote,
-)
-from daecore.workspace.identity import (
     default_display_name,
     describe_root,
     is_workspace_id,
@@ -131,7 +128,7 @@ class TestProvenanceNeverIdentifies:
             raising=False,
         )
         monkeypatch.setattr(ident_mod.subprocess, "run", fake_run)
-        assert ident_mod._run_git(tmp_path, "rev-parse", "HEAD") == "value"
+        assert describe_root(tmp_path).git_remote == "value"
         assert calls[0][1]["creationflags"] == 77
         assert calls[0][1]["encoding"] == "utf-8"
         assert calls[0][1]["errors"] == "replace"
@@ -142,7 +139,9 @@ class TestProvenanceNeverIdentifies:
             "run",
             lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=None),
         )
-        assert ident_mod._run_git(tmp_path, "remote") is None
+        prov = describe_root(tmp_path)
+        assert prov.git_remote is None
+        assert prov.is_linked_worktree is False
 
     def test_a_broken_git_probe_degrades_to_no_provenance(self, monkeypatch, tmp_path):
         def boom(*_a, **_k):
@@ -156,21 +155,35 @@ class TestProvenanceNeverIdentifies:
 
 
 class TestRemoteRendering:
-    def test_scp_and_https_forms_agree(self):
+    @pytest.fixture
+    def normalize_remote(self, monkeypatch, tmp_path):
+        """Render a remote the way root provenance reports its origin."""
+        def render(url):
+            def origin(command, **_kwargs):
+                if command[-3:] == ["remote", "get-url", "origin"]:
+                    return SimpleNamespace(returncode=0, stdout=url + "\n")
+                return SimpleNamespace(returncode=1, stdout="")
+
+            monkeypatch.setattr(ident_mod.subprocess, "run", origin)
+            return describe_root(tmp_path).git_remote
+
+        return render
+
+    def test_scp_and_https_forms_agree(self, normalize_remote):
         a = normalize_remote("git@github.com:org/repo.git")
         b = normalize_remote("https://github.com/org/repo.git")
         c = normalize_remote("https://github.com/org/repo/")
         assert a == b == c == "github.com/org/repo"
 
-    def test_ssh_scheme_form_agrees(self):
+    def test_ssh_scheme_form_agrees(self, normalize_remote):
         assert normalize_remote("ssh://git@github.com/org/repo.git") == (
             normalize_remote("https://github.com/org/repo")
         )
 
-    def test_lowercased(self):
+    def test_lowercased(self, normalize_remote):
         assert normalize_remote("https://GitHub.com/Org/Repo") == "github.com/org/repo"
 
-    def test_a_local_path_with_at_is_not_parsed_as_an_scp_remote(self):
+    def test_a_local_path_with_at_is_not_parsed_as_an_scp_remote(self, normalize_remote):
         assert normalize_remote(r"C:\repos\my@repo.git") == "c:/repos/my@repo"
 
 

@@ -290,8 +290,8 @@ def run_reattach(plan: ReattachPlan, *, build_corpus=None) -> dict:
     from daecore.workspace.config_transaction import configuration_writer_locks
     from daecore.workspace.registry import (
         Registry,
-        _save_registry_unlocked,
         load_registry,
+        save_registry_unlocked,
     )
 
     postimage_entry = _entry_from_payload(plan.entry_postimage)
@@ -335,7 +335,7 @@ def run_reattach(plan: ReattachPlan, *, build_corpus=None) -> dict:
                 ),
                 registry_version=current.registry_version,
             )
-            _save_registry_unlocked(updated)
+            save_registry_unlocked(updated)
             reattach_journal_path().unlink(missing_ok=True)
 
     # The corpus rebuild runs outside the configuration locks: it is long, it
@@ -369,7 +369,7 @@ def recover_reattach() -> ReattachRecovery:
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
     from daecore.workspace.config_transaction import configuration_writer_locks
-    from daecore.workspace.registry import _save_registry_unlocked, load_registry
+    from daecore.workspace.registry import load_registry, save_registry_unlocked
 
     def matches(live, image):
         # A deployed journal may predate physical identity capture. An identity
@@ -411,7 +411,7 @@ def recover_reattach() -> ReattachRecovery:
                     live, availability='catchup', missing_since=0.0,
                     availability_revision=live.availability_revision + 1,
                 )
-                _save_registry_unlocked(dataclasses.replace(
+                save_registry_unlocked(dataclasses.replace(
                     registry, workspaces=tuple(pending if item == live else item
                                                for item in registry.workspaces),
                 ))

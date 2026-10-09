@@ -89,7 +89,7 @@ def _authority_config_lock():
 @contextmanager
 def configuration_writer_locks(*, recover: bool = False):
     """Hold the sole lock order for registry/authority coordinated writes."""
-    with workspace_registry._registry_writer_lock(), _authority_config_lock():
+    with workspace_registry.registry_writer_lock(), _authority_config_lock():
         if recover:
             outcome = _recover_config_transaction_unlocked()
             if outcome.status == 'corrupt':
@@ -342,7 +342,7 @@ def _run_membership_transaction(
                 raise OSError(f'could not write {active_path}')
             record['phase'] = 'stanza_appended'
             _write_record(record)
-            workspace_registry._save_registry_unlocked(updated)
+            workspace_registry.save_registry_unlocked(updated)
             record['phase'] = 'registered'
             _write_record(record)
             update_recovery_copy(new_payload, recovery_copy_path())
@@ -524,7 +524,7 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
                 updated, _ = workspace_registry.project_registry_with_entry(registry, entry)
             try:
                 validate_authority_document(doc, updated)
-                workspace_registry._save_registry_unlocked(updated)
+                workspace_registry.save_registry_unlocked(updated)
                 record = dict(record)
                 record['phase'] = 'registered'
                 _write_record(record)
@@ -635,7 +635,7 @@ def set_workspace_disabled(workspace_id: str, disabled: bool) -> workspace_regis
                 ),
                 registry_version=current.registry_version,
             )
-            workspace_registry._save_registry_unlocked(updated)
+            workspace_registry.save_registry_unlocked(updated)
     return updated_entry
 
 
@@ -658,7 +658,7 @@ def replace_workspace_if_current(
             registry = workspace_registry.load_registry()
             if registry.get(expected.workspace_id) != expected:
                 return False
-            workspace_registry._save_registry_unlocked(replace(registry, workspaces=tuple(
+            workspace_registry.save_registry_unlocked(replace(registry, workspaces=tuple(
                 replacement if entry.workspace_id == expected.workspace_id else entry
                 for entry in registry.workspaces
             )))

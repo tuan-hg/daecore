@@ -124,19 +124,19 @@ def test_removal_finishes_after_a_crash_between_authority_and_registry(installat
     from daecore.workspace import registry as registry_module
 
     pending = request_removal(first)
-    actual_save = registry_module._save_registry_unlocked
+    actual_save = registry_module.save_registry_unlocked
 
     def interrupted(registry):
         if registry.get(first.workspace_id) is None:
             raise OSError('crashed before registry publication')
         return actual_save(registry)
 
-    monkeypatch.setattr(registry_module, '_save_registry_unlocked', interrupted)
+    monkeypatch.setattr(registry_module, 'save_registry_unlocked', interrupted)
     with pytest.raises(OSError, match='crashed'):
         finish_removal(pending)
     assert load_registry().get(first.workspace_id).availability == 'removing'
     assert config_transaction.config_transaction_path().exists()
-    monkeypatch.setattr(registry_module, '_save_registry_unlocked', actual_save)
+    monkeypatch.setattr(registry_module, 'save_registry_unlocked', actual_save)
     if cancel_pending:
         from daecore.workspace.availability import cancel_removal
 

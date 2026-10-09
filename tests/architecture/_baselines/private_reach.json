@@ -401,15 +401,7 @@
   "_sha256",
   "_write_record"
  ],
- "daecore.workspace.identity": [
-  "_normalize_remote",
-  "_run_git"
- ],
  "daecore.workspace.reattach": [
   "_write_record"
- ],
- "daecore.workspace.registry": [
-  "_registry_writer_lock",
-  "_save_registry_unlocked"
  ]
 }

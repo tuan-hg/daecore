@@ -272,7 +272,7 @@ def registry_writer_lock_path() -> Path:
 
 
 @contextmanager
-def _registry_writer_lock():
+def registry_writer_lock():
     """Serialize registry read/compare/merge/publication across processes."""
     from daecore.held_lock import acquire_held_lock
 
@@ -422,7 +422,7 @@ def load_registry_cached() -> Registry:
     fresh file read plus TOML parse per recall is avoidable I/O on the
     server's hottest path. The memo re-reads only when the file's
     path and file identity changes — writers publish atomically through
-    `_save_registry_unlocked`, so a flipped identity is exactly a new
+    `save_registry_unlocked`, so a flipped identity is exactly a new
     registry. A missing or unstattable file bypasses the memo entirely so
     absence and corruption keep `load_registry`'s exact semantics.
     """
@@ -453,7 +453,7 @@ def load_registry_cached() -> Registry:
     return registry
 
 
-def _save_registry_unlocked(registry: Registry) -> Path:
+def save_registry_unlocked(registry: Registry) -> Path:
     """Publish a registry while the caller owns the cross-process lock."""
     from daecore._atomic_file import atomic_write_bytes
     from daecore.operations.context import require_operation_authority
@@ -546,9 +546,9 @@ def save_registry(registry: Registry) -> Path:
         authority=Authority.CONFIGURATION,
         effect=Effect.MUTATE,
     ):
-        with _registry_writer_lock():
+        with registry_writer_lock():
             _validate_registry_integrity(registry, resolve_roots=True)
-            return _save_registry_unlocked(registry)
+            return save_registry_unlocked(registry)
 
 
 def project_registry_with_entry(
@@ -596,7 +596,7 @@ def register_workspace(
         authority=Authority.CONFIGURATION,
         effect=Effect.MUTATE,
     ):
-        with _registry_writer_lock():
+        with registry_writer_lock():
             current = load_registry()
             if expected_registry is not None and current != expected_registry:
                 raise ValueError(
@@ -604,7 +604,7 @@ def register_workspace(
                     'refusing to overwrite concurrent operator state'
                 )
             updated, _ = project_registry_with_entry(current, entry)
-            _save_registry_unlocked(updated)
+            save_registry_unlocked(updated)
     return updated
 
 
@@ -680,6 +680,8 @@ __all__ = [
     "register_workspace",
     "registry_exists",
     "registry_path",
+    "registry_writer_lock",
     "registry_writer_lock_path",
     "save_registry",
+    "save_registry_unlocked",
 ]

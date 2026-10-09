@@ -310,14 +310,14 @@ class TestRecovery:
         from daecore.workspace import registry as registry_module
 
         entry, plan = self._planned(tmp_path)
-        original = registry_module._save_registry_unlocked
+        original = registry_module.save_registry_unlocked
 
         def crash(registry):
             original(registry)
             raise RuntimeError('crashed after registry publication')
 
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(registry_module, '_save_registry_unlocked', crash)
+            patch.setattr(registry_module, 'save_registry_unlocked', crash)
             with pytest.raises(RuntimeError, match='crashed after registry'):
                 run_reattach(plan, build_corpus=_RecordingBuilder())
         return entry, plan

@@ -130,7 +130,7 @@ def test_prior_recovery_and_new_intake_share_one_writer_lock_scope(monkeypatch):
     """No second intake can create a journal between recovery and prepare."""
     _seed_installation()
     entry = _entry()
-    real_lock = registry_module._registry_writer_lock
+    real_lock = registry_module.registry_writer_lock
     lock_entries = 0
 
     @contextmanager
@@ -140,7 +140,7 @@ def test_prior_recovery_and_new_intake_share_one_writer_lock_scope(monkeypatch):
         with real_lock():
             yield
 
-    monkeypatch.setattr(registry_module, '_registry_writer_lock', counted_lock)
+    monkeypatch.setattr(registry_module, 'registry_writer_lock', counted_lock)
 
     txn.run_intake_transaction(
         entry, expected_registry=load_registry(), compose_authority=_compose(entry),
@@ -178,7 +178,7 @@ def test_crash_between_stanza_and_registry_completes_on_recovery(monkeypatch):
         raise OSError('synthetic crash before the registry write')
 
     with monkeypatch.context() as crash:
-        crash.setattr(registry_module, '_save_registry_unlocked', _boom)
+        crash.setattr(registry_module, 'save_registry_unlocked', _boom)
         with pytest.raises(OSError, match='synthetic crash'):
             txn.run_intake_transaction(
                 entry,
@@ -216,7 +216,7 @@ def test_registry_drift_during_the_crash_window_reverts_byte_exact(monkeypatch):
         raise OSError('synthetic crash before the registry write')
 
     with monkeypatch.context() as crash:
-        crash.setattr(registry_module, '_save_registry_unlocked', _boom)
+        crash.setattr(registry_module, 'save_registry_unlocked', _boom)
         with pytest.raises(OSError, match='synthetic crash'):
             txn.run_intake_transaction(
                 entry,
@@ -251,7 +251,7 @@ def test_registry_membership_drift_that_cannot_match_preimage_fails_closed(
         raise OSError('synthetic crash before the registry write')
 
     with monkeypatch.context() as crash:
-        crash.setattr(registry_module, '_save_registry_unlocked', _boom)
+        crash.setattr(registry_module, 'save_registry_unlocked', _boom)
         with pytest.raises(OSError, match='synthetic crash'):
             txn.run_intake_transaction(
                 entry,
@@ -277,7 +277,7 @@ def test_same_workspace_id_with_different_registry_entry_fails_closed(monkeypatc
         raise OSError('synthetic crash before the registry write')
 
     with monkeypatch.context() as crash:
-        crash.setattr(registry_module, '_save_registry_unlocked', _boom)
+        crash.setattr(registry_module, 'save_registry_unlocked', _boom)
         with pytest.raises(OSError, match='synthetic crash'):
             txn.run_intake_transaction(
                 entry,
@@ -399,7 +399,7 @@ def test_recovery_refuses_a_postimage_modified_after_the_crash(monkeypatch):
         raise OSError('synthetic crash before the registry write')
 
     with monkeypatch.context() as crash:
-        crash.setattr(registry_module, '_save_registry_unlocked', _boom)
+        crash.setattr(registry_module, 'save_registry_unlocked', _boom)
         with pytest.raises(OSError, match='synthetic crash'):
             txn.run_intake_transaction(
                 entry,
