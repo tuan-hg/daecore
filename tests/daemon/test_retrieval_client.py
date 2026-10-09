@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+from contextlib import contextmanager
 
 import pytest
 
@@ -202,6 +203,31 @@ def test_incompatible_daemon_response_still_releases_the_lease(tmp_path, wire_re
     paths = wire_response(b'{"not":"the contract"}')
     with pytest.raises(retrieval_client.DaemonRetrievalError, match='incompatible retrieval response'):
         retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
+    assert paths == ['/attach', '/retrieval', '/attach/release']
+
+
+def test_retrieval_error_survives_generator_context_unwinding(wire_response):
+    request = RetrievalRequest.search('query')
+    paths = wire_response(b'{"not":"the contract"}')
+    observed = []
+
+    @contextmanager
+    def boundary():
+        try:
+            yield
+        except retrieval_client.DaemonRetrievalError as exc:
+            observed.append(exc)
+            raise
+
+    with pytest.raises(retrieval_client.DaemonRetrievalError) as raised, boundary():
+        retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
+
+    assert observed == [raised.value]
+    assert raised.value.__traceback__ is not None
+    assert raised.value.code == 'invalid_response'
+    assert raised.value.retryable is False
+    assert str(raised.value) == raised.value.message
+    assert 'incompatible retrieval response' in str(raised.value)
     assert paths == ['/attach', '/retrieval', '/attach/release']
 
 

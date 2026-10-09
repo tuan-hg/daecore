@@ -31,7 +31,7 @@ _SEARCH_RESPONSE_BYTES = 16 * 1024 * 1024
 _INSPECTION_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class DaemonRetrievalError(RuntimeError):
     message: str
     code: str = 'daemon_unavailable'
