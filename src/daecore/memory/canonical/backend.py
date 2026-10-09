@@ -611,8 +611,19 @@ class SqlcipherBackend:
 
     def read_identity_snapshot(self) -> dict[str, object]:
         """Read stable store identity and projection watermarks."""
-        from daecore.memory.canonical.store_schema import read_encrypted_store_identity
+        from daecore.memory.canonical.store_schema import (
+            open_store_snapshot,
+            read_encrypted_store_identity,
+        )
         from daecore.sqlite_identity import require_database_integrity
+
+        if self._mode == 'recovery-ro':
+            # Schema admission already checks row integrity. Keep that proof
+            # and the identity on one fresh, pinned read transaction instead
+            # of admitting a lazy handle and then scanning a second snapshot.
+            # Nothing is cached across identity captures or file replacement.
+            with open_store_snapshot(self.store_path, self._key) as conn:
+                return read_encrypted_store_identity(conn)
 
         conn = self._connection()
         conn.execute("BEGIN")
