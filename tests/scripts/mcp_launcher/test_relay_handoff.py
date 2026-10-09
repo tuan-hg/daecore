@@ -15,10 +15,13 @@ trust decision pinned.
 """
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from daecore.daemon import process_control as control
 from daecore.relay_support import identity, transport
+from tests._helpers.broken_stream import BrokenStream
 from tests.relay._attachment_support import current_pidfile_document, write_pidfile
 from tests.relay._http import install_json_transport
 from tests.scripts.mcp_launcher._support import load_launcher
@@ -191,17 +194,24 @@ def test_proxy_hard_stays_quiet_when_readiness_is_unavailable(monkeypatch, tmp_p
     assert not reporter.is_alive()
 
 
-def test_proxy_hard_exits_hard_when_the_relay_raises(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize('stream_state', ['open', 'closed', 'broken-pipe'])
+def test_proxy_hard_exits_hard_when_the_relay_raises(monkeypatch, tmp_path, capsys, stream_state):
     """A relay failure exits 2 with a named cause -- never a silent in-process
     fallback, which is how orphaned daecore instances used to accumulate."""
     launcher = load_launcher(monkeypatch, tmp_path)
     _trusted_route(monkeypatch)
     _install(monkeypatch, _RelayRecorder(run_error=RuntimeError("boom")))
 
-    with pytest.raises(SystemExit) as exc:
-        launcher.main()
+    with monkeypatch.context() as patch:
+        if stream_state != 'open':
+            error = ValueError('closed') if stream_state == 'closed' else BrokenPipeError('gone')
+            patch.setattr(sys, 'stderr', BrokenStream(error))
+        with pytest.raises(SystemExit) as exc:
+            launcher.main()
 
     assert exc.value.code == 2
-    stderr = capsys.readouterr().err
-    assert URL in stderr
-    assert "RuntimeError: boom" in stderr
+    captured = capsys.readouterr()
+    if stream_state == 'open':
+        assert URL in captured.err
+        assert "RuntimeError: boom" in captured.err
+    assert captured.out == ''

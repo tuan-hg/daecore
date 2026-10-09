@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler
 import pytest
 
 from daecore.daemon import pidfile as daemon_pidfile
+from tests._helpers.broken_stream import BrokenStream
 from tests.relay._support import LOOPBACK, load_relay, run_http_server
 
 
@@ -417,10 +418,12 @@ def test_native_maintenance_delegates_recovery_to_package_serve(
     assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 1) == "lead"
 
 
+@pytest.mark.parametrize('stream_state', ['open', 'closed', 'broken-pipe'])
 def test_native_maintenance_with_live_lifecycle_owner_is_refused(
     relay,
     monkeypatch,
     capsys,
+    stream_state,
 ):
     refusal = {
         "kind": "daecore.lifecycle.maintenance",
@@ -441,8 +444,15 @@ def test_native_maintenance_with_live_lifecycle_owner_is_refused(
         lambda: pytest.fail("a live owner must refuse before package startup"),
     )
 
-    assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 1) == "refused"
-    assert json.loads(capsys.readouterr().err) == refusal
+    with monkeypatch.context() as patch:
+        if stream_state != 'open':
+            error = ValueError('closed') if stream_state == 'closed' else BrokenPipeError('gone')
+            patch.setattr(relay.sys, 'stderr', BrokenStream(error))
+        assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 1) == "refused"
+    captured = capsys.readouterr()
+    if stream_state == 'open':
+        assert json.loads(captured.err) == refusal
+    assert captured.out == ''
 
 
 def test_spawn_wait_stops_when_package_recovery_child_exits(

@@ -1,0 +1,44 @@
+"""Launcher refusals keep their result when their terminal note is lost."""
+import sys
+from contextlib import nullcontext
+
+import pytest
+
+from daecore.daemon import process_control, spawn_guard
+from tests._helpers.broken_stream import BrokenStream
+
+
+@pytest.mark.parametrize('stream', ['normal', 'closed', 'broken-pipe', 'missing'])
+@pytest.mark.parametrize('outcome', ['peer', 'runtime'])
+def test_start_failure_note_keeps_its_result(tmp_path, monkeypatch, capsys, stream, outcome):
+    monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **kwargs: None)
+    monkeypatch.setattr(process_control, 'wait_for_daemon', lambda *args, **kwargs: False)
+    monkeypatch.setattr(process_control.startup, 'pending_spawn_message', lambda *_: None)
+    monkeypatch.setattr(process_control, 'home', lambda: tmp_path)
+    monkeypatch.setattr(process_control, 'spawn_lock', lambda **kwargs: nullcontext(outcome == 'runtime'))
+    monkeypatch.setattr(process_control.identity, 'tcp_alive', lambda *_: False)
+
+    def refuse_runtime(*args, **kwargs):
+        raise process_control.identity.DaemonRuntimeError('runtime selection unavailable')
+
+    monkeypatch.setattr(process_control, 'spawn_detached', refuse_runtime)
+    with monkeypatch.context() as streams:
+        if stream != 'normal':
+            streams.setattr(sys, 'stderr', {
+                'closed': BrokenStream(ValueError('closed stderr')),
+                'broken-pipe': BrokenStream(BrokenPipeError('broken stderr')),
+                'missing': None,
+            }[stream])
+        assert process_control.spawn_and_wait('127.0.0.1', 49371, False, budget_sec=5) is False
+    output = capsys.readouterr()
+    assert output.out == ''
+    if stream == 'normal':
+        if outcome == 'peer':
+            assert 'peer daemon startup failed or timed out' in output.err
+            assert 'no verified daemon became ready at 127.0.0.1:49371 within ' in output.err
+            assert str(process_control.startup.boot_log_path(tmp_path)) in output.err
+        else:
+            assert 'Daemon start refused' in output.err
+            assert 'runtime selection unavailable' in output.err
+    else:
+        assert output.err == ''

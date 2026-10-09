@@ -96,8 +96,10 @@ def _launcher_action_hint(host: str, port: int) -> str:
 
 
 def _print_launcher_failure(message: str, host: str, port: int) -> None:
-    print(message, file=sys.stderr)
-    print(_launcher_action_hint(host, port), file=sys.stderr)
+    from daecore.relay_support.diagnostics import stderr_note
+
+    stderr_note(message)
+    stderr_note(_launcher_action_hint(host, port))
 
 
 def _bootstrap_source_checkout(script: Path) -> None:
@@ -169,17 +171,18 @@ def _lifecycle_state() -> str:
 
 def _exit_if_lifecycle_disabled() -> None:
     """Exit cleanly before a disabled (or unreadable) launcher can proxy or spawn."""
+    from daecore.relay_support.diagnostics import stderr_note
+
     state = _lifecycle_state()
     if state == 'enabled':
         return
-    print(
+    stderr_note(
         'daecore: disabled by lifecycle sentinel — '
         'run `daecore enable` to restore. (See `daecore status`.)'
         if state == 'disabled'
         else 'daecore: the disable sentinel could not be read — failing '
         'closed; run `daecore status` and check permissions under the '
         'Daecore home directory.',
-        file=sys.stderr,
     )
     raise SystemExit(0)
 
@@ -197,12 +200,13 @@ def _route_and_run() -> None:
     off            — run in-process over stdio (operator's explicit choice).
     force          — proxy to daemon; fail hard if not reachable.
     """
+    from daecore.relay_support.diagnostics import stderr_note
+
     _exit_if_lifecycle_disabled()
     if _update_in_progress():
-        print(
+        stderr_note(
             "daecore launcher: a daecore update is in progress; "
             "retry after it completes.",
-            file=sys.stderr,
         )
         sys.exit(2)
 
@@ -232,7 +236,7 @@ def _route_and_run() -> None:
     try:
         url, host, port, explicit_url = control.resolve_endpoint()
     except (TypeError, ValueError) as exc:
-        print(f'daecore launcher: invalid daemon endpoint ({exc}).', file=sys.stderr)
+        stderr_note(f'daecore launcher: invalid daemon endpoint ({exc}).')
         sys.exit(2)
 
     if identity.tcp_alive(host, port):
@@ -417,6 +421,7 @@ def _run_proxy_hard(
     """
     from daecore.daemon import process_control as control
     from daecore.relay_support import transport
+    from daecore.relay_support.diagnostics import stderr_note
 
     spawn_timeout = control.peer_spawn_wait_timeout()
     telemetry = _RelayTelemetry(url)
@@ -439,10 +444,7 @@ def _run_proxy_hard(
             level='error',
             error=f"{exc.__class__.__name__}: {exc}",
         )
-        print(
-            f"daecore launcher: relay to {url} failed ({exc.__class__.__name__}: {exc}).",
-            file=sys.stderr,
-        )
+        stderr_note(f"daecore launcher: relay to {url} failed ({exc.__class__.__name__}: {exc}).")
         sys.exit(2)
     telemetry.closed(reason='stdio_closed', level='info')
 

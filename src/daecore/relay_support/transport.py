@@ -92,7 +92,7 @@ import time
 import uuid
 from pathlib import Path
 
-from daecore.relay_support import identity, protocol, startup
+from daecore.relay_support import diagnostics, identity, protocol, startup
 
 # MCP protocol version the relay echoes to a host whose initialize named none.
 # The host-facing handshake is answered locally: the daemon speaks the
@@ -314,10 +314,7 @@ def start_readiness_reporter(
         if isinstance(readiness, dict) and readiness.get("phase") == "failed":
             repair = readiness.get("repair") or "daecore doctor"
             detail = readiness.get("detail") or readiness.get("failure_class") or ""
-            print(
-                f"{label}: daemon readiness failed ({detail}); run `{repair}`.",
-                file=sys.stderr,
-            )
+            diagnostics.stderr_note(f"{label}: daemon readiness failed ({detail}); run `{repair}`.")
 
     thread = threading.Thread(
         target=_report,
@@ -469,11 +466,10 @@ class _ConversationAttachment:
         if self._spawn_give_up_reported:
             return
         self._spawn_give_up_reported = True
-        print(
+        diagnostics.stderr_note(
             "daecore relay: automatic daemon restart stopped after its "
             "bounded recovery attempts; run `daecore restart`, then "
             "restart the MCP connection.",
-            file=sys.stderr,
         )
 
     def _reset_spawn_budget(self) -> None:
@@ -2048,10 +2044,9 @@ def run_relay(
             # A helper-thread allocation failure must not kill the MCP pump.
             # Request spans and demand-start recovery remain available, even
             # though quiet-session residency is degraded for this relay.
-            print(
+            diagnostics.stderr_note(
                 f"daecore relay: conversation attachment unavailable ({exc}); tools cannot appear later "
                 "in this session, so reconnect this MCP server once Daecore is running.",
-                file=sys.stderr,
             )
             attachment = None
             # Nothing can announce tools later, so a handshake the daemon
@@ -2137,13 +2132,7 @@ def start_parent_watchdog() -> None:
         def _wait_for_parent() -> None:
             infinite = 0xFFFFFFFF
             kernel32.WaitForSingleObject(handle, infinite)
-            try:
-                print(
-                    "daecore relay: host process exited; shutting down.",
-                    file=sys.stderr,
-                )
-            except OSError:
-                pass
+            diagnostics.stderr_note("daecore relay: host process exited; shutting down.")
             os._exit(0)
     else:
         def _wait_for_parent() -> None:
@@ -2154,13 +2143,7 @@ def start_parent_watchdog() -> None:
                 except OSError:
                     break
                 time.sleep(5.0)
-            try:
-                print(
-                    "daecore relay: host process exited; shutting down.",
-                    file=sys.stderr,
-                )
-            except OSError:
-                pass
+            diagnostics.stderr_note("daecore relay: host process exited; shutting down.")
             os._exit(0)
 
     watchdog = threading.Thread(
@@ -2243,50 +2226,45 @@ def main() -> None:
     try:
         url, host, port, explicit = identity._resolve_daemon_url()
     except (TypeError, ValueError) as exc:
-        print(f"daecore relay: invalid daemon endpoint ({exc}).", file=sys.stderr)
+        diagnostics.stderr_note(f"daecore relay: invalid daemon endpoint ({exc}).")
         sys.exit(2)
     spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
     available = False
     lifecycle = startup.native_lifecycle_state()
     if lifecycle != "enabled":
-        print(
+        diagnostics.stderr_note(
             "daecore relay: Daecore is disabled; its tools appear after "
             "`daecore enable`."
             if lifecycle == "disabled"
             else "daecore relay: the disable sentinel could not be read — "
             "failing closed; run `daecore status`.",
-            file=sys.stderr,
         )
     elif startup._update_in_progress():
-        print(
+        diagnostics.stderr_note(
             "daecore relay: a daecore update is in progress; Daecore tools "
             "appear after it completes.",
-            file=sys.stderr,
         )
     elif not identity.tcp_alive(host, port):
         if explicit:
-            print(
+            diagnostics.stderr_note(
                 f"daecore relay: explicit daemon endpoint {host}:{port} is "
                 "unavailable; start that endpoint and retry.",
-                file=sys.stderr,
             )
             sys.exit(2)
         available = _start_daemon_for_handshake(host, port, spawn_timeout)
         if not available:
-            print(
+            diagnostics.stderr_note(
                 f"daecore relay: no daemon answers at {host}:{port} yet; Daecore "
                 "tools appear once it starts (run `daecore restart` if they do not).",
-                file=sys.stderr,
             )
     elif not explicit and not startup._wait_local_daemon_identity(
         host, port, min(5.0, max(0.0, spawn_timeout)),
     ):
-        print(
+        diagnostics.stderr_note(
             f"daecore relay: {host}:{port} is occupied but does not identify "
             "as this installation's Daecore daemon; refusing to forward MCP "
             "payloads.",
-            file=sys.stderr,
         )
         sys.exit(2)
     else:

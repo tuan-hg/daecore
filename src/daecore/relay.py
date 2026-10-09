@@ -2597,7 +2597,7 @@ def settle_pending_spawn(home: Path) -> bool:
                 with boot_log_path(log_home).open('ab') as stream:
                     stream.write((message + '\n').encode('utf-8'))
             except OSError:
-                print(message, file=sys.stderr)
+                stderr_note(message)
             if attempt is not None:
                 for artifact in (attempt.path, attempt.state_path):
                     try:
@@ -3012,8 +3012,10 @@ def spawn_wait_disposition(process) -> str:
 
 def finish_spawn_attempt(process) -> None:
     if isinstance(process, DaemonSpawnAttempt) and not process.finish():
-        print(pending_spawn_message(process.path.parent.parent) or
-              f'daecore: daemon start could not be settled: {process.path}', file=sys.stderr)
+        stderr_note(
+            pending_spawn_message(process.path.parent.parent) or
+              f'daecore: daemon start could not be settled: {process.path}',
+        )
 
 
 def _windows_process_in_job() -> bool:
@@ -3547,13 +3549,13 @@ def _spawn_turn(
     while True:
         refusal = _native_uninstall_spawn_refusal()
         if refusal is not None:
-            print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
+            stderr_note(json.dumps(refusal, sort_keys=True))
             return "refused"
         refusal = _native_maintenance_artifact_refusal()
         if refusal is not None:
             lifecycle_refusal = _native_lifecycle_spawn_refusal()
             if lifecycle_refusal is not None:
-                print(json.dumps(lifecycle_refusal, sort_keys=True), file=sys.stderr)
+                stderr_note(json.dumps(lifecycle_refusal, sort_keys=True))
                 return "refused"
             # The native-free relay cannot adjudicate encrypted operation
             # journals. Elect a leader so the package-backed ``serve`` child
@@ -3561,12 +3563,11 @@ def _spawn_turn(
             return "lead"
         lifecycle = native_lifecycle_state()
         if lifecycle != "enabled":
-            print(
+            stderr_note(
                 "daecore relay: Daecore is disabled; run `daecore enable` to resume."
                 if lifecycle == "disabled"
                 else "daecore relay: the disable sentinel could not be read — "
                 "failing closed; run `daecore status`.",
-                file=sys.stderr,
             )
             return "refused"
         if _update_in_progress():
@@ -3579,10 +3580,7 @@ def _spawn_turn(
         last_lifecycle_refusal = refusal
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            print(
-                json.dumps(last_lifecycle_refusal, sort_keys=True),
-                file=sys.stderr,
-            )
+            stderr_note(json.dumps(last_lifecycle_refusal, sort_keys=True))
             return "refused"
         time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
 
@@ -3641,7 +3639,7 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
         while True:
             refusal = _native_uninstall_spawn_refusal()
             if refusal is not None:
-                print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
+                stderr_note(json.dumps(refusal, sort_keys=True))
                 return False
             with daemon_spawn_election(daecore_home()) as elected:
                 if elected:
@@ -3657,11 +3655,11 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
             if remaining <= 0:
                 message = pending_spawn_message(daecore_home())
                 if message:
-                    print(message, file=sys.stderr)
+                    stderr_note(message)
                 return False
             time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
     except (OSError, UnsafeControlPathError, DaemonRuntimeError) as exc:
-        print(f'daecore relay: cannot start daemon: {exc}', file=sys.stderr)
+        stderr_note(f'daecore relay: cannot start daemon: {exc}')
         return False
     finally:
         _DAEMON_SPAWN_ELECTION.release()
@@ -3976,10 +3974,7 @@ def start_readiness_reporter(
         if isinstance(readiness, dict) and readiness.get("phase") == "failed":
             repair = readiness.get("repair") or "daecore doctor"
             detail = readiness.get("detail") or readiness.get("failure_class") or ""
-            print(
-                f"{label}: daemon readiness failed ({detail}); run `{repair}`.",
-                file=sys.stderr,
-            )
+            stderr_note(f"{label}: daemon readiness failed ({detail}); run `{repair}`.")
 
     thread = threading.Thread(
         target=_report,
@@ -4131,11 +4126,10 @@ class _ConversationAttachment:
         if self._spawn_give_up_reported:
             return
         self._spawn_give_up_reported = True
-        print(
+        stderr_note(
             "daecore relay: automatic daemon restart stopped after its "
             "bounded recovery attempts; run `daecore restart`, then "
             "restart the MCP connection.",
-            file=sys.stderr,
         )
 
     def _reset_spawn_budget(self) -> None:
@@ -5710,10 +5704,9 @@ def run_relay(
             # A helper-thread allocation failure must not kill the MCP pump.
             # Request spans and demand-start recovery remain available, even
             # though quiet-session residency is degraded for this relay.
-            print(
+            stderr_note(
                 f"daecore relay: conversation attachment unavailable ({exc}); tools cannot appear later "
                 "in this session, so reconnect this MCP server once Daecore is running.",
-                file=sys.stderr,
             )
             attachment = None
             # Nothing can announce tools later, so a handshake the daemon
@@ -5799,13 +5792,7 @@ def start_parent_watchdog() -> None:
         def _wait_for_parent() -> None:
             infinite = 0xFFFFFFFF
             kernel32.WaitForSingleObject(handle, infinite)
-            try:
-                print(
-                    "daecore relay: host process exited; shutting down.",
-                    file=sys.stderr,
-                )
-            except OSError:
-                pass
+            stderr_note("daecore relay: host process exited; shutting down.")
             os._exit(0)
     else:
         def _wait_for_parent() -> None:
@@ -5816,13 +5803,7 @@ def start_parent_watchdog() -> None:
                 except OSError:
                     break
                 time.sleep(5.0)
-            try:
-                print(
-                    "daecore relay: host process exited; shutting down.",
-                    file=sys.stderr,
-                )
-            except OSError:
-                pass
+            stderr_note("daecore relay: host process exited; shutting down.")
             os._exit(0)
 
     watchdog = threading.Thread(
@@ -5905,50 +5886,45 @@ def main() -> None:
     try:
         url, host, port, explicit = _resolve_daemon_url()
     except (TypeError, ValueError) as exc:
-        print(f"daecore relay: invalid daemon endpoint ({exc}).", file=sys.stderr)
+        stderr_note(f"daecore relay: invalid daemon endpoint ({exc}).")
         sys.exit(2)
     spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
     available = False
     lifecycle = native_lifecycle_state()
     if lifecycle != "enabled":
-        print(
+        stderr_note(
             "daecore relay: Daecore is disabled; its tools appear after "
             "`daecore enable`."
             if lifecycle == "disabled"
             else "daecore relay: the disable sentinel could not be read — "
             "failing closed; run `daecore status`.",
-            file=sys.stderr,
         )
     elif _update_in_progress():
-        print(
+        stderr_note(
             "daecore relay: a daecore update is in progress; Daecore tools "
             "appear after it completes.",
-            file=sys.stderr,
         )
     elif not tcp_alive(host, port):
         if explicit:
-            print(
+            stderr_note(
                 f"daecore relay: explicit daemon endpoint {host}:{port} is "
                 "unavailable; start that endpoint and retry.",
-                file=sys.stderr,
             )
             sys.exit(2)
         available = _start_daemon_for_handshake(host, port, spawn_timeout)
         if not available:
-            print(
+            stderr_note(
                 f"daecore relay: no daemon answers at {host}:{port} yet; Daecore "
                 "tools appear once it starts (run `daecore restart` if they do not).",
-                file=sys.stderr,
             )
     elif not explicit and not _wait_local_daemon_identity(
         host, port, min(5.0, max(0.0, spawn_timeout)),
     ):
-        print(
+        stderr_note(
             f"daecore relay: {host}:{port} is occupied but does not identify "
             "as this installation's Daecore daemon; refusing to forward MCP "
             "payloads.",
-            file=sys.stderr,
         )
         sys.exit(2)
     else:

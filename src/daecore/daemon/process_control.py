@@ -1180,12 +1180,14 @@ def wait_for_peer_daemon(
     if pending:
         print(pending, file=sys.stderr)
         return False
-    term.step(
-        'fail', 'peer daemon startup failed or timed out',
-        detail=(f'no verified daemon became ready at {host}:{port} within {timeout:g}s; '
-                f'check {startup.boot_log_path(home())}'),
-        stream=sys.stderr,
-    )
+    if sys.stderr is not None:
+        with contextlib.suppress(OSError, ValueError):
+            term.step(
+                'fail', 'peer daemon startup failed or timed out',
+                detail=(f'no verified daemon became ready at {host}:{port} within {timeout:g}s; '
+                        f'check {startup.boot_log_path(home())}'),
+                stream=sys.stderr,
+            )
     return False
 
 
@@ -1297,7 +1299,9 @@ def spawn_and_wait(
                 except identity.DaemonRuntimeError as exc:
                     from daecore import term
 
-                    term.step('fail', 'Daemon start refused', detail=str(exc), stream=sys.stderr)
+                    if sys.stderr is not None:
+                        with contextlib.suppress(OSError, ValueError):
+                            term.step('fail', 'Daemon start refused', detail=str(exc), stream=sys.stderr)
                     return False
                 if _is_spawn_process_monitor(spawn_refusal):
                     spawned_process = spawn_refusal
