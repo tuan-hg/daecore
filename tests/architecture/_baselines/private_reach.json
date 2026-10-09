@@ -16,10 +16,6 @@
   "_load_prototypes_cached",
   "_prototypes_raw_bytes"
  ],
- "daecore.backup.checkpoint.restore": [
-  "_clear_breach_after_trusted_restore",
-  "_enforce_erasure_authority"
- ],
  "daecore.cli.backup_commands": [
   "_checkpoint_engine",
   "_load_config",

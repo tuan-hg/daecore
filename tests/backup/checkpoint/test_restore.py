@@ -444,31 +444,24 @@ def test_checkpoint_restore_cannot_resurrect_completed_erasures(
 
 def test_restore_uses_incarnation_identity_not_creation_time(
     tmp_path,
+    monkeypatch,
 ) -> None:
     """A matching historical incarnation is refused even with a bad clock."""
     from datetime import UTC, datetime
 
-    from daecore.backup.checkpoint.restore import _enforce_erasure_authority
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
     from daecore.security.key_material import derive_project_key
     from tests._helpers.erasure import seal_erasure
 
-    home = tmp_path / "home"
+    home = tmp_path / "destination"
+    checkpoint = tmp_path / "checkpoint"
     blank_time = seeded_reference("blank creation time")
     with _canonical_mutation():
         _seed_project(home, "blank", "blank creation time")
         _seed_project(home, "kept", "unmarked stays regardless")
         marked = _read_project(home)[blank_time]
-        with ErasureAuthority.open(
-            home, master_key=MASTER_KEY, create=True,
-        ) as authority:
-            seal_erasure(
-                authority,
-                [ErasureTarget(blank_time, marked.incarnation_id)],
-                request_id='fg_' + 'c' * 32,
-                at=datetime(2026, 8, 20, tzinfo=UTC),
-            )
         backend = SqlcipherBackend(
             home / "projects" / "default",
             derive_project_key(MASTER_KEY, "default"),
@@ -482,12 +475,22 @@ def test_restore_uses_incarnation_identity_not_creation_time(
             conn.commit()
         finally:
             backend.close()
+        engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+        engine.create_explicit(checkpoint)
+        with ErasureAuthority.open(
+            home, master_key=MASTER_KEY, create=True,
+        ) as authority:
+            seal_erasure(
+                authority,
+                [ErasureTarget(blank_time, marked.incarnation_id)],
+                request_id='fg_' + 'c' * 32,
+                at=datetime(2026, 8, 20, tzinfo=UTC),
+            )
 
-        refused = _enforce_erasure_authority(
-            _config(home), home, MASTER_KEY,
-        )
-
-    assert refused == 1
+    _project_with(monkeypatch, tmp_path)
+    result = _restore(engine, _config(home), checkpoint)
+    assert result.erasure_refused_count == 1
+    assert result.record_count == 1
     records = _read_project(home)
     assert blank_time not in records
     assert seeded_reference("unmarked stays regardless") in records
@@ -523,12 +526,15 @@ def test_checkpoint_restore_fails_closed_when_the_erasure_ledger_is_unreadable(
     assert seeded_reference("restore fail closed") in records
 
 
-def test_trusted_restore_boundary_clears_a_stale_external_breach(tmp_path) -> None:
+def test_trusted_restore_boundary_clears_a_stale_external_breach(
+    tmp_path, monkeypatch,
+) -> None:
     from daecore.assurance.integrity.breach import BreachWatcher
-    from daecore.backup.checkpoint.restore import _clear_breach_after_trusted_restore
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.storage.meta_store import open_meta_store
 
-    home = tmp_path / "home"
+    home = tmp_path / "destination"
+    checkpoint = tmp_path / "checkpoint"
     with _canonical_mutation():
         from daecore.assurance.events import AssuranceEventType
         from daecore.assurance.integrity.transparency import (
@@ -550,10 +556,13 @@ def test_trusted_restore_boundary_clears_a_stale_external_breach(tmp_path) -> No
             checkpoint_id="restore-test",
         )
         store.close()
+        engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+        engine.create_explicit(checkpoint)
     watcher = BreachWatcher(home)
     watcher.record_integrity_failure("assurance_integrity_failed")
     (home / "mcp_events.jsonl").write_text("{not-json", encoding="utf-8")
 
-    _clear_breach_after_trusted_restore(home, MASTER_KEY)
+    _project_with(monkeypatch, tmp_path)
+    _restore(engine, _config(home), checkpoint)
 
     assert watcher.current_state().active is False
