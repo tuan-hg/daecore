@@ -15,10 +15,6 @@ from daecore.retrieval import embedders, freshness, workspace_resolution
 from daecore.retrieval.build import discovery, facets
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import source as build_source
-from daecore.retrieval.workspace_resolution import (
-    workspace_manifest_payload,
-    ws_source_manifest_key,
-)
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import (
     chunk_projection,
@@ -148,10 +144,10 @@ def delta_update_for_file(
     `bump_watermark` (default True): advance the index-wide freshness
     meta (`indexed_at`/`indexed_at_micro`/`rebuild_nonce`) in this file's
     own transaction. The single-file watcher path needs per-file freshness,
-    so it keeps the default. A batch planner sets it False and bumps once at
-    the end so a mid-batch failure leaves the OLD watermark, letting a retry
-    re-discover every still-modified file (the chunk/facet writes
-    still commit per file regardless — only the watermark is deferred).
+    so it keeps the default. Publication's reconciliation passes False: its
+    build stamped the watermark before reading any source, and advancing it
+    per file would claim currency for sources that pass never read. The
+    chunk/facet writes still commit per file either way.
 
     `refresh_discovered_admission` is reserved for publication convergence,
     which supplies a config carrying a freshly approved receipt for this path.
@@ -826,12 +822,8 @@ def _write_delta_meta(
     Bump freshness watermarks so `index_is_stale` doesn't
     flag the index for rebuild on next process start. Preserve
     `config_hash` — only changes when the config itself does.
-    Deferred (bump_watermark=False) for batch callers: bumping
-    here per file would mark the index fresh PAST a later file's
-    mtime, so if that file then fails the restart sweep skips it
-    while the index looks current. The chunk/facet writes
-    still commit per file — only the watermark waits for the whole
-    batch to succeed.
+    Skipped (bump_watermark=False) when the caller's build already
+    stamped the watermark, as publication's reconciliation does.
     """
     if bump_watermark:
         from uuid import uuid4 as _uuid4
@@ -841,8 +833,8 @@ def _write_delta_meta(
     if refresh_discovered_admission:
         metadata.set_meta(
             conn,
-            ws_source_manifest_key(report_workspace_id),
-            json.dumps(workspace_manifest_payload(
+            workspace_resolution.ws_source_manifest_key(report_workspace_id),
+            json.dumps(workspace_resolution.workspace_manifest_payload(
                 config.sources,
                 config.admission_report,
             )),

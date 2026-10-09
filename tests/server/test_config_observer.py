@@ -1135,7 +1135,7 @@ def test_reverting_staged_geometry_resumes_the_parked_corpus_scope():
     assert recorder.scoped == ['ws-a']
 
 
-def test_completed_manual_refresh_clears_parked_scope_without_rebuild(monkeypatch, ):
+def test_completed_manual_refresh_clears_parked_scope_without_rebuild(monkeypatch):
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
     recorder = _Recorder()

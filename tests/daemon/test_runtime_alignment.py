@@ -66,8 +66,7 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
 
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: None))
     monkeypatch.setattr(startup, 'tracked_daemon_popen', enter_selected_serve)
-    with monkeypatch.context() as selection_probe:
-        commands = capture_spawn_commands(selection_probe)
+    commands = capture_spawn_commands()
     assert len(commands) == 1
     assert commands[0][-5:] == ['serve', '--host', '127.0.0.1', '--port', '1']
     accepted, attempt = startup.spawn_daemon_process(commands[0][:-4], env=None, cwd=None, boot_log=None)
@@ -98,7 +97,7 @@ def test_refused_selection_cannot_enter_serve(admitted_home, monkeypatch, capsys
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: pytest.fail('refused runtime spawned'))
     with pytest.raises(relay_identity.DaemonRuntimeError, match='No intact managed runtime'):
         process_control.daemon_interpreter()
-    assert capture_spawn_commands(monkeypatch) == []
+    assert capture_spawn_commands() == []
     assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert 'reinstall' in capsys.readouterr().err
     assert process_control.serving_version() is None

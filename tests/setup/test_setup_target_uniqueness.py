@@ -55,7 +55,9 @@ def _normalised(paths) -> list[str]:
     return [os.path.normcase(str(path.resolve(strict=False))) for path in paths]
 
 
-def test_duplicate_target_plan_is_refused_before_first_write(tmp_path: Path) -> None:
+def test_duplicate_target_plan_is_refused_before_first_write(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
     target = tmp_path / 'config.json'
     target.write_text('original', encoding='utf-8')
     plan = ResolvedSetupPlan(
@@ -77,6 +79,8 @@ def test_duplicate_target_plan_is_refused_before_first_write(tmp_path: Path) -> 
     )
 
     assert apply_setup_plan(plan) == 1
+    # The duplicate is the refusal, not an unrelated lease or uninstall gate.
+    assert 'targets the same file more than once' in capsys.readouterr().err
     assert target.read_text(encoding='utf-8') == 'original'
 
 

@@ -392,7 +392,7 @@ def test_escaping_recorded_entry_remains_managed_evidence(
     monkeypatch.setattr(sys, 'argv', ['daecore-mcp'])
     monkeypatch.setattr('daecore.scripts.mcp_launcher.main', lambda: pytest.fail('seed package ran'))
     if selected is None:
-        assert capture_spawn_commands(monkeypatch) == []
+        assert capture_spawn_commands() == []
         assert 'No intact managed runtime' in capsys.readouterr().err
         with pytest.raises(SystemExit) as refused:
             entry.main()
@@ -401,7 +401,7 @@ def test_escaping_recorded_entry_remains_managed_evidence(
         from unittest.mock import patch
 
         python = selected / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-        assert capture_spawn_commands(monkeypatch) == [[str(python), '-I', '-m', 'daecore.cli',
+        assert capture_spawn_commands() == [[str(python), '-I', '-m', 'daecore.cli',
                                                        'serve', '--host', '127.0.0.1', '--port', '1']]
         # Capture dispatch, never execute a retained wrapper in this fixture.
         if os.name == 'nt':

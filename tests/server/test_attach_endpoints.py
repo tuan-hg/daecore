@@ -284,7 +284,6 @@ class AttachAcquireTests:
         assert body['readiness']['posture'] == 'model-free'
         assert registry.snapshot()['attachments']['conversation'] == 1
 
-
     def test_an_unknown_kind_is_rejected_without_a_lease(
         self, monkeypatch, registry,
     ):
@@ -514,7 +513,6 @@ class AttachReadyTests:
 class AttachReadyWaitTests:
     """The wait is drain-aware: it never outlives the daemon it waits on."""
 
-
     def test_a_zero_budget_does_not_block(self, monkeypatch, request, registry):
         _pin_warming(monkeypatch, request)
         monkeypatch.setattr(
@@ -541,7 +539,6 @@ class AttachReadyWaitTests:
         body, status = _call('ready', payload={'wait_sec': 30.0})
         assert status == 200
         assert body['readiness']['phase'] == 'pending'
-
 
     def test_the_ready_route_reports_drain_instead_of_repolling(self, registry):
         from daecore.daemon.drain import get_controller

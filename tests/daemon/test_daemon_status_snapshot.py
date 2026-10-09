@@ -252,9 +252,6 @@ def test_a_pre_schema_pidfile_never_claims_a_running_daemon(tmp_path, monkeypatc
     assert snapshot["health_error"] == "daemon_pidfile_unreadable"
 
 
-
-
-
 def test_non_loopback_pidfile_endpoint_is_never_probed(tmp_path, monkeypatch) -> None:
     _pidfile(tmp_path, host="example.invalid")
     monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
@@ -265,9 +262,6 @@ def test_non_loopback_pidfile_endpoint_is_never_probed(tmp_path, monkeypatch) ->
     assert calls == []
     assert snapshot["alive"] is True
     assert snapshot["health_error"] == "daemon_endpoint_not_loopback"
-
-
-
 
 
 @pytest.mark.parametrize("token", [None, ""])

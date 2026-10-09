@@ -161,10 +161,10 @@ def test_knowledge_shaped_fixture_under_eval_rejected_by_path(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_is_data_dump_exempts_markdown_table_rows_from_uniformity(tmp_path):
-    # Sniff-level: the uniformity ratio itself must not count aligned `|`-led
-    # table rows, so Stage 1 never cites uniformity for the table. This
-    # isolates the sniff fix from the Stage-1 order fix below.
-    from daecore.admission.cascade import stage1_classify
+    # Sniff-level: the dump sniff must not count aligned `|`-led table rows at
+    # all, so Stage 1 takes the ordinary prose route rather than any dump
+    # route. This isolates the sniff fix from the Stage-1 order fix below.
+    from daecore.admission.cascade import STAGE2_ELIGIBLE_PROSE_REASON, stage1_classify
 
     header = "| Package    | Version    | Status    |"
     sep = "| ---------- | ---------- | --------- |"
@@ -174,8 +174,8 @@ def test_is_data_dump_exempts_markdown_table_rows_from_uniformity(tmp_path):
     _write(tmp_path / "repo", "docs/compat-matrix.md", f"{header}\n{sep}\n{rows}\n")
     (candidate,), _excluded, _report = discover_candidates_with_report(tmp_path / "repo")
     verdict = stage1_classify(candidate)
-    assert "uniformity" not in verdict.reason, (
-        f"aligned table rows must not trip the uniformity sniff: {verdict.reason}"
+    assert (verdict.verdict, verdict.reason) == ("unsure", STAGE2_ELIGIBLE_PROSE_REASON), (
+        f"aligned table rows must not trip the dump sniff: {verdict.reason}"
     )
 
 
@@ -204,6 +204,8 @@ def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(
     # both under a recognized knowledge root and for a root-level document:
     # either may contain aligned prose, policy clauses, or generated tables.
     # Other eligible formats have the same protection, tested with real prose.
+    from daecore.admission.cascade import stage1_classify
+
     uniform = "".join(
         f"Policy clause {index:02d} keeps the same width here.\n" for index in range(30)
     )
@@ -211,6 +213,12 @@ def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(
     root = f"ROOT_DUMP.{suffix}"
     _write(tmp_path, nested, uniform)
     _write(tmp_path, root, uniform)
+
+    candidates, _excluded, _report = discover_candidates_with_report(tmp_path)
+    # The uniformity signal fires for both files; only the routing differs from a dump.
+    assert sorted(
+        (candidate.rel_path, stage1_classify(candidate).reason.split(":")[0]) for candidate in candidates
+    ) == sorted((path, "uniformity signal requires semantic review") for path in (nested, root))
 
     report = classify_workspace(
         tmp_path, embed_fn=None, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,

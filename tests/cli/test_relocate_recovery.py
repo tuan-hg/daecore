@@ -172,7 +172,6 @@ class HomeRelocationRecoveryTests:
         assert restores == [source / "config.toml"]
         assert (source / "config.toml").read_bytes() == (backup / "config.toml").read_bytes()
 
-
     def test_recovery_preserves_extra_legacy_target_paths(
         self,
         relocate_authority: None,

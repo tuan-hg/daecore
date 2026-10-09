@@ -270,7 +270,7 @@ def test_current_journal_requires_frozen_store_targets(tmp_path: Path, monkeypat
     assert result.status is RecoveryStatus.FAILED
     assert result.spawn_allowed is False
     assert 'store targets are invalid' in result.reason
-    assert capture_spawn_commands(monkeypatch) == []
+    assert capture_spawn_commands() == []
     assert 'store targets are invalid' in capsys.readouterr().err
 
 

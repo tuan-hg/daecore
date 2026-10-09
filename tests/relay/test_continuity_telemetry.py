@@ -330,9 +330,6 @@ class ProxyWiringTests:
         assert 'mcp_continuity.outage' in kinds
 
 
-
-
-
 def test_a_frame_the_relay_settles_while_disabled_leaves_the_outage_open(monkeypatch):
     events, disabled = [], []
 

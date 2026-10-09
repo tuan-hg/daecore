@@ -96,16 +96,29 @@ class StoreConstructionTests(_IsolatedHome):
 
     def test_a_master_provisioned_before_the_store_file_is_reused(self) -> None:
         """A key may legitimately predate the first memory store file."""
-        from daecore.memory.store import ensure_master_key_provisioned
+        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.store import MemoryStore, ensure_master_key_provisioned
         from daecore.security import key_material as km
 
-        with self._patched_master(b'\x17' * 32), patch.object(
+        master, store_dir = b'\x17' * 32, self._home / 'projects' / 'default'
+        with self._patched_master(master), patch.object(
             km, 'bootstrap_master', wraps=km.bootstrap_master,
         ) as resolve:
             ensure_master_key_provisioned(self._config)
-
-        resolve.assert_called_once_with(config=self._config, home=self._home)
-        assert not (self._home / 'projects' / 'default' / 'store.enc').exists()
+            resolve.assert_called_once_with(config=self._config, home=self._home)
+            assert not (store_dir / 'store.enc').exists()
+            store = MemoryStore(self._config)
+            try:
+                _remember_typed(store, 'a memory under the provisioned master', ['observation'])
+            finally:
+                store.backend.close()
+        # The store it then opens is keyed by that master's fixed-domain project key:
+        # the backend opens lazily, so read through it to prove the key decrypts.
+        reopened = SqlcipherBackend(store_dir, km.derive_project_key(master, 'default'))
+        try:
+            assert reopened.record_revision() > 0
+        finally:
+            reopened.close()
 
     def test_create_false_raises_for_unprovisioned_global_store(self) -> None:
         """Read-only construction never provisions the global store."""

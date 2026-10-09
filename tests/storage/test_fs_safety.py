@@ -345,6 +345,8 @@ def test_linux_mount_probe_selects_longest_prefix_and_fails_closed(
 
 
 def _install_statfs(monkeypatch, *, flags, fstype, result=0):
+    from daecore.storage.database import fs_safety
+
     probed = []
 
     def statfs(path, buffer):
@@ -353,7 +355,10 @@ def _install_statfs(monkeypatch, *, flags, fstype, result=0):
         buffer._obj.f_fstypename = fstype
         return result
 
-    monkeypatch.setattr(ctypes, 'CDLL', lambda *_a, **_kw: SimpleNamespace(statfs=statfs))
+    # Replace this owner's library loader only; other threads keep the real one.
+    monkeypatch.setattr(fs_safety, 'ctypes', SimpleNamespace(**{
+        **vars(ctypes), 'CDLL': lambda *_a, **_kw: SimpleNamespace(statfs=statfs),
+    }))
     return probed
 
 

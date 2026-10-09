@@ -247,7 +247,6 @@ class TestHealthSnapshot:
         assert snap['protocol_version'] == RELAY_PROTOCOL_VERSION
         assert isinstance(snap['protocol_version'], int)
 
-
     def test_last_index_duration_reader_is_read_only(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META

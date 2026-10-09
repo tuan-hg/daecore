@@ -149,7 +149,6 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         monkeypatch.chdir(tmp_path)
         return codex_home
 
-
     def test_provision_failure_with_codex_enabled_fails_the_run(self, monkeypatch, tmp_path, capsys):
         from daecore.setup import cli
 

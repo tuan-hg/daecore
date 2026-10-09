@@ -377,7 +377,7 @@ def test_native_free_relay_delegates_dormant_intent_to_package_recovery(
 
     assert payload is not None
     assert payload['correlation_id'] == record.correlation_id
-    commands = capture_spawn_commands(monkeypatch)
+    commands = capture_spawn_commands()
     assert len(commands) == 1 and commands[0][-5:] == ['serve', '--host', '127.0.0.1', '--port', '1']
 
 
@@ -398,7 +398,7 @@ def test_native_free_relay_delegates_corrupt_intent_without_rewriting_it(
     assert payload['active'] is True
     assert payload['retryable'] is True
     assert 'maintenance intent' in payload['reason']
-    commands = capture_spawn_commands(monkeypatch)
+    commands = capture_spawn_commands()
     assert len(commands) == 1 and commands[0][-5:] == ['serve', '--host', '127.0.0.1', '--port', '1']
     assert path.read_bytes() == raw
 
@@ -451,7 +451,7 @@ def test_native_free_relay_delegates_orphan_manifest_to_package_recovery(
     assert payload is not None
     assert payload['operation'] == 'daecore.cli.store.restore'
     assert 'manifest' in payload['reason']
-    commands = capture_spawn_commands(monkeypatch)
+    commands = capture_spawn_commands()
     assert len(commands) == 1 and commands[0][-5:] == ['serve', '--host', '127.0.0.1', '--port', '1']
 
 
@@ -617,9 +617,12 @@ def test_the_relay_and_the_daemon_read_one_journal_the_same_way(
         'disposition': disposition,
     }), encoding='utf-8')
 
-    capture_spawn_commands(monkeypatch)
-    refusal_text = capsys.readouterr().err
-    relay_refused = '"kind": "daecore.lifecycle.uninstall-recovery"' in refusal_text
+    commands = capture_spawn_commands()
+    kinds = [json.loads(line).get('kind') for line in capsys.readouterr().err.splitlines() if line.startswith('{')]
+    relay_refused = kinds == ['daecore.lifecycle.uninstall-recovery']
+    # The relay reads the journal before anything else and otherwise spawns, so
+    # a journal refusal alone or one spawn shows that its own reader decided.
+    assert (relay_refused, len(commands)) in ((True, 0), (False, 1)), (kinds, commands)
     try:
         daemon_refused = not inspect_uninstall_transaction().spawn_allowed
     except TransactionIntegrityError:

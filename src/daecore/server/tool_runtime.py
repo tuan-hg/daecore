@@ -539,7 +539,7 @@ def _schedule_timeout_hard_exit(
         # watchdog cannot be created, failing open would leave the daemon
         # running unbounded and the reserved worker slot occupied. Exit
         # immediately unless the body has already ended, even inside a failed
-        # wait's deadline; tests replace `_hard_exit` so the caller can still
+        # wait's deadline; tests replace `os._exit` so the caller can still
         # observe and release the future.
         if cancel.is_set():
             return
