@@ -20,6 +20,7 @@ from pathlib import Path
 
 from daecore.config import Config, SourceConfig
 from daecore.filesystem_walk import resolved_logical_path
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.build import discovery
 from daecore.storage.index import connections, metadata, model_policy
 from daecore.storage.index.generations import index_exists
@@ -289,9 +290,8 @@ def autodetect_workspace_config(
         # nothing, so the build stops and names it.
         raise
     except Exception as e:  # noqa: BLE001 — one bad workspace must not kill the build
-        print(
-            f"  daecore: autodetect failed for {root} ({e}); skipping workspace",
-            file=sys.stderr,
+        stderr_note(
+            f"  daecore: autodetect failed for {root} ({e}); skipping workspace"
         )
         return None
 
@@ -693,10 +693,9 @@ def _discovery_lane_report(
         raise
     except Exception as e:  # noqa: BLE001 -- discovery lane is additive; a
         # bug or a walk failure here must never break the declared lane.
-        print(
+        stderr_note(
             f"  daecore: discovery lane failed for {root} ({e}); "
-            "serving declared [[sources]] only",
-            file=sys.stderr,
+            "serving declared [[sources]] only"
         )
         return None
 
@@ -842,10 +841,9 @@ def _merge_discovery_lane(
     except Exception as e:  # noqa: BLE001 -- this whole lane is additive; any
         # bug here must fail open to the declared (sovereign) config, never
         # take it down.
-        print(
+        stderr_note(
             f"  daecore: discovery-lane merge errored for {cfg.repo_root} "
-            f"({e}); serving declared [[sources]] only",
-            file=sys.stderr,
+            f"({e}); serving declared [[sources]] only"
         )
         return cfg
 
@@ -913,9 +911,8 @@ def resolve_workspace_config(
     from daecore.retrieval.build import discovery as discovery_module
     root = Path(entry.root_path)
     if not root.is_dir():
-        print(
-            f"  daecore: workspace root missing, skipping: {root}",
-            file=sys.stderr,
+        stderr_note(
+            f"  daecore: workspace root missing, skipping: {root}"
         )
         return None
 

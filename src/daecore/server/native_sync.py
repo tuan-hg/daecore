@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import itertools
-import sys
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from daecore.config import Config
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events, watch_routing
 
 NATIVE_DISCOVERY_RETRY_SECONDS = 5 * 60
@@ -96,9 +96,8 @@ class NativeSync:
                 complete_source_set=False,
             )
         except Exception as e:  # noqa: BLE001 - watcher must never crash
-            print(
-                f"daecore native-memory-sync: failed for {abs_path} ({e})",
-                file=sys.stderr,
+            stderr_note(
+                f"daecore native-memory-sync: failed for {abs_path} ({e})"
             )
             watch_events.append_reindex_event({
                 'kind': 'error',
@@ -162,7 +161,7 @@ class NativeSync:
                 mutation_scope=self._mutation_scope,
             )
         except Exception as e:  # noqa: BLE001 - a failed sync is reported and recorded, never fatal
-            print(f"daecore: native memory startup sync skipped ({e})", file=sys.stderr)
+            stderr_note(f"daecore: native memory startup sync skipped ({e})")
             watch_events.append_reindex_event({
                 'kind': 'error',
                 'source_path': 'native-memory',
@@ -186,11 +185,10 @@ class NativeSync:
             for path in (*(item.path for item in source.files), *source.blocked_files)
         }, order)
         if report.changed_records:
-            print(
+            stderr_note(
                 "daecore: native memory synchronized "
                 f"({report.records_imported} new, {report.records_updated} updated, "
-                f"{report.records_withdrawn} withdrawn)",
-                file=sys.stderr,
+                f"{report.records_withdrawn} withdrawn)"
             )
         synchronized = not (report.errors or report.transient_unavailable_sources)
         if synchronized and self._on_reconciled is not None:
@@ -243,15 +241,14 @@ class NativeSync:
                     include_all_consent=True,
                 )
         except Exception as exc:  # noqa: BLE001 - catch-up still runs from persisted consent
-            print(f'daecore: native memory discovery skipped ({exc})', file=sys.stderr)
+            stderr_note(f'daecore: native memory discovery skipped ({exc})')
             try:
                 from daecore.memory.native_import import refresh_consented_native_memory_sources
 
                 sources = refresh_consented_native_memory_sources()
             except Exception as fallback_exc:  # noqa: BLE001 - watcher remains best-effort
-                print(
-                    f'daecore: consented native memory scan skipped ({fallback_exc})',
-                    file=sys.stderr,
+                stderr_note(
+                    f'daecore: consented native memory scan skipped ({fallback_exc})'
                 )
                 # With no source inventory there is nothing to judge; the pass failed.
                 return False
@@ -275,9 +272,8 @@ class NativeSync:
 
                 delay = seconds_until_native_discovery()
             except Exception as e:  # noqa: BLE001 - background loop is best-effort
-                print(
-                    f"daecore: native discovery schedule unreadable ({e})",
-                    file=sys.stderr,
+                stderr_note(
+                    f"daecore: native discovery schedule unreadable ({e})"
                 )
                 delay = 0.0
             if self._lifecycle_stopping.wait(max(0.0, delay)):
@@ -290,9 +286,8 @@ class NativeSync:
                         config, startup=False,
                     )
                 except Exception as e:  # noqa: BLE001 - background loop is best-effort
-                    print(
-                        f"daecore: periodic native memory sync skipped ({e})",
-                        file=sys.stderr,
+                    stderr_note(
+                        f"daecore: periodic native memory sync skipped ({e})"
                     )
                     completed = False
                 if not watch_routing._automatic_sync_enabled():

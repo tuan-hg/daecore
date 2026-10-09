@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import os
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events
 
 
@@ -196,9 +196,8 @@ def _latch_corpus_pause_guarded(
             required_action=required_action,
         )
     except OSError as exc:
-        print(
-            f"daecore live-reindex: could not persist watcher pause ({exc})",
-            file=sys.stderr,
+        stderr_note(
+            f"daecore live-reindex: could not persist watcher pause ({exc})"
         )
         watch_events.append_reindex_event({
             'kind': 'error',

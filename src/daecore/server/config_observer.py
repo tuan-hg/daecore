@@ -30,7 +30,6 @@ content hashes and errors are exception class names.
 from __future__ import annotations
 
 import hashlib
-import sys
 import threading
 import time
 from pathlib import Path
@@ -48,6 +47,7 @@ from daecore.config import (
     update_recovery_copy,
     validate_authority_document,
 )
+from daecore.relay_support.diagnostics import stderr_note
 
 REASON_INVALID = 'global_config_invalid'
 REASON_MISSING = 'global_config_missing'
@@ -393,10 +393,9 @@ class ConfigObserver:
                 required_action=required_action,
             )
         except OSError as pause_exc:
-            print(
+            stderr_note(
                 'daecore config-observer: could not persist the corpus pause '
-                f'({pause_exc})',
-                file=sys.stderr,
+                f'({pause_exc})'
             )
             return False
         if latched:
@@ -419,10 +418,9 @@ class ConfigObserver:
         try:
             pause = read_corpus_pause(scope='*')
         except OSError as exc:
-            print(
+            stderr_note(
                 'daecore config-observer: could not read the corpus pause '
-                f'({exc})',
-                file=sys.stderr,
+                f'({exc})'
             )
             return False
         if (
@@ -433,10 +431,9 @@ class ConfigObserver:
             try:
                 clear_corpus_pause(scope='*')
             except OSError as exc:
-                print(
+                stderr_note(
                     'daecore config-observer: could not clear the corpus '
-                    f'pause ({exc})',
-                    file=sys.stderr,
+                    f'pause ({exc})'
                 )
                 return False
         return True
@@ -472,10 +469,9 @@ class ConfigObserver:
             )
             pause = read_corpus_pause(scope='*')
         except OSError as exc:
-            print(
+            stderr_note(
                 'daecore config-observer: could not persist the rebuild '
-                f'pause ({exc})',
-                file=sys.stderr,
+                f'pause ({exc})'
             )
             return False
         if pause is None or pause.reason != REASON_REBUILD_FAILED:
@@ -712,16 +708,14 @@ class ConfigObserver:
                     applied = self._rebuild_workspace(scope)
             if applied:
                 return True
-            print(
+            stderr_note(
                 f'daecore config-observer: rebuild for {scope!r} was not '
-                'published; it remains pending',
-                file=sys.stderr,
+                'published; it remains pending'
             )
         except Exception as exc:  # noqa: BLE001 - a failed rebuild must not kill dispatch
-            print(
+            stderr_note(
                 f'daecore config-observer: rebuild for {scope!r} failed '
-                f'({type(exc).__name__}: {exc})',
-                file=sys.stderr,
+                f'({type(exc).__name__}: {exc})'
             )
         return False
 

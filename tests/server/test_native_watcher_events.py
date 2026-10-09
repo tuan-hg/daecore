@@ -14,6 +14,7 @@ from daecore.memory.native_providers import SOURCE_CLAUDE
 from daecore.operations.context import current_operation_context
 from daecore.operations.contract import Authority, Effect
 from daecore.server import native_sync, watch_queues
+from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
 from tests._helpers.watching import wait_for
 
 
@@ -567,6 +568,33 @@ def test_daily_discovery_retries_an_incomplete_import_before_reading_its_waterma
     assert discovery.read_native_discovery_state().last_complete_scan_at is not None
     assert {item.paths for item in discovery.read_native_discovery()} == {tuple(str(source.path) for source in sources)}
     assert len(harness.observers) == 2
+
+
+@BROKEN_STREAM_ERRORS
+def test_a_lost_failure_note_never_stops_daily_discovery(watched_corpus, monkeypatch, stream_error):
+    import sys
+
+    from daecore.sync import discovery
+
+    harness = watched_corpus
+    reads = []
+    resumed = threading.Event()
+
+    def schedule():
+        reads.append(True)
+        if len(reads) == 1:
+            raise OSError('discovery schedule unreadable')
+        resumed.set()
+        return 86400
+
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda **_kwargs: [])
+    monkeypatch.setattr(native_import, 'import_native_memory_sources',
+                        lambda *_a, **_kw: native_import.NativeImportReport())
+    monkeypatch.setattr(discovery, 'seconds_until_native_discovery', schedule)
+    monkeypatch.setattr(sys, 'stderr', BrokenStream(stream_error))
+    harness.serving.watchers.start_native()
+    # The loop noted the unreadable schedule, ran discovery, and read the schedule again.
+    assert resumed.wait(5)
 
 
 def test_daily_discovery_defers_its_durable_write_during_foreground_observation(watched_corpus, monkeypatch):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -11,6 +10,7 @@ from typing import TYPE_CHECKING
 from daecore import envconf
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events, watch_routing
 
 if TYPE_CHECKING:
@@ -62,10 +62,9 @@ class CorpusMutation:
                     return None
                 config = self._watcher._config_for_event_path(abs_path)
             except Exception as e:  # noqa: BLE001 — never crash the queue worker
-                print(
+                stderr_note(
                     f"daecore live-reindex: delta deferred for {abs_path} "
-                    f"(workspace resolution failed: {e})",
-                    file=sys.stderr,
+                    f"(workspace resolution failed: {e})"
                 )
                 return False
         if config is None:
@@ -79,7 +78,7 @@ class CorpusMutation:
             return True  # A queued event cannot restore a removed or moved root.
         t0 = time.perf_counter()
         if envconf.get('DAECORE_LIVE_REINDEX_DEBUG'):
-            print(f"  APPLY: {abs_path}", file=sys.stderr)
+            stderr_note(f"  APPLY: {abs_path}")
 
         try:
             rel_posix = logical_relative_path(abs_path, config.repo_root)
@@ -178,10 +177,9 @@ class CorpusMutation:
                     if drift_reason == 'embedding_compatibility_drift'
                     else 'passage geometry changed'
                 )
-                print(
+                stderr_note(
                     f'daecore live-reindex: {changed}; automatic '
-                    'updates paused until `daecore refresh --all` completes',
-                    file=sys.stderr,
+                    'updates paused until `daecore refresh --all` completes'
                 )
                 watch_events.append_reindex_event({
                     'kind': 'watcher_paused',
@@ -193,9 +191,8 @@ class CorpusMutation:
                 })
             return True
         except Exception as e:  # noqa: BLE001 — never crash the watcher
-            print(
-                f"daecore live-reindex: delta failed for {abs_path} ({e})",
-                file=sys.stderr,
+            stderr_note(
+                f"daecore live-reindex: delta failed for {abs_path} ({e})"
             )
             watch_events.append_reindex_event({
                 'kind': 'error', 'source_path': rel_posix,
@@ -204,7 +201,7 @@ class CorpusMutation:
             })
             return False
         if envconf.get('DAECORE_LIVE_REINDEX_DEBUG'):
-            print(f"  RESULT: {result}", file=sys.stderr)
+            stderr_note(f"  RESULT: {result}")
 
         duration_ms = int((time.perf_counter() - t0) * 1000)
 
@@ -270,17 +267,15 @@ class CorpusMutation:
                 'detail': str(exc),
                 'pid': os.getpid(),
             })
-            print(
+            stderr_note(
                 f'daecore live-reindex: workspace rebuild for {scope} yielded '
-                'to a manual refresh; it retries after the manual run completes',
-                file=sys.stderr,
+                'to a manual refresh; it retries after the manual run completes'
             )
             return False
         except Exception as exc:  # noqa: BLE001 - classify below; queue stays alive
-            print(
+            stderr_note(
                 f'daecore live-reindex: workspace policy rebuild failed for '
-                f'{scope} ({type(exc).__name__}: {exc})',
-                file=sys.stderr,
+                f'{scope} ({type(exc).__name__}: {exc})'
             )
             watch_events.append_reindex_event({
                 'kind': 'watcher_policy_rebuild_failed',
@@ -358,17 +353,15 @@ class CorpusMutation:
                 'detail': str(exc),
                 'pid': os.getpid(),
             })
-            print(
+            stderr_note(
                 'daecore config-observer: global policy rebuild yielded to a '
-                'manual refresh; it retries after the manual run completes',
-                file=sys.stderr,
+                'manual refresh; it retries after the manual run completes'
             )
             return False
         except Exception as exc:  # noqa: BLE001 - dispatch stays alive; receipt carries the cause
-            print(
+            stderr_note(
                 'daecore config-observer: global policy rebuild failed '
-                f'({type(exc).__name__}: {exc})',
-                file=sys.stderr,
+                f'({type(exc).__name__}: {exc})'
             )
             watch_events.append_reindex_event({
                 'kind': 'watcher_policy_rebuild_failed',

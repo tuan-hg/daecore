@@ -17,7 +17,6 @@ drains accepted work before releasing its resources at shutdown.
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import time
 from pathlib import Path
@@ -609,10 +608,9 @@ class WatcherService:
             try:
                 specs = self._resolve_watch_specs(config)
             except Exception as exc:  # noqa: BLE001 - keep existing coverage alive
-                print(
+                stderr_note(
                     'daecore live-reindex: refreshed watch coverage could not be '
-                    f'resolved ({exc})',
-                    file=sys.stderr,
+                    f'resolved ({exc})'
                 )
                 return False
             scheduled = self._watcher_watches
@@ -633,7 +631,7 @@ class WatcherService:
                 try:
                     observer.unschedule(scheduled[key])
                 except Exception as exc:  # noqa: BLE001 - ownership is retained so the next pass can retry
-                    print(f'daecore live-reindex: cannot retire watch {key} ({exc})', file=sys.stderr)
+                    stderr_note(f'daecore live-reindex: cannot retire watch {key} ({exc})')
                 else:
                     scheduled.pop(key)
             for path, recursive in specs:
@@ -643,9 +641,8 @@ class WatcherService:
                 try:
                     watch = observer.schedule(handler, str(path), recursive=recursive)
                 except Exception as exc:  # noqa: BLE001 - one root cannot stop others
-                    print(
-                        f'daecore live-reindex: cannot watch {path} ({exc}); skipping',
-                        file=sys.stderr,
+                    stderr_note(
+                        f'daecore live-reindex: cannot watch {path} ({exc}); skipping'
                     )
                 else:
                     scheduled[key] = watch
@@ -749,18 +746,16 @@ class WatcherService:
                 report = files_changed_since_indexed(workspace_config)
             except Exception as exc:  # noqa: BLE001 — boot replay is best-effort per workspace
                 skipped += 1
-                print(
+                stderr_note(
                     'daecore: synthetic mtime sweep skipped one workspace '
-                    f'({exc})',
-                    file=sys.stderr,
+                    f'({exc})'
                 )
                 continue
             if report.degraded:
                 degraded += 1
-                print(
+                stderr_note(
                     'daecore: synthetic mtime sweep degraded for one workspace '
-                    f'(unreadable: {", ".join(report.degraded)})',
-                    file=sys.stderr,
+                    f'(unreadable: {", ".join(report.degraded)})'
                 )
             enumerated += report.enumerated
             for stage, elapsed in report.substages.items():
@@ -798,9 +793,8 @@ class WatcherService:
         try:
             config = self._serving.config()
         except Exception as exc:  # noqa: BLE001 — native sync must not fail boot
-            print(
-                f"daecore: native memory sync boot skipped ({exc})",
-                file=sys.stderr,
+            stderr_note(
+                f"daecore: native memory sync boot skipped ({exc})"
             )
             return
         if not watch_routing._automatic_sync_enabled():
@@ -811,15 +805,14 @@ class WatcherService:
         try:
             self._native_sync.synchronize(config)
         except Exception as exc:  # noqa: BLE001 - live coverage must survive a failed startup pass
-            print(
-                f"daecore: native memory startup sync skipped ({exc})",
-                file=sys.stderr,
+            stderr_note(
+                f"daecore: native memory startup sync skipped ({exc})"
             )
         for start in (self._native_sync.start, self._start_native_memory_watcher):
             try:
                 start(config)
             except Exception as exc:  # noqa: BLE001 - one native service failing must not stop the other
-                print(f"daecore: native memory service start failed ({exc})", file=sys.stderr)
+                stderr_note(f"daecore: native memory service start failed ({exc})")
 
 
     def _start_native_memory_watcher(self, config: Config) -> None:
@@ -909,12 +902,11 @@ class WatcherService:
             try:
                 from watchdog.observers import Observer
             except Exception as exc:  # noqa: BLE001 — a broken import is a boot outcome
-                print(
+                stderr_note(
                     "daecore: automatic source sync requested but the active runtime is "
                     "unable to load its `watchdog` dependency. Repair it with "
                     "`daecore update`. "
-                    "Use `daecore sync` for a one-time catch-up until then.",
-                    file=sys.stderr,
+                    "Use `daecore sync` for a one-time catch-up until then."
                 )
                 watch_events._append_watcher_failed(
                     f'watchdog dependency could not be loaded: {exc}'
@@ -942,10 +934,9 @@ class WatcherService:
                 return
             self._watcher_requested_watch_count = len(specs)
             if not specs:
-                print(
+                stderr_note(
                     "daecore: automatic sync is on but no source dirs resolved; "
-                    "skipping watcher.",
-                    file=sys.stderr,
+                    "skipping watcher."
                 )
                 watch_events._append_watcher_failed('no source directories resolved to watch')
                 return
@@ -967,9 +958,8 @@ class WatcherService:
                 try:
                     watch = observer.schedule(handler, str(path), recursive=recursive)
                 except Exception as e:  # noqa: BLE001 — one bad watch must not abort others
-                    print(
-                        f"daecore live-reindex: cannot watch {path} ({e}); skipping",
-                        file=sys.stderr,
+                    stderr_note(
+                        f"daecore live-reindex: cannot watch {path} ({e}); skipping"
                     )
                 else:
                     scheduled_specs.append((path, recursive))
@@ -1024,11 +1014,10 @@ class WatcherService:
                 f"{p.name}{' (recursive)' if r else ''}"
                 for p, r in scheduled_specs
             )
-            print(
+            stderr_note(
                 f"daecore: automatic source sync active (quiet={config.live_reindex.quiet_window_ms}ms "
                 f"max-wait={config.live_reindex.max_wait_ms}ms, "
-                f"watching: {watch_summary})",
-                file=sys.stderr,
+                f"watching: {watch_summary})"
             )
 
         # The observer is published. Its shutdown lock must not cover the disk
@@ -1049,10 +1038,9 @@ class WatcherService:
                 if self._lifecycle_stopping.is_set():
                     return
                 if sweep.paths:
-                    print(
+                    stderr_note(
                         f"daecore: replaying {len(sweep.paths)} edit(s) made between "
-                        "warmup and watcher start",
-                        file=sys.stderr,
+                        "warmup and watcher start"
                     )
                 t_enqueue = time.perf_counter()
                 for path in sweep.paths:
@@ -1075,7 +1063,7 @@ class WatcherService:
         except ServingClosed:
             return  # Shutdown owns the already-published observer.
         except Exception as e:  # noqa: BLE001 - the next sweep retries
-            print(f"daecore: synthetic mtime sweep skipped ({e})", file=sys.stderr)
+            stderr_note(f"daecore: synthetic mtime sweep skipped ({e})")
 
 
     def _watcher_supervisor(self, observer) -> None:
