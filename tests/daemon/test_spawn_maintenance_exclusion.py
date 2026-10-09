@@ -5,7 +5,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +23,7 @@ from daecore.daemon.uninstall_transaction import uninstall_journal_path
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.registry import policy_binding_for
 from daecore.server import boot as server_boot
+from tests.relay._spawn import capture_spawn_commands
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -358,19 +358,16 @@ def test_native_free_relay_refuses_spawn_with_structured_maintenance(
 ) -> None:
     from daecore.relay_support import startup
 
-    monkeypatch.setattr(
-        startup, '_daecore_serve_commands', lambda: [[sys.executable]]
-    )
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
-    spawned = startup._maybe_spawn_daemon('127.0.0.1', 7424, 0.01)
+    spawned = startup.maybe_spawn_daemon('127.0.0.1', 7424, 0.01)
 
     assert spawned is False
     _assert_unattributed_refusal(capsys.readouterr().err)
 
 
 def test_native_free_relay_delegates_dormant_intent_to_package_recovery(
-    active_maintenance,
+    active_maintenance, monkeypatch,
 ) -> None:
     from daecore.relay_support import startup
 
@@ -380,13 +377,12 @@ def test_native_free_relay_delegates_dormant_intent_to_package_recovery(
 
     assert payload is not None
     assert payload['correlation_id'] == record.correlation_id
-    assert startup._spawn_turn(
-        '127.0.0.1', 7424, deadline=time.monotonic() + 1,
-    ) == 'lead'
+    commands = capture_spawn_commands(monkeypatch)
+    assert len(commands) == 1 and commands[0][-5:] == ['serve', '--host', '127.0.0.1', '--port', '1']
 
 
 def test_native_free_relay_delegates_corrupt_intent_without_rewriting_it(
-    active_maintenance,
+    active_maintenance, monkeypatch,
 ) -> None:
     from daecore.relay_support import startup
 
@@ -402,9 +398,8 @@ def test_native_free_relay_delegates_corrupt_intent_without_rewriting_it(
     assert payload['active'] is True
     assert payload['retryable'] is True
     assert 'maintenance intent' in payload['reason']
-    assert startup._spawn_turn(
-        '127.0.0.1', 7424, deadline=time.monotonic() + 1,
-    ) == 'lead'
+    commands = capture_spawn_commands(monkeypatch)
+    assert len(commands) == 1 and commands[0][-5:] == ['serve', '--host', '127.0.0.1', '--port', '1']
     assert path.read_bytes() == raw
 
 
@@ -445,7 +440,7 @@ def test_package_spawn_refusal_keeps_the_owner_recovery_action(
 
 
 def test_native_free_relay_delegates_orphan_manifest_to_package_recovery(
-    active_maintenance,
+    active_maintenance, monkeypatch,
 ) -> None:
     from daecore.relay_support import startup
 
@@ -456,9 +451,8 @@ def test_native_free_relay_delegates_orphan_manifest_to_package_recovery(
     assert payload is not None
     assert payload['operation'] == 'daecore.cli.store.restore'
     assert 'manifest' in payload['reason']
-    assert startup._spawn_turn(
-        '127.0.0.1', 7424, deadline=time.monotonic() + 1,
-    ) == 'lead'
+    commands = capture_spawn_commands(monkeypatch)
+    assert len(commands) == 1 and commands[0][-5:] == ['serve', '--host', '127.0.0.1', '--port', '1']
 
 
 def test_spawn_guards_return_structured_refusal_for_surrogate_intent(
@@ -526,12 +520,9 @@ def test_native_free_relay_fails_closed_on_tampered_uninstall_journal(
     from daecore.relay_support import startup
 
     _write_invalid_uninstall_journal()
-    monkeypatch.setattr(
-        startup, '_daecore_serve_commands', lambda: [[sys.executable]]
-    )
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
-    assert startup._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
+    assert startup.maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
     payload = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
     assert payload['kind'] == 'daecore.lifecycle.uninstall-recovery'
     assert payload['status'] == 'failed'
@@ -545,12 +536,9 @@ def test_native_free_relay_fails_closed_on_hash_valid_semantic_tamper(
     from daecore.relay_support import startup
 
     _write_current_journal_with_retired_scope_fields()
-    monkeypatch.setattr(
-        startup, '_daecore_serve_commands', lambda: [[sys.executable]]
-    )
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
-    assert startup._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
+    assert startup.maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
     payload = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
     assert payload['kind'] == 'daecore.lifecycle.uninstall-recovery'
     assert payload['status'] == 'failed'
@@ -574,7 +562,7 @@ def test_the_relay_and_the_daemon_read_one_journal_the_same_way(
     scope: str | None,
     phase: str,
     disposition: str,
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch, capsys,
 ) -> None:
     """Two readers of one file must never disagree about it.
 
@@ -589,7 +577,6 @@ def test_the_relay_and_the_daemon_read_one_journal_the_same_way(
         build_uninstall_intent,
         inspect_uninstall_transaction,
     )
-    from daecore.relay_support import startup
 
     system_home = tmp_path / 'system-home'
     system_home.mkdir()
@@ -630,7 +617,9 @@ def test_the_relay_and_the_daemon_read_one_journal_the_same_way(
         'disposition': disposition,
     }), encoding='utf-8')
 
-    relay_refused = startup._native_uninstall_spawn_refusal() is not None
+    capture_spawn_commands(monkeypatch)
+    refusal_text = capsys.readouterr().err
+    relay_refused = '"kind": "daecore.lifecycle.uninstall-recovery"' in refusal_text
     try:
         daemon_refused = not inspect_uninstall_transaction().spawn_allowed
     except TransactionIntegrityError:
@@ -734,7 +723,7 @@ def test_real_client_relay_and_launcher_spawns_defer_during_destructive_window(
 
         relay_script = (
             'from daecore.relay_support import startup\n'
-            'result = startup._maybe_spawn_daemon("127.0.0.1", 7424, 0.01)\n'
+            'result = startup.maybe_spawn_daemon("127.0.0.1", 7424, 0.01)\n'
             'print("deferred" if result is False else "spawned")\n'
         )
         relay = subprocess.run(

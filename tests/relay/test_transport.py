@@ -717,11 +717,11 @@ def _run_pump_with_recovery(
         return spawn_result
 
     saved_post = relay._post_jsonrpc
-    saved_spawn = relay._maybe_spawn_daemon
+    saved_spawn = relay.maybe_spawn_daemon
     saved_update = relay._update_in_progress
     saved_tcp, saved_identity = relay.tcp_alive, relay._local_daemon_identity
     relay._post_jsonrpc = transport
-    relay._maybe_spawn_daemon = _fake_spawn
+    relay.maybe_spawn_daemon = _fake_spawn
     relay._update_in_progress = lambda: in_progress
     relay.tcp_alive = relay._local_daemon_identity = lambda *a, **kw: daemon_alive
     try:
@@ -736,7 +736,7 @@ def _run_pump_with_recovery(
         )
     finally:
         relay._post_jsonrpc = saved_post
-        relay._maybe_spawn_daemon = saved_spawn
+        relay.maybe_spawn_daemon = saved_spawn
         relay._update_in_progress = saved_update
         relay.tcp_alive, relay._local_daemon_identity = saved_tcp, saved_identity
     out = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
@@ -823,11 +823,11 @@ def test_pump_unreachable_respawns_but_fails_back_tools_call_at_most_once():
     in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
     saved_post = relay._post_jsonrpc
-    saved_spawn = relay._maybe_spawn_daemon
+    saved_spawn = relay.maybe_spawn_daemon
     saved_update = relay._update_in_progress
     saved_tcp = relay.tcp_alive
     relay._post_jsonrpc = transport
-    relay._maybe_spawn_daemon = _heal_on_spawn
+    relay.maybe_spawn_daemon = _heal_on_spawn
     relay._update_in_progress = lambda: False
     relay.tcp_alive = lambda *a, **kw: False  # daemon down -> spawn
     try:
@@ -842,7 +842,7 @@ def test_pump_unreachable_respawns_but_fails_back_tools_call_at_most_once():
         )
     finally:
         relay._post_jsonrpc = saved_post
-        relay._maybe_spawn_daemon = saved_spawn
+        relay.maybe_spawn_daemon = saved_spawn
         relay._update_in_progress = saved_update
         relay.tcp_alive = saved_tcp
     out = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
@@ -926,12 +926,12 @@ def test_pump_refused_tools_call_replays_exactly_once():
     out_stream = io.StringIO()
     saved = (
         relay._post_jsonrpc,
-        relay._maybe_spawn_daemon,
+        relay.maybe_spawn_daemon,
         relay._update_in_progress,
         relay.tcp_alive,
     )
     relay._post_jsonrpc = transport
-    relay._maybe_spawn_daemon = _heal_on_spawn
+    relay.maybe_spawn_daemon = _heal_on_spawn
     relay._update_in_progress = lambda: False
     relay.tcp_alive = lambda *a, **kw: False  # down -> spawn
     try:
@@ -947,7 +947,7 @@ def test_pump_refused_tools_call_replays_exactly_once():
     finally:
         (
             relay._post_jsonrpc,
-            relay._maybe_spawn_daemon,
+            relay.maybe_spawn_daemon,
             relay._update_in_progress,
             relay.tcp_alive,
         ) = saved
@@ -983,11 +983,11 @@ def test_pump_unreachable_protocol_read_recovers_after_spawn():
     in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
     saved_post = relay._post_jsonrpc
-    saved_spawn = relay._maybe_spawn_daemon
+    saved_spawn = relay.maybe_spawn_daemon
     saved_update = relay._update_in_progress
     saved_tcp = relay.tcp_alive
     relay._post_jsonrpc = transport
-    relay._maybe_spawn_daemon = _heal_on_spawn
+    relay.maybe_spawn_daemon = _heal_on_spawn
     relay._update_in_progress = lambda: False
     relay.tcp_alive = lambda *a, **kw: False  # daemon down -> spawn
     try:
@@ -1002,7 +1002,7 @@ def test_pump_unreachable_protocol_read_recovers_after_spawn():
         )
     finally:
         relay._post_jsonrpc = saved_post
-        relay._maybe_spawn_daemon = saved_spawn
+        relay.maybe_spawn_daemon = saved_spawn
         relay._update_in_progress = saved_update
         relay.tcp_alive = saved_tcp
     out = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
@@ -1057,11 +1057,11 @@ def test_recover_path_refreshes_read_timeout_after_respawn(monkeypatch, tmp_path
     ]
     in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
-    saved_spawn = relay._maybe_spawn_daemon
+    saved_spawn = relay.maybe_spawn_daemon
     saved_update = relay._update_in_progress
     saved_tcp = relay.tcp_alive
     relay._post_jsonrpc = _record
-    relay._maybe_spawn_daemon = _heal_on_spawn
+    relay.maybe_spawn_daemon = _heal_on_spawn
     relay._update_in_progress = lambda: False
     relay.tcp_alive = lambda *a, **kw: False  # daemon down -> spawn path
     try:
@@ -1076,7 +1076,7 @@ def test_recover_path_refreshes_read_timeout_after_respawn(monkeypatch, tmp_path
         )
     finally:
         relay._post_jsonrpc = saved_post
-        relay._maybe_spawn_daemon = saved_spawn
+        relay.maybe_spawn_daemon = saved_spawn
         relay._update_in_progress = saved_update
         relay.tcp_alive = saved_tcp
 

@@ -53,8 +53,8 @@ relay.daemon_spawn_election = observe
 (root / ('arrived-' + str(os.getpid()))).touch()
 wait_file('begin')
 port = int(os.environ['RELAY_TEST_PORT'])
-assert relay._maybe_spawn_daemon('127.0.0.1', port, 20)
-credentials = relay._attachment_credentials('127.0.0.1', port)
+assert relay.maybe_spawn_daemon('127.0.0.1', port, 20)
+credentials = relay.attachment_credentials('127.0.0.1', port)
 assert credentials is not None
 status, body = relay._post_attachment(*credentials[:2], '/attach', credentials[2],
                                      {'kind': 'conversation'}, timeout=2)
@@ -389,7 +389,7 @@ def test_losing_relay_never_probes_the_lifecycle_lock(monkeypatch):
     monkeypatch.setattr(relay, 'spawn_daemon_process', lambda *_a, **_k: pytest.fail('loser spawned'))
     with process_control.spawn_lock(timeout_sec=.1) as held:
         assert held
-        assert not relay._maybe_spawn_daemon('127.0.0.1', 1234, .03)
+        assert not relay.maybe_spawn_daemon('127.0.0.1', 1234, .03)
 
 
 def test_election_io_failure_never_authorizes_spawn(monkeypatch):
@@ -402,7 +402,7 @@ def test_election_io_failure_never_authorizes_spawn(monkeypatch):
 
     monkeypatch.setattr(relay, 'daemon_spawn_election', broken)
     monkeypatch.setattr(relay, '_spawn_elected_daemon', lambda *_a, **_k: pytest.fail('unguarded spawn'))
-    assert not relay._maybe_spawn_daemon('127.0.0.1', 1234, .1)
+    assert not relay.maybe_spawn_daemon('127.0.0.1', 1234, .1)
 
 
 @pytest.mark.parametrize('timeout', [float('inf'), 1e100], ids=['infinite', 'beyond-lock-range'])
@@ -410,4 +410,4 @@ def test_an_unwaitable_spawn_budget_does_not_overflow_the_election_wait(monkeypa
     """An infinite DAECORE_SPAWN_TIMEOUT used to raise from the election lock at cold start."""
     relay = load_relay()
     monkeypatch.setattr(relay, '_native_uninstall_spawn_refusal', lambda: {'reason': 'uninstalled'})
-    assert relay._maybe_spawn_daemon('127.0.0.1', 1234, timeout) is False
+    assert relay.maybe_spawn_daemon('127.0.0.1', 1234, timeout) is False

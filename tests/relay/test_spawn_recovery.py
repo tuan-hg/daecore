@@ -334,11 +334,11 @@ def test_relay_reports_the_blocking_reservation_and_remaining_wait(recovery, mon
     relay, _home, _clock, _owner = recovery
     _break_state(_reserve(recovery), 'missing')
     monkeypatch.setattr(relay, '_native_uninstall_spawn_refusal', lambda: None)
-    monkeypatch.setattr(relay, '_native_lifecycle_state', lambda: 'enabled')
+    monkeypatch.setattr(relay, 'native_lifecycle_state', lambda: 'enabled')
     monkeypatch.setattr(relay, '_native_maintenance_artifact_refusal', lambda: None)
     monkeypatch.setattr(relay, '_update_in_progress', lambda: False)
     monkeypatch.setattr(relay, '_local_daemon_identity', lambda *_a: False)
-    assert not relay._maybe_spawn_daemon('127.0.0.1', 12345, .02)
+    assert not relay.maybe_spawn_daemon('127.0.0.1', 12345, .02)
     error = capsys.readouterr().err
     assert error.count('spawn-pending.json') == 1
     assert 'remaining wait 915s' in error

@@ -81,14 +81,14 @@ def test_session_started_while_disabled_gains_its_tools_once_enabled(monkeypatch
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(relay, "_post_jsonrpc", daemon)
-    monkeypatch.setattr(relay, "_attachment_credentials", credentials)
+    monkeypatch.setattr(relay, "attachment_credentials", credentials)
     monkeypatch.setattr(
         relay, "_post_attachment",
         lambda *_args, **_kwargs: (200, {"attachment_id": "lease", "expires_in_sec": 90.0}),
     )
     monkeypatch.setattr(relay, "tcp_alive", probe)
     monkeypatch.setattr(
-        relay, "_maybe_spawn_daemon", lambda *_args: violations.append("spawned") or False,
+        relay, "maybe_spawn_daemon", lambda *_args: violations.append("spawned") or False,
     )
     monkeypatch.setattr(sys, "stdin", host())
     monkeypatch.setattr(sys, "stdout", pipe)

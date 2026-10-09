@@ -106,7 +106,7 @@ def test_main_starts_the_pump_without_waiting_for_readiness(relay, monkeypatch):
     pump_kwargs = {}
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
         relay,
@@ -155,7 +155,7 @@ def test_diagnostic_thread_start_failure_does_not_kill_the_pump(relay, monkeypat
 
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
         relay,
@@ -220,7 +220,7 @@ def test_without_its_worker_a_relay_refuses_a_handshake_it_cannot_serve(relay, m
             raise RuntimeError("thread unavailable")
 
     monkeypatch.setattr(relay, "_ConversationAttachment", _Attachment)
-    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "disabled")
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "disabled")
     initialize = {
         "jsonrpc": "2.0", "id": 0, "method": "initialize",
         "params": {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -259,7 +259,7 @@ def test_main_demand_starts_a_missing_local_daemon(relay, monkeypatch):
     pumped = []
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
         relay,
@@ -269,7 +269,7 @@ def test_main_demand_starts_a_missing_local_daemon(relay, monkeypatch):
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
         relay,
-        "_maybe_spawn_daemon",
+        "maybe_spawn_daemon",
         lambda host, port, timeout: spawned.append((host, port, timeout)) or True,
     )
     monkeypatch.setattr(relay, "start_readiness_reporter", lambda *_a, **_k: None)
@@ -289,7 +289,7 @@ def test_main_keeps_the_relay_up_when_the_daemon_is_unavailable(relay, monkeypat
     pumped = []
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
     monkeypatch.setattr(relay, "_update_in_progress", lambda: condition == "update-in-progress")
     monkeypatch.setattr(
         relay,
@@ -298,7 +298,7 @@ def test_main_keeps_the_relay_up_when_the_daemon_is_unavailable(relay, monkeypat
     )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
-        relay, "_maybe_spawn_daemon", lambda *args: bool(spawned.append(args)),
+        relay, "maybe_spawn_daemon", lambda *args: bool(spawned.append(args)),
     )
     monkeypatch.setattr(
         relay, "start_readiness_reporter",
@@ -322,7 +322,7 @@ def test_main_answers_the_handshake_while_a_slow_start_continues(relay, monkeypa
     pumped = []
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
         relay,
@@ -332,7 +332,7 @@ def test_main_answers_the_handshake_while_a_slow_start_continues(relay, monkeypa
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(relay, "_HANDSHAKE_START_WAIT_SEC", 0.2)
     monkeypatch.setattr(
-        relay, "_maybe_spawn_daemon", lambda *args: spawned.append(args) or release.wait(10),
+        relay, "maybe_spawn_daemon", lambda *args: spawned.append(args) or release.wait(10),
     )
     monkeypatch.setattr(
         relay, "start_readiness_reporter",
@@ -366,7 +366,7 @@ def test_main_answers_the_handshake_at_once_when_no_start_thread_can_run(relay, 
 
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
         relay,
@@ -376,7 +376,7 @@ def test_main_answers_the_handshake_at_once_when_no_start_thread_can_run(relay, 
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(relay.threading, "Thread", _NoThread)
     monkeypatch.setattr(
-        relay, "_maybe_spawn_daemon", lambda *_a: pytest.fail("the handshake must not wait on an inline start"),
+        relay, "maybe_spawn_daemon", lambda *_a: pytest.fail("the handshake must not wait on an inline start"),
     )
     monkeypatch.setattr(
         relay, "start_readiness_reporter",
@@ -393,7 +393,7 @@ def test_main_answers_the_handshake_at_once_when_no_start_thread_can_run(relay, 
 def _spawn_guards_open(relay, monkeypatch):
     monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
     monkeypatch.setattr(relay, "_native_maintenance_artifact_refusal", lambda: None)
-    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "enabled")
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
 
 
@@ -409,7 +409,7 @@ def test_native_maintenance_delegates_recovery_to_package_serve(
     )
     monkeypatch.setattr(
         relay,
-        "_native_lifecycle_state",
+        "native_lifecycle_state",
         lambda: pytest.fail("package recovery election must happen first"),
     )
     monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
@@ -437,7 +437,7 @@ def test_native_maintenance_with_live_lifecycle_owner_is_refused(
     monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: refusal)
     monkeypatch.setattr(
         relay,
-        "_native_lifecycle_state",
+        "native_lifecycle_state",
         lambda: pytest.fail("a live owner must refuse before package startup"),
     )
 
@@ -491,7 +491,7 @@ def test_spawn_waits_for_lifecycle_owner_and_adopts_its_daemon(relay, monkeypatc
         lambda _selection: pytest.fail("a peer-owned healthy daemon must be adopted"),
     )
 
-    assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is True
+    assert relay.maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is True
 
 
 def test_spawn_waits_for_lifecycle_lease_then_starts_daemon(relay, monkeypatch):
@@ -522,7 +522,7 @@ def test_spawn_waits_for_lifecycle_lease_then_starts_daemon(relay, monkeypatch):
         lambda *_a, **_k: True,
     )
 
-    assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is True
+    assert relay.maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is True
     assert spawned == [True]
 
 
@@ -560,7 +560,7 @@ def test_spawn_does_not_try_another_launcher_after_child_exit(
         lambda *_a, **_k: next(waits),
     )
 
-    assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is False
+    assert relay.maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is False
     assert [cmd[0] for cmd in spawned] == ["broken"]
 
 
@@ -590,7 +590,7 @@ def test_spawn_does_not_retry_while_the_first_child_is_still_running(
         lambda *_a, **_k: False,
     )
 
-    assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is False
+    assert relay.maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is False
     assert [cmd[0] for cmd in spawned] == ["running"]
 
 
@@ -631,7 +631,7 @@ def test_one_relay_issues_only_one_concurrent_spawn(relay, monkeypatch):
     )
 
     def _call_spawn():
-        results.append(relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=2.0))
+        results.append(relay.maybe_spawn_daemon(LOOPBACK, 7424, timeout=2.0))
 
     second_waiting = threading.Event()
     election = relay._DAEMON_SPAWN_ELECTION
@@ -675,13 +675,13 @@ def test_recovery_refuses_a_foreign_process_on_the_managed_port(
     frame = {"jsonrpc": "2.0", "id": 17, "method": "tools/list"}
     state.observe_downstream(frame)
     out = io.StringIO()
-    monkeypatch.setattr(relay, "_native_lifecycle_disabled", lambda: False)
+    monkeypatch.setattr(relay, "native_lifecycle_disabled", lambda: False)
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
     monkeypatch.setattr(
         relay,
-        "_maybe_spawn_daemon",
+        "maybe_spawn_daemon",
         lambda *_a, **_k: pytest.fail("an occupied foreign port must not spawn"),
     )
     monkeypatch.setattr(

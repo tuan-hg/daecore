@@ -17,6 +17,7 @@ from daecore.daemon import identity, process_control, spawn_guard, uninstall_tra
 from daecore.relay_support import identity as relay_identity
 from daecore.relay_support import startup
 from tests._helpers.runtime_targets import make_runtime_target
+from tests.relay._spawn import capture_spawn_commands
 
 
 @pytest.fixture
@@ -65,9 +66,11 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
 
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: None))
     monkeypatch.setattr(startup, 'tracked_daemon_popen', enter_selected_serve)
-    commands = startup._daecore_serve_commands()
+    with monkeypatch.context() as selection_probe:
+        commands = capture_spawn_commands(selection_probe)
     assert len(commands) == 1
-    accepted, attempt = startup.spawn_daemon_process([*commands[0], 'serve'], env=None, cwd=None, boot_log=None)
+    assert commands[0][-5:] == ['serve', '--host', '127.0.0.1', '--port', '1']
+    accepted, attempt = startup.spawn_daemon_process(commands[0][:-4], env=None, cwd=None, boot_log=None)
     try:
         assert accepted and started == [selected]
     finally:
@@ -95,8 +98,7 @@ def test_refused_selection_cannot_enter_serve(admitted_home, monkeypatch, capsys
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: pytest.fail('refused runtime spawned'))
     with pytest.raises(relay_identity.DaemonRuntimeError, match='No intact managed runtime'):
         process_control.daemon_interpreter()
-    with pytest.raises(relay_identity.DaemonRuntimeError, match='No intact managed runtime'):
-        startup._daecore_serve_commands()
+    assert capture_spawn_commands(monkeypatch) == []
     assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert 'reinstall' in capsys.readouterr().err
     assert process_control.serving_version() is None

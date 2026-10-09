@@ -405,7 +405,7 @@ def test_attachment_credentials_accept_equivalent_loopback_spellings(
         lambda *_a, **_k: {"pid": 4321, "version": "test", "drain": {}},
     )
 
-    assert relay._attachment_credentials("127.0.0.1", 7424) == (
+    assert relay.attachment_credentials("127.0.0.1", 7424) == (
         "localhost",
         7424,
         TOKEN,
@@ -425,7 +425,7 @@ def test_attachment_credentials_reject_port_reuse_before_disclosing_the_token(
         lambda *_a, **_k: {"pid": 9999, "version": "other", "drain": {}},
     )
 
-    assert relay._attachment_credentials("127.0.0.1", 7424) is None
+    assert relay.attachment_credentials("127.0.0.1", 7424) is None
 
 
 def test_attach_ready_posts_to_the_endpoint_that_published_the_token(
@@ -492,7 +492,7 @@ def test_attachment_credentials_reject_a_boolean_port(
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     _write_pidfile(tmp_path, _current_document(port=True))
 
-    assert relay._attachment_credentials("127.0.0.1", 1) is None
+    assert relay.attachment_credentials("127.0.0.1", 1) is None
 
 
 @pytest.mark.parametrize(
@@ -501,7 +501,7 @@ def test_attachment_credentials_reject_a_boolean_port(
         lambda relay: relay._daemon_generation_from_pidfile("http://127.0.0.1:7424/mcp"),
         lambda relay: relay._local_daemon_identity("127.0.0.1", 7424),
         lambda relay: relay._wait_daemon_ready("127.0.0.1", 7424, 5.0),
-        lambda relay: relay._attachment_credentials("127.0.0.1", 7424),
+        lambda relay: relay.attachment_credentials("127.0.0.1", 7424),
     ],
     ids=["generation", "identity", "readiness", "credentials"],
 )
@@ -524,7 +524,7 @@ def test_attachment_credentials_reject_a_non_ascii_token(
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     _write_pidfile(tmp_path, _current_document(attach_token="caf\u00e9"))
 
-    assert relay._attachment_credentials("127.0.0.1", 7424) is None
+    assert relay.attachment_credentials("127.0.0.1", 7424) is None
 
 
 def test_attachment_posts_to_the_endpoint_that_published_the_token(
@@ -534,7 +534,7 @@ def test_attachment_posts_to_the_endpoint_that_published_the_token(
     posts: list[tuple[str, int, str]] = []
     monkeypatch.setattr(
         relay,
-        "_attachment_credentials",
+        "attachment_credentials",
         lambda *_args: ("::1", 7424, TOKEN),
     )
 
@@ -577,7 +577,7 @@ def test_explicit_endpoint_attachment_worker_never_probes_or_spawns(relay, monke
     )
     monkeypatch.setattr(
         relay,
-        "_maybe_spawn_daemon",
+        "maybe_spawn_daemon",
         lambda *_a, **_k: pytest.fail("explicit endpoint was locally spawned"),
     )
 

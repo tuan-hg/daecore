@@ -90,8 +90,8 @@ def stub_reachable_daemon(relay, monkeypatch) -> None:
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: True)
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    monkeypatch.setattr(relay, "_native_lifecycle_disabled", lambda: False)
-    monkeypatch.setattr(relay, "_maybe_spawn_daemon", _never_spawn)
+    monkeypatch.setattr(relay, "native_lifecycle_disabled", lambda: False)
+    monkeypatch.setattr(relay, "maybe_spawn_daemon", _never_spawn)
 
 
 def run_pump(relay, frames, transport, *, url="http://x/mcp"):

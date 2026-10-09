@@ -488,7 +488,7 @@ class _ConversationAttachment:
             # not probe or try to recreate that endpoint as a local daemon.
             return
         if (
-            startup._native_lifecycle_disabled()
+            startup.native_lifecycle_disabled()
             or startup._update_in_progress()
             # Another start in this relay, such as the handshake's, is still
             # running: waiting behind it must not spend this worker's budget.
@@ -509,7 +509,7 @@ class _ConversationAttachment:
         if remaining <= 0:
             self._report_spawn_give_up()
             return
-        started = startup._maybe_spawn_daemon(
+        started = startup.maybe_spawn_daemon(
             self._host,
             self._port,
             min(self._spawn_timeout, remaining),
@@ -536,8 +536,8 @@ class _ConversationAttachment:
             # A disabled installation or workspace is neither probed nor held
             # resident by this conversation.
             credentials = (
-                None if startup._native_lifecycle_disabled()
-                else identity._attachment_credentials(self._host, self._port)
+                None if startup.native_lifecycle_disabled()
+                else identity.attachment_credentials(self._host, self._port)
             )
             if credentials is None:
                 self._ensure_daemon()
@@ -588,9 +588,9 @@ class _ConversationAttachment:
             except (TypeError, ValueError, OverflowError):
                 renew_after = 30.0
             while not self._stop.wait(renew_after):
-                if startup._native_lifecycle_disabled():
+                if startup.native_lifecycle_disabled():
                     break  # a later disable releases the lease below
-                current = identity._attachment_credentials(self._host, self._port)
+                current = identity.attachment_credentials(self._host, self._port)
                 if current is None or current != (attach_host, attach_port, token):
                     break
                 try:
@@ -1145,7 +1145,7 @@ def _retry_me_error(request_id, message: str | None = None) -> dict:
     disabled installation always wins."""
     global _RETRY_ME_COUNT
     _RETRY_ME_COUNT += 1
-    if startup._native_lifecycle_state() == "disabled":
+    if startup.native_lifecycle_state() == "disabled":
         message = (
             "Daecore is disabled; tool calls are fenced until the operator "
             "runs `daecore enable`."
@@ -1655,7 +1655,7 @@ def _forward_request(
         # none; the worker clears the flag before it writes the announcement.
         _answer_locally(out, state, rid, {"tools": []})
         return
-    if startup._native_lifecycle_disabled():
+    if startup.native_lifecycle_disabled():
         # A disabled installation or workspace is never probed or proxied.
         _settle_unavailable(out, state, session, frame)
         return
@@ -1784,7 +1784,7 @@ def _recover_unreachable_daemon(
     worker starts the daemon and announces them (``_settle_unavailable``).
     """
     request_id = _frame_id(frame)
-    if startup._native_lifecycle_disabled():
+    if startup.native_lifecycle_disabled():
         _settle_unavailable(out, state, session, frame)
         return False
     daemon_alive = identity.tcp_alive(host, port)
@@ -1818,7 +1818,7 @@ def _recover_unreachable_daemon(
         if (
             not allow_spawn
             or _frame_method(frame) == "initialize"
-            or not startup._maybe_spawn_daemon(host, port, spawn_timeout)
+            or not startup.maybe_spawn_daemon(host, port, spawn_timeout)
         ):
             _settle_unavailable(out, state, session, frame)
             return False
@@ -2025,7 +2025,7 @@ def run_relay(
     def _announce_tools() -> None:
         # The worker attached: a session that awaits its tools learns they
         # exist, unless Daecore was disabled meanwhile.
-        if not session.get("awaiting_tools") or startup._native_lifecycle_disabled():
+        if not session.get("awaiting_tools") or startup.native_lifecycle_disabled():
             return
         session["awaiting_tools"] = False
         try:
@@ -2213,7 +2213,7 @@ def _start_daemon_for_handshake(host: str, port: int, spawn_timeout: float) -> b
 
     def _start() -> None:
         try:
-            if startup._maybe_spawn_daemon(host, port, spawn_timeout):
+            if startup.maybe_spawn_daemon(host, port, spawn_timeout):
                 started.set()
         finally:
             finished.set()
@@ -2248,7 +2248,7 @@ def main() -> None:
     spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
     available = False
-    lifecycle = startup._native_lifecycle_state()
+    lifecycle = startup.native_lifecycle_state()
     if lifecycle != "enabled":
         print(
             "daecore relay: Daecore is disabled; its tools appear after "

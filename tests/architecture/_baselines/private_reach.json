@@ -304,31 +304,13 @@
   "_pack_paragraphs",
   "_split_long_body"
  ],
- "daecore.relay_support.identity": [
-  "_attachment_credentials"
- ],
  "daecore.relay_support.startup": [
-  "_daecore_serve_commands",
-  "_maybe_spawn_daemon",
-  "_native_lifecycle_disabled",
-  "_native_lifecycle_state",
   "_native_maintenance_artifact_refusal",
   "_native_maintenance_intent_refusal",
-  "_native_uninstall_spawn_refusal",
-  "_spawn_turn",
-  "_update_in_progress",
   "_windows_process_in_job"
  ],
  "daecore.relay_support.transport": [
-  "_ConversationAttachment",
-  "_DaemonUnreachable",
-  "_RelayState",
-  "_forward_request",
-  "_post_attachment",
-  "_post_jsonrpc",
-  "_recover_unreachable_daemon",
-  "_settle_retry",
-  "_wait_daemon_ready"
+  "_ConversationAttachment"
  ],
  "daecore.reports.snapshots": [
   "_index_memory_facts"

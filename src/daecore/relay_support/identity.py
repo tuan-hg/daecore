@@ -486,7 +486,7 @@ def _usable_attach_token(value) -> bool:
     return True
 
 
-def _attachment_credentials(
+def attachment_credentials(
     host: str,
     port: int,
     *,
@@ -539,7 +539,7 @@ def _attachment_credentials(
 
 
 # Attach secret per daemon endpoint. Filled from one proved pidfile snapshot
-# (``_attachment_credentials`` binds the health PID to the document) and
+# (``attachment_credentials`` binds the health PID to the document) and
 # forgotten on a typed 401 so the next frame re-reads the pidfile once. A
 # draining daemon still answers its drain gate only to an authenticated
 # frame, so the secret resolves for ``draining`` records too; lease
@@ -559,7 +559,7 @@ def daemon_secret_for(
     Destructive callers supply ``expected_pid`` to bind that proof to the
     process they captured before asking it to drain.
     """
-    credentials = _attachment_credentials(
+    credentials = attachment_credentials(
         host, port, states=_SECRET_STATES, expected_pid=expected_pid,
     )
     return None if credentials is None else credentials[2]
@@ -569,7 +569,7 @@ def _secret_credential(host: str, port: int) -> str | None:
     key = (host, port)
     secret = _SECRET_CACHE.get(key)
     if secret is None:
-        credentials = _attachment_credentials(host, port, states=_SECRET_STATES)
+        credentials = attachment_credentials(host, port, states=_SECRET_STATES)
         if credentials is None:
             return None
         secret = credentials[2]

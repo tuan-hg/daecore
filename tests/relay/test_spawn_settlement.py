@@ -126,7 +126,7 @@ def test_fallback_dispatch_rechecks_deadline_after_admission(
         '_native_lifecycle_spawn_refusal',
     ):
         monkeypatch.setattr(relay, name, lambda: None)
-    monkeypatch.setattr(relay, '_native_lifecycle_state', lambda: 'enabled')
+    monkeypatch.setattr(relay, 'native_lifecycle_state', lambda: 'enabled')
     monkeypatch.setattr(relay, '_update_in_progress', lambda: False)
     monkeypatch.setattr(relay, '_local_daemon_identity', probe)
     monkeypatch.setattr(relay.time, 'monotonic', lambda: now[0])

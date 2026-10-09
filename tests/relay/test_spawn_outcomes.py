@@ -304,7 +304,7 @@ def test_terminal_outcome_never_tries_another_launcher(relay, monkeypatch, outco
         return True, process
 
     monkeypatch.setattr(relay, 'spawn_daemon_process', spawn)
-    assert not relay._maybe_spawn_daemon('127.0.0.1', 1234, 1)
+    assert not relay.maybe_spawn_daemon('127.0.0.1', 1234, 1)
     assert [cmd[0] for cmd in commands] == ['first']
 
 
@@ -320,7 +320,7 @@ def test_only_definite_creation_failure_permits_launcher_fallback(relay, monkeyp
         return (False, None) if cmd[0] == 'first' else (True, None)
 
     monkeypatch.setattr(relay, 'spawn_daemon_process', spawn)
-    assert relay._maybe_spawn_daemon('127.0.0.1', 1234, 1)
+    assert relay.maybe_spawn_daemon('127.0.0.1', 1234, 1)
     assert [cmd[0] for cmd in commands] == ['first', 'second']
 
 
@@ -338,7 +338,7 @@ def test_managed_child_does_not_inherit_import_overrides(relay, monkeypatch):
         return SimpleNamespace(poll=lambda: None)
 
     monkeypatch.setattr(subprocess, 'Popen', popen)
-    assert relay._maybe_spawn_daemon('127.0.0.1', 1234, 1)
+    assert relay.maybe_spawn_daemon('127.0.0.1', 1234, 1)
     assert len(observed) == 1
     assert 'PYTHONPATH' not in observed[0]
     assert '__PYVENV_LAUNCHER__' not in observed[0]
@@ -375,7 +375,7 @@ def test_spawn_marker_keeps_the_selected_runtime_when_current_changes(relay, mon
         return SimpleNamespace(poll=lambda: None)
 
     monkeypatch.setattr(subprocess, 'Popen', popen)
-    assert relay._maybe_spawn_daemon('127.0.0.1', 12345, 1)
+    assert relay.maybe_spawn_daemon('127.0.0.1', 12345, 1)
     (command, env), = observed
     assert Path(command[0]).parent.parent == target
     assert env.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (None if source == 'current' else '1')
@@ -416,7 +416,7 @@ def test_seed_launcher_is_preserved_and_started_without_a_window(relay, monkeypa
 
     monkeypatch.setattr(subprocess, 'Popen', popen)
     monkeypatch.setattr(relay, '_wait_local_daemon_identity', lambda *_a, **_k: True)
-    assert relay._maybe_spawn_daemon('127.0.0.1', 1234, 1)
+    assert relay.maybe_spawn_daemon('127.0.0.1', 1234, 1)
     assert len(captured) == 1
     cmd, kwargs = captured[0]
     assert cmd[:2] == [str(cli), 'serve']

@@ -19,6 +19,8 @@ import pytest
 
 from daecore.daemon import process_control as control
 from daecore.relay_support import identity, transport
+from tests.relay._attachment_support import current_pidfile_document, write_pidfile
+from tests.relay._http import install_json_transport
 from tests.scripts.mcp_launcher._support import load_launcher
 
 URL = "http://127.0.0.1:7424/mcp"
@@ -153,18 +155,17 @@ def test_proxy_hard_reports_a_failed_readiness_boundary_and_still_serves(
     Withholding the pump would leave the host with a dead MCP server; serving
     lets each recall return the daemon's own structured refusal instead.
     """
-    monkeypatch.setattr(
-        transport,
-        '_wait_daemon_ready',
-        lambda *_a, **_k: {
-            'phase': 'failed',
-            'repair': 'daecore models prepare',
-            'detail': 'embedder unavailable',
-        },
-    )
+    write_pidfile(tmp_path, current_pidfile_document(port=1))
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(identity, 'read_daemon_health',
+                        lambda *_a, **_k: {'pid': 4321, 'version': 'test', 'drain': {}})
+    install_json_transport(monkeypatch, lambda path, _payload, _timeout: (
+        200, {'readiness': {'phase': 'failed', 'repair': 'daecore models prepare',
+                            'detail': 'embedder unavailable'}},
+    ))
 
     reporter = transport.start_readiness_reporter(
-        HOST, PORT, 1.0, label='daecore launcher',
+        HOST, 1, 1.0, label='daecore launcher',
     )
     reporter.join(timeout=5)
 
@@ -178,10 +179,11 @@ def test_proxy_hard_reports_a_failed_readiness_boundary_and_still_serves(
 
 def test_proxy_hard_stays_quiet_when_readiness_is_unavailable(monkeypatch, tmp_path, capsys):
     """A pre-schema daemon has no boundary (``None``); that is not a failure."""
-    monkeypatch.setattr(transport, '_wait_daemon_ready', lambda *_a, **_k: None)
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    write_pidfile(tmp_path, current_pidfile_document(schema=999, port=1))
 
     reporter = transport.start_readiness_reporter(
-        HOST, PORT, 1.0, label='daecore launcher',
+        HOST, 1, 1.0, label='daecore launcher',
     )
     reporter.join(timeout=5)
 

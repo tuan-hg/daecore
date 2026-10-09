@@ -134,7 +134,7 @@ def test_relay_disabled_at_start_runs_the_pump_without_probe_or_spawn(
     pumped = []
     monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    for name in ("tcp_alive", "_maybe_spawn_daemon", "start_readiness_reporter"):
+    for name in ("tcp_alive", "maybe_spawn_daemon", "start_readiness_reporter"):
         monkeypatch.setattr(
             relay, name,
             lambda *_a, _name=name, **_k: pytest.fail(f"disabled relay called {_name}"),
@@ -161,7 +161,7 @@ def test_relay_disabled_never_spawns(monkeypatch, tmp_path):
         lambda _selection: pytest.fail("disabled relay must not resolve a spawn command"),
     )
 
-    assert relay._maybe_spawn_daemon("127.0.0.1", 7424, 0.1) is False
+    assert relay.maybe_spawn_daemon("127.0.0.1", 7424, 0.1) is False
 
 
 def test_relay_disabled_recovery_fails_back_without_probe(monkeypatch, tmp_path):
@@ -203,7 +203,7 @@ def test_retry_error_does_not_claim_disabled_when_sentinel_is_indeterminate(
     monkeypatch,
 ):
     relay = _load_relay()
-    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "indeterminate")
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "indeterminate")
 
     response = relay._retry_me_error(17)
 

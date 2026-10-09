@@ -255,12 +255,12 @@ class ServingPathFailClosedTests(_SentinelTestBase):
     def test_relay_native_probe_mirrors_the_tri_state(self) -> None:
         from daecore.relay_support import startup
 
-        self.assertEqual(startup._native_lifecycle_state(), 'enabled')
+        self.assertEqual(startup.native_lifecycle_state(), 'enabled')
         with self._unreadable():
-            self.assertEqual(startup._native_lifecycle_state(), 'indeterminate')
-            self.assertTrue(startup._native_lifecycle_disabled())
+            self.assertEqual(startup.native_lifecycle_state(), 'indeterminate')
+            self.assertTrue(startup.native_lifecycle_disabled())
         lifecycle.disable(scope='user')
-        self.assertEqual(startup._native_lifecycle_state(), 'disabled')
+        self.assertEqual(startup.native_lifecycle_state(), 'disabled')
 
     def test_stdio_transport_never_boots_on_an_unreadable_sentinel(self) -> None:
         import contextlib

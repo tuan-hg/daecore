@@ -530,7 +530,7 @@ def test_unavailable_daemon_at_the_handshake_is_answered_without_tools(monkeypat
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(relay, "_update_in_progress", lambda: updating)
     monkeypatch.setattr(
-        relay, "_maybe_spawn_daemon",
+        relay, "maybe_spawn_daemon",
         lambda *_a, **_k: pytest.fail("the handshake waited for a daemon start"),
     )
     out = _run_pump(
@@ -553,7 +553,7 @@ def test_explicit_endpoint_handshake_keeps_the_refusal_while_unavailable(monkeyp
     """No worker can announce a remote endpoint's tools later, so its handshake
     is refused rather than answered without tools."""
     relay = _load_relay()
-    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "disabled")
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "disabled")
     out = io.StringIO()
     relay.run_relay(
         io.StringIO(json.dumps(dict(_INIT_FRAME)) + "\n"), out,
@@ -569,7 +569,7 @@ def test_disabled_relay_never_probes_or_proxies_a_reachable_daemon(monkeypatch):
     quiet anyway: a handshake without tools, no tools, and calls refused."""
     relay = _load_relay()
     posted = []
-    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "disabled")
+    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "disabled")
     out = _run_pump(
         relay,
         [
@@ -887,7 +887,7 @@ def test_maybe_spawn_daemon_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     monkeypatch.setattr(relay, "_windows_process_in_job", lambda: False)
     monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
     monkeypatch.setattr(relay, "_native_maintenance_artifact_refusal", lambda: None)
-    monkeypatch.setattr(relay, "_native_lifecycle_disabled", lambda: False)
+    monkeypatch.setattr(relay, "native_lifecycle_disabled", lambda: False)
     monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
     monkeypatch.setattr(relay, "_daecore_serve_commands", lambda _selection: [[sys.executable]])
     monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
@@ -903,7 +903,7 @@ def test_maybe_spawn_daemon_sends_stderr_to_boot_log(monkeypatch, tmp_path):
         return None
 
     monkeypatch.setattr(subprocess_mod, "Popen", fake_popen)
-    assert relay._maybe_spawn_daemon("127.0.0.1", 7424, timeout=1.0) is True
+    assert relay.maybe_spawn_daemon("127.0.0.1", 7424, timeout=1.0) is True
 
     stderr = captured["stderr"]
     assert stderr is not subprocess_mod.DEVNULL

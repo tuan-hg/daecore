@@ -24,6 +24,7 @@ from daecore.daemon.uninstall_transaction import (
 )
 from daecore.setup.uninstall import UninstallItem, apply_uninstall, resolve_uninstall_plan
 from tests._helpers.processes import kill_process_tree
+from tests.relay._spawn import capture_spawn_commands
 
 
 def _resolved_markdown_item(path: Path) -> UninstallItem:
@@ -259,9 +260,7 @@ def _rewrite_journal_without_store_targets() -> None:
     path.write_text(json.dumps(payload), encoding='utf-8')
 
 
-def test_current_journal_requires_frozen_store_targets(tmp_path: Path) -> None:
-    from daecore.relay_support import startup
-
+def test_current_journal_requires_frozen_store_targets(tmp_path: Path, monkeypatch, capsys) -> None:
     transaction = begin_uninstall_transaction(_intent(tmp_path))
     commit_uninstall_transaction(transaction)
     _rewrite_journal_without_store_targets()
@@ -271,7 +270,8 @@ def test_current_journal_requires_frozen_store_targets(tmp_path: Path) -> None:
     assert result.status is RecoveryStatus.FAILED
     assert result.spawn_allowed is False
     assert 'store targets are invalid' in result.reason
-    assert startup._native_uninstall_spawn_refusal() is not None
+    assert capture_spawn_commands(monkeypatch) == []
+    assert 'store targets are invalid' in capsys.readouterr().err
 
 
 def test_full_terminal_disposition_mismatch_fails_closed(

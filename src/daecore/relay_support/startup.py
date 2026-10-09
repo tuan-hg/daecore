@@ -20,7 +20,7 @@ from pathlib import Path
 from daecore.relay_support import identity, protocol
 
 
-def _native_lifecycle_state() -> str:
+def native_lifecycle_state() -> str:
     """Disable state for this relay: user scope plus the launch workspace."""
     candidates = [identity.user_sentinel_path(identity.daecore_home())]
     if identity._LAUNCH_CWD is not None:
@@ -28,14 +28,14 @@ def _native_lifecycle_state() -> str:
     return identity.disable_sentinel_state(candidates)
 
 
-def _native_lifecycle_disabled() -> bool:
+def native_lifecycle_disabled() -> bool:
     """True when the relay must not proxy or spawn.
 
     Indeterminate fails CLOSED: the daemon this relay proxies serves
     mutation tools, so a fence that cannot be ruled out refuses rather
     than serves through.
     """
-    return _native_lifecycle_state() != "enabled"
+    return native_lifecycle_state() != "enabled"
 
 
 _BOOT_LOG_ROTATE_BYTES = 1_000_000
@@ -1833,7 +1833,7 @@ def _spawn_turn(
             # journals. Elect a leader so the package-backed ``serve`` child
             # can run the one recovery coordinator before daemon startup.
             return "lead"
-        lifecycle = _native_lifecycle_state()
+        lifecycle = native_lifecycle_state()
         if lifecycle != "enabled":
             print(
                 "daecore relay: Daecore is disabled; run `daecore enable` to resume."
@@ -1895,7 +1895,7 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
     return identity._local_daemon_identity(host, port)
 
 
-def _maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: bool = True) -> bool | None:
+def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: bool = True) -> bool | None:
     """Elect across threads and processes, then start or attach within a budget.
 
     Losers observe identity without taking the lifecycle lease. The elected
@@ -1921,7 +1921,7 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: 
                 if elected:
                     return _spawn_elected_daemon(host, port, deadline=deadline)
             if (
-                _native_lifecycle_state() == 'enabled'
+                native_lifecycle_state() == 'enabled'
                 and not _update_in_progress()
                 and _native_maintenance_artifact_refusal() is None
                 and identity._local_daemon_identity(host, port)

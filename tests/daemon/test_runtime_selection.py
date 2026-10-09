@@ -12,8 +12,9 @@ import pytest
 
 import _daecore_entry as entry
 from daecore.daemon import runtime
-from daecore.relay_support import identity, startup
+from daecore.relay_support import identity
 from tests._helpers.runtime_targets import make_runtime_target
+from tests.relay._spawn import capture_spawn_commands
 
 
 @pytest.mark.parametrize(('target_version', 'caller_version'), [('3.12.7', (3, 14)), ('3.14.0', (3, 12))])
@@ -355,7 +356,7 @@ def _directory_link(link: Path, target: Path) -> None:
 @pytest.mark.parametrize('fallback', [False, True])
 @pytest.mark.parametrize('spelling', ['direct', 'parent-traversal', 'home-alias'])
 def test_escaping_recorded_entry_remains_managed_evidence(
-    tmp_path, monkeypatch, fallback, spelling,
+    tmp_path, monkeypatch, fallback, spelling, capsys,
 ):
     outside = make_runtime_target(tmp_path / 'outside')
     home = tmp_path / 'home'
@@ -387,8 +388,8 @@ def test_escaping_recorded_entry_remains_managed_evidence(
     monkeypatch.setattr(sys, 'argv', ['daecore-mcp'])
     monkeypatch.setattr(entry, '_run_real_mcp', lambda: pytest.fail('seed package ran'))
     if selected is None:
-        with pytest.raises(identity.DaemonRuntimeError, match='No intact managed runtime'):
-            startup._daecore_serve_commands()
+        assert capture_spawn_commands(monkeypatch) == []
+        assert 'No intact managed runtime' in capsys.readouterr().err
         with pytest.raises(SystemExit) as refused:
             entry.main()
         assert refused.value.code == 1
@@ -396,7 +397,8 @@ def test_escaping_recorded_entry_remains_managed_evidence(
         from unittest.mock import patch
 
         python = selected / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-        assert startup._daecore_serve_commands() == [[str(python), '-I', '-m', 'daecore.cli']]
+        assert capture_spawn_commands(monkeypatch) == [[str(python), '-I', '-m', 'daecore.cli',
+                                                       'serve', '--host', '127.0.0.1', '--port', '1']]
         # Capture dispatch, never execute a retained wrapper in this fixture.
         if os.name == 'nt':
             with patch('subprocess.run', return_value=SimpleNamespace(returncode=23)) as dispatch:

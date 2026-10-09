@@ -1195,7 +1195,7 @@ def _usable_attach_token(value) -> bool:
     return True
 
 
-def _attachment_credentials(
+def attachment_credentials(
     host: str,
     port: int,
     *,
@@ -1248,7 +1248,7 @@ def _attachment_credentials(
 
 
 # Attach secret per daemon endpoint. Filled from one proved pidfile snapshot
-# (``_attachment_credentials`` binds the health PID to the document) and
+# (``attachment_credentials`` binds the health PID to the document) and
 # forgotten on a typed 401 so the next frame re-reads the pidfile once. A
 # draining daemon still answers its drain gate only to an authenticated
 # frame, so the secret resolves for ``draining`` records too; lease
@@ -1268,7 +1268,7 @@ def daemon_secret_for(
     Destructive callers supply ``expected_pid`` to bind that proof to the
     process they captured before asking it to drain.
     """
-    credentials = _attachment_credentials(
+    credentials = attachment_credentials(
         host, port, states=_SECRET_STATES, expected_pid=expected_pid,
     )
     return None if credentials is None else credentials[2]
@@ -1278,7 +1278,7 @@ def _secret_credential(host: str, port: int) -> str | None:
     key = (host, port)
     secret = _SECRET_CACHE.get(key)
     if secret is None:
-        credentials = _attachment_credentials(host, port, states=_SECRET_STATES)
+        credentials = attachment_credentials(host, port, states=_SECRET_STATES)
         if credentials is None:
             return None
         secret = credentials[2]
@@ -1708,7 +1708,7 @@ def _valid_process_start_token(token) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-def _native_lifecycle_state() -> str:
+def native_lifecycle_state() -> str:
     """Disable state for this relay: user scope plus the launch workspace."""
     candidates = [user_sentinel_path(daecore_home())]
     if _LAUNCH_CWD is not None:
@@ -1716,14 +1716,14 @@ def _native_lifecycle_state() -> str:
     return disable_sentinel_state(candidates)
 
 
-def _native_lifecycle_disabled() -> bool:
+def native_lifecycle_disabled() -> bool:
     """True when the relay must not proxy or spawn.
 
     Indeterminate fails CLOSED: the daemon this relay proxies serves
     mutation tools, so a fence that cannot be ruled out refuses rather
     than serves through.
     """
-    return _native_lifecycle_state() != "enabled"
+    return native_lifecycle_state() != "enabled"
 
 
 _BOOT_LOG_ROTATE_BYTES = 1_000_000
@@ -3521,7 +3521,7 @@ def _spawn_turn(
             # journals. Elect a leader so the package-backed ``serve`` child
             # can run the one recovery coordinator before daemon startup.
             return "lead"
-        lifecycle = _native_lifecycle_state()
+        lifecycle = native_lifecycle_state()
         if lifecycle != "enabled":
             print(
                 "daecore relay: Daecore is disabled; run `daecore enable` to resume."
@@ -3583,7 +3583,7 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
     return _local_daemon_identity(host, port)
 
 
-def _maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: bool = True) -> bool | None:
+def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: bool = True) -> bool | None:
     """Elect across threads and processes, then start or attach within a budget.
 
     Losers observe identity without taking the lifecycle lease. The elected
@@ -3609,7 +3609,7 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: 
                 if elected:
                     return _spawn_elected_daemon(host, port, deadline=deadline)
             if (
-                _native_lifecycle_state() == 'enabled'
+                native_lifecycle_state() == 'enabled'
                 and not _update_in_progress()
                 and _native_maintenance_artifact_refusal() is None
                 and _local_daemon_identity(host, port)
@@ -4112,7 +4112,7 @@ class _ConversationAttachment:
             # not probe or try to recreate that endpoint as a local daemon.
             return
         if (
-            _native_lifecycle_disabled()
+            native_lifecycle_disabled()
             or _update_in_progress()
             # Another start in this relay, such as the handshake's, is still
             # running: waiting behind it must not spend this worker's budget.
@@ -4133,7 +4133,7 @@ class _ConversationAttachment:
         if remaining <= 0:
             self._report_spawn_give_up()
             return
-        started = _maybe_spawn_daemon(
+        started = maybe_spawn_daemon(
             self._host,
             self._port,
             min(self._spawn_timeout, remaining),
@@ -4160,8 +4160,8 @@ class _ConversationAttachment:
             # A disabled installation or workspace is neither probed nor held
             # resident by this conversation.
             credentials = (
-                None if _native_lifecycle_disabled()
-                else _attachment_credentials(self._host, self._port)
+                None if native_lifecycle_disabled()
+                else attachment_credentials(self._host, self._port)
             )
             if credentials is None:
                 self._ensure_daemon()
@@ -4212,9 +4212,9 @@ class _ConversationAttachment:
             except (TypeError, ValueError, OverflowError):
                 renew_after = 30.0
             while not self._stop.wait(renew_after):
-                if _native_lifecycle_disabled():
+                if native_lifecycle_disabled():
                     break  # a later disable releases the lease below
-                current = _attachment_credentials(self._host, self._port)
+                current = attachment_credentials(self._host, self._port)
                 if current is None or current != (attach_host, attach_port, token):
                     break
                 try:
@@ -4769,7 +4769,7 @@ def _retry_me_error(request_id, message: str | None = None) -> dict:
     disabled installation always wins."""
     global _RETRY_ME_COUNT
     _RETRY_ME_COUNT += 1
-    if _native_lifecycle_state() == "disabled":
+    if native_lifecycle_state() == "disabled":
         message = (
             "Daecore is disabled; tool calls are fenced until the operator "
             "runs `daecore enable`."
@@ -5279,7 +5279,7 @@ def _forward_request(
         # none; the worker clears the flag before it writes the announcement.
         _answer_locally(out, state, rid, {"tools": []})
         return
-    if _native_lifecycle_disabled():
+    if native_lifecycle_disabled():
         # A disabled installation or workspace is never probed or proxied.
         _settle_unavailable(out, state, session, frame)
         return
@@ -5408,7 +5408,7 @@ def _recover_unreachable_daemon(
     worker starts the daemon and announces them (``_settle_unavailable``).
     """
     request_id = _frame_id(frame)
-    if _native_lifecycle_disabled():
+    if native_lifecycle_disabled():
         _settle_unavailable(out, state, session, frame)
         return False
     daemon_alive = tcp_alive(host, port)
@@ -5442,7 +5442,7 @@ def _recover_unreachable_daemon(
         if (
             not allow_spawn
             or _frame_method(frame) == "initialize"
-            or not _maybe_spawn_daemon(host, port, spawn_timeout)
+            or not maybe_spawn_daemon(host, port, spawn_timeout)
         ):
             _settle_unavailable(out, state, session, frame)
             return False
@@ -5649,7 +5649,7 @@ def run_relay(
     def _announce_tools() -> None:
         # The worker attached: a session that awaits its tools learns they
         # exist, unless Daecore was disabled meanwhile.
-        if not session.get("awaiting_tools") or _native_lifecycle_disabled():
+        if not session.get("awaiting_tools") or native_lifecycle_disabled():
             return
         session["awaiting_tools"] = False
         try:
@@ -5837,7 +5837,7 @@ def _start_daemon_for_handshake(host: str, port: int, spawn_timeout: float) -> b
 
     def _start() -> None:
         try:
-            if _maybe_spawn_daemon(host, port, spawn_timeout):
+            if maybe_spawn_daemon(host, port, spawn_timeout):
                 started.set()
         finally:
             finished.set()
@@ -5872,7 +5872,7 @@ def main() -> None:
     spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
     available = False
-    lifecycle = _native_lifecycle_state()
+    lifecycle = native_lifecycle_state()
     if lifecycle != "enabled":
         print(
             "daecore relay: Daecore is disabled; its tools appear after "

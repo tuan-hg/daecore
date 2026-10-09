@@ -302,7 +302,7 @@ def test_a_draining_daemon_is_addressed_with_a_ticket_and_classified_as_draining
 def test_a_draining_pidfile_still_grants_no_lease_credentials(relay, monkeypatch, tmp_path):
     write_pidfile(tmp_path, current_pidfile_document(state=relay.PIDFILE_STATE_DRAINING))
 
-    assert relay._attachment_credentials(LOOPBACK, 7424) is None
+    assert relay.attachment_credentials(LOOPBACK, 7424) is None
     assert relay.daemon_secret_for(LOOPBACK, 7424) == TOKEN
 
 
