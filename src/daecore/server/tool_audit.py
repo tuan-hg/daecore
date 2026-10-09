@@ -16,6 +16,7 @@ from typing import Any
 from mcp.shared.jsonrpc_dispatcher import handler_exception_to_error_data
 from mcp_types.jsonrpc import INVALID_PARAMS
 
+from daecore.relay_support import protocol
 from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
 from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
 from daecore.server.tool_codes import (
@@ -23,7 +24,6 @@ from daecore.server.tool_codes import (
     MCP_TOOL_BUSY_ERROR_CODE,
     MCP_TOOL_CONFIG_ERROR_CODE,
     MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE,
-    MCP_TOOL_MAINTENANCE_ERROR_CODE,
     MCP_TOOL_OPERATION_REFUSED_ERROR_CODE,
     MCP_TOOL_STORE_LOCKED_ERROR_CODE,
     MCP_TOOL_TIMEOUT_ERROR_CODE,
@@ -63,7 +63,7 @@ _MCP_ERROR_NAMES = {
     MCP_TOOL_BUSY_ERROR_CODE: 'busy',
     MCP_TOOL_CONFIG_ERROR_CODE: 'configuration',
     MCP_TOOL_STORE_LOCKED_ERROR_CODE: 'store_locked',
-    MCP_TOOL_MAINTENANCE_ERROR_CODE: 'maintenance',
+    protocol.MCP_TOOL_MAINTENANCE_ERROR_CODE: 'maintenance',
     MCP_TOOL_OPERATION_REFUSED_ERROR_CODE: 'operation_refused',
     MCP_TOOL_WARMING_ERROR_CODE: 'warming',
     MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE: 'invalid_arguments',

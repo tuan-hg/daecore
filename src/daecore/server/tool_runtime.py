@@ -30,7 +30,6 @@ from daecore.server import content_access, tool_audit
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_codes import (
     MCP_TOOL_BUSY_ERROR_CODE,
-    MCP_TOOL_MAINTENANCE_ERROR_CODE,
     MCP_TOOL_OPERATION_REFUSED_ERROR_CODE,
     MCP_TOOL_TIMEOUT_ERROR_CODE,
     MCP_TOOL_TIMEOUT_HARD_EXIT_CODE,
@@ -355,7 +354,7 @@ def _mcp_admission_refused_error() -> MCPError:
         disabled = False
     if disabled:
         return MCPError(
-            code=MCP_TOOL_MAINTENANCE_ERROR_CODE,
+            code=protocol.MCP_TOOL_MAINTENANCE_ERROR_CODE,
             message=(
                 'Daecore is disabled by the operator; run `daecore enable` '
                 'to resume'
@@ -366,7 +365,7 @@ def _mcp_admission_refused_error() -> MCPError:
             },
         )
     return MCPError(
-        code=MCP_TOOL_MAINTENANCE_ERROR_CODE,
+        code=protocol.MCP_TOOL_MAINTENANCE_ERROR_CODE,
         message='Daecore content work is paused for installation maintenance',
         data={
             'maintenance_active': True,
@@ -378,7 +377,7 @@ def _mcp_admission_refused_error() -> MCPError:
 def _operation_refusal_error(exc) -> MCPError:
     refusal = exc.refusal
     code = (
-        MCP_TOOL_MAINTENANCE_ERROR_CODE
+        protocol.MCP_TOOL_MAINTENANCE_ERROR_CODE
         if refusal.code in {"operation.maintenance_active", "operation.admission_busy"}
         else MCP_TOOL_OPERATION_REFUSED_ERROR_CODE
     )

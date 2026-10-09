@@ -12,12 +12,12 @@ import time
 
 from mcp.shared.exceptions import MCPError
 
+from daecore.relay_support import protocol
 from daecore.server import tool_audit
 from daecore.server.lifecycle import ServingWarming, get_context
 from daecore.server.tool_codes import (
     MCP_TOOL_ACCELERATOR_ERROR_CODE,
     MCP_TOOL_CONFIG_ERROR_CODE,
-    MCP_TOOL_MAINTENANCE_ERROR_CODE,
     MCP_TOOL_STORE_LOCKED_ERROR_CODE,
     MCP_TOOL_WARMING_ERROR_CODE,
 )
@@ -458,7 +458,7 @@ def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | 
         return exc
     if isinstance(exc, ServingClosed):
         return MCPError(
-            code=MCP_TOOL_MAINTENANCE_ERROR_CODE, message=str(exc),
+            code=protocol.MCP_TOOL_MAINTENANCE_ERROR_CODE, message=str(exc),
             data={'daemon_stopping': True, 'retryable': True},
         )
     if isinstance(exc, ServingWarming):

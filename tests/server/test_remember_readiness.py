@@ -13,6 +13,7 @@ import pytest
 from mcp import Client
 from mcp.shared.exceptions import MCPError
 
+from daecore.relay_support.protocol import MCP_TOOL_MAINTENANCE_ERROR_CODE
 from daecore.server import (
     content_access,
     lifecycle,
@@ -21,7 +22,7 @@ from daecore.server import (
     tool_requests,
     tool_runtime,
 )
-from daecore.server.tool_codes import MCP_TOOL_MAINTENANCE_ERROR_CODE, MCP_TOOL_TIMEOUT_ERROR_CODE
+from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE
 from daecore.server.tools.memory import remember
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of

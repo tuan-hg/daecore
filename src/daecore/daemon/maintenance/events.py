@@ -43,4 +43,61 @@ def measure_update_phases(phase: str, *, update_id: str | None = None):
         advance(None)
 
 
-__all__ = ["emit_maintenance_event", "measure_update_phases"]
+def measured_update_retry_seconds(events, result, *, elapsed_sec: float = 0.0) -> int | None:
+    """Estimate remaining update time from one successful local measurement.
+
+    The caller reads a verified local receipt and this machine's daemon event
+    stream. Timings include failed intervals, so events alone never establish
+    a successful sample. Missing, duplicated, unknown or invalid phase evidence
+    means no estimate, not a fixed fallback. Recovery follows a different phase
+    sequence and cannot supply this ordinary-update estimate.
+
+    Candidate construction precedes the window. The five measured intervals
+    omit verification and cleanup between reopen and the separate restart
+    timer. Boot's independent warm-up timer is not added: it can overlap restart
+    and has no update id. This approximate retry hint is never a lease or a
+    completion promise; a retry can still encounter maintenance or warm-up.
+    """
+    import math
+
+    phases = {
+        'fence_entry', 'fence_to_checkpoint_manifest', 'manifest_to_cutover',
+        'cutover_to_reopen', 'restart',
+    }
+    if (not isinstance(result, dict) or result.get('status') != 'committed'
+            or result.get('daemon_restarted') is not True
+            or not isinstance(result.get('id'), str) or not result['id']):
+        return None
+    durations = {}
+    for row in events:
+        if (not isinstance(row, dict) or row.get('kind') != 'update.phase_duration'
+                or row.get('update_id') != result['id']):
+            continue
+        phase = row.get('phase')
+        if not isinstance(phase, str) or phase not in phases:
+            return None
+        if phase in durations:
+            return None
+        value = row.get('duration_ms')
+        if type(value) not in (int, float) or value < 0:
+            return None
+        try:
+            value = float(value)
+        except OverflowError:
+            return None
+        if not math.isfinite(value):
+            return None
+        durations[phase] = value
+    if durations.keys() != phases or type(elapsed_sec) not in (int, float) or elapsed_sec < 0:
+        return None
+    try:
+        total = math.fsum(durations.values()) / 1000
+        elapsed = float(elapsed_sec)
+    except OverflowError:
+        return None
+    if not math.isfinite(elapsed) or total <= 0:
+        return None
+    return max(1, math.ceil(total - elapsed))
+
+
+__all__ = ["emit_maintenance_event", "measure_update_phases", "measured_update_retry_seconds"]

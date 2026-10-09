@@ -42,6 +42,12 @@ def _group(
 
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
+        kind='wire-protocol', compatibility='exact', disposition='current',
+        test_owner='tests/relay/test_update_window.py', rows={
+            'src/daecore/relay_support/protocol.py:UPDATE_WINDOW_VERSION': 'update.frozen-read',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/inference/test_execution_state.py', rows={
             'src/daecore/inference/_execution_state.py:_QUEUE_SCHEMA':

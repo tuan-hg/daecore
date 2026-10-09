@@ -35,6 +35,41 @@ def enforced_tool_timeout(seconds: float) -> float:
     return seconds if 0 < seconds <= MAX_TOOL_TIMEOUT_SEC else 0.0
 
 
+# Optional update-window negotiation, independent of relay framing version.
+# A predecessor advertises this only once it implements the frozen facade and
+# fence handshake. Missing or unknown versions retain ordinary offline update.
+UPDATE_WINDOW_CAPABILITY = 'update_frozen_reads'
+UPDATE_WINDOW_VERSION = 1
+UPDATE_WINDOW_READ_TOOLS = frozenset({'recall', 'browse', 'inspect', 'timeline', 'health'})
+MCP_TOOL_MAINTENANCE_ERROR_CODE = -32035
+
+
+def supports_update_window(capabilities) -> bool:
+    if not isinstance(capabilities, dict):
+        return False
+    version = capabilities.get(UPDATE_WINDOW_CAPABILITY)
+    return type(version) is int and version == UPDATE_WINDOW_VERSION
+
+
+def update_window_refusal(retry_after_sec: int) -> dict:
+    """MCP error fields shared by the daemon and relay; never a queued write.
+
+    The retry hint comes from this machine's measured update intervals. A
+    caller without that evidence retains offline mode and its existing error.
+    """
+    if type(retry_after_sec) is not int or retry_after_sec <= 0:
+        raise ValueError('an update refusal requires a positive measured retry estimate')
+    return {
+        'code': MCP_TOOL_MAINTENANCE_ERROR_CODE,
+        'message': f'Daecore is updating; retry in about {retry_after_sec} s',
+        'data': {
+            'maintenance_active': True,
+            'retryable': True,
+            'retry_after_sec': retry_after_sec,
+        },
+    }
+
+
 MCP_ROUTE = "/mcp"
 HEALTH_ROUTE = "/health"
 ATTACH_ROUTE_ACQUIRE = "/attach"
