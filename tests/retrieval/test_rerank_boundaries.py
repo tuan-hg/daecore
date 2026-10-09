@@ -19,7 +19,7 @@ class RegisteredRerankerBoundaryTests:
         self.db_path = tmp_path / 'index.db'
 
     def _searcher_with_overflow(self, action: str):
-        instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+        instance = searcher.SemanticSearcher(self.db_path)
 
         class _Bounded:
             def rerank(self, query, passages, batch_size=16):

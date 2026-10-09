@@ -165,6 +165,39 @@ def test_shutdown_refuses_new_requests_but_retains_an_active_worker(tmp_path):
         serving.config()
 
 
+def test_shutdown_retires_reranking_only_after_the_admitted_call_finishes(tmp_path, monkeypatch):
+    from tests._helpers.reranking import serving_reranker
+    from tests._helpers.serving_index import config_for_index, create_index
+
+    path = tmp_path / 'index.db'
+    create_index(path)
+    session = object()
+    serving_reranker(monkeypatch, session)
+    serving = ServingContext(config_for_index(path))
+    lifetime = serving.searcher(allow_build=False).reranker
+    lifetime.prepare()
+    entered, release = threading.Event(), threading.Event()
+
+    def work():
+        with serving.request(), lifetime.session() as (borrowed, _):
+            entered.set()
+            assert release.wait(5)
+            assert borrowed is session and lifetime.succeeded(borrowed)
+
+    serving.run_background('reranker-shutdown-test', work)
+    try:
+        assert entered.wait(5)
+        with pytest.raises(ExceptionGroup, match='shutdown is incomplete'):
+            serving.close(timeout=0)
+        assert lifetime.succeeded(session), 'incomplete shutdown still owns the session'
+    finally:
+        release.set()
+        serving.close(timeout=5)
+    assert lifetime.succeeded(session) is False
+    with pytest.raises(RuntimeError, match='closed'):
+        lifetime.prepare()
+
+
 def test_failed_thread_start_does_not_leave_a_phantom_worker(tmp_path, monkeypatch):
     real_start = threading.Thread.start
     attempts = 0

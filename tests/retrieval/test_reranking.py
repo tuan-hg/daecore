@@ -72,8 +72,7 @@ def test_cpu_fusion_only_profile_is_designed_posture_not_degradation(monkeypatch
 
 @pytest.mark.parametrize('profile', [CUDA_PROFILE, VULKAN_PROFILE], ids=lambda profile: profile.mode)
 def test_a_new_lifetime_reads_the_rerank_placement_from_the_profile(profile, monkeypatch):
-    """A searcher republished after an index swap has not prepared its
-    reranker; it must still answer the warm-admission gate."""
+    """An unprepared serving owner must still answer the warm-admission gate."""
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     assert RerankerLifetime().status == 'off'
     monkeypatch.setattr('daecore.inference.profile.placement', profile.placement)
@@ -344,3 +343,53 @@ def test_failure_does_not_replace_an_active_session_or_relabel_another_call(nati
     assert execution_profile.breaker_snapshot(ModelRole.RERANKING) == failure_state
     instance.reranker.prepare()
     factory.assert_called_once()
+
+
+def test_retirement_preserves_a_borrower_without_allowing_revival(monkeypatch):
+    import weakref
+
+    class Session:
+        def rerank(self, *_args):
+            return [.9]
+
+    session = Session()
+    reference = weakref.ref(session)
+    with monkeypatch.context() as construction:
+        lifetime = serving_reranker(construction, session)
+    # Only the lifetime and its borrower own the model after construction.
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker',
+                        mock.Mock(side_effect=AssertionError('retired owner rebuilt a model')))
+    del session
+    with lifetime.session() as (borrowed, _degradation):
+        lifetime.close()
+        lifetime.close()
+        assert borrowed.rerank('query', ['passage']) == [.9]
+        assert reference() is borrowed
+        assert lifetime.succeeded(borrowed) is False
+        with pytest.raises(RuntimeError, match='closed'):
+            lifetime.prepare()
+    del borrowed
+    assert reference() is None
+
+
+@pytest.mark.parametrize('borrowed', [False, True])
+def test_reader_reload_keeps_residency_and_close_retires_only_its_owner(
+    tmp_path, monkeypatch, borrowed,
+):
+    from daecore.retrieval.searcher import SemanticSearcher
+
+    session = object()
+    shared = serving_reranker(monkeypatch, session)
+    reader = SemanticSearcher(tmp_path / 'absent.db', reranker=shared if borrowed else None)
+    lifetime = reader.reranker
+    lifetime.prepare()
+    assert lifetime.succeeded(session)
+    reader.reload()
+    assert reader.reranker is lifetime and lifetime.status == 'warm'
+    reader.close()
+    if borrowed:
+        assert lifetime.status == 'warm'
+        assert lifetime.succeeded(session)
+        shared.close()
+    with pytest.raises(RuntimeError, match='closed'):
+        lifetime.prepare()

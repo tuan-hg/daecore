@@ -14,6 +14,7 @@ from pathlib import Path
 from daecore import envconf
 from daecore.config import Config
 from daecore.retrieval.freshness import index_is_stale
+from daecore.retrieval.reranking import RerankerLifetime
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server.index_rebuilds import IndexRebuilds
 from daecore.server.memory_projection import MemoryProjection
@@ -79,6 +80,7 @@ class ServingContext:
             store=lambda: self._memory_store, handoff=self._embedding_handoff,
         )
         self._searcher: SemanticSearcher | None = None
+        self._reranker: RerankerLifetime | None = None
         self._stale_check_done: bool = False
         self._searcher_generation_token: tuple[int, float, int] | None = None
         self._singleton_lock: threading.RLock = threading.RLock()
@@ -140,12 +142,12 @@ class ServingContext:
     def snapshot(self) -> ServingSnapshot:
         # These are independent advisory facts. Do not take the construction
         # lock: health must remain responsive while a store or index opens.
-        config, searcher = self._config, self._searcher
+        config, searcher, reranker = self._config, self._searcher, self._reranker
         return ServingSnapshot(
             self._started_mono, self._started_wall,
             Path(config.index_path) if config is not None else None,
             self._model_residency.model is not None, searcher is not None,
-            searcher is not None and searcher.reranker.status == 'warm',
+            reranker is not None and reranker.status == 'warm',
             self._work.stopping.is_set(),
         )
 
@@ -156,8 +158,8 @@ class ServingContext:
         return searcher.capacity() if searcher is not None else capacity_snapshot(None)
 
     def rerank_degradation(self):
-        searcher = self._searcher
-        return searcher.reranker.degradation if searcher is not None else None
+        reranker = self._reranker
+        return reranker.degradation if reranker is not None else None
 
     def warmed_posture(self) -> str:
         from daecore.server.readiness import POSTURE_FULL, POSTURE_RERANKER_FALLBACK
@@ -261,13 +263,16 @@ class ServingContext:
         with self._rebuild_lock, self._model_build_lock, self._singleton_lock:
             if not self._closed:
                 seen = set()
-                for resource in (self._searcher, self._memory_store, *self._model_residency.retire()):
+                for resource in (
+                    self._searcher, self._reranker, self._memory_store, *self._model_residency.retire(),
+                ):
                     if resource is not None and id(resource) not in seen:
                         self._pending_close.append(resource)
                         seen.add(id(resource))
                 self._closed = True
                 self._embedding_handoff.close()
                 self._searcher = self._memory_store = None
+                self._reranker = None
                 self._searcher_generation_token = None
         pending = []
         for resource in self._pending_close:
@@ -552,11 +557,14 @@ class ServingContext:
                 opening_token = snapshot.token
                 db_path = str(snapshot.path)
                 try:
+                    if self._reranker is None:
+                        self._reranker = RerankerLifetime(config.reranker_model)
                     searcher = SemanticSearcher(
                         db_path,
                         embedder_model=config.embedder_model,
                         reranker_model=config.reranker_model,
                         generation=snapshot.generation,
+                        reranker=self._reranker,
                     )
                 except Exception as e:
                     if not isinstance(e, errors.SchemaMismatchError | errors.EmbedderMismatchError):

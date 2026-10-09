@@ -660,19 +660,17 @@ def pytest_collection_modifyitems(config, items):
 
 @pytest.fixture
 def native_text_searcher(tmp_path):
-    from daecore.retrieval.reranking import RerankerLifetime
     from daecore.retrieval.searcher import SemanticSearcher
     from daecore.storage.index import chunk_projection, connections
 
     path = tmp_path / 'index.db'
+    # Construct the real owner before installing the synthetic three-dimensional
+    # vector index. No model is loaded, and this fixture deliberately has no
+    # production embedding geometry to validate.
+    instance = SemanticSearcher(path, announce_drift=False)
     conn = connections.open_db(path)
     chunk_projection.init_schema(conn, embed_dim=3)
-    instance = SemanticSearcher.__new__(SemanticSearcher)
-    # The test home's profile serves no reranking, so recall keeps fusion order until a test serves a session.
-    instance.reranker = RerankerLifetime()
     instance.conn = conn
-    instance.resolved_db_path = str(path)
-    instance._drift = None
     yield instance
     instance.close()
 

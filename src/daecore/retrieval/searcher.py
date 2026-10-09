@@ -285,6 +285,8 @@ class SemanticSearcher:
         reranker_model: str | None = None,
         announce_drift: bool = True,
         generation: int | None = None,
+        *,
+        reranker: RerankerLifetime | None = None,
     ):
         # Explicit `embedder_model` / `reranker_model` thread the
         # `Config.*` values through. `None` falls back to the env-time
@@ -295,7 +297,8 @@ class SemanticSearcher:
         self.generation = generation
         self.index_config_hash: str | None = None
         self._embedder_model = embedder_model
-        self.reranker = RerankerLifetime(reranker_model)
+        self._owns_reranker = reranker is None
+        self.reranker = RerankerLifetime(reranker_model) if reranker is None else reranker
         self.conn: sqlite3.Connection | None = None
         self._drift: profiles.DriftReport | None = None
         self._announce_drift = announce_drift
@@ -413,12 +416,20 @@ class SemanticSearcher:
 
     def reload(self):
         """Re-open after an out-of-process reindex."""
-        self.close()
+        self._close_readers()
         # A rebuild changes the corpus size the ceiling is judged against, so
         # the prior verdict says nothing about the new generation.
         self._load()
 
     def close(self):
+        """Retire readers and an owned reranker; borrowed residency survives."""
+        try:
+            self._close_readers()
+        finally:
+            if self._owns_reranker:
+                self.reranker.close()
+
+    def _close_readers(self):
         """Retire readers; active snapshots keep ownership until their calls end."""
         self._closed = True
         owner = self._dense_cache_owner

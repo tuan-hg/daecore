@@ -1,6 +1,6 @@
-"""Query-time reranking: the operator's posture and one searcher's reranker session lifetime.
+"""Query-time reranking: the operator's posture and a reranker session lifetime.
 
-`resolve_rerank_mode` reads the validated posture. A `RerankerLifetime` owns one searcher's session: lazy
+`resolve_rerank_mode` reads the validated posture. A `RerankerLifetime` owns a serving session: lazy
 construction under the shared circuit breaker, retention by in-flight calls, failure and success accounting, and
 the warm-up probe. A degraded reranker leaves recall in fusion order, and `RerankDegradation` says why.
 """
@@ -101,7 +101,7 @@ def _is_finite_score(value) -> bool:
 
 
 class RerankerLifetime:
-    """One searcher's reranker session, from lazy construction to retirement.
+    """One serving owner's reranker, independent of its index readers.
 
     Retry pacing after a failure belongs to the ONE shared circuit-breaker
     policy (`daecore.inference.profile`): bounded cooldown between attempts,
@@ -119,6 +119,7 @@ class RerankerLifetime:
         self._lock = threading.RLock()
         self._warm_lock = threading.Lock()
         self._active = 0
+        self._closed = False
         # True only after one successful inference, not merely session
         # construction. Vulkan can defer substantial graph/provider work to
         # the first run, so object residency alone is not a truthful warmth
@@ -164,11 +165,25 @@ class RerankerLifetime:
         from daecore.inference.execution import request_lock
 
         with request_lock(self._lock, provider='GPU', availability_wait=False):
+            if self._closed:
+                raise RuntimeError('reranker lifetime is closed')
             # Retired sessions remain resident until their last in-flight call
             # returns. Loading a replacement sooner can double device memory.
             if self._session is None and self._active:
                 return
             self._init_locked(cache_wait=cache_wait)
+
+    def close(self) -> None:
+        """Retire this owner without releasing an active call's model.
+
+        Each borrower retains the session through its call. Dropping our
+        reference leaves native disposal with the session's existing
+        scheduler-owned cleanup, after the last borrower lets it go.
+        """
+        with self._lock:
+            self._closed = True
+            self._session = None
+            self._warmed = False
 
     def _init_locked(self, *, cache_wait: bool) -> None:
         # Retry pacing and suspect latching live in the shared breaker; this
