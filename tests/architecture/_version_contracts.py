@@ -86,6 +86,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/server/test_watcher_recovery.py', rows={
+            'src/daecore/server/watch_queues.py:_GIVEN_UP_SCHEMA': 'watcher.given-up-paths',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='drain-v1-pending', disposition='current',
         test_owner='tests/storage/test_janitor.py', rows={
             'src/daecore/storage/janitor.py:_AUDIT_SCHEMA_VERSION': 'storage.pending-prune-audit',

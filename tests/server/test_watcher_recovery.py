@@ -1,10 +1,12 @@
 """Blocked updates recover on maintenance, without a mutating health read."""
 from __future__ import annotations
 
+import json
 import os
 import threading
 from collections import Counter
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from watchdog.events import FileCreatedEvent, FileModifiedEvent
@@ -178,6 +180,193 @@ def test_recovery_retries_only_bad_files_and_keeps_healthy_files_live(watched_co
     wait_for(lambda: calls['good.md'] == 2)
 
 
+@pytest.mark.parametrize('resolution', ['later-change', 'workspace-disabled'])
+def test_a_given_up_file_stays_in_the_status_while_it_is_still_owed(watched_corpus, monkeypatch, resolution):
+    from daecore.workspace.config_transaction import set_workspace_disabled
+
+    harness = watched_corpus
+    monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
+    bad, good = [harness.root / 'docs' / name for name in ('bad.md', 'good.md')]
+    for path in (bad, good):
+        path.write_text('# Guide\n', encoding='utf-8')
+    unreadable = {'bad.md'}
+
+    def delta(config, path, **_kwargs):
+        if path.name in unreadable:
+            raise OSError('file is unreadable')
+        return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
+                'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
+
+    def corpus():
+        return harness.serving.watchers.snapshot()['corpus']
+
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
+    harness.emit(*(FileCreatedEvent(str(path)) for path in (bad, good)))
+
+    wait_for(lambda: corpus()['given_up_count'] == 1)
+    assert [os.path.basename(path) for path in corpus()['given_up_paths']] == ['bad.md']
+    if resolution == 'later-change':
+        # Its next change retries it; once that applies, nothing is left unresolved.
+        unreadable.clear()
+        harness.emit(FileModifiedEvent(str(bad)))
+        wait_for(lambda: corpus()['given_up_count'] == 0)
+    else:
+        # A workspace the operator turned off owes nothing.
+        set_workspace_disabled('ws-test', True)
+        assert corpus()['given_up_count'] == 0
+    assert corpus()['given_up_paths'] == []
+
+
+def _give_up_on_bad(harness, monkeypatch) -> Counter:
+    """Give up on ``bad.md`` after two failed recovery passes while ``good.md`` applies."""
+    monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
+    paths = [harness.root / 'docs' / name for name in ('bad.md', 'good.md')]
+    for path in paths:
+        path.write_text('# Guide\n', encoding='utf-8')
+    calls = Counter()
+
+    def delta(config, path, **_kwargs):
+        calls[path.name] += 1
+        if path.name == 'bad.md':
+            raise OSError('file is unreadable')
+        return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
+                'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
+
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
+    harness.emit(*(FileCreatedEvent(str(path)) for path in paths))
+    wait_for(lambda: harness.serving.watchers.snapshot()['corpus']['given_up_count'] == 1)
+    return calls
+
+
+def _recorded_given_up() -> dict[str, list[str]]:
+    from daecore.server.watch_queues import given_up_path
+
+    scopes = json.loads(given_up_path().read_text(encoding='utf-8'))['scopes']
+    return {scope: [os.path.basename(path) for path in paths] for scope, paths in scopes.items()}
+
+
+def test_a_file_given_up_before_a_restart_is_retried_and_shown_after_it(watched_corpus, monkeypatch):
+    import time
+
+    from daecore.server.watch_queues import given_up_path
+    from daecore.storage.index import chunk_projection
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    harness = watched_corpus
+    base = harness.serving.config().index_path
+    monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
+    bad, good = [harness.root / 'docs' / name for name in ('bad.md', 'good.md')]
+    # Both files are indexed already, and their edits predate the next successful delta.
+    with closing(connections.open_db(base)) as conn:
+        for path in (bad, good):
+            path.write_text('# Edited content\n', encoding='utf-8')
+            os.utime(path, (time.time() - 20, time.time() - 20))
+            chunk = project_chunks([make_chunk(
+                'Previous indexed content ' + path.name, source='docs',
+                source_path='docs/' + path.name, workspace_id='ws-test',
+            )], source_name='docs')[0]
+            chunk_projection.stage_chunk(conn, chunk=chunk, now_epoch=int(time.time()) - 40)
+        conn.commit()
+    unreadable = {'bad.md'}
+    calls = Counter()
+
+    def delta(config, path, **_kwargs):
+        calls[path.name] += 1
+        if path.name in unreadable:
+            raise OSError('temporarily unreadable file')
+        # A successful delta moves the index-wide watermark past the failed edit.
+        with closing(connections.open_db(base)) as conn:
+            metadata.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+            conn.commit()
+        return {'action': 'modified', 'source_path': 'docs/' + path.name,
+                'inserted': 1, 'deleted': 1, 'unchanged': 0, 'chunk_count': 1}
+
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
+    harness.emit(*(FileCreatedEvent(str(path)) for path in (bad, good)))
+    wait_for(lambda: harness.serving.watchers.snapshot()['corpus']['given_up_count'] == 1)
+    assert given_up_path().is_file()
+    tried = calls['bad.md']
+    unreadable.clear()
+
+    harness.restart()
+
+    # The new daemon still owes the file, and its startup sweep retries it.
+    wait_for(lambda: calls['bad.md'] > tried)
+    wait_for(lambda: harness.serving.watchers.snapshot()['corpus']['given_up_count'] == 0)
+    # The maintenance tick records the resolution.
+    harness.serving.watchers.reconcile_corpus()
+    assert _recorded_given_up() == {}
+
+
+@pytest.mark.parametrize('saved_by', ['tick', 'shutdown'])
+def test_a_given_up_record_that_failed_to_save_is_saved_later(watched_corpus, monkeypatch, saved_by):
+    from daecore import _atomic_file
+    from daecore.server.watch_queues import given_up_path
+
+    harness = watched_corpus
+    write = _atomic_file.atomic_write_bytes
+    failing = True
+
+    def flaky_write(dest, payload):
+        if failing and Path(dest).name == given_up_path().name:
+            return False
+        return write(dest, payload)
+
+    monkeypatch.setattr(_atomic_file, 'atomic_write_bytes', flaky_write)
+    _give_up_on_bad(harness, monkeypatch)
+    assert not given_up_path().exists()
+    harness.serving.watchers.reconcile_corpus()
+    assert not given_up_path().exists()
+
+    failing = False
+    if saved_by == 'tick':
+        harness.serving.watchers.reconcile_corpus()
+    else:
+        harness.serving.close()
+    assert _recorded_given_up() == {'ws-test': ['bad.md']}
+
+
+@pytest.mark.parametrize('damaged', [
+    '{"schema_version": 1, "scopes": {', '["not", "a", "record"]',
+    '{"schema_version": 1, "scopes": {"ws-test": "not-a-list"}}',
+    '{"schema_version": 1, "scopes": {"ws-test": [null]}}',
+])
+def test_an_unreadable_given_up_record_is_kept_and_read_again_later(watched_corpus, monkeypatch, damaged):
+    from daecore.server.watch_queues import given_up_path
+    from daecore.workspace.filesystem import inspect_root
+    from daecore.workspace.probes import RootProbePool
+
+    harness = watched_corpus
+
+    def corpus():
+        return harness.serving.watchers.snapshot()['corpus']
+
+    # The first tick checks the workspace root in process; routed events wait for that check.
+    monkeypatch.setattr(RootProbePool, 'poll', lambda _pool, entries, **_kwargs: [
+        (entry, inspect_root(entry.root_path, entry.root_identity)) for entry in entries])
+
+    given_up_path().write_text(damaged, encoding='utf-8')
+    harness.restart()
+    assert corpus()['given_up_record_unreadable'] is True
+    calls = _give_up_on_bad(harness, monkeypatch)
+    harness.serving.watchers.reconcile_corpus()
+    # Neither the give-up nor the tick replaced the record this daemon could not read.
+    assert given_up_path().read_text(encoding='utf-8') == damaged
+    assert corpus()['given_up_record_unreadable'] is True
+
+    owed = harness.root / 'docs' / 'owed.md'
+    owed.write_text('# Owed\n', encoding='utf-8')
+    given_up_path().write_text(json.dumps({'schema_version': 1, 'scopes': {'ws-test': [str(owed)]}}),
+                               encoding='utf-8')
+    harness.serving.watchers.reconcile_corpus()
+    assert corpus()['given_up_record_unreadable'] is False
+    # The late read retries the path it owed and keeps what this daemon gave up.
+    wait_for(lambda: calls['owed.md'] == 1)
+    wait_for(lambda: [os.path.basename(path) for path in corpus()['given_up_paths']] == ['bad.md'])
+    harness.serving.watchers.reconcile_corpus()
+    assert _recorded_given_up() == {'ws-test': ['bad.md']}
+
+
 def test_a_concurrent_new_path_keeps_its_first_retry_when_an_old_path_gives_up(watched_corpus, monkeypatch):
     harness = watched_corpus
     monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
@@ -212,6 +401,9 @@ def test_a_concurrent_new_path_keeps_its_first_retry_when_an_old_path_gives_up(w
     give_up = [row for row in harness.receipts('error') if 'gave up' in row['error']]
     assert len(give_up) == 1
     assert 'bad.md' in give_up[0]['error'] and 'fresh.md' not in give_up[0]['error']
+    # The narrowed pass that recovered the new path never retried the given-up one.
+    given_up = harness.serving.watchers.snapshot()['corpus']['given_up_paths']
+    assert [os.path.basename(path) for path in given_up] == ['bad.md']
 
 
 @pytest.mark.parametrize('fence_at_start', [True, False])

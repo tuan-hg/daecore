@@ -20,6 +20,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from daecore.config import Config
 from daecore.document_formats import ADMISSION_ELIGIBLE_SUFFIXES
@@ -29,7 +30,8 @@ from daecore.server.corpus_mutation import CorpusMutation
 from daecore.server.native_sync import NativeSync
 from daecore.server.watch_queues import WatchQueues
 
-# Native-memory size refusals the health snapshot names; the rest are counted.
+# Native-memory size refusals, given-up corpus paths and workspaces awaiting
+# admission that the health snapshot names; the rest are counted.
 _SKIPPED_SHOWN = 20
 # Seconds between retries of a stopped native observer's failed cleanup.
 _NATIVE_RETIRE_RETRY_SECONDS = 30.0
@@ -75,6 +77,13 @@ class WatcherService:
         self._registry_memo = None
         self._native_routes_memo = None
         self._workspace_lifecycle = None
+        # Workspaces whose served admission receipt another policy decided:
+        # 'requested' until a rebuild publishes them, then 'published' until a
+        # receipt check settles them. The dispatch set holds requests the
+        # maintenance tick has not yet handed to the configuration observer.
+        self._readmission: dict[str, str] = {}
+        self._readmission_dispatch: set[str] = set()
+        self._readmission_lock = threading.Lock()
 
 
     def _workspace_config_map(self) -> dict[str, Config] | None:
@@ -151,7 +160,157 @@ class WatcherService:
                 )
         with self._config_lock:
             self._watcher_workspace_configs = resolved
+        # Each build reads the served receipts, at boot and after every
+        # publication, so a stale receipt is found without waiting for an edit.
+        try:
+            self._check_admission_receipts(resolved)
+        except Exception as exc:  # noqa: BLE001 - routing must not depend on the receipt check
+            stderr_note(f'daecore live-reindex: admission receipt check skipped ({exc})')
         return resolved
+
+    def _check_admission_receipts(self, configs: dict[str, Config]) -> None:
+        """Request re-admission of each workspace whose served receipt another policy decided."""
+        from daecore.retrieval.build.discovery import admission_identity_drift
+
+        for config in configs.values():
+            report = getattr(config, 'admission_report', None)
+            if report is None:
+                continue
+            drifted = admission_identity_drift(report, config.embedder_model)
+            if drifted:
+                self.readmission_needed(config, drifted)
+            else:
+                self.readmission_settled(str(config.workspace_id))
+
+    def readmission_needed(self, config: Config, drifted) -> bool | None:
+        """Ask once for background re-admission of a workspace whose receipt another policy decided.
+
+        ``None`` defers the caller's event until the rebuild publishes. When a
+        published rebuild still leaves a drifted receipt, the scope pauses until
+        an operator refresh rather than rebuilding in a loop, and ``True`` drops
+        the event.
+        """
+        from daecore.retrieval.build.discovery import DiscoveryPolicyDriftError
+
+        scope = str(config.workspace_id)
+        detail = str(DiscoveryPolicyDriftError(drifted))
+        with self._readmission_lock:
+            state = self._readmission.get(scope)
+            if state is None:
+                self._readmission[scope] = 'requested'
+                self._readmission_dispatch.add(scope)
+        if state is None:
+            stderr_note(
+                f'daecore live-reindex: workspace {scope} was admitted under another '
+                f'admission policy; admitting it again in the background ({detail})'
+            )
+            return None
+        if state == 'requested':
+            return None
+        # The rebuild published; the caller may have read the receipt it replaced.
+        paused = self._pause_if_still_drifted(config, reason='admission_policy_drift', detail=detail)
+        return True if paused else None
+
+    def readmission_failed(self, scope: str, attempts: int) -> bool:
+        """Pause a workspace whose admission rebuild failed ``attempts`` times, unless it no longer drifts.
+
+        The configuration observer calls this at its last attempt; False asks it
+        to try again later.
+        """
+        try:
+            registry = self._cached_registry()
+            entry = registry.get(scope) if registry is not None else None
+            routing = (
+                watch_routing.automatic_corpus_config(self._serving.config(), registry)
+                if entry is not None else None
+            )
+        except Exception:  # noqa: BLE001 - a policy that cannot be read now is judged again later
+            return False
+        if entry is None:
+            # A workspace that left the registry has nothing served to admit.
+            self.readmission_settled(scope)
+            return True
+        if routing is None:
+            return False
+        config = SimpleNamespace(
+            workspace_id=scope, index_path=routing.index_path,
+            repo_root=Path(entry.root_path), embedder_model=routing.embedder_model,
+        )
+        detail = (
+            f'background admission of workspace {scope!r} under the current admission '
+            f'policy did not publish after {attempts} attempts'
+        )
+        return self._pause_if_still_drifted(config, reason='admission_rebuild_failed', detail=detail) is not None
+
+    def _pause_if_still_drifted(self, config, *, reason: str, detail: str) -> bool | None:
+        """Pause a workspace whose served receipt still drifts.
+
+        The read and the pause hold the lease publication flips under, so no newer
+        receipt lands between them. True: paused. False: the served receipt is
+        current and the workspace settles. None: try later, because a publication
+        holds the lease or a receipt or pause could not be read or written.
+        """
+        from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
+
+        scope = str(config.workspace_id)
+        newly_latched = False
+        try:
+            with generation_lease(config.index_path):
+                still_drifted = self._served_receipt_drifts(config)
+                if still_drifted:
+                    newly_latched = watch_routing._latch_corpus_pause_guarded(
+                        scope=scope, reason=reason, detail=detail, required_action='daecore refresh',
+                    )
+        except GenerationLeaseHeldError:
+            return None
+        except Exception:  # noqa: BLE001 - an unreadable manifest fails the next delta visibly
+            return None
+        if not still_drifted:
+            self.readmission_settled(scope)
+            return False
+        if newly_latched is None:
+            return None
+        if newly_latched:
+            stderr_note(
+                f'daecore live-reindex: automatic updates of workspace {scope} are paused '
+                f'until `daecore refresh` completes ({detail})'
+            )
+            watch_events.append_reindex_event({
+                'kind': 'watcher_paused',
+                'scope': scope,
+                'reason': reason,
+                'detail': detail,
+                'required_action': 'daecore refresh',
+                'pid': os.getpid(),
+            })
+        return True
+
+    def _served_receipt_drifts(self, config: Config) -> bool:
+        from daecore.admission.report_codec import report_from_payload
+        from daecore.retrieval.build.discovery import admission_identity_drift
+        from daecore.retrieval.workspace_resolution import workspace_manifest_envelope
+
+        envelope = workspace_manifest_envelope(str(config.workspace_id), config.index_path)
+        report = (
+            report_from_payload(envelope.get('admission_report'), root=Path(config.repo_root))
+            if envelope is not None else None
+        )
+        return report is not None and bool(admission_identity_drift(report, config.embedder_model))
+
+    def readmission_settled(self, scope: str) -> None:
+        """The served receipt of ``scope`` matches this runtime's admission policy."""
+        with self._readmission_lock:
+            self._readmission.pop(scope, None)
+            self._readmission_dispatch.discard(scope)
+
+    def workspaces_republished(self, scopes: tuple[str, ...] | None) -> None:
+        """A rebuild published ``scopes`` (``None``: every workspace) under the current policy."""
+        with self._readmission_lock:
+            for scope in tuple(self._readmission) if scopes is None else scopes:
+                if self._readmission.get(scope) == 'requested':
+                    self._readmission[scope] = 'published'
+                    self._readmission_dispatch.discard(scope)
+        self._watch_queues.clear_given_up(scopes)
 
 
     def _cached_registry(self):
@@ -215,6 +374,31 @@ class WatcherService:
                 on_watch=self._refresh_workspace_watches,
             )
         self._workspace_lifecycle.wake(on_available=on_available)
+        owed = self._watch_queues.reconcile_given_up_record()
+        if owed:
+            # Paths found in a given-up record the start could not read. Routing
+            # them may walk a workspace root, which this tick never does.
+            def replay_owed() -> None:
+                for path in owed:
+                    self._enqueue_event(str(path), replay=True)
+
+            self._serving.run_background('daecore-given-up-replay', replay_owed)
+        # The configuration observer exists from the second tick on; a request
+        # made before then waits here for it. Marked as admission, a failing
+        # rebuild pauses only its own workspace.
+        if on_available is not None:
+            with self._readmission_lock:
+                scopes = sorted(self._readmission_dispatch)
+            for scope in scopes:
+                try:
+                    on_available(scope, readmission=True)
+                except Exception:  # noqa: BLE001 - the request stays pending and visible; the next tick retries
+                    return
+                with self._readmission_lock:
+                    self._readmission_dispatch.discard(scope)
+                watch_events.append_reindex_event({
+                    'kind': 'config_rebuild_queued', 'scope': scope, 'trigger': 'admission-drift',
+                })
 
     def _invalidate_workspace_routing(self) -> None:
         with self._config_lock:
@@ -230,12 +414,12 @@ class WatcherService:
         return self._ensure_corpus_watch_coverage()
 
 
-    def rebuild_workspace(self, scope: str) -> bool:
-        """Republish one workspace after a policy edit; True when the queue item is finished."""
+    def rebuild_workspace(self, scope: str) -> bool | None:
+        """Republish one workspace; True when finished, None when an expected fence deferred it."""
         return self._corpus_mutation.rebuild_workspace(scope)
 
-    def rebuild_all(self) -> bool:
-        """Republish every workspace in one generation after a global policy change."""
+    def rebuild_all(self) -> bool | None:
+        """Republish every workspace in one generation; None when an expected fence deferred it."""
         return self._corpus_mutation.rebuild_all()
 
     def _remember_workspace_config(self, workspace_id: str, config: Config) -> None:
@@ -347,6 +531,17 @@ class WatcherService:
         queues = self._watch_queues.snapshot()
         skipped = self._native_sync.skipped_items()
         try:
+            # A workspace since removed or disabled has nothing left to apply.
+            serving = {entry.workspace_id for entry in self._cached_registry().serving_workspaces()}
+        except Exception:  # noqa: BLE001 - health must stay serializable
+            serving = None
+        with self._readmission_lock:
+            readmitting = sorted(
+                scope for scope, state in self._readmission.items()
+                if state == 'requested' and (serving is None or scope in serving)
+            )
+        given_up = self._watch_queues.given_up_paths(serving)
+        try:
             from daecore.config import inspect_config_application
 
             configuration = inspect_config_application(
@@ -418,6 +613,16 @@ class WatcherService:
                 'pauses': [asdict(item) for item in pauses],
                 'paused_scopes': len(pauses),
                 **_queue_fields(queues['corpus']),
+                # Workspaces being admitted again under the current policy.
+                'readmission_pending': readmitting[:_SKIPPED_SHOWN],
+                'readmission_pending_count': len(readmitting),
+                # Paths that failed two recovery passes in a row; each retries
+                # on its next change, and a workspace rebuild clears them.
+                'given_up_paths': given_up[:_SKIPPED_SHOWN],
+                'given_up_count': len(given_up),
+                # A record of given-up paths this daemon could not read yet; the
+                # paths it names stay owed while the tick retries it.
+                'given_up_record_unreadable': self._watch_queues.given_up_record_unreadable(),
             },
             'native_memory': {
                 'state': native_state,
@@ -764,6 +969,11 @@ class WatcherService:
                 resolved = Path(path).resolve()
                 key = os.path.normcase(str(resolved))
                 modified[key] = resolved
+        # A path given up before this start is owed a retry even when a later
+        # publication moved the index-wide watermark past its edit.
+        for given_up in self._watch_queues.given_up_paths():
+            resolved = Path(given_up).resolve()
+            modified.setdefault(os.path.normcase(str(resolved)), resolved)
         return watch_routing._StartupSweep(
             paths=tuple(sorted(
                 modified.values(), key=lambda path: os.path.normcase(str(path)),

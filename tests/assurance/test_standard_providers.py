@@ -346,6 +346,37 @@ def test_background_provider_warns_when_the_daemon_did_not_prove_its_secret(tmp_
 def test_probe_counts_are_read_from_the_authenticated_health_blocks(
     tmp_path, monkeypatch, transport, posture, live_updates, expected,
 ):
+    result, requests = _observe_health(
+        tmp_path, monkeypatch, transport=transport, posture=posture, live_updates=live_updates,
+    )
+    assert (
+        result.counts['legacy_relay_refusals'],
+        result.counts['posture_exposed'],
+        result.counts['native_items_skipped'],
+    ) == expected
+    assert requests == [('GET', '/health', {'X-Test': 'ticket'})]
+
+
+@pytest.mark.parametrize(('given_up_count', 'record_unreadable', 'faults'), [
+    (0, False, 0), (2, False, 1), (0, True, 1),
+])
+def test_corpus_files_the_watcher_gave_up_on_are_a_live_update_fault(
+    tmp_path, monkeypatch, given_up_count, record_unreadable, faults,
+):
+    section = {
+        'state': 'active', 'watch_count': 1, 'requested_watch_count': 1, 'blocked_scopes': 0,
+        'queue_depth': 0, 'inflight': 0, 'worker_running': True,
+    }
+    result, _requests = _observe_health(tmp_path, monkeypatch, live_updates={
+        'corpus': {**section, 'given_up_count': given_up_count, 'given_up_record_unreadable': record_unreadable},
+        'native_memory': section,
+        'configuration': {'valid': True},
+    })
+    assert result.counts['live_update_faults'] == faults
+
+
+def _observe_health(tmp_path, monkeypatch, **payload_fields):
+    """Observe background services through the authenticated health read, with ``payload_fields`` served."""
     import io
     import json
     from contextlib import nullcontext
@@ -360,10 +391,7 @@ def test_probe_counts_are_read_from_the_authenticated_health_blocks(
         version=__version__, runtime_fingerprint='test-runtime', started_at=1.0,
         attach_token='test-token',
     ))
-    payload = dict(
-        pid=123, version=__version__, drain={}, transport=transport, posture=posture,
-        live_updates=live_updates,
-    )
+    payload = dict(pid=123, version=__version__, drain={}, **payload_fields)
     requests = []
 
     class Connection:
@@ -382,13 +410,7 @@ def test_probe_counts_are_read_from_the_authenticated_health_blocks(
     monkeypatch.setattr('socket.create_connection', lambda *a, **kw: nullcontext())
     monkeypatch.setattr('http.client.HTTPConnection', Connection)
     monkeypatch.setattr(identity, 'credential_header_detail', lambda *a, **kw: ({'X-Test': 'ticket'}, ''))
-    result = BackgroundServicesProvider(tmp_path).observe(_health('background.services.health'))
-    assert (
-        result.counts['legacy_relay_refusals'],
-        result.counts['posture_exposed'],
-        result.counts['native_items_skipped'],
-    ) == expected
-    assert requests == [('GET', '/health', {'X-Test': 'ticket'})]
+    return BackgroundServicesProvider(tmp_path).observe(_health('background.services.health')), requests
 
 
 def test_background_deep_provider_validates_durable_work_state(tmp_path) -> None:

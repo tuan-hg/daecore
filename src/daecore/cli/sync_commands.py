@@ -108,6 +108,7 @@ def _emit_result(result: SyncResult, *, json_mode: bool) -> int:
     )
     if result.mode == 'status' and result.exit_code != exit_codes.FAILED:
         _emit_status_pending(result.watcher, pending_unknown=result.pending_unknown)
+        _emit_status_corpus_unresolved(result.watcher)
         _emit_status_skipped(result.watcher)
     if (
         result.repair
@@ -228,6 +229,40 @@ def _emit_status_pending(
             'pending work',
             detail='unknown until an admitted watcher is running',
             stream=sys.stdout,
+        )
+
+
+def _emit_status_corpus_unresolved(watcher: dict[str, Any] | None) -> None:
+    """Name workspace admission in progress and files the running daemon gave up on."""
+    corpus = watcher.get('corpus') if isinstance(watcher, dict) else None
+    if not isinstance(corpus, dict):
+        return
+    readmitting = corpus.get('readmission_pending_count')
+    if type(readmitting) is int and readmitting > 0:
+        term.step(
+            'info', 'workspace admission',
+            detail=(
+                f'{readmitting} workspace(s) being admitted again under the '
+                'current policy; their new edits apply when it finishes'
+            ),
+            stream=sys.stdout,
+        )
+    shown = corpus.get('given_up_paths') if isinstance(corpus.get('given_up_paths'), list) else []
+    for path in shown:
+        term.step(
+            'warn', 'corpus file not updated',
+            detail=f'{path} (failed repeatedly; its next change retries it)', stream=sys.stdout,
+        )
+    total = corpus.get('given_up_count')
+    if type(total) is int and total > len(shown):
+        term.step(
+            'warn', 'corpus files not updated',
+            detail=f'{total - len(shown)} more not shown', stream=sys.stdout,
+        )
+    if corpus.get('given_up_record_unreadable') is True:
+        term.step(
+            'warn', 'given-up corpus files unknown',
+            detail='their record could not be read; the daemon keeps retrying it', stream=sys.stdout,
         )
 
 

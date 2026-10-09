@@ -211,6 +211,10 @@ def reconcile_discovered_admission(
     # it must not be relabelled as a transient build retry below.
     bands = admission_bands(config.embedder_model)
     embedder_fingerprint = admission_embedder_fingerprint(config.embedder_model)
+    # Refuse a receipt decided under another policy before any model loads.
+    drifted = discovery.admission_identity_drift(previous_report, config.embedder_model)
+    if drifted:
+        raise discovery.DiscoveryPolicyDriftError(drifted)
     try:
         from daecore.ignore_policy import compiled_patterns_cached
 

@@ -51,6 +51,36 @@ class DiscoveryPolicyDriftError(DiscoveryInputsChangedError):
         )
 
 
+def current_admission_identities(embedder_model: str) -> dict[str, str | None]:
+    """This runtime's prototype, embedder and student identities, as single-file admission stamps them.
+
+    No model loads: the identities come from package metadata and shipped artifacts.
+    """
+    from daecore.admission.identity import admission_embedder_fingerprint
+    from daecore.admission.prototypes import prototype_fingerprint
+    from daecore.admission.student import load_student_model
+
+    embedder = admission_embedder_fingerprint(embedder_model)
+    try:
+        student = str(load_student_model().fingerprint)
+    except Exception:  # noqa: BLE001 - admission stamps no student when it cannot load one
+        student = None
+    return {'prototype': prototype_fingerprint(embedder), 'embedder': embedder, 'student': student}
+
+
+def admission_identity_drift(report, embedder_model: str) -> dict[str, tuple[str | None, str | None]]:
+    """The admission identities in which ``report`` differs from this runtime's, as (receipt, current).
+
+    Empty when the receipt was decided under the current policy.
+    """
+    drifted = {}
+    for name, current in current_admission_identities(embedder_model).items():
+        receipt = getattr(report, f'{name}_fingerprint')
+        if receipt != current:
+            drifted[name] = (receipt, current)
+    return drifted
+
+
 def _identity_change(receipt: str | None, current: str | None) -> str:
     """The first ``|`` component that differs between two identities, shortened for a log line."""
     def shorten(text: str) -> str:

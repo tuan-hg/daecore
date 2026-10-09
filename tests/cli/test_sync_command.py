@@ -503,6 +503,47 @@ def test_status_names_native_items_the_daemon_could_not_mirror(tmp_path, monkeyp
     assert '3 more not shown' in out
 
 
+@pytest.mark.parametrize(('given_up_count', 'record_unreadable', 'exit_code'), [
+    (0, False, exit_codes.OK), (3, False, exit_codes.DRIFT), (0, True, exit_codes.DRIFT),
+])
+def test_status_names_workspace_admission_and_corpus_files_the_daemon_gave_up_on(
+    tmp_path, monkeypatch, capsys, given_up_count, record_unreadable, exit_code,
+):
+    from daecore.sync.snapshot import SourceRecord, SourceSnapshot
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    workspace = SourceRecord(
+        source_id='ws-test', source_ref='notes', kind='corpus', family='workspace', workspace_id='ws-test',
+        display_attribution='notes', paths=(str(tmp_path),), consent='not_applicable', enabled='enabled',
+        availability='available', lifecycle='current', last_reconciled_at=None, imported_count=None,
+        indexed_count=None, watcher={'state': 'active', 'family': 'corpus'}, repair=None,
+    )
+    snapshot = SourceSnapshot(
+        policy=SyncPolicy(automatic=True, source='operator'),
+        policy_readable=True,
+        daemon_alive=True,
+        watcher={'corpus': {
+            'state': 'active', 'queue_depth': 0, 'inflight': 0, 'dirty_scopes': 0, 'blocked_scopes': 0,
+            'worker_running': True, 'readmission_pending': ['ws-test'], 'readmission_pending_count': 1,
+            'given_up_paths': ['C:/notes/broken.md'] if given_up_count else [], 'given_up_count': given_up_count,
+            'given_up_record_unreadable': record_unreadable,
+        }},
+        sources=(workspace,),
+        pending_unknown=False,
+        generated_at='2026-10-09T00:00:00+00:00',
+    )
+    with patch('daecore.sync.snapshot.load_source_snapshot', return_value=snapshot):
+        rc = cmd_sync(_args(action='status'))
+
+    out = capsys.readouterr().out
+    # Admission again heals itself; a file the daemon gave up on stays stale until it changes.
+    assert rc == exit_code
+    assert '1 workspace(s) being admitted again' in out
+    assert ('C:/notes/broken.md' in out, '2 more not shown' in out) == (bool(given_up_count),) * 2
+    # A record the daemon cannot read may name more such files.
+    assert ('record could not be read' in out) == record_unreadable
+
+
 def test_unknown_source_connect_fails_without_writing(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     with (

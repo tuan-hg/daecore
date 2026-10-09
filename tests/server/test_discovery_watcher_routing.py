@@ -281,10 +281,12 @@ def test_policy_rebuild_reports_the_actual_publication_outcome(watched_corpus, m
 
     monkeypatch.setattr(rebuild, 'rebuild_index', build)
     successful = outcome in {'scoped', 'global'}
+    # A manual refresh's priority is an expected fence, never a failed attempt.
+    expected = None if outcome == 'preempted' else successful
     if operation == 'workspace':
-        assert harness.serving.watchers.rebuild_workspace('ws-test') is successful
+        assert harness.serving.watchers.rebuild_workspace('ws-test') is expected
     else:
-        assert harness.serving.watchers.rebuild_all() is successful
+        assert harness.serving.watchers.rebuild_all() is expected
     assert len(builds) == 1
     config, registry, args, kwargs = builds[0]
     assert config.index_path == harness.serving.config().index_path

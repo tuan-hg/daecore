@@ -43,6 +43,7 @@ class CorpusMutation:
         startup sweep's work in the event log.
         """
         from daecore.retrieval import workspace_resolution
+        from daecore.retrieval.build.discovery import DiscoveryPolicyDriftError
         from daecore.retrieval.delta import (
             delta_update_discovered_file,
             delta_update_for_file,
@@ -140,6 +141,7 @@ class CorpusMutation:
                         workspace_id = str(config.workspace_id or "")
                         if workspace_id:
                             self._watcher._remember_workspace_config(workspace_id, config)
+                            self._watcher.readmission_settled(workspace_id)
                     else:
                         result = delta_update_for_file(
                             config, abs_path, document_embedder=document_embedder,
@@ -149,6 +151,11 @@ class CorpusMutation:
             # Another process is publishing. The queue retries this event;
             # ordinary writer backpressure is not an indexing error.
             return None
+        except DiscoveryPolicyDriftError as e:
+            # The served receipt was decided under another admission policy,
+            # as after an update. The whole workspace is admitted again in the
+            # background; this event waits for that publication.
+            return self._watcher.readmission_needed(config, e.drifted)
         except (
             errors.PassageGeometryMismatchError,
             errors.EmbeddingCompatibilityMismatchError,
@@ -223,7 +230,7 @@ class CorpusMutation:
         watch_events.append_reindex_event(event)
         return True
 
-    def rebuild_workspace(self, scope: str) -> bool:
+    def rebuild_workspace(self, scope: str) -> bool | None:
         """Re-resolve and atomically republish one workspace after a policy edit.
 
         A corpus-policy change (an authority-file save touching this workspace's
@@ -233,9 +240,12 @@ class CorpusMutation:
         and never requests ``--cold``. The build core probes the root before
         resolving its current policy. True means this queue item is finished;
         obsolete scopes emit a skip receipt without publishing a generation.
+        None means an expected fence (another publisher's lease or a manual
+        refresh's priority) deferred it, which is not a failed attempt.
         """
         from daecore.retrieval.build.vectors import BuildCancelled
         from daecore.retrieval.rebuild import rebuild_index
+        from daecore.storage.index.generations import GenerationLeaseHeldError
         try:
             registry = self._watcher._cached_registry()
             entry = registry.get(scope) if registry is not None else None
@@ -271,7 +281,10 @@ class CorpusMutation:
                 f'daecore live-reindex: workspace rebuild for {scope} yielded '
                 'to a manual refresh; it retries after the manual run completes'
             )
-            return False
+            return None
+        except GenerationLeaseHeldError:
+            # Another process is publishing; ordinary writer backpressure.
+            return None
         except Exception as exc:  # noqa: BLE001 - classify below; queue stays alive
             stderr_note(
                 f'daecore live-reindex: workspace policy rebuild failed for '
@@ -318,10 +331,11 @@ class CorpusMutation:
             'recovery': recovery,
             'path_count': int(result.get('chunk_count', 0) or 0),
         })
+        self._watcher.workspaces_republished((scope,) if result.get('scoped') is True else None)
         self._watcher._ensure_corpus_watch_coverage()
         return True
 
-    def rebuild_all(self) -> bool:
+    def rebuild_all(self) -> bool | None:
         """One cache-aware full-generation build after a global policy change.
 
         A save touching the global ignore layer or several workspace stanzas
@@ -330,9 +344,11 @@ class CorpusMutation:
         rebuilds and keeps the published index a consistent revision. Serving
         continues on the prior generation throughout; the routing config map is
         dropped afterwards so live events re-resolve under the new policy.
+        None means an expected fence deferred it, as for one workspace.
         """
         from daecore.retrieval.build.vectors import BuildCancelled
         from daecore.retrieval.rebuild import rebuild_index
+        from daecore.storage.index.generations import GenerationLeaseHeldError
         from daecore.workspace.registry import load_registry
 
         try:
@@ -357,7 +373,9 @@ class CorpusMutation:
                 'daecore config-observer: global policy rebuild yielded to a '
                 'manual refresh; it retries after the manual run completes'
             )
-            return False
+            return None
+        except GenerationLeaseHeldError:
+            return None
         except Exception as exc:  # noqa: BLE001 - dispatch stays alive; receipt carries the cause
             stderr_note(
                 'daecore config-observer: global policy rebuild failed '
@@ -388,5 +406,6 @@ class CorpusMutation:
             'recovery': 'global-policy-rebuild',
             'path_count': int(result.get('chunk_count', 0) or 0),
         })
+        self._watcher.workspaces_republished(None)
         self._watcher._ensure_corpus_watch_coverage()
         return True

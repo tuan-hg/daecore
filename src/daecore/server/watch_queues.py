@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -9,6 +10,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from daecore.config import Config
+from daecore.paths import home
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events, watch_routing
 
 if TYPE_CHECKING:
@@ -23,6 +26,35 @@ NATIVE_CHANGE_QUEUE_LIMIT = 256
 # How long a scope that exhausted its recovery attempts stays blocked before a
 # new change to it re-arms recovery.
 BLOCKED_SCOPE_COOLDOWN_SECONDS = 60.0
+
+_GIVEN_UP_SCHEMA = 1
+
+
+def given_up_path() -> Path:
+    """The record of corpus paths the watcher gave up on, kept across restarts."""
+    return home() / 'watcher-given-up.json'
+
+
+def _read_given_up() -> dict[str, dict[str, Path]] | None:
+    """The given-up paths an earlier daemon recorded, by scope and normalized path.
+
+    None means a record exists that could not be read; its paths are still owed.
+    """
+    try:
+        payload = json.loads(given_up_path().read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(payload, dict) or payload.get('schema_version') != _GIVEN_UP_SCHEMA
+            or not isinstance(payload.get('scopes'), dict)):
+        return None
+    scopes = payload['scopes']
+    # One damaged entry leaves the whole record unread, never silently trimmed.
+    if not all(isinstance(paths, list) and all(isinstance(path, str) and path for path in paths)
+               for paths in scopes.values()):
+        return None
+    return {scope: {os.path.normcase(path): Path(path) for path in paths} for scope, paths in scopes.items()}
 
 
 class WatchQueues:
@@ -47,6 +79,18 @@ class WatchQueues:
         self._corpus_queue = None
         self._native_queue = None
         self._corpus_blocked_identities: dict = {}
+        # Paths given up after two failed recovery passes, by scope and then by
+        # normalized path, until the path applies or its scope recovers whole.
+        # The record survives a restart, whose startup sweep retries each path:
+        # the index-wide watermark may have moved past its edit. A record that
+        # cannot be read is never overwritten; the maintenance tick reads it
+        # again and retries each save that failed.
+        recorded = _read_given_up()
+        self._given_up: dict[str, dict[str, Path]] = recorded or {}
+        self._given_up_unread = recorded is None
+        self._given_up_dirty = False
+        self._given_up_save_failing = False
+        self._given_up_save_lock = threading.Lock()
         self._startup_replay_pending: dict[str, str] = {}
         self._startup_replay_lock: threading.Lock = threading.Lock()
 
@@ -175,6 +219,94 @@ class WatchQueues:
         with self._change_queues_lock:
             return scope in self._corpus_blocked_identities
 
+    def given_up_paths(self, scopes=None) -> list[str]:
+        """Given-up corpus paths in path order, only those of ``scopes`` when given."""
+        with self._change_queues_lock:
+            return sorted(
+                str(path)
+                for scope, held in self._given_up.items()
+                if scopes is None or scope in scopes
+                for path in held.values()
+            )
+
+    def given_up_record_unreadable(self) -> bool:
+        """Whether a given-up record exists that this daemon has not been able to read."""
+        with self._change_queues_lock:
+            return self._given_up_unread
+
+    def clear_given_up(self, scopes) -> None:
+        """Forget the given-up paths of ``scopes`` (``None``: every scope) once each recovered whole."""
+        with self._change_queues_lock:
+            cleared = [
+                self._given_up.pop(scope)
+                for scope in (tuple(self._given_up) if scopes is None else scopes)
+                if scope in self._given_up
+            ]
+            if any(cleared):
+                self._given_up_dirty = True
+
+    def reconcile_given_up_record(self) -> list[Path]:
+        """Read a record the start could not, then save changes not yet saved.
+
+        Runs on the maintenance tick and touches only the daemon home. Returns
+        the paths a late read found, each owed the retry the startup sweep missed.
+        """
+        owed: list[Path] = []
+        with self._change_queues_lock:
+            unread = self._given_up_unread
+        if unread:
+            recorded = _read_given_up()
+            if recorded is None:
+                return []
+            with self._change_queues_lock:
+                for scope, held in recorded.items():
+                    self._given_up.setdefault(scope, {}).update(held)
+                self._given_up_unread = False
+                self._given_up_dirty = True
+            owed = [path for held in recorded.values() for path in held.values()]
+        with self._change_queues_lock:
+            dirty = self._given_up_dirty
+        if dirty:
+            self._save_given_up()
+        return owed
+
+    def _save_given_up(self) -> None:
+        """Record the given-up paths, so a restart still retries and shows them.
+
+        A record not yet read is never replaced, and a failed save stays pending
+        for the maintenance tick to retry.
+        """
+        from daecore._atomic_file import atomic_write_bytes
+
+        with self._given_up_save_lock:
+            with self._change_queues_lock:
+                if self._given_up_unread:
+                    self._given_up_dirty = True
+                    return
+                self._given_up_dirty = False
+                scopes = {
+                    scope: sorted(str(path) for path in held.values())
+                    for scope, held in self._given_up.items() if held
+                }
+            encoded = (json.dumps(
+                {'schema_version': _GIVEN_UP_SCHEMA, 'scopes': scopes},
+                sort_keys=True, separators=(',', ':'),
+            ) + '\n').encode('utf-8')
+            path = given_up_path()
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                saved = atomic_write_bytes(path, encoded)
+            except OSError:
+                saved = False
+            if saved:
+                self._given_up_save_failing = False
+                return
+            with self._change_queues_lock:
+                self._given_up_dirty = True
+            if not self._given_up_save_failing:
+                self._given_up_save_failing = True
+                stderr_note(f'daecore live-reindex: could not record given-up paths at {path}; retrying')
+
     def corpus_queue(self, config: Config):
         from daecore.server.change_queue import CoalescingChangeQueue
 
@@ -261,7 +393,15 @@ class WatchQueues:
         # A live edit coalesced onto the same key before that first attempt is
         # attributed to the replay, the conservative reading for the same rule.
         replay = self.consume_replay_claim(abs_path)
-        return self._mutation.apply_delta_event(abs_path, config, replay=replay)
+        applied = self._mutation.apply_delta_event(abs_path, config, replay=replay)
+        if applied:
+            key = os.path.normcase(str(abs_path))
+            with self._change_queues_lock:
+                for held in self._given_up.values():
+                    if held.pop(key, None) is not None:
+                        # The maintenance tick saves resolutions together.
+                        self._given_up_dirty = True
+        return applied
 
     def _apply_corpus_queued_event(self, abs_path: str, scope: str, config: Config):
         """Apply one corpus path under the workspace config resolved at enqueue."""
@@ -402,6 +542,11 @@ class WatchQueues:
                 else []
             )
             if give_up:
+                with self._change_queues_lock:
+                    held = self._given_up.setdefault(scope, {})
+                    for path in give_up:
+                        held[os.path.normcase(str(path))] = path
+                self._save_given_up()
                 shown = ', '.join(str(path) for path in give_up[:5])
                 if len(give_up) > 5:
                     shown += f', … {len(give_up) - 5} more'
@@ -432,6 +577,10 @@ class WatchQueues:
                 inventory_count=inventory_count,
                 retried=remaining,
             ))
+        if not isinstance(payload, watch_routing._CorpusRecoveryRequest):
+            # A whole-inventory pass applied every path the workspace holds; a
+            # given-up path it no longer holds has nothing left to apply.
+            self.clear_given_up((scope,))
         watch_events.append_reindex_event({
             'kind': 'watcher_recovered',
             'scope': scope,
@@ -497,5 +646,9 @@ class WatchQueues:
                         self._corpus_queue = None
                     else:
                         self._native_queue = None
+        with self._change_queues_lock:
+            dirty = self._given_up_dirty
+        if dirty:
+            self._save_given_up()
         if failures:
             raise ExceptionGroup('change queues have not finished draining', failures)
