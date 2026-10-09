@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import daecore.ignore_policy as ignore_policy
 from daecore.ignore_policy import (
-    _compile_ignore,
     compile_pattern_layers,
     dir_is_pruned,
     is_ignored,
@@ -24,7 +23,7 @@ def _rules(*patterns: str):
 
 def test_compile_pattern_layers_matches_joined_text_compile() -> None:
     layered = compile_pattern_layers(['*.log', 'build/'], ['!keep.log'])
-    joined = _compile_ignore('*.log\nbuild/\n!keep.log')
+    joined = compile_pattern_layers(['*.log', 'build/', '!keep.log'])
     assert layered == joined
 
 

@@ -64,11 +64,12 @@ def test_machine_generated_evaluation_log_is_rejected_before_the_model(tmp_path)
     assert "machine-generated log" in verdict.reason
 
 
-def test_whitespace_only_evaluation_log_abstains_without_error():
-    assert cascade._is_data_dump(
-        " \n\t\n",
-        evaluation_log=True,
-    ) == (False, "too few lines to sniff")
+def test_whitespace_only_evaluation_log_abstains_without_error(tmp_path):
+    root = tmp_path / "repo"
+    _write(root / "eval" / "results" / "blank.log", " \n\t\n")
+    (candidate,), _excluded, _report = discover_candidates_with_report(root)
+
+    assert stage1_classify(candidate).verdict == "unsure"
 
 
 def test_dependency_log_matching_is_linear_and_explicit():

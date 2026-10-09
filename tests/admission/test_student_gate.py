@@ -147,6 +147,35 @@ def test_student_gate_rejects_malformed_artifacts(payload):
         StudentModel.from_payload(payload)
 
 
+def _seal(material: dict) -> str:
+    """The canonical-JSON digest a sealed record carries, computed independently."""
+    encoded = json.dumps(
+        material, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _load(tmp_path, monkeypatch, artifact_bytes: bytes, provenance: dict) -> StudentModel:
+    """Load a student through the public cached loader from a temporary package copy."""
+    package = student.resources.files("daecore")
+    data = tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    (data / "admission_prototypes.jsonl").write_bytes(
+        package.joinpath("data/admission_prototypes.jsonl").read_bytes(),
+    )
+    (data / "admission_student.json").write_bytes(artifact_bytes)
+    (data / "admission_student.provenance.json").write_text(json.dumps(provenance), encoding="utf-8")
+    real_files = student.resources.files
+    monkeypatch.setattr(
+        student.resources, "files", lambda name: tmp_path if name == "daecore" else real_files(name),
+    )
+    student.load_student_model.cache_clear()
+    try:
+        return student.load_student_model()
+    finally:
+        student.load_student_model.cache_clear()
+
+
 def _provenance(artifact_bytes: bytes, model: StudentModel):
     from importlib import resources
 
@@ -205,10 +234,10 @@ def _provenance(artifact_bytes: bytes, model: StudentModel):
             },
         },
     }
-    return {**material, "payload_sha256": student._canonical_sha256(material)}
+    return {**material, "payload_sha256": _seal(material)}
 
 
-def test_student_provenance_binds_artifact_and_stage_specific_ruling():
+def test_student_provenance_binds_artifact_and_stage_specific_ruling(tmp_path, monkeypatch):
     payload = _payload()
     model = StudentModel.from_payload(payload)
     artifact_bytes = (
@@ -216,15 +245,15 @@ def test_student_provenance_binds_artifact_and_stage_specific_ruling():
     ).encode()
     provenance = _provenance(artifact_bytes, model)
 
-    assert student._verify_student_provenance(artifact_bytes, model, provenance)
-    assert not student._verify_student_provenance(
-        artifact_bytes + b" ", model, provenance
-    )
+    assert _load(tmp_path, monkeypatch, artifact_bytes, provenance).fingerprint == model.fingerprint
+    with pytest.raises(ValueError, match="qualification provenance"):
+        _load(tmp_path, monkeypatch, artifact_bytes + b" ", provenance)
     provenance["qualification"]["stage2"]["qualified"] = False
     material = dict(provenance)
     material.pop("payload_sha256")
-    provenance["payload_sha256"] = student._canonical_sha256(material)
-    assert not student._verify_student_provenance(artifact_bytes, model, provenance)
+    provenance["payload_sha256"] = _seal(material)
+    with pytest.raises(ValueError, match="qualification provenance"):
+        _load(tmp_path, monkeypatch, artifact_bytes, provenance)
 
 
 @pytest.mark.parametrize(("field", "value"), [
@@ -234,7 +263,7 @@ def test_student_provenance_binds_artifact_and_stage_specific_ruling():
     ("model_id", "different-model"),
     ("prototype_sha256", "f" * 64),
 ])
-def test_student_provenance_binds_the_live_teacher(field, value):
+def test_student_provenance_binds_the_live_teacher(field, value, tmp_path, monkeypatch):
     payload = _payload()
     model = StudentModel.from_payload(payload)
     artifact_bytes = (
@@ -244,9 +273,10 @@ def test_student_provenance_binds_the_live_teacher(field, value):
     provenance["qualification"]["stage3_support_guard"][field] = value
     material = dict(provenance)
     material.pop("payload_sha256")
-    provenance["payload_sha256"] = student._canonical_sha256(material)
+    provenance["payload_sha256"] = _seal(material)
 
-    assert not student._verify_student_provenance(artifact_bytes, model, provenance)
+    with pytest.raises(ValueError, match="qualification provenance"):
+        _load(tmp_path, monkeypatch, artifact_bytes, provenance)
 
 
 @pytest.mark.parametrize(("field", "value"), [
@@ -260,7 +290,7 @@ def test_student_provenance_binds_the_live_teacher(field, value):
     ("additional_noise_exclusions", 0),
     ("checking_rows", 0),
 ])
-def test_student_provenance_enforces_paired_quality_and_cost(field, value):
+def test_student_provenance_enforces_paired_quality_and_cost(field, value, tmp_path, monkeypatch):
     payload = _payload()
     model = StudentModel.from_payload(payload)
     artifact_bytes = json.dumps(payload).encode()
@@ -268,8 +298,9 @@ def test_student_provenance_enforces_paired_quality_and_cost(field, value):
     provenance["qualification"]["stage2"]["metrics"][field] = value
     material = dict(provenance)
     material.pop("payload_sha256")
-    provenance["payload_sha256"] = student._canonical_sha256(material)
-    assert not student._verify_student_provenance(artifact_bytes, model, provenance)
+    provenance["payload_sha256"] = _seal(material)
+    with pytest.raises(ValueError, match="qualification provenance"):
+        _load(tmp_path, monkeypatch, artifact_bytes, provenance)
 
 
 def test_packaged_student_loads_with_verified_provenance():

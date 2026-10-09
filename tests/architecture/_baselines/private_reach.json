@@ -15,21 +15,11 @@
  ],
  "daecore.admission.cascade": [
   "_decision_input_sha256",
-  "_is_data_dump",
-  "_is_machine_log_line",
-  "_read_admission_sample",
-  "_snapshot_admission_inputs",
-  "_snapshot_candidate",
-  "_snapshot_job_windows"
+  "_is_machine_log_line"
  ],
  "daecore.admission.prototypes": [
-  "_band_for_score",
   "_load_prototypes_cached",
   "_prototypes_raw_bytes"
- ],
- "daecore.admission.student": [
-  "_canonical_sha256",
-  "_verify_student_provenance"
  ],
  "daecore.backup.checkpoint.restore": [
   "_clear_breach_after_trusted_restore",
@@ -233,7 +223,6 @@
   "_trace_family"
  ],
  "daecore.ignore_policy": [
-  "_compile_ignore",
   "_glob_matches"
  ],
  "daecore.inference.device_memory": [

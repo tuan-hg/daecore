@@ -25,7 +25,6 @@ from daecore.admission.prototypes import (
     AdmissionBands,
     ProtoScorer,
     Prototype,
-    _band_for_score,
     admission_bands,
     load_prototypes,
 )
@@ -112,32 +111,38 @@ def test_shipped_prototypes_have_no_external_source_dependency():
 # Three-band decision logic (pure function, exact boundaries)
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize('bands', list(ADMISSION_BANDS.values()), ids=list(ADMISSION_BANDS))
-def test_band_admits_at_and_above_admit_hi(bands):
-    assert _band_for_score(bands.admit_hi, 0.0, bands) == 'admit'
-    assert _band_for_score(bands.admit_hi + 1.0, 0.0, bands) == 'admit'
+# One knowledge and one junk exemplar with exact unit vectors make the margin
+# (knowledge minus junk similarity) and the junk support exact, so each case
+# sits on, above or below a chosen threshold without float ambiguity.
+_NORTH, _EAST, _SLANT = [1.0, 0.0], [0.0, 1.0], [0.6, 0.8]
+
+
+@pytest.mark.parametrize(('bands', 'knowledge', 'junk', 'sample', 'band'), [
+    # margin 0 equals admit_hi 0
+    (AdmissionBands(0.0, -0.5, 0.5), _NORTH, _NORTH, _EAST, 'admit'),
+    # margin -0.2 is above admit_hi -0.5
+    (AdmissionBands(-0.5, -1.0, 1.0), _NORTH, _EAST, _SLANT, 'admit'),
+    # margin -1 equals excl_lo -1, and junk support 1 equals its minimum
+    (AdmissionBands(-0.5, -1.0, 1.0), _NORTH, _EAST, _EAST, 'exclude'),
+    # margin -1 is below excl_lo -0.5, with support 1 above its minimum 0.5
+    (AdmissionBands(0.5, -0.5, 0.5), _NORTH, _EAST, _EAST, 'exclude'),
+    # margin 0 reaches excl_lo 0, but junk support 0 is below its minimum
+    (AdmissionBands(1.0, 0.0, 0.5), _NORTH, _NORTH, _EAST, 'uncertain'),
+    # margin -0.2 lies strictly between excl_lo -0.5 and admit_hi 0.5
+    (AdmissionBands(0.5, -0.5, 0.0), _NORTH, _EAST, _SLANT, 'uncertain'),
+])
+def test_band_decision_at_exact_margins(bands, knowledge, junk, sample, band):
+    prototypes = [
+        Prototype('k', 'a', 'knowledge', 'synthetic', 'knowledge exemplar'),
+        Prototype('j', 'b', 'junk', 'synthetic', 'junk exemplar'),
+    ]
+    scorer = ProtoScorer(lambda _texts: [knowledge, junk], None, prototypes=prototypes, bands=bands)
+    assert scorer.score_vectors(sample)[0].band == band
 
 
 @pytest.mark.parametrize('bands', list(ADMISSION_BANDS.values()), ids=list(ADMISSION_BANDS))
-def test_band_excludes_at_and_below_excl_lo(bands):
-    assert _band_for_score(bands.excl_lo, bands.junk_support_min, bands) == 'exclude'
-    assert _band_for_score(bands.excl_lo - 1.0, bands.junk_support_min + 0.1, bands) == 'exclude'
-
-
-@pytest.mark.parametrize('bands', list(ADMISSION_BANDS.values()), ids=list(ADMISSION_BANDS))
-def test_low_margin_without_direct_junk_support_is_uncertain(bands):
-    assert _band_for_score(bands.excl_lo - 1.0, bands.junk_support_min - 0.01, bands) == 'uncertain'
-
-
-@pytest.mark.parametrize('bands', list(ADMISSION_BANDS.values()), ids=list(ADMISSION_BANDS))
-def test_band_uncertain_strictly_between_thresholds(bands):
+def test_shipped_bands_leave_a_non_empty_uncertain_band(bands):
     assert bands.excl_lo < bands.admit_hi, 'thresholds must define a non-empty uncertain band'
-    midpoint = (bands.admit_hi + bands.excl_lo) / 2.0
-    assert _band_for_score(midpoint, 1.0, bands) == 'uncertain'
-    # Just inside each edge.
-    epsilon = (bands.admit_hi - bands.excl_lo) / 1000.0
-    assert _band_for_score(bands.admit_hi - epsilon, 1.0, bands) == 'uncertain'
-    assert _band_for_score(bands.excl_lo + epsilon, 1.0, bands) == 'uncertain'
 
 
 def test_shipped_thresholds_match_routed_evaluation_contracts():

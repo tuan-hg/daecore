@@ -43,8 +43,9 @@ from daecore.admission.cascade import (
     build_config_data,
     classify_workspace,
 )
+from daecore.admission.discovery import discover_candidates_with_report
 from daecore.admission.prototypes import RELEASE_BANDS
-from daecore.ignore_policy import _compile_ignore, is_ignored
+from daecore.ignore_policy import compile_pattern_layers, is_ignored
 from tests._helpers.embedders import FakeEmbedder
 from tests.admission._support import (
     _JUNK,
@@ -159,20 +160,23 @@ def test_knowledge_shaped_fixture_under_eval_rejected_by_path(tmp_path):
 # Aligned markdown tables must not read as a machine dump
 # ---------------------------------------------------------------------------
 
-def test_is_data_dump_exempts_markdown_table_rows_from_uniformity():
-    # Unit-level: the uniformity ratio itself must not count aligned `|`-led
-    # table rows -- isolates the sniff-level fix from the Stage-1 order fix
-    # below.
-    from daecore.admission.cascade import _is_data_dump
+def test_is_data_dump_exempts_markdown_table_rows_from_uniformity(tmp_path):
+    # Sniff-level: the uniformity ratio itself must not count aligned `|`-led
+    # table rows, so Stage 1 never cites uniformity for the table. This
+    # isolates the sniff fix from the Stage-1 order fix below.
+    from daecore.admission.cascade import stage1_classify
 
     header = "| Package    | Version    | Status    |"
     sep = "| ---------- | ---------- | --------- |"
     rows = "\n".join(
         f"| pkg-{i:02d}      | 1.{i:02d}.0    | supported |" for i in range(18)
     )
-    sample = f"{header}\n{sep}\n{rows}\n"
-    is_dump, reason = _is_data_dump(sample)
-    assert not is_dump, f"aligned table rows must not trip the uniformity sniff: {reason}"
+    _write(tmp_path / "repo", "docs/compat-matrix.md", f"{header}\n{sep}\n{rows}\n")
+    (candidate,), _excluded, _report = discover_candidates_with_report(tmp_path / "repo")
+    verdict = stage1_classify(candidate)
+    assert "uniformity" not in verdict.reason, (
+        f"aligned table rows must not trip the uniformity sniff: {verdict.reason}"
+    )
 
 
 def test_stage1_reviews_aligned_markdown_table_under_documentation_folder(tmp_path):
@@ -194,22 +198,19 @@ def test_stage1_reviews_aligned_markdown_table_under_documentation_folder(tmp_pa
 
 @pytest.mark.parametrize("suffix", ["md", "markdown", "mdx"])
 def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(
-    tmp_path, monkeypatch, suffix,
+    tmp_path, suffix,
 ):
     # Similar line lengths alone are not enough to reject Markdown. This holds
     # both under a recognized knowledge root and for a root-level document:
     # either may contain aligned prose, policy clauses, or generated tables.
     # Other eligible formats have the same protection, tested with real prose.
-    from daecore.admission import cascade as admission_mod
-
-    monkeypatch.setattr(
-        admission_mod, "_is_data_dump",
-        lambda sample, **_kwargs: (True, "line-length uniformity 95% >= 90%"),
+    uniform = "".join(
+        f"Policy clause {index:02d} keeps the same width here.\n" for index in range(30)
     )
     nested = f"docs/dump-like.{suffix}"
     root = f"ROOT_DUMP.{suffix}"
-    _write(tmp_path, nested, "irrelevant; the sniff is stubbed\n" * 10)
-    _write(tmp_path, root, "irrelevant; the sniff is stubbed\n" * 10)
+    _write(tmp_path, nested, uniform)
+    _write(tmp_path, root, uniform)
 
     report = classify_workspace(
         tmp_path, embed_fn=None, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
@@ -231,14 +232,14 @@ def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(
 # ---------------------------------------------------------------------------
 
 def test_ignore_compile_translates_patterns():
-    rules = _compile_ignore(
-        "# a comment\n"
-        "\n"
-        "*.log\n"
-        "scratch/\n"
-        "/TODO.md\n"
-        "!docs/keep.log\n"
-    )
+    rules = compile_pattern_layers([
+        "# a comment",
+        "",
+        "*.log",
+        "scratch/",
+        "/TODO.md",
+        "!docs/keep.log",
+    ])
     # Each non-negated, non-comment pattern produces at least one rule; the
     # negation is preserved as a (True, ...) entry. Verify by behavior:
     assert is_ignored("app.log", rules) is True            # *.log
@@ -249,13 +250,13 @@ def test_ignore_compile_translates_patterns():
 
 
 def test_ignore_negation_re_allows_last_match_wins():
-    rules = _compile_ignore("*.log\n!docs/keep.log\n")
+    rules = compile_pattern_layers(["*.log", "!docs/keep.log"])
     assert is_ignored("docs/keep.log", rules) is False  # negation wins (later)
     assert is_ignored("other.log", rules) is True       # still ignored
 
 
 def test_ignore_anchored_does_not_match_nested():
-    rules = _compile_ignore("/build.md\n")
+    rules = compile_pattern_layers(["/build.md"])
     assert is_ignored("build.md", rules) is True
     assert is_ignored("docs/build.md", rules) is False
 
@@ -266,7 +267,7 @@ def test_ignore_matching_is_case_sensitive_across_os():
     `os.path.normcase` -- a no-op on POSIX, but case-INSENSITIVE on Windows --
     so the exact same pattern set silently behaves differently depending on
     the operator's OS. `fnmatch.fnmatchcase` is case-sensitive everywhere."""
-    rules = _compile_ignore("*.log\n")
+    rules = compile_pattern_layers(["*.log"])
     assert is_ignored("app.log", rules) is True, "sanity: the exact-case pattern still matches"
     assert is_ignored("app.LOG", rules) is False, (
         "a differently-cased extension must NOT match -- gitignore semantics "
@@ -513,19 +514,18 @@ def test_stage3_whitespace_only_sample_admits_and_flags_without_embedding(tmp_pa
 
 def test_stage3_none_sample_admits_and_flags_without_embedding(tmp_path, monkeypatch):
     """An unreadable admission snapshot must fail open without embedding."""
-    from daecore.admission import cascade as admission_mod
-
     _inject_stub_prototypes(monkeypatch)
     _write(tmp_path, "RACY.md", _unsure_note("RACY_SAMPLE"))
 
-    real_snapshot = admission_mod._snapshot_candidate
+    real_open = Path.open
 
-    def _flaky_snapshot(candidate, destination):
-        if candidate.path.name == "RACY.md":
+    def racy_open(self, mode="r", *args, **kwargs):
+        # The snapshot's binary read of this one candidate loses a race.
+        if self.name == "RACY.md" and mode == "rb":
             raise OSError('simulated read race')
-        return real_snapshot(candidate, destination)
+        return real_open(self, mode, *args, **kwargs)
 
-    monkeypatch.setattr(admission_mod, "_snapshot_candidate", _flaky_snapshot)
+    monkeypatch.setattr(Path, "open", racy_open)
 
     embedder = _MarkerEmbedder(
         {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "RACY_SAMPLE": _JUNK}, default=_JUNK,
@@ -545,36 +545,49 @@ def test_stage3_none_sample_admits_and_flags_without_embedding(tmp_path, monkeyp
 # Admission sampler: head + interior windows, 512-token cap
 # ---------------------------------------------------------------------------
 
-def test_admission_sample_small_file_is_head_only(tmp_path):
-    from daecore.admission.cascade import _read_admission_sample
+def _embedded_sample(tmp_path, monkeypatch, name, body):
+    """The sample Stage 3 reads and embeds for a candidate without a captured snapshot."""
+    from daecore.admission.cascade import stage3_admit_unsure
+    from daecore.admission.discovery import Candidate
 
+    _inject_stub_prototypes(monkeypatch)
+    path = _write(tmp_path, name, body)
+    embedder = _MarkerEmbedder({}, default=_KNOW)
+    stage3_admit_unsure(
+        [Candidate(path, name, path.stat().st_size)], embedder, bands=RELEASE_BANDS,
+    )
+    exemplars = {"KNOWMARK exemplar one", "KNOWMARK exemplar two",
+                 "JUNKMARK exemplar one", "JUNKMARK exemplar two"}
+    (sample,) = [text for call in embedder.calls for text in call if text not in exemplars]
+    return sample
+
+
+def test_admission_sample_small_file_is_head_only(tmp_path, monkeypatch):
     body = "# Small\n\nShort knowledge content well under the admission budget.\n"
-    p = _write(tmp_path, "small.md", body)
-    # Head-only: the whole file is returned (newline-agnostic -- Windows
+    # Head-only: the whole file is embedded (newline-agnostic -- Windows
     # write_text emits \r\n, which the byte reader preserves).
-    assert _read_admission_sample(p).replace("\r\n", "\n") == body
+    sample = _embedded_sample(tmp_path, monkeypatch, "small.md", body)
+    assert sample.replace("\r\n", "\n") == body
 
 
-def test_admission_sample_includes_head_and_interior_windows(tmp_path):
-    from daecore.admission.cascade import ADMISSION_SAMPLE_MAX_CHARS, _read_admission_sample
+def test_admission_sample_includes_head_and_interior_windows(tmp_path, monkeypatch):
+    from daecore.admission.cascade import ADMISSION_SAMPLE_MAX_CHARS
 
     # A file well over the budget: a distinct HEAD token, then a DENSE repeat of
     # an INTERIOR token so any mid / three-quarter window lands on at least one.
     head = "HEADTOKEN " + ("h" * 1500)
     interior = ("INTERIORTOKEN " + ("i" * 90)) * 50
-    p = _write(tmp_path, "big.md", head + interior)
-    sample = _read_admission_sample(p)
+    sample = _embedded_sample(tmp_path, monkeypatch, "big.md", head + interior)
     assert sample is not None
     assert len(sample) <= ADMISSION_SAMPLE_MAX_CHARS
     assert "HEADTOKEN" in sample, "the head window must be present"
     assert "INTERIORTOKEN" in sample, "an interior window past the head must be appended"
 
 
-def test_admission_sample_caps_at_the_character_envelope(tmp_path):
-    from daecore.admission.cascade import ADMISSION_SAMPLE_MAX_CHARS, _read_admission_sample
+def test_admission_sample_caps_at_the_character_envelope(tmp_path, monkeypatch):
+    from daecore.admission.cascade import ADMISSION_SAMPLE_MAX_CHARS
 
-    p = _write(tmp_path, "huge.md", "z" * 100_000)
-    sample = _read_admission_sample(p)
+    sample = _embedded_sample(tmp_path, monkeypatch, "huge.md", "z" * 100_000)
     assert sample is not None
     assert len(sample) <= ADMISSION_SAMPLE_MAX_CHARS, "sample must cap at the admission budget"
     # The character envelope is separate from both the exact 512-token
@@ -761,19 +774,14 @@ def test_admission_evaluates_the_same_bytes_recorded_in_its_inventory(
     )
     guide.write_text(original, encoding='utf-8')
     original_hash = hashlib.sha256(guide.read_bytes()).hexdigest()
-    real_snapshot = cascade._snapshot_admission_inputs
+    stage1 = cascade.stage1_classify
 
-    def snapshot_then_rewrite(root, candidates, *, capture_content_snapshot, **kwargs):
-        captured = real_snapshot(
-            root,
-            candidates,
-            capture_content_snapshot=capture_content_snapshot,
-            **kwargs,
-        )
+    def rewrite_then_classify(candidate, *args, **kwargs):
+        # The bytes change after capture, just before Stage 1 reads its candidate.
         guide.write_text(machine_dump, encoding='utf-8')
-        return captured
+        return stage1(candidate, *args, **kwargs)
 
-    monkeypatch.setattr(cascade, '_snapshot_admission_inputs', snapshot_then_rewrite)
+    monkeypatch.setattr(cascade, 'stage1_classify', rewrite_then_classify)
 
     report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
     guide.write_text(original, encoding='utf-8')
