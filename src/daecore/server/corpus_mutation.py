@@ -42,6 +42,7 @@ class CorpusMutation:
         and defers without spending that retry budget. ``replay`` marks the
         startup sweep's work in the event log.
         """
+        from daecore.retrieval import workspace_resolution
         from daecore.retrieval.delta import (
             delta_update_discovered_file,
             delta_update_for_file,
@@ -98,6 +99,26 @@ class CorpusMutation:
                 if (current is None or current.disabled or current.availability != 'available'
                         or root_key(current.root_path) != root_key(config.repo_root)):
                     return True
+                # The event was routed with the receipt of its time; judge the
+                # file against the one the served generation pins now. When
+                # that generation was published under another policy, route
+                # the event again. An empty routing view (the current policy
+                # not yet applied, or its state unreadable) decides nothing,
+                # so the event waits for it.
+                routed = config
+                try:
+                    config = workspace_resolution.with_published_discovery(config)
+                except workspace_resolution.WorkspaceConfigObsolete:
+                    self._watcher._invalidate_workspace_routing()
+                    config = self._watcher._config_for_event_path(abs_path)
+                    if config is None:
+                        return None
+                    config = workspace_resolution.with_published_discovery(config)
+                if config is not routed:
+                    route = watch_routing.corpus_event_route(config, abs_path)
+                    if route is None and (abs_path.is_file()
+                                          or watch_routing._corpus_event_is_ignored(config, abs_path)):
+                        return True
                 # A file whose bytes the index already projected changes nothing:
                 # a policy change rebuilds the whole workspace and never arrives
                 # as a file event. Ending here keeps a read-triggered or touched

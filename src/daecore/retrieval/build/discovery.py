@@ -29,6 +29,41 @@ class DiscoveryInputsDriftedError(DiscoveryInputsChangedError):
     """
 
 
+class DiscoveryPolicyDriftError(DiscoveryInputsChangedError):
+    """A workspace's admission receipt was decided under another admission policy.
+
+    Its prototype, embedder or student identity differs from the runtime's, as
+    after an update that brings other inference libraries. Admitting one file
+    again cannot repair that; the whole workspace needs admission under the
+    current policy. ``drifted`` maps each differing identity to its receipt and
+    current values.
+    """
+
+    def __init__(self, drifted: dict[str, tuple[str | None, str | None]]):
+        self.drifted = dict(drifted)
+        changes = '; '.join(
+            f'{name} {_identity_change(receipt, current)}'
+            for name, (receipt, current) in self.drifted.items()
+        )
+        super().__init__(
+            f'discovery admission policy differs from the workspace receipt ({changes}); '
+            'the workspace needs admission again'
+        )
+
+
+def _identity_change(receipt: str | None, current: str | None) -> str:
+    """The first ``|`` component that differs between two identities, shortened for a log line."""
+    def shorten(text: str) -> str:
+        return text if len(text) <= 40 else text[:37] + '...'
+
+    receipt_parts = str(receipt).split('|')
+    current_parts = str(current).split('|')
+    for old, new in zip(receipt_parts, current_parts, strict=False):
+        if old != new:
+            return f'{shorten(old)} -> {shorten(new)}'
+    return f'{len(receipt_parts)} -> {len(current_parts)} components'
+
+
 def ws_discovery_inventory_key(workspace_id: str) -> str:
     return f'workspace_discovery_inventory:{workspace_id}'
 

@@ -252,19 +252,17 @@ def reconcile_discovered_admission(
         raise discovery.DiscoveryInputsChangedError(
             "discovery ignore rules changed during publication; retry the build"
         )
-    if (
-        previous_report.prototype_fingerprint
-        != current_report.prototype_fingerprint
-        or previous_report.embedder_fingerprint
-        != current_report.embedder_fingerprint
-    ):
-        raise discovery.DiscoveryInputsChangedError(
-            "discovery admission policy changed during publication; retry the build"
+    drifted = {
+        name: (receipt, current)
+        for name, receipt, current in (
+            ("prototype", previous_report.prototype_fingerprint, current_report.prototype_fingerprint),
+            ("embedder", previous_report.embedder_fingerprint, current_report.embedder_fingerprint),
+            ("student", previous_report.student_fingerprint, current_report.student_fingerprint),
         )
-    if previous_report.student_fingerprint != current_report.student_fingerprint:
-        raise discovery.DiscoveryInputsChangedError(
-            "discovery admission policy changed during publication; retry the build"
-        )
+        if receipt != current
+    }
+    if drifted:
+        raise discovery.DiscoveryPolicyDriftError(drifted)
 
     current_verdict = next((
         verdict

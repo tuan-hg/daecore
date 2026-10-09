@@ -401,7 +401,11 @@ def _verified_workspace_manifest(payload: object) -> dict[str, object] | None:
 
 
 def workspace_manifest_envelope(workspace_id: str, index_path):
-    """Read and verify one workspace manifest from the served generation."""
+    """Read and verify one workspace manifest from the served generation.
+
+    None means the served generation pins no manifest for the workspace. A
+    manifest that cannot be read or fails verification raises.
+    """
     if not index_exists(index_path):
         return None
     conn = connections.open_db_readonly(index_path, allow_wal=True)
@@ -409,9 +413,12 @@ def workspace_manifest_envelope(workspace_id: str, index_path):
         raw = metadata.get_meta(conn, ws_source_manifest_key(workspace_id))
     finally:
         conn.close()
-    if not raw:
+    if raw is None:
         return None
-    return _verified_workspace_manifest(json.loads(raw))
+    envelope = _verified_workspace_manifest(json.loads(raw))
+    if envelope is None:
+        raise ValueError(f"the source manifest of workspace {workspace_id} failed verification")
+    return envelope
 
 
 def _workspace_sources_from_manifest(workspace_id: str, index_path):
@@ -474,9 +481,7 @@ def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
         return None
 
 
-def _manifest_matches_current_policy(
-    config: Config, policy_hash: str | None,
-) -> bool:
+def _manifest_matches_current_policy(inventory, policy_hash: str | None) -> bool:
     """Allow manifest reuse only under the policy that selected its sources.
 
     The manifest's inventory records the canonical corpus-policy identity
@@ -484,10 +489,7 @@ def _manifest_matches_current_policy(
     a differing current hash means the composed ignore layers, sources, or
     cascade changed, so the pinned source set must be re-derived.
     """
-    inventory = config.discovery_inventory
-    if inventory is None:
-        return False
-    return inventory.ignore_sha256 == policy_hash
+    return inventory is not None and inventory.ignore_sha256 == policy_hash
 
 
 def _matching_manifest_config(
@@ -498,9 +500,56 @@ def _matching_manifest_config(
 ) -> Config | None:
     """Return the build-pinned workspace config only for current policy."""
     config = _workspace_config_from_manifest(workspace_id, root, index_path)
-    if config is None or not _manifest_matches_current_policy(config, policy_hash):
+    if config is None or not _manifest_matches_current_policy(config.discovery_inventory, policy_hash):
         return None
     return config
+
+
+class WorkspaceConfigObsolete(Exception):
+    """The workspace was published under another policy after a change was routed with this config."""
+
+
+def with_published_discovery(config: Config) -> Config:
+    """Reread a discovery workspace's pinned sources and admission receipt from the served manifest.
+
+    A watcher event carries the workspace config it was routed with, and a
+    later publication can replace that config's receipt: a rebuild in another
+    process, an update, or another event's delta. Judging a file against the
+    carried receipt would refuse every delta as policy drift until a restart,
+    so the live delta path calls this under its generation lease. A config
+    without a receipt, or a workspace with no published manifest yet, is
+    returned unchanged. A manifest published without a receipt or under
+    another policy raises ``WorkspaceConfigObsolete``, and one that cannot be
+    read or verified raises its own error: a delta judged by the carried
+    receipt could overwrite a publication it never saw.
+    """
+    workspace_id = getattr(config, "workspace_id", None)
+    if getattr(config, "admission_report", None) is None or not workspace_id:
+        return config
+    from daecore.admission.report_codec import report_from_payload
+    from daecore.config import parse_sources
+
+    envelope = workspace_manifest_envelope(workspace_id, config.index_path)
+    if envelope is None:
+        return config
+    report = report_from_payload(envelope.get("admission_report"), root=Path(config.repo_root))
+    if report is not None and report.discovery_inventory is None:
+        raise ValueError(f"the admission receipt of workspace {workspace_id} has no discovery inventory")
+    if report is None or not _manifest_matches_current_policy(
+        report.discovery_inventory, getattr(config, "policy_hash", None),
+    ):
+        raise WorkspaceConfigObsolete(
+            f"workspace {workspace_id} was published under another policy after this change was routed"
+        )
+    data = envelope.get("config")
+    if not isinstance(data, dict) or not isinstance(data.get("sources"), list):
+        raise ValueError(f"the source manifest of workspace {workspace_id} has no source list")
+    return dataclasses.replace(
+        config,
+        sources=parse_sources(data["sources"], allow_internal_provenance=True),
+        admission_report=report,
+        discovery_inventory=report.discovery_inventory,
+    )
 
 
 def configured_source_entries(
