@@ -141,6 +141,7 @@ def build_snapshot(
         "host": host,
         "port": port,
         "alive": alive,
+        "starting": not alive and _starting(home),
         "started_at": started_at,
         "uptime_sec": uptime,
         "drain_state": drain_state,
@@ -157,6 +158,21 @@ def build_snapshot(
         "posture": posture,
         "maintenance": read_maintenance_status().as_dict(),
     }
+
+
+def _starting(home: Path) -> bool:
+    """Startup custody is advisory; it never grants endpoint or attach identity."""
+    from daecore.lifecycle_gate import LifecycleGateError, LifecycleMode, read_lifecycle_decision
+    from daecore.relay_support.startup import UnsafeControlPathError, pending_spawn_active
+
+    try:
+        decision = read_lifecycle_decision()
+        if decision.active and decision.mode is LifecycleMode.STARTUP:
+            return True
+        return pending_spawn_active(home)
+    except (LifecycleGateError, UnsafeControlPathError, OSError):
+        # Unobservable custody cannot prove a start, much less a serving daemon.
+        return False
 
 
 def _loopback_host(host: str) -> str | None:

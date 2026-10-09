@@ -786,6 +786,21 @@ def _spawn_recovery_snapshot(home: Path):
     }
 
 
+def pending_spawn_active(home: Path) -> bool:
+    """Observe a live, unsettled start without repairing or adopting anything.
+
+    A reservation's age or mere presence proves no process is starting. Only
+    a matching process incarnation can support this advisory status.
+    """
+    snapshot = _spawn_recovery_snapshot(home)
+    if snapshot is None:
+        return False
+    state = snapshot['state'] or {}
+    if state.get('settled') or state.get('cancelled') or snapshot['payload'].get('cancelled'):
+        return False
+    return snapshot['owner'] == 'live' or 'live' in snapshot['child_statuses']
+
+
 def pending_spawn_message(home: Path) -> str | None:
     """One actionable line for both native relays and package-backed callers."""
     import math

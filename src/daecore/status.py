@@ -184,7 +184,7 @@ def build_status_snapshot(
     else:
         recall_ready = None
     daemon = DaemonStatus(
-        state="running" if alive else "stopped",
+        state="running" if alive else "starting" if daemon_raw.get("starting") else "stopped",
         host=str(daemon_raw.get("host")) if alive and daemon_raw.get("host") else None,
         port=int(daemon_raw.get("port")) if alive and daemon_raw.get("port") else None,
         accelerator=accelerator if alive else None,
