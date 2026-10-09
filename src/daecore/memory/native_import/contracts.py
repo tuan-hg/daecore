@@ -76,6 +76,17 @@ class NativeMemorySource:
         return counts
 
 
+@dataclass(frozen=True)
+class SkippedItem:
+    """A file or passage refused for its size, permanently until its file changes."""
+
+    path: Path
+    reason: str
+
+    def __str__(self) -> str:
+        return f'{self.path}: {self.reason}'
+
+
 @dataclass
 class NativeImportReport:
     """Aggregate result of one native-memory import pass."""
@@ -86,10 +97,9 @@ class NativeImportReport:
     records_imported: int = 0
     records_updated: int = 0
     skipped_unchanged: int = 0
-    # Items refused for their size, each named with its path and the limit it
-    # exceeds. A refusal is permanent until the file changes: it never makes
-    # the source pending or the watcher retry, and the item's earlier mirrors stay.
-    skipped: list[str] = field(default_factory=list)
+    # A size refusal never makes the source pending or the watcher retry, and
+    # the item's earlier mirrors stay.
+    skipped: list[SkippedItem] = field(default_factory=list)
     records_withdrawn: int = 0
     records_pending_removal: int = 0
     transient_unavailable_sources: int = 0

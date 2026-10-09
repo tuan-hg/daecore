@@ -65,6 +65,9 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("failed_model_probes", "failed model probe", "failed model probes", False),
         ("probed_models", "execution route tested", "execution routes tested", False),
     ),
+    "native_memory_items_skipped": (
+        ("native_items_skipped", "item too large to mirror", "items too large to mirror", False),
+    ),
     "recovery_checkpoint_attempt_failed": (
         ("failed_attempts", "failed attempt", "failed attempts", False),
         ("verified_checkpoints", "verified checkpoint", "verified checkpoints", False),
@@ -199,6 +202,9 @@ _REASON_MESSAGES = {
     "memory_projection_pending": "Generated-memory changes are still waiting to reach retrieval.",
     "missing_intent": "A required feature-intent record is missing.",
     "model_functional_probe_failed": "A configured model could not execute a test inference.",
+    "native_memory_items_skipped": (
+        "Some native-memory items are too large to mirror; the rest of each source is current."
+    ),
     "model_policy_invalid": "The configured model is not permitted by the active policy.",
     "operator_disabled": "Disabled by the operator.",
     "operator_interrupted": "The diagnostic scan was interrupted by the operator.",

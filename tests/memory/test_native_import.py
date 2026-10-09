@@ -942,7 +942,7 @@ def test_oversized_file_does_not_block_withdrawal_of_another_file(
         Path(record.metadata['_daecore_source_path']).name: record
         for record in records
     }
-    assert len(report.skipped) == 1 and 'project_large.md' in report.skipped[0]
+    assert [item.path for item in report.skipped] == [oversized.resolve()]
     assert report.errors == []
     assert by_path['feedback_removed.md'].is_current is False
     assert by_path['user_kept.md'].is_current is True

@@ -108,6 +108,7 @@ def _emit_result(result: SyncResult, *, json_mode: bool) -> int:
     )
     if result.mode == 'status' and result.exit_code != exit_codes.FAILED:
         _emit_status_pending(result.watcher, pending_unknown=result.pending_unknown)
+        _emit_status_skipped(result.watcher)
     if (
         result.repair
         and result.exit_code != exit_codes.OK
@@ -227,6 +228,22 @@ def _emit_status_pending(
             'pending work',
             detail='unknown until an admitted watcher is running',
             stream=sys.stdout,
+        )
+
+
+def _emit_status_skipped(watcher: dict[str, Any] | None) -> None:
+    """Name the native-memory items the running daemon found too large to mirror."""
+    native = watcher.get('native_memory') if isinstance(watcher, dict) else None
+    if not isinstance(native, dict):
+        return
+    shown = native.get('skipped') if isinstance(native.get('skipped'), list) else []
+    for item in shown:
+        term.step('warn', 'native memory item skipped', detail=str(item), stream=sys.stdout)
+    total = native.get('skipped_count')
+    if type(total) is int and total > len(shown):
+        term.step(
+            'warn', 'native memory items skipped',
+            detail=f'{total - len(shown)} more not shown', stream=sys.stdout,
         )
 
 

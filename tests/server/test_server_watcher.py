@@ -347,7 +347,8 @@ class NativeSyncEventShapeTests:
             lambda *args, **kwargs: self._report(),
         )
         sync = NativeSync(SimpleNamespace(memory_store=lambda: None), threading.Event())
-        assert sync.sync_sources(None, [object()])
+        source = native_import.NativeMemorySource('codex', tmp_path, (), 'imported:codex')
+        assert sync.sync_sources(None, [source])
         event, = [json.loads(line) for line in reindex_log_path().read_text(encoding='utf-8').splitlines()]
         issues = validate_event_record(
             'reindex_events', event, file='reindex_events.jsonl',

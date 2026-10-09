@@ -36,6 +36,7 @@ from daecore.memory.native_import.contracts import (
     NativeMemoryFile,
     NativeMemorySource,
     NativeReconciliation,
+    SkippedItem,
 )
 from daecore.memory.native_import.discovery import (  # noqa: F401
     consented_native_memory_routes,
@@ -229,10 +230,11 @@ def import_native_memory_sources(
                         )
                     else:
                         if blocked_size > MAX_NATIVE_MEMORY_BYTES:
-                            report.skipped.append(
-                                f'{blocked_path}: {blocked_size} bytes is over the '
-                                f'{MAX_NATIVE_MEMORY_BYTES}-byte limit for one file'
-                            )
+                            report.skipped.append(SkippedItem(
+                                blocked_path,
+                                f'{blocked_size} bytes is over the '
+                                f'{MAX_NATIVE_MEMORY_BYTES}-byte limit for one file',
+                            ))
                         else:
                             report.errors.append(
                                 f'{blocked_path}: source file could not be read safely'
@@ -327,6 +329,7 @@ __all__ = [
     'NativeMemoryFile',
     'NativeMemorySource',
     'NativeReconciliation',
+    'SkippedItem',
     'consented_native_memory_routes',
     'discover_native_memory_sources',
     'import_native_memory_sources',

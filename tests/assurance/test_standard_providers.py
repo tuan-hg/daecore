@@ -247,6 +247,27 @@ def test_background_provider_warns_when_a_legacy_relay_is_being_refused(tmp_path
     assert result.counts["legacy_relay_refusals"] == 3
 
 
+def test_background_provider_warns_when_native_memory_items_are_too_large_to_mirror(tmp_path) -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import (
+        BackgroundServicesProvider,
+        ServiceProbe,
+    )
+
+    result = BackgroundServicesProvider(
+        tmp_path,
+        probe=lambda: ServiceProbe(
+            listening=True,
+            health_valid=True,
+            pidfile_valid=True,
+            native_items_skipped=2,
+        ),
+    ).observe(_health("background.services.health"))
+
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "native_memory_items_skipped")
+    assert result.counts["native_items_skipped"] == 2
+
+
 def test_background_provider_warns_when_the_home_posture_is_exposed(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import (
@@ -312,13 +333,18 @@ def test_background_provider_warns_when_the_daemon_did_not_prove_its_secret(tmp_
     assert result.reason_code == "transport_credential_unproven"
 
 
-@pytest.mark.parametrize("transport,posture,expected", [
-    ({"mcp_unauthenticated": 2}, {"items": [{"state": "exposed"}, {"state": "private"}, "junk"]}, (2, 1)),
-    ({"mcp_unauthenticated": True}, {"items": "junk"}, (0, 0)),
-    (None, None, (0, 0)),
+@pytest.mark.parametrize("transport,posture,live_updates,expected", [
+    (
+        {"mcp_unauthenticated": 2},
+        {"items": [{"state": "exposed"}, {"state": "private"}, "junk"]},
+        {"native_memory": {"skipped": ["a: too large"], "skipped_count": 3}},
+        (2, 1, 3),
+    ),
+    ({"mcp_unauthenticated": True}, {"items": "junk"}, {"native_memory": {"skipped_count": True}}, (0, 0, 0)),
+    (None, None, None, (0, 0, 0)),
 ])
 def test_probe_counts_are_read_from_the_authenticated_health_blocks(
-    tmp_path, monkeypatch, transport, posture, expected,
+    tmp_path, monkeypatch, transport, posture, live_updates, expected,
 ):
     import io
     import json
@@ -334,7 +360,10 @@ def test_probe_counts_are_read_from_the_authenticated_health_blocks(
         version=__version__, runtime_fingerprint='test-runtime', started_at=1.0,
         attach_token='test-token',
     ))
-    payload = dict(pid=123, version=__version__, drain={}, transport=transport, posture=posture)
+    payload = dict(
+        pid=123, version=__version__, drain={}, transport=transport, posture=posture,
+        live_updates=live_updates,
+    )
     requests = []
 
     class Connection:
@@ -354,7 +383,11 @@ def test_probe_counts_are_read_from_the_authenticated_health_blocks(
     monkeypatch.setattr('http.client.HTTPConnection', Connection)
     monkeypatch.setattr(identity, 'credential_header_detail', lambda *a, **kw: ({'X-Test': 'ticket'}, ''))
     result = BackgroundServicesProvider(tmp_path).observe(_health('background.services.health'))
-    assert (result.counts['legacy_relay_refusals'], result.counts['posture_exposed']) == expected
+    assert (
+        result.counts['legacy_relay_refusals'],
+        result.counts['posture_exposed'],
+        result.counts['native_items_skipped'],
+    ) == expected
     assert requests == [('GET', '/health', {'X-Test': 'ticket'})]
 
 

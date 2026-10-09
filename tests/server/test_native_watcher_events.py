@@ -1,7 +1,9 @@
 """Live native imports use consent, canonical-store authority, and owned queues."""
 from __future__ import annotations
 
+import dataclasses
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -114,9 +116,11 @@ def test_a_size_refusal_finishes_the_scope_without_a_retry(native_events, monkey
     paths = [native_file(sources[0], name) for name in ('feedback_a.md', 'feedback_b.md')]
     attempts = []
 
+    refused = [native_import.SkippedItem(paths[0], f'passage {n} is over the limit') for n in range(1, 26)]
+
     def imported(_config, group, **_kwargs):
         attempts.append(group)
-        return native_import.NativeImportReport(skipped=[f'{paths[0]}: over the limit for one file'])
+        return native_import.NativeImportReport(skipped=list(refused))
 
     monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
     harness.emit(*(FileCreatedEvent(str(path)) for path in paths), observer=harness.observers[1])
@@ -125,7 +129,232 @@ def test_a_size_refusal_finishes_the_scope_without_a_retry(native_events, monkey
     assert len(attempts) == 1
     assert not [row for row in harness.receipts('error') if 'scope blocked' in row.get('error', '')]
     named = [error for row in harness.receipts('native_memory_sync') for error in row['errors']]
-    assert f'skipped: {paths[0]}: over the limit for one file' in named
+    assert f'skipped: {paths[0]}: passage 1 is over the limit' in named
+    # The running daemon keeps naming them until the file changes, within a bounded health document.
+    native = harness.serving.watchers.snapshot()['native_memory']
+    assert native['skipped'] == [str(item) for item in refused[:20]]
+    assert native['skipped_count'] == 25
+
+
+def _two_refusable_notes(tmp_path):
+    """Two Codex folders with one note each, a size refusal for each note, and a bare sync."""
+    folders = [tmp_path / 'a', tmp_path / 'b']
+    notes = []
+    for folder in folders:
+        folder.mkdir()
+        notes.append(folder / 'raw_memories.md')
+        notes[-1].write_text('A note.', encoding='utf-8')
+    sources = [
+        native_import.NativeMemorySource(
+            'codex', folder, (native_import.NativeMemoryFile(note, note.name, 'raw', 'raw'),), 'imported:codex',
+        )
+        for folder, note in zip(folders, notes, strict=True)
+    ]
+    refused = [native_import.SkippedItem(note, 'over the limit for one file') for note in notes]
+    serving = SimpleNamespace(
+        config=lambda: SimpleNamespace(live_reindex=SimpleNamespace(quiet_window_ms=50)),
+        memory_store=lambda: None,
+    )
+    return notes, sources, refused, native_sync.NativeSync(serving, threading.Event())
+
+
+def test_the_daemon_names_each_size_refusal_until_its_file_is_judged_again(tmp_path, monkeypatch):
+    notes, sources, refused, sync = _two_refusable_notes(tmp_path)
+    reports = iter([
+        native_import.NativeImportReport(skipped=list(refused)),
+        native_import.NativeImportReport(skipped=[refused[0]]),
+        native_import.NativeImportReport(skipped=list(refused)),
+        native_import.NativeImportReport(),
+        native_import.NativeImportReport(),
+        native_import.NativeImportReport(skipped=[refused[0]]),
+    ])
+    monkeypatch.setattr(native_import, 'import_native_memory_sources', lambda *_a, **_kw: next(reports))
+
+    assert sync.sync_sources(object(), sources) is True
+    assert sync.skipped_items() == [str(item) for item in refused]
+    # A full pass replaces every refusal, even of a file that still exists.
+    assert sync.sync_sources(object(), sources) is True
+    assert sync.skipped_items() == [str(refused[0])]
+    assert sync.sync_sources(object(), sources) is True
+    # Re-judging one folder clears its refusal and leaves the other folder's.
+    assert sync.apply_event(notes[0], sources[:1]) is True
+    assert sync.skipped_items() == [str(refused[1])]
+    # A deleted file has nothing left to refuse, judged or not.
+    notes[1].unlink()
+    assert sync.apply_event(notes[0], sources[:1]) is True
+    assert sync.skipped_items() == []
+    # A full pass replaces everything, and one over no source clears it.
+    assert sync.sync_sources(object(), sources[:1]) is True
+    assert sync.skipped_items() == [str(refused[0])]
+    assert sync.sync_sources(object(), []) is True
+    assert sync.skipped_items() == []
+
+
+@pytest.mark.parametrize('older_found_refusal', [True, False])
+def test_a_full_sync_that_started_earlier_never_overrides_a_later_file_import(tmp_path, monkeypatch, older_found_refusal):
+    notes, sources, refused, sync = _two_refusable_notes(tmp_path)
+    entered, release = threading.Event(), threading.Event()
+
+    def imported(_config, group, **kwargs):
+        if 'mutation_scope' in kwargs:
+            # The daily full pass read its files first, then publishes after a file import.
+            entered.set()
+            assert release.wait(5)
+            return native_import.NativeImportReport(
+                skipped=[refused[0], refused[1]] if older_found_refusal else [refused[1]],
+            )
+        return native_import.NativeImportReport(skipped=[] if older_found_refusal else [refused[0]])
+
+    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    full = threading.Thread(target=sync.sync_sources, args=(object(), sources))
+    full.start()
+    try:
+        assert entered.wait(5)
+        assert sync.apply_event(notes[0], sources[:1]) is True
+    finally:
+        release.set()
+        full.join(5)
+    assert not full.is_alive()
+    # The full pass still names the refusal of the file the later import did not judge.
+    assert sync.skipped_items() == ([str(refused[1])] if older_found_refusal else [str(refused[0]), str(refused[1])])
+
+
+@pytest.mark.parametrize('older', ['file', 'full'])
+def test_an_import_that_started_before_a_full_sync_never_overrides_it(tmp_path, monkeypatch, older):
+    notes, sources, refused, sync = _two_refusable_notes(tmp_path)
+    entered, release = threading.Event(), threading.Event()
+
+    def imported(*_args, **_kwargs):
+        if threading.current_thread().name == 'older-import':
+            # The older import found a refusal, then reports after a clean full pass.
+            entered.set()
+            assert release.wait(5)
+            return native_import.NativeImportReport(skipped=[refused[0]])
+        return native_import.NativeImportReport()
+
+    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    run = {'file': lambda: sync.apply_event(notes[0], sources[:1]),
+           'full': lambda: sync.sync_sources(object(), sources)}[older]
+    thread = threading.Thread(target=run, name='older-import')
+    thread.start()
+    try:
+        assert entered.wait(5)
+        assert sync.sync_sources(object(), sources) is True
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert sync.skipped_items() == []
+
+
+@pytest.mark.parametrize('startup', [True, False], ids=['startup', 'daily'])
+def test_a_sync_that_cannot_list_any_source_fails_and_judges_nothing(tmp_path, monkeypatch, startup):
+    from daecore.daemon import sync_policy
+
+    notes, sources, refused, sync = _two_refusable_notes(tmp_path)
+    monkeypatch.setattr(native_import, 'import_native_memory_sources',
+                        lambda *_a, **_kw: native_import.NativeImportReport(skipped=list(refused)))
+    assert sync.sync_sources(object(), sources) is True
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError('consented source inventory cannot be read')
+
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', unreadable)
+    monkeypatch.setattr(native_import, 'refresh_consented_native_memory_sources', unreadable)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+
+    assert sync.synchronize(object(), startup=startup) is False
+    assert sync.skipped_items() == [str(item) for item in refused]
+
+
+@pytest.mark.parametrize('incomplete', [{'readable': False}, {'scan_complete': False}], ids=['unreadable', 'partial-scan'])
+def test_a_full_sync_that_could_not_read_a_source_keeps_that_source_s_refusals(tmp_path, monkeypatch, incomplete):
+    notes, sources, refused, sync = _two_refusable_notes(tmp_path)
+    reports = iter([native_import.NativeImportReport(skipped=list(refused)), native_import.NativeImportReport()])
+    monkeypatch.setattr(native_import, 'import_native_memory_sources', lambda *_a, **_kw: next(reports))
+    assert sync.sync_sources(object(), sources) is True
+    unread = dataclasses.replace(sources[1], files=(), **incomplete)
+
+    sync.sync_sources(object(), [sources[0], unread])
+
+    # The pass judged only the folder it could read, so it set no ordering floor either.
+    assert sync.skipped_items() == [str(refused[1])]
+
+
+def test_a_refusal_found_for_a_file_deleted_before_the_import_records_is_dropped(tmp_path, monkeypatch):
+    notes, sources, refused, sync = _two_refusable_notes(tmp_path)
+    monkeypatch.setattr(native_import, 'import_native_memory_sources',
+                        lambda *_a, **_kw: native_import.NativeImportReport(skipped=list(refused)))
+    # The import read both files; one is deleted before it records.
+    notes[1].unlink()
+    assert sync.sync_sources(object(), sources) is True
+    assert sync.skipped_items() == [str(refused[0])]
+
+
+@pytest.mark.parametrize('previous_refusal', [False, True])
+def test_a_deletion_outranks_an_older_full_sync_that_reports_after_the_file_returns(
+    tmp_path, monkeypatch, previous_refusal,
+):
+    notes, sources, refused, sync = _two_refusable_notes(tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    clean = native_import.NativeImportReport()
+    reports = iter([native_import.NativeImportReport(skipped=[refused[0]]), clean] if previous_refusal else [clean])
+
+    def imported(*_args, **_kwargs):
+        if threading.current_thread().name == 'older-import':
+            entered.set()
+            assert release.wait(5)
+            return native_import.NativeImportReport(skipped=[refused[0]])
+        return next(reports)
+
+    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    if previous_refusal:
+        assert sync.apply_event(notes[0], sources[:1]) is True
+        assert sync.skipped_items() == [str(refused[0])]
+    thread = threading.Thread(target=lambda: sync.sync_sources(object(), sources), name='older-import')
+    thread.start()
+    try:
+        assert entered.wait(5)
+        notes[0].unlink()
+        # The deletion event reads the folder again and finds no file left to list.
+        assert sync.apply_event(notes[0], sources[:1]) is True
+        assert sync.skipped_items() == []
+        # An atomic save brings the file back before the older pass reports.
+        notes[0].write_text('Now within the file limit.', encoding='utf-8')
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert sync.skipped_items() == []
+
+
+def test_a_slow_file_check_never_holds_up_the_refusal_status(tmp_path, monkeypatch):
+    notes, sources, refused, sync = _two_refusable_notes(tmp_path)
+    monkeypatch.setattr(native_import, 'import_native_memory_sources',
+                        lambda *_a, **_kw: native_import.NativeImportReport(skipped=[refused[0]]))
+    entered, release = threading.Event(), threading.Event()
+    exists = Path.exists
+
+    def stalled(path):
+        if path == notes[0]:
+            entered.set()
+            assert release.wait(5)
+        return exists(path)
+
+    monkeypatch.setattr(Path, 'exists', stalled)
+    full = threading.Thread(target=sync.sync_sources, args=(object(), sources))
+    full.start()
+    try:
+        assert entered.wait(5)
+        read = []
+        reader = threading.Thread(target=lambda: read.append(sync.skipped_items()))
+        reader.start()
+        reader.join(1)
+        assert read == [[]], 'a status read waited for a file check'
+    finally:
+        release.set()
+        full.join(5)
+    assert sync.skipped_items() == [str(refused[0])]
 
 
 def test_a_readable_source_deletion_carries_only_the_observed_removed_path(native_events, monkeypatch):

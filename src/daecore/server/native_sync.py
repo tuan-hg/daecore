@@ -1,7 +1,9 @@
 """Consented native-memory catch-up, file mutations and scheduled discovery."""
 from __future__ import annotations
 
+import itertools
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,11 +18,47 @@ class NativeSync:
     def __init__(self, serving, stopping):
         self._serving = serving
         self._lifecycle_stopping = stopping
+        # Items refused for their size, by file, as the latest-started import of
+        # each file found them: (that import's order, its refusals). Imports
+        # overlap, so finishing later does not make a judgement newer.
+        self._skipped: dict[Path, tuple[int, tuple[str, ...]]] = {}
+        self._skipped_lock = threading.Lock()
+        self._import_order = itertools.count()
+        # The order of the latest-started full sync that recorded. It judged
+        # every file, so an import that started before it has nothing newer.
+        self._full_sync_order = -1
+
+    def skipped_items(self) -> list[str]:
+        """The size refusals that stand now, each naming its file, in file order."""
+        with self._skipped_lock:
+            return [item for _path, (_order, items) in sorted(self._skipped.items()) for item in items]
+
+    def _record_skips(self, skipped, judged: set[Path] | None, order: int) -> None:
+        """Replace the refusals of the files an import judged; ``None`` means every file."""
+        found: dict[Path, list[str]] = {}
+        for item in skipped:
+            found.setdefault(item.path, []).append(str(item))
+        with self._skipped_lock:
+            files = set(self._skipped) | set(found) | (judged or set())
+        # Look at the disk outside the lock, so a slow source never stalls a status read.
+        deleted = {path for path in files if not path.exists()}
+        with self._skipped_lock:
+            if order < self._full_sync_order:
+                return
+            if judged is None:
+                self._full_sync_order = order
+            for path in (set(self._skipped) if judged is None else judged) | set(found) | deleted:
+                held = self._skipped.get(path)
+                if held is None or held[0] < order:
+                    # A deleted file has nothing left to refuse, and that
+                    # judgement still outranks an import that started earlier.
+                    self._skipped[path] = (order, () if path in deleted else tuple(found.get(path, ())))
 
     def apply_event(self, abs_path: Path, sources) -> bool:
         """Synchronize the consented native-memory source containing ``abs_path``."""
         config = self._serving.config()
         t0 = time.perf_counter()
+        order = next(self._import_order)
         try:
             from datetime import UTC, datetime, timedelta
             from uuid import uuid4
@@ -70,6 +108,16 @@ class NativeSync:
 
         duration_ms = int((time.perf_counter() - t0) * 1000)
         watch_events.append_reindex_event(watch_events._native_sync_event(report, str(abs_path), duration_ms))
+        # The judged files include an observed deletion, which the refreshed
+        # file lists no longer hold.
+        self._record_skips(report.skipped, {
+            *positive_paths,
+            *(
+                path
+                for source in source_group
+                for path in (*(item.path for item in source.files), *source.blocked_files)
+            ),
+        }, order)
         # A size refusal is permanent until the file changes; retrying cannot help.
         return not (report.errors or report.transient_unavailable_sources)
 
@@ -95,7 +143,9 @@ class NativeSync:
 
 
     def sync_sources(self, config: Config, sources, *, startup: bool = True) -> bool:
+        order = next(self._import_order)
         if not sources:
+            self._record_skips((), None, order)
             return True
         t0 = time.perf_counter()
         try:
@@ -123,6 +173,13 @@ class NativeSync:
         if startup:
             event['startup'] = True
         watch_events.append_reindex_event(event)
+        # A pass judged every file only when it could read every source.
+        complete = all(source.readable and source.scan_complete for source in sources)
+        self._record_skips(report.skipped, None if complete else {
+            path
+            for source in sources
+            for path in (*(item.path for item in source.files), *source.blocked_files)
+        }, order)
         if report.changed_records:
             print(
                 "daecore: native memory synchronized "
@@ -188,7 +245,8 @@ class NativeSync:
                     f'daecore: consented native memory scan skipped ({fallback_exc})',
                     file=sys.stderr,
                 )
-                sources = []
+                # With no source inventory there is nothing to judge; the pass failed.
+                return False
         synchronized = self.sync_sources(config, sources, startup=startup)
         return synchronized and (startup or full_discovery_completed)
 

@@ -246,7 +246,7 @@ def test_sync_auto_enables_only_after_every_lane_succeeds(
 def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
     tmp_path, monkeypatch, capsys, json_mode,
 ):
-    from daecore.memory.native_import import NativeImportReport
+    from daecore.memory.native_import import NativeImportReport, SkippedItem
 
     native = SimpleNamespace(
         kind='codex',
@@ -255,7 +255,7 @@ def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
         path=tmp_path / 'codex',
         readable=True,
     )
-    skipped = f'{tmp_path / "codex" / "raw_memories.md"}: over the 16777216-byte limit for one file'
+    skipped = SkippedItem(tmp_path / 'codex' / 'raw_memories.md', 'over the 16777216-byte limit for one file')
     with (
         _catchup_home(tmp_path, monkeypatch, native=(native,)),
         patch(
@@ -475,6 +475,32 @@ def test_status_intentionally_off_stays_ok_when_pending_is_unknown(
     with patch('daecore.sync.snapshot.load_source_snapshot', return_value=snapshot):
         rc = cmd_sync(_args(action='status'))
     assert rc == exit_codes.OK
+
+
+def test_status_names_native_items_the_daemon_could_not_mirror(tmp_path, monkeypatch, capsys):
+    from daecore.sync.snapshot import SourceSnapshot
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    snapshot = SourceSnapshot(
+        policy=SyncPolicy(automatic=True, source='operator'),
+        policy_readable=True,
+        daemon_alive=True,
+        watcher={'native_memory': {
+            'state': 'active', 'skipped': ['C:/memories/raw_memories.md: passage 3 is too large'],
+            'skipped_count': 4,
+        }},
+        sources=(),
+        pending_unknown=False,
+        generated_at='2026-10-09T00:00:00+00:00',
+    )
+    with patch('daecore.sync.snapshot.load_source_snapshot', return_value=snapshot):
+        rc = cmd_sync(_args(action='status'))
+
+    out = capsys.readouterr().out
+    # A size refusal is a warning: syncing again cannot repair it.
+    assert rc == exit_codes.OK
+    assert 'raw_memories.md: passage 3 is too large' in out
+    assert '3 more not shown' in out
 
 
 def test_unknown_source_connect_fails_without_writing(tmp_path, monkeypatch):

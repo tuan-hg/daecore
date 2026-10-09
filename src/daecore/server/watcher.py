@@ -29,6 +29,9 @@ from daecore.server.corpus_mutation import CorpusMutation
 from daecore.server.native_sync import NativeSync
 from daecore.server.watch_queues import WatchQueues
 
+# Native-memory size refusals the health snapshot names; the rest are counted.
+_SKIPPED_SHOWN = 20
+
 
 class WatcherService:
     """Own event admission, both queues, observer workers, and shutdown."""
@@ -336,6 +339,7 @@ class WatcherService:
         # never-started watcher); they surface through `pauses`/`paused_scopes`.
         wildcard_pause = next((item for item in pauses if item.scope == '*'), None)
         queues = self._watch_queues.snapshot()
+        skipped = self._native_sync.skipped_items()
         try:
             from daecore.config import inspect_config_application
 
@@ -414,6 +418,10 @@ class WatcherService:
                 'watch_count': self._native_watcher_watch_count,
                 'requested_watch_count': self._native_watcher_requested_watch_count,
                 **_queue_fields(queues['native']),
+                # Items too large to mirror: a warning, never a fault or retry.
+                # Local probes read the health document whole, within 64 KiB.
+                'skipped': skipped[:_SKIPPED_SHOWN],
+                'skipped_count': len(skipped),
             },
             'configuration': configuration,
             'workspace_lifecycle': (

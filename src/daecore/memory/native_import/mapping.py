@@ -19,6 +19,7 @@ from daecore.memory.native_import.contracts import (
     NativeMemoryChunk,
     NativeMemoryFile,
     NativeMemorySource,
+    SkippedItem,
 )
 from daecore.memory.records.contracts import (
     ANNOTATIONS_KEY,
@@ -96,9 +97,9 @@ def _import_file(
     raw = _read_whole(item)
     written_at = _source_written_at(item)
     if raw is None:
-        report.skipped.append(
-            f'{item.path}: over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file'
-        )
+        report.skipped.append(SkippedItem(
+            item.path, f'over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file',
+        ))
         return set(), False
     if b'\0' in raw:
         report.errors.append(f'{item.path}: NUL bytes are not supported')
@@ -314,10 +315,11 @@ def _import_chunk(
     except (TypeError, ValueError) as exc:
         size = len(chunk.content.encode('utf-8')) if isinstance(chunk.content, str) else 0
         if size > MAX_MEMORY_CONTENT_BYTES:
-            report.skipped.append(
-                f'{item.path}: passage {chunk.index + 1} ({size} bytes) is over the '
-                f'{MAX_MEMORY_CONTENT_BYTES}-byte limit for one memory'
-            )
+            report.skipped.append(SkippedItem(
+                item.path,
+                f'passage {chunk.index + 1} ({size} bytes) is over the '
+                f'{MAX_MEMORY_CONTENT_BYTES}-byte limit for one memory',
+            ))
         else:
             report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
         return False

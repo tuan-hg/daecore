@@ -18,6 +18,7 @@ from daecore.memory.consent import (
     has_consent,
 )
 from daecore.memory.native_import import (
+    SkippedItem,
     discover_native_memory_sources,
     import_native_memory_sources,
     native_mirror_record_ids,
@@ -114,7 +115,8 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
         records = store.list_records(include_inactive=True)
     finally:
         store.close()
-    assert len(report.skipped) == 1 and 'passage 1' in report.skipped[0]
+    [skipped] = report.skipped
+    assert skipped.path == source_file.resolve() and skipped.reason.startswith('passage 1 ')
     assert report.records_withdrawn == 0
     assert [(record.id, record.is_current) for record in records] == [
         (prior.id, True)
@@ -162,7 +164,7 @@ def test_a_note_grown_past_the_file_limit_is_named_and_its_source_completes(tmp_
 
     report = import_native_memory_sources(_config(tmp_path), [source], classifier=None)
 
-    assert report.skipped == [f'{grown}: over the {limit}-byte limit for one file']
+    assert report.skipped == [SkippedItem(grown, f'over the {limit}-byte limit for one file')]
     assert report.errors == [] and report.records_imported == 1
     assert 0 < sum(consumed) <= limit + 1
     assert consent_state()[source.consent_key]['lifecycle'] == 'current'
