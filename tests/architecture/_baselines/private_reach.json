@@ -380,12 +380,8 @@
   "_attach_log_bridge",
   "_detach_log_bridge"
  ],
- "daecore.transfer.publish": [
-  "_rebuild_index"
- ],
  "daecore.transfer.receiver": [
   "_bind",
-  "_preflight",
   "_wire_refusal"
  ],
  "daecore.transfer.recovery": [

@@ -390,7 +390,8 @@ def test_engine_state_faults_become_typed_outcomes(monkeypatch, tmp_path) -> Non
     def _broken(*_args, **_kwargs):
         raise TransferError('staged chunks are not contiguous')
 
-    monkeypatch.setattr('daecore.transfer.receiver._preflight', _broken)
+    # Preflight's first step is the automatic maintenance recovery.
+    monkeypatch.setattr('daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery', _broken)
     monkeypatch.setattr('daecore.transfer.sender.read_receive_file', _broken)
     received = receive_continuity(
         None, receive_file=tmp_path / 'r.json', listen_host='127.0.0.1', listen_port=None,
@@ -406,7 +407,9 @@ def test_engine_state_faults_become_typed_outcomes(monkeypatch, tmp_path) -> Non
     def _unrecoverable(*_args, **_kwargs):
         raise TransferRecoveryRequired('rollback preserved')
 
-    monkeypatch.setattr('daecore.transfer.receiver._preflight', _unrecoverable)
+    monkeypatch.setattr(
+        'daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery', _unrecoverable,
+    )
     with pytest.raises(TransferRecoveryRequired):
         receive_continuity(
             None, receive_file=tmp_path / 'r.json', listen_host='127.0.0.1', listen_port=None,

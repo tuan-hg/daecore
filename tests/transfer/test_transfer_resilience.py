@@ -487,7 +487,7 @@ def test_a_failed_rollback_leaves_journaled_recovery_that_the_next_run_repairs(h
     ledger_before = homes.ledger_bytes(homes.destination)
     assert ledger_before is not None
 
-    def _explode(_config):
+    def _explode(*_args, **_kwargs):
         raise RuntimeError('index rebuild exploded')
 
     def _explode_rollback(*_args, **_kwargs):
@@ -497,7 +497,7 @@ def test_a_failed_rollback_leaves_journaled_recovery_that_the_next_run_repairs(h
     # strip the suite's control-plane isolation and point the second run at
     # the operator's real maintenance state.
     with pytest.MonkeyPatch.context() as patches:
-        patches.setattr(publish_module, '_rebuild_index', _explode)
+        patches.setattr('daecore.retrieval.rebuild.rebuild_index', _explode)
         patches.setattr(publish_module, 'restore_publication_targets', _explode_rollback)
         outcome, sent = homes.receive()
 
