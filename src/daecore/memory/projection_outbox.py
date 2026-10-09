@@ -532,6 +532,8 @@ class OutboxDrainer:
         return completed
 
     def _drain_query_withdrawals(self, *, limit: int) -> int:
+        from daecore.storage.index.generations import GenerationLeaseHeldError
+
         journal = self.withdrawal_journal
         consumer = self.withdraw_results
         if (
@@ -547,10 +549,13 @@ class OutboxDrainer:
             self._withdrawal_poll_at = (
                 time.monotonic() + _QUERY_WITHDRAWAL_POLL_SECONDS
             )
-            print(
-                f'daecore: query-withdrawal journal unavailable ({exc})',
-                file=sys.stderr,
-            )
+            # A publisher owns the generation briefly; the journal remains
+            # available once that lease ends. Keep the ordinary poll delay.
+            if not isinstance(exc, GenerationLeaseHeldError):
+                print(
+                    f'daecore: query-withdrawal journal unavailable ({exc})',
+                    file=sys.stderr,
+                )
             return 0
         for item in pending:
             try:
@@ -564,10 +569,11 @@ class OutboxDrainer:
                 self._withdrawal_poll_at = (
                     time.monotonic() + _QUERY_WITHDRAWAL_POLL_SECONDS
                 )
-                print(
-                    f'daecore: query-withdrawal cleanup deferred ({exc})',
-                    file=sys.stderr,
-                )
+                if not isinstance(exc, GenerationLeaseHeldError):
+                    print(
+                        f'daecore: query-withdrawal cleanup deferred ({exc})',
+                        file=sys.stderr,
+                    )
                 break
         if len(pending) < limit and time.monotonic() >= self._withdrawal_poll_at:
             self._withdrawal_poll_at = (

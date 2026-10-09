@@ -811,6 +811,64 @@ def test_idle_query_withdrawal_probe_is_rate_limited() -> None:
     assert journal.calls == 2
 
 
+@pytest.mark.parametrize('stage', ['pending', 'apply'])
+@pytest.mark.parametrize('contended', [True, False])
+def test_withdrawal_backpressure_retries_without_reporting_unavailability(monkeypatch, capsys, stage, contended):
+    from types import SimpleNamespace
+
+    from daecore.memory import projection_outbox
+    from daecore.storage.index.generations import GenerationLeaseHeldError
+
+    clock = [100.0]
+    monkeypatch.setattr(projection_outbox.time, 'monotonic', lambda: clock[0])
+    item = projection_outbox.QueryResultWithdrawal('test-withdrawal', (corp_ref('withdrawn'),))
+    calls, withdrawn = [], []
+
+    class Journal:
+        failed = False
+        done = False
+
+        def attempt(self, operation):
+            calls.append(operation)
+            if operation == stage and not self.failed:
+                self.failed = True
+                error = GenerationLeaseHeldError if contended else OSError
+                raise error('another owner is working' if contended else 'journal I/O failed')
+
+        def pending(self, *, limit):
+            self.attempt('pending')
+            return [] if self.done else [item]
+
+        def apply(self, pending, consumer):
+            self.attempt('apply')
+            consumer(pending.result_ids)
+            self.done = True
+            return True
+
+    journal = Journal()
+    drainer = projection_outbox.OutboxDrainer(
+        SimpleNamespace(pending_projection=lambda **_kw: []),
+        project=lambda _record: pytest.fail('no record projection is owed'),
+        remove=lambda _id: pytest.fail('no record removal is owed'),
+        withdrawal_journal=journal, withdraw_results=withdrawn.append,
+    )
+    assert drainer.drain_once() == 0
+    assert not journal.done and not withdrawn
+    message = capsys.readouterr().err
+    if contended:
+        assert message == ''
+    else:
+        expected = 'journal unavailable' if stage == 'pending' else 'cleanup deferred'
+        assert expected in message and 'journal I/O failed' in message
+    first_calls = list(calls)
+    clock[0] += 2.9
+    assert drainer.drain_once() == 0
+    assert calls == first_calls
+    clock[0] += 0.1
+    assert drainer.drain_once() == 1
+    assert withdrawn == [item.result_ids] and journal.done
+
+
 
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')
