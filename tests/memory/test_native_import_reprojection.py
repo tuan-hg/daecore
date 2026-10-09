@@ -40,6 +40,8 @@ def mirror(tmp_path, monkeypatch):
     persist_native_discovery(sources, complete_scan=True)
     cfg = _config(tmp_path)
     monkeypatch.setattr('daecore.config.load_config', lambda: cfg)
+    # Bound now: tests replace the owner's importer under connect, not this mirror's sync.
+    importer = ni.import_native_memory_sources
     entry = next(iter(memory_consent.consent_state().values()))
     with closing(MemoryStore(cfg)) as store, closing(connections.open_db(tmp_path / 'index.db')) as index:
         chunk_projection.init_schema(index, embed_dim=8)
@@ -53,7 +55,7 @@ def mirror(tmp_path, monkeypatch):
             index.commit()
 
         def sync(selected=None, **kwargs):
-            return ni.import_native_memory_sources(cfg, sources if selected is None else selected,
+            return importer(cfg, sources if selected is None else selected,
                                                    store=store, classifier=kwargs.pop('classifier', None), **kwargs)
 
         yield SimpleNamespace(store=store, index=index, sources=sources, sync=sync,
@@ -77,7 +79,7 @@ def _seed_current(mirror):
 
 def _disconnect_before_cleanup(mirror, monkeypatch):
     with monkeypatch.context() as failed:
-        failed.setattr(sc, '_delete_mirror', Mock(side_effect=OSError('mirror cleanup interrupted')))
+        failed.setattr(ni, 'remove_native_mirror', Mock(side_effect=OSError('mirror cleanup interrupted')))
         result = sc.apply_disconnect(sc.plan_disconnect(mirror.source_ref))
     assert not result.reconciled and result.lifecycle == 'disconnecting'
     excluded = project_memory_records(
@@ -91,7 +93,7 @@ def _disconnect_before_cleanup(mirror, monkeypatch):
 def _start_pending_reconnect(mirror, monkeypatch):
     _disconnect_before_cleanup(mirror, monkeypatch)
     with monkeypatch.context() as failed:
-        failed.setattr(sc, '_import_sources', Mock(side_effect=OSError('import interrupted')))
+        failed.setattr(ni, 'import_native_memory_sources', Mock(side_effect=OSError('import interrupted')))
         result = sc.apply_connect(sc.plan_connect(mirror.source_ref))
     assert not result.reconciled and result.lifecycle == 'pending'
 
@@ -122,12 +124,12 @@ def test_reconnect_restores_unchanged_imports_through_outbox(mirror, monkeypatch
     classifier = SimpleNamespace(classify=Mock())
     reports = []
 
-    def import_without_model(sources):
+    def import_without_model(_config, sources):
         report = mirror.sync(sources, classifier=classifier)
         reports.append(report)
         return report
 
-    monkeypatch.setattr(sc, '_import_sources', import_without_model)
+    monkeypatch.setattr(ni, 'import_native_memory_sources', import_without_model)
     result = sc.apply_connect(sc.plan_connect(mirror.source_ref))
     assert result.reconciled and result.lifecycle == 'current'
     assert reports[0].skipped_unchanged == 2 and reports[0].changed_records == 0
@@ -200,7 +202,7 @@ def test_enqueue_failure_keeps_pending_intent_for_retry(mirror, monkeypatch):
     assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'pending'
     assert not mirror.store.backend.pending_projection()
     assert _canonical(mirror) == before
-    monkeypatch.setattr(sc, '_import_sources', lambda sources: mirror.sync(sources))
+    monkeypatch.setattr(ni, 'import_native_memory_sources', lambda _config, sources: mirror.sync(sources))
     assert sc.apply_connect(sc.plan_connect(mirror.source_ref)).reconciled
     assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'current'
     assert mirror.drainer.drain_once() == 2

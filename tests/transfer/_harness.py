@@ -47,6 +47,8 @@ NATIVE_CONTENT = 'A native note that becomes owned memory on the new device.'
 CODEX_CONSENT_KEY = 'imported:codex'
 CLAUDE_CONSENT_KEY = 'imported:claude-code:C--source-workspace'
 CLAUDE_CONTENT = 'Use Decimal for money; a workspace-scoped native note.'
+# Connect's mirror import; the harness imports without loading a classifier.
+_NATIVE_IMPORT = 'daecore.memory.native_import.import_native_memory_sources'
 
 
 def free_port() -> int:
@@ -220,7 +222,6 @@ class TransferHomes:
 
     def _import_codex_source(self, native_files: dict[str, str] | None = None) -> list[str]:
         """Connect and mirror one Codex memory directory through the real path."""
-        from daecore.config import load_config
         from daecore.memory.native_import import (
             import_native_memory_sources,
         )
@@ -235,10 +236,10 @@ class TransferHomes:
         persist_native_discovery([source], complete_scan=True)
         plan = plan_connect('codex')
 
-        def _import(sources):
-            return import_native_memory_sources(load_config(), sources, classifier=None)
+        def _import(config, sources):
+            return import_native_memory_sources(config, sources, classifier=None)
 
-        with canonical_mutation(), mock.patch('daecore.sync.consent._import_sources', side_effect=_import):
+        with canonical_mutation(), mock.patch(_NATIVE_IMPORT, side_effect=_import):
             outcome = apply_connect(plan)
         assert outcome.reconciled is True, outcome
         assert outcome.lifecycle == 'current', outcome
@@ -246,7 +247,6 @@ class TransferHomes:
 
     def add_claude_family(self) -> dict[str, Any]:
         """Connect one workspace-scoped Claude family on the source through the real path."""
-        from daecore.config import load_config
         from daecore.memory.native_import import import_native_memory_sources
         from daecore.sync.consent import apply_connect, plan_connect
         from daecore.sync.discovery import persist_native_discovery
@@ -279,10 +279,10 @@ class TransferHomes:
             ref = next(row.source_ref for row in rows if row.consent_key == CLAUDE_CONSENT_KEY)
             plan = plan_connect(ref)
 
-            def _import(sources):
-                return import_native_memory_sources(load_config(), sources, classifier=None)
+            def _import(config, sources):
+                return import_native_memory_sources(config, sources, classifier=None)
 
-            with canonical_mutation(), mock.patch('daecore.sync.consent._import_sources', side_effect=_import):
+            with canonical_mutation(), mock.patch(_NATIVE_IMPORT, side_effect=_import):
                 outcome = apply_connect(plan)
             assert outcome.reconciled is True, outcome
             assert outcome.lifecycle == 'current', outcome
@@ -295,7 +295,6 @@ class TransferHomes:
 
     def connect_local_claude_on_destination(self) -> Any:
         """Consent an independent destination-native Claude source."""
-        from daecore.config import load_config
         from daecore.memory.native_import import import_native_memory_sources
         from daecore.sync.consent import apply_connect, plan_connect
         from daecore.sync.discovery import persist_native_discovery
@@ -320,10 +319,10 @@ class TransferHomes:
             ref = next(row.source_ref for row in rows if row.consent_key == destination_key)
             plan = plan_connect(ref)
 
-            def _import(sources):
-                return import_native_memory_sources(load_config(), sources, classifier=None)
+            def _import(config, sources):
+                return import_native_memory_sources(config, sources, classifier=None)
 
-            with canonical_mutation(), mock.patch('daecore.sync.consent._import_sources', side_effect=_import):
+            with canonical_mutation(), mock.patch(_NATIVE_IMPORT, side_effect=_import):
                 return apply_connect(plan)
 
     def _imported_ids_in(self, home: Path, user: str) -> list[str]:
@@ -335,7 +334,6 @@ class TransferHomes:
 
     def connect_local_codex_on_destination(self, *, native_files: dict[str, str] | None = None) -> Any:
         """Consent an independent destination-native Codex source."""
-        from daecore.config import load_config
         from daecore.memory.native_import import import_native_memory_sources
         from daecore.sync.consent import apply_connect, plan_connect
         from daecore.sync.discovery import persist_native_discovery
@@ -351,16 +349,15 @@ class TransferHomes:
             persist_native_discovery([source], complete_scan=True)
             plan = plan_connect('codex')
 
-            def _import(sources):
-                return import_native_memory_sources(load_config(), sources, classifier=None)
+            def _import(config, sources):
+                return import_native_memory_sources(config, sources, classifier=None)
 
-            with canonical_mutation(), mock.patch('daecore.sync.consent._import_sources', side_effect=_import):
+            with canonical_mutation(), mock.patch(_NATIVE_IMPORT, side_effect=_import):
                 return apply_connect(plan)
 
     def seed_destination_disconnected_consent(self) -> None:
         """Write one real current-schema revoked source without creating a mirror."""
-        from daecore.memory.consent import save_consent_entries
-        from daecore.sync.consent import _next_consent_entry, plan_connect
+        from daecore.sync.consent import apply_disconnect, grant_install_sources, plan_disconnect
         from daecore.sync.discovery import persist_native_discovery
 
         memories = self.destination_codex_root / 'memories'
@@ -375,15 +372,14 @@ class TransferHomes:
                 [source],
                 complete_scan=True,
             )
-            plan = plan_connect('codex')
-            entry = _next_consent_entry(
-                plan,
-                previous={},
-                enabled=False,
-                lifecycle='disconnected',
-                imported_count=0,
-            )
-            save_consent_entries({plan.consent_key: entry})
+            grant_install_sources([source])
+            # Revoke through the public disconnect. No mirror was ever built, so
+            # its owner's inventory is empty and removal never opens a store.
+            with mock.patch(
+                'daecore.memory.native_import.native_mirror_record_ids', return_value=(),
+            ), mock.patch('daecore.memory.native_import.remove_native_mirror'):
+                outcome = apply_disconnect(plan_disconnect('codex'))
+            assert outcome.reconciled and outcome.lifecycle == 'disconnected', outcome
 
     def destination_record_ids(
         self,

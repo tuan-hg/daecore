@@ -15,37 +15,73 @@ from daecore.sync.snapshot import (
     LIFECYCLE_UNKNOWN,
     SourceRecord,
     SourceSnapshot,
-    _native_consent_record,
-    _native_discovered_record,
-    _watcher_pending_unknown,
-    _workspace_record,
+    load_source_snapshot,
 )
 
 
-def _consent_record(
+def _snapshot(*, consent=(), discovery=(), workspaces=(), watcher=None, daemon_alive=True):
+    """The real snapshot over faked owners: policy, daemon, registry, consent and discovery."""
+    with (
+        patch(
+            'daecore.sync.snapshot.read_sync_policy',
+            return_value=SyncPolicy(automatic=True, source='default'),
+        ),
+        patch(
+            'daecore.daemon.status.build_snapshot',
+            return_value={'alive': daemon_alive, 'live_updates': watcher or {}},
+        ),
+        patch(
+            'daecore.workspace.registry.load_registry',
+            return_value=SimpleNamespace(workspaces=tuple(workspaces)),
+        ),
+        patch(
+            'daecore.memory.consent.consent_state',
+            return_value={entry['consent_key']: entry for entry in consent},
+        ),
+        patch('daecore.sync.snapshot.read_native_discovery', return_value=tuple(discovery)),
+    ):
+        return load_source_snapshot()
+
+
+def _codex_consent(**fields):
+    return {
+        'consent_key': 'imported:codex',
+        'source_id': 'src_test',
+        'source_ref': 'codex',
+        'kind': 'codex',
+        'enabled': True,
+        'lifecycle': LIFECYCLE_CURRENT,
+        # A known count leaves pending-work evidence to the watcher alone.
+        'imported_count': 1,
+        **fields,
+    }
+
+
+def _consent_snapshot(
     watcher_state: str,
     *,
     readable: bool = True,
     daemon_alive: bool = True,
 ):
-    return _native_consent_record(
-        {
-            'source_id': 'src_test',
-            'source_ref': 'codex',
-            'kind': 'codex',
-            'enabled': True,
-            'lifecycle': LIFECYCLE_CURRENT,
-        },
-        discovered=SimpleNamespace(
-            readable=readable,
-            scan_complete=True,
-            paths=('C:/native/codex',),
-        ),
-        names={},
-        policy=SyncPolicy(automatic=True, source='default'),
-        daemon_alive=daemon_alive,
-        watcher={'native_memory': {'state': watcher_state}},
+    discovered = SimpleNamespace(
+        consent_key='imported:codex',
+        source_id='src_test',
+        source_ref='codex',
+        readable=readable,
+        scan_complete=True,
+        paths=('C:/native/codex',),
     )
+    return _snapshot(
+        consent=[_codex_consent()],
+        discovery=[discovered],
+        watcher={'native_memory': {'state': watcher_state}},
+        daemon_alive=daemon_alive,
+    )
+
+
+def _consent_record(watcher_state: str, **kwargs):
+    (record,) = _consent_snapshot(watcher_state, **kwargs).sources
+    return record
 
 
 @pytest.mark.parametrize(
@@ -60,25 +96,12 @@ def test_every_nonactive_watcher_state_is_actionable(watcher_state):
 
 
 def test_stopped_demand_start_daemon_is_not_a_watcher_fault():
-    record = _consent_record('not_running', daemon_alive=False)
+    snapshot = _consent_snapshot('not_running', daemon_alive=False)
+    (record,) = snapshot.sources
 
     assert record.lifecycle == LIFECYCLE_CURRENT
     assert record.repair is None
-    watcher = {'native_memory': {'state': 'not_running'}}
-    assert _watcher_pending_unknown(
-        watcher,
-        (record,),
-        daemon_alive=False,
-    ) is True
-    snapshot = SourceSnapshot(
-        policy=SyncPolicy(automatic=True, source='default'),
-        policy_readable=True,
-        daemon_alive=False,
-        watcher=watcher,
-        sources=(record,),
-        pending_unknown=True,
-        generated_at='2026-08-30T00:00:00Z',
-    )
+    assert snapshot.pending_unknown is True
     assert snapshot.status_posture() == 'ok'
 
 
@@ -150,20 +173,10 @@ def test_source_unavailability_is_not_hidden_by_a_stopped_watcher():
 
 
 def test_intentionally_disconnected_source_has_no_reconnect_hint():
-    record = _native_consent_record(
-        {
-            'source_id': 'src_test',
-            'source_ref': 'codex',
-            'kind': 'codex',
-            'enabled': False,
-            'lifecycle': 'disconnected',
-        },
-        discovered=None,
-        names={},
-        policy=SyncPolicy(automatic=True, source='default'),
-        daemon_alive=True,
+    (record,) = _snapshot(
+        consent=[_codex_consent(enabled=False, lifecycle='disconnected')],
         watcher={'native_memory': {'state': 'active'}},
-    )
+    ).sources
 
     assert record.lifecycle == 'disconnected'
     assert record.repair is None
@@ -325,17 +338,18 @@ def test_status_lists_newly_detected_source_with_copyable_connect_action(
 
 def test_unreadable_unconnected_source_is_informational_not_drift(capsys):
     source_ref = 'claude:workspace@abcd1234'
-    record = _native_discovered_record(
-        SimpleNamespace(
+    (record,) = _snapshot(
+        discovery=[SimpleNamespace(
+            consent_key='imported:claude-code:ws-test',
             source_id='src_test',
             source_ref=source_ref,
             kind='claude-code',
             workspace_id='ws-test',
             readable=False,
             paths=('C:/native/claude',),
-        ),
-        names={'ws-test': 'workspace'},
-    )
+        )],
+        watcher={'native_memory': {'state': 'active'}},
+    ).sources
     snapshot = SourceSnapshot(
         policy=SyncPolicy(automatic=True, source='default'),
         policy_readable=True,
@@ -371,12 +385,7 @@ def test_missing_workspace_root_is_reported_without_a_recursive_scan(tmp_path):
         root_path=str(tmp_path / 'missing'),
         disabled=False,
     )
-    record = _workspace_record(
-        entry,
-        policy=SyncPolicy(automatic=True, source='default'),
-        daemon_alive=True,
-        watcher={'corpus': {'state': 'active'}},
-    )
+    (record,) = _snapshot(workspaces=[entry], watcher={'corpus': {'state': 'active'}}).sources
     snapshot = SourceSnapshot(
         policy=SyncPolicy(automatic=True, source='default'),
         policy_readable=True,

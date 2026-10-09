@@ -318,13 +318,13 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
             index_projection.project_record(conn, record, [0.25] * 3)
             conn.commit()
     assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 1}
-    with (patch('daecore.sync.consent._mirror_record_ids', return_value=()),
-          patch('daecore.sync.consent._delete_mirror')):
+    with (patch('daecore.memory.native_import.native_mirror_record_ids', return_value=()),
+          patch('daecore.memory.native_import.remove_native_mirror')):
         assert apply_disconnect(plan_disconnect('codex')).reconciled
     present = surfaces()[0]['citations']
     mirror(False)
     assert present == surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 0}
-    with patch('daecore.sync.consent._live_sources', return_value=[source]):
+    with patch('daecore.memory.native_import.refresh_native_memory_source', return_value=source):
         apply_connect(plan_connect('codex'))
     # Reconnected before its mirror is rebuilt: the citation is the reader's again, and gone.
     assert surfaces()[0]['citations'] == {'stale_for_30_days': 1, 'checked': 1}

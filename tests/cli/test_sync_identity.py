@@ -58,9 +58,15 @@ def test_native_source_refs_are_copyable():
     assert 'C--work' not in unregistered
 
 
-def test_posix_workspace_name_with_backslash_remains_a_callable_source_ref():
-    from daecore.sync.consent import _reject_non_ref
+def test_posix_workspace_name_with_backslash_remains_a_callable_source_ref(tmp_path, monkeypatch):
+    from daecore.memory.consent import SourceConsentError
+    from daecore.sync.consent import plan_connect
 
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry',
+        lambda: SimpleNamespace(workspaces=()),
+    )
     workspace_id = 'ws-zveyj3fxan6cedtwkp4ppksmay'
     source_ref = mint_native_source_ref(
         kind='claude-code',
@@ -70,7 +76,10 @@ def test_posix_workspace_name_with_backslash_remains_a_callable_source_ref():
         workspace_id=workspace_id,
     )
 
-    _reject_non_ref(source_ref)
+    # Connect takes it as a reference: it is refused only as an unknown source.
+    with pytest.raises(SourceConsentError) as refusal:
+        plan_connect(source_ref)
+    assert 'never a path' not in str(refusal.value)
     assert source_ref == r'claude:service\v2@zveyj3fx'
 
 
@@ -118,9 +127,8 @@ def test_snapshot_keeps_healthy_rows_when_two_persisted_refs_collide(
         lambda: SyncPolicy(automatic=False, source='operator'),
     )
     monkeypatch.setattr(
-        snapshot,
-        '_bounded_watcher_evidence',
-        lambda: (False, {}),
+        'daecore.daemon.status.build_snapshot',
+        lambda: {'alive': False, 'live_updates': {}},
     )
     monkeypatch.setattr(
         'daecore.workspace.registry.load_registry',

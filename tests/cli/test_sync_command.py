@@ -445,12 +445,12 @@ def test_unknown_source_connect_fails_without_writing(tmp_path, monkeypatch):
         patch('daecore.workspace.registry.load_registry', return_value=SimpleNamespace(workspaces=())),
         patch('daecore.memory.consent.consent_state', return_value={}),
         patch('daecore.sync.discovery.read_native_discovery', return_value=()),
-        patch('daecore.sync.consent._write_consent') as write_consent,
+        patch('daecore.memory.consent.save_consent_entries') as save_consent,
     ):
         rc = cmd_sync(_args(action='connect', source_ref='missing-source', yes=True))
 
     assert rc == exit_codes.FAILED
-    write_consent.assert_not_called()
+    save_consent.assert_not_called()
 
 
 def test_connect_rejects_paths_and_internal_keys(tmp_path, monkeypatch):

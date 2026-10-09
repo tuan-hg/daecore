@@ -386,23 +386,6 @@
  "daecore.storage.janitor": [
   "_is_hard_excluded"
  ],
- "daecore.sync.consent": [
-  "_delete_mirror",
-  "_import_sources",
-  "_live_sources",
-  "_mirror_record_ids",
-  "_next_consent_entry",
-  "_reject_non_ref",
-  "_write_consent"
- ],
- "daecore.sync.snapshot": [
-  "_bounded_watcher_evidence",
-  "_collect_records",
-  "_native_consent_record",
-  "_native_discovered_record",
-  "_watcher_pending_unknown",
-  "_workspace_record"
- ],
  "daecore.term": [
   "_LiveLogBridge",
   "_acquire_live",

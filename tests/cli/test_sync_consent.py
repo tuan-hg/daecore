@@ -4,6 +4,7 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextlib import contextmanager
 from contextvars import copy_context
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -24,6 +25,10 @@ from daecore.sync.consent import (
     plan_connect,
     plan_disconnect,
 )
+
+# The native-mirror owner's inventory and removal, which disconnect reads and calls.
+_MIRROR_IDS = 'daecore.memory.native_import.native_mirror_record_ids'
+_REMOVE_MIRROR = 'daecore.memory.native_import.remove_native_mirror'
 
 
 def _source(tmp_path):
@@ -48,6 +53,10 @@ def _wire_home(tmp_path, monkeypatch):
         'daecore.workspace.registry.load_registry',
         lambda: SimpleNamespace(workspaces=()),
     )
+    # Mirror inventory and removal receive the loaded configuration; the
+    # mirror owner is faked per test, so any configuration object will do.
+    config = SimpleNamespace()
+    monkeypatch.setattr('daecore.config.load_config', lambda: config)
     return home
 
 
@@ -59,18 +68,18 @@ def test_disconnect_revokes_before_cleanup_and_stays_revoked_on_failure(
     source = _source(tmp_path)
     grant_install_sources([source])
 
-    with patch('daecore.sync.consent._mirror_record_ids', return_value=('imp_a',)):
+    with patch(_MIRROR_IDS, return_value=('imp_a',)):
         plan = plan_disconnect('codex')
 
-    def fail_after_revocation(_plan):
+    def fail_after_revocation(*_args):
         entry = consent_state()['imported:codex']
         assert entry['enabled'] is False
         assert entry['lifecycle'] == 'disconnecting'
         raise OSError('injected cleanup failure')
 
     with (
-        patch('daecore.sync.consent._mirror_record_ids', return_value=('imp_a',)),
-        patch('daecore.sync.consent._delete_mirror', side_effect=fail_after_revocation),
+        patch(_MIRROR_IDS, return_value=('imp_a',)),
+        patch(_REMOVE_MIRROR, side_effect=fail_after_revocation),
     ):
         outcome = apply_disconnect(plan)
 
@@ -86,11 +95,11 @@ def test_disconnect_completes_and_repeat_is_a_noop(tmp_path, monkeypatch):
     source = _source(tmp_path)
     grant_install_sources([source])
 
-    with patch('daecore.sync.consent._mirror_record_ids', return_value=('imp_a',)):
+    with patch(_MIRROR_IDS, return_value=('imp_a',)):
         first_plan = plan_disconnect('codex')
     with (
-        patch('daecore.sync.consent._mirror_record_ids', return_value=('imp_a',)),
-        patch('daecore.sync.consent._delete_mirror') as cleanup,
+        patch(_MIRROR_IDS, return_value=('imp_a',)),
+        patch(_REMOVE_MIRROR) as cleanup,
     ):
         first = apply_disconnect(first_plan)
 
@@ -100,11 +109,11 @@ def test_disconnect_completes_and_repeat_is_a_noop(tmp_path, monkeypatch):
     assert entry['enabled'] is False
     assert entry['lifecycle'] == 'disconnected'
 
-    with patch('daecore.sync.consent._mirror_record_ids', return_value=()):
+    with patch(_MIRROR_IDS, return_value=()):
         repeat_plan = plan_disconnect('codex')
     with (
-        patch('daecore.sync.consent._mirror_record_ids', return_value=()),
-        patch('daecore.sync.consent._delete_mirror') as repeat_cleanup,
+        patch(_MIRROR_IDS, return_value=()),
+        patch(_REMOVE_MIRROR) as repeat_cleanup,
     ):
         repeat = apply_disconnect(repeat_plan)
 
@@ -121,17 +130,17 @@ def test_disconnected_source_with_restored_residue_can_resume_cleanup(
     source = _source(tmp_path)
     grant_install_sources([source])
     with (
-        patch('daecore.sync.consent._mirror_record_ids', return_value=()),
-        patch('daecore.sync.consent._delete_mirror'),
+        patch(_MIRROR_IDS, return_value=()),
+        patch(_REMOVE_MIRROR),
     ):
         assert apply_disconnect(plan_disconnect('codex')).reconciled is True
 
     with (
         patch(
-            'daecore.sync.consent._mirror_record_ids',
+            _MIRROR_IDS,
             return_value=('imp_restored',),
         ),
-        patch('daecore.sync.consent._delete_mirror') as delete_mirror,
+        patch(_REMOVE_MIRROR) as delete_mirror,
     ):
         outcome = apply_disconnect(plan_disconnect('codex'))
 
@@ -145,28 +154,26 @@ def test_disconnect_reports_partial_when_final_status_write_fails(
     tmp_path,
     monkeypatch,
 ):
-    import daecore.sync.consent as consent_module
-
     _wire_home(tmp_path, monkeypatch)
     source = _source(tmp_path)
     grant_install_sources([source])
-    with patch('daecore.sync.consent._mirror_record_ids', return_value=('imp_a',)):
+    with patch(_MIRROR_IDS, return_value=('imp_a',)):
         plan = plan_disconnect('codex')
 
-    real_write = consent_module._write_consent
+    real_save = memory_consent.save_consent_entries
     calls = 0
 
     def fail_final_write(*args, **kwargs):
         nonlocal calls
         calls += 1
         if calls == 2:
-            raise SourceConsentError('injected final write failure')
-        return real_write(*args, **kwargs)
+            raise OSError('injected final write failure')
+        return real_save(*args, **kwargs)
 
     with (
-        patch('daecore.sync.consent._mirror_record_ids', return_value=('imp_a',)),
-        patch('daecore.sync.consent._delete_mirror'),
-        patch('daecore.sync.consent._write_consent', side_effect=fail_final_write),
+        patch(_MIRROR_IDS, return_value=('imp_a',)),
+        patch(_REMOVE_MIRROR),
+        patch.object(memory_consent, 'save_consent_entries', side_effect=fail_final_write),
     ):
         outcome = apply_disconnect(plan)
 
@@ -221,13 +228,13 @@ def test_disconnect_refuses_a_stale_approved_consent_state(tmp_path, monkeypatch
     _wire_home(tmp_path, monkeypatch)
     source = _source(tmp_path)
     grant_install_sources([source])
-    with patch('daecore.sync.consent._mirror_record_ids', return_value=('imp_a',)):
+    with patch(_MIRROR_IDS, return_value=('imp_a',)):
         stale_plan = plan_disconnect('codex')
 
     assert record_import_complete([source], imported_count=0) is True
 
     with (
-        patch('daecore.sync.consent._mirror_record_ids', return_value=('imp_a',)),
+        patch(_MIRROR_IDS, return_value=('imp_a',)),
         pytest.raises(SourceConsentError, match='changed after the plan'),
     ):
         apply_disconnect(stale_plan)
@@ -247,7 +254,7 @@ def test_connect_refuses_when_consent_changes_after_the_displayed_plan(
     plan = plan_connect('codex')
     grant_install_sources([source])
 
-    with patch('daecore.sync.consent._live_sources', return_value=[source]):
+    with patch('daecore.memory.native_import.refresh_native_memory_source', return_value=source):
         with pytest.raises(SourceConsentError, match='changed after the plan'):
             apply_connect(plan)
 
@@ -270,12 +277,9 @@ def test_connect_refuses_when_the_displayed_file_set_changes(
         'A source file appeared after approval.',
         encoding='utf-8',
     )
-    with (
-        patch('daecore.sync.consent._write_consent') as write_consent,
-        pytest.raises(SourceConsentError, match='changed after the plan'),
-    ):
+    with pytest.raises(SourceConsentError, match='changed after the plan'):
         apply_connect(plan)
-    write_consent.assert_not_called()
+    assert consent_state() == {}
 
 
 @pytest.mark.parametrize('first_writer', ['discovery', 'consent'])
@@ -341,7 +345,6 @@ def test_connect_completes_a_real_import_under_the_nested_source_lock(
 ):
     from daecore.memory.native_import import import_native_memory_sources
     from daecore.memory.store import MemoryStore
-    from daecore.sync import consent
     from daecore.sync.discovery import persist_native_discovery, read_native_discovery
     from tests._helpers.native_import import _config
 
@@ -358,26 +361,36 @@ def test_connect_completes_a_real_import_under_the_nested_source_lock(
     plan = plan_connect('codex')
     config = _config(tmp_path)
 
-    def import_real(sources):
+    def import_real(_config, sources):
         return import_native_memory_sources(
             config,
             sources,
             classifier=None,
         )
 
-    with patch('daecore.sync.consent._import_sources', side_effect=import_real):
+    with patch(
+        'daecore.memory.native_import.import_native_memory_sources',
+        side_effect=import_real,
+    ):
         if rediscovered_before_write:
-            write_consent = consent._write_consent
+            real_guard = memory_consent.consent_write_guard
+            rediscovered = False
 
-            def rediscover_then_write(*args, **kwargs):
+            @contextmanager
+            def rediscover_then_guard(*args, **kwargs):
                 # Another discovery completes after connect's preflight, but
-                # before it can acquire the consent publication lock.
-                persist_native_discovery([], complete_scan=True)
-                (fresh,) = persist_native_discovery([source], complete_scan=True)
-                assert fresh.source_id != plan.source_id
-                return write_consent(*args, **kwargs)
+                # before it can acquire the consent publication lock. Discovery's
+                # own writer takes that lock too, so only the first entry injects.
+                nonlocal rediscovered
+                if not rediscovered:
+                    rediscovered = True
+                    persist_native_discovery([], complete_scan=True)
+                    (fresh,) = persist_native_discovery([source], complete_scan=True)
+                    assert fresh.source_id != plan.source_id
+                with real_guard(*args, **kwargs):
+                    yield
 
-            with patch.object(consent, '_write_consent', side_effect=rediscover_then_write):
+            with patch.object(memory_consent, 'consent_write_guard', rediscover_then_guard):
                 with pytest.raises(SourceConsentError, match='changed after the plan'):
                     apply_connect(plan)
             assert consent_state() == {}
@@ -409,7 +422,7 @@ def test_disconnect_waits_for_an_inflight_source_transition_then_revalidates(
     source = _source(tmp_path)
     grant_install_sources([source])
     assert record_import_complete([source], imported_count=0) is True
-    with patch('daecore.sync.consent._mirror_record_ids', return_value=()):
+    with patch(_MIRROR_IDS, return_value=()):
         plan = plan_disconnect('codex')
 
     transition_entered = threading.Event()
@@ -427,8 +440,8 @@ def test_disconnect_waits_for_an_inflight_source_transition_then_revalidates(
         return apply_disconnect(plan)
 
     with (
-        patch('daecore.sync.consent._mirror_record_ids', return_value=()),
-        patch('daecore.sync.consent._delete_mirror') as delete_mirror,
+        patch(_MIRROR_IDS, return_value=()),
+        patch(_REMOVE_MIRROR) as delete_mirror,
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
         advancing = pool.submit(copy_context().run, advance_source)
@@ -506,7 +519,7 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
         discovery_path,
         persist_native_discovery,
     )
-    from daecore.sync.snapshot import LIFECYCLE_INVALID, _collect_records
+    from daecore.sync.snapshot import LIFECYCLE_INVALID, load_source_snapshot
     from daecore.workspace.identity import mint_workspace_source_ref
 
     _wire_home(tmp_path, monkeypatch)
@@ -541,12 +554,22 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
         lambda: SimpleNamespace(workspaces=(workspace,)),
     )
 
-    records = _collect_records(
-        policy=SyncPolicy(automatic=False, source='operator'),
-        daemon_alive=False,
-        watcher={},
-    )
-    native = next(record for record in records if record.kind == 'native')
+    def snapshot_records():
+        with (
+            patch(
+                'daecore.sync.snapshot.read_sync_policy',
+                return_value=SyncPolicy(automatic=False, source='operator'),
+            ),
+            patch(
+                'daecore.daemon.status.build_snapshot',
+                return_value={'alive': False, 'live_updates': {}},
+            ),
+        ):
+            snapshot = load_source_snapshot()
+        assert snapshot.error is None
+        return snapshot.sources
+
+    native = next(record for record in snapshot_records() if record.kind == 'native')
     assert native.lifecycle == LIFECYCLE_PENDING
     assert native.source_ref == old_ref
     assert native.source_id == consent_state()[source.consent_key]['source_id']
@@ -556,10 +579,7 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
     payload = json.loads(discovery_path().read_text(encoding='utf-8'))
     payload['sources'][0]['source_id'] = 'src_' + '0' * 32
     discovery_path().write_text(json.dumps(payload), encoding='utf-8')
-    records = _collect_records(
-        policy=SyncPolicy(automatic=False, source='operator'), daemon_alive=False, watcher={},
-    )
-    native = next(record for record in records if record.kind == 'native')
+    native = next(record for record in snapshot_records() if record.kind == 'native')
     assert native.lifecycle == LIFECYCLE_INVALID
     assert native.repair == 'daecore doctor --deep'
     with pytest.raises(SourceConsentError, match='conflicting persisted identities'):
