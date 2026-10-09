@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from daecore.observability import mcp_connections
 
@@ -132,18 +133,23 @@ def test_opening_connection_prunes_existing_dead_rows(monkeypatch, tmp_path):
 def test_concurrent_connection_updates_do_not_lose_state(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(mcp_connections, '_pid_alive', lambda _pid: True)
-    original_read = mcp_connections._read_json
+    real_read_text = Path.read_text
     rendezvous = threading.Barrier(2)
 
-    def _synchronised_read(path):
-        state = original_read(path)
+    def synchronised_read(self, *args, **kwargs):
+        # Both writers read the state file (absent at first), then meet before
+        # either can write, so an unguarded read/modify/write would lose one.
+        if self != mcp_connections.state_path():
+            return real_read_text(self, *args, **kwargs)
         try:
-            rendezvous.wait(timeout=0.2)
-        except threading.BrokenBarrierError:
-            pass
-        return state
+            return real_read_text(self, *args, **kwargs)
+        finally:
+            try:
+                rendezvous.wait(timeout=0.2)
+            except threading.BrokenBarrierError:
+                pass
 
-    monkeypatch.setattr(mcp_connections, '_read_json', _synchronised_read)
+    monkeypatch.setattr(Path, 'read_text', synchronised_read)
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [
             pool.submit(

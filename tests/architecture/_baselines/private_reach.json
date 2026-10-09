@@ -247,19 +247,8 @@
   "_handle_worker_request",
   "_worker_main"
  ],
- "daecore.observability.event_log": [
-  "_daecore_home"
- ],
  "daecore.observability.mcp_connections": [
-  "_pid_alive",
-  "_read_json"
- ],
- "daecore.observability.query_log": [
-  "_build_entry",
-  "_chunk_summary"
- ],
- "daecore.observability.rolling": [
-  "_percentile"
+  "_pid_alive"
  ],
  "daecore.operations.recovery": [
   "_adapter_for"

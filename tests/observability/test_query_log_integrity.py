@@ -34,10 +34,21 @@ def _result(chunk_id: str, *, shown: str | None = None) -> dict:
     return row
 
 
-def test_chunk_count_excludes_computed_only_candidates() -> None:
-    from daecore.observability.query_log import _build_entry
+def _logged(tmp_path, monkeypatch, **fields) -> dict:
+    """Write one recall through the public writer and read back its stored entry."""
+    from daecore.observability import query_log
 
-    entry = _build_entry(
+    _pin_key()
+    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
+    assert query_log.append_recall(**fields)
+    (entry,), _total = query_log.read_entries()
+    return entry
+
+
+def test_chunk_count_excludes_computed_only_candidates(tmp_path, monkeypatch) -> None:
+    entry = _logged(
+        tmp_path, monkeypatch,
         tool='recall_memory',
         query='deployment failure',
         results=[
@@ -70,10 +81,9 @@ def test_chunk_count_excludes_computed_only_candidates() -> None:
     assert entry['channel_status']['memory']['delivered_rows'] == 2
 
 
-def test_incomplete_writer_does_not_claim_query_schema_v2() -> None:
-    from daecore.observability.query_log import _build_entry
-
-    entry = _build_entry(
+def test_incomplete_writer_does_not_claim_query_schema_v2(tmp_path, monkeypatch) -> None:
+    entry = _logged(
+        tmp_path, monkeypatch,
         tool='legacy_writer',
         query='only one channel is known',
         results=[_result('delivered')],

@@ -16,9 +16,15 @@ def test_a_window_keeps_only_the_last_thousand_records():
 
 
 def test_nearest_rank_percentiles_at_small_window_boundaries():
-    assert rolling._percentile(list(range(1, 21)), .95) == 19
-    assert rolling._percentile([10, 20], .5) == 10
-    assert rolling._percentile([10], .95) == 10
+    def snapshot(durations):
+        window = rolling.RollingWindow(capacity=len(durations))
+        for duration in durations:
+            window.record(outcome='served', duration_ms=duration)
+        return window.snapshot()
+
+    assert snapshot(range(1, 21))['p95_ms'] == 19
+    assert snapshot([10, 20])['p50_ms'] == 10
+    assert snapshot([10])['p95_ms'] == 10
 
 
 def test_percentiles_ignore_records_without_a_duration():

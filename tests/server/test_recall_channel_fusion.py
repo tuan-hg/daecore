@@ -20,6 +20,9 @@ import pytest
 
 import daecore.server.reads.recall as server_search_recall
 import daecore.server.tools.recall as server_tools_recall
+
+# The real query-log writer, bound before fixtures replace it for capture.
+from daecore.observability.query_log import append_recall as write_query_entry
 from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
 from daecore.retrieval.selection import ChunkSelection
 from daecore.server.lifecycle import get_context as serving_context
@@ -354,11 +357,11 @@ def test_recall_query_log_stamps_the_corpus_embedder_outage(fused_recall, monkey
 
 
 def test_separate_passages_keep_valid_query_log_counts(
-    fused_recall, monkeypatch,
+    fused_recall, monkeypatch, tmp_path,
 ):
     """A parent never absorbs another selected passage or its delivery row."""
     from daecore.observability import query_log
-    from daecore.observability.semconv import validate_event_record
+    from daecore.observability.telemetry_seal import configure_telemetry_key
 
     srv, _reranker = fused_recall()
     empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
@@ -386,24 +389,14 @@ def test_separate_passages_keep_valid_query_log_counts(
     assert len([row for row in rows if row['shown'] == 'delivered']) == 3
     assert not any(row.get('drop_reason') == 'stitched_into_sibling' for row in rows)
 
-    # Build the entry exactly as the writer does and validate it. Zero issues
-    # is the assertion: any count disagreement is a dropped entry, not a
-    # degraded one.
-    entry = query_log._build_entry(
-        tool='recall',
-        query='how does the deploy pipeline work?',
-        results=rows,
-        duration_ms=1.0,
-        max_results=captured.get('max_results'),
-        agent_runtime=captured.get('agent_runtime'),
-        agent_session=captured.get('agent_session'),
-        recall_focus=captured.get('recall_focus'),
-        focus_explicit=captured.get('focus_explicit'),
-        strict_role_inventory=captured.get('strict_role_inventory'),
-        inspection_hint_reasons=captured.get('inspection_hint_reasons'),
-        channel_status=captured.get('channel_status'),
-    )
-    assert validate_event_record('queries', entry) == []
+    # Write the captured recall through the real writer. A stored entry is
+    # the assertion: the writer validates every entry and drops one whose
+    # counts disagree rather than storing it degraded.
+    configure_telemetry_key(b'k' * 32)
+    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
+    assert write_query_entry(**captured)
+    (entry,), _total = query_log.read_entries()
     # The absorbed fragments are accounted for without being counted as
     # results the caller received.
     assert entry['chunk_count'] == sum(
