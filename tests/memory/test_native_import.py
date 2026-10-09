@@ -913,8 +913,10 @@ def test_oversized_file_does_not_block_withdrawal_of_another_file(
     )
 
     removed.unlink()
+    from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
+
     oversized = memory / 'project_large.md'
-    oversized.write_bytes(b'x' * (200 * 1024 + 1))
+    oversized.write_bytes(b'x' * (MAX_NATIVE_MEMORY_BYTES + 1))
     refreshed = next(
         item
         for item in discover_native_memory_sources(
@@ -922,7 +924,8 @@ def test_oversized_file_does_not_block_withdrawal_of_another_file(
         )
         if item.kind == SOURCE_CLAUDE
     )
-    assert refreshed.scan_complete is False
+    # A file too large to read whole is set aside, not a hole in the scan.
+    assert refreshed.scan_complete is True
     assert refreshed.withdrawal_authoritative is True
     assert refreshed.blocked_files == (oversized.resolve(),)
 
@@ -939,9 +942,13 @@ def test_oversized_file_does_not_block_withdrawal_of_another_file(
         Path(record.metadata['_daecore_source_path']).name: record
         for record in records
     }
-    assert report.skipped_oversize == 1
+    assert len(report.skipped) == 1 and 'project_large.md' in report.skipped[0]
+    assert report.errors == []
     assert by_path['feedback_removed.md'].is_current is False
     assert by_path['user_kept.md'].is_current is True
+    # The skip is named, not pending: the source's receipt completes.
+    entry = consent_state()[source.consent_key]
+    assert entry['lifecycle'] == 'current' and entry['imported_count'] == 1
 
 
 def test_global_discovery_leaves_unregistered_projects_unattributed(

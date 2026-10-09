@@ -66,7 +66,7 @@ def test_parser_amplified_input_is_split_below_the_ceiling(tmp_path, monkeypatch
         len(record.content.encode('utf-8')) <= MAX_MEMORY_CONTENT_BYTES
         for record in records
     )
-    assert report.skipped_oversize == 0
+    assert report.skipped == []
     assert sum(len(record.content) for record in records) >= 200000
 
     # Repeated sync must recognize the same bounded parser identities.
@@ -74,7 +74,7 @@ def test_parser_amplified_input_is_split_below_the_ceiling(tmp_path, monkeypatch
 
     assert again.records_imported == 0
     assert again.records_updated == 0
-    assert again.skipped_oversize == 0
+    assert again.skipped == []
     assert again.records_withdrawn == 0
     assert again.records_pending_removal == 0
     assert len(MemoryStore(cfg).list_records(include_inactive=True)) == len(records)
@@ -114,11 +114,58 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
         records = store.list_records(include_inactive=True)
     finally:
         store.close()
-    assert report.skipped_oversize == 1
+    assert len(report.skipped) == 1 and 'passage 1' in report.skipped[0]
     assert report.records_withdrawn == 0
     assert [(record.id, record.is_current) for record in records] == [
         (prior.id, True)
     ]
+
+
+def test_a_note_grown_past_the_file_limit_is_named_and_its_source_completes(tmp_path, monkeypatch):
+    from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES as limit
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    memory = fake_home / '.codex' / 'memories'
+    memory.mkdir(parents=True)
+    grown = memory / 'raw_memories.md'
+    grown.write_text('A note that grew after discovery listed it.', encoding='utf-8')
+    grown = grown.resolve()
+    (memory / 'memory_summary.md').write_text('A summary that fits.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    assert consent_state()[source.consent_key]['lifecycle'] == 'pending'
+    # The note outgrows the limit between discovery and import.
+    grown.write_bytes(b'x' * (limit + 4096))
+    consumed = []
+    open_file = Path.open
+
+    class Counted:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.handle.close()
+
+        def read(self, size=-1):
+            data = self.handle.read(size)
+            consumed.append(len(data))
+            return data
+
+    def counted(path, *args, **kwargs):
+        handle = open_file(path, *args, **kwargs)
+        return Counted(handle) if path == grown else handle
+
+    monkeypatch.setattr(Path, 'open', counted)
+
+    report = import_native_memory_sources(_config(tmp_path), [source], classifier=None)
+
+    assert report.skipped == [f'{grown}: over the {limit}-byte limit for one file']
+    assert report.errors == [] and report.records_imported == 1
+    assert 0 < sum(consumed) <= limit + 1
+    assert consent_state()[source.consent_key]['lifecycle'] == 'current'
 
 
 def test_readable_reconciles_require_two_distinct_epochs(tmp_path, monkeypatch):
@@ -391,7 +438,7 @@ def test_one_unreadable_file_does_not_block_another_files_withdrawal(
         for record in records
     }
     assert report.records_withdrawn == 1
-    assert report.skipped_oversize == 0
+    assert report.skipped == []
     assert len(report.errors) == 1
     assert by_path['memory_summary.md'].is_current is True
     assert by_path['raw_memories.md'].is_current is False

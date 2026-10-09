@@ -218,7 +218,7 @@ def test_a_host_file_is_never_read_past_the_largest_file_the_importer_mirrors(tm
 
     _home, cfg, note = _import(tmp_path, monkeypatch)
     [record, _second] = _records(cfg)
-    note.write_bytes(b'x' * (3 * MAX_NATIVE_MEMORY_BYTES))
+    note.write_bytes(b'x' * (MAX_NATIVE_MEMORY_BYTES + 4096))
     consumed = []
     original = type(note).open
 
@@ -321,6 +321,31 @@ def test_capture_cache_evicts_old_files_and_rechecks_them_on_next_use(tmp_path, 
     assert (files.of(records[0]) is not None) is matching
     assert opened.count(first_path) == 2
     assert len(opened) == len(notes) + 1
+
+
+def test_capture_cache_bounds_its_bytes_but_keeps_the_newest_capture(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from daecore.memory import mirrored_documents
+
+    cfg, notes = _many_files(tmp_path, monkeypatch)
+    first, second = [record for record in _records(cfg) if record.metadata['_daecore_chunk_index'] == 0][:2]
+    paths = [Path(record.metadata['_daecore_source_path']) for record in (first, second)]
+    opened = []
+    open_file = Path.open
+
+    def counted(path, *args, **kwargs):
+        if path in notes:
+            opened.append(path)
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', counted)
+    # Less than one capture fits: the newest stays, and the next one evicts it.
+    monkeypatch.setattr(mirrored_documents, 'MAX_CACHED_BYTES', len(NOTE.encode()) - 1)
+    files = mirrored_documents.MirroredFiles()
+    assert files.of(first) is not None and files.of(first) is not None
+    assert files.of(second) is not None and files.of(first) is not None
+    assert opened == [paths[0], paths[1], paths[0]]
 
 
 def test_a_failed_full_projection_removes_restored_mirrored_documents(tmp_path, monkeypatch):

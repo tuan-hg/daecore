@@ -377,7 +377,8 @@ def _scan_importable_files(
             blocked_files.append(resolved)
             continue
         if stat.st_size > MAX_NATIVE_MEMORY_BYTES:
-            complete = False
+            # Too large to read whole: its earlier mirrors stay as they are, and
+            # the import names it as skipped without holding the source pending.
             blocked_files.append(resolved)
             continue
         items.append(NativeMemoryFile(

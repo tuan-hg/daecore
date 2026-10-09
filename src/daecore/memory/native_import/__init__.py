@@ -214,7 +214,6 @@ def import_native_memory_sources(
                 reproject_unchanged = current_consent.get('lifecycle') == 'pending'
                 changed_before = report.changed_records
                 errors_before = len(report.errors)
-                oversize_before = report.skipped_oversize
                 seen_record_ids: set[str] = set()
                 blocked_source_paths = {
                     Path(path)
@@ -230,7 +229,10 @@ def import_native_memory_sources(
                         )
                     else:
                         if blocked_size > MAX_NATIVE_MEMORY_BYTES:
-                            report.skipped_oversize += 1
+                            report.skipped.append(
+                                f'{blocked_path}: {blocked_size} bytes is over the '
+                                f'{MAX_NATIVE_MEMORY_BYTES}-byte limit for one file'
+                            )
                         else:
                             report.errors.append(
                                 f'{blocked_path}: source file could not be read safely'
@@ -248,14 +250,19 @@ def import_native_memory_sources(
                         )
                         with unit:
                             try:
+                                skipped_before = len(report.skipped)
                                 imported, file_complete = _import_file(
                                     store, source, item, report, classifier, source_id=source_id,
                                     reproject_unchanged=reproject_unchanged,
                                 )
                                 seen_record_ids.update(imported)
                                 if not file_complete:
+                                    # Its earlier mirrors stay either way. Only a
+                                    # failure that a retry could repair, not a size
+                                    # refusal, keeps the source pending.
                                     blocked_source_paths.add(item.path)
-                                    reconciliation_complete = False
+                                    if len(report.skipped) == skipped_before:
+                                        reconciliation_complete = False
                             except Exception as exc:  # noqa: BLE001 - fail-open import surface
                                 report.errors.append(
                                     f'{item.path}: {type(exc).__name__}: {exc}'
@@ -283,7 +290,6 @@ def import_native_memory_sources(
                     complete = (
                         reconciliation_complete
                         and len(report.errors) == errors_before
-                        and report.skipped_oversize == oversize_before
                     )
                     if complete and (
                         touch_unchanged

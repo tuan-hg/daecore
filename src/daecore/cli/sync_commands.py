@@ -75,6 +75,13 @@ def _emit_result(result: SyncResult, *, json_mode: bool) -> int:
             'fail', result.summary, detail=result.error, stream=sys.stderr,
         )
     for lane in result.lanes:
+        for warning in lane.warnings:
+            term.step(
+                'warn',
+                f'{lane.family} {lane.source_ref or lane.lane_id}',
+                detail=warning,
+                stream=sys.stdout,
+            )
         if lane.ok:
             if lane.next_action:
                 term.step(

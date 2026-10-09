@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-SYNC_RESULT_SCHEMA_VERSION = 1
+SYNC_RESULT_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,8 @@ class LaneResult:
     repair: str | None = None
     next_action: str | None = None
     applicable: bool = True
+    # Items left out without failing the lane, each named for the operator.
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass
@@ -65,6 +67,7 @@ class SyncResult:
                     'repair': lane.repair,
                     'next_action': lane.next_action,
                     'applicable': lane.applicable,
+                    'warnings': list(lane.warnings),
                 }
                 for lane in self.lanes
             ],

@@ -58,6 +58,31 @@ def test_a_text_document_is_parsed_from_the_bytes_that_were_hashed(
     assert 'Original words' not in str(outcome.to_dict())
 
 
+def test_a_capture_parses_as_its_file_would_without_reading_the_file(tmp_path, monkeypatch) -> None:
+    path = tmp_path / 'guide.md'
+    data = b'# Guide\n\n## First\n\nOriginal words in the file.\n'
+    path.write_bytes(data)
+    expected = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
+    # The file no longer holds the capture, and must not be read again.
+    path.write_bytes(b'# Other\n\nReplacement words.\n')
+    reads = []
+    original_open = Path.open
+
+    def counted(source, *args, **kwargs):
+        reads.append(source)
+        return original_open(source, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', counted)
+    outcome = auto.parse_auto_capture(path, data, 'docs', {}, tmp_path)
+
+    assert reads == []
+    assert outcome.chunks == expected.chunks
+    assert outcome.input_content_hash == expected.input_content_hash
+    assert outcome.input_text == expected.input_text
+    with pytest.raises(ValueError, match='not a text document'):
+        auto.parse_auto_capture(tmp_path / 'rows.jsonl', b'{}\n', 'docs', {}, tmp_path)
+
+
 def test_crlf_and_a_byte_order_mark_decode_as_a_text_read_would(tmp_path) -> None:
     path = tmp_path / 'notes.txt'
     path.write_bytes('\ufeffline one\r\nline two\rline three\n'.encode() + b'bad byte: \xff')

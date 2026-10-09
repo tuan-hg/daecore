@@ -70,15 +70,6 @@ class MemoryTierContractTests:
         from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
         assert MAX_MEMORY_CONTENT_BYTES == 200 * 1024
 
-    def test_native_intake_ceiling_cannot_exceed_the_record_ceiling(self) -> None:
-        # The two ceilings are separate policies that happen to coincide: a
-        # source file may be admitted only if one of its chunks could still be
-        # stored. Fusing them into one symbol hides that dependency.
-        from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
-        from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
-
-        assert MAX_NATIVE_MEMORY_BYTES <= MAX_MEMORY_CONTENT_BYTES
-
     def test_non_string_content_is_refused_not_stringified(self) -> None:
         from daecore.memory.records.schema import validate_memory_content
 

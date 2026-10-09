@@ -412,6 +412,37 @@ def test_connect_completes_a_real_import_under_the_nested_source_lock(
     )
 
 
+def test_connect_names_an_item_too_large_to_mirror_and_still_completes(
+    tmp_path,
+    monkeypatch,
+    canonical_store_authority,
+):
+    from daecore.memory.native_import import import_native_memory_sources
+    from daecore.sync.discovery import persist_native_discovery
+    from tests._helpers.native_import import _config
+
+    _wire_home(tmp_path, monkeypatch)
+    source = _source(tmp_path)
+    (source.path / 'memory_summary.md').write_text('A summary that fits.', encoding='utf-8')
+    persist_native_discovery([source], complete_scan=True)
+    skipped = f'{source.path / "raw_memories.md"}: over the 16777216-byte limit for one file'
+    config = _config(tmp_path)
+
+    def import_with_a_skip(_config, sources):
+        report = import_native_memory_sources(config, sources, classifier=None)
+        report.skipped.append(skipped)
+        return report
+
+    with patch(
+        'daecore.memory.native_import.import_native_memory_sources',
+        side_effect=import_with_a_skip,
+    ):
+        outcome = apply_connect(plan_connect('codex'))
+
+    assert (outcome.reconciled, outcome.lifecycle) == (True, 'current')
+    assert outcome.detail == f'consented and mirrored; skipped {skipped}'
+
+
 def test_disconnect_waits_for_an_inflight_source_transition_then_revalidates(
     tmp_path,
     monkeypatch,

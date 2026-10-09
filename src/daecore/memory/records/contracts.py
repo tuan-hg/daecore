@@ -73,10 +73,9 @@ def forgotten_count(provenance: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 # Canonical generated-memory bodies are exact once accepted. This is a hard
-# safety ceiling, not a tier-dependent truncation budget. Its value coincides
-# with the native-memory source intake boundary so a parser fallback can still
-# preserve one admitted source verbatim; the two remain separate policies and
-# neither derives from the other.
+# safety ceiling, not a tier-dependent truncation budget. A native-memory file
+# may be larger: it is mirrored as passages, and a passage above this ceiling is
+# refused on its own while the rest of the file imports.
 MAX_MEMORY_CONTENT_BYTES = 200 * 1024
 
 

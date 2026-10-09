@@ -31,7 +31,7 @@ def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path, monkeypatch)
 
     report = import_native_memory_sources(config, [source], classifier=None)
 
-    assert report.skipped_oversize == 0
+    assert report.skipped == []
     assert len(report.errors) == 1
     assert 'non-whitespace text' in report.errors[0]
     store = MemoryStore(config)

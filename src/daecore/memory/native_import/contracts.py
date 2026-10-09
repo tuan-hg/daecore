@@ -86,7 +86,10 @@ class NativeImportReport:
     records_imported: int = 0
     records_updated: int = 0
     skipped_unchanged: int = 0
-    skipped_oversize: int = 0
+    # Items refused for their size, each named with its path and the limit it
+    # exceeds. A refusal is permanent until the file changes: it never makes
+    # the source pending or the watcher retry, and the item's earlier mirrors stay.
+    skipped: list[str] = field(default_factory=list)
     records_withdrawn: int = 0
     records_pending_removal: int = 0
     transient_unavailable_sources: int = 0

@@ -510,7 +510,7 @@ def test_a_held_mirror_refuses_refresh_without_replacing_its_record(mirror) -> N
         store.close()
 
 
-def test_refresh_refuses_a_different_parser_capture_even_when_the_source_changes_back(mirror, monkeypatch):
+def test_refresh_parses_its_own_capture_and_refuses_a_source_changed_meanwhile(mirror, monkeypatch):
     from contextlib import closing
 
     from daecore.parsers import auto
@@ -521,22 +521,29 @@ def test_refresh_refuses_a_different_parser_capture_even_when_the_source_changes
         before = store.get(record.id).to_dict()
     path = mirror.memories / mirror.FILE
     path.write_text('# Money\n\nUse Decimal for currency. Audit monthly.\n', encoding='utf-8')
-    parse = auto.parse_auto_outcome
+    sources = [discover_native_memory_sources(mirror.home)[0]]
+    parse, open_file = auto.parse_auto_capture, Path.open
+    reads = []
 
-    def changed_then_restored(filepath, *args, **kwargs):
-        captured = filepath.read_bytes()
-        try:
-            filepath.write_bytes(captured.replace(b'Decimal', b'dollars'))
-            return parse(filepath, *args, **kwargs)
-        finally:
-            filepath.write_bytes(captured)
+    def counted(opened, *args, **kwargs):
+        if opened == path and 'r' in (args[0] if args else kwargs.get('mode', 'r')):
+            reads.append(opened)
+        return open_file(opened, *args, **kwargs)
+
+    def changed_while_parsed(filepath, data, *args, **kwargs):
+        filepath.write_bytes(data.replace(b'Decimal', b'dollars'))
+        return parse(filepath, data, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(auto, 'parse_auto_outcome', changed_then_restored)
-        report = import_native_memory_sources(mirror.config, [discover_native_memory_sources(mirror.home)[0]])
+        patch.setattr(Path, 'open', counted)
+        patch.setattr(auto, 'parse_auto_capture', changed_while_parsed)
+        report = import_native_memory_sources(mirror.config, sources)
+    # The capture and the unchanged-source check; the parser reads neither.
+    assert reads == [path, path]
     assert len(report.errors) == 1 and 'source changed' in report.errors[0]
     with closing(MemoryStore(mirror.config)) as store:
         assert store.get(record.id).to_dict() == before
+    path.write_text('# Money\n\nUse Decimal for currency. Audit monthly.\n', encoding='utf-8')
     recovered = import_native_memory_sources(mirror.config, [discover_native_memory_sources(mirror.home)[0]])
     assert not recovered.errors and recovered.records_updated == 1
 
@@ -550,26 +557,13 @@ def test_refresh_uses_the_captured_file_when_parsing_fails(mirror, monkeypatch, 
     body = '# Money\n\nUse Decimal for currency. Audit monthly.\n'
     path = mirror.memories / mirror.FILE
     path.write_bytes(body.encode())
-    parse, open_file = auto.parse_auto_outcome, Path.open
-    failed_reads = []
 
-    def unavailable(opened, *args, **kwargs):
-        if opened == path:
-            failed_reads.append(opened)
-            raise failure('transient parser failure')
-        return open_file(opened, *args, **kwargs)
-
-    def interrupted_parse(*args, **kwargs):
-        # Fail only the parser's read. The importer's initial capture and
-        # final unchanged-source check still use the real file.
-        with monkeypatch.context() as patch:
-            patch.setattr(Path, 'open', unavailable)
-            return parse(*args, **kwargs)
+    def failed_parse(*_args, **_kwargs):
+        raise failure('transient parser failure')
 
     with monkeypatch.context() as patch:
-        patch.setattr(auto, 'parse_auto_outcome', interrupted_parse)
+        patch.setattr(auto, 'parse_auto_capture', failed_parse)
         report = import_native_memory_sources(mirror.config, [discover_native_memory_sources(mirror.home)[0]])
-    assert failed_reads == [path]
     assert not report.errors and report.records_updated == 1
     with closing(MemoryStore(mirror.config)) as store:
         record = store.get(original.id)

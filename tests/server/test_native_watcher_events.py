@@ -78,7 +78,7 @@ def test_both_observers_route_native_content_only_to_its_consented_store_owner(n
 
 
 @pytest.mark.parametrize('permanent', [False, True])
-@pytest.mark.parametrize('failure', ['errors', 'transient_unavailable_sources', 'skipped_oversize'])
+@pytest.mark.parametrize('failure', ['errors', 'transient_unavailable_sources'])
 def test_native_overflow_retries_only_its_root_without_false_removal_or_recovery(native_events, monkeypatch, permanent, failure):
     harness, sources = native_events
     monkeypatch.setattr(watch_queues, 'NATIVE_CHANGE_QUEUE_LIMIT', 1)
@@ -106,8 +106,26 @@ def test_native_overflow_retries_only_its_root_without_false_removal_or_recovery
         assert len(group) == 1 and group[0].path == sources[0].path
         assert kwargs['complete_source_set'] is False
         assert kwargs['reconciliation'].positive_removed_paths == ()
-    if failure == 'skipped_oversize':
-        assert any('size limit' in error for row in harness.receipts('native_memory_sync') for error in row['errors'])
+
+
+def test_a_size_refusal_finishes_the_scope_without_a_retry(native_events, monkeypatch):
+    harness, sources = native_events
+    monkeypatch.setattr(watch_queues, 'NATIVE_CHANGE_QUEUE_LIMIT', 1)
+    paths = [native_file(sources[0], name) for name in ('feedback_a.md', 'feedback_b.md')]
+    attempts = []
+
+    def imported(_config, group, **_kwargs):
+        attempts.append(group)
+        return native_import.NativeImportReport(skipped=[f'{paths[0]}: over the limit for one file'])
+
+    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    harness.emit(*(FileCreatedEvent(str(path)) for path in paths), observer=harness.observers[1])
+    wait_for(lambda: harness.receipts('native_watcher_recovered'))
+    # Retrying cannot shrink the file, so the scope finishes on its first pass.
+    assert len(attempts) == 1
+    assert not [row for row in harness.receipts('error') if 'scope blocked' in row.get('error', '')]
+    named = [error for row in harness.receipts('native_memory_sync') for error in row['errors']]
+    assert f'skipped: {paths[0]}: over the limit for one file' in named
 
 
 def test_a_readable_source_deletion_carries_only_the_observed_removed_path(native_events, monkeypatch):

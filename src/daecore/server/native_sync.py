@@ -70,7 +70,8 @@ class NativeSync:
 
         duration_ms = int((time.perf_counter() - t0) * 1000)
         watch_events.append_reindex_event(watch_events._native_sync_event(report, str(abs_path), duration_ms))
-        return not (report.errors or report.skipped_oversize or report.transient_unavailable_sources)
+        # A size refusal is permanent until the file changes; retrying cannot help.
+        return not (report.errors or report.transient_unavailable_sources)
 
 
     @contextmanager
@@ -129,11 +130,7 @@ class NativeSync:
                 f"{report.records_withdrawn} withdrawn)",
                 file=sys.stderr,
             )
-        return not (
-            report.errors
-            or report.skipped_oversize
-            or report.transient_unavailable_sources
-        )
+        return not (report.errors or report.transient_unavailable_sources)
 
 
     def synchronize(self, config: Config, *, startup: bool = True) -> bool:

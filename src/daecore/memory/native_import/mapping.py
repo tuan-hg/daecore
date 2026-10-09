@@ -69,6 +69,13 @@ def _str_or_none(value: object) -> str | None:
     return text or None
 
 
+def _read_whole(item: NativeMemoryFile) -> bytes | None:
+    """The file's bytes, or None when it holds more than one file may; never reads past the limit."""
+    with item.path.open('rb') as handle:
+        raw = handle.read(MAX_NATIVE_MEMORY_BYTES + 1)
+    return raw if len(raw) <= MAX_NATIVE_MEMORY_BYTES else None
+
+
 def _source_written_at(item: NativeMemoryFile) -> str:
     """The file's modification time, in the shape the import stamp uses."""
     written = datetime.fromtimestamp(item.path.stat().st_mtime, tz=UTC)
@@ -86,10 +93,12 @@ def _import_file(
     reproject_unchanged: bool,
 ) -> tuple[set[str], bool]:
     t_read = time.perf_counter()
-    raw = item.path.read_bytes()
+    raw = _read_whole(item)
     written_at = _source_written_at(item)
-    if len(raw) > MAX_NATIVE_MEMORY_BYTES:
-        report.skipped_oversize += 1
+    if raw is None:
+        report.skipped.append(
+            f'{item.path}: over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file'
+        )
         return set(), False
     if b'\0' in raw:
         report.errors.append(f'{item.path}: NUL bytes are not supported')
@@ -107,10 +116,10 @@ def _import_file(
     source_path = str(item.path)
     seen: set[str] = set()
     t_parse = time.perf_counter()
-    chunks = _parse_native_chunks(source, item, content, content_hash=content_hash)
+    chunks = _parse_native_chunks(source, item, raw, content)
     report.add_stage_ms('parse', (time.perf_counter() - t_parse) * 1000.0)
     try:
-        if item.path.read_bytes() != raw:
+        if _read_whole(item) != raw:
             report.errors.append(
                 f'{item.path}: source changed while it was being parsed; retrying later'
             )
@@ -180,29 +189,22 @@ def _prior_mirrors_for_file(
 def _parse_native_chunks(
     source: NativeMemorySource,
     item: NativeMemoryFile,
+    raw: bytes,
     content: str,
-    *,
-    content_hash: str,
 ) -> list[NativeMemoryChunk]:
     try:
-        from daecore.parsers.auto import parse_auto_outcome
-        outcome = parse_auto_outcome(
+        from daecore.parsers.auto import parse_auto_capture
+
+        # Parse the bounded capture itself: the file may have grown since.
+        raw_chunks = parse_auto_capture(
             item.path,
+            raw,
             source.provenance,
             NATIVE_PARSER_OPTIONS,
             source.path,
-        )
+        ).chunks
     except Exception:  # noqa: BLE001 - parser failure must not drop import
         raw_chunks = []
-    else:
-        # An unreadable parser input emits neither chunks nor a fingerprint;
-        # the captured file below still supplies a valid fallback. Never admit
-        # parsed chunks without proof they came from that same capture.
-        if (outcome.chunks or outcome.input_content_hash is not None) and (
-            outcome.input_content_hash != content_hash.removeprefix('sha256:')
-        ):
-            raise ValueError('source changed while it was being parsed; retrying later')
-        raw_chunks = outcome.chunks
 
     chunks: list[NativeMemoryChunk] = []
     if not raw_chunks:
@@ -310,11 +312,12 @@ def _import_chunk(
     try:
         stored_content = validate_memory_content(chunk.content)
     except (TypeError, ValueError) as exc:
-        if (
-            isinstance(chunk.content, str)
-            and len(chunk.content.encode('utf-8')) > MAX_MEMORY_CONTENT_BYTES
-        ):
-            report.skipped_oversize += 1
+        size = len(chunk.content.encode('utf-8')) if isinstance(chunk.content, str) else 0
+        if size > MAX_MEMORY_CONTENT_BYTES:
+            report.skipped.append(
+                f'{item.path}: passage {chunk.index + 1} ({size} bytes) is over the '
+                f'{MAX_MEMORY_CONTENT_BYTES}-byte limit for one memory'
+            )
         else:
             report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
         return False

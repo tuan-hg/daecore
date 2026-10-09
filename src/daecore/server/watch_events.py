@@ -158,9 +158,7 @@ def narrow_windows_notify_flags() -> None:
 
 def _native_sync_event(report, source_path: str, duration_ms: int) -> dict:
     """One native_memory_sync event, shaped to the reindex_events schema."""
-    errors = list(report.errors)
-    if report.skipped_oversize:
-        errors.append(f'{report.skipped_oversize} native memory file(s) exceeded the size limit')
+    errors = [*report.errors, *(f'skipped: {item}' for item in report.skipped)]
     return {
         'kind': 'native_memory_sync',
         'source_path': source_path,

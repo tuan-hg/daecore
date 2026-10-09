@@ -211,10 +211,6 @@ def apply_connect(plan: ConnectPlan) -> ConsentOutcome:
                 errors=[str(exc)],
             )
         errors = [str(error) for error in getattr(report, 'errors', ()) or ()]
-        if int(getattr(report, 'skipped_oversize', 0) or 0):
-            errors.append(
-                f'{int(report.skipped_oversize)} native-memory item(s) exceeded the size limit'
-            )
         if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
             errors.append('one or more native-memory directories could not be fully read')
         if errors:
@@ -240,11 +236,13 @@ def apply_connect(plan: ConnectPlan) -> ConsentOutcome:
                 f'source {plan.source_ref} changed while its mirror was being built; '
                 'rerun the command'
             )
+        # A size refusal is a warning: the source is current without that item.
+        skipped = ''.join(f'; skipped {item}' for item in getattr(report, 'skipped', ()) or ())
         return ConsentOutcome(
             plan=plan,
             reconciled=True,
             lifecycle=LIFECYCLE_CURRENT,
-            detail='consented and mirrored',
+            detail='consented and mirrored' + skipped,
         )
 
 

@@ -185,11 +185,6 @@ def _catch_up_native() -> list[LaneResult]:
             ))
             continue
         errors = [str(error) for error in report.errors]
-        skipped_oversize = int(getattr(report, 'skipped_oversize', 0) or 0)
-        if skipped_oversize:
-            errors.append(
-                f'{skipped_oversize} native-memory item(s) exceeded the size limit'
-            )
         if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
             errors.append('one or more native-memory directories could not be fully read')
         lanes.append(LaneResult(
@@ -205,6 +200,8 @@ def _catch_up_native() -> list[LaneResult]:
             repair=(
                 None if not errors else 'daecore sync'
             ),
+            # A size refusal is a warning: syncing again cannot repair it.
+            warnings=tuple(f'skipped {item}' for item in getattr(report, 'skipped', ()) or ()),
         ))
     return lanes
 

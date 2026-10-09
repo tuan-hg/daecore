@@ -36,12 +36,13 @@ from daecore.storage.index.document_writers import (
 _DIGEST_PREFIX = 'sha256:'
 _HEX = frozenset('0123456789abcdef')
 MAX_CACHED_FILES = 8
-# Source-FILE intake ceiling. A separate policy from the per-record content
-# ceiling, bounded by it: admitting a file larger than one record could hold
-# would guarantee refused chunks. Section parsing can still amplify an admitted
-# file past the record ceiling (the title is prepended to every chunk), so
-# every normalized chunk is validated independently.
-MAX_NATIVE_MEMORY_BYTES = 200 * 1024
+# Source-file resource cap: the most one host note file may hold for Daecore to
+# read it whole. A file is mirrored as passages, each bounded separately by the
+# per-record ceiling, so a file above that ceiling still imports; only a passage
+# above it is refused.
+MAX_NATIVE_MEMORY_BYTES = 16 * 1024 * 1024
+# The captured bytes the cache below keeps across its files.
+MAX_CACHED_BYTES = 32 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +150,7 @@ class MirroredFiles:
 
     def __init__(self) -> None:
         self._read: OrderedDict[tuple[str, str], MirroredFile | tuple[str, bytes] | None] = OrderedDict()
+        self._sizes: dict[tuple[str, str], int] = {}
 
     def of(self, record: Any) -> MirroredFile | None:
         located = mirrored_file(record.metadata)
@@ -158,8 +160,13 @@ class MirroredFiles:
         if located not in self._read:
             raw = _host_bytes(record)
             self._read[located] = (hashlib.sha256(raw).hexdigest(), raw) if raw is not None else None
-            if len(self._read) > MAX_CACHED_FILES:
-                self._read.popitem(last=False)
+            self._sizes[located] = len(raw) if raw is not None else 0
+            # The newest capture always stays; older ones leave by count or bytes.
+            while len(self._read) > 1 and (
+                len(self._read) > MAX_CACHED_FILES or sum(self._sizes.values()) > MAX_CACHED_BYTES
+            ):
+                evicted, _ = self._read.popitem(last=False)
+                self._sizes.pop(evicted, None)
         self._read.move_to_end(located)
         mirrored = self._read[located]
         if isinstance(mirrored, tuple):
@@ -203,6 +210,7 @@ class MirroredDocumentPass:
 
 
 __all__ = [
+    'MAX_CACHED_BYTES',
     'MAX_NATIVE_MEMORY_BYTES',
     'MirroredDocumentPass',
     'MirroredFile',

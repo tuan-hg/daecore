@@ -242,6 +242,44 @@ def test_sync_auto_enables_only_after_every_lane_succeeds(
     assert 'only some applicable sources synchronized' in (rendered.out + rendered.err)
 
 
+@pytest.mark.parametrize('json_mode', [False, True], ids=['human', 'json'])
+def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
+    tmp_path, monkeypatch, capsys, json_mode,
+):
+    from daecore.memory.native_import import NativeImportReport
+
+    native = SimpleNamespace(
+        kind='codex',
+        consent_key='imported:codex',
+        workspace_id=None,
+        path=tmp_path / 'codex',
+        readable=True,
+    )
+    skipped = f'{tmp_path / "codex" / "raw_memories.md"}: over the 16777216-byte limit for one file'
+    with (
+        _catchup_home(tmp_path, monkeypatch, native=(native,)),
+        patch(
+            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            return_value=exit_codes.OK,
+        ),
+        patch(
+            'daecore.memory.native_import.import_native_memory_sources',
+            return_value=NativeImportReport(skipped=[skipped]),
+        ),
+    ):
+        assert cmd_sync(_args(json_mode=json_mode)) == exit_codes.OK
+
+    out = capsys.readouterr().out
+    if json_mode:
+        payload = json.loads(out)
+        # Lanes gained `warnings`: the exact machine contract is at version 2.
+        assert payload['schema_version'] == 2
+        [lane] = [lane for lane in payload['lanes'] if lane['lane_id'] == 'imported:codex']
+        assert (lane['ok'], lane['detail'], lane['warnings']) == (True, 'current', [f'skipped {skipped}'])
+    else:
+        assert 'skipped' in out and 'raw_memories.md' in out
+
+
 def test_hard_refresh_is_one_failed_corpus_lane(tmp_path, monkeypatch, capsys):
     with (
         _catchup_home(tmp_path, monkeypatch),

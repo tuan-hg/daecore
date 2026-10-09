@@ -1,7 +1,6 @@
 """Native memory files chunk on paragraph boundaries and open with their lead."""
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,9 +17,8 @@ from tests._helpers.native_import import _import_native_file, _in_file_order
 @pytest.mark.parametrize(('frame', 'expected'), [(9, 7), (0, 0), (None, None), (False, None), (99, None), ('9', None)])
 def test_the_importer_adjusts_real_header_boundaries_and_rejects_invalid_ones(tmp_path, monkeypatch, frame, expected):
     raw = ' \nTitle\n\nBody  '
-    digest = hashlib.sha256(raw.encode()).hexdigest()
-    monkeypatch.setattr('daecore.parsers.auto.parse_auto_outcome', lambda *_: SimpleNamespace(
-        input_content_hash=digest, chunks=[{'content': raw, 'header_length': frame}],
+    monkeypatch.setattr('daecore.parsers.auto.parse_auto_capture', lambda *_: SimpleNamespace(
+        chunks=[{'content': raw, 'header_length': frame}],
     ))
 
     report, records = _import_native_file(tmp_path, monkeypatch, raw)

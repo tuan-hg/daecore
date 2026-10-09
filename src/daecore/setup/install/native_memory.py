@@ -326,12 +326,9 @@ def _apply_native_memory_plan(
             detail=f'{len(report.errors)} file error(s); continuing',
             stream=sys.stderr,
         )
+    for item in getattr(report, 'skipped', ()) or ():
+        term.step('warn', 'external memory import', detail=f'skipped {item}', stream=sys.stderr)
     problems = consent_errors + [str(error) for error in report.errors]
-    skipped_oversize = int(getattr(report, 'skipped_oversize', 0) or 0)
-    if skipped_oversize:
-        problems.append(
-            f'{skipped_oversize} native-memory chunk(s) exceeded the size limit'
-        )
     if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
         problems.append('one or more native-memory directories could not be fully read')
     return PlanApplyOutcome(

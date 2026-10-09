@@ -170,6 +170,26 @@ def test_native_refresh_leaves_unchanged_receipts_and_unscanned_routes_alone(
     ]
 
 
+def test_an_item_too_large_to_mirror_warns_without_failing_installation(
+    apply_install_plan,
+    install_commands,
+    native_source,
+    monkeypatch,
+    capsys,
+):
+    skipped = f"{native_source.path / 'raw_memories.md'}: over the 16777216-byte limit for one file"
+    monkeypatch.setattr(
+        "daecore.memory.native_import.import_native_memory_sources",
+        lambda *_a, **_kw: NativeImportReport(skipped=[skipped]),
+    )
+    _, result = apply_install_plan(confirm_detected=True)
+    native = next(step for step in result.steps if step.name == "native-memory")
+    assert result.exit_code == 0, result.readiness
+    assert native.note == "selected native-memory sources imported"
+    err = capsys.readouterr().err
+    assert "skipped" in err and "raw_memories.md" in err
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 def test_source_picker_freezes_only_the_selection_and_cancellation_stops_preparation(
     install_project,
