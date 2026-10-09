@@ -293,8 +293,7 @@ def _memory_record_facts(
 ) -> dict[str, Any]:
     """Count only the content-free facts the public report publishes."""
     from daecore.evidence_identity import EvidenceKind, parse_canonical
-    from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
-    from daecore.memory.records.contracts import ANNOTATIONS_KEY
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY, SAC_CORRECTION_PROVENANCE_KEY
     from daecore.memory.records.coordinates import has_complete_facet_stamp
 
     owned = {

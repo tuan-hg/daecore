@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, TypedDict
 
+from daecore.memory.records.contracts import forgotten_count
 from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reads.dating import FIRST_INDEXED, passage_basis
 
@@ -93,6 +94,7 @@ class MemoryInspectionView(_EvidenceView, total=False):
     citations_revision: str
     notes: list[dict[str, Any]]
     replaces: list[str]
+    replaced_forgotten: int
     replaced_by: str
     corrected: bool
     events: dict[str, Any]
@@ -302,6 +304,9 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     elif lineage.get('correction'):
         # Erasure can remove the references while retained correction evidence stands.
         view['corrected'] = True
+    forgotten = forgotten_count(lineage.get('correction'))
+    if forgotten:
+        view['replaced_forgotten'] = forgotten
     successor = lineage.get('superseded_by')
     if successor:
         view['replaced_by'] = successor

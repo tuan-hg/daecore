@@ -58,7 +58,8 @@ def inspect(
     """Read a returned item in full when its excerpt is insufficient, a correction
     needs checking, or a write needs its revision token. Supply an id a read tool
     returned; this is exact lookup. A `corrected` marker means the memory replaced
-    earlier wording, not that its current claim is wrong.
+    earlier wording, not that its current claim is wrong; `replaced_forgotten`
+    counts replaced memories since forgotten.
 
     Memory (`mem_`, `imp_`) shows its whole body, known creator or import
     provider, dates, `roles`, citations and active `notes`. Each note's `event_id`

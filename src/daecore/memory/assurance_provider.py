@@ -45,14 +45,13 @@ def inspect_memory_connection(
 ) -> MemoryInspection:
     """Fully validate lifecycle links on an already read-only connection."""
     from daecore.memory.canonical.record_holds import decode_record, payload_sha256
-    from daecore.memory.correction import (
-        SAC_CORRECTION_PROVENANCE_KEY,
-    )
     from daecore.memory.records.contracts import (
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
         ANNOTATIONS_STORED_CAP,
+        SAC_CORRECTION_PROVENANCE_KEY,
         MemoryEventType,
+        forgotten_count,
     )
     from daecore.memory.records.schema import (
         MemoryEvent,
@@ -226,7 +225,11 @@ def inspect_memory_connection(
             correction_faults += 1
         provenance = metadata.get(SAC_CORRECTION_PROVENANCE_KEY)
         if isinstance(provenance, dict) and provenance.get("correction_id") not in corrections:
-            correction_faults += 1
+            # A correction's history leaves only with the memories it corrected:
+            # the winner then counts them as forgotten and names none of them.
+            named = provenance.get("target_id") or provenance.get("target_ids")
+            if named or not forgotten_count(provenance):
+                correction_faults += 1
         # decode_record already enforced the closed note shape. Every active
         # note must be exactly what the record's own note events replay to,
         # and a replayed note may be absent only because a body change

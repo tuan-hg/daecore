@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.canonical.reference_cleanup import scrub_record_fields
-from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
+from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
 from daecore.memory.search import MemorySearchHit
 from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES
@@ -164,11 +164,12 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
     # A shown reference is a prefix of its canonical form, so neither appears.
     assert all(shown(reference) not in json.dumps(packet) for reference in erased)
     assert packet['items'][0]['content'] == record.content
-    if state == 'reason-erased':
-        assert 'correction' not in packet['items'][0]
-    else:
-        assert packet['items'][0]['correction'] == {
-            **({'replaces': [shown(second)]} if state == 'partial-merge' else {}), 'reason': reason,
-        }
+    # The forgotten memories are counted, never named; a reason that was only
+    # an erased id leaves the count alone.
+    assert packet['items'][0]['correction'] == {
+        **({'replaces': [shown(second)]} if state == 'partial-merge' else {}),
+        'replaced_forgotten': len(erased),
+        **({} if state == 'reason-erased' else {'reason': reason}),
+    }
     assert packet['items'][0]['corrected'] is True
     assert 'replace earlier memories' in packet['inspection_hint']

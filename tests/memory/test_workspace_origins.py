@@ -13,8 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.as_of import resolve_selected_as_of
-from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
-from daecore.memory.records.contracts import memory_id
+from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY, memory_id
 from daecore.memory.records.schema import (
     MemoryRecord,
     TierMode,

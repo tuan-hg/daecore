@@ -60,6 +60,7 @@ FOCUS_VALUES: tuple[str, ...] = tuple(FOCUS_PROFILES)
 
 class PresentedCorrection(TypedDict):
     replaces: NotRequired[list[str]]
+    replaced_forgotten: NotRequired[int]
     reason: NotRequired[str]
 
 
@@ -210,9 +211,11 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
             if predecessors is None:
                 predecessor = correction.get('corrected_memory_id')
                 predecessors = [predecessor] if predecessor else []
-            # Erasure can remove some or all links while leaving the reason.
+            # Erasure removes a forgotten memory's link, counts it, and leaves the reason.
             if predecessors:
                 detail['replaces'] = list(predecessors)
+            if correction.get('forgotten'):
+                detail['replaced_forgotten'] = correction['forgotten']
             if correction.get('reason'):
                 detail['reason'] = correction['reason']
             if detail:

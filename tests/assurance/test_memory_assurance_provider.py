@@ -326,6 +326,65 @@ def test_memory_lifecycle_deep_validator_faults_a_missing_note_while_the_archive
     connection.close()
 
 
+@pytest.mark.parametrize('provenance,faults', [
+    ({}, 1),
+    ({'forgotten_targets': 1}, 0),
+    ({'forgotten_targets': 1, 'target_id': mem_ref('still named')}, 1),
+    ({'forgotten_targets': 1, 'target_ids': [mem_ref('still named')]}, 1),
+    *(({'forgotten_targets': count}, 1) for count in (0, -1, True, '1', 1.5)),
+], ids=['unexplained', 'all-forgotten', 'forgotten-but-named', 'forgotten-but-merge-named',
+        'zero', 'negative', 'bool', 'text', 'fraction'])
+def test_a_correction_without_history_must_count_every_memory_it_corrected_as_forgotten(provenance, faults) -> None:
+    """Only erasing every corrected memory removes a correction's events."""
+    from daecore.memory.assurance_provider import inspect_memory_connection
+    from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
+
+    connection = _connection_with_record(metadata={SAC_CORRECTION_PROVENANCE_KEY: {
+        'reason': 'The schedule changed.', 'correction_id': 'corr_' + 'c' * 64, 'at': '2026-08-14T12:00:00Z',
+        **provenance,
+    }})
+    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+
+    assert inspection.correction_faults == faults
+    connection.close()
+
+
+@pytest.mark.usefixtures('forget_executor_authority')
+def test_forgetting_a_superseded_memory_leaves_a_coherent_store(tmp_path) -> None:
+    """Supersede-then-forget is the designed erasure path; its end state is no fault."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from daecore.memory.assurance_provider import inspect_memory_connection
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.forget import (
+        FORGET_DELAY,
+        execute_due_forgets,
+        plan_forget,
+        schedule_forget,
+    )
+    from daecore.memory.store import MemoryStore
+
+    config = SimpleNamespace(repo_root=tmp_path / 'project', memory_root=tmp_path / 'home' / 'memory')
+    store = MemoryStore(config)
+    try:
+        now = datetime.now(UTC)
+        target = store.remember('The interval is daily.', now=now).record
+        winner = store.remember('The interval is weekly.', now=now, _pending_winner_for=target.id).record
+        supersede_record(store, target.id, reason='The schedule changed.', winner=winner,
+                         winner_created=True, activate_winner=True, now=now)
+        schedule_forget(config, plan_forget(config, reference=target.id), now=now)
+        execute_due_forgets(config, now=now + FORGET_DELAY + timedelta(seconds=1), store=store)
+
+        assert store.get(target.id) is None
+        inspection = inspect_memory_connection(
+            store.backend._connection(), record_count=0, projection_outbox_count=0,
+        )
+        assert inspection.consistency_faults == 0
+    finally:
+        store.close()
+
+
 def test_memory_lifecycle_deep_validator_detects_event_and_projection_drift() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
 

@@ -23,7 +23,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from daecore.memory.correction import (
-    SAC_CORRECTION_PROVENANCE_KEY,
     SAC_MERGE_MARKER,
     SAC_REPLACEMENT_MARKER,
 )
@@ -37,6 +36,7 @@ from daecore.memory.records.continuity_provenance import (
 from daecore.memory.records.contracts import (
     ANNOTATIONS_KEY,
     ANNOTATIONS_STALE_KEY,
+    SAC_CORRECTION_PROVENANCE_KEY,
 )
 from daecore.memory.records.coordinates import governance as _governance
 from daecore.memory.records.lifecycle import (

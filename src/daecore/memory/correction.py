@@ -52,7 +52,9 @@ from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
     ANNOTATIONS_ACTIVE_CAP,
     ANNOTATIONS_KEY,
+    SAC_CORRECTION_PROVENANCE_KEY,
     MemoryEventType,
+    forgotten_count,
     memory_event_id,
 )
 from daecore.memory.records.contracts import annotation_revision as annotation_revision_of
@@ -71,15 +73,6 @@ _AUTHORS_CAP = 32  # bound a long correction lineage so it can't bloat a record
 # Revert consults it so it only ever cycles back a replacement THIS correction
 # minted — never a pre-existing record that new_content happened to collapse onto.
 SAC_REPLACEMENT_MARKER = '_sac_corrects'
-
-# Denormalized correction provenance stamped on the WINNER at supersede time:
-# which memory it corrected + why + the correction id. Recall surfaces this O(1)
-# ("corrected mem_X: <reason>") without scanning the event log — same rationale as
-# the authors/annotations denormalization. The reason otherwise lives only on the
-# SUPERSEDED event (keyed by the loser), so a winner→reason join would be O(events).
-# A 1→1 correction stamps a scalar ``target_id``; an N→1 merge stamps a
-# ``target_ids`` list (see merge_records).
-SAC_CORRECTION_PROVENANCE_KEY = '_sac_correction'
 
 # Marker stamped on a winner authored by an N→1 MERGE (the sorted list of merged
 # target ids). Revert consults it for two jobs the scalar SAC_REPLACEMENT_MARKER
@@ -1032,7 +1025,8 @@ def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
 
     A 1→1 correction carries a scalar ``corrected_memory_id``; an N→1 merge carries
     a ``corrected_memory_ids`` list AND a scalar ``corrected_memory_id`` (its first
-    entry) so a scalar-only consumer still sees a corrected id."""
+    entry) so a scalar-only consumer still sees a corrected id. ``forgotten`` counts
+    corrected memories since forgotten, whose ids erasure removed."""
     prov = (record.metadata or {}).get(SAC_CORRECTION_PROVENANCE_KEY)
     if not prov:
         return None
@@ -1041,6 +1035,9 @@ def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
         'correction_id': prov.get('correction_id'),
         'at': prov.get('at'),
     }
+    forgotten = forgotten_count(prov)
+    if forgotten:
+        summary['forgotten'] = forgotten
     merged = prov.get('target_ids')
     if merged is not None:
         summary['corrected_memory_ids'] = list(merged)
@@ -1354,7 +1351,6 @@ def withdraw_annotation(
 __all__ = [
     'AUTHORS_KEY',
     'CorrectionError',
-    'SAC_CORRECTION_PROVENANCE_KEY',
     'SAC_MERGE_MARKER',
     'SAC_REPLACEMENT_MARKER',
     'annotate_record',

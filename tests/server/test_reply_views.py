@@ -194,6 +194,18 @@ def test_unknown_and_retired_memory_facts_survive():
     assert 'created_by' not in result
 
 
+@pytest.mark.parametrize('surviving', [[], [mem_ref('kept')]], ids=['all-forgotten', 'one-forgotten'])
+@pytest.mark.parametrize('count,shown', [(2, 2), (True, None), ('1', None)], ids=['count', 'bool', 'text'])
+def test_a_correction_whose_replaced_memories_were_forgotten_says_so(surviving, count, shown):
+    packet = memory_packet()
+    lineage = packet['inspection']['lineage']
+    lineage.update(predecessors=[], predecessors_total=0, replacement_of=None, merge_of=surviving,
+                   correction={'reason': 'Fixed', 'target_ids': surviving, 'forgotten_targets': count})
+    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
+    assert result['corrected'] is True and result.get('replaced_forgotten') == shown
+    assert result.get('replaces', []) == surviving
+
+
 def test_imported_view_uses_provider_without_inventing_owned_lifecycle_or_creator():
     packet = memory_packet()
     record = packet['inspection']['record']
