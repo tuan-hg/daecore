@@ -72,7 +72,7 @@ _CONTRIBUTOR_DIMENSIONS = frozenset({'contributor_client', 'contributor_model', 
 _FILTER_KEYS = frozenset({
     'id_prefix', 'state', 'created_by', 'contributed_by', 'source_provider',
     'recorded_from', 'recorded_to', 'facet', 'strict', 'scored', 'lifecycle', 'tier', 'origin_workspace',
-    'contains', 'match', 'links',
+    'contains', 'match', 'links', 'archived',
 })
 _ATTRIBUTION_KEYS = frozenset({'client', 'model'})
 _CONTRIBUTION_KEYS = _ATTRIBUTION_KEYS | {'action', 'from', 'to'}
@@ -112,6 +112,10 @@ class Filters:
     # The compiled links filter (see browse_links.compile_links): memory whose
     # citations, written links or corrections match, or with ``absent`` none.
     links: dict[str, Any] | None = None
+    # Passages of archived (sealed) documents join the source lane, and the
+    # statistics' written links resolve against archived documents too.
+    # Ordinary reads leave them out.
+    archived: bool = False
     public: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -297,12 +301,23 @@ def compile_filters(raw: Any, *, resolve_workspace) -> Filters:
         except ValueError as exc:
             raise PageError('invalid_filter', f'links: {exc}') from exc
         public['links'] = dict(values['links'])
+    if 'archived' in raw:
+        if not isinstance(raw['archived'], bool):
+            raise PageError('invalid_filter', 'archived must be true or false')
+        values['archived'] = raw['archived']
+        public['archived'] = raw['archived']
     compiled = Filters(public=public, **values)
     if not compiled.wants_memory and not compiled.wants_corpus:
         raise PageError(
             'invalid_filter',
             f'id_prefix corp_ alone cannot combine with {compiled.memory_only_filter}, which only '
             'memory carries; drop that filter or include mem_ and imp_',
+        )
+    if compiled.archived and not compiled.wants_corpus:
+        raise PageError(
+            'invalid_filter',
+            f'archived applies only to source passages, which {compiled.memory_only_filter or "id_prefix"} '
+            'leaves out',
         )
     return compiled
 
@@ -414,6 +429,7 @@ class RecordFacts:
     citations: int | None = None
     lifecycle: str | None = None
     tier: str | None = None
+    archived: bool = False
     invalid_at: str | None = None
     superseded_by: str | None = None
 
@@ -560,7 +576,7 @@ def _corpus_match(row, *, matcher, query):
         roles=tuple(roles) if roles is not None else None,
         content_types=tuple(json.loads(types) if isinstance(types, str) else types or ()),
         workspace_id=row['workspace_id'], source_path=row['source_path'], section_path=row['section_path'],
-        source_provider=row['source'],
+        source_provider=row['source'], archived=row['corpus_state'] == 'sealed',
     )
     return ExactMatch(position.id, position, body, span, facts)
 
@@ -1024,7 +1040,8 @@ def _corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]
     """The WHERE clauses a corpus page and its statistics share, over alias ``c``."""
     from daecore.retrieval.selection import ChunkSelection
 
-    allowed = ChunkSelection.corpus() & ChunkSelection.workspaces(selection.workspace_ids)
+    allowed = (ChunkSelection.corpus(state=None if filters.archived else 'live')
+               & ChunkSelection.workspaces(selection.workspace_ids))
     clauses = [f'({allowed.sql})']
     params: list[Any] = list(allowed.parameters)
     if filters.recorded_from is not None or filters.recorded_to is not None:
@@ -1083,7 +1100,7 @@ def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tu
     return conn.execute(
         f'WITH page AS MATERIALIZED ({page_sql}) '
         'SELECT c.id, c.content_ref, c.header_length, c.source, c.source_path, c.section_path, c.workspace_id, '
-        'c.content_types, c.facet_posteriors, c.classifier_version, c.tau_version, '
+        'c.content_types, c.facet_posteriors, c.classifier_version, c.tau_version, c.corpus_state, '
         'page.timeline_at, page.timeline_basis, page.timeline_precision, page.recorded_key, '
         f"{STORED_BASIS_SQL.format(alias='c')} AS stored_basis FROM page JOIN chunks c ON c.id = page.id "
         f'ORDER BY page.recorded_key {direction}, page.id {direction}',
@@ -1356,7 +1373,7 @@ def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[s
         'written': written_link_counts(
             conn, memory_ids=current,
             files=files, selected=selection.workspace_ids, imports=consented_source_ids(consent),
-            roots=snapshot.link_roots(),
+            roots=snapshot.link_roots(), history=filters.archived,
             deadline=deadline, clock=clock,
         ),
         'unit': ('citations the current memories of the population make in their bodies and notes, by status '

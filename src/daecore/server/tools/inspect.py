@@ -69,7 +69,8 @@ def inspect(
     to its provider; local notes remain inspectable.
 
     A passage (`corp_`) shows the stored text whole, including its title and heading
-    frame, source and section paths, and available dates with their basis. This is
+    frame, source and section paths, and available dates with their basis; an
+    archived document's passage is marked `archived: true`. This is
     indexed evidence, not the live file: dates and hashes establish neither
     currency nor truth; check the source with host tools when that matters. Absent
     creator parts or date bases are unknown. `roles` are the current classifier's

@@ -249,7 +249,7 @@ The agent sees:
   `workspace_id` is provenance, not membership. If the default workspace
   cannot be resolved, memory remains available and the tool output explains
   why corpus was omitted. Invalid named workspaces fail explicitly.
-- `timeline(query, from_date?, to_date?, direction?, match?, cursor?, workspaces?)`
+- `timeline(query, from_date?, to_date?, direction?, match?, archived?, cursor?, workspaces?)`
   matches words exactly, ignoring case and accents, and filters by inclusive metadata dates. A term
   with `_`, `.`, `/`, `-` or an inner capital matches only that whole identifier, and only a
   record's own text is searched, never its generated title or headings. It returns
@@ -259,8 +259,9 @@ The agent sees:
   entry's `time_basis` says where its date came from (`dated_in_document`,
   `last_committed`, `first_indexed`, `recorded` for memory, or `unknown`); a
   passage known only by when it was first indexed comes last and falls
-  outside date bounds. Data or access changes invalidate the cursor. It makes
-  no model calls.
+  outside date bounds. `archived: true` also lists passages of archived
+  documents, each marked `archived: true`. Data or access changes invalidate
+  the cursor. It makes no model calls.
 - `recent_context(cursor?)` shows up to 10 current source and memory changes,
   newest first, and continues to older ones. Sources use the time Daecore
   observed their change; memory uses its
@@ -303,7 +304,8 @@ The relay never automatically replays an ambiguously delivered write.
   together with the exact event its deadline runs from, and the typed events
   on that revision. An id the serving state no longer carries fails
   explicitly rather than substituting similar text.
-  Corpus inspection reads the same indexed snapshot as recall. When currency
+  Corpus inspection reads the same indexed snapshot as recall; a passage of
+  an archived document still resolves, marked `archived: true`. When currency
   or conflicting evidence matters, use the returned source path and workspace
   location with the host's source-access tools to check the actual source.
   Repair source claims only within existing authority; if blocked, report the
@@ -333,8 +335,8 @@ The relay never automatically replays an ambiguously delivered write.
 - `supersede_memory(target_memory_id, correction_reason, model, new_content?, citations?, reason_citations?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. `citations` give the corrected body its own evidence (it inherits none from the memory it replaces); `reason_citations` record the evidence for the reason on the correction event. Reversible at any time via `revert_correction(correction_id, model)`, which removes from a surviving replacement only the citations that correction alone introduced.
 - `merge_memories(target_memory_ids, new_content, correction_reason, model, citations?, reason_citations?)` — consolidate ≥2 duplicate or fragment memories into one corrected record (the N→1 sibling of supersede); one atomic, reversible correction with the same citation shapes.
 - `annotate_memory(target_memory_id, content, model, operation?, annotation_event_id?, annotation_revision?, citations?)` — add, edit, or withdraw an attributed note when the original memory remains coherent. A note keeps the original body untouched and never changes lifecycle, tier, or ranking; it carries its own citations (same shape as `remember`) and is identified by its creation event and an opaque revision that edit and withdraw must present. Additions stop at four active notes. Larger existing sets stay readable, editable and withdrawable; make room below four before adding another. Recall shows a bounded preview (up to two whole notes per memory) with the exact active count and a `More notes; inspect.` hint whenever notes are omitted; `inspect` shows every active note with its pointer, revision, and citations, and the record's events keep every version and withdrawal.
-- `browse(filters?, workspaces?, order?, include?, cursor?)` — list exact matching records by recorded time with no relevance pass: closed filters over id kind, state, creator and contributor attribution (client, model, action, dates; every field of one predicate matches the same retained event), source provider, recorded-time range, facet (strict contract cut by default, stored labels with `strict: false`), lifecycle, tier, origin workspace, `contains` with `match` (`all`, `any` or `phrase` words, and whole identifiers, in the own text of memory and source passages alike, through the same engine as `timeline`), and `scored` (whether the current classifier scored the record); twenty compact items per page with excerpts centered on the first match and a cursor bound to the population snapshot. `include` adds `record_facts` or `full_text`, whole bodies in place of excerpts on a page that holds as many as fit; a body too large for a page of its own arrives shortened with its original length.
-- `fetch_stats(filters?, workspaces?, group_by?)` — exact counts over the same confirmed population: totals by record type, creator attribution coverage, classification and citation coverage with their denominators, the snapshot read, and up to two closed grouping dimensions (contributor dimensions keep same-event correlation and may overlap). An aggregate that cannot finish is reported incomplete, never estimated.
+- `browse(filters?, workspaces?, order?, include?, cursor?)` — list exact matching records by recorded time with no relevance pass: closed filters over id kind, state, creator and contributor attribution (client, model, action, dates; every field of one predicate matches the same retained event), source provider, recorded-time range, facet (strict contract cut by default, stored labels with `strict: false`), lifecycle, tier, origin workspace, `contains` with `match` (`all`, `any` or `phrase` words, and whole identifiers, in the own text of memory and source passages alike, through the same engine as `timeline`), `scored` (whether the current classifier scored the record), and `archived` (also list passages of archived documents, each marked `archived: true`); twenty compact items per page with excerpts centered on the first match and a cursor bound to the population snapshot. `include` adds `record_facts` or `full_text`, whole bodies in place of excerpts on a page that holds as many as fit; a body too large for a page of its own arrives shortened with its original length.
+- `fetch_stats(filters?, workspaces?, group_by?)` — exact counts over the same confirmed population, archived documents' passages included only with `archived`: totals by record type, creator attribution coverage, classification and citation coverage with their denominators, the snapshot read, and up to two closed grouping dimensions (contributor dimensions keep same-event correlation and may overlap). An aggregate that cannot finish is reported incomplete, never estimated.
 - `update_citations(id, citations_revision, model, add?, remove?)` — change the evidence citations attached directly to one current owned memory, leaving its body, notes and lifecycle unchanged. `add` lists citations to `mem_`, `imp_`, `corp_` or `doc_` evidence; `remove` lists existing `edge_` ids. Omitted, null or empty lists leave that side unchanged. A target quote narrows the cited support; without one, memory cites its body and document evidence cites its section, subtree or file. Use `annotate_memory` to change a note's citations. The token returned by the last write or by `inspect` must match: a stale token refuses unless that exact change is still applied. An identical retry within an hour returns its committed outcome.
 - `health()` and read-only `daecore://...` resources — status and
   inventory checks. `health` also counts lasting stale citations the caller

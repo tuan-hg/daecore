@@ -107,7 +107,10 @@ def browse(
         '(at least one) or `phrase` (the words in that order). `links` '
         '(memory only): `type` cites, links_to, replaced_by or any (default); `direction` out (default), in or '
         'both; for citations a memory makes (cites, out) `status` current, modified, stale or unresolved as '
-        'the index last judged it, or `moved: true`; `absent: true` lists memory without such a link.'
+        'the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. '
+        '`archived` (source passages only): true also lists passages of archived documents (in an `archive` or '
+        '`archived` folder, sealed by configuration, or marked Archived, Superseded and the like in their '
+        'opening status), each marked `archived: true`.'
     ))] = None,
     workspaces: Workspaces = 'current',
     order: Annotated[str, Field(description=(
@@ -132,7 +135,8 @@ def browse(
     the same population; `inspect` reads an item in full.
 
     By default it lists current eligible memory (installation-global) and the
-    selected workspaces' source passages. A memory-only filter leaves passages out;
+    selected workspaces' source passages, archived documents only with `archived`.
+    A memory-only filter leaves passages out;
     `population` names lanes only when they differ from those selected. `contains`
     searches each record's own text in both lanes, never generated titles or headings.
 
@@ -238,8 +242,9 @@ def fetch_stats(
 
     `invalid_filter` or `invalid_group` names what to fix; `group_cardinality` or
     `response_limit` means narrow the filters or grouping; `retrieval_busy` or
-    `snapshot_changed` (retryable) means ask again. Archived source per workspace
-    is counted by `health`. Read-only: no lifecycle credit.
+    `snapshot_changed` (retryable) means ask again. Passages of archived documents
+    count only with `archived`; `health` counts them per workspace. Read-only: no
+    lifecycle credit.
     """
     from daecore.server.reads.exact import compile_filters, compile_group_by
     from daecore.server.reads.exact import fetch_stats as _fetch_stats

@@ -19,7 +19,8 @@ class TimelineReadPage(TypedDict):
 
 
 def timeline_request(text: str, *, match: str = 'all', from_date: str | None = None,
-                     to_date: str | None = None, direction: str = 'oldest_first') -> ExactRequest:
+                     to_date: str | None = None, direction: str = 'oldest_first',
+                     archived: bool = False) -> ExactRequest:
     if direction not in ('oldest_first', 'newest_first'):
         raise PageError('invalid_request', 'direction must be oldest_first or newest_first')
     try:
@@ -29,7 +30,7 @@ def timeline_request(text: str, *, match: str = 'all', from_date: str | None = N
     lower, upper = date_bound(from_date), date_bound(to_date, upper=True)
     if lower and upper and lower > upper:
         raise PageError('invalid_request', 'from_date must not be after to_date')
-    filters = Filters(state='all', query=query, recorded_from=lower, recorded_to=upper,
+    filters = Filters(state='all', query=query, recorded_from=lower, recorded_to=upper, archived=archived,
                       public={'recorded_from': from_date, 'recorded_to': to_date})
     return ExactRequest(filters, 'timeline', 'recorded_asc' if direction == 'oldest_first' else 'recorded_desc',
                         from_date, to_date)
@@ -48,6 +49,8 @@ def timeline_projection(prefix: ExactPrefix) -> TimelineReadPage:
                 'workspace_id': facts.workspace_id, 'truncated': shortened}
         if match.id.startswith('corp_'):
             item.update(source_path=facts.source_path, section_path=facts.section_path)
+            if facts.archived:
+                item['archived'] = True
         else:
             item.update(invalid_at=facts.invalid_at, superseded_by=facts.superseded_by)
         items.append(item)

@@ -496,13 +496,17 @@ def timeline(
         'choice for a name or a quoted term. `any`: at least one word, to widen a search that found too '
         'little; a common word then adds noise.'
     ))] = 'all',
+    archived: Annotated[bool, Field(description=(
+        'true also lists passages of archived documents (in an `archive` or `archived` folder, sealed by '
+        'configuration, or marked Archived, Superseded and the like in their opening status).'
+    ))] = False,
     cursor: Annotated[str | None, Field(description=(
         'The `cursor` the previous page returned, with every other argument unchanged. Omit to start.'
     ))] = None,
     workspaces: Workspaces = 'current',
     ctx: Context | None = None,
 ) -> TimelinePacket:
-    'List dated entries matching exact words, in time order, from source documents and memory.\n\n    Use when how a topic changed over dated records answers the question:\n    when it first appeared, how a decision changed. Not relevance: `recall`\n    finds the best explanation and `recent_context` shows recent activity\n    without a topic. Words match exactly, ignoring case and accents; a term\n    with `_`, `.`, `/`, `-` or inner capitals matches only that whole\n    identifier. Generated titles and headings never match; nothing is\n    ranked, scored or read by a model.\n\n    Each item has a short `id` (inspect reads it whole), `content` (its own\n    words, centered on the first match, at most 800 characters; `shortened`\n    when cut), and `timeline_at` with its\n    `time_basis` and `time_precision`: the metadata date that orders it, which\n    a date written in the text need not match. `time_basis` is `recorded`\n    for memory, and for a passage `dated_in_document`, `last_committed`,\n    `unknown` or `first_indexed`; a passage known only by when it was first\n    indexed comes last and falls outside date bounds. Where known it also carries\n    `source_path`, `section_path` and, when it differs from the reply\'s\n    `workspace`, `workspace_id`; a retained memory revision adds its\n    `invalid_at` and `superseded_by`.\n\n    A page holds up to 20 entries. A `cursor` means more may remain, even\n    after a short or empty page; continue only while the question needs more.\n    `cursor_stale` (retryable: sources, memory or workspace access changed)\n    or `invalid_cursor` means start again without the cursor.\n    `invalid_request` names the argument to fix; `timeline_unavailable` means\n    storage could not be read. Read-only; returned memory earns no lifecycle\n    credit.\n    '
+    'List dated entries matching exact words, in time order, from source documents and memory.\n\n    Use when how a topic changed over dated records answers the question:\n    when it first appeared, how a decision changed. Not relevance: `recall`\n    finds the best explanation and `recent_context` shows recent activity\n    without a topic. Words match exactly, ignoring case and accents; a term\n    with `_`, `.`, `/`, `-` or inner capitals matches only that whole\n    identifier. Generated titles and headings never match; nothing is\n    ranked, scored or read by a model.\n\n    Each item has a short `id` (inspect reads it whole), `content` (its own\n    words, centered on the first match, at most 800 characters; `shortened`\n    when cut), and `timeline_at` with its\n    `time_basis` and `time_precision`: the metadata date that orders it, which\n    a date written in the text need not match. `time_basis` is `recorded`\n    for memory, and for a passage `dated_in_document`, `last_committed`,\n    `unknown` or `first_indexed`; a passage known only by when it was first\n    indexed comes last and falls outside date bounds. Where known it also carries\n    `source_path`, `section_path` and, when it differs from the reply\'s\n    `workspace`, `workspace_id`; a retained memory revision adds its\n    `invalid_at` and `superseded_by`, and a passage of an archived document,\n    listed only with `archived`, adds `archived: true`.\n\n    A page holds up to 20 entries. A `cursor` means more may remain, even\n    after a short or empty page; continue only while the question needs more.\n    `cursor_stale` (retryable: sources, memory or workspace access changed)\n    or `invalid_cursor` means start again without the cursor.\n    `invalid_request` names the argument to fix; `timeline_unavailable` means\n    storage could not be read. Read-only; returned memory earns no lifecycle\n    credit.\n    '
     import dataclasses
 
     from daecore.memory.consent import consent_state
@@ -518,7 +522,8 @@ def timeline(
                                            code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
     try:
-        request = timeline_request(query, match=match, from_date=from_date, to_date=to_date, direction=direction)
+        request = timeline_request(query, match=match, from_date=from_date, to_date=to_date, direction=direction,
+                                   archived=archived)
         cwd = extract_request_cwd(ctx)
         try:
             selection = resolve_workspace_selection(workspaces, cwd=cwd)

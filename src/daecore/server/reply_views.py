@@ -109,6 +109,7 @@ class MemoryInspectionView(_EvidenceView, total=False):
 class PassageInspectionView(_EvidenceView, total=False):
     source_path: str
     section_path: str
+    archived: bool
     date: str
     date_basis: str
     corpus_date: str
@@ -135,6 +136,7 @@ class BrowseItemView(TypedDict, total=False):
     section_path: str
     created_by: dict[str, str]
     source_provider: str
+    archived: bool
     workspace_id: str | None
     current: bool
 
@@ -339,6 +341,8 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
     occurrence = payload['occurrence']
     view = {**_non_null(occurrence, ('id', 'content', 'source_path', 'section_path')),
             'roles': inspection_roles(payload)}
+    if occurrence.get('corpus_state') == 'sealed':
+        view['archived'] = True
     for key in ('date', 'corpus_date', 'created_at', 'updated_at'):
         if occurrence.get(key) is not None:
             view[key] = occurrence[key]
@@ -404,6 +408,8 @@ def browse_view(packet: dict, *, include: frozenset[str], scope_workspace_id: st
             if item.get('shortened'):
                 shown['shortened'] = True
         shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider')))
+        if item.get('archived'):
+            shown['archived'] = True
         if 'workspace_id' in item and item['workspace_id'] != scope_workspace_id:
             shown['workspace_id'] = item['workspace_id']
         if item.get('current') is False:

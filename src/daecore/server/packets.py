@@ -552,6 +552,7 @@ class BrowseItem(TypedDict, total=False):
     source_path: str | None
     section_path: str | None
     source_provider: str | None
+    archived: bool
     created_by: dict[str, Any]
     classification: str
     citations: int
@@ -1147,6 +1148,7 @@ class TimelineItem(TypedDict):
     time_precision: str
     source_path: NotRequired[str | None]
     section_path: NotRequired[str | None]
+    archived: NotRequired[bool]
     workspace_id: NotRequired[str | None]
     invalid_at: NotRequired[str | None]
     superseded_by: NotRequired[str | None]

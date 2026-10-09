@@ -51,6 +51,7 @@ SCENARIO_TOOLS = {
     'corrections': {'remember', 'supersede_memory', 'explore_link', 'browse', 'revert_correction',
                     'merge_memories', 'fetch_stats', 'timeline'},
     'activity and operations': {'remember', 'supersede_memory', 'recent_context', 'health'},
+    'archived documents': {'browse', 'timeline', 'fetch_stats', 'inspect'},
 }
 
 
@@ -325,3 +326,38 @@ def test_recent_activity_and_operational_state_are_read_only_views(world):
         assert len(world.store.list_events()) == before
 
     _run(scenario, SCENARIO_TOOLS['activity and operations'])
+
+
+def test_archived_documents_are_listed_counted_and_read_only_when_asked_for(world):
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    archived = 'docs/archive/old-cache.md'
+    with closing(connections.open_db(world.base)) as conn:
+        # The folder name alone archives the file, as indexing would.
+        (passage,) = project_chunks([make_chunk(
+            'Rebuild the cache weekly.', source_path=archived, section_path='# Old cache',
+        )])
+        assert passage['corpus_state'] == 'sealed'
+        chunk_projection.insert_chunk(conn, chunk=passage, embedding=[1., 0., 0.], now_epoch=0)
+        conn.commit()
+    _write(world.base, '# Old cache\n\nRebuild the cache weekly.\n', path=archived, state='sealed')
+
+    async def scenario(call):
+        ordinary = await call('browse', filters={'contains': 'rebuild cache'}, workspaces='all')
+        assert [item['source_path'] for item in ordinary['items']] == [PATH]
+        listed = await call('browse', filters={'contains': 'rebuild cache', 'archived': True}, workspaces='all')
+        marks = {item['source_path']: item.get('archived') for item in listed['items']}
+        assert marks == {PATH: None, archived: True}
+        dated = await call('timeline', query='rebuild cache', workspaces='all')
+        assert [item['source_path'] for item in dated['items']] == [PATH]
+        dated = await call('timeline', query='rebuild cache', archived=True, workspaces='all')
+        assert {item['source_path']: item.get('archived') for item in dated['items']} == marks
+        for filters, total in (({'id_prefix': ['corp_']}, 1), ({'id_prefix': ['corp_'], 'archived': True}, 2)):
+            assert (await call('fetch_stats', filters=filters, workspaces='all'))['totals']['records'] == total
+        (old,) = [item['id'] for item in listed['items'] if item.get('archived')]
+        read = await call('inspect', id=old)
+        assert read['archived'] is True and 'weekly' in read['content']
+        refused = await call('browse', filters={'archived': True, 'id_prefix': ['mem_']})
+        assert refused['code'] == 'invalid_filter'
+
+    _run(scenario, SCENARIO_TOOLS['archived documents'])

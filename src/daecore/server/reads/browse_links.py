@@ -290,16 +290,18 @@ def citation_counts(
 def written_link_counts(
     index_conn, *, memory_ids: Sequence[str], files: Sequence[tuple[str, str]], selected: Sequence[str],
     imports: Sequence[str], roots: Mapping[str, str], deadline: float, clock=time.monotonic,
+    history: bool = False,
 ) -> dict[str, int]:
     """The written links of visible ``memory_ids`` and of ``files`` (workspace,
     path) by what each resolves to for this reader: ``resolved``, or the
-    reason it does not. Forms that are not links, such as unqualified prose
-    paths, are not counted. Raises :class:`LinkCountDeadline` past ``deadline``."""
+    reason it does not. With ``history`` archived documents resolve too.
+    Forms that are not links, such as unqualified prose paths, are not
+    counted. Raises :class:`LinkCountDeadline` past ``deadline``."""
     from daecore.documents.identity import document_id
     from daecore.documents.resolution import LinkSource, resolve_link
     from daecore.storage.index.document_state import IndexLinkView, document_links_of
 
-    view = IndexLinkView(index_conn, selected, roots=roots, imports=imports)
+    view = IndexLinkView(index_conn, selected, roots=roots, imports=imports, history=history)
     counts: dict[str, int] = {'resolved': 0, 'not available here': 0, 'ambiguous': 0, 'web address': 0}
     sources = {document_id(workspace, path): LinkSource(workspace, path) for workspace, path in files}
 

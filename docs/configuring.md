@@ -148,6 +148,12 @@ recall. Exact folder components named `archive` or `archived`, ignoring case,
 mark their files as sealed. Names such as `archives`, `old`, `legacy`, or
 `history` do not. A sealed source or its `sealed_globs` also marks its files.
 
+Agents reach archived passages only by asking: `browse`, `fetch_stats` and
+`timeline` take `archived: true`, `explore_link` with `history: true` follows
+links into archived files, and `inspect` reads an archived passage by its id.
+Each such item is marked `archived: true`. `recall`, `recent_context` and new
+citations never use archived passages; `health` counts them per workspace.
+
 Workspace archive policy applies to declared and automatically discovered
 sources alike:
 

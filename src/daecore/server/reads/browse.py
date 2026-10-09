@@ -42,6 +42,8 @@ def browse_projection(prefix: ExactPrefix) -> BrowseReadPage:
         if match.id.startswith('corp_'):
             item.update(source_path=facts.source_path, section_path=facts.section_path,
                         source_provider=facts.source_provider)
+            if facts.archived:
+                item['archived'] = True
         else:
             creator = facts.created_by
             item['created_by'] = {'client': creator.client if creator else None,
