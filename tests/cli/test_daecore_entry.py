@@ -20,7 +20,11 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 import _daecore_entry  # noqa: E402
-from tests._helpers.runtime_targets import make_runtime_target  # noqa: E402
+from tests._helpers.runtime_targets import (  # noqa: E402
+    entry_python,
+    make_runtime_target,
+    run_entry,
+)
 
 # === Import-weight pin =========================================================
 
@@ -124,8 +128,10 @@ def test_reexec_target_still_isolates_the_selected_venv(tmp_path, monkeypatch):
     fake_python = exe_dir / ("python.exe" if os.name == "nt" else "python")
     monkeypatch.setattr(sys, "executable", str(fake_python))
     monkeypatch.setattr(sys, "prefix", str(own_venv))
+    monkeypatch.delenv("DAECORE_REEXEC", raising=False)
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
 
-    assert _daecore_entry._reexec_target(tmp_path) == own_venv
+    assert run_entry(_daecore_entry) == ("exec", entry_python(own_venv))
 
 
 @pytest.mark.parametrize("command", ["daecore", "daecore-mcp"])
@@ -231,7 +237,7 @@ def test_reexec_flag_cannot_bypass_managed_selection(tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     target = make_runtime_target(tmp_path)
     _write_text_pointer(tmp_path, target)
-    assert _daecore_entry._reexec_target(tmp_path) == target
+    assert run_entry(_daecore_entry) == ("exec", entry_python(target))
 
 
 def test_main_falls_through_when_no_pointer_exists(tmp_path, monkeypatch):
@@ -240,10 +246,13 @@ def test_main_falls_through_when_no_pointer_exists(tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     # No runtime/current written at all.
 
-    with mock.patch.object(_daecore_entry, "_run_real_cli", return_value=0) as fallthrough, \
+    with mock.patch("daecore.cli.main", return_value=0) as fallthrough, \
          mock.patch("subprocess.run") as run_mock, \
-         mock.patch("os.execve") as execve_mock:
+         mock.patch("os.execve") as execve_mock, \
+         pytest.raises(SystemExit) as stopped:
         _daecore_entry.main()
+
+    assert stopped.value.code == 0
 
     fallthrough.assert_called_once()
     run_mock.assert_not_called()
@@ -257,8 +266,8 @@ def test_mcp_falls_through_to_its_launcher_without_importing_the_cli(
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     monkeypatch.setenv("DAECORE_REEXEC", "1" if redirected else "0")
     monkeypatch.setattr(sys, "argv", ["daecore-mcp.exe"])
-    with mock.patch.object(_daecore_entry, "_run_real_mcp") as mcp, \
-         mock.patch.object(_daecore_entry, "_run_real_cli") as cli, \
+    with mock.patch("daecore.scripts.mcp_launcher.main") as mcp, \
+         mock.patch("daecore.cli.main") as cli, \
          mock.patch("subprocess.run") as spawn:
         _daecore_entry.main()
     mcp.assert_called_once_with()

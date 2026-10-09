@@ -8,7 +8,6 @@ import pytest
 from daecore.memory.records.coordinates import Origin
 from daecore.reports.snapshots import (
     ReportError,
-    _index_memory_facts,
     build_memory_snapshot,
     build_sources_snapshot,
     build_stats_snapshot,
@@ -387,7 +386,7 @@ def test_memory_snapshot_counts_only_its_published_facts_in_one_pass(
 
 
 def test_memory_projection_facts_compare_identities_in_the_committed_wal(
-    tmp_path,
+    tmp_path, monkeypatch,
 ) -> None:
     from daecore.memory.index_projection import record_to_chunk
 
@@ -406,11 +405,23 @@ def test_memory_projection_facts_compare_identities_in_the_committed_wal(
                 now_epoch=ordinal,
             )
         connection.commit()
-
-        facts = _index_memory_facts(
-            index,
-            projectable_ids={live.id, missing.id},
+        # The store projects the live and missing records; the index, still
+        # open in its writer, holds the live and stale ones.
+        store = SimpleNamespace(
+            backend=SimpleNamespace(
+                preview_record_population=lambda: SimpleNamespace(
+                    records=(live, missing),
+                    held_count=0,
+                    records_requiring_hold=0,
+                ),
+                event_count=lambda: 0,
+            ),
         )
+        monkeypatch.setattr(
+            'daecore.observability.query_log.summarize_retrieval_activity',
+            lambda **_kwargs: {},
+        )
+        facts = build_memory_snapshot(store, index_path=index, store_path=None)
     finally:
         connection.close()
 

@@ -14,6 +14,7 @@ from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     _canonical_mutation,
     _config,
     _offline_restore_host,
+    _project_with,
     _read_project,
     _restore,
     _seed_governed_state,
@@ -27,7 +28,6 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.backup.checkpoint import restore as restore_module
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     source_home = tmp_path / "source"
@@ -43,12 +43,11 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
     derived_index = destination_home / "index.db"
     derived_index.write_bytes(b"derived-index-is-not-a-checkpoint-member")
 
-    def _rebuild(config, *, required):
-        assert required is True
+    def _rebuild(config):
         Path(config.index_path).write_bytes(b"rebuilt-from-restored-canonical-state")
         return 7
 
-    monkeypatch.setattr(restore_module, "_rebuild_derived_index", _rebuild)
+    _project_with(monkeypatch, tmp_path, _rebuild)
 
     engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
     checkpoint_bytes = {p.relative_to(checkpoint): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -71,11 +70,18 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
     assert result.index_chunk_count == 7
 
 
+@pytest.mark.parametrize(("workspaces", "refusal"), [
+    (True, "rebuild failed"),
+    # Restored records require a projection: with nothing registered the
+    # restore refuses rather than publishing canonical state without one.
+    (False, "cannot be projected because no workspace is registered"),
+])
 def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
     tmp_path,
     monkeypatch,
+    workspaces,
+    refusal,
 ) -> None:
-    from daecore.backup.checkpoint import restore as restore_module
     from daecore.backup.checkpoint.contracts import CheckpointError
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
@@ -90,14 +96,13 @@ def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
     derived_index = destination_home / "index.db"
     derived_index.write_bytes(b"original-derived-index")
 
-    def _fail_rebuild(_config, *, required):
-        assert required is True
+    def _fail_rebuild(_config):
         derived_index.write_bytes(b"partial-rebuild")
         raise RuntimeError("rebuild failed")
 
-    monkeypatch.setattr(restore_module, "_rebuild_derived_index", _fail_rebuild)
+    _project_with(monkeypatch, tmp_path, _fail_rebuild, workspaces=workspaces)
 
-    with pytest.raises(CheckpointError, match="rebuild failed"):
+    with pytest.raises(CheckpointError, match=refusal):
         engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
         _restore(
             engine, _config(destination_home), checkpoint,
@@ -136,7 +141,6 @@ def test_restore_runs_a_request_newer_than_the_checkpoint_as_a_new_action(
 ):
     from contextlib import closing
 
-    from daecore.backup.checkpoint import restore as restore_module
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.retry_outcomes import MutationInvocation
     from daecore.memory.store import MemoryStore
@@ -159,7 +163,7 @@ def test_restore_runs_a_request_newer_than_the_checkpoint_as_a_new_action(
 
     # Derived-index rebuilding has its own existing restore proofs; this test
     # keeps the actual plan, replacement and reopen verification.
-    monkeypatch.setattr(restore_module, '_rebuild_derived_index', lambda *_args, **_kw: 0)
+    _project_with(monkeypatch, tmp_path)
     _restore(CanonicalCheckpointEngine(destination, MASTER_KEY), config, checkpoint)
 
     # An empty checkpoint restores to an empty installation; the retry provisions it.
@@ -249,7 +253,6 @@ def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.backup.checkpoint import restore as restore_module
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.security import key_material as km
@@ -291,9 +294,7 @@ def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
     destination = tmp_path / 'restored-home'
     config = _config(destination)
     monkeypatch.setenv('DAECORE_HOME', str(destination))
-    monkeypatch.setattr(
-        restore_module, '_rebuild_derived_index', lambda *_a, **_k: 0,
-    )
+    _project_with(monkeypatch, tmp_path)
     engine = CanonicalCheckpointEngine(destination, None)
     plan = engine.plan_explicit_restore(config, checkpoint)
     result = engine.restore_explicit(config, plan)
@@ -372,7 +373,6 @@ def test_checkpoint_restore_cannot_resurrect_completed_erasures(
     """
     from datetime import UTC, datetime
 
-    from daecore.backup.checkpoint import restore as restore_module
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
     from tests._helpers.erasure import seal_erasure
@@ -410,9 +410,7 @@ def test_checkpoint_restore_cannot_resurrect_completed_erasures(
                 request_id='fg_' + 'b' * 32,
                 at=datetime(2026, 8, 1, tzinfo=UTC),
             )
-    monkeypatch.setattr(
-        restore_module, "_rebuild_derived_index", lambda *_a, **_k: 0,
-    )
+    _project_with(monkeypatch, tmp_path)
 
     engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
     result = _restore(
@@ -499,7 +497,6 @@ def test_checkpoint_restore_fails_closed_when_the_erasure_ledger_is_unreadable(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.backup.checkpoint import restore as restore_module
     from daecore.backup.checkpoint.contracts import CheckpointError
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.erasure_ledger import erasure_ledger_path
@@ -513,9 +510,7 @@ def test_checkpoint_restore_fails_closed_when_the_erasure_ledger_is_unreadable(
             destination_home, MASTER_KEY,
         ).create_explicit(checkpoint)
     erasure_ledger_path(destination_home).write_bytes(b"not an encrypted ledger")
-    monkeypatch.setattr(
-        restore_module, "_rebuild_derived_index", lambda *_a, **_k: 0,
-    )
+    _project_with(monkeypatch, tmp_path)
 
     with pytest.raises(CheckpointError, match="erasure authority"):
         engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)

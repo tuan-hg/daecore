@@ -13,7 +13,7 @@ import pytest
 import _daecore_entry as entry
 from daecore.daemon import runtime
 from daecore.relay_support import identity
-from tests._helpers.runtime_targets import make_runtime_target
+from tests._helpers.runtime_targets import entry_python, make_runtime_target, run_entry
 from tests.relay._spawn import capture_spawn_commands
 
 
@@ -280,7 +280,9 @@ def test_runtime_provider_reports_missing_committed_pointer(tmp_path, monkeypatc
 
 @pytest.mark.parametrize('installed_at,allowed', [(10, False), (20, False), (30, True)])
 @pytest.mark.parametrize('reexec', ['0', '1'])
-def test_only_a_newer_reinstalled_seed_can_recover(tmp_path, monkeypatch, installed_at, allowed, reexec):
+def test_only_a_newer_reinstalled_seed_can_recover(
+    tmp_path, monkeypatch, capsys, installed_at, allowed, reexec,
+):
     seed = tmp_path / 'seed'
     site = seed / ('Lib/site-packages' if os.name == 'nt' else 'lib/python3.12/site-packages')
     dist = site / 'daecore-0.2.0.dist-info'
@@ -297,10 +299,10 @@ def test_only_a_newer_reinstalled_seed_can_recover(tmp_path, monkeypatch, instal
     monkeypatch.setenv('DAECORE_REEXEC', reexec)
     monkeypatch.setattr(sys, 'prefix', str(seed))
     if allowed:
-        assert entry._reexec_target(home) is None
+        assert run_entry(entry) == ('run', 'cli')
     else:
-        with pytest.raises(RuntimeError, match='newer than all committed managed evidence'):
-            entry._reexec_target(home)
+        assert run_entry(entry) == ('refused', 1)
+        assert 'newer than all committed managed evidence' in capsys.readouterr().err
     # Reinstall recovery belongs to the CLI, never to relay daemon spawn.
     with pytest.raises(identity.DaemonRuntimeError, match='repair'):
         identity.select_runtime(home).require_target()
@@ -311,7 +313,9 @@ def test_selected_handoff_does_not_follow_the_running_interpreter_symlink(tmp_pa
     _pointer(tmp_path, target)
     monkeypatch.setattr(sys, 'prefix', str(target))
     monkeypatch.setattr(sys, 'executable', str(tmp_path / 'base-python/python'))
-    assert entry._reexec_target(tmp_path) == target
+    monkeypatch.delenv('DAECORE_REEXEC', raising=False)
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    assert run_entry(entry) == ('exec', entry_python(target))
 
 
 @pytest.mark.parametrize('payload', [[], {'runtime_target': 1}])
@@ -386,7 +390,7 @@ def test_escaping_recorded_entry_remains_managed_evidence(
     monkeypatch.setenv('DAECORE_HOME', str(home))
     monkeypatch.setattr(sys, 'prefix', str(tmp_path / 'old-seed'))
     monkeypatch.setattr(sys, 'argv', ['daecore-mcp'])
-    monkeypatch.setattr(entry, '_run_real_mcp', lambda: pytest.fail('seed package ran'))
+    monkeypatch.setattr('daecore.scripts.mcp_launcher.main', lambda: pytest.fail('seed package ran'))
     if selected is None:
         assert capture_spawn_commands(monkeypatch) == []
         assert 'No intact managed runtime' in capsys.readouterr().err

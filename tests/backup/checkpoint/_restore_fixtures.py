@@ -23,6 +23,31 @@ def _offline_restore_host(tmp_path, monkeypatch):
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_args, **_kwargs: False)
 
 
+def _project_with(monkeypatch, tmp_path, rebuild=None, *, workspaces: bool = True):
+    """Give restore its projection owners: the workspace registry and the public index rebuild.
+
+    ``rebuild(config)`` stands in for the build and returns its chunk count; it
+    is asked for a cold build that leaves workspace availability alone. With
+    ``workspaces=False`` nothing is registered, so a restore that requires a
+    projection must refuse.
+    """
+    from daecore.workspace.registry import Registry, WorkspaceEntry
+
+    root = tmp_path / "workspace"
+    root.mkdir(exist_ok=True)
+    registry = Registry(workspaces=(
+        WorkspaceEntry(workspace_id="ws-restore", display_name="restore", root_path=str(root)),
+    ) if workspaces else ())
+    monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: registry)
+
+    def rebuild_index(config, observed, *, cold, persist_workspace_availability):
+        assert observed is registry
+        assert cold is True and persist_workspace_availability is False
+        return {"chunk_count": rebuild(config) if rebuild is not None else 0}
+
+    monkeypatch.setattr("daecore.retrieval.rebuild.rebuild_index", rebuild_index)
+
+
 def _config(home):
     return SimpleNamespace(
         repo_root=home / "workspace",

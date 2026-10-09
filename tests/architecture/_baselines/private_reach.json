@@ -1,9 +1,6 @@
 {
  "_daecore_entry": [
-  "_reexec_target",
-  "_resolve_pointer",
-  "_run_real_cli",
-  "_run_real_mcp"
+  "_resolve_pointer"
  ],
  "daecore": [
   "_atomic_file",
@@ -22,8 +19,7 @@
  ],
  "daecore.backup.checkpoint.restore": [
   "_clear_breach_after_trusted_restore",
-  "_enforce_erasure_authority",
-  "_rebuild_derived_index"
+  "_enforce_erasure_authority"
  ],
  "daecore.cli.backup_commands": [
   "_checkpoint_engine",
@@ -254,9 +250,6 @@
  ],
  "daecore.relay_support.transport": [
   "_ConversationAttachment"
- ],
- "daecore.reports.snapshots": [
-  "_index_memory_facts"
  ],
  "daecore.retrieval.assurance_provider": [
   "_functional_retrieval_probe",

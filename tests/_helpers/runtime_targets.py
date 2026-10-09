@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest import mock
 
 
 def make_runtime_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
@@ -30,3 +31,35 @@ def make_runtime_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
     (dist / "METADATA").write_text("Name: daecore\nVersion: 1.0.0\n")
     (dist / "RECORD").write_text("daecore/__init__.py,,\n")
     return target
+
+
+def entry_python(target: Path) -> str:
+    """The interpreter the console stub hands a selected runtime to."""
+    return str(target / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
+
+
+def run_entry(entry, *argv: str) -> tuple[str, object]:
+    """Run the console stub's main once without leaving the test process.
+
+    Returns ``("exec", interpreter)`` for a handoff to a selected runtime,
+    ``("run", "cli" | "mcp")`` when it falls through to this package's entry,
+    or ``("refused", exit code)`` when selection refuses.
+    """
+    ran: list[str] = []
+    with mock.patch("sys.argv", list(argv or ("daecore",))), \
+         mock.patch("daecore.cli.main", side_effect=lambda: ran.append("cli") or 0), \
+         mock.patch("daecore.scripts.mcp_launcher.main", side_effect=lambda: ran.append("mcp")), \
+         mock.patch("subprocess.run", return_value=mock.Mock(returncode=0)) as child, \
+         mock.patch("os.execve") as execve:
+        try:
+            entry.main()
+            code = None
+        except SystemExit as stopped:
+            code = stopped.code
+    if child.called:
+        return "exec", child.call_args.args[0][0]
+    if execve.called:
+        return "exec", execve.call_args.args[0]
+    if ran:
+        return "run", ran[0]
+    return "refused", code
