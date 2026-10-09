@@ -53,6 +53,12 @@ class Warmup:
         # Set once warm-up has sized the search envelope and scheduled the
         # first preload; a searcher reopened after that warms itself.
         self._search_warmed = False
+        self._query_finished = False
+
+    @property
+    def query_finished(self) -> bool:
+        """Whether this warm-up's query attempt ended, successfully or not."""
+        return self._query_finished
 
     def warm(self) -> None:
         """Pre-load DB + embedder + reranker so first tool call is hot.
@@ -73,6 +79,7 @@ class Warmup:
         ``searcher`` refuses schema or embedder drift and directs the
         operator to an explicit refresh; a read request never repairs the index.
         """
+        self._query_finished = False
         t_total = time.perf_counter()
 
         t = time.perf_counter()
@@ -139,6 +146,10 @@ class Warmup:
                 self._serving.embed("warmup")
             except BaseException as e:  # noqa: BLE001 — surface, don't crash
                 embed_err.append(e)
+            finally:
+                # Optional write hints must not wait on the independent
+                # reranker after the query encoder has already failed.
+                self._query_finished = True
             embed_dt[0] = (time.perf_counter() - t0) * 1000
 
         def _track_rerank() -> None:

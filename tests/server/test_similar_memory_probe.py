@@ -139,6 +139,78 @@ def test_write_does_not_run_inference_during_initial_warmup(duplicate_context, m
     assert context.readiness.wait(5).ready and context.is_warm()
 
 
+def test_similarity_acquires_the_published_generation_without_loading_models(duplicate_context, monkeypatch):
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.storage.index import generations
+    from tests._helpers.execution_profile import stamp_embedding_execution
+
+    context, store, record = duplicate_context()
+    calls = []
+
+    def embed(texts, **_kwargs):
+        calls.extend(texts)
+        return [[1.0] + [0.0] * 767 for _ in texts]
+
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    context.readiness.begin()
+    assert context.readiness.wait(5).ready
+    first = store.remember('first similar phrasing', content_types=['observation'])
+    assert first.similar_memory_id == record.id
+
+    # A new, empty memory lane must replace the old projection for this write,
+    # even though no recall or preload has acquired it yet.
+    path = generations.begin_generation(context.config().index_path)
+    create_index(path)
+    with closing(connections.open_db(path)) as conn:
+        stamp_embedding_execution(conn)
+        conn.commit()
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        generations.commit_generation(context.config().index_path, path)
+    calls.clear()
+    monkeypatch.setattr(model_residency, 'make_embedder',
+                        lambda **_kw: pytest.fail('similarity loaded an embedder'))
+    monkeypatch.setattr(context.index_rebuilds, 'start_first_build',
+                        lambda: pytest.fail('similarity started a build'))
+    result = store.remember('second similar phrasing', content_types=['observation'])
+    assert result.disposition.value == 'created'
+    assert result.similar_memory_id is None
+    assert result.warnings == ()
+    assert calls == [], 'an empty memory lane needs no inference'
+
+
+def test_similarity_pins_its_snapshot_without_holding_the_writer_lock(duplicate_context, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    context, store, record = duplicate_context()
+    checking = False
+
+    def concurrent_write():
+        with (operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+                              initiator=Initiator.INTERNAL),
+              closing(MemoryStore(context.config())) as other):
+            return other.remember('an independent write', content_types=['observation'])
+
+    def embed(texts, **_kwargs):
+        if checking:
+            assert context.searcher(allow_build=False).conn.in_transaction
+            with ThreadPoolExecutor(1) as writer:
+                assert writer.submit(concurrent_write).result(3).disposition.value == 'created'
+        return [[1.0] + [0.0] * 767 for _ in texts]
+
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    context.readiness.begin()
+    assert context.readiness.wait(5).ready
+    checking = True
+    result = store.remember('a similar phrasing beside another write', content_types=['observation'])
+    assert result.similar_memory_id == record.id
+    assert result.warnings == ()
+
+
 def test_write_suggests_a_match_while_only_the_reranker_is_cold(duplicate_context, monkeypatch):
     context, store, record = duplicate_context()
     entered, release, embedded = threading.Event(), threading.Event(), threading.Event()
@@ -174,6 +246,43 @@ def test_write_suggests_a_match_while_only_the_reranker_is_cold(duplicate_contex
         assert result.record.id != record.id
     finally:
         release.set()
+    context.readiness.wait(5)
+
+
+def test_failed_query_warmup_ends_the_optional_wait_before_reranking_finishes(duplicate_context, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.server import content_access
+
+    context, _store, _record = duplicate_context()
+    entered, release = threading.Event(), threading.Event()
+
+    def embed(_texts, **_kwargs):
+        raise RuntimeError('query encoder failed to prime')
+
+    def prepare(_lifetime, *, cache_wait=False):
+        entered.set()
+        assert release.wait(5)
+
+    searcher = context.searcher(allow_build=False)
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    monkeypatch.setattr(type(searcher.reranker), 'prepare', prepare)
+    monkeypatch.setattr(type(searcher.reranker), 'warm', lambda _self: None)
+    monkeypatch.setattr(content_access, 'get_context', lambda: context)
+    context.readiness.begin()
+    with ThreadPoolExecutor(1) as caller:
+        try:
+            assert entered.wait(5)
+            for thread in threading.enumerate():
+                if thread.name == 'daecore-embedder-warmup':
+                    thread.join(timeout=2)
+                    assert not thread.is_alive()
+            assert not context.readiness.snapshot().terminal
+            caller.submit(content_access.wait_similarity_ready, 30).result(1)
+            assert not context.readiness.snapshot().terminal
+        finally:
+            release.set()
     context.readiness.wait(5)
 
 

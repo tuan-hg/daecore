@@ -414,29 +414,44 @@ class ServingContext:
         return True
 
 
+    def similarity_warmup_pending(self) -> bool:
+        """Observe only the query encoder needed for an optional write hint.
+
+        Never start warm-up here or wait for the reranker or classifier. A
+        stopped, unstarted or terminal coordinator cannot make a cold encoder
+        ready for this call; the ordinary probe then supplies its notice.
+        """
+        if (self._work.stopping.is_set() or self._model_residency.primed
+                or self._warmup.query_finished
+                or not self._readiness.begun or self._readiness.snapshot().terminal):
+            return False
+        return self.config().memory.similar_memory_hints
+
     def _probe_similar_memory(self, content: str):
-        """Use warm resources; the writer turns unavailable hints into a notice."""
-        if self._work.stopping.is_set() or not self._model_residency.primed:
-            raise RuntimeError('similarity resources are not ready')
-        # Capture published owners without loading a model or generation here.
-        # Let a concurrent retirement reach the writer's optional-probe handler.
-        searcher, model = self._searcher, self._model_residency.model
-        if searcher is None or model is None:
-            raise RuntimeError('similarity resources are unavailable')
-        identity = getattr(model, 'execution_identity', None)
+        """Pin the current projection before the writer takes its canonical lock."""
+        with self.request():
+            if not self._model_residency.primed:
+                raise RuntimeError('similarity resources are not ready')
+            model = self._model_residency.model
+            searcher = self.searcher(allow_build=False)
+            if searcher is None or model is None:
+                raise RuntimeError('similarity resources are unavailable')
+            identity = getattr(model, 'execution_identity', None)
 
-        def save_vector(vector):
-            if identity is None or getattr(model, 'execution_identity', None) != identity:
-                return
-            from daecore.inference.model.registry import get_embed_spec
-            from daecore.memory.records.contracts import memory_id
+            def save_vector(vector):
+                if identity is None or getattr(model, 'execution_identity', None) != identity:
+                    return
+                from daecore.inference.model.registry import get_embed_spec
+                from daecore.memory.records.contracts import memory_id
 
-            self._embedding_handoff.put(
-                content, identity, vector, dimension=get_embed_spec(self.config().embedder_model).dim,
-                record_id=memory_id(content),
-            )
+                self._embedding_handoff.put(
+                    content, identity, vector, dimension=get_embed_spec(self.config().embedder_model).dim,
+                    record_id=memory_id(content),
+                )
 
-        return searcher.probe_memory_duplicate(content, model, on_embedding=save_vector)
+            # The probe owns its read snapshot through inference. A concurrent
+            # reader retirement reaches the writer's optional-probe handler.
+            return searcher.probe_memory_duplicate(content, model, on_embedding=save_vector)
 
 
     def _get_model(self, *, wait: bool = False):

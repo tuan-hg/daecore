@@ -187,6 +187,11 @@ def run_mcp_tool(
         # same published cap, so a second full execution budget would let the
         # relay give up while the daemon later completed the call.
         content_access.wait_content_path_ready(timeout_sec)
+    elif tool_name == 'remember' and prewait is None:
+        remaining = (
+            max(0.0, timeout_sec - (time.perf_counter() - deadline_started)) if timeout_sec > 0 else None
+        )
+        content_access.wait_similarity_ready(remaining)
 
     serving = get_context()
     execution_started_at: list[float] = []

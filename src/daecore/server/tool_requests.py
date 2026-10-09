@@ -99,6 +99,9 @@ class ToolRequestMiddleware:
                 timeout_sec = tool_runtime.resolve_tool_timeout_seconds()
                 if tool_name in _CONTENT_READINESS_TOOLS:
                     await content_access.wait_content_path_ready_async(timeout_sec)
+                elif tool_name == 'remember':
+                    remaining = max(0.0, timeout_sec - (time.perf_counter() - started)) if timeout_sec > 0 else None
+                    await content_access.wait_similarity_ready_async(remaining)
                 with tool_runtime.request_deadline(started, timeout_sec):
                     result = await call_next(ctx)
                 return result
