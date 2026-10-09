@@ -115,24 +115,6 @@ def _meta(db_path: Path, key: str) -> str | None:
         conn.close()
 
 
-def _set_watermark(db_path: Path, epoch: float) -> None:
-    """Force the index freshness watermark to a fixed value.
-
-    The freshness watermark (`indexed_at_threshold`) is `indexed_at_micro`
-    first, then `indexed_at`. Both are set so
-    a test can place the watermark decades in the past, well below file
-    mtimes it also fixes — making mid-batch-failure re-discovery
-    deterministic regardless of the real wall clock.
-    """
-    conn = connections.open_db(str(db_path))
-    try:
-        metadata.set_meta(conn, "indexed_at", str(int(epoch)))
-        metadata.set_meta(conn, "indexed_at_micro", repr(float(epoch)))
-        conn.commit()
-    finally:
-        conn.close()
-
-
 def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
     """{chunk_id: (content, deterministic facet/coordinate columns)} for
     delta-vs-full parity.
@@ -617,24 +599,15 @@ class DeltaUpdateTests:
 
 class DeltaDurabilityTests:
     """Delta-path durability: a delta must converge on the same index a full
-    rebuild produces, even across a mid-batch failure or a duplicate chunk_id.
+    rebuild produces, including repeated chunk identities.
     """
-
-    # Fixed timestamps decades in the past, separated so file mtimes sit just
-    # above the seeded watermark. A correct deferred bump leaves the watermark
-    # here on failure (mtimes stay above it → re-discovery works); a buggy
-    # per-file bump jumps the watermark to ~now (≈1.78e9), overshooting these
-    # mtimes so the unprocessed file is skipped on retry. Decade-wide gaps
-    # remove all sub-second clock flakiness.
-    _PAST_WATERMARK = 1_000_000_000.0  # ~2001-09-09
-    _PAST_MTIME = 1_000_000_500.0      # same era, just after the watermark
 
     def setup_method(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self._tmp.name).resolve()
         (self.repo / "docs").mkdir()
         self.cfg = _make_config(self.repo)
-        # Two indexed files so an incremental batch spans more than one delta.
+        # Two indexed files expose unrelated-path and repeated-chunk effects.
         self.a = self.repo / "docs" / "a.md"
         self.b = self.repo / "docs" / "b.md"
         self.a.write_text(f"## Alpha\n\n{BODY_A}\n")
@@ -687,21 +660,6 @@ class DeltaDurabilityTests:
             delta.delta_update_for_file(self.cfg, self.a)
         after_nonce = _meta(self.cfg.index_path, "rebuild_nonce")
         assert before_nonce != after_nonce, "single-file delta must bump the freshness watermark (rebuild_nonce)"
-
-    def test_bump_index_watermark_advances_meta_under_generational_layout(self) -> None:
-        """`_bump_index_watermark` (the batched-refresh finalizer, distinct from
-        the per-file bump above) must resolve the pointer before its exists-gate.
-        A generational build retires the bare index.db, so a raw
-        `Path(config.index_path).exists()` gate is False and the freshness meta
-        (indexed_at / rebuild_nonce) silently never advances after a batched
-        incremental refresh — staleness detection and nonce-keyed cache
-        invalidation then read forever-stale meta.
-        """
-        assert not Path(self.cfg.index_path).exists(), "precondition: the generational build leaves no bare index.db"
-        before = _meta(self.cfg.index_path, "rebuild_nonce")
-        delta._bump_index_watermark(self.cfg)
-        after = _meta(self.cfg.index_path, "rebuild_nonce")
-        assert before != after, "_bump_index_watermark must advance the watermark on the resolved index"
 
     # ------------------------------------------------------------------
     # FIX 2 — repeated atoms must retain the same occurrence identity as a full build

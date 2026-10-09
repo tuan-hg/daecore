@@ -1002,49 +1002,6 @@ def delta_update_discovered_file(
     return result, updated
 
 
-def _bump_index_watermark(config: Config) -> None:
-    """Advance the index-wide freshness meta in its own transaction.
-
-    Called once at the END of a batched incremental refresh, after every
-    changed AND deleted file applied successfully. Splitting the watermark
-    out of the per-file deltas (which run with `bump_watermark=False`) keeps
-    the freshness marker behind the OLD value for the whole batch — so a
-    mid-batch failure leaves a watermark that still predates every modified
-    file, and the next refresh re-discovers and re-applies them. Re-applying
-    an already-committed delta is idempotent (content-derived chunk_id), so
-    the retry converges on the same index a full rebuild would produce.
-    """
-    from daecore.storage.index.pointer import resolve_index_path
-    db_path = str(resolve_index_path(Path(config.index_path)))
-    if not Path(db_path).exists():
-        # Index vanished between the deltas and the bump — do not recreate an
-        # empty file just to stamp a watermark; the caller already handles a
-        # disappeared index by falling back to a full rebuild. Resolve the
-        # pointer first: under the generational layout the bare index.db is
-        # retired, so a raw gate here would always early-return and the
-        # freshness watermark would never advance.
-        return
-    conn = connections.open_db(db_path)
-    try:
-        from uuid import uuid4 as _uuid4
-        now_epoch = int(time.time())
-        cur = conn.cursor()
-        cur.execute('BEGIN')
-        try:
-            metadata.set_meta(conn, 'indexed_at', str(now_epoch))
-            metadata.set_meta(conn, 'indexed_at_micro', repr(time.time()))
-            metadata.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-    finally:
-        try:
-            conn.close()
-        except DB_ERRORS:
-            pass
-
-
 def _file_sha256_for_delta(path: Path) -> str | None:
     """Raw-bytes digest for the delta sandwich, or ``None`` when unreadable."""
 

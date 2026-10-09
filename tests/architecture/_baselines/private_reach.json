@@ -537,7 +537,6 @@
   "_git_commit_date"
  ],
  "daecore.retrieval.delta": [
-  "_bump_index_watermark",
   "_embed_delta_texts",
   "_sources_from_admission_report"
  ],
