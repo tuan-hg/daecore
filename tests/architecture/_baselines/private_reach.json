@@ -208,19 +208,8 @@
  "daecore.eval.retrieval": [
   "_retrieve_text_ids"
  ],
- "daecore.eval.shadow_replay.capture": [
-  "_memory_event_from_tool_call",
-  "_recall_source",
-  "_score_claude_row",
-  "_score_codex_row",
-  "_score_generic_row",
-  "_score_session_row"
- ],
  "daecore.eval.shadow_replay.fixture_store": [
   "_mcp_tool_text_or_raise"
- ],
- "daecore.eval.shadow_replay.stats": [
-  "_trace_family"
  ],
  "daecore.ignore_policy": [
   "_glob_matches"
