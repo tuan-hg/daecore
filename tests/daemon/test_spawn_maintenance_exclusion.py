@@ -509,7 +509,7 @@ def test_direct_stdio_refuses_dormant_maintenance_before_boot(
 
     active_maintenance.release()
     _publish_dormant_intent()
-    monkeypatch.setattr(server_boot, '_common_boot', _popen_must_not_run)
+    monkeypatch.setattr(server_boot, 'common_boot', _popen_must_not_run)
 
     transport.run_stdio()
 

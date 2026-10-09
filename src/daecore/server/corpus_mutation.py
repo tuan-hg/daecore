@@ -84,7 +84,7 @@ class CorpusMutation:
             rel_posix = logical_relative_path(abs_path, config.repo_root)
         except (OSError, ValueError):
             return True  # outside repo
-        route = watch_routing._corpus_event_route(config, abs_path)
+        route = watch_routing.corpus_event_route(config, abs_path)
         if route is None and watch_routing._corpus_event_is_ignored(config, abs_path):
             return True
         if abs_path.is_file() and route is None:
@@ -162,7 +162,7 @@ class CorpusMutation:
                     'updates paused until `daecore refresh --all` completes',
                     file=sys.stderr,
                 )
-                watch_events._append_reindex_event({
+                watch_events.append_reindex_event({
                     'kind': 'watcher_paused',
                     'scope': pause_scope,
                     'reason': drift_reason,
@@ -176,7 +176,7 @@ class CorpusMutation:
                 f"daecore live-reindex: delta failed for {abs_path} ({e})",
                 file=sys.stderr,
             )
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'error', 'source_path': rel_posix,
                 'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
                 'error': str(e),
@@ -202,7 +202,7 @@ class CorpusMutation:
             event['replay'] = True
         if result.get('content_unchanged') is not None:
             event['content_unchanged'] = bool(result['content_unchanged'])
-        watch_events._append_reindex_event(event)
+        watch_events.append_reindex_event(event)
         return True
 
     def rebuild_workspace(self, scope: str) -> bool:
@@ -223,9 +223,9 @@ class CorpusMutation:
             entry = registry.get(scope) if registry is not None else None
             if entry is None or entry.disabled or entry.availability not in {'available', 'catchup'}:
                 reason = 'unregistered' if entry is None else 'disabled' if entry.disabled else entry.availability
-                watch_events._append_reindex_event({'kind': 'watcher_rebuild_skipped', 'scope': scope, 'reason': reason})
+                watch_events.append_reindex_event({'kind': 'watcher_rebuild_skipped', 'scope': scope, 'reason': reason})
                 return True
-            global_config = watch_routing._automatic_corpus_config(self._serving.config(), registry)
+            global_config = watch_routing.automatic_corpus_config(self._serving.config(), registry)
             if global_config is None:
                 return False
             with self._serving.index_updates():
@@ -243,7 +243,7 @@ class CorpusMutation:
             # The build yielded to a manual refresh's priority fence at a durable
             # batch boundary. The queue retries it after the fence clears (new
             # admissions defer at the quiescence gate meanwhile).
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'watcher_rebuild_preempted',
                 'scope': scope,
                 'detail': str(exc),
@@ -261,7 +261,7 @@ class CorpusMutation:
                 f'{scope} ({type(exc).__name__}: {exc})',
                 file=sys.stderr,
             )
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'watcher_policy_rebuild_failed',
                 'scope': scope,
                 'detail': f'{type(exc).__name__}: {exc}',
@@ -271,7 +271,7 @@ class CorpusMutation:
 
         withheld = result.get('publication_incomplete')
         if withheld:
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'watcher_rebuild_withheld',
                 'scope': scope,
                 'detail': str(withheld),
@@ -284,7 +284,7 @@ class CorpusMutation:
         # would strand every other workspace outside live routing.
         self._watcher._invalidate_workspace_routing()
         if scope in result.get('unavailable_workspaces', {}):
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'watcher_rebuild_skipped', 'scope': scope,
                 'reason': 'workspace-unavailable-after-publication',
                 'detail': result['unavailable_workspaces'][scope],
@@ -296,7 +296,7 @@ class CorpusMutation:
             if result.get('scoped') is True
             else 'global-policy-rebuild'
         )
-        watch_events._append_reindex_event({
+        watch_events.append_reindex_event({
             'kind': 'watcher_recovered',
             'scope': scope,
             'recovery': recovery,
@@ -321,7 +321,7 @@ class CorpusMutation:
 
         try:
             registry = load_registry()
-            config = watch_routing._automatic_corpus_config(self._serving.config(), registry)
+            config = watch_routing.automatic_corpus_config(self._serving.config(), registry)
             if config is None:
                 return False
             with self._serving.index_updates():
@@ -331,7 +331,7 @@ class CorpusMutation:
                     yield_to_manual_priority=True,
                 )
         except BuildCancelled as exc:
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'watcher_rebuild_preempted',
                 'scope': '*',
                 'detail': str(exc),
@@ -349,7 +349,7 @@ class CorpusMutation:
                 f'({type(exc).__name__}: {exc})',
                 file=sys.stderr,
             )
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'watcher_policy_rebuild_failed',
                 'scope': '*',
                 'detail': f'{type(exc).__name__}: {exc}',
@@ -359,7 +359,7 @@ class CorpusMutation:
 
         withheld = result.get('publication_incomplete')
         if withheld:
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'watcher_rebuild_withheld',
                 'scope': '*',
                 'detail': str(withheld),
@@ -368,7 +368,7 @@ class CorpusMutation:
             return False
 
         self._watcher._invalidate_workspace_routing()
-        watch_events._append_reindex_event({
+        watch_events.append_reindex_event({
             'kind': 'watcher_recovered',
             'scope': '*',
             'recovery': 'global-policy-rebuild',

@@ -27,7 +27,7 @@ def wrap_http_app(app):
     from daecore.server.http import admin, retrieval, routes
     from daecore.server.http.middleware import DrainGateMiddleware, RequestSpanASGI
 
-    maintenance_cache = server_http_admission._MaintenanceAdmissionCache(
+    maintenance_cache = server_http_admission.MaintenanceAdmissionCache(
         server_maintenance.maintenance_admission_refusal,
     )
     app.add_middleware(DrainGateMiddleware, maintenance_cache=maintenance_cache)
@@ -58,5 +58,5 @@ def wrap_http_app(app):
 
 
 def _verify_ticket(ticket: str) -> bool:
-    registry = server_attachments._attachment_registry()
+    registry = server_attachments.attachment_registry()
     return registry is not None and registry.ticket_valid(ticket)

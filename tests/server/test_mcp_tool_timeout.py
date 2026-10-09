@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -71,7 +72,7 @@ def test_gpu_worker_timeout_returns_its_cause_without_arming_daemon_exit(monkeyp
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '3')
     exits = []
-    monkeypatch.setattr(tool_runtime, '_hard_exit', exits.append)
+    monkeypatch.setattr(os, '_exit', exits.append)
     client = _WorkerClient(worker_main=_stalled_gpu_worker, start_timeout_sec=5.)
     try:
         client._start_locked(deadline=time.perf_counter() + 5)
@@ -186,7 +187,7 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
     exits: list[int] = []
     release = threading.Event()
 
-    monkeypatch.setattr(tool_runtime, '_hard_exit', lambda code: exits.append(code))
+    monkeypatch.setattr(os, '_exit', lambda code: exits.append(code))
 
     def _stuck(ctx=None):
         release.wait(timeout=1.0)
@@ -209,33 +210,47 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
 
 @pytest.mark.parametrize('body_ended', [False, True])
 def test_watchdog_start_failure_contains_the_timed_out_worker(monkeypatch, body_ended):
-    exits: list[int] = []
-    events: list[tuple[str, str, float]] = []
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01')
+    monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '5')
+    exits, events, futures = [], [], []
+    entered, release, callbacks_done = threading.Event(), threading.Event(), threading.Event()
+    _wait_for_worker_entry(monkeypatch, entered)
+    start = threading.Thread.start
 
-    class _UnstartableThread:
-        def __init__(self, **_kwargs):
-            pass
+    def start_worker(thread):
+        if not thread.name.startswith('daecore-timeout-hard-exit-'):
+            return start(thread)
+        if body_ended:
+            # This observer follows the production release/cancel callback.
+            futures[0].add_done_callback(lambda _future: callbacks_done.set())
+            release.set()
+            assert callbacks_done.wait(5)
+        raise RuntimeError('thread unavailable')
 
-        def start(self):
-            raise RuntimeError('thread unavailable')
+    wait = tool_runtime.wait
 
-    monkeypatch.setattr(tool_runtime.threading, 'Thread', _UnstartableThread)
-    monkeypatch.setattr(tool_runtime, '_hard_exit', lambda code: exits.append(code))
-    monkeypatch.setattr(
-        tool_audit,
-        'emit_timeout_hard_exit',
-        lambda name, client, seconds: events.append((name, client, seconds)),
-    )
+    def observe_wait(waited, **kwargs):
+        futures.extend(waited)
+        return wait(waited, **kwargs)
 
-    cancel = threading.Event()
-    if body_ended:
-        cancel.set()
+    monkeypatch.setattr(threading.Thread, 'start', start_worker)
+    monkeypatch.setattr(tool_runtime, 'wait', observe_wait)
+    monkeypatch.setattr(os, '_exit', exits.append)
+    monkeypatch.setattr(tool_audit, 'emit_timeout_hard_exit',
+                        lambda name, _client, seconds: events.append((name, seconds)))
 
-    tool_runtime._schedule_timeout_hard_exit('recall', 'client', 5.0, cancel)
+    def body():
+        entered.set()
+        release.wait(5)
 
-    # A body that has already ended needs no containment.
-    assert exits == ([] if body_ended else [MCP_TOOL_TIMEOUT_HARD_EXIT_CODE])
-    assert events == ([] if body_ended else [('recall', 'client', 5.0)])
+    try:
+        with pytest.raises(MCPError):
+            tool_runtime.run_mcp_tool('health', None, body)
+        assert exits == ([] if body_ended else [MCP_TOOL_TIMEOUT_HARD_EXIT_CODE])
+        assert events == ([] if body_ended else [('health', 5.0)])
+    finally:
+        release.set()
+        _await_released_slots()
 
 
 def test_guard_can_be_disabled_with_zero_timeout(monkeypatch, tmp_path):
@@ -409,8 +424,7 @@ def test_locked_store_precedes_recall_breach_probe(monkeypatch):
 def test_worker_start_failure_releases_the_reserved_slot(monkeypatch):
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
     monkeypatch.setattr(
-        tool_runtime,
-        '_enforce_public_tool_rate_limit',
+        serving_context().tool_limits, 'check',
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
@@ -431,8 +445,15 @@ def test_a_timeout_raised_inside_the_tool_is_the_tools_own_error(monkeypatch, tm
     """Since Python 3.11 a worker's TimeoutError is the futures timeout class; it is not the server deadline."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '5')
-    monkeypatch.setattr(tool_runtime, '_schedule_timeout_hard_exit',
-                        lambda *_args: pytest.fail('the tool\'s own TimeoutError armed the hard-exit watchdog'))
+    start = threading.Thread.start
+
+    def start_worker(thread):
+        assert not thread.name.startswith('daecore-timeout-hard-exit-'), (
+            "the tool's own TimeoutError armed the hard-exit watchdog"
+        )
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, 'start', start_worker)
 
     def _upstream_timeout(ctx=None):
         raise TimeoutError('upstream read timed out')
@@ -450,7 +471,7 @@ def test_a_timeout_raised_inside_the_tool_is_the_tools_own_error(monkeypatch, tm
 def test_a_deadline_the_relay_cannot_outwait_sets_none(monkeypatch, configured, deadline):
     """The daemon resolves its deadline by the relay's rule (``protocol.enforced_tool_timeout``)."""
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', configured)
-    monkeypatch.setattr(tool_runtime, '_enforce_public_tool_rate_limit', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serving_context().tool_limits, 'check', lambda *_args, **_kwargs: None)
 
     assert tool_runtime.resolve_tool_timeout_seconds() == deadline
     assert tool_runtime.run_mcp_tool('health', None, lambda: 'done') == 'done'
@@ -465,7 +486,7 @@ def test_the_hard_exit_grace_fits_one_platform_wait(monkeypatch, tmp_path, confi
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', configured)
-    monkeypatch.setattr(tool_runtime, '_hard_exit', lambda _code: None)
+    monkeypatch.setattr(os, '_exit', lambda _code: None)
     entered, release = threading.Event(), threading.Event()
     _wait_for_worker_entry(monkeypatch, entered)
 
@@ -492,14 +513,24 @@ def test_a_body_that_ends_before_its_watchdog_starts_never_exits_the_daemon(monk
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01' if entry == 'timeout' else '5')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '0')
-    monkeypatch.setattr(tool_runtime, '_enforce_public_tool_rate_limit', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serving_context().tool_limits, 'check', lambda *_args, **_kwargs: None)
     exits, releases = [], []
-    monkeypatch.setattr(tool_runtime, '_hard_exit', exits.append)
+    monkeypatch.setattr(os, '_exit', exits.append)
     real_release = tool_runtime._release_worker_slot
     monkeypatch.setattr(tool_runtime, '_release_worker_slot', lambda: (releases.append(1), real_release()))
     entered, release = threading.Event(), threading.Event()
     _wait_for_worker_entry(monkeypatch, entered)
     real_thread, real_wait = threading.Thread, tool_runtime.wait
+    event_wait = threading.Event.wait
+
+    def expire_watchdog(event, timeout=None):
+        if threading.current_thread().name.startswith('daecore-timeout-hard-exit-'):
+            # Force the hardest ordering: expiry as the watchdog starts.
+            # The completion callback must already have set its cancel event.
+            return event_wait(event, timeout=0)
+        return event_wait(event, timeout=timeout)
+
+    monkeypatch.setattr(threading.Event, 'wait', expire_watchdog)
 
     class _StartsAfterTheBodyEnds:
         def __init__(self, **kwargs):
@@ -512,6 +543,7 @@ def test_a_body_that_ends_before_its_watchdog_starts_never_exits_the_daemon(monk
                 time.sleep(0.01)
             self.thread.start()
             self.thread.join(5)
+            assert not self.thread.is_alive()
 
     def _wait_then_arm(futures, timeout):
         # The worker thread exists by now; only the watchdog meets the stand-in.
@@ -535,7 +567,7 @@ def test_a_body_that_ends_before_its_watchdog_starts_never_exits_the_daemon(monk
 
 def test_a_wait_that_fails_after_the_body_ends_releases_its_slot(monkeypatch):
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
-    monkeypatch.setattr(tool_runtime, '_enforce_public_tool_rate_limit', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serving_context().tool_limits, 'check', lambda *_args, **_kwargs: None)
 
     def _fails_after_the_body(futures, **_kwargs):
         for future in futures:
@@ -553,9 +585,9 @@ def test_a_wait_that_fails_contains_a_running_body_as_a_timeout_does(monkeypatch
     """A body the failed wait left running keeps its slot and its deadline; the watchdog then bounds it."""
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.5')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '0.05')
-    monkeypatch.setattr(tool_runtime, '_enforce_public_tool_rate_limit', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serving_context().tool_limits, 'check', lambda *_args, **_kwargs: None)
     exits, hard_exited = [], threading.Event()
-    monkeypatch.setattr(tool_runtime, '_hard_exit', lambda code: (exits.append(code), hard_exited.set()))
+    monkeypatch.setattr(os, '_exit', lambda code: (exits.append(code), hard_exited.set()))
     entered, release, ended = threading.Event(), threading.Event(), threading.Event()
     waited = []
 

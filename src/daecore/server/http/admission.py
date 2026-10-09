@@ -6,7 +6,7 @@ import time
 from collections.abc import Callable
 
 
-class _MaintenanceAdmissionCache:
+class MaintenanceAdmissionCache:
     """Keep durable-intent reads off the event loop and out of the hot path."""
 
     def __init__(

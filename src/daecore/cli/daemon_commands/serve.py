@@ -284,7 +284,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
     import daecore.cli.daemon_commands as _pkg
 
     # Arm the no-staging rule before any scheduler, convergence, assurance,
-    # or transport thread can start. `_common_boot` repeats this defensively
+    # or transport thread can start. `common_boot` repeats this defensively
     # for direct transport callers, but placing it at the owned serve boundary
     # closes the pre-bind window as well: daemon startup may open verified
     # installed models and must never download or repair them.

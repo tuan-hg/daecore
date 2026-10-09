@@ -223,9 +223,8 @@ def test_daemon_start_queues_offline_policy_drift_for_cached_rebuild(
     recorder = _Recorder()
     monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _cfg: False)
     monkeypatch.setattr(
-        ConfigObserver,
-        '_corpus_revision_is_applied',
-        lambda _self, _doc, _registry: False,
+        'daecore.config.corpus_revision_is_applied',
+        lambda _cfg: False,
     )
     monkeypatch.setattr(
         serving_context().watchers,
@@ -260,9 +259,8 @@ def test_daemon_config_rebuild_owns_registered_watcher_authority(
     _authority_bytes(workspace_ids=('ws-a',))
     monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _cfg: False)
     monkeypatch.setattr(
-        ConfigObserver,
-        '_corpus_revision_is_applied',
-        lambda _self, _doc, _registry: False,
+        'daecore.config.corpus_revision_is_applied',
+        lambda _cfg: False,
     )
     admitted: list[str] = []
 
@@ -332,9 +330,8 @@ def test_daemon_start_custodies_the_exact_valid_offline_edit(
         top_level='# offline operator note',
     )
     monkeypatch.setattr(
-        ConfigObserver,
-        '_corpus_revision_is_applied',
-        lambda _self, _doc, _registry: True,
+        'daecore.config.corpus_revision_is_applied',
+        lambda _cfg: True,
     )
 
     observer = start_config_observer(serving=serving_context())
@@ -357,9 +354,8 @@ def test_daemon_start_does_not_auto_build_current_or_hard_staged_config(
         'daecore.config.hard_refresh_required', lambda _cfg: hard_pending,
     )
     monkeypatch.setattr(
-        ConfigObserver,
-        '_corpus_revision_is_applied',
-        lambda _self, _doc, _registry: corpus_applied,
+        'daecore.config.corpus_revision_is_applied',
+        lambda _cfg: corpus_applied,
     )
     monkeypatch.setattr(
         serving_context().watchers,
@@ -1100,9 +1096,9 @@ def test_automatic_build_refuses_new_geometry_until_daemon_restart(
     )
     monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _cfg: False)
     events = []
-    monkeypatch.setattr(watch_events, '_append_reindex_event', events.append)
+    monkeypatch.setattr(watch_events, 'append_reindex_event', events.append)
 
-    assert watch_routing._automatic_corpus_config(pinned, object()) is None
+    assert watch_routing.automatic_corpus_config(pinned, object()) is None
     assert events[-1]['required_action'] == 'daecore restart'
 
 
@@ -1139,7 +1135,7 @@ def test_reverting_staged_geometry_resumes_the_parked_corpus_scope():
     assert recorder.scoped == ['ws-a']
 
 
-def test_completed_manual_refresh_clears_parked_scope_without_rebuild():
+def test_completed_manual_refresh_clears_parked_scope_without_rebuild(monkeypatch, ):
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
     recorder = _Recorder()
@@ -1148,7 +1144,7 @@ def test_completed_manual_refresh_clears_parked_scope_without_rebuild():
     observer._hard_refresh_pending_for_document = (
         lambda _doc, _registry: hard['pending']
     )
-    observer._corpus_revision_is_applied = lambda _doc, _registry: True
+    monkeypatch.setattr('daecore.config.corpus_revision_is_applied', lambda _cfg: True)
 
     _authority_bytes(
         workspace_ids=('ws-a',),

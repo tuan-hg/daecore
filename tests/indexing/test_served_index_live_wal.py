@@ -123,6 +123,7 @@ def test_staleness_check_reads_the_config_hash_a_daemon_just_wrote(
 
 
 def test_health_reads_the_last_index_duration_from_the_served_generation(
+    monkeypatch,
     served_index_with_live_wal: Path,
 ):
     """The daemon reads its own served index, whose WAL is live by definition.
@@ -131,9 +132,15 @@ def test_health_reads_the_last_index_duration_from_the_served_generation(
     report an unstable read on every healthy index.
     """
 
-    assert server_health._load_last_index_duration_ms(served_index_with_live_wal) == (
-        True, float(LIVE_DURATION_MS),
+    from types import SimpleNamespace
+
+    from daecore.server.lifecycle import get_context
+
+    monkeypatch.setattr(
+        get_context(), 'config',
+        lambda: SimpleNamespace(index_path=served_index_with_live_wal),
     )
+    assert server_health.build_health_snapshot()['last_index_duration_ms'] == float(LIVE_DURATION_MS)
 
 
 def test_quick_check_of_a_served_generation_reads_past_the_live_wal(

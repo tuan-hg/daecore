@@ -39,7 +39,7 @@ def _drive(
     if token is not None:
         from tests.server._auth_support import ticket_header_bytes
 
-        headers.append(ticket_header_bytes(server_attachments._attachment_registry(), token))
+        headers.append(ticket_header_bytes(server_attachments.attachment_registry(), token))
 
     async def run():
         messages = []

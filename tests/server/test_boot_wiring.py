@@ -22,6 +22,7 @@ from daecore.security import posture
 from daecore.server import boot as server_boot
 from daecore.server import health as server_health
 from daecore.server import lifecycle, transport
+from tests._helpers.boot import isolated_content_plane
 from tests._helpers.serving_index import config_for_index, create_index
 
 
@@ -69,7 +70,7 @@ def test_shutdown_keeps_the_original_failure_and_reports_cleanup_faults(
         raise OSError('observer cleanup interrupted')
 
     with monkeypatch.context() as faults:
-        faults.setattr(server_boot, '_common_boot', boot)
+        faults.setattr(server_boot, 'common_boot', boot)
         faults.setattr(transport.mcp, 'run_streamable_http_async', run)
         faults.setattr(get_controller(), 'request_drain', drain)
         if close_fails:
@@ -114,11 +115,15 @@ def test_background_services_are_independent_of_readiness_and_each_other(monkeyp
     monkeypatch.setattr(serving, 'warm', lambda: pytest.fail('housekeeping performed model warm-up'))
     monkeypatch.setattr(serving.watchers, 'start_corpus', corpus)
     monkeypatch.setattr(serving.watchers, 'start_native', lambda: calls.append('native'))
-    monkeypatch.setattr(server_health, '_accelerator_info_cached', lambda: calls.append('hardware'))
-    monkeypatch.setattr(server_health, '_host_sandboxes_cached', sandboxes)
+    monkeypatch.setattr(server_health, 'accelerator_info_cached', lambda: calls.append('hardware'))
+    monkeypatch.setattr(server_health, 'host_sandboxes_cached', sandboxes)
     monkeypatch.setattr(posture, 'inspect_posture', judged)
-    monkeypatch.setattr(server_boot, '_run_boot_housekeeping', lambda _profile: calls.append('housekeeping'))
-    server_boot._background_boot(start_lifecycle_services=lifecycle_services)
+    from daecore.daemon import drift_state
+
+    isolated_content_plane(monkeypatch)
+    monkeypatch.setattr(serving, 'run_background', lambda _name, operation: operation())
+    monkeypatch.setattr(drift_state, 'capture', lambda *_a, **_kw: calls.append('housekeeping'))
+    server_boot.common_boot(start_lifecycle_services=lifecycle_services)
     # Windows posture is judged once host sandboxes are known; serve judges POSIX.
     windows_posture = ['posture'] if os.name == 'nt' else []
     assert calls == (
@@ -139,11 +144,15 @@ def _boot_judging_posture(monkeypatch, judged):
     serving = lifecycle.get_context()
     monkeypatch.setattr(serving.watchers, 'start_corpus', lambda: None)
     monkeypatch.setattr(serving.watchers, 'start_native', lambda: None)
-    monkeypatch.setattr(server_health, '_accelerator_info_cached', lambda: None)
-    monkeypatch.setattr(server_health, '_host_sandboxes_cached', lambda **_kw: ())
-    monkeypatch.setattr(server_boot, '_run_boot_housekeeping', lambda _profile: None)
+    monkeypatch.setattr(server_health, 'accelerator_info_cached', lambda: None)
+    monkeypatch.setattr(server_health, 'host_sandboxes_cached', lambda **_kw: ())
+    from daecore.daemon import drift_state
+
+    isolated_content_plane(monkeypatch)
+    monkeypatch.setattr(serving, 'run_background', lambda _name, operation: operation())
+    monkeypatch.setattr(drift_state, 'capture', lambda *_a, **_kw: None)
     monkeypatch.setattr(posture, 'inspect_posture', judged)
-    server_boot._background_boot(start_lifecycle_services=True)
+    server_boot.common_boot(start_lifecycle_services=True)
 
 
 def _posture_lines(capsys):
@@ -184,7 +193,7 @@ def test_posix_posture_is_left_to_serves_boot_repair(monkeypatch, capsys):
 def test_transport_owns_startup_and_cleanup(monkeypatch, kind, failed):
     serving = lifecycle.get_context()
     boot = []
-    monkeypatch.setattr(server_boot, '_common_boot', lambda **kwargs: boot.append(kwargs))
+    monkeypatch.setattr(server_boot, 'common_boot', lambda **kwargs: boot.append(kwargs))
     monkeypatch.setattr('daecore.daemon.spawn_guard.maintenance_artifact_spawn_refusal', lambda: None)
     monkeypatch.setattr('daecore.enablement.sentinel_state_any', lambda **_kwargs: 'enabled')
     network_calls = []
@@ -223,7 +232,7 @@ def test_listener_failure_keeps_other_errors_and_restores_the_loop_handler(
 
     failed = threading.Event()
     reports = []
-    monkeypatch.setattr(server_boot, '_common_boot', lambda **_kwargs: None)
+    monkeypatch.setattr(server_boot, 'common_boot', lambda **_kwargs: None)
     run_async = anyio.run
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
@@ -262,7 +271,7 @@ def test_listener_failure_keeps_other_errors_and_restores_the_loop_handler(
 @pytest.mark.skipif(os.name != 'nt', reason='Windows proactor listener failure')
 def test_a_proactor_accept_failure_closes_the_socket_and_signals_its_owner(monkeypatch):
     failed = threading.Event()
-    monkeypatch.setattr(server_boot, '_common_boot', lambda **_kwargs: None)
+    monkeypatch.setattr(server_boot, 'common_boot', lambda **_kwargs: None)
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         port = listener.getsockname()[1]

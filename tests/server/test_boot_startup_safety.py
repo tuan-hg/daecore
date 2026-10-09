@@ -9,6 +9,7 @@ import pytest
 from daecore.cli.daemon_commands import serve
 from daecore.server import boot as server_boot
 from daecore.server.lifecycle import get_context as serving_context
+from tests._helpers.boot import isolated_content_plane
 
 
 def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypatch):
@@ -22,11 +23,7 @@ def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypat
         def list_records(self, **_kwargs):
             return []
 
-    class _Coordinator:
-        def begin(self, **_kwargs):
-            return None
-
-    def _blocked_background(**_kwargs):
+    def _blocked_background(*_args, **_kwargs):
         started.set()
         release.wait(timeout=5.0)
 
@@ -34,7 +31,11 @@ def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypat
         'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
     )
     monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
-    monkeypatch.setattr(server_boot, '_reassert_execution_profile', lambda: None)
+    from daecore.inference import profile
+
+    monkeypatch.setattr(profile, 'active_profile', lambda: profile.ActiveProfile(
+        profile.FLOOR_PROFILE, 'unconfigured', None, None,
+    ))
     monkeypatch.setattr(serving_context(), 'memory_store', lambda: _Store())
     monkeypatch.setattr(
         'daecore.inference.model.assets.suppress_staging_progress', lambda: None,
@@ -42,10 +43,16 @@ def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypat
     monkeypatch.setattr(
         serving_context().readiness, 'begin', lambda **_kwargs: None,
     )
-    monkeypatch.setattr(server_boot, '_background_boot', _blocked_background)
+    from daecore.daemon import drift_state
+
+    monkeypatch.setattr(drift_state, 'capture', _blocked_background)
+    monkeypatch.setattr(serving_context().watchers, 'start_corpus', lambda: None)
+    monkeypatch.setattr(serving_context().watchers, 'start_native', lambda: None)
+    monkeypatch.setattr('daecore.server.health.accelerator_info_cached', lambda: None)
+    monkeypatch.setattr('daecore.server.health.host_sandboxes_cached', lambda **_kw: ())
 
     before = time.perf_counter()
-    server_boot._common_boot(start_lifecycle_services=True)
+    server_boot.common_boot(start_lifecycle_services=True)
     elapsed = time.perf_counter() - before
 
     try:
@@ -65,15 +72,15 @@ def test_common_boot_survives_noncritical_background_thread_exhaustion(
         def list_records(self, **_kwargs):
             return []
 
-    class _Coordinator:
-        def begin(self, **_kwargs):
-            return None
-
     monkeypatch.setattr(
         'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
     )
     monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
-    monkeypatch.setattr(server_boot, '_reassert_execution_profile', lambda: None)
+    from daecore.inference import profile
+
+    monkeypatch.setattr(profile, 'active_profile', lambda: profile.ActiveProfile(
+        profile.FLOOR_PROFILE, 'unconfigured', None, None,
+    ))
     monkeypatch.setattr(serving_context(), 'memory_store', lambda: _Store())
     monkeypatch.setattr(
         'daecore.inference.model.assets.suppress_staging_progress', lambda: None,
@@ -87,7 +94,7 @@ def test_common_boot_survives_noncritical_background_thread_exhaustion(
         lambda _thread: (_ for _ in ()).throw(RuntimeError('thread unavailable')),
     )
 
-    server_boot._common_boot(start_lifecycle_services=True)
+    server_boot.common_boot(start_lifecycle_services=True)
 
     assert 'background boot skipped (thread unavailable)' in capsys.readouterr().err
 
@@ -129,7 +136,7 @@ def test_boot_refuses_when_read_only_model_enforcement_cannot_arm(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match='guard unavailable'):
-        server_boot._common_boot(start_lifecycle_services=False)
+        server_boot.common_boot(start_lifecycle_services=False)
 
 
 def test_boot_refuses_when_readiness_cannot_begin(monkeypatch):
@@ -140,7 +147,11 @@ def test_boot_refuses_when_readiness_cannot_begin(monkeypatch):
         'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
     )
     monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
-    monkeypatch.setattr(server_boot, '_reassert_execution_profile', lambda: None)
+    from daecore.inference import profile
+
+    monkeypatch.setattr(profile, 'active_profile', lambda: profile.ActiveProfile(
+        profile.FLOOR_PROFILE, 'unconfigured', None, None,
+    ))
     monkeypatch.setattr(
         serving_context(), 'memory_store',
         lambda: type('_Store', (), {'list_records': lambda self, **_k: []})(),
@@ -152,7 +163,7 @@ def test_boot_refuses_when_readiness_cannot_begin(monkeypatch):
 
 
     with pytest.raises(RuntimeError, match='warm gate unavailable'):
-        server_boot._common_boot(start_lifecycle_services=False)
+        server_boot.common_boot(start_lifecycle_services=False)
 
 
 def test_model_open_never_retries_staging_after_read_only_refusal(monkeypatch):
@@ -199,10 +210,19 @@ def test_background_drift_capture_has_real_publication_authority(tmp_path, monke
     if disabled:
         sentinel_path(scope='user').write_text('disabled', encoding='utf-8')
     # An actual new worker has no operation context to inherit from pytest.
-    thread = threading.Thread(target=server_boot._run_boot_housekeeping, args=(lambda *_args: None,))
-    thread.start()
-    thread.join(timeout=10)
-    assert not thread.is_alive()
+    serving = isolated_content_plane(monkeypatch)
+    workers = []
+
+    def launch(_name, operation):
+        thread = threading.Thread(target=operation)
+        workers.append(thread)
+        thread.start()
+
+    monkeypatch.setattr(serving, 'run_background', launch)
+    server_boot.common_boot(start_lifecycle_services=False)
+    assert len(workers) == 1
+    workers[0].join(timeout=10)
+    assert not workers[0].is_alive()
     snapshot = drift_state.read_snapshot()
     if disabled:
         assert snapshot is None

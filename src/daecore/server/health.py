@@ -32,7 +32,7 @@ _ACCEL_INFO_LOCK = threading.Lock()
 
 # The managed hosts' sandbox principals: planned once at daemon start and
 # re-planned in the background when a host artifact changes on disk (see
-# `_host_sandboxes_cached`).
+# `host_sandboxes_cached`).
 _HOST_SANDBOXES_LOCK = threading.Lock()
 
 _HOST_SANDBOXES_STAMP: tuple | None = None
@@ -136,7 +136,7 @@ def _home_posture():
     return inspect_posture(
         home(),
         trusted_principals=trusted_principals,
-        host_sandboxes=_host_sandboxes_cached(),
+        host_sandboxes=host_sandboxes_cached(),
     )
 
 
@@ -159,7 +159,7 @@ def _report_home_posture() -> None:
         print(f"daecore: home posture not private ({report.concerns})", file=sys.stderr)
 
 
-def _host_sandboxes_cached(
+def host_sandboxes_cached(
     *,
     wait: bool = False,
     platform: str = os.name,
@@ -209,7 +209,7 @@ def _host_sandboxes_cached(
     return current
 
 
-def _accelerator_info_cached() -> dict | None:
+def accelerator_info_cached() -> dict | None:
     """Accelerator providers/label, detected ONCE per process and cached.
 
     The accelerated-provider set + GPU hardware are static for a daemon's
@@ -288,7 +288,7 @@ def _read_generation_state() -> tuple[int | None, float | None]:
     return served_generation_state(base)
 
 
-def _build_health_snapshot(*, include_private: bool = True) -> dict:
+def build_health_snapshot(*, include_private: bool = True) -> dict:
     """Compose the /health response payload.
 
     Public process identity must not wait for private configuration, model,
@@ -444,7 +444,7 @@ def _live_updates() -> dict | None:
 
 def _attachments_block() -> dict | None:
     """Demand-lifetime facts: content-free counts and posture, never lease ids or tokens."""
-    registry = server_attachments._attachment_registry()
+    registry = server_attachments.attachment_registry()
     try:
         return registry.snapshot() if registry is not None else None
     except Exception:  # noqa: BLE001 - health leaves out a block it cannot read

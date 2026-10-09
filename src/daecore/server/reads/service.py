@@ -33,7 +33,7 @@ from daecore.server.reads.degradation import (
     embed_query_or_degrade as _embed_query_or_degrade,
 )
 from daecore.server.reads.recall import search_channels
-from daecore.server.scoping import _load_registry_or_none, resolve_workspace_selection
+from daecore.server.scoping import load_registry_or_none, resolve_workspace_selection
 
 CLI_RESULT_LIMIT = 10
 
@@ -591,7 +591,7 @@ def _inspection_workspace_root(config, workspace_id: str | None) -> str | None:
         return None
     # Access was checked before inspection. A later registry read can only
     # enrich the location; it cannot authorize another workspace's root.
-    registry = _load_registry_or_none()
+    registry = load_registry_or_none()
     workspace = registry.get(workspace_id) if registry is not None else None
     if workspace is None or workspace.disabled or workspace.availability != 'available':
         return None
@@ -603,7 +603,7 @@ def _visible_passages(config) -> tuple[str, tuple]:
     current = 'SELECT id FROM chunks WHERE memory_id IS NULL AND invalid_at IS NULL'
     if not getattr(config, 'is_global', False):
         return current, ()
-    registry = _load_registry_or_none()
+    registry = load_registry_or_none()
     if registry is None:
         raise InspectionUnavailable('workspace access could not be read; retry shortly')
     enabled = sorted(entry.workspace_id for entry in registry.workspaces if not entry.disabled)

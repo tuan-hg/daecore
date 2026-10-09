@@ -19,9 +19,9 @@ def _record_build_error(error: str, chunk_count: int = 0) -> None:
 
     The append is best-effort and reports its own write failures.
     """
-    from daecore.server.watch_events import _append_reindex_event
+    from daecore.server.watch_events import append_reindex_event
 
-    _append_reindex_event({
+    append_reindex_event({
         "kind": "error",
         "source_path": "<automatic-index-build>",
         "error": error,

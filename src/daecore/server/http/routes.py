@@ -33,7 +33,7 @@ async def health(request):
     # tier is decided first so the public read never computes the
     # posture block it would discard.
     authenticated = request.scope.get(PRINCIPAL_SCOPE_KEY) is not None
-    build = _functools.partial(server_health._build_health_snapshot, include_private=authenticated)
+    build = _functools.partial(server_health.build_health_snapshot, include_private=authenticated)
     loop = _asyncio.get_running_loop()
     try:
         snap = await loop.run_in_executor(
@@ -48,19 +48,19 @@ async def health(request):
 
 
 async def attach_acquire(request):
-    return await server_attachments._handle_attach_request(request, JSONResponse, action='acquire')
+    return await server_attachments.handle_attach_request(request, JSONResponse, action='acquire')
 
 
 async def attach_renew(request):
-    return await server_attachments._handle_attach_request(request, JSONResponse, action='renew')
+    return await server_attachments.handle_attach_request(request, JSONResponse, action='renew')
 
 
 async def attach_release(request):
-    return await server_attachments._handle_attach_request(request, JSONResponse, action='release')
+    return await server_attachments.handle_attach_request(request, JSONResponse, action='release')
 
 
 async def attach_ready(request):
-    return await server_attachments._handle_attach_request(request, JSONResponse, action='ready')
+    return await server_attachments.handle_attach_request(request, JSONResponse, action='ready')
 
 
 async def attach_challenge(request):
@@ -71,7 +71,7 @@ async def attach_challenge(request):
     drain gate so a draining daemon can still be addressed by an
     authenticated frame, and it never counts as demand.
     """
-    registry = server_attachments._attachment_registry()
+    registry = server_attachments.attachment_registry()
     if registry is None:
         return JSONResponse(
             {'error': 'attachment registry unavailable', 'retryable': True},

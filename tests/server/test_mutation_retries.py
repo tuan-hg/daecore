@@ -194,14 +194,14 @@ def test_invalid_packet_rolls_back_domain_writes_before_commit(harness, monkeypa
     from daecore.server.tools import memory
 
     manager, store = harness
-    original = memory._remember_result
+    original = memory.remember_packet
 
-    def invalid(outcome, **options):
-        result = original(outcome, **options)
-        result.packet['unapproved_result_field'] = 'must not commit'
+    def invalid(**options):
+        result = original(**options)
+        result['unapproved_result_field'] = 'must not commit'
         return result
 
-    monkeypatch.setattr(memory, '_remember_result', invalid)
+    monkeypatch.setattr(memory, 'remember_packet', invalid)
     before = counts(store)
     with pytest.raises(ValueError, match='outside its declared contract'):
         call(manager, 'remember', content=BODY, model=None)

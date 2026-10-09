@@ -27,7 +27,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
         # listener and /health paths; health must remain a cheap identity
         # boundary even while this optional detail is still unknown.
         try:
-            server_health._accelerator_info_cached()
+            server_health.accelerator_info_cached()
         except Exception as exc:  # noqa: BLE001 - visibility is noncritical
             print(f"daecore: accelerator visibility skipped ({exc})", file=sys.stderr)
         # Recognising a managed host's sandbox on the private-posture read
@@ -35,7 +35,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
         # Plan it here, off the /health path, so a read only compares stamps.
         try:
             t = time.perf_counter()
-            server_health._host_sandboxes_cached(wait=True)
+            server_health.host_sandboxes_cached(wait=True)
             _profile('host_sandboxes_plan', (time.perf_counter() - t) * 1000)
         except Exception as exc:  # noqa: BLE001 - a grant then reads as exposure
             print(f"daecore: host sandbox recognition skipped ({exc})", file=sys.stderr)
@@ -103,7 +103,7 @@ def _run_boot_housekeeping(profile) -> None:
         print(f"daecore: startup drift snapshot skipped ({exc})", file=sys.stderr)
 
 
-def _common_boot(*, start_lifecycle_services: bool = True) -> None:
+def common_boot(*, start_lifecycle_services: bool = True) -> None:
     """Shared session boot: read-only model opens, store plane, readiness.
 
     Centralised so adding a new transport doesn't drift the boot sequence.

@@ -392,76 +392,9 @@
  "daecore.security.posture": [
   "_inspect_posix"
  ],
- "daecore.server.attachments": [
-  "_attach_ready_wait",
-  "_attachment_registry",
-  "_handle_attach_request"
- ],
- "daecore.server.boot": [
-  "_background_boot",
-  "_common_boot",
-  "_reassert_execution_profile",
-  "_run_boot_housekeeping"
- ],
- "daecore.server.config_observer": [
-  "_corpus_revision_is_applied"
- ],
- "daecore.server.health": [
-  "_accelerator_info_cached",
-  "_build_health_snapshot",
-  "_execution_profile_health",
-  "_host_artifact_stamp",
-  "_host_sandboxes_cached",
-  "_load_last_index_duration_ms",
-  "_read_last_index_duration_ms"
- ],
- "daecore.server.http.admission": [
-  "_MaintenanceAdmissionCache"
- ],
- "daecore.server.packets": [
-  "_packet_validator"
- ],
- "daecore.server.readiness": [
-  "_is_staging_refusal",
-  "_profile_state_repair"
- ],
- "daecore.server.reads.recent_context": [
-  "_corpus_activity",
-  "_memory_activity"
- ],
- "daecore.server.reads.service": [
-  "_embed_query_or_degrade",
-  "_memory_context",
-  "_ranking_identity"
- ],
- "daecore.server.response_write": [
-  "_StdioRequests",
-  "_WrittenStdout"
- ],
- "daecore.server.scoping": [
-  "_load_registry_or_none"
- ],
  "daecore.server.tool_runtime": [
   "_active_worker_count",
-  "_enforce_public_tool_rate_limit",
-  "_hard_exit",
-  "_release_slot_when_done",
-  "_release_worker_slot",
-  "_schedule_timeout_hard_exit"
- ],
- "daecore.server.tools.memory": [
-  "_remember_result"
- ],
- "daecore.server.watch_events": [
-  "_append_reindex_event",
-  "_narrow_windows_notify_flags"
- ],
- "daecore.server.watch_routing": [
-  "_automatic_corpus_config",
-  "_corpus_event_route",
-  "_is_corpus_event_candidate",
-  "_refused_queue_outcome",
-  "_stored_corpus_route"
+  "_release_worker_slot"
  ],
  "daecore.setup.assurance_provider": [
   "_plan_host_inventory"

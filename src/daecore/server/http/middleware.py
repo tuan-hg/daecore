@@ -73,7 +73,7 @@ class DrainGateMiddleware(BaseHTTPMiddleware):
         # final-detach grace (and a drain) treat an executing tool
         # as finished and shut the daemon down mid-call.
         span = request.scope.get('daecore.request_span')
-        registry = server_attachments._attachment_registry()
+        registry = server_attachments.attachment_registry()
         try:
             if registry is not None:
                 registry.begin_request()
@@ -131,7 +131,7 @@ class RequestSpanASGI:
                 return
             span['ended'] = True
             drain.get_controller().finish_request()
-            registry = server_attachments._attachment_registry()
+            registry = server_attachments.attachment_registry()
             if registry is not None:
                 registry.end_request()
 

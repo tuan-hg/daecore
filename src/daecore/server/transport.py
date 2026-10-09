@@ -70,7 +70,7 @@ def run_stdio() -> None:
     from daecore.server.response_write import serve_stdio
 
     with serving_lifetime():
-        server_boot._common_boot(start_lifecycle_services=False)
+        server_boot.common_boot(start_lifecycle_services=False)
         anyio.run(serve_stdio, mcp)
 
 
@@ -117,7 +117,7 @@ def run_http(
     with serving_lifetime():
         failure = None
         try:
-            server_boot._common_boot(start_lifecycle_services=True)
+            server_boot.common_boot(start_lifecycle_services=True)
             import anyio
 
             anyio.run(_serve_http, host, port, listener_failed)

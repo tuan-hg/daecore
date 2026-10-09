@@ -21,7 +21,7 @@ if str(SRC) not in sys.path:
 
 
 def test_accelerator_probe_runs_once_under_contention(monkeypatch):
-    # Kills the check-then-set race in _accelerator_info_cached: two threads
+    # Kills the check-then-set race in accelerator_info_cached: two threads
     # entering before DONE is set must yield exactly ONE detection probe
     # (the probe spawns subprocesses; a duplicate stalls /health polling).
     from daecore.inference import accelerator as accel_mod
@@ -46,7 +46,7 @@ def test_accelerator_probe_runs_once_under_contention(monkeypatch):
     results: list[dict | None] = []
 
     def worker():
-        results.append(server_health._accelerator_info_cached())
+        results.append(server_health.accelerator_info_cached())
 
     t1 = threading.Thread(target=worker)
     t1.start()

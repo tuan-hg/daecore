@@ -25,7 +25,7 @@ from daecore.server.work import ServingClosed
 # ---------------------------------------------------------------------------
 
 
-def _attachment_registry():
+def attachment_registry():
     """The daemon's attachment registry, or None outside a serve context."""
     try:
         from daecore.daemon.attachments import get_registry
@@ -102,7 +102,7 @@ def _request_principal_has(request, scope_name: str) -> bool:
     return principal is not None and scope_name in principal.scopes
 
 
-async def _handle_attach_request(request, json_response, *, action: str):
+async def handle_attach_request(request, json_response, *, action: str):
     """Attachment-control endpoint bodies behind the authentication gate.
 
     Possession of the pidfile-published attachment token is the identity
@@ -112,7 +112,7 @@ async def _handle_attach_request(request, json_response, *, action: str):
     carries none is refused here as defense in depth, never re-checked
     against a header.
     """
-    registry = _attachment_registry()
+    registry = attachment_registry()
     if registry is None:
         return json_response(
             {'error': 'attachment registry unavailable', 'retryable': True},

@@ -120,7 +120,7 @@ def _config_ignore_rules(config: Config) -> tuple[tuple[bool, str], ...]:
     return compiled_patterns_cached(tuple(getattr(config, 'ignore_patterns', ())))
 
 
-def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
+def corpus_event_route(config: Config, abs_path: Path) -> str | None:
     """Choose declared or discovery ownership for one filesystem event.
 
     Declared ownership is checked before ignore policy: declared sources
@@ -200,7 +200,7 @@ def _latch_corpus_pause_guarded(
             f"daecore live-reindex: could not persist watcher pause ({exc})",
             file=sys.stderr,
         )
-        watch_events._append_reindex_event({
+        watch_events.append_reindex_event({
             'kind': 'error',
             'source_path': scope,
             'inserted': 0,
@@ -212,7 +212,7 @@ def _latch_corpus_pause_guarded(
         return None
 
 
-def _automatic_corpus_config(config: Config, registry) -> Config | None:
+def automatic_corpus_config(config: Config, registry) -> Config | None:
     """Resolve the latest corpus plane while preserving staged runtime planes.
 
     The daemon singleton is intentionally process-stable.  Automatic policy
@@ -238,7 +238,7 @@ def _automatic_corpus_config(config: Config, registry) -> Config | None:
         requested.authority_geometry_hash != config.authority_geometry_hash
     )
     if served_hard_pending or daemon_reload_pending:
-        watch_events._append_reindex_event({
+        watch_events.append_reindex_event({
             'kind': 'config_rebuild_staged',
             'scope': '*',
             'required_action': (
@@ -281,7 +281,7 @@ def _merge_corpus_scope_retry(retry_payload, concurrent, dirty_payload):
     )
 
 
-def _refused_queue_outcome():
+def refused_queue_outcome():
     """Drop deliberate lifecycle disables; defer temporary maintenance fences.
 
     Only a positively observed ``disabled`` sentinel discards the event: the
@@ -341,7 +341,7 @@ def _workspace_inventory_paths(config: Config) -> list[Path]:
     return [paths[key] for key in sorted(paths)]
 
 
-def _is_corpus_event_candidate(path: Path) -> bool:
+def is_corpus_event_candidate(path: Path) -> bool:
     """Cheap parser-surface filter before workspace, ignore, or index reads."""
 
     from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES

@@ -126,7 +126,7 @@ class WatchQueues:
             unblocked = queue.unblock_scope(scope)
             self._corpus_blocked_identities.pop(scope, None)
         if unblocked:
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'watcher_unblocked',
                 'scope': scope,
                 'recovery': 'workspace-inventory-rescan',
@@ -249,7 +249,7 @@ class WatchQueues:
 
         with background_mutation_unit('live-reindex-watcher') as admitted:
             if not admitted:
-                outcome = watch_routing._refused_queue_outcome()
+                outcome = watch_routing.refused_queue_outcome()
                 if outcome is QueueOutcome.DROP:
                     self.consume_replay_claim(abs_path)
                 return outcome
@@ -266,7 +266,7 @@ class WatchQueues:
 
         with background_mutation_unit('native-memory-sync') as admitted:
             if not admitted:
-                return watch_routing._refused_queue_outcome()
+                return watch_routing.refused_queue_outcome()
             return (
                 QueueOutcome.APPLIED
                 if self._native_sync.apply_event(Path(abs_path), source)
@@ -310,7 +310,7 @@ class WatchQueues:
                 'live-reindex-watcher', trace_routine_lifecycle=False,
             ) as admitted:
                 if not admitted:
-                    return watch_routing._refused_queue_outcome()
+                    return watch_routing.refused_queue_outcome()
                 t_enumerate = time.perf_counter()
                 paths = watch_routing._workspace_inventory_paths(config)
                 enumeration_ms = (time.perf_counter() - t_enumerate) * 1000.0
@@ -326,7 +326,7 @@ class WatchQueues:
                 trace_routine_lifecycle=False,
             ) as admitted:
                 if not admitted:
-                    return watch_routing._refused_queue_outcome()
+                    return watch_routing.refused_queue_outcome()
                 applied = self._apply_delta(path, config)
                 if applied is None:
                     return QueueOutcome.DEFER
@@ -371,7 +371,7 @@ class WatchQueues:
                 shown = ', '.join(str(path) for path in give_up[:5])
                 if len(give_up) > 5:
                     shown += f', … {len(give_up) - 5} more'
-                watch_events._append_reindex_event({
+                watch_events.append_reindex_event({
                     'kind': 'error',
                     'source_path': scope,
                     'inserted': 0,
@@ -398,7 +398,7 @@ class WatchQueues:
                 inventory_count=inventory_count,
                 retried=remaining,
             ))
-        watch_events._append_reindex_event({
+        watch_events.append_reindex_event({
             'kind': 'watcher_recovered',
             'scope': scope,
             'recovery': 'workspace-inventory-rescan',
@@ -416,7 +416,7 @@ class WatchQueues:
 
         with background_mutation_unit('native-memory-sync') as admitted:
             if not admitted:
-                return watch_routing._refused_queue_outcome()
+                return watch_routing.refused_queue_outcome()
             # ``scope`` is one consented physical root, not a changed file:
             # overflow collapsed the per-file observations, so no positive-removal
             # evidence exists to pass. The route scan is authoritative only for
@@ -425,7 +425,7 @@ class WatchQueues:
             # one recovery pass must not fabricate deletion evidence it never saw.
             if not self._native_sync.apply_event(Path(scope), sources):
                 return QueueOutcome.RETRY
-        watch_events._append_reindex_event({
+        watch_events.append_reindex_event({
             'kind': 'native_watcher_recovered',
             'scope': scope,
             'recovery': 'native-source-reconciliation',

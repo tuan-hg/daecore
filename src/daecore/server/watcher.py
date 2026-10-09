@@ -105,7 +105,7 @@ class WatcherService:
             from daecore.storage.index.generations import index_exists
 
             try:
-                routing_cfg = watch_routing._automatic_corpus_config(daemon_cfg, reg)
+                routing_cfg = watch_routing.automatic_corpus_config(daemon_cfg, reg)
             except Exception:  # noqa: BLE001 - invalid live policy fails closed
                 routing_cfg = None
             if routing_cfg is None:
@@ -261,7 +261,7 @@ class WatcherService:
                 ),
             )
             if newly_latched:
-                watch_events._append_reindex_event({
+                watch_events.append_reindex_event({
                     'kind': 'watcher_paused',
                     'scope': '*',
                     'reason': 'sync_policy_unreadable',
@@ -475,7 +475,7 @@ class WatcherService:
         candidate = Path(path)
         if self._is_native_memory_event_path(config, candidate):
             return False
-        if not watch_routing._is_corpus_event_candidate(candidate):
+        if not watch_routing.is_corpus_event_candidate(candidate):
             return False
         try:
             if self._unverified_workspace(candidate) is not None:
@@ -483,7 +483,7 @@ class WatcherService:
             match_cfg = self._config_for_event_path(candidate)
             if match_cfg is None:
                 return False
-            return watch_routing._corpus_event_route(match_cfg, candidate) is not None
+            return watch_routing.corpus_event_route(match_cfg, candidate) is not None
         except Exception:  # noqa: BLE001 - a dropped event is recovered by the next sweep
             return False
 
@@ -493,12 +493,12 @@ class WatcherService:
         candidate = Path(path)
         if self._is_native_memory_event_path(config, candidate):
             return False
-        if not watch_routing._is_corpus_event_candidate(candidate):
+        if not watch_routing.is_corpus_event_candidate(candidate):
             return False
         try:
             match_cfg = self._config_for_event_path(candidate)
             if match_cfg is not None:
-                route = watch_routing._corpus_event_route(match_cfg, candidate)
+                route = watch_routing.corpus_event_route(match_cfg, candidate)
                 if route is not None:
                     return True
                 if watch_routing._corpus_event_is_ignored(match_cfg, candidate):
@@ -798,7 +798,7 @@ class WatcherService:
                 return
             try:
                 from watchdog.observers import Observer
-                watch_events._narrow_windows_notify_flags()
+                watch_events.narrow_windows_notify_flags()
                 observer = Observer()
                 handler = self._make_native_watcher_handler()
             except Exception as exc:  # noqa: BLE001 - periodic reconciliation remains alive
@@ -834,7 +834,7 @@ class WatcherService:
             self._native_watcher_root_config = config
             self._native_watcher_started = True
             self._native_watcher_watch_count = len(scheduled)
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'native_watcher_started',
                 'pid': os.getpid(),
                 'watch_count': len(scheduled),
@@ -888,7 +888,7 @@ class WatcherService:
                 entries = self._cached_registry().serving_workspaces()
                 if (lifecycle is not None and entries
                         and not any(lifecycle.verified_for_watching(entry) for entry in entries)):
-                    watch_events._append_reindex_event({
+                    watch_events.append_reindex_event({
                         'kind': 'watcher_deferred', 'reason': 'workspace_verification',
                         'workspace_count': len(entries), 'pid': os.getpid(),
                     })
@@ -910,7 +910,7 @@ class WatcherService:
                 return
 
             try:
-                watch_events._narrow_windows_notify_flags()
+                watch_events.narrow_windows_notify_flags()
                 observer = Observer()
                 handler = self._make_watcher_handler()
             except Exception as exc:  # noqa: BLE001 — record the enabled boot failure
@@ -975,7 +975,7 @@ class WatcherService:
             # any prior watcher_failed. The watcher does not self-restart after the
             # observer thread dies, so a failure latches until the daemon restarts
             # and re-enters this path.
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'watcher_started',
                 'pid': os.getpid(),
                 'watch_count': len(scheduled_specs),
@@ -1016,7 +1016,7 @@ class WatcherService:
                 t_enqueue = time.perf_counter()
                 for path in sweep.paths:
                     self._enqueue_event(str(path), replay=True)
-                watch_events._append_reindex_event({
+                watch_events.append_reindex_event({
                     'kind': 'watcher_sweep',
                     'pid': os.getpid(),
                     'workspace_count': sweep.workspace_count,

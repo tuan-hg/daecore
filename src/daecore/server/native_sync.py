@@ -57,7 +57,7 @@ class NativeSync:
                 f"daecore native-memory-sync: failed for {abs_path} ({e})",
                 file=sys.stderr,
             )
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'error',
                 'source_path': str(abs_path),
                 'inserted': 0,
@@ -69,7 +69,7 @@ class NativeSync:
             return False
 
         duration_ms = int((time.perf_counter() - t0) * 1000)
-        watch_events._append_reindex_event(watch_events._native_sync_event(report, str(abs_path), duration_ms))
+        watch_events.append_reindex_event(watch_events._native_sync_event(report, str(abs_path), duration_ms))
         return not (report.errors or report.skipped_oversize or report.transient_unavailable_sources)
 
 
@@ -107,7 +107,7 @@ class NativeSync:
             )
         except Exception as e:  # noqa: BLE001 - a failed sync is reported and recorded, never fatal
             print(f"daecore: native memory startup sync skipped ({e})", file=sys.stderr)
-            watch_events._append_reindex_event({
+            watch_events.append_reindex_event({
                 'kind': 'error',
                 'source_path': 'native-memory',
                 'inserted': 0,
@@ -121,7 +121,7 @@ class NativeSync:
         event = watch_events._native_sync_event(report, 'native-memory', duration_ms)
         if startup:
             event['startup'] = True
-        watch_events._append_reindex_event(event)
+        watch_events.append_reindex_event(event)
         if report.changed_records:
             print(
                 "daecore: native memory synchronized "

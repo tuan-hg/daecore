@@ -156,7 +156,6 @@ def test_every_public_tool_has_one_internal_schema_and_no_structured_mirror(harn
         assert meta.output_schema is None and meta.wrap_output is False, name
 
 
-
 def test_guard_outcome_reads_the_packet(harness):
     from daecore.observability.rolling import MCP_CALLS
     from daecore.server.tool_audit import result_outcome
@@ -903,17 +902,30 @@ def test_chronology_internal_fields_cannot_expand_or_break_the_public_contract()
         assert not {'future_internal_diagnostic', 'memory_id', 'shortened', 'reference', 'kind'} & packet['items'][0].keys()
 
 
-def test_validator_cache_does_not_retain_short_lived_tool_closures():
+def test_validator_cache_does_not_retain_short_lived_tool_closures(monkeypatch):
     import gc
     import weakref
 
-    from daecore.server.packets import PendingToolResult, _packet_validator, envelope
+    import pydantic
 
-    _packet_validator.cache_clear()
+    from daecore.server.packets import PendingToolResult, envelope
+
+    class UniquePacket(RememberPacket):
+        pass
+
+    adapter = pydantic.TypeAdapter
+    builds = []
+
+    def construct(packet_type):
+        builds.append(packet_type)
+        return adapter(packet_type)
+
+    monkeypatch.setattr(pydantic, 'TypeAdapter', construct)
 
     def emit():
-        def tool() -> RememberPacket:
+        def tool():
             return PendingToolResult(envelope('remember', outcome='created', duration_ms=0))
+        tool.__annotations__['return'] = UniquePacket
         result = tool()
         result.validate(tool)
         result.serialize(time.perf_counter())
@@ -922,8 +934,7 @@ def test_validator_cache_does_not_retain_short_lived_tool_closures():
     refs = [emit() for _ in range(50)]
     gc.collect()
     assert all(ref() is None for ref in refs)
-    assert _packet_validator.cache_info().misses == 1
-    assert _packet_validator.cache_info().currsize == 1
+    assert builds == [UniquePacket]
 
 
 @pytest.mark.parametrize('duration_ms', [0., 99.9, 100., 30_000.])

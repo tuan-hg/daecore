@@ -286,7 +286,12 @@ class CoordinatorPostureTests:
 
         monkeypatch.setattr(builtins, '__import__', _import)
 
-        assert readiness._profile_state_repair() == 'daecore doctor'
+        coordinator = serving_context().readiness
+        coordinator.begin()
+        snap = coordinator.snapshot()
+        assert snap.phase == readiness.PHASE_FAILED
+        assert snap.repair == 'daecore doctor'
+        assert 'partial runtime' in snap.detail
 
     def test_a_second_begin_cannot_overwrite_a_settled_outcome(
         self, monkeypatch, warm,
@@ -335,11 +340,18 @@ class WarmOutcomeTests:
     ):
         _require_models(monkeypatch)
         warm.raises = RuntimeError('warm path failed')
-        monkeypatch.setattr(
-            readiness,
-            '_is_staging_refusal',
-            lambda _exc: (_ for _ in ()).throw(ImportError('partial runtime')),
-        )
+        import builtins
+
+        real_import = builtins.__import__
+
+        def import_role(name, *args, **kwargs):
+            if name == 'daecore.inference.model.assets' and 'ModelAssetsReadOnly' in kwargs.get(
+                'fromlist', args[2] if len(args) > 2 else (),
+            ):
+                raise ImportError('partial runtime')
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, '__import__', import_role)
 
         coordinator = serving_context().readiness
         coordinator.begin()
@@ -556,7 +568,7 @@ def test_middleware_prewait_is_charged_once_and_skips_the_sync_wait(monkeypatch)
         'wait_content_path_ready',
         lambda _timeout: pytest.fail('middleware prewait ran twice'),
     )
-    monkeypatch.setattr(tool_runtime, '_enforce_public_tool_rate_limit', lambda *_a: None)
+    monkeypatch.setattr(serving_context().tool_limits, 'check', lambda *_a, **_kw: None)
 
     assert anyio.run(_scenario) == 'ok'
 
@@ -855,22 +867,25 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
         assert release.wait(timeout=2.0), 'tool body was never released'
         return 'done'
 
-    def _capture_release(future, _tool, _client, started_at, **_kwargs):
-        # The clock moves while the body still runs, so a start read when the
-        # body ends would not match the one the body observed.
+    from concurrent.futures import Future
+
+    emitted = threading.Event()
+    add_callback = Future.add_done_callback
+
+    def observe_completion(future, callback):
+        add_callback(future, callback)
+        # Move the clock while the body still runs, after the timeout installed
+        # its real completion callback. The audit must time the body, not admission.
         clock[0] += 2.0
         release.set()
-        try:
-            future.result(timeout=2.0)
-            observed['reported_start'] = started_at[0]
-        finally:
-            hard_exit_cancel = _kwargs.get('hard_exit_cancel')
-            if hard_exit_cancel is not None:
-                hard_exit_cancel.set()
-            tool_runtime._release_worker_slot()
+
+    def late_finish(_tool, _client, elapsed_ms):
+        observed['elapsed_ms'] = elapsed_ms
+        emitted.set()
 
     monkeypatch.setattr(content_access, 'wait_content_path_ready', _wait)
-    monkeypatch.setattr(tool_runtime, '_release_slot_when_done', _capture_release)
+    monkeypatch.setattr(Future, 'add_done_callback', observe_completion)
+    monkeypatch.setattr('daecore.server.tool_audit.emit_late_finish', late_finish)
 
     try:
         with pytest.raises(MCPError) as exc_info:
@@ -881,7 +896,8 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
         release.set()
 
     assert exc_info.value.code == MCP_TOOL_TIMEOUT_ERROR_CODE
-    assert observed['reported_start'] == observed['body_started']
+    assert emitted.wait(5)
+    assert observed['elapsed_ms'] == pytest.approx(2000)
     assert observed['body_started'] == pytest.approx(11.03)
 
 

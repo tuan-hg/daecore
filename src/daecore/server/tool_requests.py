@@ -18,7 +18,7 @@ from daecore.server import content_access, tool_audit, tool_runtime
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
 
-# Armed ONLY by the daemon serve path (transport._common_boot). CLI, direct
+# Armed ONLY by the daemon serve path (boot.common_boot). CLI, direct
 # in-process, and test callers run tools against stubbed or fast-loading
 # state where a cold singleton is not a multi-second ONNX load, so the gate
 # must never fire for them.

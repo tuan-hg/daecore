@@ -65,7 +65,7 @@ class CorpusWorkspaceSelection:
         return ChunkSelection.workspaces(self.workspace_ids)
 
 
-def _load_registry_or_none():
+def load_registry_or_none():
     from daecore.workspace.registry import load_registry_cached
 
     try:
@@ -90,7 +90,7 @@ def resolve_request_workspace(cwd: str | None = None) -> WorkspaceScope:
     """
     from daecore.workspace.scope import resolve_request_scope
 
-    return resolve_request_scope(_load_registry_or_none(), cwd)
+    return resolve_request_scope(load_registry_or_none(), cwd)
 
 
 def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWorkspaceSelection:
@@ -106,7 +106,7 @@ def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWork
     if not (workspaces == 'all' or isinstance(workspaces, list | tuple) and workspaces
             and all(isinstance(name, str) and name.strip() for name in workspaces)):
         raise ValueError("workspaces must be 'current', 'all', or a nonempty list of exact public names")
-    registry = _load_registry_or_none()
+    registry = load_registry_or_none()
     if registry is None:
         raise ValueError('the workspace registry could not be read; run `daecore doctor`')
     if workspaces == 'all':
@@ -140,7 +140,7 @@ def current_workspace(workspaces, workspace_ids) -> tuple[str, str] | None:
 
     if workspaces != 'current' or len(workspace_ids) != 1:
         return None
-    registry = _load_registry_or_none()
+    registry = load_registry_or_none()
     if registry is None:
         return None
     [workspace_id] = workspace_ids

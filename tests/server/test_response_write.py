@@ -7,7 +7,7 @@ import sys
 import anyio
 import pytest
 
-from daecore.server.response_write import ResponseWrite, _StdioRequests, _WrittenStdout
+from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite, serve_stdio
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
 
 
@@ -151,15 +151,43 @@ def test_cancelled_request_rejects_a_late_worker(monkeypatch):
     assert credits == []
 
 
+async def _stdio_exchange(monkeypatch, stream, exercise):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from mcp import types
+    from mcp.server import stdio
+    from mcp.shared.message import SessionMessage
+
+    class Reader:
+        async def receive(self):
+            return SessionMessage(types.JSONRPCRequest(
+                jsonrpc='2.0', id=7, method='tools/call', params={'name': 'recall'},
+            ))
+
+    @asynccontextmanager
+    async def sdk_stdio(*, stdin, stdout):
+        yield Reader(), stdout
+
+    async def run(requests, output, _options):
+        message = await requests.receive()
+        write = message.metadata.request_context.scope[RESPONSE_WRITE_SCOPE_KEY]
+        write.prepare(7, 'evidence', 'written')
+        await exercise(requests, output, write)
+
+    monkeypatch.setattr(stdio, 'stdio_server', sdk_stdio)
+    server = SimpleNamespace(_lowlevel_server=SimpleNamespace(
+        run=run, create_initialization_options=lambda: None,
+    ))
+    await serve_stdio(server, stdin=object(), stdout=stream)
+
+
 @pytest.mark.parametrize("failure", ["write", "flush", None])
 def test_stdio_handoff_and_failed_flush_never_credit(monkeypatch, failure):
     from daecore.server import return_credit
 
     credits = []
     monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
-    requests = _StdioRequests(None)
-    write = requests.pending[(int, 7)] = ResponseWrite()
-    write.prepare(7, "evidence", "written")
 
     class Stream:
         async def write(self, value):
@@ -172,22 +200,19 @@ def test_stdio_handoff_and_failed_flush_never_credit(monkeypatch, failure):
             if failure == "flush":
                 raise BrokenPipeError()
 
-    async def run():
-        async with anyio.create_task_group() as completions:
-            output = _WrittenStdout(Stream(), requests, completions)
+    async def exercise(_requests, output, _write):
+        async def send():
+            await output.write(json.dumps(_frame()) + "\n")
+            assert credits == []
+            await output.flush()
 
-            async def send():
-                await output.write(json.dumps(_frame()) + "\n")
-                assert credits == []
-                await output.flush()
-
-            if failure:
-                with pytest.raises(BrokenPipeError):
-                    await send()
-            else:
+        if failure:
+            with pytest.raises(BrokenPipeError):
                 await send()
+        else:
+            await send()
 
-    asyncio.run(run())
+    asyncio.run(_stdio_exchange(monkeypatch, Stream(), exercise))
     assert credits == ([] if failure else ["written"])
 
 
@@ -218,9 +243,6 @@ def test_oversized_stdout_releases_pending_credit_without_retaining_the_frame(
     credits = []
     monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
     monkeypatch.setattr(response_write, "_MAX_WIRE_BYTES", cap)
-    requests = _StdioRequests(None)
-    write = requests.pending[(int, 7)] = ResponseWrite()
-    write.prepare(7, "evidence", "written")
 
     class Stream:
         async def write(self, line):
@@ -229,13 +251,26 @@ def test_oversized_stdout_releases_pending_credit_without_retaining_the_frame(
         async def flush(self):
             pass
 
-    async def run():
-        async with anyio.create_task_group() as completions:
-            output = _WrittenStdout(Stream(), requests, completions)
-            await output.write(json.dumps(_frame(body), ensure_ascii=False) + "\n")
-            assert output.line is None and requests.pending == {}
-            await output.flush()
-            await write.finish()
+    closed = []
+    close = ResponseWrite.close
 
-    anyio.run(run)
+    def record_close(write):
+        closed.append(write)
+        close(write)
+
+    monkeypatch.setattr(ResponseWrite, 'close', record_close)
+
+    async def exercise(requests, output, write):
+        await output.write(json.dumps(_frame(body), ensure_ascii=False) + "\n")
+        assert write in closed, 'oversize must release credit before flushing'
+        # A retained frame would be parsed on flush. Observe the library seam,
+        # not the transport's private buffer.
+        with monkeypatch.context() as flush:
+            flush.setattr(json, 'loads', lambda *_a, **_kw: pytest.fail('oversized frame was retained'))
+            await output.flush()
+        await write.finish()
+        replacement = await requests.receive()
+        assert replacement.metadata.request_context.scope[RESPONSE_WRITE_SCOPE_KEY] is not write
+
+    anyio.run(_stdio_exchange, monkeypatch, Stream(), exercise)
     assert credits == []

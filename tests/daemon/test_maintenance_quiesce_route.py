@@ -410,7 +410,7 @@ def test_maintenance_admission_cache_reads_off_loop_once() -> None:
         return {"kind": "daecore.lifecycle.maintenance"}
 
     async def exercise() -> tuple[dict[str, object] | None, dict[str, object] | None]:
-        cache = server_http_admission._MaintenanceAdmissionCache(
+        cache = server_http_admission.MaintenanceAdmissionCache(
             reader,
             ttl_sec=60.0,
         )

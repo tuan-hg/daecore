@@ -102,7 +102,6 @@ _SCRAPER_PATTERNS = ('inspect.getsource', 'src.find(', 'read_text().find(')
 
 SCRAPER_ALLOWLIST = frozenset({
     'tests/daemon/test_maintenance_quiescence_census.py',
-    'tests/server/test_server_memory_tools.py',
     'tests/workspace/test_scoped_recall.py',
 })
 

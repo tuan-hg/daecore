@@ -196,7 +196,7 @@ class ReplaceEndpointDrainTests:
             lambda: "runtime-current",
         )
 
-        assert server_health._build_health_snapshot()["runtime_fingerprint"] == "runtime-current"
+        assert server_health.build_health_snapshot()["runtime_fingerprint"] == "runtime-current"
 
 
 _DAEMON_VERSION = '1.2.3'

@@ -298,36 +298,53 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
         return read(owner, identity)
 
     monkeypatch.setattr(SqlcipherBackend, 'get_record', record_read)
-    with searcher.read_snapshot(), backend.query_snapshot() as reader:
-        statements = []
-        conn = reader._connection()
-        conn.set_trace_callback(statements.append)
-        try:
-            memory, unreadable, stale = activity._memory_activity(reader, policy['consent'], None)
-        finally:
-            conn.set_trace_callback(None)
-        assert len(memory) == len(reads) == 1
-        assert not unreadable
-        memory_query = next(sql for sql in statements if 'FROM event_activity e ' in sql)
-        plan = [row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + memory_query)]
-        assert any('idx_events_activity' in step for step in plan), plan
-        assert not any('TEMP B-TREE' in step for step in plan), plan
-        # The imported-file rule compares one record against its siblings, so
-        # it must reach them through an index rather than scanning the
-        # population once per candidate row.
-        assert not any('SCAN record_queries' in step for step in plan), plan
-        assert any('idx_records_source_file' in step for step in plan), plan
+    from contextlib import contextmanager
 
-        statements.clear()
-        searcher.conn.set_trace_callback(statements.append)
-        try:
-            assert len(activity._corpus_activity(searcher.conn, ('a',), None)) == 11
-        finally:
-            searcher.conn.set_trace_callback(None)
-        plan = [row[3] for row in searcher.conn.execute('EXPLAIN QUERY PLAN ' + statements[0])]
-        assert any('search_occurrence_activity' in step for step in plan), plan
-        assert any('search_occurrence_source' in step for step in plan), plan
-        assert not any('TEMP B-TREE' in step for step in plan), plan
+    memory_statements, corpus_statements, memory_plan = [], [], []
+    query_snapshot = backend.query_snapshot
+
+    @contextmanager
+    def traced_snapshot(**kwargs):
+        with query_snapshot(**kwargs) as reader:
+            conn = reader._connection()
+            conn.set_trace_callback(memory_statements.append)
+            try:
+                yield reader
+                query = next(sql for sql in memory_statements if 'FROM event_activity e ' in sql)
+                memory_plan.extend(row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query))
+            finally:
+                conn.set_trace_callback(None)
+
+    corpus_plan = []
+    read_snapshot = searcher.read_snapshot
+
+    @contextmanager
+    def traced_corpus(**kwargs):
+        with read_snapshot(**kwargs) as revision:
+            conn = searcher.conn
+            conn.set_trace_callback(corpus_statements.append)
+            try:
+                yield revision
+                query = next(sql for sql in corpus_statements if 'ORDER BY c.updated_at DESC' in sql)
+                assert 'LIMIT 11' in query, 'the corpus read is bounded to one lookahead'
+                corpus_plan.extend(row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query))
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(backend, 'query_snapshot', traced_snapshot)
+    monkeypatch.setattr(searcher, 'read_snapshot', traced_corpus)
+    page = snapshot()
+    assert len(page['items']) == 10 and page['cursor']
+    assert len(reads) == 1
+    assert not page['degradations']
+    assert any('idx_events_activity' in step for step in memory_plan), memory_plan
+    assert not any('TEMP B-TREE' in step for step in memory_plan), memory_plan
+    assert not any('SCAN record_queries' in step for step in memory_plan), memory_plan
+    assert any('idx_records_source_file' in step for step in memory_plan), memory_plan
+
+    assert any('search_occurrence_activity' in step for step in corpus_plan), corpus_plan
+    assert any('search_occurrence_source' in step for step in corpus_plan), corpus_plan
+    assert not any('TEMP B-TREE' in step for step in corpus_plan), corpus_plan
 
 
 @pytest.mark.parametrize('change', ['content_event', 'maintenance', 'access', 'sync_bookkeeping'])
@@ -338,10 +355,10 @@ def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(rece
     source = {'enabled': True, 'lifecycle': 'current', 'source_id': source_id_fixture(),
               'last_indexed_at': '2026-09-01T00:00:00Z', 'updated_at': '2026-09-01T00:00:00Z', 'imported_count': 1}
     policy['consent'] = {'imported:codex': dict(source)}
-    original = activity._memory_activity
+    original = SqlcipherBackend.get_record
 
-    def mutate(reader, consent, after):
-        result = original(reader, consent, after)
+    def mutate(reader, identity):
+        result = original(reader, identity)
         if change == 'access':
             policy['consent'] = {'imported:codex': {**source, 'enabled': False, 'lifecycle': 'disconnected'}}
         elif change == 'sync_bookkeeping':
@@ -357,7 +374,7 @@ def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(rece
                                                        created_at=BASE + timedelta(days=1))], enqueue_projection=False)
         return result
 
-    monkeypatch.setattr(activity, '_memory_activity', mutate)
+    monkeypatch.setattr(SqlcipherBackend, 'get_record', mutate)
     if change in ('maintenance', 'sync_bookkeeping'):
         assert snapshot()['items'][0]['reference'] == record.id
     else:

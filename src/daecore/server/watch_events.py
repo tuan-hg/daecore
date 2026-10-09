@@ -28,7 +28,7 @@ _WINDOWS_EDIT_NOTIFY_FLAGS = (
 
 def _append_watcher_failed(error: str) -> None:
     """Record that this process's watcher boot did not produce a live watcher."""
-    _append_reindex_event({
+    append_reindex_event({
         'kind': 'watcher_failed',
         'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
         'error': error,
@@ -38,14 +38,14 @@ def _append_watcher_failed(error: str) -> None:
 
 def _append_native_watcher_failed(error: str) -> None:
     """Record failure of the independent native-memory filesystem observer."""
-    _append_reindex_event({
+    append_reindex_event({
         'kind': 'native_watcher_failed',
         'error': error,
         'pid': os.getpid(),
     })
 
 
-def _append_reindex_event(event: dict) -> None:
+def append_reindex_event(event: dict) -> None:
     """Append one event line to reindex_events.jsonl. Best-effort.
 
     Schema (v1) includes ordinary delta outcomes plus explicit watcher
@@ -147,7 +147,7 @@ class _ModificationGate:
                 del self._seen[key]
 
 
-def _narrow_windows_notify_flags() -> None:
+def narrow_windows_notify_flags() -> None:
     """Subscribe Windows observers to edits, creations, and renames only."""
     if sys.platform != 'win32':
         return
@@ -188,7 +188,7 @@ def _native_sync_event(report, source_path: str, duration_ms: int) -> dict:
 
 
 def _queue_error(kind: str, identity: str, exc: BaseException) -> None:
-    _append_reindex_event({
+    append_reindex_event({
         'kind': 'error',
         'source_path': identity,
         'inserted': 0,
@@ -216,7 +216,7 @@ def _queue_exhausted(
         if attempts > 0
         else f'watcher scope retained unapplied work at shutdown: {reason}'
     )
-    _append_reindex_event({
+    append_reindex_event({
         'kind': 'error',
         'source_path': scope,
         'inserted': 0,
@@ -241,7 +241,7 @@ def _native_queue_exhausted(scope: str, attempts: int, reason: str) -> None:
 
 
 def _on_corpus_queue_overflow(scope: str, dropped: int) -> None:
-    _append_reindex_event({
+    append_reindex_event({
         'kind': 'watcher_overflow',
         'scope': scope,
         'dropped_paths': dropped,
@@ -250,7 +250,7 @@ def _on_corpus_queue_overflow(scope: str, dropped: int) -> None:
 
 
 def _on_native_queue_overflow(scope: str, dropped: int) -> None:
-    _append_reindex_event({
+    append_reindex_event({
         'kind': 'native_watcher_overflow',
         'scope': scope,
         'dropped_paths': dropped,

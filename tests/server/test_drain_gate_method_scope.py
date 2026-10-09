@@ -14,6 +14,7 @@ against a stub server module, and driven directly with a minimal ASGI scope.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -31,7 +32,7 @@ def _build_wrapped_app(monkeypatch, observed: dict):
     from starlette.routing import Route
 
     def _observe():
-        registry = server_attachments._attachment_registry()
+        registry = server_attachments.attachment_registry()
         observed['active_requests'] = (
             registry.snapshot()['active_requests'] if registry else None
         )
@@ -89,7 +90,7 @@ def _drive(
             # Every driven request carries one fresh ticket for the run secret;
             # the gate's own refusal matrix lives in test_auth_gate.py.
             'headers': [
-                ticket_header_bytes(server_attachments._attachment_registry(), 'token'),
+                ticket_header_bytes(server_attachments.attachment_registry(), 'token'),
                 *(headers or []),
             ],
             'scheme': 'http',
@@ -140,7 +141,7 @@ def test_a_post_call_holds_the_full_admitted_span(monkeypatch):
     assert observed['active_requests'] == 1
     assert observed['drain_in_flight'] == 1
     # The span released once the response completed.
-    registry = server_attachments._attachment_registry()
+    registry = server_attachments.attachment_registry()
     assert registry.snapshot()['active_requests'] == 0
     assert get_controller().active_request_count == 0
 
@@ -171,27 +172,34 @@ def test_a_new_get_stream_is_refused_once_a_drain_begins(monkeypatch):
     assert observed == {}  # never reached the handler
 
 
+@pytest.mark.parametrize('draining', [False, True])
+def test_readiness_long_poll_is_observation_not_demand_or_drain(monkeypatch, draining):
+    from tests.server.test_attach_endpoints import _pin_ready
 
-
-def test_readiness_long_poll_is_observation_not_demand_or_drain(monkeypatch):
     registry = _authenticated_registry()
     observed: dict = {}
+    controller = get_controller()
+    accepting = controller.is_accepting_requests
 
-    def _ready(_wait_sec):
+    def observe_admission():
         observed['active_requests'] = registry.snapshot()['active_requests']
-        observed['drain_in_flight'] = get_controller().active_request_count
-        return {'phase': 'ready', 'posture': 'model-free'}
+        observed['drain_in_flight'] = controller.active_request_count
+        return accepting()
 
-    monkeypatch.setattr(server_attachments, '_attach_ready_wait', _ready)
+    _pin_ready(monkeypatch)
+    monkeypatch.setattr(controller, 'is_accepting_requests', observe_admission)
     app = _build_wrapped_app(monkeypatch, {})
-    get_controller().request_drain()
+    if draining:
+        controller.request_drain()
     messages = _drive(
-        app,
-        'POST',
-        '/attach/ready',
-        body=b'{"wait_sec": 55}',
+        app, 'POST', '/attach/ready', body=b'{"wait_sec": 55}',
         headers=[(b'content-type', b'application/json')],
     )
 
-    assert _status(messages) == 200
+    assert _status(messages) == (503 if draining else 200)
+    body = json.loads(b''.join(m.get('body', b'') for m in messages))
+    if draining:
+        assert body['retryable'] is True, 'the attachment handler, not middleware, refused'
+    else:
+        assert body['readiness']['phase'] == 'ready'
     assert observed == {'active_requests': 0, 'drain_in_flight': 0}

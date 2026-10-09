@@ -97,11 +97,11 @@ def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
     name that does not exist."""
     from daecore.memory.consent import consent_state
     from daecore.server.notices import tool_notice
-    from daecore.server.scoping import _load_registry_or_none, resolve_workspace_selection
+    from daecore.server.scoping import load_registry_or_none, resolve_workspace_selection
     from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
 
     selection = resolve_workspace_selection(workspaces, cwd=cwd)
-    registry = _load_registry_or_none()
+    registry = load_registry_or_none()
     if registry is None:
         raise LinkReadError('links_unavailable', 'the workspace registry could not be read', retryable=True)
     notices = []
@@ -467,7 +467,7 @@ def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], 
     be read), only for a body that writes links."""
     from daecore.documents.resolution import LinkSource, resolve_link
     from daecore.memory.index_projection import memory_link_owners
-    from daecore.server.scoping import _load_registry_or_none
+    from daecore.server.scoping import load_registry_or_none
     from daecore.storage.index.document_state import IndexLinkView
 
     if record.citations:
@@ -475,7 +475,7 @@ def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], 
     links = next((links for owner, _revision, links in memory_link_owners(record) if owner == 'body'), ())
     if not links:
         return False
-    served, registry = searcher(), _load_registry_or_none()
+    served, registry = searcher(), load_registry_or_none()
     if served is None or registry is None:
         return False
     roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}

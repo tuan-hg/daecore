@@ -38,7 +38,7 @@ def _read_context(workspaces, ctx):
 
     from daecore.memory.consent import consent_state
     from daecore.server.reads.pagination import PageError
-    from daecore.server.scoping import _load_registry_or_none
+    from daecore.server.scoping import load_registry_or_none
 
     cwd = extract_request_cwd(ctx)
     try:
@@ -47,7 +47,7 @@ def _read_context(workspaces, ctx):
         raise PageError('invalid_request', str(exc)) from exc
 
     def policy_snapshot():
-        registry = _load_registry_or_none()
+        registry = load_registry_or_none()
         if registry is None:
             raise PageError('metadata_unavailable', 'the workspace registry could not be read')
         if resolve_workspace_selection(workspaces, cwd=cwd) != selection:

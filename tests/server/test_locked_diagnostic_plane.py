@@ -32,7 +32,7 @@ def test_locked_common_boot_runs_no_content_or_maintenance_hook(monkeypatch):
     )
     lock_state.set_locked('test key unavailable')
 
-    server_boot._common_boot()
+    server_boot.common_boot()
 
 
 def test_locked_mcp_resources_refuse_before_reading_content(monkeypatch):
@@ -52,7 +52,14 @@ def test_locked_mcp_resources_refuse_before_reading_content(monkeypatch):
             resource()
 
 
-def test_locked_health_snapshot_does_not_try_to_open_index(monkeypatch):
+def test_locked_health_snapshot_does_not_try_to_open_index(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from daecore.storage.index import connections
+
+    index = tmp_path / 'index.db'
+    connections.open_db(index).close()
+    monkeypatch.setattr(serving_context(), 'config', lambda: SimpleNamespace(index_path=index))
     calls: list[str] = []
 
     monkeypatch.setattr(
@@ -62,5 +69,5 @@ def test_locked_health_snapshot_does_not_try_to_open_index(monkeypatch):
     )
     lock_state.set_locked('test key unavailable')
 
-    assert server_health._read_last_index_duration_ms() is None
+    assert server_health.build_health_snapshot()['last_index_duration_ms'] is None
     assert calls == []

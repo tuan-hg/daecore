@@ -69,7 +69,7 @@ def _call(action: str, *, payload=None, token: str | None = _TOKEN):
     )
     request = _FakeRequest({}, payload, principal)
     return asyncio.run(
-        server_attachments._handle_attach_request(request, _capture, action=action),
+        server_attachments.handle_attach_request(request, _capture, action=action),
     )
 
 
@@ -284,15 +284,6 @@ class AttachAcquireTests:
         assert body['readiness']['posture'] == 'model-free'
         assert registry.snapshot()['attachments']['conversation'] == 1
 
-    def test_the_shipped_conversation_kind_is_accepted(
-        self, monkeypatch, registry,
-    ):
-        _pin_ready(monkeypatch)
-
-        body, status = _call('acquire', payload={'kind': 'conversation'})
-
-        assert status == 200
-        assert registry.snapshot()['attachments']['conversation'] == 1
 
     def test_an_unknown_kind_is_rejected_without_a_lease(
         self, monkeypatch, registry,
@@ -461,8 +452,10 @@ class AttachReadyTests:
     ):
         _pin_ready(monkeypatch)
 
+        started = time.monotonic()
         body, status = _call('ready', payload={'wait_sec': 5})
 
+        assert time.monotonic() - started < 1.0
         assert status == 200
         assert set(body) == {'readiness'}
         assert body['readiness']['phase'] == 'ready'
@@ -507,9 +500,9 @@ class AttachReadyTests:
             server_maintenance, 'maintenance_admission_refusal', lambda: refusal,
         )
         monkeypatch.setattr(
-            server_attachments,
-            '_attach_ready_wait',
-            lambda _wait: pytest.fail('maintenance must refuse before waiting'),
+            serving_context().readiness,
+            'snapshot',
+            lambda: pytest.fail('maintenance must refuse before observing readiness'),
         )
 
         body, status = _call('ready', payload={'wait_sec': 55})
@@ -521,23 +514,21 @@ class AttachReadyTests:
 class AttachReadyWaitTests:
     """The wait is drain-aware: it never outlives the daemon it waits on."""
 
-    def test_a_terminal_readiness_returns_at_once(self, monkeypatch):
-        _pin_ready(monkeypatch)
 
+    def test_a_zero_budget_does_not_block(self, monkeypatch, request, registry):
+        _pin_warming(monkeypatch, request)
+        monkeypatch.setattr(
+            serving_context().readiness, 'wait',
+            lambda _timeout: pytest.fail('zero budget must not wait'),
+        )
         started = time.monotonic()
-        payload = server_attachments._attach_ready_wait(30.0)
+        body, status = _call('ready', payload={'wait_sec': 0})
 
-        assert payload['phase'] == 'ready'
+        assert status == 200
+        assert body['readiness']['phase'] == 'warming'
         assert time.monotonic() - started < 1.0
 
-    def test_a_zero_budget_does_not_block(self):
-        started = time.monotonic()
-        payload = server_attachments._attach_ready_wait(0.0)
-
-        assert payload['phase'] == 'pending'
-        assert time.monotonic() - started < 1.0
-
-    def test_an_unbegun_coordinator_is_observed_without_waiting(self, monkeypatch):
+    def test_an_unbegun_coordinator_is_observed_without_waiting(self, monkeypatch, registry):
 
         coordinator = serving_context().readiness
         assert coordinator.begun is False
@@ -547,28 +538,20 @@ class AttachReadyWaitTests:
             lambda _timeout: pytest.fail('an unbegun coordinator never completes'),
         )
 
-        assert server_attachments._attach_ready_wait(30.0)['phase'] == 'pending'
+        body, status = _call('ready', payload={'wait_sec': 30.0})
+        assert status == 200
+        assert body['readiness']['phase'] == 'pending'
 
-    def test_the_wait_aborts_once_the_drain_gate_stops_accepting(self):
-        """A readiness long-poll must not hold a replacement to force-close."""
-        from daecore.daemon.drain import get_controller
-
-        assert get_controller().request_drain()
-
-        started = time.monotonic()
-        payload = server_attachments._attach_ready_wait(30.0)
-        elapsed = time.monotonic() - started
-
-        assert payload is None
-        assert elapsed < 5.0
 
     def test_the_ready_route_reports_drain_instead_of_repolling(self, registry):
         from daecore.daemon.drain import get_controller
 
         assert get_controller().request_drain()
 
+        started = time.monotonic()
         body, status = _call('ready', payload={'wait_sec': 30.0})
 
+        assert time.monotonic() - started < 5.0
         assert status == 503
         assert body == {
             'error': 'daemon draining',

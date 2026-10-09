@@ -162,7 +162,7 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
 ):
     from daecore import document_formats
     from daecore.admission import discovery
-    from daecore.server.watch_routing import _corpus_event_route
+    from daecore.server.watch_routing import corpus_event_route
     from tests._authority_fixtures import sync_authority_with_registry
 
     repo = tmp_path / "repo"
@@ -218,7 +218,7 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
     assert discovered.resolve() not in discovery_module.collect_source_files(resolved)
     if declared:
         assert configured.resolve() in discovery_module.collect_source_files(resolved)
-        assert _corpus_event_route(resolved, configured) == "declared"
+        assert corpus_event_route(resolved, configured) == "declared"
 
     if not declared and not keep_guide:
         with pytest.raises(discovery_module.EmptyRebuildError, match="refusing to wipe it"):
@@ -233,13 +233,13 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
     )
     assert after == {key: value for key, value in before.items() if key[0] in retained_paths}
     assert discovered.is_file() and configured.is_file()
-    assert _corpus_event_route(resolved, discovered) is None
+    assert corpus_event_route(resolved, discovered) is None
     assert freshness.index_is_stale(config) is False
     if declared:
         configured.unlink()
         # After a deletion, the sealed parser receipt still routes the event
         # even though JSONL no longer belongs to the discovery suffix set.
-        assert _corpus_event_route(resolved, configured) == "declared"
+        assert corpus_event_route(resolved, configured) == "declared"
 
 
 def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_path, monkeypatch, capsys):

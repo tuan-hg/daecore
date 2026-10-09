@@ -509,7 +509,7 @@ def timeline(
     from daecore.server.reads.exact import read_exact_page
     from daecore.server.reads.pagination import PageError
     from daecore.server.reads.timeline import timeline_projection, timeline_request
-    from daecore.server.scoping import _load_registry_or_none
+    from daecore.server.scoping import load_registry_or_none
 
     started = time.perf_counter()
 
@@ -526,7 +526,7 @@ def timeline(
             raise PageError('invalid_request', str(exc)) from exc
 
         def policy_snapshot():
-            registry = _load_registry_or_none()
+            registry = load_registry_or_none()
             if registry is None:
                 raise PageError('timeline_unavailable', 'the workspace registry could not be read')
             if resolve_workspace_selection(workspaces, cwd=cwd) != selection:
@@ -564,7 +564,7 @@ def recent_context(
     from daecore.memory.consent import consent_state
     from daecore.server.reads.pagination import PageError
     from daecore.server.reads.recent_context import ActivityChanged, recent_context_snapshot
-    from daecore.server.scoping import CorpusWorkspaceSelection, _load_registry_or_none
+    from daecore.server.scoping import CorpusWorkspaceSelection, load_registry_or_none
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolUnavailable
     from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
@@ -583,7 +583,7 @@ def recent_context(
         def policy_snapshot():
             if resolve_request_workspace(cwd) != scope:
                 raise ActivityChanged('workspace access changed; retry the request')
-            registry = _load_registry_or_none()
+            registry = load_registry_or_none()
             return {'registry': dataclasses.asdict(registry) if registry is not None else None,
                     'consent': consent_state()}
 

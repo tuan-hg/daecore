@@ -406,7 +406,7 @@ class WindowsNotifyMaskTests:
 
         original = winapi.WATCHDOG_FILE_NOTIFY_FLAGS
         try:
-            watch_events._narrow_windows_notify_flags()
+            watch_events.narrow_windows_notify_flags()
             mask = winapi.WATCHDOG_FILE_NOTIFY_FLAGS
             for name in (
                 'FILE_NOTIFY_CHANGE_LAST_ACCESS',
@@ -436,7 +436,7 @@ def test_an_unwritable_event_log_and_broken_stderr_lose_only_the_event(tmp_path,
     monkeypatch.setattr(watch_events.query_log, 'reindex_log_path', lambda: blocked / 'reindex_events.jsonl')
     monkeypatch.setattr(sys, 'stderr', BrokenStream(stream_error))
 
-    watch_events._append_reindex_event({
+    watch_events.append_reindex_event({
         'kind': 'error', 'source_path': '<automatic-index-build>', 'error': 'build failed: OSError',
         'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
     })

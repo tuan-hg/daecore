@@ -63,8 +63,6 @@ def test_unavailable_tilde_root_never_touches_its_filesystem(tmp_path, monkeypat
     assert result.reason == 'workspace_unavailable'
 
 
-
-
 # ---------------------------------------------------------------------------
 # The typed outcome
 # ---------------------------------------------------------------------------
@@ -296,11 +294,9 @@ class TestCorpusSelectionFromRequest:
     @pytest.mark.parametrize('selector', ['all', ['alpha']])
     def test_unreadable_registry_never_widens_membership(self, monkeypatch, selector):
         from daecore.server import scoping
-        monkeypatch.setattr(scoping, '_load_registry_or_none', lambda: None)
+        monkeypatch.setattr(scoping, 'load_registry_or_none', lambda: None)
         with pytest.raises(ValueError, match='registry could not be read'):
             server.resolve_workspace_selection(selector)
-
-
 
 
 # ---------------------------------------------------------------------------

@@ -69,13 +69,13 @@ def test_refused_admission_defers_unless_positively_disabled(monkeypatch):
     from daecore.server.change_queue import QueueOutcome
 
     monkeypatch.setattr(lifecycle, 'sentinel_state', lambda scope: 'disabled')
-    assert watch_routing._refused_queue_outcome() is QueueOutcome.DROP
+    assert watch_routing.refused_queue_outcome() is QueueOutcome.DROP
 
     monkeypatch.setattr(lifecycle, 'sentinel_state', lambda scope: 'enabled')
-    assert watch_routing._refused_queue_outcome() is QueueOutcome.DEFER
+    assert watch_routing.refused_queue_outcome() is QueueOutcome.DEFER
 
     def _raise(scope):
         raise OSError('sentinel unreadable')
 
     monkeypatch.setattr(lifecycle, 'sentinel_state', _raise)
-    assert watch_routing._refused_queue_outcome() is QueueOutcome.DEFER
+    assert watch_routing.refused_queue_outcome() is QueueOutcome.DEFER
