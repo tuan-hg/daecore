@@ -40,7 +40,7 @@ ChunkDict = dict[str, Any]
 Parser = Callable[[Path, str, dict[str, Any], Path], list[ChunkDict]]
 ParseDisposition = Literal['parsed', 'empty', 'unreadable', 'malformed', 'unsupported']
 OutcomeParser = Callable[[Path, str, dict[str, Any], Path], Any]
-PARSER_CONTRACT_VERSION = 6
+PARSER_CONTRACT_VERSION = 7
 
 _REGISTRY: dict[str, Parser] = {}
 _OUTCOME_REGISTRY: dict[str, OutcomeParser] = {}

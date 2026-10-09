@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import bisect
 import re
 from dataclasses import dataclass
+from itertools import accumulate
+from operator import attrgetter
 
 # Canonical parser parents retain the context-preserving 6,000-character cap.
 MAX_SECTION_CHARS = 6000
@@ -84,10 +87,15 @@ def split_plain_value(value: str, max_chars: int) -> list[str]:
 # markdown table rows is ATOMIC: chunking must never cut inside one, or a chunk
 # ends mid-code / mid-table and embeds as a corrupt fragment while its partner
 # chunk carries a dangling fence or an orphan row with no header.
+# Each is applied with ``match``, which anchors at its start position, so a
+# scan that resumes inside a line matches there without copying the line. An
+# opener is read within one section width, so a recovery that resumes inside a
+# long line never reads that line to its end again.
 _FENCE_LINE_RE = re.compile(
-    r"^(?P<container>[ \t]*(?:(?:>[ \t]?)+)?)(?P<marker>`{3,}|~{3,})(?P<rest>.*)$"
+    r"(?P<container>[ \t]*(?:(?:>[ \t]?)+)?)(?P<marker>`{3,}|~{3,})(?P<rest>.*)$"
 )
-_TABLE_LINE_RE = re.compile(r"^[ \t]*\|")
+_FENCE_OPEN_RE = re.compile(r"(?P<container>[ \t]*(?:(?:>[ \t]?)+)?)(?P<marker>`{3,}|~{3,})")
+_TABLE_LINE_RE = re.compile(r"[ \t]*\|")
 _TABLE_SEPARATOR_CELL_RE = re.compile(r"^:?-+:?$")
 
 
@@ -102,15 +110,71 @@ class AtomicSpan:
     closed: bool = True
 
 
+_span_start = attrgetter("start")
+
+
+def _fence_closers(lines: list[str]) -> dict[tuple[str, int], tuple[list[int], list[int]]]:
+    """Lines that could close a fence, by marker character and container depth:
+    their indexes, and the longest marker at or after each."""
+    closers: dict[tuple[str, int], tuple[list[int], list[int]]] = {}
+    for index, line in enumerate(lines):
+        m = _FENCE_LINE_RE.match(line)
+        if m and not m.group("rest").strip():
+            key = (m.group("marker")[0], m.group("container").count(">"))
+            indexes, longest = closers.setdefault(key, ([], []))
+            indexes.append(index)
+            longest.append(len(m.group("marker")))
+    for _indexes, longest in closers.values():
+        for at in range(len(longest) - 2, -1, -1):
+            longest[at] = max(longest[at], longest[at + 1])
+    return closers
+
+
+def _closable(closers: dict[tuple[str, int], tuple[list[int], list[int]]], index: int, opener) -> bool:
+    """Whether a line after `index` can close the fence `opener` starts."""
+    found = closers.get((opener.group("marker")[0], opener.group("container").count(">")))
+    if found is None:
+        return False
+    indexes, longest = found
+    at = bisect.bisect_right(indexes, index)
+    return at < len(indexes) and longest[at] >= len(opener.group("marker"))
+
+
+def _fence_recovery_end(body: str, start: int) -> int:
+    """Where an unterminated fence opened at `start` stops: one section width,
+    at the last line break inside it when there is one."""
+    end = min(len(body), start + MAX_SECTION_CHARS)
+    if end < len(body):
+        newline = max(body.rfind("\n", start, end), body.rfind("\r", start, end))
+        if newline >= 0:
+            end = newline + 1
+    return end
+
+
+def _content_end(line: str, line_end: int) -> int:
+    """Where `line`, ending at `line_end`, stops before its line break."""
+    # `splitlines` leaves at most one break at a line's end.
+    if line.endswith("\r\n"):
+        return line_end - 2
+    return line_end - 1 if line.endswith(("\n", "\r")) else line_end
+
+
 def atomic_spans(body: str) -> list[AtomicSpan]:
     """Char spans `[start, end)` of blocks that must not be split across chunks:
     fenced code blocks and valid markdown tables. Non-overlapping, ascending by
-    start. EOF closes a table run. An unterminated fence is recovered after one
-    section-width span: that span is emitted as balanced fence content, while
-    later headings and structures remain discoverable instead of being hidden
-    by one stray opener.
+    start. EOF closes a table run. An unterminated fence, one no later line can
+    close, is recovered after one section-width span: that span is emitted as
+    balanced fence content, and scanning resumes after it as if the rest were a
+    new document, so later headings and structures remain discoverable instead
+    of being hidden by one stray opener. One pass reads every line once.
     """
+    lines = body.splitlines(keepends=True)
+    starts = list(accumulate((len(line) for line in lines), initial=0))
+    closers = _fence_closers(lines)
     spans: list[AtomicSpan] = []
+    # Every line the scan reads, as (start, end, physical line), for the table
+    # pass below; it reads the text of the lines no span covers.
+    records: list[tuple[int, int, int]] = []
     fence_start: int | None = None
     fence_marker = ""
     fence_opener = ""
@@ -119,6 +183,7 @@ def atomic_spans(body: str) -> list[AtomicSpan]:
     table_start: int | None = None
     table_rows = 0
     pos = 0
+    index = 0
 
     def close_table(upto: int) -> None:
         nonlocal table_start, table_rows
@@ -127,10 +192,16 @@ def atomic_spans(body: str) -> list[AtomicSpan]:
         table_start = None
         table_rows = 0
 
-    for line in body.splitlines(keepends=True):
-        line_end = pos + len(line)
+    def record_text(record: tuple[int, int, int]) -> str:
+        start, end, at = record
+        return body[start:_content_end(lines[at], end)]
+
+    while index < len(lines):
+        line_end = starts[index + 1]
+        records.append((pos, line_end, index))
         if fence_start is not None:
-            m = _FENCE_LINE_RE.match(line)
+            # A fence spans whole lines after the one that opened it.
+            m = _FENCE_LINE_RE.match(lines[index])
             if (
                 m
                 and m.group("marker")[0] == fence_marker[0]
@@ -149,95 +220,96 @@ def atomic_spans(body: str) -> list[AtomicSpan]:
                     )
                 )
                 fence_start = None
-            pos = line_end
+            pos, index = line_end, index + 1
             continue
-        m = _FENCE_LINE_RE.match(line)
+        # A recovery can resume inside a line: the rest of it is then a line of
+        # its own, read in place.
+        m = _FENCE_OPEN_RE.match(body, pos, min(line_end, pos + MAX_SECTION_CHARS))
         if m:
             close_table(pos)
+            opener_end = _content_end(lines[index], line_end)
+            if not _closable(closers, index, m):
+                recovery_end = _fence_recovery_end(body, pos)
+                spans.append(
+                    AtomicSpan(
+                        pos,
+                        recovery_end,
+                        "fence",
+                        marker=m.group("marker"),
+                        # The opener line as far as the span reaches.
+                        opener=body[pos:min(opener_end, recovery_end)],
+                        container=m.group("container"),
+                        closed=False,
+                    )
+                )
+                pos = recovery_end
+                index = bisect.bisect_right(starts, recovery_end) - 1
+                continue
             fence_start, fence_marker = pos, m.group("marker")
-            fence_opener = line.rstrip("\r\n")
+            fence_opener = body[pos:opener_end]
             fence_container = m.group("container")
             fence_container_depth = fence_container.count(">")
-        elif _TABLE_LINE_RE.match(line):
+        elif _TABLE_LINE_RE.match(body, pos, line_end):
             if table_start is None:
                 table_start = pos
                 table_rows = 0
             table_rows += 1
         else:
             close_table(pos)
-        pos = line_end
+        pos, index = line_end, index + 1
 
-    if fence_start is not None:
-        recovery_end = min(len(body), fence_start + MAX_SECTION_CHARS)
-        if recovery_end < len(body):
-            prefix = body[fence_start:recovery_end]
-            newline = max(prefix.rfind("\n"), prefix.rfind("\r"))
-            if newline >= 0:
-                recovery_end = fence_start + newline + 1
-        spans.append(
-            AtomicSpan(
-                fence_start,
-                recovery_end,
-                "fence",
-                marker=fence_marker,
-                opener=fence_opener,
-                container=fence_container,
-                closed=False,
-            )
-        )
-    else:
-        # A valid table does not need a prose line after it to prove closure.
-        close_table(len(body))
+    # A valid table does not need a prose line after it to prove closure.
+    close_table(len(body))
 
     # Leading-pipe tables are handled above for compatibility with existing
     # Markdown-like inputs. GFM also permits a header and delimiter without
     # outer pipes; recognize only the delimiter-backed form so prose using an
     # incidental pipe does not become atomic.
-    records: list[tuple[int, int, str]] = []
-    cursor = 0
-    for line in body.splitlines(keepends=True):
-        end = cursor + len(line)
-        records.append((cursor, end, line.rstrip("\r\n")))
-        cursor = end
     index = 0
-    existing = sorted(spans, key=lambda span: span.start)
+    existing = sorted(spans, key=_span_start)
     while index + 1 < len(records):
-        start, _end, header = records[index]
+        start = records[index][0]
         covered = atomic_at(start, existing)
         if covered is not None:
             while index < len(records) and records[index][0] < covered.end:
                 index += 1
             continue
-        separator_start, separator_end, separator = records[index + 1]
+        header = record_text(records[index])
+        separator_start, separator_end, _ = records[index + 1]
         if (
             _TABLE_LINE_RE.match(header)
             or not _has_unescaped_pipe(header)
-            or not _is_table_separator(separator)
             or atomic_at(separator_start, existing) is not None
+            or not _is_table_separator(record_text(records[index + 1]))
         ):
             index += 1
             continue
         table_end = separator_end
         cursor_index = index + 2
         while cursor_index < len(records):
-            row_start, row_end, row = records[cursor_index]
-            if atomic_at(row_start, existing) is not None or not _has_unescaped_pipe(row):
+            row_start, row_end, _ = records[cursor_index]
+            if atomic_at(row_start, existing) is not None or not _has_unescaped_pipe(
+                record_text(records[cursor_index])
+            ):
                 break
             table_end = row_end
             cursor_index += 1
+        # This forward pass resumes after the table, so no later lookup can
+        # land inside it: `existing` needs only the first pass's spans.
         spans.append(AtomicSpan(start, table_end, "table"))
-        existing = sorted(spans, key=lambda span: span.start)
         index = cursor_index
-    return sorted(spans, key=lambda span: span.start)
+    return sorted(spans, key=_span_start)
 
 
 def atomic_at(idx: int, spans: list[AtomicSpan]) -> AtomicSpan | None:
-    """The atomic span containing `idx` (start ≤ idx < end), or None."""
-    for span in spans:
-        if span.start <= idx < span.end:
-            return span
-        if span.start > idx:
-            break
+    """The atomic span containing `idx` (start ≤ idx < end), or None.
+
+    `spans` is ascending and non-overlapping, as `atomic_spans` returns it, so
+    only the last span starting at or before `idx` can contain it.
+    """
+    candidate = bisect.bisect_right(spans, idx, key=_span_start) - 1
+    if candidate >= 0 and idx < spans[candidate].end:
+        return spans[candidate]
     return None
 
 
@@ -712,7 +784,8 @@ def split_body_parts(
         # there with no overlap — overlapping back would re-cut before the block
         # on every iteration. Otherwise apply the normal overlap, clearing it
         # out of any atomic it lands in.
-        if any(span.start == end for span in spans):
+        following = bisect.bisect_left(spans, end, key=_span_start)
+        if following < len(spans) and spans[following].start == end:
             pos = end
         else:
             nxt = max(end - overlap_for_budget(max_chars), pos + 1)

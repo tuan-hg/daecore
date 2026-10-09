@@ -754,6 +754,74 @@ class UnterminatedFenceCapTests(unittest.TestCase):
             [chunk.get('section_path') for chunk in chunks],
         )
 
+    def test_many_unterminated_fences_are_scanned_in_one_pass(self):
+        # Four-backtick openers that three-backtick lines can never close.
+        unit = '````text\n' + 'A useful sentence.\n' * 500
+        body = unit * 50
+        scanned = []
+        real_atomic_spans = structural.atomic_spans
+
+        def counted(value):
+            scanned.append(len(value))
+            return real_atomic_spans(value)
+
+        with mock.patch('daecore.chunking.structural.atomic_spans', side_effect=counted):
+            chunks = structural.split_long_body(body)
+
+        self.assertTrue(chunks)
+        # Rescanning each remainder after a recovery reads the body about 25 times.
+        self.assertLess(sum(scanned), 2 * len(body))
+
+    def test_a_fence_closes_at_a_long_enough_line_after_shorter_ones(self):
+        body = 'before\n````text\ninner\n```\nstill inside\n````\nafter\n'
+        spans = structural.atomic_spans(body)
+        self.assertEqual([(span.kind, span.closed) for span in spans], [('fence', True)])
+        self.assertEqual(body[spans[0].start:spans[0].end], '````text\ninner\n```\nstill inside\n````\n')
+
+    def test_a_bare_opener_with_no_later_closer_is_unterminated(self):
+        body = 'before\n```\n' + 'never closed\n' * 600
+        spans = structural.atomic_spans(body)
+        self.assertEqual([(span.kind, span.closed) for span in spans], [('fence', False)])
+        self.assertEqual(spans[0].start, len('before\n'))
+
+    def test_a_fence_after_an_unterminated_one_is_found_in_the_same_scan(self):
+        # No later three-backtick line can close a four-backtick opener.
+        stray = '````text\n' + 'stray line\n' * 700
+        later = '```python\n## not a heading\n```\n'
+        spans = structural.atomic_spans(stray + later)
+        self.assertEqual([(span.kind, span.closed) for span in spans], [('fence', False), ('fence', True)])
+        self.assertEqual(spans[1].start, len(stray))
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / 'stray.md'
+            doc.write_text(f'# Doc\n\n## Section\n\n{stray}{later}', encoding='utf-8')
+            chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
+        self.assertNotIn('## not a heading', [chunk.get('section_path') for chunk in chunks])
+
+    def test_recoveries_inside_one_long_line_use_memory_linear_in_its_size(self):
+        import tracemalloc
+
+        for body, recoveries in (
+            # Each recovery ends at the next opener in the same line.
+            (('```text' + 'x' * 5993) * 100, 100),
+            # An opener indented past one section width is never read as one.
+            (' ' * 600_000 + '```text\n', 0),
+        ):
+            tracemalloc.start()
+            try:
+                spans = structural.atomic_spans(body)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertEqual([span.closed for span in spans], [False] * recoveries)
+            self.assertLessEqual(sum(len(span.opener) for span in spans), len(body))
+            # Copying the rest of the line at each recovery holds about 50× the body.
+            self.assertLess(peak, 4 * len(body))
+
+    def test_a_recovered_fence_repeats_no_text_from_past_its_end(self):
+        body = '```' + 'x' * 7000 + '\n' + 'Plain words follow the long line.\n' * 80
+        parts = structural.split_long_body(body, max_chars=8000)
+        self.assertEqual(sum(part.count('x') for part in parts), 7000)
+
     def test_short_terminated_fence_still_stays_single_chunk(self):
         # A normal, well-formed short fence remains one atomic section.
         body = (
@@ -804,6 +872,70 @@ class ChunkTableIntegrityTests(unittest.TestCase):
                 f'| row {i} | value {i} | note {i} |', owner,
                 f'table row {i} was stranded outside the table-owning chunk',
             )
+
+    def test_span_lookup_matches_its_definition_at_every_position(self):
+        body = (
+            'prose\n| A | B |\n| - | - |\n| 1 | 2 |\nmore prose\n'
+            'A | B\n--- | ---\none | two\n\n```text\n| not | a table |\n```\n'
+            '| lead | pipe |\n| row | two |\ntail\n~~~\nunterminated fence\n'
+        )
+        spans = structural.atomic_spans(body)
+        self.assertEqual([span.kind for span in spans], ['table', 'table', 'fence', 'table', 'fence'])
+        for index in range(len(body) + 1):
+            expected = next((span for span in spans if span.start <= index < span.end), None)
+            self.assertIs(structural.atomic_at(index, spans), expected)
+
+    def test_span_lookup_reads_logarithmically_many_spans(self):
+        reads = 0
+
+        class Counted(list):
+            def __getitem__(self, index):
+                nonlocal reads
+                reads += 1
+                return super().__getitem__(index)
+
+            def __iter__(self):
+                nonlocal reads
+                for span in super().__iter__():
+                    reads += 1
+                    yield span
+
+        spans = Counted(structural.AtomicSpan(start, start + 5, 'fence') for start in range(0, 100_000, 10))
+        self.assertIs(structural.atomic_at(99_992, spans), spans[-1])
+        self.assertIsNone(structural.atomic_at(99_997, spans))
+        # A linear scan reads every one of the 10,000 spans.
+        self.assertLess(reads, 64)
+
+    def test_each_chunk_boundary_reads_logarithmically_many_spans(self):
+        reads = 0
+
+        class Counted(list):
+            def __getitem__(self, index):
+                nonlocal reads
+                reads += 1
+                return super().__getitem__(index)
+
+            def __iter__(self):
+                nonlocal reads
+                for span in super().__iter__():
+                    reads += 1
+                    yield span
+
+        body = '```text\nvalue = 1\n```\n' * 2000
+        real_atomic_spans = structural.atomic_spans
+        found = []
+
+        def counted(value):
+            found.append(Counted(real_atomic_spans(value)))
+            return found[-1]
+
+        with mock.patch('daecore.chunking.structural.atomic_spans', side_effect=counted):
+            chunks = structural.split_long_body(body)
+
+        self.assertGreater(len(chunks), 5)
+        # One read of each span finds the oversized ones; scanning the spans
+        # again at each cut would read them several times over.
+        self.assertLess(reads, 2 * len(found[0]))
 
     def test_gfm_short_delimiters_receive_table_atomicity(self):
         for separator in ('| - | -- |', '| :-: | :-: |'):
