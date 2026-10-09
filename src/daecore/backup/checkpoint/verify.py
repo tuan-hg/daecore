@@ -387,8 +387,12 @@ def _copy_to_scratch(root: Path, scratch: Path, manifest: dict[str, Any]) -> Non
         shutil.copy2(source, destination)
 
 
-def _verify_meta(path: Path, master_key: bytes, expected: dict[str, Any]) -> None:
-    conn = open_encrypted_db(path, derive_meta_key(master_key), mode="recovery-ro")
+def _verify_meta(
+    path: Path, master_key: bytes, expected: dict[str, Any], *, immutable: bool = False,
+) -> None:
+    conn = open_encrypted_db(
+        path, derive_meta_key(master_key), mode="snapshot-ro" if immutable else "recovery-ro",
+    )
     lock = threading.RLock()
     try:
         conn.execute('BEGIN')
@@ -429,14 +433,18 @@ def _verify_meta(path: Path, master_key: bytes, expected: dict[str, Any]) -> Non
         raise CheckpointError("checkpoint meta semantic identity differs from its manifest")
 
 
-def _verify_project(path: Path, master_key: bytes, expected: dict[str, Any]) -> None:
+def _verify_project(
+    path: Path, master_key: bytes, expected: dict[str, Any], *, immutable: bool = False,
+) -> None:
     from daecore.memory.canonical.store_schema import (
         open_store_snapshot,
         read_encrypted_store_identity,
     )
     from daecore.security.key_material import derive_project_key
 
-    with open_store_snapshot(path, derive_project_key(master_key, expected['id'])) as conn:
+    with open_store_snapshot(
+        path, derive_project_key(master_key, expected['id']), immutable=immutable,
+    ) as conn:
         identity = read_encrypted_store_identity(conn)
         canonical_count = _canonical_project_row_count(conn)
     comparisons = {
@@ -505,16 +513,73 @@ def _scratch_parent(scratch_root: Path | str | None, *, create: bool = False) ->
     return parent
 
 
+def _verify_payload(
+    root: Path, manifest: dict[str, Any], master_key: bytes | None, *, immutable: bool,
+) -> ScratchVerification:
+    meta = manifest["canonical"]["meta"]
+    if meta["included"]:
+        assert master_key is not None
+        _verify_meta(root / meta["path"], master_key, meta, immutable=immutable)
+    record_count = 0
+    for project in manifest["canonical"]["projects"]:
+        assert master_key is not None
+        _verify_project(root / project["path"], master_key, project, immutable=immutable)
+        record_count += int(project["record_count"])
+    evidence = digest_json(
+        {
+            "checkpoint_id": manifest["checkpoint_id"],
+            "source_digest": manifest["source_digest"],
+            "project_count": len(manifest["canonical"]["projects"]),
+            "record_count": record_count,
+            "meta_included": bool(meta["included"]),
+            "index_rebuild_plannable": True,
+        }
+    )
+    return ScratchVerification(
+        checkpoint_id=manifest["checkpoint_id"],
+        evidence_digest=evidence,
+        project_count=len(manifest["canonical"]["projects"]),
+        record_count=record_count,
+        empty=(
+            int(meta.get("governed_row_count", 0)) == 0
+            and all(
+                int(project["canonical_row_count"]) == 0
+                for project in manifest["canonical"]["projects"]
+            )
+        ),
+        index_rebuild_plannable=True,
+        scratch_removed=immutable,
+    )
+
+
+def _file_stamps(root: Path) -> dict[str, tuple[int, ...]]:
+    """Bind a creation-time read-back to the same held, immutable files.
+
+    This is not a digest cache or a proof carried across calls. Full declared
+    hashes and semantic checks run inside these brackets. The creator keeps
+    the work owner held until the verified directory is atomically published.
+    """
+    result = {}
+    for relative in _actual_files(root):
+        info = (root / relative).stat()
+        result[relative] = (info.st_dev, info.st_ino, info.st_size,
+                            info.st_mtime_ns, info.st_ctime_ns)
+    return result
+
+
 def _verify_checkpoint(
     checkpoint: Path | str,
     *,
     master_key: bytes | None,
     scratch_root: Path | str | None,
+    immutable: bool = False,
 ) -> ScratchVerification:
+    """Read a checkpoint independently; only its creator may avoid a scratch copy."""
     with checkpoint_access(checkpoint):
         root = Path(checkpoint)
         if not root.is_dir():
             raise CheckpointError("checkpoint directory does not exist")
+        stamps = _file_stamps(root) if immutable else None
         manifest, _manifest_digest = load_manifest(root)
         total_size = _verify_declared_files(root, manifest)
         has_encrypted_state = bool(
@@ -525,6 +590,17 @@ def _verify_checkpoint(
             raise CheckpointError("a 32-byte master key is required to verify this checkpoint")
 
         try:
+            identity = manifest["identity"]
+            if immutable:
+                # The creator owns these already-published database files in
+                # its private stage. A fresh immutable open checks the actual
+                # destination, without copying or creating WAL/SHM files.
+                result = _verify_payload(root, manifest, master_key, immutable=True)
+                if identity["included"]:
+                    _validate_identity(root / identity["path"], identity["home_id"])
+                if _file_stamps(root) != stamps:
+                    raise CheckpointError("checkpoint files changed during verification")
+                return result
             parent = _scratch_parent(scratch_root, create=True)
             parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             lock_path = parent / ".verify.lock"
@@ -541,43 +617,9 @@ def _verify_checkpoint(
                     scratch = work.payload
                     scratch.mkdir(mode=0o700)
                     _copy_to_scratch(root, scratch, manifest)
-                    meta = manifest["canonical"]["meta"]
-                    if meta["included"]:
-                        assert master_key is not None
-                        _verify_meta(scratch / meta["path"], master_key, meta)
-                    record_count = 0
-                    for project in manifest["canonical"]["projects"]:
-                        assert master_key is not None
-                        _verify_project(scratch / project["path"], master_key, project)
-                        record_count += int(project["record_count"])
-                    identity = manifest["identity"]
+                    result = _verify_payload(scratch, manifest, master_key, immutable=False)
                     if identity["included"]:
                         _validate_identity(root / identity["path"], identity["home_id"])
-                    evidence = digest_json(
-                        {
-                            "checkpoint_id": manifest["checkpoint_id"],
-                            "source_digest": manifest["source_digest"],
-                            "project_count": len(manifest["canonical"]["projects"]),
-                            "record_count": record_count,
-                            "meta_included": bool(meta["included"]),
-                            "index_rebuild_plannable": True,
-                        }
-                    )
-                    result = ScratchVerification(
-                        checkpoint_id=manifest["checkpoint_id"],
-                        evidence_digest=evidence,
-                        project_count=len(manifest["canonical"]["projects"]),
-                        record_count=record_count,
-                        empty=(
-                            int(meta.get("governed_row_count", 0)) == 0
-                            and all(
-                                int(project["canonical_row_count"]) == 0
-                                for project in manifest["canonical"]["projects"]
-                            )
-                        ),
-                        index_rebuild_plannable=True,
-                        scratch_removed=False,
-                    )
                 cleanup = work.cleanup
                 # A large copy can exceed the short background collection page.
                 # Finish progressing pages here; contention or a real failure stays

@@ -1,0 +1,187 @@
+"""Creation verifies its owned destination once, before checkpoint publication."""
+from pathlib import Path
+
+import pytest
+
+from daecore.backup.checkpoint import engine, inspection, verify
+from daecore.backup.checkpoint.contracts import CheckpointError
+from daecore.storage import database
+from tests.backup.checkpoint.test_engine import MASTER_KEY, _seed_governed_state, _seed_project
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def _prepared(home):
+    _seed_governed_state(home)
+    _seed_project(home).close()
+    owner = engine.CanonicalCheckpointEngine(home, MASTER_KEY)
+    assert owner.refresh_applicability()
+    return owner
+
+
+def test_creation_reuses_source_metadata_and_reads_the_destination_once(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    inspected, opened, hashed = [], [], []
+    inspect = inspection.inspect_project
+    db_open = database.open_encrypted_db
+    sha256_file = verify.sha256_file
+
+    def inspect_once(path, *args, **kwargs):
+        inspected.append(Path(path))
+        return inspect(path, *args, **kwargs)
+
+    def observe_open(path, *args, **kwargs):
+        if kwargs.get('mode') == 'snapshot-ro':
+            opened.append(Path(path))
+        return db_open(path, *args, **kwargs)
+
+    def observe_hash(path):
+        hashed.append(Path(path))
+        return sha256_file(path)
+
+    copy = verify.shutil.copy2
+    def no_database_copy(source, *args, **kwargs):
+        if Path(source).name in {'store.enc', 'meta.enc'}:
+            pytest.fail('creation verification copied an already owned database')
+        return copy(source, *args, **kwargs)
+
+    monkeypatch.setattr(inspection, 'inspect_project', inspect_once)
+    monkeypatch.setattr(database, 'open_encrypted_db', observe_open)
+    monkeypatch.setattr(verify, 'open_encrypted_db', observe_open)
+    monkeypatch.setattr(verify, 'sha256_file', observe_hash)
+    monkeypatch.setattr(verify.shutil, 'copy2', no_database_copy)
+    result = owner.ensure_pre_mutation()
+    assert result.record_count == 1
+    assert inspected == [home / 'projects' / 'ws-checkpoint' / 'store.enc']
+    assert sorted(path.name for path in opened) == ['meta.enc', 'store.enc']
+    assert sorted(path.name for path in hashed if path.suffix == '.enc') == ['meta.enc', 'store.enc']
+    assert all('canonical' in path.parts for path in opened)
+    assert not list(result.path.rglob('*-wal')) and not list(result.path.rglob('*-shm'))
+
+
+def test_changed_source_cannot_be_certified_by_an_old_inspection(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    backup = engine.backup_encrypted_store
+    changed = []
+
+    def change_after_inspection(source, *args, **kwargs):
+        if Path(source).name == 'store.enc':
+            _seed_project(home, 'arrived-after-inspection').close()
+            changed.append(True)
+        return backup(source, *args, **kwargs)
+
+    monkeypatch.setattr(engine, 'backup_encrypted_store', change_after_inspection)
+    with pytest.raises(CheckpointError, match='changed|differs'):
+        owner.ensure_pre_mutation()
+    assert changed == [True]
+    assert not list(owner.managed_root.glob('cp-*'))
+
+
+def test_ciphertext_tampered_after_manifest_sealing_refuses_publication(tmp_path):
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    changed = []
+
+    def tamper():
+        [path] = home.glob('work/checkpoint-*/payload/canonical/projects/*/store.enc')
+        with path.open('r+b') as stream:
+            stream.seek(5000)
+            byte = stream.read(1)
+            stream.seek(5000)
+            stream.write(bytes([byte[0] ^ 1]))
+        changed.append(True)
+
+    owner = engine.CanonicalCheckpointEngine(home, MASTER_KEY, on_manifest_sealed=tamper)
+    with pytest.raises(CheckpointError, match='file identity differs'):
+        owner.ensure_pre_mutation()
+    assert changed == [True]
+    assert not list(owner.managed_root.glob('cp-*'))
+
+
+def test_destination_changed_after_its_readback_is_not_published(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    db_open = verify.open_encrypted_db
+    changed = []
+
+    class ChangingReader:
+        def __init__(self, conn, path):
+            self.conn, self.path = conn, path
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+        def close(self):
+            self.conn.close()
+            with self.path.open('r+b') as stream:
+                stream.seek(5000)
+                byte = stream.read(1)
+                stream.seek(5000)
+                stream.write(bytes([byte[0] ^ 1]))
+            changed.append(True)
+
+    def change_after_read(path, *args, **kwargs):
+        conn = db_open(path, *args, **kwargs)
+        if kwargs.get('mode') == 'snapshot-ro':
+            return ChangingReader(conn, Path(path))
+        return conn
+
+    monkeypatch.setattr(verify, 'open_encrypted_db', change_after_read)
+    with pytest.raises(CheckpointError, match='files changed during verification'):
+        owner.ensure_pre_mutation()
+    assert changed == [True]
+    assert not list(owner.managed_root.glob('cp-*'))
+
+
+def test_a_manifest_observer_failure_cannot_refuse_the_checkpoint(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    _prepared(home)
+    seen = []
+
+    def unavailable():
+        seen.append(True)
+        raise OSError('telemetry unavailable')
+
+    owner = engine.CanonicalCheckpointEngine(home, MASTER_KEY, on_manifest_sealed=unavailable)
+    result = owner.ensure_pre_mutation()
+    assert seen == [True] and result.record_count == 1
+    # The public, untrusted-artifact route retains independent scratch
+    # restoration and its cleanup proof; only the held creator avoids it.
+    copied = []
+    copy = verify.shutil.copy2
+
+    def observe_copy(source, destination, *args, **kwargs):
+        copied.append((Path(source), Path(destination)))
+        return copy(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(verify.shutil, 'copy2', observe_copy)
+    assert verify.verify_checkpoint(result.path, master_key=MASTER_KEY).scratch_removed
+    assert sorted(source.name for source, _ in copied) == ['meta.enc', 'store.enc']
+    assert all(source.is_relative_to(result.path) and not destination.exists()
+               for source, destination in copied)
+
+
+def test_public_verification_rechecks_home_identity_after_copying(tmp_path, monkeypatch):
+    import json
+
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    result = owner.ensure_pre_mutation()
+    identity = result.path / 'identity' / 'home-id.json'
+    assert identity.is_file()
+    copy = verify.shutil.copy2
+    changed = []
+
+    def change_identity(source, destination, *args, **kwargs):
+        value = copy(source, destination, *args, **kwargs)
+        if not changed:
+            payload = json.loads(identity.read_bytes())
+            payload['home_id'] = 'f' * 32 if payload['home_id'] != 'f' * 32 else 'e' * 32
+            identity.write_text(json.dumps(payload), encoding='utf-8')
+            changed.append(True)
+        return value
+
+    monkeypatch.setattr(verify.shutil, 'copy2', change_identity)
+    with pytest.raises(CheckpointError, match='home identity payload differs'):
+        verify.verify_checkpoint(result.path, master_key=MASTER_KEY)
+    assert changed == [True]

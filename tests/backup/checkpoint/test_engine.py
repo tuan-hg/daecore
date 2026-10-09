@@ -220,7 +220,7 @@ def test_failed_private_verification_cleans_up_without_publication(tmp_path, mon
     engine = checkpoint_engine.CanonicalCheckpointEngine(home, MASTER_KEY)
 
     def unreadable_snapshot(*args, **kwargs):
-        assert kwargs['mode'] == 'recovery-ro'
+        assert kwargs['mode'] == 'snapshot-ro'
         raise OSError('private snapshot is unreadable')
 
     with monkeypatch.context() as failure:

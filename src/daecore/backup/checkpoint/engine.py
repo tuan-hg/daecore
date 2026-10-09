@@ -132,23 +132,6 @@ def _remove_staged_database_sidecars(path: Path) -> None:
         candidate.unlink(missing_ok=True)
 
 
-def _equivalent_meta(left: inspection._MetaIdentity, right: inspection._MetaIdentity) -> bool:
-    return left == right
-
-
-def _equivalent_project(left: inspection._ProjectIdentity, right: inspection._ProjectIdentity) -> bool:
-    return (
-        left.project_id == right.project_id
-        and left.semantic_sha256 == right.semantic_sha256
-        and left.change_sha256 == right.change_sha256
-        and left.schema_version == right.schema_version
-        and left.record_count == right.record_count
-        and left.canonical_row_count == right.canonical_row_count
-        and left.projection_outbox_count == right.projection_outbox_count
-        and left.projection_outbox_max_seq == right.projection_outbox_max_seq
-    )
-
-
 def _checkpoint_id(trigger: CheckpointTrigger, created_at: datetime, source_digest: str) -> str:
     compact = created_at.astimezone(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     suffix = {
@@ -434,20 +417,21 @@ class CanonicalCheckpointEngine:
                 )
             except BackupRestoreError as exc:
                 raise CheckpointError(str(exc)) from exc
-            copied = inspection.inspect_meta(destination, self.master_key)
-            if not _equivalent_meta(source.meta, copied):
-                raise CheckpointError("meta-store changed across its checkpoint snapshot")
+            # Reuse the captured identity as the expected manifest. The
+            # independent destination verifier below must reproduce it before
+            # publication; an intervening source change still refuses.
+            expected = source.meta
             _remove_staged_database_sidecars(destination)
             meta_manifest = {
                 "included": True,
                 "path": "canonical/meta.enc",
                 **_database_file_fields(destination),
-                "schema_version": copied.schema_version,
-                "semantic_sha256": copied.semantic_sha256,
-                "governed_row_count": copied.governed_row_count,
-                "ledger_sequence": copied.ledger_sequence,
-                "ledger_event_hash": copied.ledger_event_hash,
-                "projection_digest": copied.projection_digest,
+                "schema_version": expected.schema_version,
+                "semantic_sha256": expected.semantic_sha256,
+                "governed_row_count": expected.governed_row_count,
+                "ledger_sequence": expected.ledger_sequence,
+                "ledger_event_hash": expected.ledger_event_hash,
+                "projection_digest": expected.projection_digest,
             }
 
         project_manifests: list[dict[str, Any]] = []
@@ -466,23 +450,19 @@ class CanonicalCheckpointEngine:
                 )
             except BackupRestoreError as exc:
                 raise CheckpointError(str(exc)) from exc
-            copied = inspection.inspect_project(destination, project.project_id, self.master_key)
-            if not _equivalent_project(project, copied):
-                raise CheckpointError(
-                    f"project {project.project_id} changed across its checkpoint snapshot"
-                )
+            expected = project
             _remove_staged_database_sidecars(destination)
             project_manifests.append(
                 {
                     "id": project.project_id,
                     "path": relative,
                     **_database_file_fields(destination),
-                    "schema_version": copied.schema_version,
-                    "semantic_sha256": copied.semantic_sha256,
-                    "record_count": copied.record_count,
-                    "canonical_row_count": copied.canonical_row_count,
-                    "projection_outbox_count": copied.projection_outbox_count,
-                    "projection_outbox_max_seq": copied.projection_outbox_max_seq,
+                    "schema_version": expected.schema_version,
+                    "semantic_sha256": expected.semantic_sha256,
+                    "record_count": expected.record_count,
+                    "canonical_row_count": expected.canonical_row_count,
+                    "projection_outbox_count": expected.projection_outbox_count,
+                    "projection_outbox_max_seq": expected.projection_outbox_max_seq,
                 }
             )
 
@@ -610,6 +590,7 @@ class CanonicalCheckpointEngine:
                     stage,
                     master_key=self.master_key,
                     scratch_root=None,
+                    immutable=True,
                 )
                 # A fully built, independently verified checkpoint that has not been
                 # published. Dying here must leave the previous ring intact and the

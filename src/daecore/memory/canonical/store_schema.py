@@ -486,11 +486,15 @@ class EncryptedSchemaMismatchError(RuntimeError):
 
 
 @contextmanager
-def open_store_snapshot(path: Path, key: bytes):
-    """Inspect one validated, read-only store snapshot through checkpoint reads."""
+def open_store_snapshot(path: Path, key: bytes, *, immutable: bool = False):
+    """Inspect one validated, read-only store snapshot through checkpoint reads.
+
+    ``immutable`` is only for caller-held, self-contained checkpoint files;
+    it avoids sidecar writes and refuses any uncheckpointed WAL.
+    """
     from daecore.storage.database import open_encrypted_db
 
-    conn = open_encrypted_db(path, key, mode='recovery-ro')
+    conn = open_encrypted_db(path, key, mode='snapshot-ro' if immutable else 'recovery-ro')
     try:
         conn.execute('BEGIN')
         validate_encrypted_schema(conn)
