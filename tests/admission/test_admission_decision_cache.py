@@ -10,7 +10,6 @@ from daecore.admission.cache import (
     admission_policy_fingerprint,
     admission_route_fingerprint,
 )
-from daecore.admission.discovery import Candidate
 from daecore.admission.prototypes import RELEASE_BANDS, ProtoScore
 from daecore.admission.student import STAGE2_ELIGIBLE_PROSE_REASON, StudentScore
 
@@ -128,26 +127,42 @@ def test_routed_policy_identity_binds_the_stage1_decision_context():
     )
 
 
-def test_decision_input_identity_binds_exact_sample_not_only_source_bytes(tmp_path):
-    common = {
-        "path": tmp_path / "record",
-        "size_bytes": 10,
-        "snapshot_sha256": "a" * 64,
-    }
-    raw = Candidate(
-        rel_path="record.txt",
-        snapshot_admission_sample='{"message":"runbook"}',
-        **common,
-    )
-    flattened = Candidate(
-        rel_path="record.jsonl",
-        snapshot_admission_sample="message: runbook",
-        **common,
-    )
+def test_decision_cache_recomputes_for_changed_samples_of_identical_bytes(tmp_path, monkeypatch):
+    from tests.admission._support import _AbstainingStudent
 
-    assert cascade._decision_input_sha256(raw) != cascade._decision_input_sha256(
-        flattened
-    )
+    path = tmp_path / 'record.md'
+    path.write_text('An operator records the reason for each decision.\n' * 200, encoding='utf-8')
+    source_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    samples = []
+
+    class Scorer:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def score_batch(self, texts):
+            samples.extend(texts)
+            return [ProtoScore(0.8, 0.1, 0.7, 'admit') for _ in texts]
+
+    monkeypatch.setattr(cascade, 'ProtoScorer', Scorer)
+    monkeypatch.setattr(cascade, 'stage1_classify', lambda candidate, _rules:
+                        cascade.FileVerdict(candidate.rel_path, 'unsure', 'stage1', STAGE2_ELIGIBLE_PROSE_REASON))
+    arguments = dict(student_model=_AbstainingStudent(), embed_fn=lambda texts: [[1.0, 0.0] for _ in texts],
+                     embedder_fingerprint='test', decision_cache=AdmissionDecisionCache(tmp_path / 'cache.sqlite3'),
+                     bands=RELEASE_BANDS)
+    first = cascade.classify_workspace(tmp_path, **arguments)
+    assert cascade.classify_workspace(tmp_path, **arguments).admitted == first.admitted
+    assert len(samples) == 1
+    # Hold source bytes and every policy field fixed while changing the exact
+    # gate input. Source hashing alone must not replay the previous verdict.
+    with monkeypatch.context() as patch:
+        patch.setattr(cascade, 'ADMISSION_SAMPLE_MAX_CHARS', 1024)
+        changed = cascade.classify_workspace(tmp_path, **arguments)
+        assert cascade.classify_workspace(tmp_path, **arguments).admitted == changed.admitted
+    assert len(samples) == 2 and samples[0] != samples[1]
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == source_digest
+    assert first.discovery_inventory.candidates[0].sha256 == changed.discovery_inventory.candidates[0].sha256
+    assert cascade.classify_workspace(tmp_path, **arguments).admitted == first.admitted
+    assert len(samples) == 2, 'the original sample still reuses its own cached verdict'
 
 
 def test_cascade_reuses_exact_semantic_decision_and_cold_bypasses_it(

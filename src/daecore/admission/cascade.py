@@ -50,7 +50,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from itertools import islice
@@ -338,6 +338,26 @@ def _snapshot_candidate(candidate: Candidate, destination: Path | None) -> Candi
     return captured_candidate
 
 
+def _admission_windows(size: int, max_chars: int) -> dict[str, tuple[int, int]]:
+    """Byte offsets and read lengths; decoding still uses a character envelope."""
+    if size <= max_chars:
+        return {'admission_head': (0, max_chars)}
+    return {
+        'admission_head': (0, max_chars // 2),
+        'admission_mid': (size // 2, max_chars // 4),
+        'admission_late': ((size * 3) // 4, max_chars // 4),
+    }
+
+
+def _assemble_admission_sample(parts: Iterable[str | None], max_chars: int) -> str | None:
+    """Require the head, omit missing interiors, and cap the assembled text."""
+    samples = iter(parts)
+    head = next(samples)
+    if head is None:
+        return None
+    return '\n[...]\n'.join([head, *(sample for sample in samples if sample)])[:max_chars]
+
+
 def _snapshot_candidate_stream(
     candidate: Candidate,
     stream,
@@ -351,19 +371,9 @@ def _snapshot_candidate_stream(
     ranges: dict[str, tuple[int, int]] = {
         'sniff': (0, min(size, SNIFF_SAMPLE_BYTES)),
     }
-    if size <= max_chars:
-        ranges['admission_head'] = (0, min(size, max_chars))
-    else:
-        head_chars = max_chars // 2
-        win_chars = max_chars // 4
-        ranges.update({
-            'admission_head': (0, min(size, head_chars)),
-            'admission_mid': (size // 2, min(size, size // 2 + win_chars)),
-            'admission_late': (
-                (size * 3) // 4,
-                min(size, (size * 3) // 4 + win_chars),
-            ),
-        })
+    windows = _admission_windows(size, max_chars)
+    ranges.update({name: (offset, min(size, offset + length))
+                   for name, (offset, length) in windows.items()})
     captured = {name: bytearray() for name in ranges}
     digest = hashlib.sha256()
     position = 0
@@ -392,19 +402,7 @@ def _snapshot_candidate_stream(
         return bytes(captured.get(name, b'')).decode('utf-8', errors='replace')
 
     sniff_sample = _decode('sniff')
-    if size <= max_chars:
-        admission_sample = _decode('admission_head')[:max_chars]
-    else:
-        windows = [
-            sample
-            for sample in (
-                _decode('admission_head'),
-                _decode('admission_mid'),
-                _decode('admission_late'),
-            )
-            if sample
-        ]
-        admission_sample = '\n[...]\n'.join(windows)[:max_chars]
+    admission_sample = _assemble_admission_sample((_decode(name) for name in windows), max_chars)
     return replace(
         candidate,
         size_bytes=size,
@@ -874,8 +872,8 @@ def _read_admission_sample(path: Path) -> str | None:
     envelope. The admission teacher separately compacts the result across its
     head, middle, and tail to 512 exact model tokens.
 
-    None on an IO error -- the caller substitutes '' so a transiently unreadable
-    file rides the uncertain/admit path rather than being dropped (fail-open).
+    None when stat or the head is unreadable; unavailable interior windows are
+    omitted. The caller admits and flags an unreadable sample (fail-open).
 
     A small file (<= the char budget) is returned head-only (interior windows
     would just re-read the head). A larger file is sampled at the head (half the
@@ -888,21 +886,11 @@ def _read_admission_sample(path: Path) -> str | None:
         size = path.stat().st_size
     except OSError:
         return None
-    if size <= max_chars:
-        head = _read_sample(path, max_chars)
-        return None if head is None else head[:max_chars]
-
-    head_chars = max_chars // 2
-    win_chars = max_chars // 4
-    head = _read_sample(path, head_chars)
-    if head is None:
-        return None
-    windows = [head]
-    for win_offset in (size // 2, (size * 3) // 4):
-        w = _read_sample(path, win_chars, offset=win_offset)
-        if w:
-            windows.append(w)
-    return '\n[...]\n'.join(windows)[:max_chars]
+    return _assemble_admission_sample(
+        (_read_sample(path, length, offset=offset)
+         for offset, length in _admission_windows(size, max_chars).values()),
+        max_chars,
+    )
 
 
 def _score_prototypes(
