@@ -16,11 +16,9 @@ def _cuda_spec():
     return reranker.RERANK_BUNDLE_SPECS[model_policy.DEFAULT_RERANKER_MODEL]
 
 
-
-
 def test_cuda_selects_the_correct_release_profile() -> None:
     bundle = _cuda_spec()
-    spec = reranker._select_serving_realization(bundle, ["CUDAExecutionProvider"])
+    spec = reranker.select_serving_realization(bundle, ["CUDAExecutionProvider"])
 
     assert spec.onnx_file == "model.onnx"
     assert bundle.serving_identity(spec)["artifact_sha256"] == (
@@ -34,6 +32,7 @@ def test_cuda_selects_the_correct_release_profile() -> None:
     assert spec.runtime_requirement == "onnxruntime-gpu[cuda,cudnn]==1.24.4"
     assert spec.geometry.max_rows == 16
     assert spec.geometry.floor_rows == 1
+    assert spec.geometry.max_tokens == bundle.max_seq_len
 
 
 @pytest.mark.parametrize(
@@ -56,13 +55,13 @@ def test_unsupported_registered_runtime_refuses_before_staging(
     monkeypatch.setattr(
         reranker,
         "_stage_rerank_bundle",
-        lambda *_args: pytest.fail("unsupported runtime must not stage a graph"),
+        lambda *_args, **_kwargs: pytest.fail("unsupported runtime must not stage a graph"),
     )
 
     with pytest.raises(reranker.RerankerProviderUnavailable) as exc_info:
-        reranker._construct_registered(
-            spec_factory(),
-            providers,
+        reranker.make_reranker(
+            model_id=spec_factory().bundle_id,
+            providers=providers,
         )
 
     message = str(exc_info.value)
@@ -105,10 +104,6 @@ def test_registered_session_creation_failure_is_optional_degradation(
             weights_name="model.onnx",
             required_provider="CUDAExecutionProvider",
         )
-
-
-
-
 
 
 def test_registered_cuda_session_carries_the_cpu_control_provider(
@@ -156,8 +151,6 @@ def test_registered_cuda_session_carries_the_cpu_control_provider(
         "CUDAExecutionProvider", "CPUExecutionProvider",
     ]
     assert captured["disable_cpu_fallback"] is False
-
-
 
 
 @pytest.mark.parametrize(

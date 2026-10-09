@@ -240,73 +240,32 @@
   "_compile_ignore",
   "_glob_matches"
  ],
- "daecore.inference.assurance_provider": [
-  "_embedder_anchor",
-  "_execute_probe_graph",
-  "_model_graphs",
-  "_placement_profiled_provider",
-  "_profile_placement_failure"
- ],
  "daecore.inference.device_memory": [
   "_cudart_reading",
   "_dxgi_reading",
   "_probe"
  ],
  "daecore.inference.hardware": [
-  "_compute_memory_snapshot",
-  "_nvidia_smi_vram_mb",
-  "_psutil_ram_mb",
-  "_pynvml_vram_mb",
-  "_snapshot_memo",
-  "_windows_registry_vram_gb",
-  "_windows_video_controller"
+  "_pynvml_vram_mb"
  ],
  "daecore.inference.model": [
   "_locking"
- ],
- "daecore.inference.model.assets": [
-  "_bundle_stamp",
-  "_staging_output_guard"
- ],
- "daecore.inference.model.blob_store": [
-  "_verified_under_guard",
-  "_write_receipt"
- ],
- "daecore.inference.model.cache": [
-  "_absence_path",
-  "_bundle_dirs",
-  "_bundle_record",
-  "_children",
-  "_lease_path",
-  "_parse_lease",
-  "_protected_runtime_paths"
  ],
  "daecore.inference.model.registry": [
   "_register_custom",
   "_stage_model"
  ],
- "daecore.inference.model_status": [
-  "_quick_reranker_state"
- ],
  "daecore.inference.providers": [
-  "_cuda_dlls_preloaded",
-  "_ensure_cuda_ready"
+  "_cuda_dlls_preloaded"
  ],
  "daecore.inference.roles.classifier": [
-  "_SessionReplaced",
-  "_load"
+  "_SessionReplaced"
  ],
  "daecore.inference.roles.embedding": [
   "_RoleEncoder"
  ],
  "daecore.inference.roles.lora_reranker": [
-  "_construct_registered",
-  "_select_serving_realization",
-  "_stage_rerank_bundle",
-  "_time"
- ],
- "daecore.inference.sessions": [
-  "_locked_session"
+  "_stage_rerank_bundle"
  ],
  "daecore.inference.sessions.accelerator_worker": [
   "_WorkerClient",

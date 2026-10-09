@@ -22,7 +22,7 @@ _cuda_dlls_preloaded = False
 _cuda_preload_lock = threading.Lock()
 
 
-def _ensure_cuda_ready(providers: list[str]) -> list[str]:
+def ensure_cuda_ready(providers: list[str]) -> list[str]:
     """Register the NVIDIA pip wheels' DLL directories before CUDA session use.
 
     ``onnxruntime-gpu`` resolves cuBLAS/cuDNN from the ``nvidia-*`` pip
@@ -58,7 +58,7 @@ def _ensure_cuda_ready(providers: list[str]) -> list[str]:
 
 
 def _role_chain(role: ModelRole) -> list[str]:
-    return _ensure_cuda_ready(list(placement(role).provider_chain))
+    return ensure_cuda_ready(list(placement(role).provider_chain))
 
 
 def embedder_providers() -> list[str]:
@@ -276,6 +276,7 @@ def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_b
 
 __all__ = [
     'embedder_providers',
+    'ensure_cuda_ready',
     'admission_intra_op_threads',
     'bulk_classifier_providers',
     'provider_entries',

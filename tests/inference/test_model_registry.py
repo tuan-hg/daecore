@@ -28,8 +28,6 @@ MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
 _RAW_TC = json.dumps({"model_max_length": 512, "pad_token": "[PAD]"}).encode("utf-8")
 
 
-
-
 def _fixture_spec(*, max_seq_len: int = 512) -> tuple[mr.EmbedModelSpec, dict[str, bytes]]:
     """A small registered spec whose manifest matches its fixture bytes."""
     contents = {
@@ -88,8 +86,6 @@ class _ModelHome:
         self._patch.stop()
         self._td.cleanup()
         return False
-
-
 
 
 class StageModelTests:
@@ -375,18 +371,48 @@ class StagingProgressTests:
         assert disabled
         assert not enabled
 
-    def test_progress_run_suspends_an_active_cli_rail(self):
-        # A progress bar is a direct third-party write to the same terminal;
-        # without suspending, the rail repaints over it and leaves stale rows.
-        with mock.patch.object(sys, "stderr", _FakeTTY()):
-            guard = ma._staging_output_guard()
-        assert getattr(guard, "__enter__", None) is not None
-        assert not isinstance(guard, contextlib.nullcontext)
+    @pytest.mark.parametrize("suppressed", [False, True])
+    def test_download_suspends_the_rail_only_while_progress_is_visible(
+        self, model_home, monkeypatch, suppressed,
+    ):
+        from daecore import term
 
-    def test_suppressed_run_leaves_the_renderer_alone(self):
-        ma.suppress_staging_progress()
-        with mock.patch.object(sys, "stderr", _FakeTTY()):
-            assert isinstance(ma._staging_output_guard(), contextlib.nullcontext)
+        spec, contents = _fixture_spec()
+        bundle = ma.ManagedBundle("progress", spec.hf_repo, spec.revision, spec.artifacts)
+        events = []
+        active = [False]
+
+        @contextlib.contextmanager
+        def suspend(*, stream):
+            assert isinstance(stream, _FakeTTY)
+            active[0] = True
+            events.append("enter")
+            try:
+                yield
+            finally:
+                active[0] = False
+                events.append("exit")
+
+        download = _fake_download(contents)
+
+        def observed_download(*args, **kwargs):
+            assert active[0] is (not suppressed)
+            events.append("download")
+            return download(*args, **kwargs)
+
+        monkeypatch.delenv("HF_HUB_DISABLE_PROGRESS_BARS", raising=False)
+        monkeypatch.setattr(term, "suspend_live_output", suspend)
+        monkeypatch.setattr(sys, "stderr", _FakeTTY())
+        monkeypatch.setattr("huggingface_hub.hf_hub_download", observed_download)
+        if suppressed:
+            ma.suppress_staging_progress()
+        result = ma.stage_managed_bundle(bundle)
+        assert (result / ma.BUNDLE_SENTINEL).is_file()
+        assert "download" in events and not active[0]
+        if suppressed:
+            assert set(events) == {"download"}
+        else:
+            assert events[0] == "enter" and events[-1] == "exit"
 
     def test_explicit_operator_opt_out_outranks_the_terminal(self):
         env, enabled, _disabled = self._quiet(

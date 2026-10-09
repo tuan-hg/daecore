@@ -162,7 +162,7 @@ def test_offline_required_live_raises_before_any_session(tmp_path, monkeypatch):
     # THE oracle: with an offline decision under a live posture, the build must
     # raise ResidencyEscalationRequired before workspace resolution — so neither
     # the admission embedder nor the classifier session can load. make_embedder
-    # and the classifier _load are booby-trapped: if the gate let execution
+    # and the public classifier loader are booby-trapped: if the gate let execution
     # reach them the test would see AssertionError, not the escalation.
     cfg = _register_one(tmp_path)
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *_a, **_k: _EXHAUSTED)
@@ -170,11 +170,9 @@ def test_offline_required_live_raises_before_any_session(tmp_path, monkeypatch):
         embedders, "make_embedder",
         mock.Mock(side_effect=AssertionError("embedder loaded before the gate")),
     )
-    from daecore.inference.roles.classifier import FacetClassifier
-
     monkeypatch.setattr(
-        FacetClassifier, "_load",
-        lambda self: (_ for _ in ()).throw(
+        classifier_role, "load_default",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("classifier session loaded before the gate")
         ),
     )

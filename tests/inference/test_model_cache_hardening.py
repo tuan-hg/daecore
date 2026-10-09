@@ -13,8 +13,13 @@ from daecore._exclusive_lock import LockHeldError
 from daecore.inference import model_preparation as prepare_mod
 from daecore.inference.model import cache as cache_mod
 from daecore.inference.model.assets import ArtifactFile, ManagedBundle, stage_managed_bundle
-from daecore.inference.model.cache import collect_model_cache, record_runtime_lease
+from daecore.inference.model.cache import (
+    collect_model_cache,
+    inspect_model_cache,
+    record_runtime_lease,
+)
 from daecore.inference.model_preparation import PREPARE_DEGRADED, prepare_models
+from tests._helpers.model_cache import protect_runtimes
 
 _REV_A = "a" * 40
 _REV_B = "b" * 40
@@ -56,9 +61,7 @@ def test_tampered_lease_fails_closed_and_the_owner_can_repair_it(
     payload = json.loads(lease.read_text(encoding="utf-8"))
     payload["bundles"] = []
     lease.write_text(json.dumps(payload), encoding="utf-8")
-    monkeypatch.setattr(
-        cache_mod, "_protected_runtime_paths", lambda: (runtime.resolve(),),
-    )
+    protect_runtimes(monkeypatch, runtime.resolve())
 
     report = collect_model_cache(now=10_000.0, grace_seconds=0)
     assert report.deleted_bundles == 0
@@ -79,9 +82,10 @@ def test_bundle_inventory_accepts_a_lexically_unresolved_models_home(
     aliased = models_home / "unused-component" / ".."
     monkeypatch.setattr(cache_mod, "models_home", lambda: aliased)
 
-    paths = cache_mod._bundle_dirs()
-    assert len(paths) == 1
-    assert cache_mod._bundle_record(paths[0]) is not None
+    inventory = inspect_model_cache()
+    assert inventory.managed_bundles == 1
+    assert inventory.partial_bundles == 0
+    assert inventory.logical_bundle_bytes == len(b"payload")
 
 
 def test_degraded_lease_write_preserves_prior_valid_bundles(
@@ -96,27 +100,30 @@ def test_degraded_lease_write_preserves_prior_valid_bundles(
     runtime.mkdir()
     record_runtime_lease((first, second), runtime_path=runtime)
 
-    record_runtime_lease((first,), runtime_path=runtime, preserve_existing=True)
-
-    parsed = cache_mod._parse_lease(cache_mod._lease_path(runtime.resolve()))
-    assert parsed is not None
-    assert {path for path, _manifest in parsed[1]} == {
+    lease = record_runtime_lease((first,), runtime_path=runtime, preserve_existing=True)
+    payload = json.loads(lease.read_text(encoding="utf-8"))
+    assert {models_home.joinpath("managed", row["path"]).resolve() for row in payload["bundles"]} == {
         first.dir().resolve(), second.dir().resolve(),
     }
+    protect_runtimes(monkeypatch, runtime)
+    assert inspect_model_cache().protected_bundles == 2
 
 
 def test_degraded_prepare_replaces_an_invalid_prior_lease(
-    models_home, tmp_path,
+    models_home, tmp_path, monkeypatch,
 ) -> None:
     runtime = tmp_path / "runtime"
     runtime.mkdir()
-    target = cache_mod._lease_path(runtime.resolve())
-    target.parent.mkdir(parents=True)
+    target = record_runtime_lease((), runtime_path=runtime)
     target.write_text("{torn", encoding="utf-8")
 
     record_runtime_lease((), runtime_path=runtime, preserve_existing=True)
 
-    assert cache_mod._parse_lease(target) == (runtime.resolve(), ())
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    assert Path(payload["runtime_path"]) == runtime.resolve()
+    assert payload["bundles"] == []
+    protect_runtimes(monkeypatch, runtime)
+    assert collect_model_cache().blockers == ()
 
 
 def test_prepare_marks_a_supported_degradation_as_lease_preserving(
@@ -156,18 +163,18 @@ def test_prepare_marks_a_supported_degradation_as_lease_preserving(
 def test_unreadable_cache_directory_stops_before_any_deletion(
     models_home, monkeypatch,
 ) -> None:
-    real_children = cache_mod._children
+    real_children = Path.iterdir
 
     def unreadable(path):
         if Path(path).name == "managed":
-            raise cache_mod.ModelCacheScanError("managed cache denied")
+            raise PermissionError("managed cache denied")
         return real_children(path)
 
-    monkeypatch.setattr(cache_mod, "_children", unreadable)
+    monkeypatch.setattr(Path, "iterdir", unreadable)
     report = collect_model_cache(now=10_000.0, grace_seconds=0)
     assert report.deleted == 0
-    assert report.blockers == ("managed cache denied",)
-    assert report.errors == ("managed cache denied",)
+    assert len(report.blockers) == 1 and "managed cache denied" in report.blockers[0]
+    assert report.errors == report.blockers
 
 
 def test_a_lock_error_inside_the_cache_guard_escapes_and_frees_the_guard(

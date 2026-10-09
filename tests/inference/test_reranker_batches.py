@@ -1,5 +1,6 @@
 """Resource planning must preserve the rerank window and its exact ordering."""
 import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -133,7 +134,7 @@ def test_vulkan_plans_from_worker_memory_and_bounds_probe_frequency(reranker, mo
         return capacity(0 if len(probes) == 1 else 7 << 30, provider='WebGpuExecutionProvider', sources=('dxgi',))
 
     reranker.session.device_memory = worker_memory
-    monkeypatch.setattr(module._time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
     assert list(reranker.rerank('query', ['1', '2', '3'])) == [1., 2., 3.]
     assert reranker.calls == [(1, 3), (1, 2), (1, 1)]
     assert probes == ['worker']

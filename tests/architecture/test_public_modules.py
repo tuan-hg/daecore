@@ -127,6 +127,7 @@ PUBLIC_MODULES = {
         'daecore.inference.sequence_budget',
         'daecore.inference.sessions',
         'daecore.inference.sessions.accelerator_worker',
+        'daecore.inference.sessions.locked_session',
     }),
     'daecore.inference.profile': frozenset({'daecore.inference.profile'}),
     'daecore.memory': frozenset({
@@ -326,10 +327,6 @@ FAULT_TEST_INTERNALS = {
     'daecore.inference.profile.incidents': {
         'tests/inference/test_provider_incident_concurrency.py':
             'a failed ledger publication and overlapping writer processes',
-    },
-    'daecore.inference.sessions._locked_session': {
-        'tests/inference/test_locked_session.py':
-            'concurrent model calls, CPU exclusion, CUDA arena release and native timing',
     },
     'daecore.inference.sessions.provider_faults': {
         'tests/inference/test_provider_incidents.py': 'native fault messages and types from each provider failure class',

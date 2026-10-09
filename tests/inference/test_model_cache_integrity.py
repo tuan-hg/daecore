@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from daecore.inference.model import blob_store
-from daecore.inference.model import cache as cache_mod
 from daecore.inference.model._file_identity import file_stamp
-from daecore.inference.model.blob_store import blob_guard, blob_path
+from daecore.inference.model.blob_store import blob_path
 from daecore.inference.model.cache import collect_model_cache, record_runtime_lease
+from tests._helpers.model_cache import protect_runtimes
 
 
 def test_pool_adoption_requires_the_callers_verified_file_identity(
@@ -33,17 +34,17 @@ def test_pool_adoption_requires_the_callers_verified_file_identity(
 
 
 def test_verified_blob_remains_usable_when_receipt_refresh_fails(
-    models_home, monkeypatch,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
     content = b"verified-without-receipt"
     digest = hashlib.sha256(content).hexdigest()
     pooled = blob_path(digest)
     pooled.parent.mkdir(parents=True)
     pooled.write_bytes(content)
-    monkeypatch.setattr(blob_store, "_write_receipt", lambda *_args: False)
-
-    with blob_guard(digest):
-        assert blob_store._verified_under_guard(digest, len(content)) is True
+    monkeypatch.setattr(blob_store, "atomic_write_bytes", lambda *_args: False)
+    destination = tmp_path / "materialized.onnx"
+    assert blob_store.materialize_verified_blob(digest, len(content), destination) is True
+    assert destination.read_bytes() == content
 
 
 def test_materialization_never_reports_success_after_its_target_is_removed(
@@ -86,12 +87,21 @@ def test_collection_acquires_one_lock_per_blob_stripe(
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     record_runtime_lease((), runtime_path=runtime)
-    monkeypatch.setattr(
-        cache_mod, "_protected_runtime_paths", lambda: (runtime.resolve(),),
-    )
+    protect_runtimes(monkeypatch, runtime.resolve())
 
+    calls = []
+    real_guard = blob_store.blob_guard
+
+    @contextmanager
+    def observe_guard(digest):
+        calls.append(digest)
+        with real_guard(digest):
+            yield
+
+    monkeypatch.setattr(blob_store, "blob_guard", observe_guard)
     report = collect_model_cache(now=10_000.0, grace_seconds=0)
 
+    assert calls == [first]
     assert report.deleted_blobs == 2
     assert not blob_path(first).exists()
     assert not blob_path(second).exists()

@@ -338,10 +338,10 @@ def _handle_worker_request(
             SessionGeometry,
         )
         from daecore.inference.memory_budget import ModelMemory
-        from daecore.inference.providers import _ensure_cuda_ready, session_arguments
-        from daecore.inference.sessions._locked_session import LockedSession
+        from daecore.inference.providers import ensure_cuda_ready, session_arguments
+        from daecore.inference.sessions.locked_session import LockedSession
 
-        _ensure_cuda_ready(providers)
+        ensure_cuda_ready(providers)
         geometry = message['geometry']
         plan = SessionGeometry(RealizationGeometry(**geometry), None) if geometry is not None else None
         memory = ModelMemory(providers[0], model_path)
@@ -1207,7 +1207,7 @@ def create_resident_session(
         provider_entries,
         resident_session_options,
     )
-    from daecore.inference.sessions._locked_session import LockedSession
+    from daecore.inference.sessions.locked_session import LockedSession
 
     options = resident_session_options(
         log_severity_level=log_severity_level, intra_op_threads=intra_op_threads, providers=providers,

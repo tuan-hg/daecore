@@ -202,7 +202,7 @@ def placement_failure(
         import numpy as np
         import onnxruntime as ort
 
-        from daecore.inference.sessions._locked_session import device_serialization
+        from daecore.inference.sessions.locked_session import device_serialization
 
         chain = list(providers) if providers else ["CPUExecutionProvider"]
         with device_serialization(chain):
@@ -241,11 +241,11 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
         options = None
         if accelerated is not None:
             from daecore.inference.providers import (
-                _ensure_cuda_ready,
+                ensure_cuda_ready,
                 resident_session_options,
             )
 
-            _ensure_cuda_ready(chain)
+            ensure_cuda_ready(chain)
             from daecore.paths import home
             from daecore.work import WorkArea
 

@@ -2,8 +2,9 @@
 
 The probe shells out and imports optional native libs, so faults are injected by
 monkeypatching each rung's internals (a fake ``pynvml`` module, a fake
-``subprocess.run``) or the rung helpers themselves — never by requiring real
-hardware. The module-level memo is reset before every test so it cannot leak.
+``subprocess.run``) never by requiring real hardware. The one whole-rung fault retains its
+private seam to prove the outer containment boundary. Cache reset uses the
+published refresh operation with probing disabled.
 """
 from __future__ import annotations
 
@@ -17,12 +18,43 @@ from daecore.inference.hardware import MemorySnapshot
 
 
 @pytest.fixture(autouse=True)
-def _reset_snapshot_memo():
-    """The TTL memo is module state the autouse env fixtures do not touch; a leak
-    would let one test's snapshot answer another's probe."""
-    hardware._snapshot_memo = None
+def isolated_probes(monkeypatch):
+    """No hardware or shell probe may escape the library fakes."""
+    monkeypatch.setitem(sys.modules, "pynvml", None)
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(
+        virtual_memory=lambda: _raise(RuntimeError("unavailable")),
+    ))
+    monkeypatch.setattr(hardware.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(hardware.subprocess, "run", lambda *_a, **_k: pytest.fail("unconfigured shell"))
+    with monkeypatch.context() as patch:
+        patch.setenv("DAECORE_RESIDENCY_PROBE", "off")
+        hardware.probe_memory_snapshot(refresh=True)
     yield
-    hardware._snapshot_memo = None
+    with monkeypatch.context() as patch:
+        patch.setenv("DAECORE_RESIDENCY_PROBE", "off")
+        hardware.probe_memory_snapshot(refresh=True)
+
+
+def _shell_probes(monkeypatch, *, smi=None, registry=None):
+    monkeypatch.setattr(hardware, "sys", types.SimpleNamespace(platform="win32"))
+    executables = {"nvidia-smi": smi, "powershell": registry}
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: name if executables.get(name) else None)
+    calls = []
+
+    def run(args, **_kwargs):
+        calls.append(args)
+        return types.SimpleNamespace(returncode=0, stdout=executables[args[0]])
+
+    monkeypatch.setattr(hardware.subprocess, "run", run)
+    return calls
+
+
+def _ram(monkeypatch, total, available):
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(
+        virtual_memory=lambda: types.SimpleNamespace(
+            total=total * 1024 ** 2, available=available * 1024 ** 2,
+        ),
+    ))
 
 
 def _raise(exc):
@@ -71,13 +103,15 @@ def test_ladder_pynvml_wins_over_nvidia_smi(monkeypatch):
     not consulted and their (deliberately different) values never surface.
     Mutation killed: reordering the ladder to try nvidia-smi first would return
     (1,1). Existing suite: no probe ladder test exists."""
-    monkeypatch.setattr(hardware, "_pynvml_vram_mb", lambda: (8192.0, 6000.0))
-    monkeypatch.setattr(hardware, "_nvidia_smi_vram_mb", lambda: (1.0, 1.0))
-    monkeypatch.setattr(hardware, "_windows_registry_vram_gb", lambda: 99.0)
-    monkeypatch.setattr(hardware, "_psutil_ram_mb", lambda: (16000.0, 8000.0))
+    _install_fake_pynvml(monkeypatch, mem=lambda: types.SimpleNamespace(
+        total=8192 * 1024 ** 2, free=6000 * 1024 ** 2,
+    ))
+    shell_calls = _shell_probes(monkeypatch, smi="1, 1", registry=str(99 * 1024 ** 3))
+    _ram(monkeypatch, 16000, 8000)
 
     s = hardware.probe_memory_snapshot(refresh=True)
 
+    assert not shell_calls
     assert s.vram_source == "pynvml"
     assert (s.vram_total_mb, s.vram_free_mb) == (8192.0, 6000.0)
     assert s.ram_source == "psutil"
@@ -87,10 +121,7 @@ def test_ladder_pynvml_wins_over_nvidia_smi(monkeypatch):
 def test_ladder_falls_to_nvidia_smi_when_pynvml_absent(monkeypatch):
     """Behavior: pynvml None -> nvidia-smi rung supplies total+free. Mutation
     killed: skipping the nvidia-smi rung would fall to registry/none."""
-    monkeypatch.setattr(hardware, "_pynvml_vram_mb", lambda: None)
-    monkeypatch.setattr(hardware, "_nvidia_smi_vram_mb", lambda: (4096.0, 2048.0))
-    monkeypatch.setattr(hardware, "_windows_registry_vram_gb", lambda: 99.0)
-    monkeypatch.setattr(hardware, "_psutil_ram_mb", lambda: None)
+    _shell_probes(monkeypatch, smi="4096, 2048", registry=str(99 * 1024 ** 3))
 
     s = hardware.probe_memory_snapshot(refresh=True)
 
@@ -104,10 +135,8 @@ def test_ladder_falls_to_registry_total_only(monkeypatch):
     MiB) and free stays None with the 'registry-total-only' label — the registry
     cannot see free VRAM. Mutation killed: fabricating a free value, or forgetting
     the *1024 GiB->MiB conversion (would report 8.0, not 8192.0)."""
-    monkeypatch.setattr(hardware, "_pynvml_vram_mb", lambda: None)
-    monkeypatch.setattr(hardware, "_nvidia_smi_vram_mb", lambda: None)
-    monkeypatch.setattr(hardware, "_windows_registry_vram_gb", lambda: 8.0)
-    monkeypatch.setattr(hardware, "_psutil_ram_mb", lambda: (16000.0, 4000.0))
+    _shell_probes(monkeypatch, registry=str(8 * 1024 ** 3))
+    _ram(monkeypatch, 16000, 4000)
 
     s = hardware.probe_memory_snapshot(refresh=True)
 
@@ -120,10 +149,6 @@ def test_ladder_all_unknown_is_none_source(monkeypatch):
     """Behavior: every rung failing yields an all-None snapshot with 'none'
     sources — a valid conservative signal, not an error. Mutation killed:
     defaulting a source to a probe name when nothing answered."""
-    monkeypatch.setattr(hardware, "_pynvml_vram_mb", lambda: None)
-    monkeypatch.setattr(hardware, "_nvidia_smi_vram_mb", lambda: None)
-    monkeypatch.setattr(hardware, "_windows_registry_vram_gb", lambda: None)
-    monkeypatch.setattr(hardware, "_psutil_ram_mb", lambda: None)
 
     s = hardware.probe_memory_snapshot(refresh=True)
 
@@ -141,7 +166,8 @@ def test_pynvml_reads_total_free_and_shuts_down(monkeypatch):
     NVML user). Mutation killed: a wrong divisor, or dropping the shutdown."""
     events = _install_fake_pynvml(monkeypatch)
 
-    assert hardware._pynvml_vram_mb() == (8192.0, 6144.0)
+    snapshot = hardware.probe_memory_snapshot(refresh=True)
+    assert (snapshot.vram_total_mb, snapshot.vram_free_mb) == (8192.0, 6144.0)
     assert events[0] == "init"
     assert "shutdown" in events
 
@@ -154,7 +180,8 @@ def test_pynvml_query_failure_returns_none_but_still_shuts_down(monkeypatch):
         monkeypatch, mem=lambda: _raise(RuntimeError("driver hiccup")),
     )
 
-    assert hardware._pynvml_vram_mb() is None
+    snapshot = hardware.probe_memory_snapshot(refresh=True)
+    assert snapshot.vram_source == "none" and snapshot.vram_total_mb is None
     assert "shutdown" in events
 
 
@@ -166,9 +193,7 @@ def test_pynvml_init_failure_falls_through_to_nvidia_smi(monkeypatch):
     events = _install_fake_pynvml(
         monkeypatch, init=lambda: _raise(RuntimeError("no driver")),
     )
-    monkeypatch.setattr(hardware, "_nvidia_smi_vram_mb", lambda: (4096.0, 2048.0))
-    monkeypatch.setattr(hardware, "_windows_registry_vram_gb", lambda: None)
-    monkeypatch.setattr(hardware, "_psutil_ram_mb", lambda: None)
+    _shell_probes(monkeypatch, smi="4096, 2048")
 
     s = hardware.probe_memory_snapshot(refresh=True)
 
@@ -200,40 +225,45 @@ def test_probe_never_raises_when_a_rung_raises_outright(monkeypatch):
 def test_nvidia_smi_parses_total_and_free(monkeypatch):
     """Behavior: the two-field CSV 'total, free' line parses to (total, free) MiB.
     Mutation killed: parsing only the first column, or swapping the fields."""
-    monkeypatch.setattr(hardware.shutil, "which", lambda name: "nvidia-smi")
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
     monkeypatch.setattr(
         hardware.subprocess, "run",
         lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="8192, 6144\n"),
     )
-    assert hardware._nvidia_smi_vram_mb() == (8192.0, 6144.0)
+    snapshot = hardware.probe_memory_snapshot(refresh=True)
+    assert snapshot.vram_source == "nvidia-smi"
+    assert (snapshot.vram_total_mb, snapshot.vram_free_mb) == (8192.0, 6144.0)
 
 
 def test_nvidia_smi_nonzero_exit_is_none(monkeypatch):
     """Behavior: a nonzero nvidia-smi exit yields None (fall-through). Mutation
     killed: trusting stdout regardless of returncode."""
-    monkeypatch.setattr(hardware.shutil, "which", lambda name: "nvidia-smi")
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
     monkeypatch.setattr(
         hardware.subprocess, "run",
-        lambda *a, **k: types.SimpleNamespace(returncode=9, stdout="garbage"),
+        lambda *a, **k: types.SimpleNamespace(returncode=9, stdout="8192, 6144"),
     )
-    assert hardware._nvidia_smi_vram_mb() is None
+    snapshot = hardware.probe_memory_snapshot(refresh=True)
+    assert snapshot.vram_source == "none" and snapshot.vram_total_mb is None
 
 
 def test_nvidia_smi_absent_is_none(monkeypatch):
     """Behavior: no nvidia-smi on PATH -> None without shelling out. Mutation
     killed: attempting subprocess.run on a None executable."""
     monkeypatch.setattr(hardware.shutil, "which", lambda name: None)
-    assert hardware._nvidia_smi_vram_mb() is None
+    snapshot = hardware.probe_memory_snapshot(refresh=True)
+    assert snapshot.vram_source == "none" and snapshot.vram_total_mb is None
 
 
 def test_nvidia_smi_subprocess_error_is_none(monkeypatch):
     """Behavior: a subprocess failure (timeout/OSError) is swallowed to None.
     Mutation killed: narrowing the except would let the error escape."""
-    monkeypatch.setattr(hardware.shutil, "which", lambda name: "nvidia-smi")
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
     monkeypatch.setattr(
         hardware.subprocess, "run", lambda *a, **k: _raise(OSError("boom")),
     )
-    assert hardware._nvidia_smi_vram_mb() is None
+    snapshot = hardware.probe_memory_snapshot(refresh=True)
+    assert snapshot.vram_source == "none" and snapshot.vram_total_mb is None
 
 
 # ---------------------------------------------------------------------------
@@ -250,16 +280,12 @@ def test_memoizes_within_ttl_refresh_and_expiry(monkeypatch):
     monkeypatch.setattr(hardware.time, "monotonic", lambda: clock["t"])
     calls = {"n": 0}
 
-    def fake_compute():
+    def memory():
         calls["n"] += 1
-        return MemorySnapshot(
-            vram_total_mb=float(calls["n"]), vram_free_mb=None, vram_source="pynvml",
-            ram_total_mb=None, ram_available_mb=None, ram_source="none",
-        )
+        return types.SimpleNamespace(total=calls["n"] * 1024 ** 2, free=0)
 
-    monkeypatch.setattr(hardware, "_compute_memory_snapshot", fake_compute)
-
-    first = hardware.probe_memory_snapshot()
+    _install_fake_pynvml(monkeypatch, mem=memory)
+    first = hardware.probe_memory_snapshot(refresh=True)
     cached = hardware.probe_memory_snapshot()
     assert calls["n"] == 1            # served from memo
     assert cached is first
@@ -286,14 +312,14 @@ def test_off_hook_forces_disabled_without_probing(monkeypatch):
     def forbidden(*_a, **_k):
         raise AssertionError("rung ran while residency probe was disabled")
 
-    monkeypatch.setattr(hardware, "_pynvml_vram_mb", forbidden)
-    monkeypatch.setattr(hardware, "_nvidia_smi_vram_mb", forbidden)
-    monkeypatch.setattr(hardware, "_windows_registry_vram_gb", forbidden)
-    monkeypatch.setattr(hardware, "_psutil_ram_mb", forbidden)
+    events = _install_fake_pynvml(monkeypatch, init=forbidden)
+    monkeypatch.setattr(hardware.shutil, "which", forbidden)
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(virtual_memory=forbidden))
     monkeypatch.setenv("DAECORE_RESIDENCY_PROBE", "off")
 
     s = hardware.probe_memory_snapshot(refresh=True)
 
+    assert not events
     assert s.vram_source == "disabled"
     assert (s.vram_total_mb, s.vram_free_mb) == (None, None)
     assert s.ram_source == "none"
@@ -304,18 +330,9 @@ def test_probe_enabled_by_default_runs_rungs(monkeypatch):
     """Behavior: without the kill switch the rungs DO run (guards the off-hook
     isn't inverted). Mutation killed: a disabled-by-default probe would never
     consult pynvml."""
-    ran = {"pynvml": False}
-
-    def marker():
-        ran["pynvml"] = True
-        return (2048.0, 1024.0)
-
-    monkeypatch.setattr(hardware, "_pynvml_vram_mb", marker)
-    monkeypatch.setattr(hardware, "_psutil_ram_mb", lambda: None)
-
+    events = _install_fake_pynvml(monkeypatch)
     s = hardware.probe_memory_snapshot(refresh=True)
-
-    assert ran["pynvml"] is True
+    assert "mem" in events
     assert s.vram_source == "pynvml"
 
 

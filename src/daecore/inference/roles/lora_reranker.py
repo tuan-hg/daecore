@@ -63,12 +63,12 @@ from daecore.inference.sequence_budget import (
     tokenizer_identity_fingerprints,
     tokenizer_post_processor_fingerprint,
 )
-from daecore.inference.sessions._locked_session import LockedSession
 from daecore.inference.sessions.accelerator_worker import (
     AcceleratorWorkerCrashed,
     create_resident_session,
     needs_session_rebuild,
 )
+from daecore.inference.sessions.locked_session import LockedSession
 from daecore.model_ids import RERANKER_MODEL_ID
 from daecore.observability import profile_io as _profile_io
 from daecore.work import replace_file
@@ -838,7 +838,7 @@ def _stage_rerank_bundle(spec: RerankBundleSpec, *, wait: bool = True) -> Path:
     )
 
 
-def _select_serving_realization(
+def select_serving_realization(
     spec: RerankBundleSpec,
     providers,
 ) -> RerankRealization:
@@ -867,7 +867,7 @@ def _construct_registered(
     stamps the ranking-contract and serving-realization identities.
     """
 
-    realization = _select_serving_realization(spec, providers)
+    realization = select_serving_realization(spec, providers)
     serving_realization = spec.serving_identity(realization)
     ranking_contract = spec.ranking_contract_identity()
     if ranking_contract is None:
@@ -901,9 +901,9 @@ def _construct_registered(
     if realization.required_provider == "CUDAExecutionProvider":
         # One process-wide, lock-protected preload path owns CUDA DLL setup.
         # Session construction below remains the authoritative failure surface.
-        from daecore.inference.providers import _ensure_cuda_ready
+        from daecore.inference.providers import ensure_cuda_ready
 
-        _ensure_cuda_ready(["CUDAExecutionProvider"])
+        ensure_cuda_ready(["CUDAExecutionProvider"])
     onnx_dir = _stage_rerank_bundle(spec, wait=wait)
     # Claim immediately after staging releases its lock. If collection wins
     # this race, the claim fails before session construction; if the claim

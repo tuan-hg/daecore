@@ -158,11 +158,11 @@ def selected_reranker_realization(model_id: str):
         from daecore.inference.providers import rerank_providers
         from daecore.inference.roles.lora_reranker import (
             RerankerProviderUnavailable,
-            _select_serving_realization,
+            select_serving_realization,
         )
 
         try:
-            return _select_serving_realization(spec, rerank_providers())
+            return select_serving_realization(spec, rerank_providers())
         except RerankerProviderUnavailable:
             return None
     except Exception:  # noqa: BLE001 — an uninspectable chain selects nothing

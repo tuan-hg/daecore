@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -58,9 +59,18 @@ def test_status_never_verifies_identity_that_changes_mid_hash(
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
     ma.stage_managed_bundle(bundle, quiet=True)
-    ma._VERIFIED_MEMO.clear()
-    before = ma._bundle_stamp(bundle)
-    assert before is not None
-    stamps = iter((before, (*before, ('changed-during-hash',))))
-    monkeypatch.setattr(ma, '_bundle_stamp', lambda _bundle: next(stamps))
+    artifact = bundle.dir() / "model.onnx"
+    stat = artifact.stat()
+    os.utime(artifact, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000))
+    real_verify = ma.artifact_verified
+
+    def replace_after_verification(root, item):
+        verified = real_verify(root, item)
+        path = ma.artifact_path(root, item.local_path)
+        replacement = path.with_suffix(".changed")
+        replacement.write_bytes(path.read_bytes())
+        replacement.replace(path)
+        return verified
+
+    monkeypatch.setattr(ma, "artifact_verified", replace_after_verification)
     assert ma.managed_bundle_status(bundle).state == 'unstable'

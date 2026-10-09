@@ -20,6 +20,7 @@ from daecore.inference.model.cache import (
     inspect_model_cache,
     record_runtime_lease,
 )
+from tests._helpers.model_cache import protect_runtimes
 
 _REV_A = "a" * 40
 _REV_B = "b" * 40
@@ -134,10 +135,7 @@ def test_collection_keeps_current_and_rollback_leases_only(
     rollback_runtime.mkdir()
     record_runtime_lease((current,), runtime_path=current_runtime)
     record_runtime_lease((rollback,), runtime_path=rollback_runtime)
-    monkeypatch.setattr(
-        "daecore.inference.model.cache._protected_runtime_paths",
-        lambda: (current_runtime.resolve(), rollback_runtime.resolve()),
-    )
+    protect_runtimes(monkeypatch, current_runtime.resolve(), rollback_runtime.resolve())
     old = 1_000.0
     for bundle in (current, rollback, obsolete):
         _age_tree(bundle.dir(), old)
@@ -166,10 +164,7 @@ def test_missing_rollback_lease_blocks_complete_bundle_collection(
     current_runtime.mkdir()
     rollback_runtime.mkdir()
     record_runtime_lease((current,), runtime_path=current_runtime)
-    monkeypatch.setattr(
-        "daecore.inference.model.cache._protected_runtime_paths",
-        lambda: (current_runtime.resolve(), rollback_runtime.resolve()),
-    )
+    protect_runtimes(monkeypatch, current_runtime.resolve(), rollback_runtime.resolve())
 
     report = collect_model_cache(now=10_000.0, grace_seconds=1.0)
     assert report.deleted_bundles == 0
@@ -185,17 +180,15 @@ def test_existing_runtime_in_a_shared_model_home_protects_its_bundle(
         "huggingface_hub.hf_hub_download", _download(b"shared-runtime")
     )
     stage_managed_bundle(shared, quiet=True)
-    _age_tree(shared.dir(), 1_000.0)
     current_runtime = tmp_path / "runtime-current"
     other_runtime = tmp_path / "runtime-other-installation"
     current_runtime.mkdir()
     other_runtime.mkdir()
     record_runtime_lease((), runtime_path=current_runtime)
     record_runtime_lease((shared,), runtime_path=other_runtime)
-    monkeypatch.setattr(
-        "daecore.inference.model.cache._protected_runtime_paths",
-        lambda: (current_runtime.resolve(),),
-    )
+    # Lease verification may refresh the stamp; age the complete published tree.
+    _age_tree(shared.dir(), 1_000.0)
+    protect_runtimes(monkeypatch, current_runtime.resolve())
 
     report = collect_model_cache(now=10_000.0, grace_seconds=0)
     assert report.deleted_bundles == 0
@@ -212,10 +205,7 @@ def test_lease_is_collected_only_after_its_runtime_is_gone_and_grace_passes(
     record_runtime_lease((), runtime_path=current_runtime)
     retired_lease = record_runtime_lease((), runtime_path=retired_runtime)
     retired_runtime.rmdir()
-    monkeypatch.setattr(
-        "daecore.inference.model.cache._protected_runtime_paths",
-        lambda: (current_runtime.resolve(),),
-    )
+    protect_runtimes(monkeypatch, current_runtime.resolve())
 
     first = collect_model_cache(now=10_000.0, grace_seconds=1.0)
     assert first.deleted_leases == 0 and retired_lease.exists()
@@ -233,10 +223,7 @@ def test_unreadable_runtime_pointer_state_blocks_collection(
     )
     stage_managed_bundle(bundle, quiet=True)
     _age_tree(bundle.dir(), 1_000.0)
-    monkeypatch.setattr(
-        "daecore.inference.model.cache._protected_runtime_paths",
-        lambda: (_ for _ in ()).throw(RuntimeError("pointer unreadable")),
-    )
+    monkeypatch.setattr("daecore.daemon.runtime.health", lambda: (_ for _ in ()).throw(RuntimeError("pointer unreadable")))
 
     report = collect_model_cache(now=10_000.0, grace_seconds=0)
     assert report.deleted_bundles == 0
@@ -291,10 +278,7 @@ def test_active_stage_is_never_collected(models_home, monkeypatch, tmp_path) -> 
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     record_runtime_lease((), runtime_path=runtime)
-    monkeypatch.setattr(
-        "daecore.inference.model.cache._protected_runtime_paths",
-        lambda: (runtime.resolve(),),
-    )
+    protect_runtimes(monkeypatch, runtime.resolve())
     held = threading.Event()
     release = threading.Event()
 

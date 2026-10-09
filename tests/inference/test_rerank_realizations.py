@@ -68,7 +68,7 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
 
     monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
     monkeypatch.setattr(reranker, "LoraOnnxReranker", construct)
-    monkeypatch.setattr("daecore.inference.providers._ensure_cuda_ready", lambda _providers: None)
+    monkeypatch.setattr("daecore.inference.providers.ensure_cuda_ready", lambda _providers: None)
     monkeypatch.setattr("daecore.inference.model.cache.record_runtime_bundle", lambda bundle, **_kw: owned.append(bundle))
     monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__="1.24.4"))
     results = [reranker.make_reranker(providers=[item.required_provider, "CPUExecutionProvider"])
@@ -108,9 +108,9 @@ def test_selection_follows_provider_order_and_refuses_cpu(shared_bundle):
     spec, _ = shared_bundle
     for ordered in (spec.realizations, tuple(reversed(spec.realizations))):
         providers = [item.required_provider for item in ordered]
-        assert reranker._select_serving_realization(spec, providers) is ordered[0]
+        assert reranker.select_serving_realization(spec, providers) is ordered[0]
     with pytest.raises(reranker.RerankerProviderUnavailable):
-        reranker._select_serving_realization(spec, ["CPUExecutionProvider"])
+        reranker.select_serving_realization(spec, ["CPUExecutionProvider"])
 
 
 def test_ambiguous_or_unbound_realizations_are_refused_before_staging(shared_bundle, monkeypatch):
@@ -124,5 +124,6 @@ def test_ambiguous_or_unbound_realizations_are_refused_before_staging(shared_bun
 
     broken = dataclasses.replace(spec, artifacts=tuple(a for a in spec.artifacts if a.local_path != "model.vulkan.onnx"))
     monkeypatch.setattr(reranker, "_stage_rerank_bundle", lambda *_a, **_kw: pytest.fail("must not stage an unbound graph"))
+    monkeypatch.setitem(reranker.RERANK_BUNDLE_SPECS, broken.bundle_id, broken)
     with pytest.raises(ValueError, match="absent from the registered manifest"):
-        reranker._construct_registered(broken, ["WebGpuExecutionProvider", "CPUExecutionProvider"])
+        reranker.make_reranker(model_id=broken.bundle_id, providers=["WebGpuExecutionProvider", "CPUExecutionProvider"])

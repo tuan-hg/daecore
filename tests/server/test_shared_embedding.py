@@ -20,7 +20,7 @@ def serving(tmp_path, monkeypatch):
     active = [profile.profile_for_mode('cpu')]
     monkeypatch.setattr(profile, 'placement', lambda role: active[0].placement(role))
     monkeypatch.setattr(providers, 'placement', lambda role: active[0].placement(role))
-    monkeypatch.setattr(providers, '_ensure_cuda_ready', lambda chain: chain)
+    monkeypatch.setattr(providers, 'ensure_cuda_ready', lambda chain: chain)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: str(tmp_path))
 
     class Encoder:

@@ -78,8 +78,8 @@ from daecore.inference.execution import (
 from daecore.inference.hardware import CPU_PROVIDER
 from daecore.inference.profile import ModelRole
 from daecore.inference.roles import classifier_artifacts as artifacts
-from daecore.inference.sessions._locked_session import LockedSession
 from daecore.inference.sessions.accelerator_worker import create_resident_session
+from daecore.inference.sessions.locked_session import LockedSession
 from daecore.inference.sessions.provider_faults import (
     CAPACITY,
     INPUT,

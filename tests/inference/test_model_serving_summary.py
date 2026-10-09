@@ -10,7 +10,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from daecore.inference import model_status
+from daecore.inference import model_status, profile
 from daecore.inference.model_status import RoleServingState, serving_summary
 
 
@@ -30,7 +30,7 @@ def _summary(embedder_state, reranker_state, classifier_state):
     }
 
     def fake_quick_state(bundle):
-        return states[bundle.name]
+        return states[bundle.name] if isinstance(bundle, _Bundle) else states["rerank"]
 
     with (
         patch(
@@ -41,9 +41,10 @@ def _summary(embedder_state, reranker_state, classifier_state):
             model_status, 'bundle_quick_state', side_effect=fake_quick_state,
         ),
         patch.object(
-            model_status,
-            '_quick_reranker_state',
-            return_value=RoleServingState('reranker', reranker_state),
+            profile, 'active_profile',
+            return_value=SimpleNamespace(profile=profile.profile_for_mode(
+                'cpu' if reranker_state == 'not-applicable' else 'cuda',
+            )),
         ),
         patch(
             'daecore.inference.roles.classifier_artifacts.CLASSIFIER_BUNDLE',
@@ -105,9 +106,8 @@ def test_summary_survives_a_raising_probe():
             side_effect=RuntimeError('registry unreadable'),
         ),
         patch.object(
-            model_status,
-            '_quick_reranker_state',
-            return_value=RoleServingState('reranker', 'not-applicable'),
+            profile, 'active_profile',
+            return_value=SimpleNamespace(profile=profile.profile_for_mode('cpu')),
         ),
         patch(
             'daecore.inference.roles.classifier_artifacts.CLASSIFIER_BUNDLE',
@@ -124,7 +124,6 @@ def test_summary_survives_a_raising_probe():
 
 
 def test_quick_reranker_state_uses_the_persisted_profile_without_provider_probe():
-    from daecore.config import DEFAULT_RERANKER_MODEL
     from daecore.inference.profile import profile_for_mode
 
     CUDA_PROFILE = profile_for_mode('cuda')
@@ -141,7 +140,7 @@ def test_quick_reranker_state_uses_the_persisted_profile_without_provider_probe(
             model_status, 'bundle_quick_state', return_value='ready',
         ),
     ):
-        state = model_status._quick_reranker_state(DEFAULT_RERANKER_MODEL)
+        summary = model_status.serving_summary()
 
-    assert state == RoleServingState('reranker', 'ready')
+    assert RoleServingState('reranker', 'ready') in summary.roles
     provider_probe.assert_not_called()

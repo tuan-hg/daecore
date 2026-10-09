@@ -245,7 +245,7 @@ def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):
     monkeypatch.setattr(hardware.sys, "platform", "win32")
     monkeypatch.setattr(subprocesses.sys, "platform", "win32")
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
-    monkeypatch.setattr(hardware.shutil, "which", lambda _name: "powershell.exe")
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: "powershell.exe" if name in {"powershell", "pwsh"} else None)
 
     def _run(*args, **kwargs):
         calls.append((args, kwargs))
@@ -253,7 +253,7 @@ def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):
 
     monkeypatch.setattr(hardware.subprocess, "run", _run)
 
-    assert hardware._windows_video_controller() == "Example GPU"
+    assert hardware.detect_gpu_hardware() == (True, "Example GPU")
     assert calls[0][1]["creationflags"] == subprocess.CREATE_NO_WINDOW
 
 

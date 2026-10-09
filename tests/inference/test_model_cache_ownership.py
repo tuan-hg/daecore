@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import sys
 from pathlib import Path
@@ -23,6 +24,7 @@ from daecore.inference.model.cache import (
     record_runtime_bundle,
     record_runtime_lease,
 )
+from tests._helpers.model_cache import protect_runtimes
 
 _REV_A = "a" * 40
 _REV_B = "b" * 40
@@ -77,13 +79,13 @@ def test_runtime_bundle_claim_is_additive_and_proved_under_the_cache_guard(
         return real_ready(bundle)
 
     monkeypatch.setattr(assets_mod, "bundle_ready", guarded_ready)
-    record_runtime_bundle(second, runtime_path=runtime)
-
-    parsed = cache_mod._parse_lease(cache_mod._lease_path(runtime.resolve()))
-    assert parsed is not None
-    assert {path for path, _manifest in parsed[1]} == {
+    lease = record_runtime_bundle(second, runtime_path=runtime)
+    payload = json.loads(lease.read_text(encoding="utf-8"))
+    assert {models_home.joinpath("managed", row["path"]).resolve() for row in payload["bundles"]} == {
         first.dir().resolve(), second.dir().resolve(),
     }
+    protect_runtimes(monkeypatch, runtime)
+    assert inspect_model_cache().protected_bundles == 2
 
 
 def test_an_unchanged_claim_needs_no_lease_rewrite(
@@ -195,12 +197,10 @@ def test_runtime_return_clears_the_old_absence_window(
     other.mkdir()
     record_runtime_lease((), runtime_path=current)
     lease = record_runtime_lease((), runtime_path=other)
-    monkeypatch.setattr(
-        cache_mod, "_protected_runtime_paths", lambda: (current.resolve(),),
-    )
+    protect_runtimes(monkeypatch, current.resolve())
     other.rmdir()
     assert collect_model_cache(now=100.0, grace_seconds=10.0).deleted_leases == 0
-    absence = cache_mod._absence_path(lease)
+    absence = lease.with_suffix(".absent")
     assert absence.is_file()
 
     other.mkdir()
@@ -225,9 +225,7 @@ def test_absent_runtime_keeps_its_bundle_until_absence_exceeds_grace(
     record_runtime_lease((), runtime_path=current)
     record_runtime_lease((bundle,), runtime_path=other)
     _age(bundle.dir(), 1_000.0)
-    monkeypatch.setattr(
-        cache_mod, "_protected_runtime_paths", lambda: (current.resolve(),),
-    )
+    protect_runtimes(monkeypatch, current.resolve())
     other.rmdir()
 
     first = collect_model_cache(now=10_000.0, grace_seconds=10.0)
@@ -250,10 +248,8 @@ def test_invalid_absence_evidence_keeps_the_lease_and_bundle(
     record_runtime_lease((), runtime_path=current)
     lease = record_runtime_lease((bundle,), runtime_path=other)
     _age(bundle.dir(), 1_000.0)
-    cache_mod._absence_path(lease).write_text("{torn", encoding="utf-8")
-    monkeypatch.setattr(
-        cache_mod, "_protected_runtime_paths", lambda: (current.resolve(),),
-    )
+    lease.with_suffix(".absent").write_text("{torn", encoding="utf-8")
+    protect_runtimes(monkeypatch, current.resolve())
     other.rmdir()
 
     report = collect_model_cache(now=10_000.0, grace_seconds=0)
@@ -275,9 +271,7 @@ def test_unknown_bundle_is_reported_without_disabling_safe_blob_cleanup(
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     record_runtime_lease((), runtime_path=runtime)
-    monkeypatch.setattr(
-        cache_mod, "_protected_runtime_paths", lambda: (runtime.resolve(),),
-    )
+    protect_runtimes(monkeypatch, runtime.resolve())
 
     report = collect_model_cache(now=10_000.0, grace_seconds=0)
 
@@ -298,9 +292,7 @@ def test_pool_crash_residue_is_counted_and_collected(
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     record_runtime_lease((), runtime_path=runtime)
-    monkeypatch.setattr(
-        cache_mod, "_protected_runtime_paths", lambda: (runtime.resolve(),),
-    )
+    protect_runtimes(monkeypatch, runtime.resolve())
 
     assert inspect_model_cache().blob_bytes >= residue.stat().st_size
     report = collect_model_cache(now=10_000.0, grace_seconds=0)
@@ -320,9 +312,7 @@ def test_blob_collection_does_not_hold_the_global_cache_guard(
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     record_runtime_lease((), runtime_path=runtime)
-    monkeypatch.setattr(
-        cache_mod, "_protected_runtime_paths", lambda: (runtime.resolve(),),
-    )
+    protect_runtimes(monkeypatch, runtime.resolve())
 
     @contextlib.contextmanager
     def guard(_digest):
@@ -343,9 +333,7 @@ def test_failed_recursive_removal_never_restores_a_partial_serving_bundle(
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     record_runtime_lease((), runtime_path=runtime)
-    monkeypatch.setattr(
-        cache_mod, "_protected_runtime_paths", lambda: (runtime.resolve(),),
-    )
+    protect_runtimes(monkeypatch, runtime.resolve())
 
     def partial_failure(path):
         next(Path(path).rglob("model.onnx")).unlink()

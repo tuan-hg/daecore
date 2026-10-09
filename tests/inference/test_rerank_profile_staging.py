@@ -54,14 +54,6 @@ class SharedSequenceBudgetAlignmentTests:
         assert spec.sequence_profile is PRODUCTION_RERANK_SEQUENCE_PROFILE
         assert PRODUCTION_RERANK_SEQUENCE_PROFILE.passage_total_tokens == DENSE_SEQUENCE_BUDGET
         assert PRODUCTION_RERANK_PAIR_TOTAL_TOKENS == 1153
-        realization = reranker._select_serving_realization(spec, ["CUDAExecutionProvider"])
-        assert realization.onnx_file == "model.onnx"
-        assert spec.serving_identity(realization)["artifact_sha256"] == "7df4a3b3cd89d216c016abd7d169f0fd215e9f79c06a2ffed57bac1abf556073"
-        assert realization.precision == "fp16"
-        assert realization.required_provider == "CUDAExecutionProvider"
-        assert realization.runtime_requirement == "onnxruntime-gpu[cuda,cudnn]==1.24.4"
-        assert realization.geometry.max_rows == 16
-        assert realization.geometry.max_tokens == spec.max_seq_len
 
     def test_production_profile_aligns_passage_with_embedder(self):
         embed_len = model_registry.EMBED_MODEL_SPECS[

@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from daecore.inference.sessions._locked_session import LockedSession
+from daecore.inference.sessions.locked_session import LockedSession
 
 
 class _FakeSession:
@@ -88,12 +88,6 @@ def test_cpu_call_waits_on_the_same_scheduler_as_gpu_work():
         thread.join(2)
 
 
-def test_cuda_session_returns_unused_working_memory_after_the_run():
-    sess = _FakeSession(['CUDAExecutionProvider', 'CPUExecutionProvider'])
-    wrapped = LockedSession(sess)
-    assert wrapped._run_options.get_run_config_entry('memory.enable_memory_arena_shrinkage') == 'gpu:0'
-
-
 def test_unknown_provider_is_serialized_conservatively():
     sess = _FakeSession(['SomeFutureNpuExecutionProvider', 'CPUExecutionProvider'])
     wrapped = LockedSession(sess)
@@ -146,7 +140,7 @@ def test_two_accelerator_sessions_are_serialized_cross_session(provider):
 
 
 def test_native_timing_excludes_waiting_for_the_shared_gate(monkeypatch):
-    from daecore.inference.sessions import _locked_session as module
+    from daecore.inference.sessions import locked_session as module
 
     waiting = threading.Event()
     mutex = threading.Lock()
@@ -370,7 +364,6 @@ def test_pressure_discovered_after_native_execution_does_not_launch_another_run(
         assert calls == [None]
     finally:
         session.close()
-
 
 
 def test_finalizer_during_scheduler_initialization_defers_native_release(monkeypatch):

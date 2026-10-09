@@ -26,11 +26,11 @@ from daecore.inference.execution import (
     request_lock,
 )
 from daecore.inference.model.registry import EmbedModelSpec
-from daecore.inference.sessions._locked_session import LockedSession
 from daecore.inference.sessions.accelerator_worker import (
     AcceleratorWorkerCrashed,
     needs_session_rebuild,
 )
+from daecore.inference.sessions.locked_session import LockedSession
 
 
 class _RoleEncoder(CustomTextEmbedding):
