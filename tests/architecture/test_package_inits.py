@@ -25,8 +25,6 @@ PURPOSE_ONLY = (
     'daemon/maintenance',
     'doctor/standard',
     'documents',
-    'eval/counterfactual',
-    'eval/shadow_replay',
     'inference',
     'inference/model',
     'inference/roles',

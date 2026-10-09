@@ -584,9 +584,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
             'src/daecore/admission/student.py:_SCHEMA': 'admission.student',
             'src/daecore/admission/student.py:_PROVENANCE_SCHEMA':
                 'admission.student-provenance',
-            'src/daecore/eval/memory.py:MEMORY_EVAL_SCHEMA_VERSION':
-                'evaluation.memory',
-            'src/daecore/eval/retrieval.py:EVAL_SCHEMA_VERSION': 'evaluation.retrieval',
             'src/daecore/inference/roles/classifier_artifacts.py:ARTIFACT_METADATA_SCHEMA_VERSION':
                 'classifier.artifact-metadata',
             'src/daecore/inference/roles/classifier_artifacts.py:GLICLASS_METADATA_SCHEMA_VERSION':

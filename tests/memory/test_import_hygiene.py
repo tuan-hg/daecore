@@ -1,10 +1,8 @@
 """Import-graph hygiene for the memory core.
 
-Pins the un-crossing of the memory <-> eval package cycle: ``daecore.memory``
-must be importable without pulling ``daecore.eval`` into the process. A
-regression that re-adds an eager eval import to ``memory/__init__.py`` (the
-prior shape) re-creates a latent partially-initialized ImportError and charges
-eval's import cost to every consumer of the core package.
+``daecore.memory`` imports independently of repository evaluation. Evaluation
+may import the production memory owner; the product must not import eval/ or
+charge evaluation dependencies to ordinary memory operations.
 
 Runs in a fresh subprocess — the current process has long since imported both
 packages, so only a clean interpreter can observe first-import behaviour.
@@ -30,24 +28,21 @@ def _run_fresh(code: str) -> subprocess.CompletedProcess:
 
 
 def test_importing_memory_does_not_import_eval():
-    # Kills a re-added `from daecore.eval...` eager import in memory/__init__.
     proc = _run_fresh(
         "import sys; import daecore.memory; "
-        "sys.exit(0 if not any(m.startswith('daecore.eval') for m in sys.modules) else 3)"
+        "sys.exit(0 if not any(m == 'eval' or m.startswith(('eval.', 'daecore.eval')) "
+        "for m in sys.modules) else 3)"
     )
     assert proc.returncode == 0, (
-        f"daecore.memory must not import daecore.eval at import time "
+        f"daecore.memory must not import repository evaluation at import time "
         f"(rc={proc.returncode}, stderr tail: {proc.stderr[-500:]})"
     )
 
 
 def test_eval_memory_imports_first_in_fresh_process():
-    # The reverse order that the old cycle made fragile: importing the eval
-    # harness FIRST in a fresh interpreter must succeed (no partially
-    # initialized daecore.memory ImportError).
-    proc = _run_fresh("import daecore.eval.memory; print('ok')")
+    proc = _run_fresh("import eval.memory.evaluation; print('ok')")
     assert proc.returncode == 0, (
-        f"importing daecore.eval.memory first must not raise "
+        f"importing eval.memory.evaluation first must not raise "
         f"(rc={proc.returncode}, stderr tail: {proc.stderr[-500:]})"
     )
     assert 'ok' in proc.stdout

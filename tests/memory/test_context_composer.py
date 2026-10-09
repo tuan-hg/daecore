@@ -7,9 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.eval.context import (
-    evaluate_context_bundle_cases,
-)
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.lifecycle import TierMode
@@ -23,6 +20,9 @@ from daecore.retrieval.context_composer import (
 )
 from daecore.retrieval.presentation import evidence_reference
 from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE
+from eval.memory.context import (
+    evaluate_context_bundle_cases,
+)
 from tests._helpers.evidence_ids import evt_ref, mem_ref, shown
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.recall_packet import packaged
@@ -32,6 +32,11 @@ from tests._helpers.records import make_record
 # it drives; direct backend and protocol writes refuse without an admitted
 # operation.
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def test_empty_context_evaluation_cannot_pass():
+    with pytest.raises(ValueError, match='at least one case'):
+        evaluate_context_bundle_cases([], {})
 
 
 def test_context_schema_version_fences_class_free_annotations() -> None:

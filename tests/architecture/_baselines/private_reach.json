@@ -194,12 +194,6 @@
   "_verify_candidate",
   "_write"
  ],
- "daecore.eval.retrieval": [
-  "_retrieve_text_ids"
- ],
- "daecore.eval.shadow_replay.fixture_store": [
-  "_mcp_tool_text_or_raise"
- ],
  "daecore.ignore_policy": [
   "_glob_matches"
  ],

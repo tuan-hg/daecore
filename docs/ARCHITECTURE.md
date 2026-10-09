@@ -439,8 +439,6 @@ operator      doctor ─→ assurance, assurance_runtime, backup
               setup ─→ observability    (host-integration health reads the
                                         write audit's model evidence)
 
-evaluation    eval ─→ memory, retrieval
-
 test support  testing                  (crash-injection boundaries for recovery
                                         drills; inert unless a drill arms
                                         DAECORE_CRASHPOINT; imports root leaves
@@ -477,8 +475,8 @@ Placement rules:
 
 Documented exceptions:
 
-- `daecore.memory` never imports `daecore.eval` at module level (enforced;
-  the eval helpers live at `daecore.eval.memory` and are not re-exported).
+- Evaluation lives under the repository's `eval/` tree. It may import production
+  owners; production never imports evaluation, which is excluded from distributions.
 
 ## Configuration
 

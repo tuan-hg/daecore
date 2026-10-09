@@ -1,11 +1,11 @@
 """Unpublished mechanisms stay unreachable and retired mechanisms stay absent.
 
 The near-duplicate shadow sink and session-token budget calculator are gone.
-The remaining evaluation package is not a product surface and no supported
-production path may reach it.
+Evaluation belongs to the repository's eval/ tree. No supported production
+path may reach it, and no evaluation package remains under src/daecore/.
 
 The static guards read the packaged source: no production module may import
-``daecore.eval`` or any deleted sink. The process guards run each entry point
+``eval`` or the retired ``daecore.eval`` path or any deleted sink. The process guards run each entry point
 in a FRESH interpreter and assert on
 ``sys.modules`` — an in-process check would be contaminated by whichever earlier
 test imported the package, so it would pass while production imported it too.
@@ -30,7 +30,7 @@ REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / 'src'
 PKG = SRC / 'daecore'
 
-_UNSHIPPED_PACKAGES = ('daecore.eval',)
+_UNSHIPPED_PACKAGES = ('eval', 'daecore.eval')
 _DELETED_MODULES = (
     'daecore.observability.near_dup_shadow',
     'daecore.server.budget',
@@ -98,7 +98,7 @@ def _imports_package(name: str, package: str) -> bool:
 
 
 def _fresh_process(code: str, env: dict[str, str] | None = None) -> set[str]:
-    """Run ``code`` in a clean interpreter; return the daecore modules it loaded."""
+    """Run ``code`` in a clean interpreter; return product and eval imports."""
     run_env = os.environ.copy()
     run_env.pop('DAECORE_SHOW_DEV', None)
     run_env['PYTHONPATH'] = str(SRC)
@@ -108,7 +108,7 @@ def _fresh_process(code: str, env: dict[str, str] | None = None) -> set[str]:
         f'{code}\n'
         'import json, sys\n'
         "print('@@' + json.dumps(sorted(\n"
-        "    n for n in sys.modules if n.startswith('daecore')\n"
+        "    n for n in sys.modules if n.startswith('daecore') or n == 'eval' or n.startswith('eval.')\n"
         ')))\n'
     )
     result = subprocess.run(
@@ -122,6 +122,7 @@ def _fresh_process(code: str, env: dict[str, str] | None = None) -> set[str]:
 
 
 def test_no_production_module_imports_an_unshipped_package():
+    assert not (PKG / 'eval').exists(), 'evaluation code belongs under eval/'
     offenders: list[str] = []
     for path in sorted(PKG.rglob('*.py')):
         importer = _module_name(path)

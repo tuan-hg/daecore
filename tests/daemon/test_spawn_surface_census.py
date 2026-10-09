@@ -98,7 +98,6 @@ def test_process_spawn_site_census_is_exact() -> None:
     """A new process-creation site must be classified before it can ship."""
     assert _qualified_popen_sites() == {
         'src/daecore/cli/relocate_commands/move.py::restart_daemon',
-        'src/daecore/eval/shadow_replay/fixture_store.py::RealDaemonFixtureStore.ensure_initialized',
         f'{RELAY_STARTUP}::tracked_daemon_popen',
     }
 
@@ -188,7 +187,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
 
 def test_real_daemon_harnesses_route_through_authoritative_serve_gate() -> None:
     fixture = _function_source(
-        'src/daecore/eval/shadow_replay/fixture_store.py',
+        'eval/shadow_replay/fixture_store.py',
         'RealDaemonFixtureStore.ensure_initialized',
     )
     assert "'serve'" in fixture or '"serve"' in fixture

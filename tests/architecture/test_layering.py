@@ -125,7 +125,6 @@ ALLOWED: dict[str, set[str]] = {
     # explicit backup-backed Deep proof session. Feature-specific probes are
     # function-scoped so importing Doctor stays neutral.
     "doctor": {"assurance", "assurance_runtime", "backup"},
-    "eval": {"memory", "retrieval"},
     "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "work"},
     # inference: native_import's classifier warmup. The facet names both
     # packages share live in the classifier_facets root leaf.
@@ -385,16 +384,6 @@ def test_a_cycle_in_the_table_is_found():
     assert _table_cycles({"memory": {"inference"}, "inference": {"storage", "memory"}}) == [
         ["inference", "memory"],
     ]
-
-
-def test_memory_never_imports_eval():
-    offenders = {
-        (s, d): f for (s, d), f in _collect_edges().items() if s == "memory" and d == "eval"
-    }
-    assert offenders == {}, (
-        "daecore.memory must never import daecore.eval at module level "
-        "(import cycle + eager eval cost on `import daecore.memory`)"
-    )
 
 
 # A patch target or import_module name ("daecore.relay.tcp_alive") and code run in a child interpreter

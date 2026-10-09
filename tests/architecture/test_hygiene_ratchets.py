@@ -10,9 +10,8 @@ recorded sizes with
 which never raises a recorded size; MAP (``tests/architecture/_renames.py``)
 carries moved test files, and a moved file keeps its recorded size.
 
-Placement: every ``tests/<name>/`` directory maps to a ``src/daecore/<name>``
-package or top-level module, an infrastructure-tier exemption, or an explicit
-semantic mapping.
+Placement: every ``tests/<name>/`` directory maps to a production source owner,
+the repository evaluation package, or an infrastructure-tier exemption.
 
 Scraper ban: tests must not read src implementation text (``inspect.getsource``
 / source ``read_text``) — such tests fail on any refactor move regardless of
@@ -86,6 +85,8 @@ def test_directory_placement():
         p.stem for p in _census.SRC.iterdir()
         if p.is_file() and p.suffix == '.py' and p.stem != '__init__'
     }
+    if (_census.REPO / 'eval' / '__init__.py').is_file():
+        src_surfaces.add('eval')
     unmapped = sorted(
         p.name for p in _census.test_surface_directories()
         if p.name != '__pycache__'
@@ -93,7 +94,7 @@ def test_directory_placement():
         and p.name not in INFRASTRUCTURE_EXEMPT_DIRS
     )
     assert not unmapped, (
-        'test directories with no src/daecore package or module and no '
+        'test directories with no source owner and no '
         f'exemption: {unmapped}'
     )
 

@@ -572,7 +572,7 @@ def test_memory_evaluation_reuses_one_consent_snapshot_for_its_hits(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.eval.memory import evaluate_memory_cases
+    from eval.memory.evaluation import evaluate_memory_cases
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'

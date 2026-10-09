@@ -833,11 +833,11 @@ def test_historical_gap_in_a_retained_slot_does_not_count_as_an_omitted_slot(fus
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_context_capture_uses_one_serving_pass_and_cannot_pass_a_skipped_memory_channel(fused_recall, monkeypatch):
-    from daecore.eval.context import (
+    from daecore.time_utils import utc_now
+    from eval.memory.context import (
         capture_context_bundles_for_cases,
         evaluate_context_bundle_cases,
     )
-    from daecore.time_utils import utc_now
     from tests._helpers.records import commit_test_records
 
     srv, reranker = fused_recall()

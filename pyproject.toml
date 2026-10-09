@@ -152,7 +152,7 @@ dependencies = [
 lora = [
     "tokenizers>=0.20,<1",
 ]
-# Eval-harness deps (run_eval.py + bootstrap CIs in daecore.eval._stats).
+# Repository evaluation (run_eval.py and eval/lib/stats.py).
 eval = [
     "scipy>=1.11",
     "scikit-learn>=1.4,<2",
