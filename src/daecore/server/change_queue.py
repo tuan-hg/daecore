@@ -7,15 +7,15 @@ authoritative inventory instead of retaining an unbounded stale event log.
 """
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
+
+from daecore.relay_support.diagnostics import stderr_note
 
 
 class QueueOutcome(str, Enum):
@@ -497,9 +497,7 @@ class CoalescingChangeQueue:
         except Exception as exc:  # noqa: BLE001 - an observer's failure must not stop the queue
             # The note is best-effort too: a closed or broken stderr loses it,
             # never the queue's own retry bookkeeping.
-            with suppress(OSError, ValueError):
-                print(f'daecore: {self.name} queue could not report ({type(exc).__name__}: {exc})',
-                      file=sys.stderr)
+            stderr_note(f'daecore: {self.name} queue could not report ({type(exc).__name__}: {exc})')
 
     def _run_batch(
         self,

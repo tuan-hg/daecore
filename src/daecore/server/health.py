@@ -5,12 +5,12 @@ import os
 import sys
 import threading
 import time
-from contextlib import suppress
 from pathlib import Path
 
 from daecore.daemon.identity import (
     runtime_fingerprint,
 )
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import RELAY_PROTOCOL_VERSION
 from daecore.server import attachments as server_attachments
 from daecore.server.auth_gate import (
@@ -235,10 +235,8 @@ def accelerator_info_cached() -> dict | None:
             )
             _ACCEL_INFO_CACHE = {'providers': provs, 'label': label}
         except Exception as exc:  # noqa: BLE001 - health reports no accelerator rather than failing
-            # Cached for the process lifetime, so say once why it is missing;
-            # a closed or broken stderr loses only the note.
-            with suppress(OSError, ValueError):
-                print(f'daecore: accelerator detection failed ({type(exc).__name__}: {exc})', file=sys.stderr)
+            # Cached for the process lifetime, so say once why it is missing.
+            stderr_note(f'daecore: accelerator detection failed ({type(exc).__name__}: {exc})')
             _ACCEL_INFO_CACHE = None
         _ACCEL_INFO_DONE = True
         return _ACCEL_INFO_CACHE

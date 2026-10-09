@@ -33,6 +33,7 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/__init__.py': b'__version__ = "9.9.9"\n',
     'daecore/relay.py': b'def main():\n    return 0\n',
     'daecore/relay_support/__init__.py': b'"""Relay sources."""\n',
+    'daecore/relay_support/diagnostics.py': b'def stderr_note(message):\n    return None\n',
     'daecore/relay_support/protocol.py': b'RELAY_PROTOCOL_VERSION = 1\n',
     'daecore/relay_support/identity.py': b'def tcp_alive():\n    return False\n',
     'daecore/relay_support/startup.py': b'def relay_artifact_path():\n    return None\n',

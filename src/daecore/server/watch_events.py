@@ -5,11 +5,11 @@ import os
 import sys
 import threading
 import time
-from contextlib import suppress
 from pathlib import Path
 
 from daecore.observability import query_log
 from daecore.observability.semconv import validate_event_record
+from daecore.relay_support.diagnostics import stderr_note
 
 # watchdog's default Windows mask also reports last-access, attribute, and
 # security changes as modifications; an ACL change on a workspace root then
@@ -73,18 +73,12 @@ def append_reindex_event(event: dict) -> None:
         full = {'ts': _dt.now(_UTC).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z', **event}
         issues = validate_event_record('reindex_events', full, file=path.name)
         if issues:
-            _note(f"daecore reindex_log: dropped invalid event ({issues[0].message})")
+            stderr_note(f"daecore reindex_log: dropped invalid event ({issues[0].message})")
             return
         line = _json.dumps(full, ensure_ascii=False, separators=(',', ':')) + '\n'
         _rotate_append(path, line)
     except OSError as e:
-        _note(f"daecore reindex_log: append failed ({type(e).__name__}: {e})")
-
-
-def _note(message: str) -> None:
-    """Tell stderr why an event was not kept; a closed or broken stderr loses only the note."""
-    with suppress(OSError, ValueError):
-        print(message, file=sys.stderr)
+        stderr_note(f"daecore reindex_log: append failed ({type(e).__name__}: {e})")
 
 
 def _stat_identity(path: Path) -> tuple[int, int] | None:

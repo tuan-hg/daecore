@@ -7,10 +7,11 @@ import json
 import sys
 import threading
 import uuid
-from contextlib import suppress
 from types import SimpleNamespace
 
 import anyio
+
+from daecore.relay_support.diagnostics import stderr_note
 
 RESPONSE_WRITE_SCOPE_KEY = "daecore.response_write"
 _MAX_WIRE_BYTES = 1024 * 1024
@@ -131,9 +132,8 @@ class ResponseWrite:
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(record_written, recalled, self._serving)
         except Exception as exc:  # noqa: BLE001 - a failed admission cannot retract the transport write
-            # The response is already written; a closed or broken stderr loses only the note.
-            with suppress(OSError, ValueError):
-                print(f"daecore: recall credit was not recorded ({type(exc).__name__}: {exc})", file=sys.stderr)
+            # The response is already written.
+            stderr_note(f"daecore: recall credit was not recorded ({type(exc).__name__}: {exc})")
 
 
 class _StdioRequests:

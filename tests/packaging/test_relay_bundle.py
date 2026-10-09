@@ -9,6 +9,7 @@ import pytest
 _BOOTSTRAP = '"""Error mode."""\nimport os\n\n\ndef suppress_windows_error_dialogs() -> None:\n    return None\n'
 _PATH_RULE = 'def relay_artifact_path() -> Path:\n    return Path(__file__).resolve().parent.parent / "relay.py"\n'
 _SOURCES = {
+    'diagnostics': 'def note(message):\n    return message\n',
     'protocol': 'ROUTE = "/mcp"\n',
     'identity': 'from daecore.relay_support import protocol\n\n\ndef url():\n    return protocol.ROUTE\n',
     'startup': (
@@ -23,7 +24,7 @@ _SOURCES = {
 
 
 def _tree(tmp_path: Path, **overrides: str) -> Path:
-    """A minimal source tree: the error-mode bootstrap and the four modules, any of them replaced."""
+    """A minimal source tree: the error-mode bootstrap and the five modules, any of them replaced."""
     package = tmp_path / 'src' / 'daecore'
     (package / 'relay_support').mkdir(parents=True)
     (package / '_error_mode.py').write_bytes(_BOOTSTRAP.encode())

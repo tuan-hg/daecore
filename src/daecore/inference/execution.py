@@ -6,13 +6,14 @@ native work has its own hard deadline and can outlive the caller's wait.
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from queue import Empty, SimpleQueue
+
+from daecore.relay_support.diagnostics import stderr_note
 
 AVAILABILITY_WAIT_SECONDS = 2.0
 NATIVE_OPERATION_SECONDS = 30.0
@@ -392,9 +393,7 @@ class ModelScheduler:
                     # next admission, and the dispatch keeps its own outcome,
                     # even when this note cannot be written.
                     self._completion_thread = None
-                    with suppress(OSError, ValueError):
-                        print(f'daecore: model queue cleanup waits for the next admission ({exc}).',
-                              file=sys.stderr)
+                    stderr_note(f'daecore: model queue cleanup waits for the next admission ({exc}).')
                 except BaseException:
                     self._completion_thread = None
                     raise
