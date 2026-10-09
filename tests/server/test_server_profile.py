@@ -1,4 +1,5 @@
 """Profiling through actual warm-up and retrieval, independently of stderr."""
+import json
 import re
 import sys
 import threading
@@ -64,6 +65,13 @@ def test_warmup_records_real_stages_and_only_opt_in_enables_stderr(
     captured = capsys.readouterr()
     assert captured.out == ''
     assert ('daecore profile:' in captured.err) is (gate == '1' and stderr_failure is None)
+    from daecore.paths import home
+
+    events = [json.loads(line) for line in
+              (home() / 'daemon_events.jsonl').read_text().splitlines()]
+    totals = [row for row in events if row['kind'] == 'lifecycle.boot_stage'
+              and row['stage'] == 'total']
+    assert len(totals) == 1 and totals[0]['duration_ms'] >= 0
 
 
 def test_warmup_preloads_search_state_on_a_background_worker(profile_path, tmp_path, monkeypatch):

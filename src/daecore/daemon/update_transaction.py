@@ -24,6 +24,7 @@ from pathlib import Path
 
 from daecore import paths
 from daecore._atomic_file import atomic_write_bytes
+from daecore.daemon.maintenance.events import measure_update_phases
 from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
 
 PROTOCOL_VERSION = 1
@@ -374,7 +375,7 @@ def _capture_predecessor(directory, state, fence) -> None:
     _write(directory / "state.json", state)
 
 
-def _capture_preimage(config, request, directory, state, fence) -> None:
+def _capture_preimage(config, request, directory, state, fence, *, next_phase) -> None:
     from daecore.backup import core
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.security.key_material import encrypted_artifacts_present, resolve_master
@@ -391,7 +392,10 @@ def _capture_preimage(config, request, directory, state, fence) -> None:
     _progress_stage("Backing up memories and settings")
     crashpoint("update-before-checkpoint")
     key = resolve_master(config=config).key if encrypted_artifacts_present() else None
-    checkpoint = CanonicalCheckpointEngine(paths.home(), key).ensure_pre_mutation()
+    checkpoint = CanonicalCheckpointEngine(
+        paths.home(), key,
+        on_manifest_sealed=lambda: next_phase('manifest_to_cutover'),
+    ).ensure_pre_mutation()
     if checkpoint is None:
         raise RuntimeError("update did not produce a canonical checkpoint")
     _progress_stage("Saving the previous index for recovery")
@@ -496,7 +500,7 @@ def _converge_data(config, fence) -> dict:
             store.close()
 
 
-def _converge(config, request, directory, state, fence) -> None:
+def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     from daecore.daemon import runtime, update_state
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.inference import profile
@@ -505,9 +509,10 @@ def _converge(config, request, directory, state, fence) -> None:
     from daecore.inference.model_progress import model_preparation_observer
     from daecore.testing.crashpoints import crashpoint
 
-    _capture_preimage(config, request, directory, state, fence)
+    _capture_preimage(config, request, directory, state, fence, next_phase=next_phase)
     if fence.manifest.phase is MaintenancePhase.FENCED:
         fence.mark_cutover()
+    next_phase('cutover_to_reopen')
     if "new_profile" not in state:
         _progress_stage("Checking hardware and preparing acceleration support")
         selected, mode, source, reason = _select_profile(request)
@@ -1037,7 +1042,10 @@ class _UpdateRecoveryAdapter:
         if state["decision"] == "rollback":
             _rollback(config, request, directory, state, recovery_fence)
         else:
-            _converge(config, request, directory, state, recovery_fence)
+            # The recovery coordinator owns reopening after this adapter returns;
+            # do not label its domain-convergence interval as a complete reopen.
+            with measure_update_phases('recovery_convergence', update_id=request['id']):
+                _converge(config, request, directory, state, recovery_fence, next_phase=lambda _: None)
         _finalize(directory, state)
 
     @staticmethod
@@ -1144,7 +1152,10 @@ def _execute(request, directory, *, restart_service: bool = True):
             return _execute(request, directory, restart_service=restart_service)
     elif not state.get("decided"):
         _progress_stage("Pausing Daecore and waiting for active work to finish")
-        with operation_scope(OPERATION, initiator=Initiator.INTERNAL) as operation:
+        with (
+            operation_scope(OPERATION, initiator=Initiator.INTERNAL) as operation,
+            measure_update_phases('fence_entry', update_id=request['id']) as next_phase,
+        ):
             fence = enter_offline_maintenance(
                 config,
                 operation_context=operation,
@@ -1152,12 +1163,15 @@ def _execute(request, directory, *, restart_service: bool = True):
                 operation_journal_id=request["id"],
             )
             fence.restart_on_reopen = False
+            next_phase('checkpoint_revalidation' if state.get('preimage_sha256')
+                       else 'fence_to_checkpoint_manifest')
             with fence:
                 try:
                     if configuration_sha256 != fence.manifest.frozen_identity.config_sha256:
                         raise ConfigError('configuration changed during update preparation; retry the update')
-                    _converge(config, request, directory, state, fence)
+                    _converge(config, request, directory, state, fence, next_phase=next_phase)
                 except Exception as exc:  # noqa: BLE001 - any convergence failure rolls the update back
+                    next_phase('rollback')
                     state = _state(directory)
                     state.update(decision="rollback", failure=f"{type(exc).__name__}: {exc}")
                     _write(directory / "state.json", state)
@@ -1218,7 +1232,8 @@ def _execute(request, directory, *, restart_service: bool = True):
     ):
         _progress_stage("Restarting Daecore and checking readiness")
         exe = candidate_exe(target)
-        restarted = restart_runtime_daemon(exe) and verify_activated_daemon(exe, profile_id)
+        with measure_update_phases('restart', update_id=request['id']):
+            restarted = restart_runtime_daemon(exe) and verify_activated_daemon(exe, profile_id)
         if not restarted:
             service_error = "data update is complete, but daemon startup failed; retry update to restore service"
     result = {

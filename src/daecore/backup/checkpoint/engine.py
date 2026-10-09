@@ -214,6 +214,7 @@ class CanonicalCheckpointEngine:
         *,
         managed_root: Path | str | None = None,
         clock: Callable[[], datetime] = utc_now,
+        on_manifest_sealed: Callable[[], None] | None = None,
     ) -> None:
         self.home = Path(home)
         self.master_key = None if master_key is None else bytes(master_key)
@@ -226,9 +227,19 @@ class CanonicalCheckpointEngine:
         )
         self._default_managed_root = managed_root is None
         self._clock = clock
+        self._on_manifest_sealed = on_manifest_sealed
 
     def _now(self) -> datetime:
         return require_aware(self._clock(), field="checkpoint clock")
+
+    def _manifest_sealed(self) -> None:
+        # An observer may time verification separately from producing its
+        # input. It neither verifies the checkpoint nor authorizes mutation.
+        if self._on_manifest_sealed is not None:
+            try:
+                self._on_manifest_sealed()
+            except Exception:  # noqa: BLE001 - phase telemetry cannot refuse a checkpoint
+                pass
 
     def _home_lease(self):
         if not self.home.exists():
@@ -524,6 +535,7 @@ class CanonicalCheckpointEngine:
             stage / MANIFEST_DIGEST_NAME,
             (manifest_digest + "\n").encode("ascii"),
         )
+        self._manifest_sealed()
         return manifest, manifest_digest
 
     @staticmethod
@@ -892,6 +904,7 @@ class CanonicalCheckpointEngine:
                 target = self.managed_root / checkpoint_id
                 if target.exists():
                     manifest, digest = load_manifest(target)
+                    self._manifest_sealed()
                     verification = _verify_checkpoint(
                         target,
                         master_key=self.master_key,

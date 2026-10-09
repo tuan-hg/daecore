@@ -261,6 +261,12 @@ _MCP_EVENTS = {
 }
 
 _DAEMON_EVENTS = {
+    'update.phase_duration': _schema({
+        'phase': STR,
+        'duration_ms': NUMBER,
+    }, {
+        'update_id': STR,
+    }),
     'update.installed': _schema({
         'target_version': STR,
         'target_dir': STR,

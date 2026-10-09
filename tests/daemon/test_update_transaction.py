@@ -692,8 +692,8 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
     item.payload["restart_daemon"] = restart
     capture = transaction._capture_preimage
 
-    def previous_daemon(config, request, directory, state, fence):
-        capture(config, request, directory, state, fence)
+    def previous_daemon(config, request, directory, state, fence, *, next_phase):
+        capture(config, request, directory, state, fence, next_phase=next_phase)
         # Isolate the external service boundary while keeping the real
         # checkpoint, mutation, decision and reopen sequence.
         state["daemon_was_running"] = True
@@ -732,6 +732,12 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
     )
     assert result["status"] == expected_status
     assert transaction.active_path().exists() == should_start
+    timings = [json.loads(line) for line in (item.home / 'daemon_events.jsonl').read_text().splitlines()]
+    restarts = [row for row in timings if row.get('kind') == 'update.phase_duration'
+                and row.get('phase') == 'restart']
+    assert len(restarts) == int(should_start)
+    assert all(row['duration_ms'] >= 0 and row['update_id'] == item.payload['id']
+               for row in restarts)
 
 
 def test_completed_update_never_replays_a_checkpoint_after_new_writes(installation, monkeypatch):
@@ -745,7 +751,7 @@ def test_completed_update_never_replays_a_checkpoint_after_new_writes(installati
     accepted_id = _seed_unstamped(args, label="accepted after reopening")
     before = _read_record(args, accepted_id).to_dict()
     monkeypatch.setattr(
-        transaction, "_converge", lambda *args: pytest.fail("replayed committed update")
+        transaction, "_converge", lambda *args, **kwargs: pytest.fail("replayed committed update")
     )
     monkeypatch.setattr(
         transaction, "_rollback", lambda *args: pytest.fail("restored historical checkpoint")

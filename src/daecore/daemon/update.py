@@ -33,6 +33,7 @@ from typing import Any
 
 from daecore.daemon import update_state
 from daecore.daemon._version_util import parse_version_tuple
+from daecore.daemon.maintenance.events import measure_update_phases
 from daecore.held_lock import (
     HeldFileLock,
     acquire_held_lock,
@@ -469,6 +470,7 @@ class InstallOutcome:
     reused_existing: bool = False
 
 
+@measure_update_phases('candidate_build')
 def install_side_by_side(
     *,
     target_version: str,
