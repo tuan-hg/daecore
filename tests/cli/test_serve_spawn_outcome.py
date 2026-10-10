@@ -27,7 +27,10 @@ def attempt(monkeypatch):
     monkeypatch.setattr(spawn_guard, 'maintenance_artifact_spawn_refusal', lambda: None)
     monkeypatch.setattr(spawn_guard, 'user_disabled_spawn_refusal', lambda: None)
     monkeypatch.setattr(spawn_guard, 'outdated_runtime_spawn_divergence', lambda: None)
-    monkeypatch.setattr(spawn_guard, 'render_daemon_spawn_refusal', lambda _decision: None)
+    def render_refusal(_decision, *, bounded):
+        assert bounded is True
+
+    monkeypatch.setattr(spawn_guard, 'render_daemon_spawn_refusal', render_refusal)
     monkeypatch.setattr(lifecycle_gate, 'acquire_lifecycle_lease', lambda *_a, **_k: SimpleNamespace(
         lease=SimpleNamespace(release=Mock()),
     ))

@@ -431,6 +431,7 @@ def render_daemon_spawn_refusal(
     decision: MaintenanceDecision | RecoveryResult,
     *,
     stream: TextIO | None = None,
+    bounded: bool = False,
 ) -> None:
     """Best-effort emission of the stable machine-readable maintenance result."""
     target = sys.stderr if stream is None else stream
@@ -451,6 +452,11 @@ def render_daemon_spawn_refusal(
     from daecore import term
 
     message = json.dumps(payload, sort_keys=True)
+    if bounded:
+        from daecore.relay_support.diagnostics import stderr_note
+
+        stderr_note(message, bounded=True, stream=target)
+        return
     # Suspending or resuming a live terminal can write too; contain the whole
     # diagnostic, so a closed stream never replaces the spawn refusal.
     with suppress(OSError, ValueError), term.suspend_live_output(stream=target):

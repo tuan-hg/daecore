@@ -16,12 +16,13 @@ trust decision pinned.
 from __future__ import annotations
 
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from daecore.daemon import process_control as control
 from daecore.relay_support import identity, transport
-from tests._helpers.broken_stream import BrokenStream
+from tests._helpers.broken_stream import BrokenStream, full_stderr_pipe
 from tests.relay._attachment_support import current_pidfile_document, write_pidfile
 from tests.relay._http import install_json_transport
 from tests.scripts.mcp_launcher._support import load_launcher
@@ -215,3 +216,15 @@ def test_proxy_hard_exits_hard_when_the_relay_raises(monkeypatch, tmp_path, caps
         assert URL in captured.err
         assert "RuntimeError: boom" in captured.err
     assert captured.out == ''
+
+
+def test_proxy_failure_exits_before_a_full_stderr_pipe_is_drained(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    _trusted_route(monkeypatch)
+    _install(monkeypatch, _RelayRecorder(run_error=RuntimeError('boom')))
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with full_stderr_pipe(monkeypatch):
+            future = worker.submit(launcher.main)
+            with pytest.raises(SystemExit) as caught:
+                future.result(timeout=1)
+            assert caught.value.code == 2

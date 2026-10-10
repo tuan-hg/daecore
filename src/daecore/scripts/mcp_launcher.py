@@ -98,8 +98,8 @@ def _launcher_action_hint(host: str, port: int) -> str:
 def _print_launcher_failure(message: str, host: str, port: int) -> None:
     from daecore.relay_support.diagnostics import stderr_note
 
-    stderr_note(message)
-    stderr_note(_launcher_action_hint(host, port))
+    stderr_note(message, bounded=True)
+    stderr_note(_launcher_action_hint(host, port), bounded=True)
 
 
 def _bootstrap_source_checkout(script: Path) -> None:
@@ -142,7 +142,7 @@ def _render_uninstall_spawn_refusal():
 
     refusal = uninstall_spawn_refusal()
     if refusal is not None:
-        render_daemon_spawn_refusal(refusal)
+        render_daemon_spawn_refusal(refusal, bounded=True)
     return refusal
 
 
@@ -155,7 +155,7 @@ def _render_maintenance_spawn_refusal():
 
     refusal = maintenance_artifact_spawn_refusal()
     if refusal is not None:
-        render_daemon_spawn_refusal(refusal)
+        render_daemon_spawn_refusal(refusal, bounded=True)
     return refusal
 
 
@@ -183,6 +183,7 @@ def _exit_if_lifecycle_disabled() -> None:
         else 'daecore: the disable sentinel could not be read — failing '
         'closed; run `daecore status` and check permissions under the '
         'Daecore home directory.',
+        bounded=True,
     )
     raise SystemExit(0)
 
@@ -207,6 +208,7 @@ def _route_and_run() -> None:
         stderr_note(
             "daecore launcher: a daecore update is in progress; "
             "retry after it completes.",
+            bounded=True,
         )
         sys.exit(2)
 
@@ -236,7 +238,7 @@ def _route_and_run() -> None:
     try:
         url, host, port, explicit_url = control.resolve_endpoint()
     except (TypeError, ValueError) as exc:
-        stderr_note(f'daecore launcher: invalid daemon endpoint ({exc}).')
+        stderr_note(f'daecore launcher: invalid daemon endpoint ({exc}).', bounded=True)
         sys.exit(2)
 
     if identity.tcp_alive(host, port):
@@ -444,7 +446,7 @@ def _run_proxy_hard(
             level='error',
             error=f"{exc.__class__.__name__}: {exc}",
         )
-        stderr_note(f"daecore launcher: relay to {url} failed ({exc.__class__.__name__}: {exc}).")
+        stderr_note(f"daecore launcher: relay to {url} failed ({exc.__class__.__name__}: {exc}).", bounded=True)
         sys.exit(2)
     telemetry.closed(reason='stdio_closed', level='info')
 

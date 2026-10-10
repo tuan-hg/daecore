@@ -314,7 +314,7 @@ def start_readiness_reporter(
         if isinstance(readiness, dict) and readiness.get("phase") == "failed":
             repair = readiness.get("repair") or "daecore doctor"
             detail = readiness.get("detail") or readiness.get("failure_class") or ""
-            diagnostics.stderr_note(f"{label}: daemon readiness failed ({detail}); run `{repair}`.")
+            diagnostics.stderr_note(f"{label}: daemon readiness failed ({detail}); run `{repair}`.", bounded=True)
 
     thread = threading.Thread(
         target=_report,
@@ -470,6 +470,7 @@ class _ConversationAttachment:
             "daecore relay: automatic daemon restart stopped after its "
             "bounded recovery attempts; run `daecore restart`, then "
             "restart the MCP connection.",
+            bounded=True,
         )
 
     def _reset_spawn_budget(self) -> None:
@@ -2047,6 +2048,7 @@ def run_relay(
             diagnostics.stderr_note(
                 f"daecore relay: conversation attachment unavailable ({exc}); tools cannot appear later "
                 "in this session, so reconnect this MCP server once Daecore is running.",
+                bounded=True,
             )
             attachment = None
             # Nothing can announce tools later, so a handshake the daemon
@@ -2132,7 +2134,7 @@ def start_parent_watchdog() -> None:
         def _wait_for_parent() -> None:
             infinite = 0xFFFFFFFF
             kernel32.WaitForSingleObject(handle, infinite)
-            diagnostics.stderr_note("daecore relay: host process exited; shutting down.")
+            diagnostics.stderr_note("daecore relay: host process exited; shutting down.", bounded=True)
             os._exit(0)
     else:
         def _wait_for_parent() -> None:
@@ -2143,7 +2145,7 @@ def start_parent_watchdog() -> None:
                 except OSError:
                     break
                 time.sleep(5.0)
-            diagnostics.stderr_note("daecore relay: host process exited; shutting down.")
+            diagnostics.stderr_note("daecore relay: host process exited; shutting down.", bounded=True)
             os._exit(0)
 
     watchdog = threading.Thread(
@@ -2226,7 +2228,7 @@ def main() -> None:
     try:
         url, host, port, explicit = identity._resolve_daemon_url()
     except (TypeError, ValueError) as exc:
-        diagnostics.stderr_note(f"daecore relay: invalid daemon endpoint ({exc}).")
+        diagnostics.stderr_note(f"daecore relay: invalid daemon endpoint ({exc}).", bounded=True)
         sys.exit(2)
     spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
@@ -2239,17 +2241,20 @@ def main() -> None:
             if lifecycle == "disabled"
             else "daecore relay: the disable sentinel could not be read — "
             "failing closed; run `daecore status`.",
+            bounded=True,
         )
     elif startup._update_in_progress():
         diagnostics.stderr_note(
             "daecore relay: a daecore update is in progress; Daecore tools "
             "appear after it completes.",
+            bounded=True,
         )
     elif not identity.tcp_alive(host, port):
         if explicit:
             diagnostics.stderr_note(
                 f"daecore relay: explicit daemon endpoint {host}:{port} is "
                 "unavailable; start that endpoint and retry.",
+                bounded=True,
             )
             sys.exit(2)
         available = _start_daemon_for_handshake(host, port, spawn_timeout)
@@ -2257,6 +2262,7 @@ def main() -> None:
             diagnostics.stderr_note(
                 f"daecore relay: no daemon answers at {host}:{port} yet; Daecore "
                 "tools appear once it starts (run `daecore restart` if they do not).",
+                bounded=True,
             )
     elif not explicit and not startup._wait_local_daemon_identity(
         host, port, min(5.0, max(0.0, spawn_timeout)),
@@ -2265,6 +2271,7 @@ def main() -> None:
             f"daecore relay: {host}:{port} is occupied but does not identify "
             "as this installation's Daecore daemon; refusing to forward MCP "
             "payloads.",
+            bounded=True,
         )
         sys.exit(2)
     else:

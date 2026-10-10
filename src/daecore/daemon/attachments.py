@@ -336,6 +336,7 @@ class AttachmentRegistry:
                     stderr_note(
                         'daecore: final-detach shutdown attempt failed '
                         f'({type(exc).__name__}: {exc}); retrying after grace',
+                        bounded=True,
                     )
                     completed = False
                 if completed is False:

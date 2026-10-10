@@ -93,6 +93,7 @@ def _append_with_rotation_locked(
             stderr_note(
                 f'daecore rotate: kept {path.name} unrotated '
                 f'(archival failed: {exc.__cause__})',
+                bounded=True,
             )
 
     with path.open('a', encoding='utf-8') as fh:

@@ -35,7 +35,7 @@ def run_stdio() -> None:
 
     maintenance = maintenance_artifact_spawn_refusal()
     if maintenance is not None:
-        render_daemon_spawn_refusal(maintenance)
+        render_daemon_spawn_refusal(maintenance, bounded=True)
         return
 
     try:
@@ -50,6 +50,7 @@ def run_stdio() -> None:
         stderr_note(
             f'daecore: lifecycle check failed ({exc}) — failing closed; '
             f'see `daecore status`',
+            bounded=True,
         )
         return
     if state != 'enabled':
@@ -60,6 +61,7 @@ def run_stdio() -> None:
             else 'daecore: the disable sentinel could not be read — failing '
             'closed; run `daecore status` and check permissions under the '
             'Daecore home directory.',
+            bounded=True,
         )
         return
 

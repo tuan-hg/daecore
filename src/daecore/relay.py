@@ -11,6 +11,7 @@ import contextlib
 import contextvars
 import errno
 import hashlib
+import io
 import json
 import os
 import sys
@@ -59,13 +60,14 @@ suppress_windows_error_dialogs()
 # Long-lived processes (the daemon, its background workers and the stdio relay) report a failure on stderr while
 # they handle it. A closed or broken stderr, or none at all in a windowless process, loses only the note: that
 # failure never reaches the handler, and the note never falls through to stdout, which carries the relay's protocol.
-# Any other stream failure still raises, because it marks a bug rather than a lost stream. Like every relay source
-# module it imports only the standard library; ``scripts/relay_bundle.py`` inlines this module into the published
-# relay first.
+# Ordinary notes still raise other stream failures because they mark bugs. Lifecycle callers opt into a bounded,
+# lossy raw write so even a full pipe cannot delay cleanup. Like every relay source module this imports only the
+# standard library; ``scripts/relay_bundle.py`` inlines it into the published relay first.
 # --------------------------------------------------------------------------- #
 
 
 _NOTES_SUPPRESSED = contextvars.ContextVar('daecore_notes_suppressed', default=False)
+_NOTE_WRITER = threading.Lock()
 
 
 @contextlib.contextmanager
@@ -78,13 +80,69 @@ def suppress_notes():
         _NOTES_SUPPRESSED.reset(token)
 
 
-def stderr_note(message: str) -> None:
-    """Write one line to stderr; a missing, closed or broken stream loses only this note."""
-    stream = sys.stderr
+def stderr_note(message: str, *, bounded: bool = False, stream=None) -> None:
+    """Write a note; lifecycle callers may spend at most 50 ms waiting on I/O.
+
+    Bounded notes keep only one outstanding raw write, dropping further notes
+    while it is blocked. They never hold Python's buffered stderr lock, so a
+    full pipe cannot also deadlock interpreter shutdown. Diagnostic text is
+    limited to 4096 characters; oversized notes are dropped whole to preserve
+    structured records. Unsupported streams lose only the optional note.
+    """
+    stream = sys.stderr if stream is None else stream
     if stream is None or _NOTES_SUPPRESSED.get():
+        return
+    if bounded and len(message) > 4096:
+        return
+    if bounded and not (
+        isinstance(stream, io.StringIO) or isinstance(getattr(stream, 'buffer', None), io.BytesIO)
+    ):
+        _bounded_note(stream, message)
         return
     with contextlib.suppress(OSError, ValueError):
         print(message, file=stream)
+
+
+def _bounded_note(stream, message: str) -> None:
+    if not _NOTE_WRITER.acquire(blocking=False):
+        return
+    descriptor = None
+    ready = None
+    try:
+        ready = threading.Event()
+        descriptor = os.dup(stream.fileno())
+        content = (message + '\n').encode(stream.encoding or 'utf-8', errors='backslashreplace')
+        finished = threading.Event()
+
+        def write() -> None:
+            ready.wait()
+            if descriptor is None:
+                return
+            try:
+                with contextlib.suppress(OSError):
+                    os.write(descriptor, content)
+            finally:
+                os.close(descriptor)
+                _NOTE_WRITER.release()
+                finished.set()
+
+        worker = threading.Thread(target=write, name='daecore-stderr-note', daemon=True)
+        worker.start()
+    except BaseException as exc:
+        # No descriptor reaches the worker until start has returned. Even an
+        # interrupted bootstrap can later wake safely without touching a
+        # closed/reused descriptor or releasing a subsequent writer's lock.
+        if descriptor is not None:
+            os.close(descriptor)
+        descriptor = None
+        _NOTE_WRITER.release()
+        if isinstance(exc, AttributeError | OSError | ValueError | RuntimeError):
+            return
+        raise
+    finally:
+        if ready is not None:
+            ready.set()
+    finished.wait(0.05)
 
 
 # --------------------------------------------------------------------------- #
@@ -2647,7 +2705,7 @@ def settle_pending_spawn(home: Path) -> bool:
                 with boot_log_path(log_home).open('ab') as stream:
                     stream.write((message + '\n').encode('utf-8'))
             except OSError:
-                stderr_note(message)
+                stderr_note(message, bounded=True)
             if attempt is not None:
                 for artifact in (attempt.path, attempt.state_path):
                     try:
@@ -3065,6 +3123,7 @@ def finish_spawn_attempt(process) -> None:
         stderr_note(
             pending_spawn_message(process.path.parent.parent) or
               f'daecore: daemon start could not be settled: {process.path}',
+            bounded=True,
         )
 
 
@@ -3599,13 +3658,13 @@ def _spawn_turn(
     while True:
         refusal = _native_uninstall_spawn_refusal()
         if refusal is not None:
-            stderr_note(json.dumps(refusal, sort_keys=True))
+            stderr_note(json.dumps(refusal, sort_keys=True), bounded=True)
             return "refused"
         refusal = _native_maintenance_artifact_refusal()
         if refusal is not None:
             lifecycle_refusal = _native_lifecycle_spawn_refusal()
             if lifecycle_refusal is not None:
-                stderr_note(json.dumps(lifecycle_refusal, sort_keys=True))
+                stderr_note(json.dumps(lifecycle_refusal, sort_keys=True), bounded=True)
                 return "refused"
             # The native-free relay cannot adjudicate encrypted operation
             # journals. Elect a leader so the package-backed ``serve`` child
@@ -3618,6 +3677,7 @@ def _spawn_turn(
                 if lifecycle == "disabled"
                 else "daecore relay: the disable sentinel could not be read — "
                 "failing closed; run `daecore status`.",
+                bounded=True,
             )
             return "refused"
         if _update_in_progress():
@@ -3630,7 +3690,7 @@ def _spawn_turn(
         last_lifecycle_refusal = refusal
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            stderr_note(json.dumps(last_lifecycle_refusal, sort_keys=True))
+            stderr_note(json.dumps(last_lifecycle_refusal, sort_keys=True), bounded=True)
             return "refused"
         time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
 
@@ -3689,7 +3749,7 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
         while True:
             refusal = _native_uninstall_spawn_refusal()
             if refusal is not None:
-                stderr_note(json.dumps(refusal, sort_keys=True))
+                stderr_note(json.dumps(refusal, sort_keys=True), bounded=True)
                 return False
             with daemon_spawn_election(daecore_home()) as elected:
                 if elected:
@@ -3705,11 +3765,11 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
             if remaining <= 0:
                 message = pending_spawn_message(daecore_home())
                 if message:
-                    stderr_note(message)
+                    stderr_note(message, bounded=True)
                 return False
             time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
     except (OSError, UnsafeControlPathError, DaemonRuntimeError) as exc:
-        stderr_note(f'daecore relay: cannot start daemon: {exc}')
+        stderr_note(f'daecore relay: cannot start daemon: {exc}', bounded=True)
         return False
     finally:
         _DAEMON_SPAWN_ELECTION.release()
@@ -4024,7 +4084,7 @@ def start_readiness_reporter(
         if isinstance(readiness, dict) and readiness.get("phase") == "failed":
             repair = readiness.get("repair") or "daecore doctor"
             detail = readiness.get("detail") or readiness.get("failure_class") or ""
-            stderr_note(f"{label}: daemon readiness failed ({detail}); run `{repair}`.")
+            stderr_note(f"{label}: daemon readiness failed ({detail}); run `{repair}`.", bounded=True)
 
     thread = threading.Thread(
         target=_report,
@@ -4180,6 +4240,7 @@ class _ConversationAttachment:
             "daecore relay: automatic daemon restart stopped after its "
             "bounded recovery attempts; run `daecore restart`, then "
             "restart the MCP connection.",
+            bounded=True,
         )
 
     def _reset_spawn_budget(self) -> None:
@@ -5757,6 +5818,7 @@ def run_relay(
             stderr_note(
                 f"daecore relay: conversation attachment unavailable ({exc}); tools cannot appear later "
                 "in this session, so reconnect this MCP server once Daecore is running.",
+                bounded=True,
             )
             attachment = None
             # Nothing can announce tools later, so a handshake the daemon
@@ -5842,7 +5904,7 @@ def start_parent_watchdog() -> None:
         def _wait_for_parent() -> None:
             infinite = 0xFFFFFFFF
             kernel32.WaitForSingleObject(handle, infinite)
-            stderr_note("daecore relay: host process exited; shutting down.")
+            stderr_note("daecore relay: host process exited; shutting down.", bounded=True)
             os._exit(0)
     else:
         def _wait_for_parent() -> None:
@@ -5853,7 +5915,7 @@ def start_parent_watchdog() -> None:
                 except OSError:
                     break
                 time.sleep(5.0)
-            stderr_note("daecore relay: host process exited; shutting down.")
+            stderr_note("daecore relay: host process exited; shutting down.", bounded=True)
             os._exit(0)
 
     watchdog = threading.Thread(
@@ -5936,7 +5998,7 @@ def main() -> None:
     try:
         url, host, port, explicit = _resolve_daemon_url()
     except (TypeError, ValueError) as exc:
-        stderr_note(f"daecore relay: invalid daemon endpoint ({exc}).")
+        stderr_note(f"daecore relay: invalid daemon endpoint ({exc}).", bounded=True)
         sys.exit(2)
     spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
@@ -5949,17 +6011,20 @@ def main() -> None:
             if lifecycle == "disabled"
             else "daecore relay: the disable sentinel could not be read — "
             "failing closed; run `daecore status`.",
+            bounded=True,
         )
     elif _update_in_progress():
         stderr_note(
             "daecore relay: a daecore update is in progress; Daecore tools "
             "appear after it completes.",
+            bounded=True,
         )
     elif not tcp_alive(host, port):
         if explicit:
             stderr_note(
                 f"daecore relay: explicit daemon endpoint {host}:{port} is "
                 "unavailable; start that endpoint and retry.",
+                bounded=True,
             )
             sys.exit(2)
         available = _start_daemon_for_handshake(host, port, spawn_timeout)
@@ -5967,6 +6032,7 @@ def main() -> None:
             stderr_note(
                 f"daecore relay: no daemon answers at {host}:{port} yet; Daecore "
                 "tools appear once it starts (run `daecore restart` if they do not).",
+                bounded=True,
             )
     elif not explicit and not _wait_local_daemon_identity(
         host, port, min(5.0, max(0.0, spawn_timeout)),
@@ -5975,6 +6041,7 @@ def main() -> None:
             f"daecore relay: {host}:{port} is occupied but does not identify "
             "as this installation's Daecore daemon; refusing to forward MCP "
             "payloads.",
+            bounded=True,
         )
         sys.exit(2)
     else:

@@ -108,6 +108,7 @@ def append_event(
         stderr_note(
             f'daecore event_log: append failed '
             f'({type(exc).__name__}: {exc})',
+            bounded=True,
         )
         return False
     return True

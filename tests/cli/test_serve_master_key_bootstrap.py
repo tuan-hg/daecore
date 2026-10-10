@@ -110,6 +110,17 @@ class ServeKeyMaterialTests:
         env = {}
         attempt = startup.DaemonSpawnAttempt(env)
         monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, env[startup.SPAWN_OUTCOME_ENV])
+        real_thread = threading.Thread
+        thread = mock.MagicMock()
+        diagnostic_threads = []
+
+        def make_thread(*args, **kwargs):
+            # The diagnostic writer must really finish and release its descriptor.
+            if kwargs.get('name') == 'daecore-stderr-note':
+                worker = real_thread(*args, **kwargs)
+                diagnostic_threads.append(worker)
+                return worker
+            return thread(*args, **kwargs)
 
         def run_service(**_kwargs):
             if published:
@@ -150,8 +161,8 @@ class ServeKeyMaterialTests:
             ) as assurance_monitor, mock.patch.object(
                 daemon_commands, '_start_convergence_executor',
             ) as convergence, mock.patch(
-                'threading.Thread',
-            ) as thread, mock.patch(
+                'threading.Thread', side_effect=make_thread,
+            ), mock.patch(
                 'daecore.cli.daemon_commands.serve._daemon_listener_owned',
                 return_value=True,
             ), mock.patch(
@@ -179,5 +190,8 @@ class ServeKeyMaterialTests:
             assert thread.call_count == len(names)
             assert {call.kwargs.get('name') for call in thread.call_args_list} == names
         finally:
+            for worker in diagnostic_threads:
+                worker.join(timeout=5)
+                assert not worker.is_alive()
             attempt.close()
             lock_state.clear_locked()

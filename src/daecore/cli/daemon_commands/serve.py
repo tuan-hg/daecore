@@ -16,7 +16,7 @@ from daecore.security.key_material import validate_master
 
 def _daemon_note(label: str, *, detail=None) -> None:
     """Daemon diagnostics are best-effort notes, never terminal command results."""
-    stderr_note(f'{label}: {detail}' if detail else label)
+    stderr_note(f'{label}: {detail}' if detail else label, bounded=True)
 
 
 def _ensure_daemon_store_filesystems(_config) -> None:
@@ -139,7 +139,7 @@ def cmd_serve(args):
         require_home=home(),
     )
     if not recovery.spawn_allowed and not install_start_allowed:
-        stderr_note(json.dumps(recovery.as_dict(), sort_keys=True))
+        stderr_note(json.dumps(recovery.as_dict(), sort_keys=True), bounded=True)
         publish_spawn_outcome(
             'uninstalled' if recovery.status is RecoveryStatus.UNINSTALLED else 'maintenance',
         )
@@ -172,13 +172,13 @@ def cmd_serve(args):
                     f"automatic recovery failed: {maintenance_recovery.reason}"
                 ),
             )
-        render_daemon_spawn_refusal(durable_maintenance)
+        render_daemon_spawn_refusal(durable_maintenance, bounded=True)
         publish_spawn_outcome('maintenance')
         return exit_codes.FAILED
 
     disabled = user_disabled_spawn_refusal()
     if disabled is not None:
-        render_daemon_spawn_refusal(disabled)
+        render_daemon_spawn_refusal(disabled, bounded=True)
         publish_spawn_outcome('disabled')
         return exit_codes.OK
 
@@ -193,7 +193,7 @@ def cmd_serve(args):
     try:
         divergence = outdated_runtime_spawn_divergence()
     except DaemonRuntimeError as exc:
-        stderr_note(str(exc))
+        stderr_note(str(exc), bounded=True)
         publish_spawn_outcome('failed')
         return exit_codes.FAILED
     if divergence is not None:
@@ -219,7 +219,7 @@ def cmd_serve(args):
             'current_fingerprint': divergence.current_fingerprint,
             'current_target': str(divergence.current_target),
             'handed_off': handed_off,
-        }, sort_keys=True))
+        }, sort_keys=True), bounded=True)
         return exit_codes.OK if handed_off else exit_codes.FAILED
 
     try:
@@ -231,11 +231,11 @@ def cmd_serve(args):
         stderr_note(json.dumps(maintenance_refusal(
             operation='serve',
             reason=f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
-        ), sort_keys=True))
+        ), sort_keys=True), bounded=True)
         return exit_codes.FAILED
     if attempt.lease is None:
         payload = maintenance_refusal(**attempt.decision.as_dict())
-        stderr_note(json.dumps(payload, sort_keys=True))
+        stderr_note(json.dumps(payload, sort_keys=True), bounded=True)
         publish_spawn_outcome(
             'peer-startup' if attempt.decision.mode is LifecycleMode.STARTUP else 'lifecycle-busy',
         )
@@ -254,7 +254,7 @@ def cmd_serve(args):
         # touched.
         durable_maintenance = maintenance_artifact_spawn_refusal()
         if durable_maintenance is not None:
-            render_daemon_spawn_refusal(durable_maintenance)
+            render_daemon_spawn_refusal(durable_maintenance, bounded=True)
             publish_spawn_outcome('maintenance')
             return exit_codes.FAILED
         return _pkg._cmd_serve_with_lifecycle_lease(args, startup_lease=attempt.lease)
@@ -485,7 +485,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                             'CSRF protection and exposes memory writes'
                         ),
                     )
-                    stderr_note('    fix: daecore serve')
+                    stderr_note('    fix: daecore serve', bounded=True)
                     raise SystemExit(exit_codes.USAGE)
                 _daemon_note(
                     'remote daemon bind',

@@ -508,7 +508,11 @@ def test_final_detach_reopens_and_retries_when_durable_work_is_active(
         'daecore.server.watcher.WatcherService.close',
         lambda *_a, **_k: events.append('watchers-stopped'),
     )
-    monkeypatch.setattr(serve, 'stderr_note', lambda _message: events.append('waiting'))
+    def note(_message, *, bounded):
+        assert bounded is True
+        events.append('waiting')
+
+    monkeypatch.setattr(serve, 'stderr_note', note)
 
     completed = serve._drain_and_exit(
         pidfile, reason='final-detach',

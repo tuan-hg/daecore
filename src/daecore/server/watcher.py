@@ -1302,7 +1302,7 @@ class WatcherService:
                 return
         if self._lifecycle_stopping.is_set():
             return
-        stderr_note("daecore: live reindex watcher stopped; it starts again automatically")
+        stderr_note("daecore: live reindex watcher stopped; it starts again automatically", bounded=True)
         watch_events._append_watcher_failed('observer thread terminated')
         with self._watcher_started_lock:
             self._watcher_started = False

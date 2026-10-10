@@ -73,12 +73,12 @@ def append_reindex_event(event: dict) -> None:
         full = {'ts': _dt.now(_UTC).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z', **event}
         issues = validate_event_record('reindex_events', full, file=path.name)
         if issues:
-            stderr_note(f"daecore reindex_log: dropped invalid event ({issues[0].message})")
+            stderr_note(f"daecore reindex_log: dropped invalid event ({issues[0].message})", bounded=True)
             return
         line = _json.dumps(full, ensure_ascii=False, separators=(',', ':')) + '\n'
         _rotate_append(path, line)
     except OSError as e:
-        stderr_note(f"daecore reindex_log: append failed ({type(e).__name__}: {e})")
+        stderr_note(f"daecore reindex_log: append failed ({type(e).__name__}: {e})", bounded=True)
 
 
 def _stat_identity(path: Path) -> tuple[int, int] | None:

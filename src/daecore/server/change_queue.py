@@ -544,7 +544,7 @@ class CoalescingChangeQueue:
         except Exception as exc:  # noqa: BLE001 - an observer's failure must not stop the queue
             # The note is best-effort too: a closed or broken stderr loses it,
             # never the queue's own retry bookkeeping.
-            stderr_note(f'daecore: {self.name} queue could not report ({type(exc).__name__}: {exc})')
+            stderr_note(f'daecore: {self.name} queue could not report ({type(exc).__name__}: {exc})', bounded=True)
 
     def _run_batch(
         self,

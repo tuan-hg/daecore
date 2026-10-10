@@ -886,7 +886,7 @@ def settle_pending_spawn(home: Path) -> bool:
                 with boot_log_path(log_home).open('ab') as stream:
                     stream.write((message + '\n').encode('utf-8'))
             except OSError:
-                diagnostics.stderr_note(message)
+                diagnostics.stderr_note(message, bounded=True)
             if attempt is not None:
                 for artifact in (attempt.path, attempt.state_path):
                     try:
@@ -1304,6 +1304,7 @@ def finish_spawn_attempt(process) -> None:
         diagnostics.stderr_note(
             pending_spawn_message(process.path.parent.parent) or
               f'daecore: daemon start could not be settled: {process.path}',
+            bounded=True,
         )
 
 
@@ -1838,13 +1839,13 @@ def _spawn_turn(
     while True:
         refusal = _native_uninstall_spawn_refusal()
         if refusal is not None:
-            diagnostics.stderr_note(json.dumps(refusal, sort_keys=True))
+            diagnostics.stderr_note(json.dumps(refusal, sort_keys=True), bounded=True)
             return "refused"
         refusal = _native_maintenance_artifact_refusal()
         if refusal is not None:
             lifecycle_refusal = _native_lifecycle_spawn_refusal()
             if lifecycle_refusal is not None:
-                diagnostics.stderr_note(json.dumps(lifecycle_refusal, sort_keys=True))
+                diagnostics.stderr_note(json.dumps(lifecycle_refusal, sort_keys=True), bounded=True)
                 return "refused"
             # The native-free relay cannot adjudicate encrypted operation
             # journals. Elect a leader so the package-backed ``serve`` child
@@ -1857,6 +1858,7 @@ def _spawn_turn(
                 if lifecycle == "disabled"
                 else "daecore relay: the disable sentinel could not be read — "
                 "failing closed; run `daecore status`.",
+                bounded=True,
             )
             return "refused"
         if _update_in_progress():
@@ -1869,7 +1871,7 @@ def _spawn_turn(
         last_lifecycle_refusal = refusal
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            diagnostics.stderr_note(json.dumps(last_lifecycle_refusal, sort_keys=True))
+            diagnostics.stderr_note(json.dumps(last_lifecycle_refusal, sort_keys=True), bounded=True)
             return "refused"
         time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
 
@@ -1928,7 +1930,7 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
         while True:
             refusal = _native_uninstall_spawn_refusal()
             if refusal is not None:
-                diagnostics.stderr_note(json.dumps(refusal, sort_keys=True))
+                diagnostics.stderr_note(json.dumps(refusal, sort_keys=True), bounded=True)
                 return False
             with daemon_spawn_election(identity.daecore_home()) as elected:
                 if elected:
@@ -1944,11 +1946,11 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
             if remaining <= 0:
                 message = pending_spawn_message(identity.daecore_home())
                 if message:
-                    diagnostics.stderr_note(message)
+                    diagnostics.stderr_note(message, bounded=True)
                 return False
             time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
     except (OSError, UnsafeControlPathError, identity.DaemonRuntimeError) as exc:
-        diagnostics.stderr_note(f'daecore relay: cannot start daemon: {exc}')
+        diagnostics.stderr_note(f'daecore relay: cannot start daemon: {exc}', bounded=True)
         return False
     finally:
         _DAEMON_SPAWN_ELECTION.release()

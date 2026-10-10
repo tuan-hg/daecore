@@ -4,12 +4,14 @@ from __future__ import annotations
 import io
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
 
 from daecore import exit_codes
 from daecore.cli import daemon_commands
+from tests._helpers.broken_stream import full_stderr_pipe
 from tests.term.shape import terminal_screen
 
 
@@ -728,6 +730,25 @@ def test_running_daemon_observes_user_disable_and_exits_after_drain(
 
     assert calls == ["request", "wait", ("exit", 0)]
     assert not pidfile.exists()
+
+
+def test_lifecycle_shutdown_removes_pidfile_and_exits_with_a_full_stderr_pipe(tmp_path, monkeypatch):
+    from daecore.daemon import drain, quiescence
+
+    pidfile = tmp_path / 'daemon.pid'
+    pidfile.write_text(f'{{"schema": 2, "state": "running", "pid": {os.getpid()}}}', encoding='utf-8')
+    controller = drain.DrainController()
+    monkeypatch.setattr(drain, 'get_controller', lambda: controller)
+    monkeypatch.setattr(quiescence, 'get_quiescence_controller', quiescence.MaintenanceQuiescenceController)
+    monkeypatch.setattr('daecore.enablement.sentinel_state', lambda **_kwargs: 'disabled')
+    exits = []
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with full_stderr_pipe(monkeypatch):
+            future = worker.submit(daemon_commands._shutdown_daemon_if_lifecycle_fenced, pidfile,
+                                   exit_process=exits.append)
+            assert future.result(timeout=1) is True
+            assert not pidfile.exists()
+            assert exits == [0]
 
 
 def test_stop_helper_confirmed_terminate_skips_the_process_exit_poll(
