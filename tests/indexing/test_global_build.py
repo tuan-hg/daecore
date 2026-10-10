@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -30,6 +31,7 @@ from daecore.workspace.registry import (
     load_registry,
     register_workspace,
 )
+from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
 from tests.indexing.build.equivalence import assert_semantic_equivalent
 
 pytestmark = pytest.mark.usefixtures(
@@ -154,6 +156,25 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
     finally:
         conn.close()
     assert freshness.index_is_stale(cfg) is False
+
+
+@BROKEN_STREAM_ERRORS
+def test_a_dead_stderr_never_hides_a_stale_index(tmp_path, monkeypatch, stream_error):
+    # Daemon warm-up runs this check, and it notes the changed configuration on
+    # stderr; losing that note must not fail the check.
+    repo = tmp_path / "repo"
+    _make_workspace(repo, doc_name="a.md", body="# A\n\nIndexed before the next workspace arrived.\n")
+    register_workspace(_entry("ws-a", repo, "repo"))
+    _sync_stanzas()
+    _build_global(load_config(repo_root=repo), load_registry())
+    other = tmp_path / "other"
+    _make_workspace(other, doc_name="b.md", body="# B\n\nRegistered after the build.\n")
+    register_workspace(_entry("ws-b", other, "other"))
+    _sync_stanzas()
+    config = load_config(repo_root=repo)
+
+    monkeypatch.setattr(sys, "stderr", BrokenStream(stream_error))
+    assert freshness.index_is_stale(config) is True
 
 
 @pytest.mark.parametrize("declared,keep_guide", [(False, False), (False, True), (True, True)])

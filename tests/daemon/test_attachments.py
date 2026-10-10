@@ -386,10 +386,6 @@ def serving():
 def test_final_detach_publishes_draining_before_wait_and_exit(
     monkeypatch, tmp_path, serving, capsys, stderr_state,
 ):
-    import sys
-
-    from tests._helpers.broken_stream import BrokenStream
-
     events: list[str] = []
     pidfile = tmp_path / 'daemon.pid'
     _write_owned_pidfile(pidfile)

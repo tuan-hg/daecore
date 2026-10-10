@@ -21,7 +21,21 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+import pytest  # noqa: E402
+
 from daecore import term  # noqa: E402
+from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream  # noqa: E402
+
+
+@BROKEN_STREAM_ERRORS
+def test_a_dead_stderr_loses_the_note_while_a_dead_result_stream_still_fails(
+    monkeypatch, stream_error,
+):
+    monkeypatch.setattr(sys, 'stderr', BrokenStream(stream_error))
+    term.step('warn', 'workspace sources changed during refresh', detail='1 change', stream=sys.stderr)
+    term.emit_line('daecore profile: embed_init.load 1.0ms', stream=sys.stderr)
+    with pytest.raises(type(stream_error)):
+        term.step('fail', 'result', stream=BrokenStream(stream_error))
 
 
 def test_rich_imports_are_confined_to_terminal_facade():

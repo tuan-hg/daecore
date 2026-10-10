@@ -25,7 +25,6 @@ from daecore.lifecycle_gate import (
     MaintenanceDecision,
     read_lifecycle_decision,
 )
-from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import maintenance_refusal
 
 
@@ -454,12 +453,8 @@ def render_daemon_spawn_refusal(
     message = json.dumps(payload, sort_keys=True)
     # Suspending or resuming a live terminal can write too; contain the whole
     # diagnostic, so a closed stream never replaces the spawn refusal.
-    with suppress(OSError, ValueError):
-        with term.suspend_live_output(stream=target):
-            if stream is None:
-                stderr_note(message)
-            else:
-                print(message, file=target)
+    with suppress(OSError, ValueError), term.suspend_live_output(stream=target):
+        print(message, file=target)
 
 
 __all__ = [

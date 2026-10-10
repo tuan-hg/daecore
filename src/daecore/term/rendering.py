@@ -83,7 +83,7 @@ def _flush_terminal(stream) -> None:
     stream when its final flush raises ``EINVAL``.  A dead terminal cannot be
     repaired by the command, but it also must not turn completed product work
     into a false command failure.  Real storage errors such as a full output
-    file still propagate.
+    file still propagate here; ``_emit_text`` drops them only for stderr.
     """
     try:
         stream.flush()
@@ -104,21 +104,30 @@ def _align_right(left: str, right_part: str, stream) -> str:
 
 
 def _emit_text(stream, text: str) -> None:
-    """Write ordinary terminal output above whichever renderer owns the row."""
+    """Write ordinary terminal output above whichever renderer owns the row.
+
+    Stderr carries only diagnostics, so a closed, broken or full stderr loses
+    the text rather than failing the work that reported it. Other streams carry
+    results, and their errors propagate.
+    """
     from daecore.term.live_region import _active_live_renderer
 
-    renderer = _active_live_renderer(stream)
-    if renderer is not None:
-        from rich.text import Text
-
-        renderer.console.print(Text.from_ansi(text), end='', soft_wrap=True)
-        return
-    rail = _suspend_lifecycle_rail(stream)
     try:
-        stream.write(text)
-        _flush_terminal(stream)
-    finally:
-        _resume_lifecycle_rail(rail)
+        renderer = _active_live_renderer(stream)
+        if renderer is not None:
+            from rich.text import Text
+
+            renderer.console.print(Text.from_ansi(text), end='', soft_wrap=True)
+            return
+        rail = _suspend_lifecycle_rail(stream)
+        try:
+            stream.write(text)
+            _flush_terminal(stream)
+        finally:
+            _resume_lifecycle_rail(rail)
+    except (OSError, ValueError):
+        if stream is not sys.stderr:
+            raise
 
 
 def emit_line(text: str, *, stream=None) -> None:

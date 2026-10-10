@@ -17,7 +17,6 @@ from __future__ import annotations
 import copy
 import hashlib as _hashlib
 import json as _json
-import sys as _sys
 import threading as _threading
 import time as _time
 from dataclasses import asdict, dataclass
@@ -71,6 +70,7 @@ from daecore.inference.sessions.accelerator_worker import (
 from daecore.inference.sessions.locked_session import LockedSession
 from daecore.model_ids import RERANKER_MODEL_ID
 from daecore.observability import profile_io as _profile_io
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.work import replace_file
 
 
@@ -88,7 +88,7 @@ def _emit_init(stage: str, dt_ms: float | None = None) -> None:
         line = f"daecore profile: rerank_init.{stage} {dt_ms:.1f}ms"
     _profile_io.profile_write(line)
     if bool(envconf.get("DAECORE_PROFILE_WARMUP")):
-        print(line, file=_sys.stderr)
+        stderr_note(line)
 
 
 class RerankerProviderUnavailable(RuntimeError):
