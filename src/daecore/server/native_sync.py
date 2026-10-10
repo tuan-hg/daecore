@@ -112,6 +112,7 @@ class NativeSync:
 
         duration_ms = int((time.perf_counter() - t0) * 1000)
         watch_events.append_reindex_event(watch_events._native_sync_event(report, str(abs_path), duration_ms))
+        self._record_scan(source_group)
         # The judged files include an observed deletion, which the refreshed
         # file lists no longer hold.
         self._record_skips(report.skipped, {
@@ -124,6 +125,25 @@ class NativeSync:
         }, order)
         # A size refusal is permanent until the file changes; retrying cannot help.
         return not (report.errors or report.transient_unavailable_sources)
+
+
+    def _record_scan(self, sources) -> None:
+        """Save what a pass found on re-reading whole consented sources.
+
+        Status reads the saved discovery record, so without this a scan result
+        changed by an update or a repaired file would wait for the daily pass.
+        """
+        try:
+            from daecore.daemon.quiescence import background_mutation_unit
+            from daecore.sync.discovery import persist_native_discovery
+
+            with background_mutation_unit(
+                'native-memory-sync', trace_routine_lifecycle=False,
+            ) as admitted:
+                if admitted:
+                    persist_native_discovery(sources, complete_scan=False)
+        except Exception as exc:  # noqa: BLE001 - the next pass saves it again
+            stderr_note(f'daecore: native discovery record not updated ({exc})')
 
 
     @contextmanager
@@ -253,6 +273,8 @@ class NativeSync:
                 # With no source inventory there is nothing to judge; the pass failed.
                 return False
         synchronized = self.sync_sources(config, sources, startup=startup)
+        if startup:
+            self._record_scan(sources)
         return synchronized and (startup or full_discovery_completed)
 
 

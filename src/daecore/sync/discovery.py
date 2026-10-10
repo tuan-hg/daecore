@@ -318,9 +318,15 @@ def _project_discovery_rows(
                 if root_key(path) not in current_keys
             }
             merged_segments.update(current_segments)
-            all_observed = {
-                root_key(path) for path in merged_segments
-            } == current_keys
+            # Every consented path counts, including one a full scan found missing.
+            consented_keys = (
+                {root_key(path) for path in persisted_segments}
+                if isinstance(persisted_segments, dict)
+                else set()
+            )
+            all_observed = (
+                {root_key(path) for path in merged_segments} | consented_keys
+            ) <= current_keys
             row = replace(
                 row,
                 paths=tuple(sorted(merged_segments)),
@@ -328,7 +334,8 @@ def _project_discovery_rows(
                 workspace_id=row.workspace_id or prior.workspace_id,
                 file_count=row.file_count if all_observed else None,
                 readable=row.readable or prior.readable,
-                scan_complete=row.scan_complete and prior.scan_complete,
+                # A scan that re-read every path of the source judges it whole.
+                scan_complete=row.scan_complete and (all_observed or prior.scan_complete),
             )
         if prior is not None and replace(row, discovered_at=prior.discovered_at) == prior:
             row = replace(row, discovered_at=prior.discovered_at)

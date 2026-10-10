@@ -245,6 +245,76 @@ def test_partial_discovery_replaces_a_case_only_path_alias(
     assert rows[0].segments == ((path.swapcase(), ''),)
 
 
+@pytest.mark.parametrize('was_complete', [False, True])
+def test_a_partial_scan_of_every_source_path_judges_its_completeness(
+    tmp_path, monkeypatch, was_complete,
+):
+    from daecore.sync.discovery import persist_native_discovery, read_native_discovery
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    source = SimpleNamespace(
+        kind='codex', consent_key='imported:codex', workspace_id=None,
+        path=tmp_path / 'codex' / 'memories', files=(), readable=True,
+        scan_complete=was_complete, segment_key='',
+    )
+    persist_native_discovery([source], complete_scan=True)
+
+    rescanned = SimpleNamespace(**{**vars(source), 'scan_complete': not was_complete})
+    persist_native_discovery([rescanned], complete_scan=False)
+
+    assert read_native_discovery()[0].scan_complete is (not was_complete)
+
+
+@pytest.mark.parametrize('kind', ['codex', 'claude-code'])
+def test_a_partial_scan_keeps_a_missing_consented_path_incomplete(tmp_path, monkeypatch, kind):
+    from daecore.memory.consent import record_import_complete
+    from daecore.sync.consent import grant_install_sources, plan_connect
+    from daecore.sync.discovery import persist_native_discovery, read_native_discovery
+    from tests.cli.test_sync_consent import _wire_home
+
+    _wire_home(tmp_path, monkeypatch)
+    sources = []
+    for name in ('present', 'missing'):
+        (tmp_path / name).mkdir()
+        sources.append(SimpleNamespace(
+            kind=kind, consent_key='imported:codex' if kind == 'codex' else 'imported:claude-code:workspace',
+            workspace_id=None if kind == 'codex' else 'ws-test',
+            path=tmp_path / name, files=(), segment_key=name, readable=True, scan_complete=True,
+        ))
+    grant_install_sources(sources)
+    assert record_import_complete(sources, imported_count=0)
+    persist_native_discovery(sources, complete_scan=True)
+    source_ref = read_native_discovery()[0].source_ref
+    sources[1].path.rmdir()
+    persist_native_discovery(sources[:1], complete_scan=True)
+    assert read_native_discovery()[0].scan_complete is False
+
+    # A watcher pass that rescans only the surviving path proves nothing about the missing one.
+    persist_native_discovery(sources[:1], complete_scan=False)
+
+    assert read_native_discovery()[0].scan_complete is False
+    assert plan_connect(source_ref).already_current is False
+
+
+def test_a_partial_scan_of_some_paths_keeps_an_unseen_incomplete_path(tmp_path, monkeypatch):
+    from daecore.sync.discovery import persist_native_discovery, read_native_discovery
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    first, second = (
+        SimpleNamespace(
+            kind='codex', consent_key='imported:codex', workspace_id=None,
+            path=tmp_path / name, files=(), readable=True,
+            scan_complete=complete, segment_key=name,
+        )
+        for name, complete in (('first', False), ('second', True))
+    )
+    persist_native_discovery([first, second], complete_scan=True)
+
+    persist_native_discovery([second], complete_scan=False)
+
+    assert read_native_discovery()[0].scan_complete is False
+
+
 @pytest.mark.parametrize(
     ('field', 'value', 'message'),
     [

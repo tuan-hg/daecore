@@ -444,6 +444,29 @@ def test_a_slow_file_check_never_holds_up_the_refusal_status(tmp_path, monkeypat
     assert sync.skipped_items() == [str(refused[0])]
 
 
+@pytest.mark.parametrize('pass_kind', ['startup', 'watcher'])
+def test_a_pass_that_reads_a_whole_source_saves_what_it_found(tmp_path, monkeypatch, pass_kind):
+    from daecore.daemon import sync_policy
+    from daecore.sync import discovery
+
+    notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+    source = sources[0]
+    # An earlier runtime judged this source incomplete; this one reads it whole.
+    discovery.persist_native_discovery([dataclasses.replace(source, scan_complete=False)], complete_scan=True)
+    monkeypatch.setattr(native_import, 'import_native_memory_sources',
+                        lambda *_a, **_kw: native_import.NativeImportReport())
+    monkeypatch.setattr(native_import, 'refresh_consented_native_memory_sources',
+                        lambda: [native_import.refresh_native_memory_source(source)])
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+
+    if pass_kind == 'startup':
+        assert sync.synchronize(object(), startup=True) is True
+    else:
+        assert sync.apply_event(notes[0], [source]) is True
+
+    assert discovery.read_native_discovery()[0].scan_complete is True
+
+
 def test_a_readable_source_deletion_carries_only_the_observed_removed_path(native_events, monkeypatch):
     harness, sources = native_events
     path = native_file(sources[0])
