@@ -178,6 +178,49 @@ def test_a_stopped_native_observer_whose_cleanup_failed_starts_again(native_even
     assert harness.serving.watchers.snapshot()['native_memory']['state'] == 'active'
 
 
+def test_a_native_start_that_keeps_failing_is_recorded_once_until_it_runs(watched_corpus, monkeypatch):
+    from watchdog.observers.polling import PollingObserver
+
+    from daecore.sync.consent import grant_install_sources
+
+    harness = watched_corpus
+    root = harness.root / 'docs' / 'native-a'
+    root.mkdir()
+    grant_install_sources(
+        [native_import.NativeMemorySource(SOURCE_CLAUDE, root, (), f'imported:{SOURCE_CLAUDE}:test', workspace_id='ws-test')],
+        names={'ws-test': 'test'},
+    )
+    original_start = PollingObserver.start
+    failing = True
+
+    def start(observer):
+        if failing:
+            raise OSError('watch limit reached')
+        original_start(observer)
+
+    monkeypatch.setattr(PollingObserver, 'start', start)
+
+    def limit_failures():
+        return [row for row in harness.receipts('native_watcher_failed') if row['error'] == 'watch limit reached']
+
+    watcher = harness.serving.watchers
+    for _ in range(3):
+        # The daemon's one-second maintenance tick retries the start each time.
+        watcher.reconcile_native_coverage()
+    assert len(limit_failures()) == 1
+    failing = False
+    wait_for(lambda: watcher.reconcile_native_coverage() or harness.receipts('native_watcher_started'))
+    # Once it ran, the same failure is news again.
+    failing = True
+    native = harness.observers[-1]
+    native.stopped_event.set()
+    native.event_queue.put_nowait(native.stop_event)
+    native.join(timeout=1)
+    wait_for(lambda: watcher.reconcile_native_coverage() or len(limit_failures()) == 2, timeout=8)
+    failing = False
+    wait_for(lambda: watcher.reconcile_native_coverage() or len(harness.receipts('native_watcher_started')) == 2)
+
+
 def test_each_native_attempt_reads_its_source_files_again(native_events, monkeypatch):
     harness, sources = native_events
     kept, deleted = (native_file(sources[0], name) for name in ('feedback_a.md', 'feedback_b.md'))

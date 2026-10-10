@@ -60,6 +60,10 @@ class WatcherService:
         self._native_watcher_requested_watch_count: int = 0
         # When a stopped native observer whose cleanup failed may be retired again.
         self._native_retire_after = 0.0
+        # Native failures recorded since coverage was last whole. The one-second
+        # tick retries a failing start or watch, and each records once.
+        self._native_failures: set[str] = set()
+        self._native_failures_lock = threading.Lock()
         self._lifecycle_stopping: threading.Event = threading.Event()
         # A full native-memory sync covers every scope a failure blocked.
         self._native_sync = NativeSync(
@@ -875,7 +879,7 @@ class WatcherService:
         try:
             specs = self._resolve_native_watch_specs(config)
         except Exception as exc:  # noqa: BLE001 - keep existing coverage alive
-            watch_events._append_native_watcher_failed(str(exc))
+            self._native_failed(str(exc))
             return
         from daecore.workspace.identity import root_key
 
@@ -891,9 +895,7 @@ class WatcherService:
             try:
                 observer.unschedule(watches[key])
             except Exception as exc:  # noqa: BLE001 - keep the still-live watch visible
-                watch_events._append_native_watcher_failed(
-                    f'cannot stop obsolete native-memory watch {key}: {exc}'
-                )
+                self._native_failed(f'cannot stop obsolete native-memory watch {key}: {exc}')
             else:
                 del watches[key]
         for path, recursive in specs:
@@ -903,10 +905,25 @@ class WatcherService:
             try:
                 watch = observer.schedule(handler, str(path), recursive=recursive)
             except Exception as exc:  # noqa: BLE001 - one source cannot stop others
-                watch_events._append_native_watcher_failed(f'cannot watch {path}: {exc}')
+                self._native_failed(f'cannot watch {path}: {exc}')
             else:
                 watches[key] = watch
         self._native_watcher_watch_count = len(desired & set(watches))
+        if set(watches) == desired:
+            self._native_failures_cleared()
+
+
+    def _native_failed(self, error: str) -> None:
+        """Record a native-observer failure once until native coverage is whole again."""
+        with self._native_failures_lock:
+            if error in self._native_failures:
+                return
+            self._native_failures.add(error)
+        watch_events._append_native_watcher_failed(error)
+
+    def _native_failures_cleared(self) -> None:
+        with self._native_failures_lock:
+            self._native_failures.clear()
 
 
     def _retire_stopped_native_observer(self) -> bool:
@@ -1044,9 +1061,7 @@ class WatcherService:
                 observer = Observer()
                 handler = self._make_native_watcher_handler()
             except Exception as exc:  # noqa: BLE001 - periodic reconciliation remains alive
-                watch_events._append_native_watcher_failed(
-                    f'native watcher could not be constructed: {exc}'
-                )
+                self._native_failed(f'native watcher could not be constructed: {exc}')
                 return
             from daecore.workspace.identity import root_key
 
@@ -1058,13 +1073,13 @@ class WatcherService:
                     continue
                 scheduled[root_key(path)] = watch
             if not scheduled:
-                watch_events._append_native_watcher_failed('every native-memory watch failed to schedule')
+                self._native_failed('every native-memory watch failed to schedule')
                 return
             self._native_watcher_observer = observer
             try:
                 observer.start()
             except Exception as exc:  # noqa: BLE001 - a failed start is reported and cleaned up
-                watch_events._append_native_watcher_failed(str(exc))
+                self._native_failed(str(exc))
                 self._cleanup_failed_start('native', observer)
                 return
             if self._lifecycle_stopping.is_set():
@@ -1304,7 +1319,7 @@ class WatcherService:
                 return
         if self._lifecycle_stopping.is_set():
             return
-        watch_events._append_native_watcher_failed('observer thread terminated')
+        self._native_failed('observer thread terminated')
         with self._native_watcher_started_lock:
             self._native_watcher_started = False
             self._cleanup_failed_start('native', observer)
@@ -1348,7 +1363,7 @@ class WatcherService:
         try:
             self._retire_observer(lane, observer, timeout=2.0)
         except Exception as exc:  # noqa: BLE001 - reported; ownership stays for the next close
-            report = watch_events._append_watcher_failed if lane == 'corpus' else watch_events._append_native_watcher_failed
+            report = watch_events._append_watcher_failed if lane == 'corpus' else self._native_failed
             report(f'observer cleanup incomplete: {type(exc).__name__}: {exc}')
 
     def close(self, *, timeout: float = 10.0) -> None:
