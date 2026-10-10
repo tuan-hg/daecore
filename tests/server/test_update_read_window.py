@@ -74,10 +74,28 @@ def window(canonical_store_authority, request, monkeypatch):
     monkeypatch.setattr(identity, 'credential_header', lambda *_args, **_kwargs:
                         ticket_header(registry, 'fixture-secret'))
     app = wrap_http_app(Starlette())
+    stopped = []
+    if scenario == 'retained':
+        from daecore import lifecycle_gate
 
-    async def post(payload, headers=None):
+        monkeypatch.setattr(identity, 'tcp_alive', lambda *_args: not stopped)
+        monkeypatch.setattr(process_control, 'daemon_health', lambda *_a, **_k: {'version': 'test', 'pid': 101, 'drain': {}})
+        monkeypatch.setattr(process_control, 'owned_daemon_pid', lambda *_a, **_k: 101)
+        original_identity = lifecycle_gate.process_start_identity
+        monkeypatch.setattr(lifecycle_gate, 'process_start_identity',
+                            lambda pid: 'retained-fixture' if pid == 101 else original_identity(pid))
+
+        def terminate(pid):
+            assert world.serving._frozen_reads is None
+            stopped.append(pid)
+            return True
+
+        monkeypatch.setattr(process_control, 'terminate', terminate)
+        monkeypatch.setattr(process_control, 'wait_for_endpoint_down', lambda *_a, **_k: True)
+
+    async def post(payload, headers=None, route=protocol.UPDATE_WINDOW_ROUTE):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            return await client.post(protocol.UPDATE_WINDOW_ROUTE, json=payload,
+            return await client.post(route, json=payload,
                                      headers=headers or ticket_header(registry, 'fixture-secret'))
 
     calls = []
@@ -86,7 +104,9 @@ def window(canonical_store_authority, request, monkeypatch):
     def send(request, *, timeout):
         payload = json.loads(request.data)
         calls.append(payload)
-        response = asyncio.run(post(payload, dict(request.header_items())))
+        from urllib.parse import urlparse
+
+        response = asyncio.run(post(payload, dict(request.header_items()), urlparse(request.full_url).path))
         body = response.json()
         if intercept[0] is not None:
             body = intercept[0](payload, body)
@@ -105,8 +125,8 @@ def window(canonical_store_authority, request, monkeypatch):
             {'intent_hash': intent.intent_hash, 'correlation_id': intent.correlation_id},
             timeout_sec=timeout_sec)
         assert status == 200 and body['quiesced']
-        # No process is launched or stopped: only the real admission and drain
-        # owners run. The normal updater does not select the new handshake yet.
+        # This branch exercises the handshake independently of process control.
+        # The retained scenario uses the real entry and authenticated routes.
         return fence.DaemonStopResult(False, 'in-process serving fixture')
 
     monkeypatch.setattr(fence, 'quiesce_and_stop_daemon', quiesce)
@@ -119,7 +139,8 @@ def window(canonical_store_authority, request, monkeypatch):
     with operation_scope(operation_type, initiator=Initiator.INTERNAL) as operation:
         owner = fence.enter_offline_maintenance(
             owner_config, operation_context=operation,
-            operation_journal_kind='runtime-update-v1', operation_journal_id='fixture-update')
+            operation_journal_kind='runtime-update-v1', operation_journal_id='fixture-update',
+            update_read_measurement=(events, result) if scenario == 'retained' else None)
         payload = dict(version=protocol.UPDATE_WINDOW_VERSION, action='open',
                        operation_id=owner.manifest.operation_id, manifest_hash=owner.manifest.manifest_hash,
                        intent_hash=owner.intent.intent_hash, correlation_id=owner.intent.correlation_id,
@@ -127,7 +148,7 @@ def window(canonical_store_authority, request, monkeypatch):
                        sources=maintenance_identity.frozen_read_sources(owner_config))
         try:
             yield SimpleNamespace(world=world, owner=owner, calls=calls, intercept=intercept,
-                                  post=post, payload=payload, events=events, result=result)
+                                  post=post, payload=payload, events=events, result=result, stopped=stopped)
         finally:
             world.serving.update_window.handle(dict(payload, action='close'), view_factory=FrozenReads, timeout_sec=3)
             if operation.offline_ready and owner.lease.read_decision().active:
@@ -139,6 +160,49 @@ def window(canonical_store_authority, request, monkeypatch):
 def open_window(window, **kwargs):
     return window.owner.open_read_window('127.0.0.1', 12348, events=window.events,
                                         result=window.result, timeout_sec=1, **kwargs)
+
+
+@pytest.mark.parametrize('window', ['retained'], indirect=True)
+def test_normal_entry_retains_reads_then_stops_the_exact_daemon_before_cutover(window):
+    assert window.owner._daemon_lock is None
+    assert window.stopped == []
+    view = window.world.serving.update_window.view()
+    assert internal_packet(view.call('inspect', id=window.world.record.id))['ok']
+    window.owner.mark_cutover()
+    assert window.owner.manifest.phase is MaintenancePhase.CUTOVER
+    assert window.stopped == [101]
+    assert window.owner._daemon_lock is not None
+    with pytest.raises(MCPError, match='updating'):
+        view.call('health')
+
+
+@pytest.mark.parametrize('window', ['retained'], indirect=True)
+def test_lost_close_acknowledgement_prevents_stop_and_cutover_until_retried(window):
+    def lost_close(payload, body):
+        if payload.get('action') == 'close':
+            raise TimeoutError('close acknowledgement lost')
+        return body
+
+    window.intercept[0] = lost_close
+    with pytest.raises(TimeoutError, match='acknowledgement lost'):
+        window.owner.mark_cutover()
+    assert window.stopped == []
+    assert window.owner.manifest.phase is MaintenancePhase.FENCED
+    window.intercept[0] = None
+    window.owner.mark_cutover()
+    assert window.stopped == [101]
+    assert window.owner.manifest.phase is MaintenancePhase.CUTOVER
+
+
+def test_recovery_closes_a_quiesced_daemon_even_before_the_open_handshake(window):
+    assert window.world.serving.update_window.view() is None
+    body, status = maintenance.quiesce_for_maintenance({
+        'intent_hash': window.owner.intent.intent_hash,
+        'correlation_id': window.owner.intent.correlation_id}, timeout_sec=1)
+    assert status == 200 and body['quiesced'], body
+    # A request delayed behind recovery must not create a new snapshot.
+    assert open_window(window) is None
+    assert window.world.serving.update_window.view() is None
 
 
 def test_handshake_binds_the_fenced_snapshot_and_retains_real_reads(window):
@@ -154,6 +218,129 @@ def test_handshake_binds_the_fenced_snapshot_and_retains_real_reads(window):
     window.owner.close_read_window()
     with pytest.raises(MCPError, match='updating'):
         view.call('health')
+
+
+def mcp_request(request_id, method, params):
+    """A sessionless client request, independent of the relay implementation."""
+    frame = {'jsonrpc': '2.0', 'id': request_id, 'method': method, 'params': {**params, '_meta': {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientInfo': {'name': 'test-client', 'version': '1'},
+        'io.modelcontextprotocol/clientCapabilities': {},
+    }}}
+    headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
+               'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': method}
+    if 'name' in params:
+        headers['Mcp-Name'] = params['name']
+    elif 'uri' in params:
+        headers['Mcp-Name'] = params['uri']
+    return frame, headers
+
+
+def test_http_routes_only_the_approved_reads_through_the_frozen_view(window, monkeypatch):
+    from daecore.observability import rolling
+    from daecore.server import application
+    from daecore.server.attachments import attachment_registry
+    from tests.server.test_frozen_reads import arguments
+
+    assert open_window(window)['state'] == 'open'
+    app = application.mcp.streamable_http_app()
+    before = (window.world.store.backend.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
+    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
+    monkeypatch.setenv('DAECORE_PROFILE_RECALL', '1')
+
+    async def call(client, method, params):
+        frame, headers = mcp_request(1, method, params)
+        response = await client.post('/mcp', json=frame, headers={
+            **headers, **ticket_header(attachment_registry(), 'fixture-secret')})
+        assert response.status_code == 200, response.text
+        if 'text/event-stream' in response.headers['content-type']:
+            frames = [json.loads(line.removeprefix('data:')) for line in response.text.splitlines()
+                      if line.startswith('data:')]
+            return next(row for row in frames if row.get('id') == 1)
+        return response.json()
+
+    async def exercise():
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1:7424'
+        ) as client:
+            answer = await call(client, 'tools/call', {'name': 'inspect', 'arguments': {
+                'id': window.world.record.id, 'workspaces': 'all'}})
+            packet = json.loads(answer['result']['content'][0]['text'])
+            assert not answer['result'].get('isError'), answer
+            assert packet['content'] == window.world.record.content
+            assert window.world.record.id.startswith(packet['id'])
+            for name in ('recall', 'browse', 'timeline', 'health'):
+                answer = await call(client, 'tools/call', {'name': name, 'arguments': arguments(window.world, name)})
+                assert 'error' not in answer and not answer['result'].get('isError'), answer
+                if name == 'recall':
+                    assert 'Rebuild the cache nightly.' in answer['result']['content'][0]['text']
+            for name in ('remember', 'fetch_stats', 'not_a_tool'):
+                refused = await call(client, 'tools/call', {'name': name, 'arguments': {}})
+                assert refused['error'] == protocol.update_window_refusal(5), refused
+            refused = await call(client, 'resources/read', {'uri': 'daecore://capabilities'})
+            assert refused['error'] == protocol.update_window_refusal(5)
+            assert 'result' in await call(client, 'server/discover', {})
+            attach = await client.post(protocol.ATTACH_ROUTE_ACQUIRE, json={'kind': 'conversation'},
+                                       headers=ticket_header(attachment_registry(), 'fixture-secret'))
+            assert attach.status_code == 503 and 'attachment_id' not in attach.json()
+            assert protocol.supports_update_window(attach.json()['capabilities'])
+
+    asyncio.run(exercise())
+    assert drain.get_controller().state is drain.DrainState.DRAINED
+    assert before == (window.world.store.backend.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
+
+
+def test_close_waits_for_the_actual_http_reply_to_finish(window):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.server import application
+    from daecore.server.attachments import attachment_registry
+
+    assert open_window(window)['state'] == 'open'
+    app = application.mcp.streamable_http_app()
+    entered, release = threading.Event(), threading.Event()
+    messages = []
+
+    async def drive():
+        frame, client_headers = mcp_request(7, 'tools/call', {
+            'name': 'inspect', 'arguments': {'id': window.world.record.id}})
+        raw, sent = json.dumps(frame).encode(), False
+
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {'type': 'http.request', 'body': raw, 'more_body': False}
+            await asyncio.Event().wait()
+
+        async def send(message):
+            if message['type'] == 'http.response.body' and message.get('body'):
+                entered.set()
+                assert await asyncio.to_thread(release.wait, 5)
+            messages.append(message)
+
+        headers = {**client_headers, **ticket_header(attachment_registry(), 'fixture-secret'),
+                   'Host': '127.0.0.1:7424', 'Content-Length': str(len(raw))}
+        scope = {'type': 'http', 'http_version': '1.1', 'method': 'POST', 'path': '/mcp',
+                 'raw_path': b'/mcp', 'query_string': b'', 'scheme': 'http', 'root_path': '',
+                 'server': ('127.0.0.1', 7424), 'client': ('127.0.0.1', 1234),
+                 'headers': [(k.lower().encode(), v.encode()) for k, v in headers.items()]}
+        async with app.router.lifespan_context(app):
+            await app(scope, receive, send)
+
+    with ThreadPoolExecutor(1) as callers:
+        running = callers.submit(asyncio.run, drive())
+        try:
+            assert entered.wait(3)
+            with pytest.raises(fence.MaintenanceFenceError, match='did not acknowledge'):
+                window.owner.close_read_window(timeout_sec=.05)
+            assert window.owner._read_window is not None
+        finally:
+            release.set()
+        running.result(timeout=4)
+    window.owner.close_read_window(timeout_sec=1)
+    assert window.owner._read_window is None
+    assert messages[-1]['type'] == 'http.response.body' and not messages[-1].get('more_body')
 
 
 @pytest.mark.parametrize('already_open', [False, True])
@@ -298,7 +485,7 @@ def test_closure_ack_waits_for_the_actual_reader_and_blocks_cutover(window):
 
     def reader():
         try:
-            view.run('browse', body)
+            view.submit('browse', body).result()
         except RuntimeError as exc:
             results.append(str(exc))
 
@@ -453,7 +640,7 @@ def test_each_reply_rechecks_ownership_even_if_the_idle_watcher_is_delayed(windo
     assert open_window(window)['state'] == 'open'
     view = window.world.serving.update_window.view()
     with pytest.raises(FrozenReadRefused, match='updating') as refused:
-        view.run('browse', lambda: window.owner.lease.release())
+        view.submit('browse', lambda: window.owner.lease.release()).result()
     assert refused.value.error == protocol.update_window_refusal(5)
     with pytest.raises(FrozenReadRefused, match='updating'):
         window.world.serving.update_window.view()

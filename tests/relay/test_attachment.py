@@ -220,7 +220,7 @@ def test_conversation_attachment_survives_an_expiry_beyond_float_range(monkeypat
 def test_conversation_attachment_reports_each_acquisition_and_renewal(monkeypatch):
     events: list[str] = []
     attachment = transport._ConversationAttachment(
-        "127.0.0.1", 7424, 1.0, on_attached=lambda: events.append("attached"),
+        "127.0.0.1", 7424, 1.0, on_available=lambda: events.append("attached"),
     )
     monkeypatch.setattr(
         identity,
@@ -245,6 +245,25 @@ def test_conversation_attachment_reports_each_acquisition_and_renewal(monkeypatc
     assert events[:6] == [
         "/attach", "attached", "/attach/renew", "attached", "/attach/renew", "attached",
     ]
+
+
+@pytest.mark.parametrize('version', [protocol.UPDATE_WINDOW_VERSION, True, 99, None])
+def test_frozen_availability_announces_tools_without_acquiring_a_lease(monkeypatch, version):
+    available, posts = [], []
+    attachment = transport._ConversationAttachment('127.0.0.1', 7424, 1,
+                                                    on_available=lambda: available.append(True))
+    monkeypatch.setattr(identity, 'attachment_credentials', lambda *_: ('127.0.0.1', 7424, TOKEN))
+
+    def refused(path, payload, timeout):
+        posts.append(path)
+        attachment._stop.set()
+        return 503, {'capabilities': {protocol.UPDATE_WINDOW_CAPABILITY: version}}
+
+    install_json_transport(monkeypatch, refused)
+    attachment._run()
+    assert available == ([True] if type(version) is int and version == protocol.UPDATE_WINDOW_VERSION else [])
+    assert posts == ['/attach']
+    assert attachment._lease is None
 
 
 def test_a_later_disable_releases_the_conversation_lease(monkeypatch):

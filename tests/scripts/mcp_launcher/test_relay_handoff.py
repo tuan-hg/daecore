@@ -228,3 +228,34 @@ def test_proxy_failure_exits_before_a_full_stderr_pipe_is_drained(monkeypatch, t
             with pytest.raises(SystemExit) as caught:
                 future.result(timeout=1)
             assert caught.value.code == 2
+
+
+@pytest.mark.parametrize('mode', ['auto', 'force', 'off'])
+def test_console_launcher_uses_the_same_update_relay_except_for_explicit_in_process_mode(
+    monkeypatch, tmp_path, mode,
+):
+    from daecore.relay_support import startup
+
+    launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.setenv('DAECORE_DAEMON_MODE', mode)
+    monkeypatch.setattr(launcher, '_update_in_progress', lambda: True)
+    monkeypatch.setattr(startup, 'update_in_progress', lambda _home: True)
+    monkeypatch.setattr(startup, 'native_lifecycle_state', lambda: 'enabled')
+    monkeypatch.setenv('DAECORE_DAEMON_URL', URL)
+    recorder = _install(monkeypatch, _RelayRecorder())
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('update attempted to spawn or start an in-process server')
+
+    monkeypatch.setattr(control, 'spawn_and_wait', forbidden)
+    monkeypatch.setattr(startup, 'maybe_spawn_daemon', forbidden)
+    monkeypatch.setattr(launcher, '_run_in_process_stdio', forbidden)
+    if mode == 'off':
+        with pytest.raises(SystemExit) as caught:
+            launcher.main()
+        assert caught.value.code == 2
+        assert recorder.run_kwargs is None
+    else:
+        launcher.main()
+        assert recorder.run_kwargs['url'] == URL
+        assert recorder.run_kwargs['hold_conversation'] is True

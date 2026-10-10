@@ -109,6 +109,64 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
     assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
 
 
+@pytest.mark.parametrize('fault', [None, 'unfinished', 'receipt_changed', 'child_failed', 'missing_phase', 'duplicate_phase'])
+def test_read_window_measurement_requires_the_matching_successful_local_receipt(installation, fault, monkeypatch):
+    from daecore.daemon import fence
+
+    item = installation
+    transaction._execute(item.payload, item.directory)
+    result_path = item.directory / 'result.json'
+    receipt = json.loads(result_path.read_bytes())
+    # Feed the real reader a completed restart receipt. Process restart itself
+    # is exercised by the update/restart boundary tests, not this timing test.
+    receipt['daemon_restarted'] = True
+    transaction._write(result_path, receipt)
+    phases = ['fence_entry', 'fence_to_checkpoint_manifest', 'manifest_to_cutover',
+              'cutover_to_reopen', 'restart']
+    rows = [dict(kind='update.phase_duration', phase=phase, update_id=item.payload['id'], duration_ms=1000)
+            for phase in phases]
+    if fault == 'unfinished':
+        state = transaction._state(item.directory)
+        state['data_verified'] = False
+        transaction._write(item.directory / 'state.json', state)
+    elif fault == 'receipt_changed':
+        transaction._write(result_path, dict(receipt, request_sha256='0' * 64))
+    elif fault == 'child_failed':
+        transaction._write(item.directory / 'child-exit.json', {
+            'id': item.payload['id'], 'request_sha256': transaction._sha(item.payload), 'returncode': 1})
+    elif fault == 'missing_phase':
+        rows.pop()
+    elif fault == 'duplicate_phase':
+        rows.append(rows[0])
+    (item.home / 'daemon_events.jsonl').write_text('\n'.join(json.dumps(row) for row in rows) + '\n', encoding='utf-8')
+    request = SimpleNamespace(**{name: item.payload[name] for name in (
+        'candidate_version', 'predecessor_exe', 'requested_mode', 'requested_source',
+        'skip_models', 'restart_daemon', 'new_update_state',
+    )})
+    request.predecessor_exe = str(item.candidate / 'Scripts' / 'daecore.exe')
+    journal_id = transaction.prepare_request(request, item.candidate)
+    payload, directory = transaction._read_request(journal_id)
+    measurements = []
+
+    def observe_entry(*_args, **kwargs):
+        measurements.append(kwargs['update_read_measurement'])
+        raise RuntimeError('stop before the next maintenance entry')
+
+    monkeypatch.setattr(fence, 'enter_offline_maintenance', observe_entry)
+    with pytest.raises(RuntimeError, match='stop before the next maintenance entry'):
+        transaction._execute(payload, directory)
+    measured, = measurements
+    if fault is None:
+        events, previous = measured
+        assert previous == receipt
+        # The public update boundary also emits preparation events for this
+        # next update. Only the completed receipt supplies its timing sample.
+        assert [row for row in events if row.get('kind') == 'update.phase_duration'
+                and row.get('update_id') == receipt['id']] == rows
+    else:
+        assert measured is None
+
+
 @pytest.mark.parametrize('unowned_receipt', [False, True])
 def test_completed_results_keep_the_last_five_and_exclude_active_readers(installation, monkeypatch, unowned_receipt):
     from daecore.daemon.switching import update_lock_path

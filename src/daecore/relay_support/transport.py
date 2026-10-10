@@ -383,7 +383,8 @@ class _ConversationAttachment:
     A live stdio relay is a proved host-session boundary: stdin EOF is the
     detach signal, while process death is handled by the server-side TTL.  The
     worker never blocks MCP initialize and reacquires after a daemon restart.
-    ``on_attached`` runs after every acquisition and renewal.
+    ``on_available`` runs after acquisition or renewal, and when the daemon
+    refuses a lease but advertises its negotiated frozen reads.
     """
 
     def __init__(
@@ -393,13 +394,13 @@ class _ConversationAttachment:
         spawn_timeout: float,
         *,
         allow_spawn: bool = True,
-        on_attached=None,
+        on_available=None,
     ) -> None:
         self._host = host
         self._port = port
         self._spawn_timeout = spawn_timeout
         self._allow_spawn = bool(allow_spawn)
-        self._on_attached = on_attached
+        self._on_available = on_available
         self._spawn_budget_sec = max(
             0.0,
             _env_float("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", 30.0),
@@ -523,9 +524,9 @@ class _ConversationAttachment:
         ):
             self._report_spawn_give_up()
 
-    def _attached(self) -> None:
-        if self._on_attached is not None:
-            self._on_attached()
+    def _available(self) -> None:
+        if self._on_available is not None:
+            self._on_available()
 
     def _run(self) -> None:
         retry_delay = 0.5
@@ -557,6 +558,8 @@ class _ConversationAttachment:
                 continue
             attachment_id = payload.get("attachment_id")
             if status != 200 or not isinstance(attachment_id, str) or not attachment_id:
+                if status == 503 and protocol.supports_update_window(payload.get('capabilities')):
+                    self._available()
                 self._stop.wait(retry_delay)
                 retry_delay = min(5.0, retry_delay * 2.0)
                 continue
@@ -577,7 +580,7 @@ class _ConversationAttachment:
                     pass
                 return
             self._reset_spawn_budget()
-            self._attached()
+            self._available()
 
             expires = payload.get("expires_in_sec")
             try:
@@ -603,7 +606,7 @@ class _ConversationAttachment:
                     break
                 if renew_status != 200:
                     break
-                self._attached()
+                self._available()
                 try:
                     renew_after = max(
                         1.0,
@@ -2033,7 +2036,7 @@ def run_relay(
     attachment = (
         _ConversationAttachment(
             host, port, spawn_timeout, allow_spawn=allow_spawn,
-            on_attached=_announce_tools,
+            on_available=_announce_tools,
         )
         if hold_conversation
         else None
@@ -2245,8 +2248,7 @@ def main() -> None:
         )
     elif startup._update_in_progress():
         diagnostics.stderr_note(
-            "daecore relay: a daecore update is in progress; Daecore tools "
-            "appear after it completes.",
+            "daecore relay: Daecore is updating; some tools may be unavailable.",
             bounded=True,
         )
     elif not identity.tcp_alive(host, port):

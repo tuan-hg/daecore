@@ -100,7 +100,8 @@ def serving_daemon(tmp_path, monkeypatch):
         payload = json.loads(request.data)
         observed.requests.append((request.full_url, payload, request.get_header("Authorization"), timeout))
         field = "quiesced" if request.full_url.endswith("/quiesce") else "reopened"
-        body = io.BytesIO(json.dumps({field: True}).encode())
+        body = io.BytesIO(json.dumps({field: getattr(observed, field, True),
+                                     'capabilities': getattr(observed, 'capabilities', {})}).encode())
         body.status = 200
         return body
 
@@ -425,6 +426,83 @@ def test_safe_entry_failure_removes_provisional_barriers(
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None
     assert read_lifecycle_decision().active is False
+
+
+@pytest.mark.parametrize('reopened', [True, False])
+def test_retained_entry_failure_reopens_only_after_acknowledgement(
+    isolated_control, tmp_path, monkeypatch, serving_daemon, reopened,
+):
+    from daecore.relay_support import protocol
+
+    serving_daemon.capabilities = {protocol.UPDATE_WINDOW_CAPABILITY: protocol.UPDATE_WINDOW_VERSION}
+    serving_daemon.reopened = reopened
+
+    def failed_capture(_config):
+        raise OSError('capture failed before the frozen identity')
+
+    monkeypatch.setattr(fence_module, 'capture_installation_identity', failed_capture)
+    with operation_scope('daecore.internal.runtime.update', initiator=Initiator.INTERNAL) as operation:
+        with pytest.raises(MaintenanceFenceError, match='capture failed'):
+            enter_offline_maintenance(_config(tmp_path), operation_context=operation,
+                                      operation_journal_kind='runtime-update-v1', operation_journal_id=uuid4().hex,
+                                      update_read_measurement=([], {}))
+    assert [url.rsplit('/', 1)[-1] for url, *_ in serving_daemon.requests] == ['quiesce', 'reopen']
+    assert serving_daemon.terminated == []
+    assert (read_maintenance_intent() is None) is reopened
+    assert (read_maintenance_manifest() is None) is reopened
+    assert not read_lifecycle_decision().active
+
+
+def test_stopped_predecessor_keeps_lock_handoff_owed_until_rollback_can_acquire_it(
+    isolated_control, tmp_path, monkeypatch, serving_daemon,
+):
+    import urllib.request
+
+    from daecore.daemon.maintenance import identity
+    from daecore.paths import home
+    from daecore.relay_support import protocol
+
+    serving_daemon.capabilities = {protocol.UPDATE_WINDOW_CAPABILITY: protocol.UPDATE_WINDOW_VERSION}
+    monkeypatch.setattr(fence_module, 'capture_installation_identity', lambda _config: _identity())
+    monkeypatch.setattr(identity, 'frozen_read_sources', lambda _config: {
+        'index_generation': 7, 'config_signature': _identity().config_index_signature})
+    response = urllib.request.urlopen
+
+    def window_response(request, *, timeout):
+        if request.full_url.endswith(protocol.UPDATE_WINDOW_ROUTE):
+            payload = json.loads(request.data)
+            body = io.BytesIO(json.dumps({**payload, 'state': 'open' if payload['action'] == 'open' else 'closed',
+                'snapshot_sha256': installation_identity_sha256(_identity()),
+                'frozen_at': _identity().captured_at, 'forget_at': None}).encode())
+            body.status = 200
+            return body
+        return response(request, timeout=timeout)
+
+    monkeypatch.setattr(urllib.request, 'urlopen', window_response)
+    result = {'id': 'previous', 'status': 'committed', 'daemon_restarted': True}
+    timings = [{'kind': 'update.phase_duration', 'update_id': 'previous', 'duration_ms': 1000, 'phase': phase}
+               for phase in ('fence_entry', 'fence_to_checkpoint_manifest', 'manifest_to_cutover',
+                             'cutover_to_reopen', 'restart')]
+    with operation_scope('daecore.internal.runtime.update', initiator=Initiator.INTERNAL) as operation:
+        handle = enter_offline_maintenance(_config(tmp_path), operation_context=operation,
+            operation_journal_kind='runtime-update-v1', operation_journal_id=uuid4().hex,
+            update_read_measurement=(timings, result))
+        try:
+            assert serving_daemon.terminated == []
+            with daemon_locks.acquire_exclusive(home() / 'daemon.lock'):
+                with pytest.raises(daemon_locks.LockHeldError):
+                    handle.close_read_window()
+                with pytest.raises(daemon_locks.LockHeldError):
+                    handle.begin_rollback(reason='retry after cutover refusal')
+                assert handle.manifest.phase is MaintenancePhase.FENCED
+            handle.begin_rollback(reason='retry after lock release')
+            assert handle.manifest.phase is MaintenancePhase.ROLLBACK
+            assert serving_daemon.terminated == [101]
+            with pytest.raises(daemon_locks.LockHeldError):
+                with daemon_locks.acquire_exclusive(home() / 'daemon.lock'):
+                    pytest.fail('rollback proceeded without holding the daemon lock')
+        finally:
+            handle.defer_to_recovery()
 
 
 def test_unproven_daemon_identity_is_a_safe_entry_abort(

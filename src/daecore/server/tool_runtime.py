@@ -219,13 +219,13 @@ def run_mcp_tool(
 
     def _run_body() -> _T:
         # Admission, lazy imports and worker scheduling precede execution.
+        now = time.perf_counter()
+        if timeout_sec > 0 and now >= deadline_started + timeout_sec:
+            raise _timeout_error(tool_name, client_id, timeout_sec, (now - deadline_started) * 1000)
         execution_started_at.append(time.perf_counter())
         return fn()
 
     def _run_guarded() -> _T:
-        if frozen is not None:
-            return frozen.run(tool_name, _run_body, finalize=finalize,
-                              deadline=deadline_started + timeout_sec if timeout_sec > 0 else None)
         from daecore.inference.execution import inference_request
         from daecore.operations.contract import Initiator
         from daecore.operations.errors import OperationRefusedError
@@ -259,6 +259,8 @@ def run_mcp_tool(
     client_id = tool_audit.client_id(ctx)
     if timeout_sec <= 0:
         try:
+            if frozen is not None:
+                return frozen.submit(tool_name, _run_body, finalize=finalize).result()
             return _run_guarded()
         except Exception as exc:
             if isinstance(exc, MCPError):
@@ -291,11 +293,18 @@ def run_mcp_tool(
     )
     executor = None
     try:
-        executor = ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix=f'daecore-mcp-{_safe_thread_name(tool_name)}',
-        )
-        future = executor.submit(_run_guarded)
+        if frozen is not None:
+            # The snapshot worker owns its SQLite transactions. Waiting in an
+            # extra executor would hide queued work from cancellation and arm
+            # containment for a body that has not started.
+            future = frozen.submit(tool_name, _run_body, finalize=finalize,
+                                   deadline=deadline_started + timeout_sec)
+        else:
+            executor = ThreadPoolExecutor(
+                max_workers=1,
+                thread_name_prefix=f'daecore-mcp-{_safe_thread_name(tool_name)}',
+            )
+            future = executor.submit(_run_guarded)
     except BaseException:
         # Thread creation can fail under process resource exhaustion. The
         # slot was already reserved, so unwind it here or every later tool
@@ -311,7 +320,8 @@ def run_mcp_tool(
         finished = future in wait((future,), timeout=remaining_sec).done
         result = future.result() if finished else None
     except Exception as exc:
-        executor.shutdown(wait=False, cancel_futures=True)
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
         _release_slot_once_stopped(
             future, tool_name, client_id, execution_started_at,
             timeout_sec - (time.perf_counter() - deadline_started),
@@ -323,7 +333,8 @@ def run_mcp_tool(
             raise known_error from exc
         raise
     except BaseException:
-        executor.shutdown(wait=False, cancel_futures=True)
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
         _release_slot_once_stopped(
             future, tool_name, client_id, execution_started_at,
             timeout_sec - (time.perf_counter() - deadline_started),
@@ -348,7 +359,8 @@ def run_mcp_tool(
             hard_exit_after_sec=hard_exit_after_sec,
             active_timed_workers=_active_worker_count(),
         )
-        executor.shutdown(wait=False, cancel_futures=True)
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
         if cancelled_before_start:
             _release_worker_slot()
             raise _timeout_error(
@@ -357,7 +369,8 @@ def run_mcp_tool(
         _contain_running_body(future, tool_name, client_id, execution_started_at, hard_exit_after_sec)
         raise _timeout_error(tool_name, client_id, timeout_sec, elapsed_ms)
 
-    executor.shutdown(wait=False, cancel_futures=True)
+    if executor is not None:
+        executor.shutdown(wait=False, cancel_futures=True)
     _release_worker_slot()
     return result
 
@@ -512,76 +525,66 @@ def _contain_running_body(
     Completion is wired to the watchdog's cancel event before the watchdog starts, so a body that
     ends in between never triggers an exit.
     """
-    cancel = threading.Event()
-    _release_slot_when_done(future, tool_name, client_id, execution_started_at, hard_exit_cancel=cancel)
-    _schedule_timeout_hard_exit(tool_name, client_id, hard_exit_after_sec, cancel)
-
-
-def _release_slot_when_done(
-    future: Future,
-    tool_name: str,
-    client_id: str,
-    execution_started_at: list[float],
-    *,
-    hard_exit_cancel: threading.Event | None = None,
-) -> None:
     frozen = read_posture.active()
+    cancel = None
+    settled = False
 
     def _settle(_future: Future) -> None:
+        nonlocal settled
+
         # The waiting caller owns the body's outcome; this observes only its end.
-        if hard_exit_cancel is not None:
-            hard_exit_cancel.set()
+        if cancel is not None:
+            cancel.set()
+        # Failed callback registration can have registered or even run the
+        # callback already. Completion and setup failure share one release.
+        with _ACTIVE_LOCK:
+            if settled:
+                return
+            settled = True
+        _release_worker_slot()
         # The deadline can expire while admission is still running. Read
         # the worker's timestamp only after completion; capturing a value
         # at timeout would invent a start for a body that had not run yet.
         elapsed_ms = ((time.perf_counter() - execution_started_at[0]) * 1000
                       if execution_started_at else 0.0)
-        _release_worker_slot()
         if not frozen:
             tool_audit.emit_late_finish(tool_name, client_id, elapsed_ms)
 
-    # Future owns its completion notification already; a second waiter thread
-    # wastes the very thread resource this cleanup path is meant to protect.
-    future.add_done_callback(_settle)
-
-
-def _schedule_timeout_hard_exit(
-    tool_name: str,
-    client_id: str,
-    hard_exit_after_sec: float,
-    cancel: threading.Event,
-) -> None:
-    """Exit the daemon once the grace passes unless ``cancel``, set when the body ends, arrives first."""
-
-    frozen = read_posture.active()
+    def _exit_if_running() -> None:
+        if future.done():
+            _settle(future)
+            return
+        try:
+            if not frozen:
+                tool_audit.emit_timeout_hard_exit(tool_name, client_id, hard_exit_after_sec)
+        finally:
+            if future.done():
+                _settle(future)
+            else:
+                _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
 
     def _watchdog() -> None:
-        if cancel.wait(timeout=hard_exit_after_sec):
-            return
-        if not frozen:
-            tool_audit.emit_timeout_hard_exit(tool_name, client_id, hard_exit_after_sec)
-        _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
+        try:
+            if cancel.wait(timeout=hard_exit_after_sec):
+                return
+        except Exception:  # noqa: BLE001 - a failed wait still owes containment
+            pass
+        _exit_if_running()
 
-    watchdog = threading.Thread(
-        target=_watchdog,
-        name=f'daecore-timeout-hard-exit-{_safe_thread_name(tool_name)}',
-        daemon=True,
-    )
     try:
-        watchdog.start()
-    except RuntimeError:
-        # A running native worker is outside cancellation. If the containment
-        # watchdog cannot be created, failing open would leave the daemon
-        # running unbounded and the reserved worker slot occupied. Exit
-        # immediately unless the body has already ended, even inside a failed
-        # wait's deadline; tests replace `os._exit` so the caller can still
-        # observe and release the future.
-        if cancel.is_set():
-            return
-        tool_audit.emit_timeout_hard_exit(
-            tool_name, client_id, hard_exit_after_sec,
+        cancel = threading.Event()
+        # Future already owns completion; no second waiter thread is needed.
+        future.add_done_callback(_settle)
+        watchdog = threading.Thread(
+            target=_watchdog,
+            name=f'daecore-timeout-hard-exit-{_safe_thread_name(tool_name)}',
+            daemon=True,
         )
-        _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
+        watchdog.start()
+    except Exception:  # noqa: BLE001 - failed containment must not leave native work unbounded
+        # Allocation, callback registration and thread startup are one setup
+        # boundary. A body already ended can settle; a live body must exit.
+        _exit_if_running()
 
 
 def _hard_exit(code: int) -> None:

@@ -38,7 +38,7 @@ class ServingWork:
                 self._active_requests -= 1
                 self._workers_condition.notify_all()
 
-    def run_background(self, name: str, operation: Callable[[], None]) -> bool:
+    def run_background(self, name: str, operation: Callable[[], None], *, supervisor: bool = False) -> bool:
         """Start at most one worker per name and own it until it actually ends."""
         def run() -> None:
             try:
@@ -54,7 +54,7 @@ class ServingWork:
                 raise ServingClosed('the daemon is stopping; background work cannot start')
             if name in self._workers:
                 return False
-            self._workers[name] = worker
+            self._workers[name] = (worker, supervisor)
             try:
                 worker.start()
             except Exception:
@@ -91,13 +91,18 @@ class ServingWork:
         for executor in tuple(self._attachment_executors.values()):
             executor.shutdown(wait=False, cancel_futures=True)
 
-    def wait_idle(self, *, timeout):
+    def wait_idle(self, *, timeout, include_supervisors=True):
+        """Drain actual work; only a quiesced snapshot capture may retain supervisors."""
         deadline = time.monotonic() + max(0.0, timeout)
         with self._workers_condition:
-            while self._workers or self._active_requests:
+            def pending():
+                return [name for name, (_worker, supervisor) in self._workers.items()
+                        if include_supervisors or not supervisor]
+
+            while pending() or self._active_requests:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    names = ', '.join(sorted(self._workers))
+                    names = ', '.join(sorted(pending()))
                     raise TimeoutError(
                         f'serving shutdown still has {self._active_requests} request(s) and workers: {names or "none"}'
                     )

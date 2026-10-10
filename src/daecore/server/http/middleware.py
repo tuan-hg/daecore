@@ -1,16 +1,23 @@
 """The drain gate and the request span that closes only when a response completes."""
 from __future__ import annotations
 
+import asyncio
+
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
+from daecore import read_posture
 from daecore.daemon import drain
+from daecore.operations.frozen_read import FrozenReadRefused
 from daecore.relay_support.protocol import (
+    ATTACH_ROUTE_ACQUIRE,
     ATTACH_ROUTE_CHALLENGE,
     ATTACH_ROUTE_READY,
     DRAIN_REFUSAL_ERROR,
     HEALTH_ROUTE,
     MCP_ROUTE,
+    UPDATE_WINDOW_CAPABILITY,
+    UPDATE_WINDOW_VERSION,
 )
 from daecore.server import attachments as server_attachments
 
@@ -38,6 +45,30 @@ class DrainGateMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         maintenance = await self._maintenance_cache.get()
         if maintenance is not None or not controller.is_accepting_requests():
+            if path in {MCP_ROUTE, ATTACH_ROUTE_ACQUIRE} and request.method == 'POST':
+                from daecore.server.lifecycle import get_context
+
+                try:
+                    view = await asyncio.to_thread(get_context().update_window.view)
+                    if view is not None:
+                        if path == ATTACH_ROUTE_ACQUIRE:
+                            # Availability is observable without admitting a
+                            # conversation lease or extending daemon lifetime.
+                            return JSONResponse({**(maintenance or {}),
+                                'capabilities': {UPDATE_WINDOW_CAPABILITY: UPDATE_WINDOW_VERSION}}, status_code=503)
+                        view.begin_response()
+                        span = request.scope.get('daecore.request_span')
+                        if isinstance(span, dict):
+                            span['frozen'] = view
+                        try:
+                            with read_posture.bind(view):
+                                return await call_next(request)
+                        finally:
+                            if not isinstance(span, dict):
+                                view.end_response()
+                except FrozenReadRefused as exc:
+                    if path == MCP_ROUTE:
+                        return JSONResponse({'jsonrpc': '2.0', 'id': None, 'error': exc.error}, status_code=503)
             if maintenance is not None:
                 return JSONResponse(maintenance, status_code=503)
             return JSONResponse(
@@ -127,9 +158,13 @@ class RequestSpanASGI:
         response_status, content_type = 0, ''
 
         def _end_span():
-            if span['ended'] or not span['admitted']:
+            if span['ended']:
                 return
             span['ended'] = True
+            if 'frozen' in span:
+                span['frozen'].end_response()
+            if not span['admitted']:
+                return
             drain.get_controller().finish_request()
             registry = server_attachments.attachment_registry()
             if registry is not None:
@@ -137,6 +172,14 @@ class RequestSpanASGI:
 
         async def _send(message):
             nonlocal response_status, content_type
+            if 'frozen' in span:
+                if written is not None:
+                    written.close()
+                if message.get('type') == 'http.response.body' and message.get('body'):
+                    await asyncio.to_thread(span['frozen'].check_response)
+                    span['frozen'].admit('health')
+                elif message.get('type') == 'http.response.start':
+                    span['frozen'].admit('health')
             await send(message)
             if written is not None:
                 if message.get('type') == 'http.response.start':

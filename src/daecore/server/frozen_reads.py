@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import inspect as signatures
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
@@ -92,6 +93,8 @@ class FrozenReads:
         self._owner_check = owner_check
         self._stack = ExitStack()
         self._close_lock = threading.Lock()
+        self._responses = threading.Condition()
+        self._response_count = 0
         self._release = None
         self._forget_stop = threading.Event()
         self._forget_thread = None
@@ -126,6 +129,7 @@ class FrozenReads:
         if store is not None:
             reader = self._stack.enter_context(store.backend.query_snapshot(frozen=True))
             self._store = _SnapshotStore(reader)
+        self._erasure_floor = self._store.backend.erasure_generation_floor() if self._store is not None else 0
         if self._searcher is not None:
             self._stack.enter_context(self._searcher.read_snapshot(frozen=True))
             if self._store is not None:
@@ -224,10 +228,9 @@ class FrozenReads:
                 requests = unresolved_forget_requests(self._config)
                 if any(row.status == 'executing' or row.execute_after <= now for row in requests):
                     raise FrozenReadRefused(self.capability.retry_after_sec)
-                floor = self._store.backend.erasure_generation_floor() if self._store is not None else 0
-                erasure = erasure_admission(daecore_home_for(self._config), generation_floor=floor,
+                erasure = erasure_admission(daecore_home_for(self._config), generation_floor=self._erasure_floor,
                                            key_config=self._config)
-                if erasure.generation != floor:
+                if erasure.generation != self._erasure_floor:
                     raise FrozenReadRefused(self.capability.retry_after_sec)
                 if access_binding(_policy(load_registry_or_none(), consent_state())) != access_binding(
                         _policy(self.registry, self.consent)):
@@ -238,7 +241,8 @@ class FrozenReads:
             self._revoke()
             raise
 
-    def run(self, tool, operation, *, finalize=None, deadline=None):
+    def submit(self, tool, operation, *, finalize=None, deadline=None):
+        """Return the actual snapshot-worker future to the request's deadline owner."""
         self.admit(tool)
 
         def execute():
@@ -250,7 +254,7 @@ class FrozenReads:
                 self.check(tool)
                 return result
 
-        return self._submit(tool, execute).result()
+        return self._submit(tool, execute)
 
     def _submit(self, tool, operation):
         self.admit(tool)
@@ -289,7 +293,8 @@ class FrozenReads:
             self._forget_stop.wait(max(0.0, min(remaining, 0.25 if self._owner_check is not None else 60.0)))
 
     def _revoke(self):
-        self.capability.close()
+        with self._responses:
+            self.capability.close()
         self._forget_stop.set()
         with self._close_lock:
             if self._release is None:
@@ -298,17 +303,41 @@ class FrozenReads:
             return self._release
 
     def close(self, *, timeout=None):
+        deadline = time.monotonic() + timeout if timeout is not None else None
+
+        def remaining():
+            return max(0.0, deadline - time.monotonic()) if deadline is not None else None
+
         release = self._revoke()
         try:
-            release.result(timeout=timeout)
+            release.result(timeout=remaining())
+            with self._responses:
+                if not self._responses.wait_for(lambda: self._response_count == 0, timeout=remaining()):
+                    raise TimeoutError('the frozen responses have not finished')
         finally:
             if release.done():
                 self._executor.shutdown(wait=True)
                 thread = self._forget_thread
-                if thread is not None and thread.ident is not None and thread is not threading.current_thread():
-                    thread.join(timeout=timeout)
+                if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+                    thread.join(timeout=remaining())
                     if thread.is_alive():
                         raise TimeoutError('the frozen forget watcher has not stopped')
+
+    def begin_response(self):
+        """Own the HTTP reply until its last write or disconnect, including SDK work."""
+        with self._responses:
+            self.admit('health')
+            self._response_count += 1
+
+    def end_response(self):
+        with self._responses:
+            self._response_count -= 1
+            self._responses.notify_all()
+
+    def check_response(self):
+        """Recheck live privacy and ownership without touching the snapshot connection."""
+        self.check('health')
+        self.admit('health')
 
     def __enter__(self):
         return self

@@ -818,6 +818,63 @@ class _UnownedUpdateReceipt(RuntimeError):
     """A receipt contains files that this collector has no authority to remove."""
 
 
+def _completed_result(home, directory, observations):
+    """Validate one terminal receipt for retention and measured update reads."""
+    from daecore.work import WorkResult
+
+    try:
+        identity = _update_result_identity(home, directory)
+        records = {}
+        record_names = ['request.json', 'state.json', 'result.json']
+        if identity[-1] is not None:
+            record_names.append('child-exit.json')
+        for name in record_names:
+            path = directory / name
+            records[name] = json.loads(path.read_bytes())
+        request, result = records['request.json'], records['result.json']
+        state = records['state.json']
+        digest = state.pop('state_sha256', None)
+        if (set(request) != _REQUEST_KEYS or type(request['schema']) is not int or request['schema'] != PROTOCOL_VERSION
+            or request['id'] != directory.name or request['home'] != str(home.resolve())
+            or result.get('id') != directory.name or result.get('request_sha256') != _sha(request)
+            or type(state.get('schema')) is not int or state['schema'] != PROTOCOL_VERSION or digest != _sha(state)):
+            raise RuntimeError('update receipt does not match its request and state')
+        if result.get('status') != 'committed' or state.get('decided') is not True or state.get('data_verified') is not True or state.get('decision') != 'forward':
+            observations.append(WorkResult(directory, 'retained', 'failed or unfinished update evidence remains available'))
+            return None
+        if (set(result) - {'id', 'request_sha256', 'status', 'detail', 'daemon_restarted', 'completed_order'}
+                or not isinstance(result.get('detail'), str) or type(result.get('daemon_restarted')) is not bool):
+            raise RuntimeError('update result has an invalid terminal format')
+        child_exit = records.get('child-exit.json')
+        if 'child-exit.json' in records:
+            if (not isinstance(child_exit, dict) or set(child_exit) != {'id', 'request_sha256', 'returncode'}
+                    or child_exit['id'] != directory.name or child_exit['request_sha256'] != _sha(request)
+                    or type(child_exit['returncode']) is not int):
+                raise RuntimeError('update child exit does not match its request')
+            if child_exit['returncode'] != 0:
+                observations.append(WorkResult(directory, 'retained', 'the update process did not exit successfully'))
+                return None
+        notes = state.get('cleanup_notes', [])
+        if not isinstance(notes, list) or any(not isinstance(note, str) for note in notes):
+            raise RuntimeError('update cleanup notes are invalid')
+        # Older protocol-v1 receipts predate explicit ordering. A new
+        # receipt with an unavailable order is deliberately unranked.
+        order = result['completed_order'] if 'completed_order' in result else (directory / 'result.json').stat().st_mtime_ns
+        if order is None:
+            observations.append(WorkResult(directory, 'retained', 'completion order could not be established'))
+        elif type(order) is not int or not 0 <= order < 2**63 - 1:
+            raise RuntimeError('update completion order is invalid')
+        if _update_result_identity(home, directory) != identity:
+            raise RuntimeError('update receipt changed during inspection')
+        return order, directory, identity, result
+    except _UnownedUpdateReceipt as exc:
+        observations.append(WorkResult(directory, 'retained', str(exc)))
+    except FileNotFoundError:
+        observations.append(WorkResult(directory, 'retained', 'update has no complete terminal receipt'))
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+        observations.append(WorkResult(directory, 'failed', str(exc)))
+
+
 def _completed_results(home):
     """Inspect only this protocol's bounded, successful terminal receipts."""
     from daecore.work import WorkResult
@@ -852,58 +909,42 @@ def _completed_results(home):
                 continue
             count += 1
             directory = root / child.name
-            try:
-                identity = _update_result_identity(home, directory)
-                records = {}
-                record_names = ['request.json', 'state.json', 'result.json']
-                if identity[-1] is not None:
-                    record_names.append('child-exit.json')
-                for name in record_names:
-                    path = directory / name
-                    records[name] = json.loads(path.read_bytes())
-                request, result = records['request.json'], records['result.json']
-                state = records['state.json']
-                digest = state.pop('state_sha256', None)
-                if (set(request) != _REQUEST_KEYS or type(request['schema']) is not int or request['schema'] != PROTOCOL_VERSION
-                    or request['id'] != directory.name or request['home'] != str(home.resolve())
-                    or result.get('id') != directory.name or result.get('request_sha256') != _sha(request)
-                    or type(state.get('schema')) is not int or state['schema'] != PROTOCOL_VERSION or digest != _sha(state)):
-                    raise RuntimeError('update receipt does not match its request and state')
-                if result.get('status') != 'committed' or state.get('decided') is not True or state.get('data_verified') is not True or state.get('decision') != 'forward':
-                    observations.append(WorkResult(directory, 'retained', 'failed or unfinished update evidence remains available'))
-                    continue
-                if (set(result) - {'id', 'request_sha256', 'status', 'detail', 'daemon_restarted', 'completed_order'}
-                        or not isinstance(result.get('detail'), str) or type(result.get('daemon_restarted')) is not bool):
-                    raise RuntimeError('update result has an invalid terminal format')
-                child_exit = records.get('child-exit.json')
-                if 'child-exit.json' in records:
-                    if (not isinstance(child_exit, dict) or set(child_exit) != {'id', 'request_sha256', 'returncode'}
-                            or child_exit['id'] != directory.name or child_exit['request_sha256'] != _sha(request)
-                            or type(child_exit['returncode']) is not int):
-                        raise RuntimeError('update child exit does not match its request')
-                    if child_exit['returncode'] != 0:
-                        observations.append(WorkResult(directory, 'retained', 'the update process did not exit successfully'))
-                        continue
-                notes = state.get('cleanup_notes', [])
-                if not isinstance(notes, list) or any(not isinstance(note, str) for note in notes):
-                    raise RuntimeError('update cleanup notes are invalid')
-                # Older protocol-v1 receipts predate explicit ordering. A new
-                # receipt with an unavailable order is deliberately unranked.
-                order = result['completed_order'] if 'completed_order' in result else (directory / 'result.json').stat().st_mtime_ns
-                if order is None:
-                    observations.append(WorkResult(directory, 'retained', 'completion order could not be established'))
-                elif type(order) is not int or not 0 <= order < 2**63 - 1:
-                    raise RuntimeError('update completion order is invalid')
-                if _update_result_identity(home, directory) != identity:
-                    raise RuntimeError('update receipt changed during inspection')
-                completed.append((order, directory, identity))
-            except _UnownedUpdateReceipt as exc:
-                observations.append(WorkResult(directory, 'retained', str(exc)))
-            except FileNotFoundError:
-                observations.append(WorkResult(directory, 'retained', 'update has no complete terminal receipt'))
-            except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
-                observations.append(WorkResult(directory, 'failed', str(exc)))
+            item = _completed_result(home, directory, observations)
+            if item is not None:
+                completed.append(item[:3])
     return sorted(completed, key=lambda item: (item[0] if item[0] is not None else -1, item[1]), reverse=True), observations
+
+
+def _update_read_measurement(home):
+    """Use a verified successful local update; incomplete evidence stays offline."""
+    from daecore.daemon.maintenance.events import measured_update_retry_seconds
+    from daecore.observability.rotate import read_rotated_lines
+
+    try:
+        lines = read_rotated_lines(home / 'daemon_events.jsonl', tail=10000, errors='replace')
+    except OSError:
+        return None
+    events = []
+    for _path, _line, text in lines:
+        try:
+            events.append(json.loads(text))
+        except ValueError:
+            continue
+    # Phase records name their receipt directly. Ordinary updates never scan
+    # every historical update directory to find a retry estimate.
+    update_ids = dict.fromkeys(row.get('update_id') for row in reversed(events)
+                               if isinstance(row, dict) and row.get('kind') == 'update.phase_duration'
+                               and isinstance(row.get('update_id'), str))
+    for update_id in update_ids:
+        if not re.fullmatch('[0-9a-f]{32}', update_id):
+            continue
+        item = _completed_result(home, home / 'recovery' / 'updates' / update_id, [])
+        if item is None:
+            continue
+        result = item[3]
+        if measured_update_retry_seconds(events, result) is not None:
+            return events, result
+    return None
 
 
 def _update_result_identity(home, directory):
@@ -1161,6 +1202,7 @@ def _execute(request, directory, *, restart_service: bool = True):
                 operation_context=operation,
                 operation_journal_kind=JOURNAL_KIND,
                 operation_journal_id=request["id"],
+                update_read_measurement=_update_read_measurement(paths.home()),
             )
             fence.restart_on_reopen = False
             next_phase('checkpoint_revalidation' if state.get('preimage_sha256')

@@ -47,6 +47,15 @@ def native_file(source, name='feedback_choice.md'):
     return path
 
 
+def test_native_observer_supervisor_does_not_block_snapshot_preparation(native_events):
+    harness, _sources = native_events
+    assert all(observer.is_alive() for observer in harness.observers)
+    harness.serving.prepare_frozen_reads(timeout=1)
+    assert all(observer.is_alive() for observer in harness.observers)
+    harness.serving.close(timeout=2)
+    assert all(not observer.is_alive() for observer in harness.observers)
+
+
 def test_both_observers_route_native_content_only_to_its_consented_store_owner(native_events, monkeypatch):
     from daecore.retrieval import delta
 

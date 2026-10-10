@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -46,6 +48,56 @@ def _wait_for_worker_entry(monkeypatch, entered):
             return future
 
     monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', EnteredExecutor)
+
+
+@pytest.mark.parametrize('stage', ['event', 'callback', 'callback-registered'])
+@pytest.mark.parametrize('body_ended', [False, True])
+def test_containment_setup_failure_exits_only_while_a_real_worker_remains(tmp_path, stage, body_ended):
+    script = r'''
+import os, sys, threading
+from daecore.server import tool_runtime
+from mcp.shared.exceptions import MCPError
+os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC'] = '0.2'
+entered, release = threading.Event(), threading.Event()
+original_event, original_wait = threading.Event, tool_runtime.wait
+stage, body_ended = sys.argv[1], sys.argv[2] == 'True'
+def fail(*args, **kwargs):
+    raise MemoryError('containment setup unavailable')
+def observe_wait(futures, **kwargs):
+    assert entered.wait(5)
+    outcome = original_wait(futures, **kwargs)
+    future, = futures
+    if body_ended:
+        release.set()
+        future.result(timeout=5)
+    if stage == 'event':
+        threading.Event = fail
+    else:
+        register = future.add_done_callback
+        def broken_registration(callback):
+            if stage == 'callback-registered':
+                register(callback)
+            fail()
+        future.add_done_callback = broken_registration
+    return outcome
+def body():
+    entered.set()
+    assert release.wait(30)
+tool_runtime.wait = observe_wait
+try:
+    tool_runtime.run_mcp_tool('health', None, body)
+except MCPError:
+    assert body_ended
+    assert tool_runtime._active_worker_count() == 0
+    print('completed body released', flush=True)
+finally:
+    threading.Event = original_event
+    release.set()
+'''
+    result = subprocess.run([sys.executable, '-c', script, stage, str(body_ended)],
+                            cwd=tmp_path, env=dict(os.environ), capture_output=True, text=True, timeout=10)
+    assert result.returncode == (0 if body_ended else MCP_TOOL_TIMEOUT_HARD_EXIT_CODE), result.stderr
+    assert result.stdout.strip() == ('completed body released' if body_ended else '')
 
 
 def test_guard_returns_success_before_deadline(monkeypatch, tmp_path):
@@ -112,7 +164,7 @@ def test_observation_failure_preserves_the_tools_error_packet(monkeypatch, tmp_p
 
 def test_guard_raises_mcp_error_and_logs_when_tool_exceeds_deadline(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.05')
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
     entered, release, completed = threading.Event(), threading.Event(), threading.Event()
     _wait_for_worker_entry(monkeypatch, entered)
 
@@ -149,15 +201,15 @@ def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'system-home'))
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01')
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '2')
     reset_quiescence_controller_for_tests()
     release = threading.Event()
     entered = threading.Event()
 
     # Exercise a timeout of RUNNING work. OS scheduling before admission is a
-    # distinct cancellation case; a 10ms deadline alone cannot establish that
-    # the worker has acquired its real quiescence unit on a loaded machine.
+    # distinct cancellation case. Allow real admission time, and prove that
+    # the body entered before asserting running-worker containment.
     _wait_for_worker_entry(monkeypatch, entered)
 
     def _blocked(ctx=None):
@@ -182,7 +234,7 @@ def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
 
 def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01')
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '0.03')
     exits: list[int] = []
     release = threading.Event()
@@ -190,7 +242,7 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
     monkeypatch.setattr(os, '_exit', lambda code: exits.append(code))
 
     def _stuck(ctx=None):
-        release.wait(timeout=1.0)
+        release.wait(timeout=5.0)
         return 'too late'
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_stuck)
@@ -209,23 +261,33 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
 
 
 @pytest.mark.parametrize('body_ended', [False, True])
-def test_watchdog_start_failure_contains_the_timed_out_worker(monkeypatch, body_ended):
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01')
+@pytest.mark.parametrize('stage', ['construct', 'start'])
+def test_watchdog_start_failure_contains_the_timed_out_worker(monkeypatch, body_ended, stage):
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '5')
     exits, events, futures = [], [], []
     entered, release, callbacks_done = threading.Event(), threading.Event(), threading.Event()
     _wait_for_worker_entry(monkeypatch, entered)
     start = threading.Thread.start
+    thread_class = threading.Thread
 
-    def start_worker(thread):
-        if not thread.name.startswith('daecore-timeout-hard-exit-'):
-            return start(thread)
+    def fail_watchdog():
         if body_ended:
             # This observer follows the production release/cancel callback.
             futures[0].add_done_callback(lambda _future: callbacks_done.set())
             release.set()
             assert callbacks_done.wait(5)
-        raise RuntimeError('thread unavailable')
+        raise (MemoryError if stage == 'construct' else RuntimeError)('thread unavailable')
+
+    def start_worker(thread):
+        if thread.name.startswith('daecore-timeout-hard-exit-'):
+            fail_watchdog()
+        return start(thread)
+
+    def construct(*args, **kwargs):
+        if kwargs.get('name', '').startswith('daecore-timeout-hard-exit-'):
+            fail_watchdog()
+        return thread_class(*args, **kwargs)
 
     wait = tool_runtime.wait
 
@@ -233,7 +295,10 @@ def test_watchdog_start_failure_contains_the_timed_out_worker(monkeypatch, body_
         futures.extend(waited)
         return wait(waited, **kwargs)
 
-    monkeypatch.setattr(threading.Thread, 'start', start_worker)
+    if stage == 'construct':
+        monkeypatch.setattr(threading, 'Thread', construct)
+    else:
+        monkeypatch.setattr(threading.Thread, 'start', start_worker)
     monkeypatch.setattr(tool_runtime, 'wait', observe_wait)
     monkeypatch.setattr(os, '_exit', exits.append)
     monkeypatch.setattr(tool_audit, 'emit_timeout_hard_exit',
@@ -484,7 +549,7 @@ def test_a_deadline_the_relay_cannot_outwait_sets_none(monkeypatch, configured, 
 ])
 def test_the_hard_exit_grace_fits_one_platform_wait(monkeypatch, tmp_path, configured, grace):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01')
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', configured)
     monkeypatch.setattr(os, '_exit', lambda _code: None)
     entered, release = threading.Event(), threading.Event()
@@ -511,7 +576,7 @@ def test_the_hard_exit_grace_fits_one_platform_wait(monkeypatch, tmp_path, confi
 def test_a_body_that_ends_before_its_watchdog_starts_never_exits_the_daemon(monkeypatch, tmp_path, entry):
     """Completion reaches the watchdog's cancel event first, so even a zero grace sees the body has ended."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01' if entry == 'timeout' else '5')
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1' if entry == 'timeout' else '5')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '0')
     monkeypatch.setattr(serving_context().tool_limits, 'check', lambda *_args, **_kwargs: None)
     exits, releases = [], []

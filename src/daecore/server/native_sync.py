@@ -280,7 +280,7 @@ class NativeSync:
 
     def start(self, config: Config) -> None:
         self._serving.run_background(
-            'daecore-native-memory-sync', lambda: self._periodic(config),
+            'daecore-native-memory-sync', lambda: self._periodic(config), supervisor=True,
         )
 
 

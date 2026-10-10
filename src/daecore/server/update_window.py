@@ -2,8 +2,9 @@
 
 The existing quiesce endpoint drains requests and background mutation first.
 The coordinator then holds exclusive operation admission and seals FENCED.
-Only that exact, still-live owner may ask this handler to pin the view. MCP
-routing and selection of this handshake by normal updates are separate steps.
+Only that exact, still-live owner may ask this handler to pin the view. The
+quiescence identity also lets recovery stop a retained predecessor when its
+updater died before sending the capture request.
 """
 from __future__ import annotations
 
@@ -34,6 +35,12 @@ class UpdateReadWindow:
         self._view = None
         self._capability = None
         self._sources = None
+        self._quiesced_operation = None
+
+    def record_quiescence(self, intent, manifest):
+        if manifest.operation_type == INTERNAL_OPERATION_TYPES['runtime-update']:
+            with self._lock:
+                self._quiesced_operation = (manifest.operation_id, intent.intent_hash, intent.correlation_id)
 
     def _owner(self, binding):
         intent, manifest = read_maintenance_intent(), read_maintenance_manifest()
@@ -165,7 +172,7 @@ class UpdateReadWindow:
             self._lock.release()
 
     def view(self):
-        """The owned view for the later routing boundary; never construct one."""
+        """Return the eligible owned view for HTTP admission; never construct one."""
         with self._lock:
             if self._view is None:
                 return None
@@ -182,12 +189,17 @@ class UpdateReadWindow:
 
         An adopted owner may have a new lease and manifest hash. It can close
         the original operation's pin, never acquire or revive its capability.
-        A daemon that has no matching handshake keeps the old quiesce rule.
+        The preceding quiescence also binds this operation before capture.
         """
         deadline = time.monotonic() + timeout
         if not self._lock.acquire(timeout=timeout):
             return False
         try:
+            if (self._binding is None and self._quiesced_operation == (
+                    manifest.operation_id, intent.intent_hash, intent.correlation_id)):
+                # Seal a tombstone even if the original open request is late.
+                self._binding = dict(operation_id=manifest.operation_id, intent_hash=intent.intent_hash,
+                                     correlation_id=intent.correlation_id, manifest_hash=manifest.manifest_hash)
             if (self._binding is None or self._binding['operation_id'] != manifest.operation_id
                     or self._binding['intent_hash'] != intent.intent_hash
                     or self._binding['correlation_id'] != intent.correlation_id):

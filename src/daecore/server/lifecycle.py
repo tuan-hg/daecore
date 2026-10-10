@@ -253,10 +253,11 @@ class ServingContext:
         The handshake has already drained requests and background mutations.
         A generation reopen may preload RAM caches; wait for that work and any
         late admitted body before pinning the update-start representation.
+        Idle supervisors stay alive; their work must pass the quiescence gate.
         """
         deadline = time.monotonic() + timeout
         self.searcher(allow_build=False)
-        self._work.wait_idle(timeout=max(0.0, deadline - time.monotonic()))
+        self._work.wait_idle(timeout=max(0.0, deadline - time.monotonic()), include_supervisors=False)
 
     def capture_read_effect(self):
         # Response construction runs on the event loop. Capture without
@@ -272,9 +273,9 @@ class ServingContext:
         with self._read_effect_lock:
             yield not self._closed and self._frozen_reads is None and epoch == self._read_effect_epoch
 
-    def run_background(self, name: str, operation: Callable[[], None]) -> bool:
+    def run_background(self, name: str, operation: Callable[[], None], *, supervisor: bool = False) -> bool:
         """Own one named worker until its actual execution ends."""
-        return self._work.run_background(name, operation)
+        return self._work.run_background(name, operation, supervisor=supervisor)
 
     def submit_attachment(self, action: str, operation: Callable) -> Future:
         """Keep readiness observers separate from attachment lifetime control."""

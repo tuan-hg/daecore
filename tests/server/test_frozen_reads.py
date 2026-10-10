@@ -11,7 +11,7 @@ import pytest
 from mcp.shared.exceptions import MCPError
 
 from daecore import read_posture
-from daecore.operations.frozen_read import FrozenReadCapability
+from daecore.operations.frozen_read import FrozenReadCapability, FrozenReadRefused
 from daecore.server import frozen_reads, lifecycle
 from daecore.server.frozen_reads import FrozenReads
 from tests._helpers.records import commit_test_records, make_record
@@ -143,6 +143,53 @@ def arguments(world, tool):
     }[tool]
 
 
+def test_interrupted_forget_watcher_bootstrap_preserves_the_error_and_releases_the_view(frozen_world, monkeypatch):
+    import threading
+
+    world = frozen_world
+    world.view.close()
+    thread = threading.Thread
+    entered, release = threading.Event(), threading.Event()
+    workers = []
+    failure = KeyboardInterrupt('interrupted before forget watcher became joinable')
+
+    class InterruptedThread(thread):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if self.name == 'daecore-frozen-forget':
+                workers.append(self)
+                self._started.wait = self.interrupted_wait
+
+        def interrupted_wait(self, *_args, **_kwargs):
+            assert entered.wait(5)
+            raise failure
+
+        def _set_ident(self):
+            super()._set_ident()
+            if self.name == 'daecore-frozen-forget':
+                entered.set()
+                assert release.wait(5)
+
+    capability = FrozenReadCapability('retry-test', 'b' * 64, world.at, world.at + timedelta(hours=1), 20)
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(threading, 'Thread', InterruptedThread)
+            with pytest.raises(KeyboardInterrupt) as caught:
+                FrozenReads.open(world.serving, capability)
+        assert caught.value is failure
+        with pytest.raises(FrozenReadRefused):
+            capability.read_time('health', now=world.at)
+    finally:
+        release.set()
+        for worker in workers:
+            assert threading.Event.wait(worker._started, 5)
+            thread.join(worker, 5)
+            assert not worker.is_alive()
+    recovered = FrozenReadCapability('retry-test', 'b' * 64, world.at, world.at + timedelta(hours=1), 20)
+    with FrozenReads.open(world.serving, recovered) as view:
+        assert view.submit('health', lambda: None).result(timeout=1).packet['ok'] is True
+
+
 @pytest.mark.parametrize('tool', ['recall', 'browse', 'inspect', 'timeline', 'health'])
 def test_frozen_reads_have_no_telemetry_history_credit_or_persistent_effects(frozen_world, monkeypatch, tool):
     from daecore.observability import event_log, profile_io, query_log, rolling
@@ -224,9 +271,24 @@ def test_privacy_loss_during_serialization_discards_each_reply(frozen_world, mon
         clear_locked()
 
 
+def test_transport_rechecks_forget_time_after_its_live_security_checks(frozen_world, monkeypatch):
+    from daecore.operations.frozen_read import FrozenReadRefused
+    from daecore.server import content_access
+
+    check = content_access.check_frozen_content_access
+
+    def delayed(*args, **kwargs):
+        check(*args, **kwargs)
+        frozen_world.clock[0] = frozen_world.at + timedelta(hours=1)
+
+    monkeypatch.setattr(content_access, 'check_frozen_content_access', delayed)
+    with pytest.raises(FrozenReadRefused, match='updating'):
+        frozen_world.view.check_response()
+
+
 def test_disallowed_tools_are_refused_without_a_mutation_or_queue(frozen_world, monkeypatch):
     world = frozen_world
-    monkeypatch.setattr(world.view, 'run', lambda *_a, **_kw: pytest.fail('a refused tool was queued'))
+    monkeypatch.setattr(world.view, 'submit', lambda *_a, **_kw: pytest.fail('a refused tool was queued'))
     for tool in ('remember', 'fetch_stats', 'recent_context', 'explore_link', 'supersede_memory', 'unknown'):
         with pytest.raises(MCPError, match='updating'):
             world.view.call(tool)
@@ -408,6 +470,138 @@ def test_serialization_and_publication_share_the_tool_deadline(frozen_world, mon
             release.set()
 
 
+def test_a_frozen_read_that_expires_in_the_queue_never_runs(frozen_world, monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.server import tool_runtime
+
+    entered, release = threading.Event(), threading.Event()
+    late_bodies, watchdogs = [], []
+    start = threading.Thread.start
+
+    def observe_watchdog(worker):
+        if worker.name.startswith('daecore-timeout-hard-exit-'):
+            watchdogs.append(worker.name)
+        return start(worker)
+
+    def held_read():
+        entered.set()
+        assert release.wait(5)
+
+    def call(body, timeout):
+        with read_posture.bind(frozen_world.view), tool_runtime.request_deadline(time.perf_counter(), timeout):
+            return tool_runtime.run_mcp_tool('browse', None, body)
+
+    monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '30')
+    monkeypatch.setattr(threading.Thread, 'start', observe_watchdog)
+    with ThreadPoolExecutor(1) as callers:
+        first = callers.submit(call, held_read, 5)
+        try:
+            assert entered.wait(2)
+            with pytest.raises(MCPError, match='timed out'):
+                call(lambda: late_bodies.append(True), .1)
+            held_slots = tool_runtime._active_worker_count()
+        finally:
+            release.set()
+        first.result(timeout=3)
+    # A later real read also proves the serial worker has passed the expired
+    # call. An empty body list before releasing the first read proves nothing.
+    frozen_world.view.call('health')
+    assert late_bodies == []
+    assert watchdogs == []
+    assert held_slots == 1
+    assert tool_runtime._active_worker_count() == 0
+
+
+@pytest.mark.parametrize('stage', ['construct', 'start'])
+def test_failed_timeout_watchdog_keeps_frozen_reads_free_of_audit_writes(frozen_world, monkeypatch, stage):
+    import os
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.server import tool_audit, tool_runtime
+
+    entered, release = threading.Event(), threading.Event()
+    exits, writes = [], []
+    real_thread, real_start = threading.Thread, threading.Thread.start
+
+    def construct(*args, **kwargs):
+        if kwargs.get('name', '').startswith('daecore-timeout-hard-exit-'):
+            raise MemoryError('watchdog allocation failed')
+        return real_thread(*args, **kwargs)
+
+    def start(worker):
+        if worker.name.startswith('daecore-timeout-hard-exit-'):
+            raise RuntimeError('watchdog startup failed')
+        return real_start(worker)
+
+    def body():
+        entered.set()
+        assert release.wait(5)
+
+    def call():
+        with read_posture.bind(frozen_world.view), tool_runtime.request_deadline(time.perf_counter(), 1):
+            tool_runtime.run_mcp_tool('browse', None, body)
+
+    monkeypatch.setattr(os, '_exit', exits.append)
+    monkeypatch.setattr(tool_audit, 'emit_timeout_hard_exit', lambda *_args: writes.append('audit'))
+    if stage == 'construct':
+        monkeypatch.setattr(threading, 'Thread', construct)
+    else:
+        monkeypatch.setattr(threading.Thread, 'start', start)
+    with ThreadPoolExecutor(1) as callers:
+        future = callers.submit(call)
+        try:
+            assert entered.wait(2)
+            with pytest.raises(MCPError, match='timed out'):
+                future.result(timeout=3)
+            assert exits == [tool_runtime.MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
+            assert writes == []
+        finally:
+            release.set()
+    frozen_world.view.call('health')
+
+
+def test_a_frozen_read_expiring_during_admission_never_starts_its_body(frozen_world, monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.server import tool_runtime
+
+    entered, release = threading.Event(), threading.Event()
+    bodies = []
+    check = frozen_world.view.check
+
+    def held_admission(tool):
+        check(tool)
+        if tool == 'browse':
+            entered.set()
+            assert release.wait(5)
+
+    def call():
+        with read_posture.bind(frozen_world.view), tool_runtime.request_deadline(time.perf_counter(), .2):
+            return tool_runtime.run_mcp_tool('browse', None, lambda: bodies.append(True))
+
+    monkeypatch.setattr(frozen_world.view, 'check', held_admission)
+    monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '30')
+    with ThreadPoolExecutor(1) as callers:
+        result = callers.submit(call)
+        try:
+            assert entered.wait(2)
+            with pytest.raises(MCPError, match='timed out'):
+                result.result(timeout=2)
+            assert tool_runtime._active_worker_count() == 1
+        finally:
+            release.set()
+    frozen_world.view.call('health')
+    assert bodies == []
+    assert tool_runtime._active_worker_count() == 0
+
+
 def test_a_frozen_cursor_cannot_cross_a_source_revision(frozen_world):
     from daecore.storage.index import chunk_projection, connections
     from tests._helpers.chunks import make_chunk, project_chunks
@@ -550,8 +744,8 @@ def test_frozen_recall_uses_the_captured_lifecycle_and_history(frozen_world, mon
     later = world.at + timedelta(days=400)
     monkeypatch.setattr(time_utils, 'utc_now', lambda: later)
     monkeypatch.setattr(schema, 'utc_now', lambda: later)
-    execution = world.view.run('recall', lambda: execute_search(
-        RetrievalRequest.search('cache', workspaces='all')))
+    execution = world.view.submit('recall', lambda: execute_search(
+        RetrievalRequest.search('cache', workspaces='all'))).result()
     assert execution.operation_now == world.at
     held = next(row for row in execution.memory_context['items'] if row['memory_id'] == world.record.id)
     assert held['lifecycle']['attention'] == 'active'

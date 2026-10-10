@@ -834,7 +834,9 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
     from daecore.operations import runtime as operations_runtime
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.08')
+    # Admission consumes 1.03 seconds of the shared deadline. The body must
+    # start within that deadline before this test can measure its late finish.
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1.08')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '1')
     release = threading.Event()
     body_started = threading.Event()

@@ -202,6 +202,11 @@ def _quiesce_for_maintenance_unlocked(
         if triggered and drain.reopen_after_failed_maintenance():
             publish_pidfile_state_running()
         return body, 409
+    from daecore.relay_support.protocol import UPDATE_WINDOW_CAPABILITY, UPDATE_WINDOW_VERSION
+    from daecore.server.lifecycle import get_context
+
+    get_context().update_window.record_quiescence(intent, manifest)
+    body['capabilities'] = {UPDATE_WINDOW_CAPABILITY: UPDATE_WINDOW_VERSION}
     return body, 200
 
 

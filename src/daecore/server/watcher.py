@@ -1112,6 +1112,7 @@ class WatcherService:
             self._serving.run_background(
                 f'daecore-native-watcher-supervisor-{id(observer)}',
                 lambda: self._native_watcher_supervisor(observer),
+                supervisor=True,
             )
 
 
@@ -1266,6 +1267,7 @@ class WatcherService:
                 self._serving.run_background(
                     f'daecore-watcher-supervisor-{id(observer)}',
                     lambda: self._watcher_supervisor(observer),
+                    supervisor=True,
                 )
                 # Replay edits/deletions made while no observer was registered,
                 # through the same queue as live events and with replay telemetry.

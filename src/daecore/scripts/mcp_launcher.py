@@ -205,6 +205,13 @@ def _route_and_run() -> None:
 
     _exit_if_lifecycle_disabled()
     if _update_in_progress():
+        if _env_get('DAECORE_DAEMON_MODE').lower() != 'off':
+            # The shared relay authenticates every request and can discover a
+            # retained read window. Its update guard prevents demand-starting.
+            from daecore.relay_support.transport import main as relay_main
+
+            relay_main()
+            return
         stderr_note(
             "daecore launcher: a daecore update is in progress; "
             "retry after it completes.",

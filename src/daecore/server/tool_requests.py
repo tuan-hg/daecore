@@ -14,6 +14,8 @@ from typing import Any
 
 from mcp.shared.exceptions import MCPError
 
+from daecore import read_posture
+from daecore.operations.frozen_read import FrozenReadRefused
 from daecore.server import content_access, tool_audit, tool_runtime
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
@@ -77,7 +79,12 @@ class ToolRequestMiddleware:
     and write each ``tools/call``'s one audit row once its reply exists."""
 
     async def __call__(self, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
+        frozen = read_posture.current()
         if ctx.method != 'tools/call':
+            if frozen is not None:
+                if ctx.method not in {'server/discover', 'tools/list', 'ping'}:
+                    raise MCPError(**FrozenReadRefused(frozen.capability.retry_after_sec).error)
+                return await call_next(ctx)
             if ctx.method == 'resources/read':
                 with get_context().request():
                     return await call_next(ctx)
@@ -91,15 +98,21 @@ class ToolRequestMiddleware:
         started = time.perf_counter()
         result = failure = None
         with tool_audit.call_audit(tool_name, arguments if isinstance(arguments, Mapping) else None) as audit:
+            audit.frozen = frozen is not None
             try:
+                if frozen is not None:
+                    try:
+                        frozen.admit(tool_name)
+                    except FrozenReadRefused as exc:
+                        raise MCPError(**exc.error) from exc
                 if isinstance(arguments, Mapping):
                     # Before the readiness wait and worker scheduling: a call that
                     # cannot validate should not first pay for a model load.
                     _refuse_unknown_arguments(tool_name, arguments, audit)
                 timeout_sec = tool_runtime.resolve_tool_timeout_seconds()
-                if tool_name in _CONTENT_READINESS_TOOLS:
+                if frozen is None and tool_name in _CONTENT_READINESS_TOOLS:
                     await content_access.wait_content_path_ready_async(timeout_sec)
-                elif tool_name == 'remember':
+                elif frozen is None and tool_name == 'remember':
                     remaining = max(0.0, timeout_sec - (time.perf_counter() - started)) if timeout_sec > 0 else None
                     await content_access.wait_similarity_ready_async(remaining)
                 with tool_runtime.request_deadline(started, timeout_sec):

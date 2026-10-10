@@ -39,6 +39,26 @@ def test_construction_and_queryless_observation_create_nothing(tmp_path, monkeyp
     assert not home.exists()
 
 
+def test_snapshot_preparation_drains_work_while_shutdown_also_joins_supervisors(tmp_path):
+    finite, supervisor = threading.Event(), threading.Event()
+    with ServingContext(_config(tmp_path)) as serving:
+        serving.run_background('finite-prepare', lambda: finite.wait(5))
+        serving.run_background('periodic-supervisor', lambda: supervisor.wait(5), supervisor=True)
+        try:
+            with pytest.raises(TimeoutError, match='finite-prepare'):
+                serving.prepare_frozen_reads(timeout=.02)
+            finite.set()
+            serving.prepare_frozen_reads(timeout=1)
+            assert serving._work.running('periodic-supervisor')
+            with pytest.raises(ExceptionGroup, match='shutdown is incomplete'):
+                serving.close(timeout=.02)
+            assert serving._work.running('periodic-supervisor')
+        finally:
+            finite.set()
+            supervisor.set()
+        serving.close(timeout=1)
+
+
 def test_concurrent_embedding_constructs_one_model(tmp_path, monkeypatch):
     import numpy as np
 
