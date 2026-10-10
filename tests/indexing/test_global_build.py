@@ -158,6 +158,95 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
     assert freshness.index_is_stale(cfg) is False
 
 
+def _sync_refreshes() -> list[tuple[bool, str | None]]:
+    """The refreshes one `daecore sync` catch-up asks for, without running them."""
+    import argparse
+
+    from daecore.cli import sync_catchup
+
+    refreshed = []
+    with mock.patch(
+        "daecore.cli.retrieval_commands.refresh.cmd_refresh",
+        side_effect=lambda child: refreshed.append((child.rebuild_global, child._workspace_id)) or 0,
+    ):
+        lanes = sync_catchup.catch_up_all(argparse.Namespace(json=False))
+    assert all(lane.ok for lane in lanes if lane.family == "corpus")
+    return refreshed
+
+
+def test_sync_refreshes_only_the_workspace_edited_since_the_build(tmp_path):
+    roots = {}
+    for wsid, name in (("ws-a", "alpha"), ("ws-b", "beta")):
+        roots[wsid] = tmp_path / name
+        _make_workspace(roots[wsid], doc_name=f"{name}.md", body=f"# {name}\n\nThe {name} workspace's document.\n")
+        register_workspace(_entry(wsid, roots[wsid], name))
+    _sync_stanzas()
+    _build_global(load_config(repo_root=roots["ws-a"]), load_registry())
+
+    assert _sync_refreshes() == []
+    edited = roots["ws-b"] / "docs" / "beta.md"
+    edited.write_text("# beta\n\nEdited after the build.\n", encoding="utf-8")
+    later = edited.stat().st_mtime + 5
+    os.utime(edited, (later, later))
+    assert _sync_refreshes() == [(False, "ws-b")]
+
+
+@pytest.mark.parametrize("change", [
+    "new-folder-document", "backdated-edit", "declared-only-edit", "parser-rules", "chunking-rules",
+    "source-settings", "admission-policy", "stale-index",
+])
+def test_sync_notices_what_a_whole_build_would_change(tmp_path, monkeypatch, change):
+    from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+
+    repo = tmp_path / "repo"
+    _make_workspace(repo, doc_name="a.md", body="# A\n\nExisting source content.\n")
+    register_workspace(_entry("ws-a", repo, "repo"))
+    if change == "declared-only-edit":
+        # Without discovery, the declared sources alone decide what is indexed.
+        sync_authority_with_registry({
+            "ws-a": docs_source_stanza("ws-a") + '\n[workspace."ws-a".discovery]\ncascade = false\n',
+        })
+    else:
+        _sync_stanzas()
+    _build_global(load_config(repo_root=repo), load_registry())
+    assert _sync_refreshes() == []
+
+    edited = repo / "docs" / "a.md"
+    if change in {"backdated-edit", "declared-only-edit"}:
+        stamp = edited.stat().st_mtime
+        edited.write_text("# A\n\nEdited after the build.\n", encoding="utf-8")
+        # A backdated edit keeps its old time; only its content shows the change.
+        when = stamp if change == "backdated-edit" else stamp + 5
+        os.utime(edited, (when, when))
+    elif change == "stale-index":
+        monkeypatch.setattr(freshness, "index_is_stale", lambda _config: True)
+    elif change == "new-folder-document":
+        # Outside every declared source; discovery admits it on a whole build.
+        (repo / "design").mkdir()
+        (repo / "design" / "new.md").write_text(
+            "# Architecture\n\n## Reliability\n\nThe design keeps a durable receipt before replacing data.\n",
+            encoding="utf-8",
+        )
+    elif change == "parser-rules":
+        from daecore import parsers
+
+        monkeypatch.setattr(parsers, "PARSER_CONTRACT_VERSION", parsers.PARSER_CONTRACT_VERSION + 1)
+    elif change == "chunking-rules":
+        from daecore.chunking import contract
+
+        monkeypatch.setattr(contract, "CHUNKING_CONTRACT_VERSION", contract.CHUNKING_CONTRACT_VERSION + 1)
+    elif change == "admission-policy":
+        # An update that brings other inference libraries admits files differently.
+        monkeypatch.setattr(
+            discovery_module, "current_admission_identities",
+            lambda _model: {"prototype": "another", "embedder": "another", "student": None},
+        )
+    else:
+        sync_authority_with_registry({"ws-a": docs_source_stanza("ws-a", name="renamed_documents")})
+
+    assert _sync_refreshes() == [(False, "ws-a")]
+
+
 @BROKEN_STREAM_ERRORS
 def test_a_dead_stderr_never_hides_a_stale_index(tmp_path, monkeypatch, stream_error):
     # Daemon warm-up runs this check, and it notes the changed configuration on

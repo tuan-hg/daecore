@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import sys
 import time
 from dataclasses import replace
@@ -624,7 +623,7 @@ def _refresh_install_plan_currentness(
         return False, 'no workspace was approved for refresh', None
     try:
         from daecore.retrieval.build.discovery import (
-            discovery_candidate_inventory,
+            discovery_inventory_drift,
             ws_discovery_inventory_key,
         )
         from daecore.retrieval.freshness import (
@@ -702,89 +701,12 @@ def _refresh_install_plan_currentness(
                 return False, f'workspace source could not be revalidated: {path}', None
         if modified:
             return False, f'{modified} workspace source file(s) changed after indexing', None
-        discovery_changed, discovery_detail = _new_discovery_inputs_since_indexed(
-            workspace_config,
-            stored_inventory=stored_discovery_inventory,
-            inventory_fn=discovery_candidate_inventory,
-        )
-        if discovery_changed:
+        discovery_detail = discovery_inventory_drift(workspace_config, stored_discovery_inventory)
+        if discovery_detail is not None:
             return False, discovery_detail, None
         return True, 'serving index already matches sources and config', bool(current_paths)
     except Exception as exc:  # noqa: BLE001 - uncertainty requires refresh
         return False, f'index currentness could not be proven: {type(exc).__name__}: {exc}', None
-
-
-def _new_discovery_inputs_since_indexed(
-    workspace_config,
-    *,
-    stored_inventory: str | None,
-    inventory_fn,
-) -> tuple[bool, str]:
-    """Compare the live walker inputs with the build-persisted exact inventory.
-
-    The serving generation's source manifest is the authoritative, exact set
-    that build-time admission selected. Re-running embed-gated admission during
-    install planning would load models and may populate the persistent prototype
-    cache before approval. The candidate inventory is captured before Stage-2,
-    so stable rejected inputs remain a no-op while added, removed, or
-    content-changed candidates force authoritative admission regardless of
-    their preserved mtimes.
-    """
-    discovery = getattr(workspace_config, 'discovery', None)
-    if not bool(getattr(discovery, 'cascade', False)):
-        return False, ''
-    try:
-        stored = json.loads(stored_inventory) if stored_inventory else None
-    except (TypeError, ValueError):
-        stored = None
-    if (
-        not isinstance(stored, dict)
-        or stored.get('schema_version') != 2
-        or stored.get('complete') is not True
-        or not isinstance(stored.get('candidates'), list)
-    ):
-        return True, 'workspace discovery candidate inventory is unavailable'
-    try:
-        current = inventory_fn(workspace_config)
-    except Exception as exc:  # noqa: BLE001 - uncertainty requires refresh
-        return True, (
-            'workspace discovery candidate inventory could not be revalidated: '
-            f'{type(exc).__name__}: {exc}'
-        )
-    if current.get('ignore_sha256') != stored.get('ignore_sha256'):
-        return True, 'workspace ignore policy changed after indexing'
-    if (
-        current.get('schema_version') != 2
-        or current.get('complete') is not True
-        or not isinstance(current.get('candidates'), list)
-    ):
-        return True, 'workspace discovery candidate inventory could not be proven complete'
-    try:
-        stored_candidates = {
-            str(item['path']): str(item['sha256'])
-            for item in stored['candidates']
-        }
-        current_candidates = {
-            str(item['path']): str(item['sha256'])
-            for item in current['candidates']
-        }
-    except (KeyError, TypeError, ValueError):
-        return True, 'workspace discovery candidate inventory is unavailable'
-    added = current_candidates.keys() - stored_candidates.keys()
-    removed = stored_candidates.keys() - current_candidates.keys()
-    content_changed = sum(
-        stored_candidates[path] != current_candidates[path]
-        for path in stored_candidates.keys() & current_candidates.keys()
-    )
-    if added or removed or content_changed:
-        detail = f'added={len(added)}, removed={len(removed)}'
-        if content_changed:
-            detail += f', content={content_changed}'
-        return True, (
-            'workspace discovery candidate inventory changed '
-            f'({detail})'
-        )
-    return False, ''
 
 
 _INSTALL_NODE_DEPENDENCIES: dict[str, tuple[str, ...]] = {

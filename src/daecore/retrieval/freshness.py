@@ -261,7 +261,8 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
     # branches are skipped. Unknown is not empty: an empty set would call
     # every current file new and re-parse the whole workspace.
     t_compare = time.perf_counter()
-    conn = connections.open_db(str(config.index_path))
+    # A command beside a serving daemon reads too, so read the committed WAL snapshot.
+    conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
     indexed: set[str] | None
     degraded: list[str] = []
     try:
@@ -317,6 +318,54 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
         },
         degraded=tuple(degraded),
     )
+
+
+def index_contracts_current(config: Config) -> bool:
+    """Whether the served index exists, is not stale, and was cut by this runtime's document rules.
+
+    Passage geometry belongs to the configuration's hard boundary; these are
+    the parser, chunking and resolver rules a release can change. An index
+    from before a rule change stays behind until a whole rebuild stamps it.
+    """
+    from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION
+    from daecore.documents.text import RESOLVER_CONTRACT_VERSION
+    from daecore.parsers import PARSER_CONTRACT_VERSION
+    from daecore.storage.index.pointer import resolve_index_path
+
+    if not resolve_index_path(Path(config.index_path)).exists() or index_is_stale(config):
+        return False
+    expected = {
+        'chunking_contract_version': str(CHUNKING_CONTRACT_VERSION),
+        'parser_contract_version': str(PARSER_CONTRACT_VERSION),
+        'resolver_contract_version': str(RESOLVER_CONTRACT_VERSION),
+    }
+    conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
+    try:
+        return all(metadata.get_meta(conn, key) == value for key, value in expected.items())
+    finally:
+        conn.close()
+
+
+def workspace_matches_index(config: Config) -> bool:
+    """Whether one workspace's current files are exactly what the served index holds.
+
+    ``config`` is the workspace's configuration pinned to the served index. Its
+    source files must show no change since indexing, its admission receipt must
+    come from this runtime's policy, and its discovery candidates must match
+    the inventory the index stored, by content.
+    """
+    sweep = files_changed_since_indexed(config)
+    if sweep.paths or sweep.degraded:
+        return False
+    report = getattr(config, 'admission_report', None)
+    if report is not None and discovery.admission_identity_drift(report, config.embedder_model):
+        return False
+    conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
+    try:
+        stored = metadata.get_meta(conn, discovery.ws_discovery_inventory_key(str(config.workspace_id)))
+    finally:
+        conn.close()
+    return discovery.discovery_inventory_drift(config, stored) is None
 
 
 def _current_source_identities(

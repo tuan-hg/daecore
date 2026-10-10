@@ -24,7 +24,6 @@ def catch_up_all(args: argparse.Namespace) -> list[LaneResult]:
 
 
 def _catch_up_workspaces(args: argparse.Namespace) -> list[LaneResult]:
-    from daecore.cli.retrieval_commands.refresh import cmd_refresh
     from daecore.config import hard_refresh_required, load_config
     from daecore.workspace.registry import load_registry
 
@@ -61,41 +60,89 @@ def _catch_up_workspaces(args: argparse.Namespace) -> list[LaneResult]:
             detail=str(exc),
             repair='daecore refresh',
         )]
+    entries = registry.enabled_workspaces()
+    stale = _workspaces_behind(config, entries)
+    behind = [entry for entry in entries if entry.workspace_id in stale]
+    outcome: int | Exception = exit_codes.OK
+    if behind:
+        # One workspace refreshes alone; several share one cache-aware global build.
+        outcome = _refresh(args, behind[0] if len(behind) == 1 else None)
     lanes: list[LaneResult] = []
-    for entry in registry.enabled_workspaces():
-        child = argparse.Namespace(**dict(vars(args)))
-        child.rebuild_global = False
-        child.cold = False
-        child._skip_daemon_restart = True
-        child._workspace_id = entry.workspace_id
-        try:
-            if bool(getattr(args, 'json', False)):
-                # ``sync --json`` owns stdout's single machine envelope.
-                # Refresh is an internal child whose human progress remains
-                # useful, but it must stay on stderr in that mode.
-                with contextlib.redirect_stdout(sys.stderr):
-                    rc = cmd_refresh(child)
-            else:
-                rc = cmd_refresh(child)
-        except Exception as exc:  # noqa: BLE001 - other lanes still run
-            lanes.append(LaneResult(
-                lane_id=entry.workspace_id,
-                family='corpus',
-                source_ref=entry.source_ref,
-                ok=False,
-                detail=str(exc),
-                repair='daecore refresh',
-            ))
-            continue
+    for entry in entries:
+        result = outcome if entry in behind else exit_codes.OK
+        failed = isinstance(result, Exception) or result != exit_codes.OK
         lanes.append(LaneResult(
             lane_id=entry.workspace_id,
             family='corpus',
             source_ref=entry.source_ref,
-            ok=rc == exit_codes.OK,
-            detail='current' if rc == exit_codes.OK else f'refresh exited {rc}',
-            repair=None if rc == exit_codes.OK else 'daecore refresh',
+            ok=not failed,
+            detail=(
+                str(result) if isinstance(result, Exception)
+                else f'refresh exited {result}' if failed
+                else 'current'
+            ),
+            repair='daecore refresh' if failed else None,
         ))
     return lanes
+
+
+def _workspaces_behind(config: Any, entries: list[Any]) -> set[str]:
+    """The workspaces whose files the served index does not match.
+
+    Anything that cannot be shown current counts as behind, so a failed check
+    costs a rebuild, never a missed change.
+    """
+    from dataclasses import replace
+
+    from daecore.retrieval.freshness import index_contracts_current, workspace_matches_index
+    from daecore.retrieval.workspace_resolution import resolve_workspace_config
+    from daecore.server.watch_queues import read_given_up
+
+    every = {entry.workspace_id for entry in entries}
+    try:
+        given_up = read_given_up()
+        if given_up is None or '*' in given_up or not index_contracts_current(config):
+            return every
+    except Exception:  # noqa: BLE001 - an index that cannot be read is behind
+        return every
+    # Paths the daemon gave up on can predate the index's latest change.
+    behind = {scope for scope, paths in given_up.items() if paths} & every
+    for entry in entries:
+        if entry.workspace_id in behind:
+            continue
+        try:
+            resolved = resolve_workspace_config(
+                entry, embedder_model=config.embedder_model, embed_for_admission=False,
+                manifest_index_path=config.index_path,
+            )
+            if resolved is None or not workspace_matches_index(
+                replace(resolved, index_path=config.index_path, is_global=True),
+            ):
+                behind.add(entry.workspace_id)
+        except Exception:  # noqa: BLE001 - a workspace that cannot be checked is behind
+            behind.add(entry.workspace_id)
+    return behind
+
+
+def _refresh(args: argparse.Namespace, entry: Any | None) -> int | Exception:
+    """Refresh one workspace, or every workspace when ``entry`` is None."""
+    from daecore.cli.retrieval_commands.refresh import cmd_refresh
+
+    child = argparse.Namespace(**dict(vars(args)))
+    child.rebuild_global = entry is None
+    child.cold = False
+    child._skip_daemon_restart = True
+    child._workspace_id = None if entry is None else entry.workspace_id
+    try:
+        if bool(getattr(args, 'json', False)):
+            # ``sync --json`` owns stdout's single machine envelope.
+            # Refresh is an internal child whose human progress remains
+            # useful, but it must stay on stderr in that mode.
+            with contextlib.redirect_stdout(sys.stderr):
+                return cmd_refresh(child)
+        return cmd_refresh(child)
+    except Exception as exc:  # noqa: BLE001 - the native lanes still run
+        return exc
 
 
 def _catch_up_native() -> list[LaneResult]:

@@ -1105,6 +1105,14 @@ def run_candidate_pipeline(
                 "chunking_contract_version",
                 str(contract.chunking_contract_version),
             )
+            # Only a whole build stamps the parser rules. Scoped builds and
+            # per-file updates leave other files as they were, so the stamp
+            # names the rules every file not parsed since still carries.
+            metadata.set_meta(
+                conn,
+                "parser_contract_version",
+                str(contract.parser_contract_version),
+            )
             from daecore.chunking.contract import GEOMETRY_VERSION
 
             metadata.set_meta(conn, "geometry_version", GEOMETRY_VERSION)

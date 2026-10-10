@@ -35,7 +35,7 @@ def given_up_path() -> Path:
     return home() / 'watcher-given-up.json'
 
 
-def _read_given_up() -> dict[str, dict[str, Path]] | None:
+def read_given_up() -> dict[str, dict[str, Path]] | None:
     """The given-up paths an earlier daemon recorded, by scope and normalized path.
 
     None means a record exists that could not be read; its paths are still owed.
@@ -85,7 +85,7 @@ class WatchQueues:
         # the index-wide watermark may have moved past its edit. A record that
         # cannot be read is never overwritten; the maintenance tick reads it
         # again and retries each save that failed.
-        recorded = _read_given_up()
+        recorded = read_given_up()
         self._given_up: dict[str, dict[str, Path]] = recorded or {}
         self._given_up_unread = recorded is None
         self._given_up_dirty = False
@@ -255,7 +255,7 @@ class WatchQueues:
         with self._change_queues_lock:
             unread = self._given_up_unread
         if unread:
-            recorded = _read_given_up()
+            recorded = read_given_up()
             if recorded is None:
                 return []
             with self._change_queues_lock:

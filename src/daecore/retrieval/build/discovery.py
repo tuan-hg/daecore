@@ -3,6 +3,7 @@ plan, collection and preimage checks, and the declared-source data-loss guard.""
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -112,6 +113,68 @@ def discovery_candidate_inventory(config: Config) -> dict:
             policy_hash=getattr(config, 'policy_hash', None),
         ),
     )
+
+
+def discovery_inventory_drift(config: Config, stored_inventory: str | None) -> str | None:
+    """Why the live discovery candidates differ from a generation's stored inventory, or None.
+
+    The stored inventory is the exact candidate set build-time admission saw.
+    Content hashes decide, so added, removed and edited candidates count
+    whatever their modification times. The candidates are captured before
+    admission's model stage, so stable rejected inputs stay current and no
+    model loads. A workspace without discovery cascade has nothing to compare.
+    """
+    if not bool(getattr(getattr(config, 'discovery', None), 'cascade', False)):
+        return None
+    try:
+        stored = json.loads(stored_inventory) if stored_inventory else None
+    except (TypeError, ValueError):
+        stored = None
+    if (
+        not isinstance(stored, dict)
+        or stored.get('schema_version') != _DISCOVERY_INVENTORY_SCHEMA
+        or stored.get('complete') is not True
+        or not isinstance(stored.get('candidates'), list)
+    ):
+        return 'workspace discovery candidate inventory is unavailable'
+    try:
+        current = discovery_candidate_inventory(config)
+    except Exception as exc:  # noqa: BLE001 - uncertainty requires refresh
+        return (
+            'workspace discovery candidate inventory could not be revalidated: '
+            f'{type(exc).__name__}: {exc}'
+        )
+    if current.get('ignore_sha256') != stored.get('ignore_sha256'):
+        return 'workspace ignore policy changed after indexing'
+    if (
+        current.get('schema_version') != _DISCOVERY_INVENTORY_SCHEMA
+        or current.get('complete') is not True
+        or not isinstance(current.get('candidates'), list)
+    ):
+        return 'workspace discovery candidate inventory could not be proven complete'
+    try:
+        stored_candidates = {
+            str(item['path']): str(item['sha256'])
+            for item in stored['candidates']
+        }
+        current_candidates = {
+            str(item['path']): str(item['sha256'])
+            for item in current['candidates']
+        }
+    except (KeyError, TypeError, ValueError):
+        return 'workspace discovery candidate inventory is unavailable'
+    added = current_candidates.keys() - stored_candidates.keys()
+    removed = stored_candidates.keys() - current_candidates.keys()
+    content_changed = sum(
+        stored_candidates[path] != current_candidates[path]
+        for path in stored_candidates.keys() & current_candidates.keys()
+    )
+    if added or removed or content_changed:
+        detail = f'added={len(added)}, removed={len(removed)}'
+        if content_changed:
+            detail += f', content={content_changed}'
+        return f'workspace discovery candidate inventory changed ({detail})'
+    return None
 
 
 def _discovery_inventory_payload(snapshot) -> dict:

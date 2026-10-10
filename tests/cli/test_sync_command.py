@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -71,7 +72,7 @@ def _catchup_home(tmp_path, monkeypatch, *, entries=None, native=()):
         patch('daecore.workspace.registry.load_registry', return_value=registry),
         patch(
             'daecore.config.load_config',
-            return_value=SimpleNamespace(index_path=str(tmp_path / 'index.db')),
+            return_value=SimpleNamespace(index_path=str(tmp_path / 'index.db'), embedder_model='test-embedder'),
         ),
         patch('daecore.config.hard_refresh_required', return_value=False),
         patch(
@@ -781,17 +782,97 @@ def test_connect_consent_then_mirror_failure_is_partial(tmp_path, monkeypatch):
     assert rc == exit_codes.PARTIAL
 
 
-def test_independent_lanes_return_partial_when_one_fails(tmp_path, monkeypatch):
-    first = _entry('ws-a', 'alpha@aaaaaaaa', 'alpha')
-    second = _entry('ws-b', 'beta@bbbbbbbb', 'beta')
-    codes = {first.workspace_id: exit_codes.OK, second.workspace_id: exit_codes.FAILED}
+@dataclasses.dataclass(frozen=True)
+class _ResolvedWorkspace:
+    workspace_id: str
+    index_path: str = ''
+    is_global: bool = False
 
-    def refresh(child):
-        return codes[child._workspace_id]
+
+@contextmanager
+def _served_index(*, current=True, mismatched=(), unresolved=(), unresolvable=()):
+    """A served index that matches every workspace except the ones named."""
+    def resolve(entry, **_kwargs):
+        if entry.workspace_id in unresolved:
+            raise OSError('workspace settings cannot be read')
+        return None if entry.workspace_id in unresolvable else _ResolvedWorkspace(entry.workspace_id)
 
     with (
-        _catchup_home(tmp_path, monkeypatch, entries=(first, second)),
-        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh', side_effect=refresh),
+        patch('daecore.retrieval.freshness.index_contracts_current', return_value=current),
+        patch('daecore.retrieval.workspace_resolution.resolve_workspace_config', side_effect=resolve),
+        patch(
+            'daecore.retrieval.freshness.workspace_matches_index',
+            side_effect=lambda config: config.workspace_id not in mismatched,
+        ),
+    ):
+        yield
+
+def _record_given_up(tmp_path, scopes) -> None:
+    record = tmp_path / 'home' / 'watcher-given-up.json'
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(scopes if isinstance(scopes, str) else json.dumps({'schema_version': 1, 'scopes': scopes}),
+                      encoding='utf-8')
+
+
+def _two_workspaces():
+    return _entry('ws-a', 'alpha@aaaaaaaa', 'alpha'), _entry('ws-b', 'beta@bbbbbbbb', 'beta')
+
+
+def test_sync_rebuilds_nothing_when_the_index_matches_every_workspace(tmp_path, monkeypatch):
+    with (
+        _catchup_home(tmp_path, monkeypatch, entries=_two_workspaces()),
+        _served_index(),
+        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh', side_effect=AssertionError('nothing to rebuild')),
+    ):
+        assert cmd_sync(_args()) == exit_codes.OK
+
+
+@pytest.mark.parametrize('reason', ['mismatched', 'unresolved', 'unresolvable', 'given-up'])
+def test_sync_refreshes_only_the_workspace_the_index_does_not_match(tmp_path, monkeypatch, reason):
+    refreshed = []
+    with (
+        _catchup_home(tmp_path, monkeypatch, entries=_two_workspaces()),
+        _served_index(**({} if reason == 'given-up' else {reason: {'ws-b'}})),
+        patch(
+            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            side_effect=lambda child: refreshed.append(child) or exit_codes.OK,
+        ),
+    ):
+        if reason == 'given-up':
+            _record_given_up(tmp_path, {'ws-a': [], 'ws-b': ['C:/beta/docs/a.md']})
+        assert cmd_sync(_args()) == exit_codes.OK
+
+    assert [(child.rebuild_global, child._workspace_id, child.cold) for child in refreshed] == [(False, 'ws-b', False)]
+
+
+@pytest.mark.parametrize('cause', ['two-mismatched', 'index-not-current', 'unreadable-record', 'wildcard-record'])
+def test_sync_catches_up_several_workspaces_in_one_build(tmp_path, monkeypatch, cause):
+    refreshed = []
+    with (
+        _catchup_home(tmp_path, monkeypatch, entries=_two_workspaces()),
+        _served_index(
+            current=cause != 'index-not-current',
+            mismatched={'ws-a', 'ws-b'} if cause == 'two-mismatched' else (),
+        ),
+        patch(
+            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            side_effect=lambda child: refreshed.append(child) or exit_codes.OK,
+        ),
+    ):
+        if cause == 'unreadable-record':
+            _record_given_up(tmp_path, '{"schema_version": 1, "scopes": ')
+        if cause == 'wildcard-record':
+            _record_given_up(tmp_path, {'*': ['C:/beta/docs/a.md']})
+        assert cmd_sync(_args()) == exit_codes.OK
+
+    assert [(child.rebuild_global, child._workspace_id, child.cold) for child in refreshed] == [(True, None, False)]
+
+
+def test_independent_lanes_return_partial_when_one_fails(tmp_path, monkeypatch):
+    with (
+        _catchup_home(tmp_path, monkeypatch, entries=_two_workspaces()),
+        _served_index(mismatched={'ws-b'}),
+        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh', return_value=exit_codes.FAILED),
     ):
         rc = cmd_sync(_args())
 
