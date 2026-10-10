@@ -894,12 +894,12 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
         if execution_profile.embed_compat_mismatch(conn):
             return None
         rows = conn.execute(
-            "SELECT input_content_sha256 FROM ingestion_report_entries "
+            "SELECT input_content_sha256, parser_disposition FROM ingestion_report_entries "
             "WHERE workspace_id = ? AND entry_kind = 'parser' "
             "AND source_name = ? AND source_path = ?",
             (workspace_id, source.name, source_path),
         ).fetchall()
-        if not rows or any(row[0] != digest for row in rows):
+        if not rows or any(row[0] != digest or row[1] not in {'parsed', 'empty'} for row in rows):
             return None
         if workspace_id:
             unchanged = conn.execute(

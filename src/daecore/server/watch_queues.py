@@ -96,6 +96,7 @@ class WatchQueues:
         # The served generation at the last maintenance tick. A refresh run
         # elsewhere publishes without telling this daemon.
         self._given_up_generation = _UNSEEN
+        self._pending_replays: dict[str, tuple[Path, object]] = {}
         self._startup_replay_pending: dict[str, str] = {}
         self._startup_replay_lock: threading.Lock = threading.Lock()
 
@@ -249,44 +250,49 @@ class WatchQueues:
             ]
             if any(cleared):
                 self._given_up_dirty = True
+            for held in cleared:
+                for key in held:
+                    if not any(key in remaining for remaining in self._given_up.values()):
+                        self._pending_replays.pop(key, None)
 
-    def given_up_owed_after_publication(self) -> list[Path]:
-        """The given-up paths owed a retry because a generation was published since the last tick.
+    def pending_replays(self, paths=()) -> list[tuple[Path, object]]:
+        """Retain owed delivery until routing accepts it, across busy or failed workers.
 
-        A publication from elsewhere rebuilt from disk, so a path given up here may
-        have applied; the retry clears it or gives it up again.
+        Startup paths, a new generation or a late-readable record earn one bounded retry.
+        Each obligation has its own token: finishing an older delivery must
+        not erase a later publication's retry of the same path. The tick only
+        touches the daemon home; routing source paths stays in the worker.
         """
-        generation = self._corpus_index_identity()
-        with self._change_queues_lock:
-            seen, self._given_up_generation = self._given_up_generation, generation
-            if seen is _UNSEEN or generation == seen:
-                return []
-            return [path for held in self._given_up.values() for path in held.values()]
-
-    def reconcile_given_up_record(self) -> list[Path]:
-        """Read a record the start could not, then save changes not yet saved.
-
-        Runs on the maintenance tick and touches only the daemon home. Returns
-        the paths a late read found, each owed the retry the startup sweep missed.
-        """
-        owed: list[Path] = []
         with self._change_queues_lock:
             unread = self._given_up_unread
-        if unread:
-            recorded = read_given_up()
-            if recorded is None:
-                return []
-            with self._change_queues_lock:
+        recorded = read_given_up() if unread else None
+        generation = self._corpus_index_identity()
+        with self._change_queues_lock:
+            owed = list(paths)
+            if unread and recorded is not None:
                 for scope, held in recorded.items():
                     self._given_up.setdefault(scope, {}).update(held)
                 self._given_up_unread = False
                 self._given_up_dirty = True
-            owed = [path for held in recorded.values() for path in held.values()]
-        with self._change_queues_lock:
+                owed.extend(path for held in recorded.values() for path in held.values())
+            if generation is not None:
+                seen, self._given_up_generation = self._given_up_generation, generation
+                if seen is not _UNSEEN and generation != seen:
+                    owed.extend(path for held in self._given_up.values() for path in held.values())
+            for path in owed:
+                self._pending_replays[os.path.normcase(str(path))] = path, object()
             dirty = self._given_up_dirty
+            pending = list(self._pending_replays.values())
         if dirty:
             self._save_given_up()
-        return owed
+        return pending
+
+    def acknowledge_replay(self, path: Path, token: object) -> None:
+        key = os.path.normcase(str(path))
+        with self._change_queues_lock:
+            current = self._pending_replays.get(key)
+            if current is not None and current[1] is token:
+                self._pending_replays.pop(key)
 
     def _save_given_up(self) -> None:
         """Record the given-up paths, so a restart still retries and shows them.
@@ -415,6 +421,7 @@ class WatchQueues:
         if applied:
             key = os.path.normcase(str(abs_path))
             with self._change_queues_lock:
+                self._pending_replays.pop(key, None)
                 for held in self._given_up.values():
                     if held.pop(key, None) is not None:
                         # The maintenance tick saves resolutions together.

@@ -611,8 +611,8 @@ def _refresh_install_plan_currentness(
     """Prove whether install can skip a workspace rebuild without mutation.
 
     The proof is deliberately conservative: the serving generation must exist,
-    its config/timestamp freshness check must pass, and this workspace's stored
-    corpus source-path set must exactly match the currently resolved set. Any
+    its document contracts must match, and the workspace's current source bytes
+    must match their stored parser hashes and admission inventory. Any
     read or schema error resolves to a refresh, never to a false no-op.
     Only a proved current result also establishes whether sources are present.
     """
@@ -622,25 +622,20 @@ def _refresh_install_plan_currentness(
     if plan.workspace_id is None:
         return False, 'no workspace was approved for refresh', None
     try:
-        from daecore.retrieval.build.discovery import (
-            discovery_inventory_drift,
-            ws_discovery_inventory_key,
-        )
         from daecore.retrieval.freshness import (
-            current_source_file_map,
-            index_is_stale,
-            indexed_at_threshold,
+            files_changed_since_indexed,
+            index_contracts_current,
+            workspace_matches_index,
         )
         from daecore.retrieval.workspace_resolution import resolve_workspace_config
-        from daecore.storage.index import connections, metadata
         from daecore.storage.index.pointer import resolve_index_path
         from daecore.workspace.registry import load_registry
 
         serving = resolve_index_path(Path(config.index_path))
         if not serving.exists():
             return False, 'no serving index exists', None
-        if index_is_stale(config):
-            return False, 'serving index config or source timestamps are stale', None
+        if not index_contracts_current(config):
+            return False, 'serving index config or document contracts are stale', None
         registry = load_registry()
         entry = registry.get(plan.workspace_id) if registry is not None else None
         if entry is None:
@@ -653,58 +648,15 @@ def _refresh_install_plan_currentness(
         )
         if workspace_config is None:
             return False, 'workspace source set could not be resolved', None
-        current_file_map = current_source_file_map(workspace_config)
-        current_paths = set(current_file_map)
-        # Install runs beside a serving daemon, whose WAL is live. Read the
-        # committed snapshot; the forensic default would refuse it, and the
-        # proof would fail for as long as the daemon is up.
-        conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
-        try:
-            indexed_at = indexed_at_threshold(conn)
-            rows = conn.execute(
-                "SELECT DISTINCT source_path FROM chunks "
-                "WHERE memory_id IS NULL "
-                "AND invalid_at IS NULL AND workspace_id = ? "
-                "AND source_path IS NOT NULL AND source_path <> ''",
-                (plan.workspace_id,),
-            ).fetchall()
-            stored_discovery_inventory = (
-                metadata.get_meta(
-                    conn,
-                    ws_discovery_inventory_key(plan.workspace_id),
-                )
-                if bool(getattr(
-                    getattr(workspace_config, 'discovery', None),
-                    'cascade',
-                    False,
-                ))
-                else None
-            )
-        finally:
-            conn.close()
-        if indexed_at is None:
-            return False, 'serving index freshness timestamp is unavailable', None
-        indexed_paths = {str(row['source_path']) for row in rows}
-        added = current_paths - indexed_paths
-        removed = indexed_paths - current_paths
-        if added or removed:
-            return False, (
-                f'workspace source set changed '
-                f'(added={len(added)}, removed={len(removed)})'
-            ), None
-        modified = 0
-        for path in current_file_map.values():
-            try:
-                if path.stat().st_mtime > indexed_at:
-                    modified += 1
-            except OSError:
-                return False, f'workspace source could not be revalidated: {path}', None
-        if modified:
-            return False, f'{modified} workspace source file(s) changed after indexing', None
-        discovery_detail = discovery_inventory_drift(workspace_config, stored_discovery_inventory)
-        if discovery_detail is not None:
-            return False, discovery_detail, None
-        return True, 'serving index already matches sources and config', bool(current_paths)
+        workspace_config = replace(workspace_config, index_path=config.index_path, is_global=True)
+        # The same batch content proof owns sync, startup replay and install.
+        # Its count also resolves an empty workspace without a second walk.
+        sweep = files_changed_since_indexed(workspace_config)
+        if sweep.paths or sweep.degraded:
+            return False, 'workspace source set changed or could not be verified', None
+        if not workspace_matches_index(workspace_config, sweep=sweep):
+            return False, 'workspace admission or discovery inventory changed', None
+        return True, 'serving index already matches sources and config', bool(sweep.enumerated)
     except Exception as exc:  # noqa: BLE001 - uncertainty requires refresh
         return False, f'index currentness could not be proven: {type(exc).__name__}: {exc}', None
 

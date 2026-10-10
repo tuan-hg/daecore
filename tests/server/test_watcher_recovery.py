@@ -5,7 +5,7 @@ import json
 import os
 import threading
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -34,6 +34,41 @@ def test_recovery_of_a_missing_index_does_not_create_an_empty_database(watched_c
     wait_for(lambda: [row for row in harness.receipts('error')
                       if 'scope blocked' in row.get('error', '')])
     assert not base.exists(), 'a failed inventory read provisioned a new database'
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+@pytest.mark.parametrize('disposition', ['unreadable', 'malformed', 'unsupported'])
+def test_startup_watcher_reparses_identical_bytes_after_an_unsettled_parse(watched_corpus, monkeypatch, disposition):
+    from dataclasses import replace
+
+    from daecore.retrieval.build.global_build import build_global_index
+    from daecore.storage.index import ingestion_reports
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.model_stubs import model_free_release_stack
+
+    harness = watched_corpus
+    document = harness.root / 'docs' / 'empty.md'
+    document.write_text('# Heading only\n', encoding='utf-8')
+    config = harness.serving.config()
+    with model_free_release_stack(monkeypatch=monkeypatch):
+        build_global_index(config, load_registry())
+        with closing(connections.open_db(config.index_path)) as conn:
+            entry, = ingestion_reports.read_ingestion_report_entries(
+                conn, workspace_id='ws-test', entry_kind='parser', source_path='docs/empty.md')
+            assert entry.parser_disposition == 'empty'
+            ingestion_reports.upsert_ingestion_entries(conn, [replace(entry, parser_disposition=disposition)])
+            ingestion_reports.finalize_ingestion_report(conn, 'ws-test')
+            conn.commit()
+
+        def settled():
+            with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
+                current, = ingestion_reports.read_ingestion_report_entries(
+                    conn, workspace_id='ws-test', entry_kind='parser', source_path='docs/empty.md')
+                return current.parser_disposition == 'empty'
+
+        harness.restart()
+        wait_for(settled)
+        assert not harness.receipts('error')
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
@@ -307,12 +342,80 @@ def _publish_as_a_refresh(harness) -> None:
         conn.commit()
 
 
-@pytest.mark.usefixtures('generation_publication_authority')
-def test_a_given_up_file_is_retried_once_a_refresh_publishes_elsewhere(watched_corpus, monkeypatch):
+@pytest.mark.parametrize('persisted', [False, True], ids=['offline-edit', 'persisted-debt'])
+@pytest.mark.parametrize('failure', ['exception', 'refused', 'queue-start'])
+def test_startup_handoff_retries_without_another_edit_or_publication(watched_corpus, monkeypatch, persisted, failure):
+    from daecore.server.change_queue import CoalescingChangeQueue
     from daecore.workspace.filesystem import inspect_root
     from daecore.workspace.probes import RootProbePool
 
     harness = watched_corpus
+    monkeypatch.setattr(RootProbePool, 'poll', lambda _pool, entries, **_kwargs: [
+        (entry, inspect_root(entry.root_path, entry.root_identity)) for entry in entries])
+    if persisted:
+        _give_up_on_bad(harness, monkeypatch)
+    else:
+        (harness.root / 'docs' / 'bad.md').write_text('# Offline edit\n', encoding='utf-8')
+    applied = []
+
+    def delta(config, path, **_kwargs):
+        applied.append(path.name)
+        return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
+                'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
+
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
+    enqueue, start = CoalescingChangeQueue.enqueue, threading.Thread.start
+
+    def failed_enqueue(queue, path, **kwargs):
+        if Path(path).name == 'bad.md':
+            if failure == 'exception':
+                raise OSError('startup routing interrupted')
+            return False
+        return enqueue(queue, path, **kwargs)
+
+    def failed_start(worker):
+        if worker.name == 'daecore-corpus-change-queue':
+            raise RuntimeError('queue startup interrupted')
+        return start(worker)
+
+    with monkeypatch.context() as fault:
+        if failure == 'queue-start':
+            fault.setattr(threading.Thread, 'start', failed_start)
+        else:
+            fault.setattr(CoalescingChangeQueue, 'enqueue', failed_enqueue)
+        harness.restart()
+        assert 'bad.md' not in applied
+    for _ in range(3):
+        harness.serving.watchers.reconcile_corpus()
+    wait_for(lambda: 'bad.md' in applied)
+    wait_for(lambda: harness.serving.watchers.snapshot()['corpus']['given_up_count'] == 0)
+
+
+@contextmanager
+def _park_replay_worker(serving):
+    entered, release = threading.Event(), threading.Event()
+
+    def parked():
+        entered.set()
+        assert release.wait(5)
+
+    assert serving.run_background('daecore-given-up-replay', parked)
+    try:
+        assert entered.wait(2)
+        yield
+    finally:
+        release.set()
+        assert serving._work.wait_for('daecore-given-up-replay')
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+@pytest.mark.parametrize('handoff', ['ready', 'busy', 'start-fails'])
+def test_a_given_up_file_is_retried_once_a_refresh_publishes_elsewhere(watched_corpus, monkeypatch, handoff):
+    from daecore.workspace.filesystem import inspect_root
+    from daecore.workspace.probes import RootProbePool
+
+    harness = watched_corpus
+    serving = harness.serving
     _publish_as_a_refresh(harness)
     # The first tick checks the workspace root in process; routed events wait for that check.
     monkeypatch.setattr(RootProbePool, 'poll', lambda _pool, entries, **_kwargs: [
@@ -347,6 +450,22 @@ def test_a_given_up_file_is_retried_once_a_refresh_publishes_elsewhere(watched_c
     assert calls['bad.md'] == tried and corpus()['given_up_count'] == 1
 
     _publish_as_a_refresh(harness)
+    if handoff == 'busy':
+        with _park_replay_worker(serving):
+            serving.watchers.reconcile_corpus()
+            assert calls['bad.md'] == tried
+    elif handoff == 'start-fails':
+        start = threading.Thread.start
+
+        def cannot_start(thread):
+            if thread.name == 'daecore-given-up-replay':
+                raise RuntimeError('replay worker could not start')
+            return start(thread)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(threading.Thread, 'start', cannot_start)
+            with pytest.raises(RuntimeError, match='could not start'):
+                serving.watchers.reconcile_corpus()
     harness.serving.watchers.reconcile_corpus()
     wait_for(lambda: corpus()['given_up_count'] == 0)
     assert calls['bad.md'] == tried + 1
@@ -412,6 +531,9 @@ def test_an_unreadable_given_up_record_is_kept_and_read_again_later(watched_corp
     owed.write_text('# Owed\n', encoding='utf-8')
     given_up_path().write_text(json.dumps({'schema_version': 1, 'scopes': {'ws-test': [str(owed)]}}),
                                encoding='utf-8')
+    with _park_replay_worker(harness.serving):
+        harness.serving.watchers.reconcile_corpus()
+        assert calls['owed.md'] == 0
     harness.serving.watchers.reconcile_corpus()
     assert corpus()['given_up_record_unreadable'] is False
     # The late read retries the path it owed and keeps what this daemon gave up.
@@ -419,6 +541,76 @@ def test_an_unreadable_given_up_record_is_kept_and_read_again_later(watched_corp
     wait_for(lambda: [os.path.basename(path) for path in corpus()['given_up_paths']] == ['bad.md'])
     harness.serving.watchers.reconcile_corpus()
     assert _recorded_given_up() == {'ws-test': ['bad.md']}
+
+
+@pytest.mark.parametrize('failure', ['exception', 'refused'])
+def test_partial_replay_keeps_only_paths_not_yet_accepted(watched_corpus, monkeypatch, failure):
+    from daecore.server.change_queue import CoalescingChangeQueue
+    from daecore.server.watch_queues import given_up_path
+    from daecore.workspace.filesystem import inspect_root
+    from daecore.workspace.probes import RootProbePool
+
+    harness = watched_corpus
+    given_up_path().write_text('{', encoding='utf-8')
+    harness.restart()
+    monkeypatch.setattr(RootProbePool, 'poll', lambda _pool, entries, **_kwargs: [
+        (entry, inspect_root(entry.root_path, entry.root_identity)) for entry in entries])
+    first, second = [harness.root / 'docs' / name for name in ('first.md', 'second.md')]
+    for path in (first, second):
+        path.write_text('# Retry this file\n', encoding='utf-8')
+    given_up_path().write_text(json.dumps({'schema_version': 1, 'scopes': {
+        'ws-test': [str(first), str(second)]}}), encoding='utf-8')
+    applied = Counter()
+
+    def apply(config, path, **_kwargs):
+        applied[path.name] += 1
+        return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
+                'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
+
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', apply)
+    service = harness.serving.watchers
+    enqueue = CoalescingChangeQueue.enqueue
+
+    def interrupted(queue, path, **kwargs):
+        if Path(path) == second:
+            if failure == 'exception':
+                raise OSError('routing interrupted')
+            return False
+        return enqueue(queue, path, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(CoalescingChangeQueue, 'enqueue', interrupted)
+        service.reconcile_corpus()
+        assert harness.serving._work.wait_for('daecore-given-up-replay')
+        wait_for(lambda: applied['first.md'] == 1)
+        assert applied['second.md'] == 0
+    service.reconcile_corpus()
+    wait_for(lambda: service.snapshot()['corpus']['given_up_count'] == 0)
+    assert applied == {'first.md': 1, 'second.md': 1}
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_older_replay_acknowledgement_does_not_consume_a_new_publication(watched_corpus, monkeypatch):
+    harness = watched_corpus
+    _publish_as_a_refresh(harness)
+    _give_up_on_bad(harness, monkeypatch)
+    queues = harness.serving.watchers._watch_queues
+    assert queues.pending_replays() == []
+    with monkeypatch.context() as unreadable:
+        def cannot_read(_path):
+            raise OSError('generation pointer temporarily unavailable')
+        unreadable.setattr(pointer, 'read_pointer', cannot_read)
+        assert queues.pending_replays() == []
+    assert queues.pending_replays() == []
+    _publish_as_a_refresh(harness)
+    (path, old_token), = queues.pending_replays()
+    _publish_as_a_refresh(harness)
+    (same_path, new_token), = queues.pending_replays()
+    assert same_path == path and new_token is not old_token
+    queues.acknowledge_replay(path, old_token)
+    assert queues.pending_replays() == [(path, new_token)]
+    queues.acknowledge_replay(path, new_token)
+    assert queues.pending_replays() == []
 
 
 def test_a_concurrent_new_path_keeps_its_first_retry_when_an_old_path_gives_up(watched_corpus, monkeypatch):

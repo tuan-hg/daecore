@@ -436,12 +436,12 @@ class CoalescingChangeQueue:
             return
         if not for_shutdown and (self._closing or not self._autostart):
             return
-        self._worker_running = True
         self._worker = threading.Thread(
             target=self._worker_loop,
             name=f'daecore-{self.name}-queue',
             daemon=True,
         )
+        self._worker_running = True
         try:
             self._worker.start()
         except Exception:

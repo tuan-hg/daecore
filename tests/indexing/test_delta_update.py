@@ -25,7 +25,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.config import ArchiveConfig, Config, LiveReindexConfig, SourceConfig
+from daecore.config import ArchiveConfig, Config, DiscoveryConfig, LiveReindexConfig, SourceConfig
 from daecore.inference import profile as execution_profile
 from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import delta, freshness, workspace_resolution
@@ -62,6 +62,7 @@ def _make_config(repo: Path) -> Config:
             ),
         ),
         live_reindex=LiveReindexConfig(),
+        discovery=DiscoveryConfig(cascade=False),
         workspace_id=_WSID,
     )
 
@@ -175,6 +176,126 @@ class DeltaUpdateTests:
 
         assert self.f.resolve() in changed
 
+    @pytest.mark.parametrize('sibling_publication', [False, True])
+    def test_old_timestamp_edit_is_found_and_clears_after_its_own_delta(self, sibling_publication) -> None:
+        assert freshness.workspace_matches_index(self.cfg)
+        before = self.f.stat()
+        self.f.write_text(f'## Changed\n\n{LONG_BODY_C}\n')
+        os.utime(self.f, ns=(before.st_atime_ns, before.st_mtime_ns))
+        if sibling_publication:
+            sibling = self.f.with_name('sibling.md')
+            sibling.write_text(f'## Sibling\n\n{LONG_BODY_B}\n')
+            delta.delta_update_for_file(self.cfg, sibling)
+        assert self.f.resolve() in freshness.files_changed_since_indexed(self.cfg).paths
+        assert not freshness.workspace_matches_index(self.cfg)
+        assert delta.delta_update_for_file(self.cfg, self.f)['action'] == 'modified'
+        assert freshness.files_changed_since_indexed(self.cfg).paths == ()
+        assert freshness.workspace_matches_index(self.cfg)
+
+    def test_an_mtime_only_touch_is_current_when_its_bytes_still_match(self) -> None:
+        future = time.time() + 120
+        os.utime(self.f, (future, future))
+        assert freshness.files_changed_since_indexed(self.cfg).paths == ()
+        assert freshness.workspace_matches_index(self.cfg)
+
+    def test_overlapping_sources_become_current_after_the_owning_delta(self) -> None:
+        cfg = replace(self.cfg, sources=(*self.cfg.sources, replace(self.cfg.sources[0], name='overlap')))
+        _seed(cfg)
+        assert freshness.workspace_matches_index(cfg)
+        self.f.write_text(f'## Changed\n\n{LONG_BODY_C}\n')
+        delta.delta_update_for_file(cfg, self.f)
+        assert freshness.workspace_matches_index(cfg)
+        conn = connections.open_db(cfg.index_path)
+        try:
+            # A later matching source's current bytes cannot vouch for the
+            # actual owner's stale receipt after a source-policy change.
+            conn.execute("UPDATE ingestion_report_entries SET input_content_sha256=? "
+                         "WHERE entry_kind='parser' AND source_name='docs'", ('0' * 64,))
+            conn.commit()
+        finally:
+            conn.close()
+        assert not freshness.workspace_matches_index(cfg)
+
+    def test_missing_input_hash_requires_replay_even_with_an_old_timestamp(self) -> None:
+        conn = connections.open_db(self.cfg.index_path)
+        try:
+            conn.execute("UPDATE ingestion_report_entries SET input_content_sha256=NULL WHERE entry_kind='parser'")
+            conn.commit()
+        finally:
+            conn.close()
+        assert self.f.resolve() in freshness.files_changed_since_indexed(self.cfg).paths
+        assert not freshness.workspace_matches_index(self.cfg)
+
+    def test_declared_records_outside_discovery_keep_their_own_content_evidence(self) -> None:
+        from daecore.admission.cascade import AdmissionReport
+        from daecore.admission.discovery import capture_discovery_inventory
+
+        records = self.repo / 'records'
+        records.mkdir()
+        first, sibling = records / 'first.csv', records / 'sibling.csv'
+        for path in (first, sibling):
+            path.write_text('id,content\n1,The original record is detailed enough to index.\n')
+        self.f.unlink()
+        inventory = capture_discovery_inventory(self.repo, ignore_rules=())
+        assert inventory.complete and not inventory.candidates
+        identities = freshness.discovery.current_admission_identities(self.cfg.embedder_model)
+        report = AdmissionReport(self.repo, (), (), (), discovery_inventory=inventory,
+                                 **{f'{key}_fingerprint': value for key, value in identities.items()})
+        cfg = replace(self.cfg, sources=(SourceConfig(
+            name='records', path_glob='records/*.csv', parser='auto'),),
+            discovery=DiscoveryConfig(cascade=True), admission_report=report, discovery_inventory=inventory)
+        _seed(cfg)
+        assert all(not item.rel_path.endswith('.csv') for item in cfg.discovery_inventory.candidates)
+        assert freshness.workspace_matches_index(cfg), (
+            freshness.files_changed_since_indexed(cfg),
+            freshness.discovery.discovery_inventory_drift(cfg, _meta(cfg.index_path,
+                freshness.discovery.ws_discovery_inventory_key(cfg.workspace_id))))
+        stamp = first.stat()
+        first.write_text('id,content\n1,These changed record bytes retain the older timestamp.\n')
+        os.utime(first, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        sibling.write_text('id,content\n1,Publishing a sibling must not claim the first record changed too.\n')
+        delta.delta_update_for_file(cfg, sibling)
+        assert not freshness.workspace_matches_index(cfg)
+        delta.delta_update_for_file(cfg, first)
+        assert freshness.workspace_matches_index(cfg)
+
+    def test_sweep_reads_one_inventory_and_hashes_each_known_file_once(self) -> None:
+        opened, hashed = [], []
+        open_db, digest = connections.open_db_readonly, freshness.sha256_file
+
+        def read(*args, **kwargs):
+            opened.append(args)
+            return open_db(*args, **kwargs)
+
+        def hash_file(path):
+            hashed.append(path)
+            return digest(path)
+
+        with (mock.patch.object(connections, 'open_db_readonly', side_effect=read),
+              mock.patch.object(freshness, 'sha256_file', side_effect=hash_file)):
+            report = freshness.files_changed_since_indexed(self.cfg)
+        assert report.paths == () and not report.degraded
+        assert len(opened) == 1 and hashed == [self.f]
+
+    @pytest.mark.parametrize('failure', ['unreadable', 'changes-during-read'])
+    def test_a_failed_or_unstable_hash_cannot_claim_the_file_is_current(self, failure) -> None:
+        digest = freshness.sha256_file
+
+        def changed(path):
+            if failure == 'unreadable':
+                raise PermissionError('source temporarily unavailable')
+            result = digest(path)
+            path.write_text(path.read_text() + 'Changed while the scan was reading.\n')
+            return result
+
+        with mock.patch.object(freshness, 'sha256_file', side_effect=changed):
+            report = freshness.files_changed_since_indexed(self.cfg)
+        assert report.paths == (self.f,)
+        if failure == 'unreadable':
+            assert report.degraded == ('content',)
+        delta.delta_update_for_file(self.cfg, self.f)
+        assert freshness.workspace_matches_index(self.cfg)
+
     def test_startup_change_sweep_replays_both_sides_of_an_offline_rename(self) -> None:
         """A rename preserves mtime, so inventory identity must find the new path."""
         moved = self.repo / "docs" / "renamed.md"
@@ -248,6 +369,12 @@ class DeltaUpdateTests:
         missing optional parser extra is a property of the installation, and
         the file must be re-attempted once that changes.
         """
+        from daecore.storage.index.ingestion_reports import (
+            finalize_ingestion_report,
+            read_ingestion_report_entries,
+            upsert_ingestion_entries,
+        )
+
         empty = self.repo / "docs" / "heading-only.md"
         empty.write_text("# Heading only\n")
         delta.delta_update_for_file(self.cfg, empty)
@@ -256,16 +383,19 @@ class DeltaUpdateTests:
         for disposition in ("unreadable", "malformed", "unsupported"):
             conn = connections.open_db(self.cfg.index_path)
             try:
-                conn.execute(
-                    "UPDATE ingestion_report_entries SET parser_disposition = ? "
-                    "WHERE entry_kind = 'parser' AND source_path = ?",
-                    (disposition, "docs/heading-only.md"),
-                )
+                (entry,) = read_ingestion_report_entries(conn, workspace_id=_WSID,
+                                                        entry_kind='parser', source_path='docs/heading-only.md')
+                upsert_ingestion_entries(conn, [replace(entry, parser_disposition=disposition)])
+                finalize_ingestion_report(conn, _WSID)
                 conn.commit()
             finally:
                 conn.close()
 
             assert empty.resolve() in freshness.files_changed_since_indexed(self.cfg).paths, disposition
+            assert delta.unchanged_source_projection(self.cfg, empty) is None
+            delta.delta_update_for_file(self.cfg, empty)
+            assert empty.resolve() not in freshness.files_changed_since_indexed(self.cfg).paths
+            assert delta.unchanged_source_projection(self.cfg, empty)['content_unchanged'] is True
 
     def test_startup_change_sweep_keeps_mtime_replay_when_the_inventory_is_unreadable(self) -> None:
         """An index whose inventory cannot be read still replays edits.
@@ -279,7 +409,7 @@ class DeltaUpdateTests:
         os.utime(edited, (future, future))
 
         refused = []
-        open_db = connections.open_db
+        open_db = connections.open_db_readonly
 
         def unreadable_inventory(*args, **kwargs):
             conn = open_db(*args, **kwargs)
@@ -293,7 +423,7 @@ class DeltaUpdateTests:
             conn.set_authorizer(authorize)
             return conn
 
-        with mock.patch.object(connections, 'open_db', side_effect=unreadable_inventory):
+        with mock.patch.object(connections, 'open_db_readonly', side_effect=unreadable_inventory):
             report = freshness.files_changed_since_indexed(self.cfg)
         assert refused
 

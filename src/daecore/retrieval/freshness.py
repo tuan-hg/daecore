@@ -12,6 +12,7 @@ from pathlib import Path
 
 from daecore import term
 from daecore.config import Config
+from daecore.file_hash import sha256_file
 from daecore.parsers import expand_paths
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
@@ -78,7 +79,10 @@ def indexed_at_threshold(conn) -> float | None:
 
 
 def index_is_stale(config: Config) -> bool:
-    """True if the on-disk index is older than its sources or its config.
+    """Cheap config and modification-time hints for serving resource decisions.
+
+    False is not proof that source bytes match. Startup replay, sync and install
+    use the per-file content sweep; ordinary serving never hashes every source.
 
     Two notions of staleness:
       1. Source file mtime newer than `indexed_at` → re-embed those.
@@ -163,8 +167,8 @@ def _walk_source_files(
     config: Config,
     *,
     timings: dict[str, float] | None = None,
-) -> Iterator[tuple[Path, os.stat_result]]:
-    """Yield ``(path as enumerated, stat)`` for every current regular source file.
+) -> Iterator[tuple[str, Path, os.stat_result]]:
+    """Yield ``(source name, path as enumerated, stat)`` in source priority order.
 
     One walk owns enumeration for the startup sweep and the setup planner, so
     they cannot disagree about which files exist.
@@ -196,7 +200,7 @@ def _walk_source_files(
             except OSError:
                 continue
             if stat.S_ISREG(observed.st_mode):
-                yield src, observed
+                yield source.name, src, observed
 
 
 def _source_identity(src: Path, repo_root: Path | str) -> tuple[str, Path] | None:
@@ -214,9 +218,9 @@ class SweepReport:
 
     ``enumerated`` counts the current source files the walk saw; ``substages``
     carries ``enumeration_ms`` (walking the source globs), ``stat_ms`` (per-file
-    stat), and ``compare_ms`` (reading the index inventory and diffing).
+    stat), and ``compare_ms`` (reading the inventory and comparing file bytes).
     ``degraded`` names the index reads that failed (``watermark``,
-    ``inventory``), so a sweep that could only run part of its comparison is
+    ``inventory``, ``content``), so a sweep that could only run part of its comparison is
     never mistaken for a sweep that found nothing changed.
     """
 
@@ -238,8 +242,9 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
     """Source paths changed, added, or deleted since the served index was built.
 
     Watchdog cannot replay events emitted while the daemon was stopped for a
-    managed runtime replacement. Edited files are recovered through the
-    indexed-at watermark; files the index has never seen are new; paths the
+    managed runtime replacement. Each file's parser hash owns content freshness;
+    a sibling delta or workspace publication cannot advance that evidence.
+    Files the index has never seen are new; paths the
     index still knows but which are gone from disk recover deletions. The
     index knows a path when it holds chunks for it or a parser entry for it:
     a file that parses to zero chunks is remembered through its ingestion
@@ -263,16 +268,17 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
     t_compare = time.perf_counter()
     # A command beside a serving daemon reads too, so read the committed WAL snapshot.
     conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
-    indexed: set[str] | None
+    indexed: dict[str, dict[str, str | None]] | None
     degraded: list[str] = []
     try:
+        conn.execute('BEGIN')
         try:
             threshold = indexed_at_threshold(conn)
         except Exception:  # noqa: BLE001 - a missing watermark is not a missing inventory
             threshold = None
             degraded.append('watermark')
         try:
-            indexed = _indexed_source_paths(conn, workspace_id=config.workspace_id)
+            indexed = _indexed_source_fingerprints(conn, workspace_id=config.workspace_id)
         except Exception:  # noqa: BLE001 - an unreadable inventory leaves it unknown
             indexed = None
             degraded.append('inventory')
@@ -290,17 +296,25 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
 
     t_compare = time.perf_counter()
     changed: dict[str, Path] = {}
-    for source_path, (path, mtime) in current.items():
-        if threshold is not None and mtime > threshold:
+    for source_path, (path, observed, owner) in current.items():
+        if indexed is not None and config.workspace_id is not None:
+            expected = indexed.get(source_path, {}).get(owner)
+            if expected is not None:
+                try:
+                    digest = sha256_file(path)
+                    after = path.stat()
+                    stable = all(getattr(observed, field) == getattr(after, field) for field in (
+                        'st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns'))
+                    if stable and digest == expected:
+                        continue
+                except OSError:
+                    if 'content' not in degraded:
+                        degraded.append('content')
             changed.setdefault(os.path.normcase(str(path)), path)
-        elif (
-            indexed is not None
-            and config.workspace_id is not None
-            and source_path not in indexed
-        ):
+        elif threshold is not None and observed.st_mtime > threshold:
             changed.setdefault(os.path.normcase(str(path)), path)
     root = Path(config.repo_root).resolve()
-    for source_path in (indexed or set()) - set(current):
+    for source_path in (indexed or {}).keys() - current.keys():
         candidate = root.joinpath(*source_path.split('/')).resolve()
         try:
             candidate.relative_to(root)
@@ -346,7 +360,7 @@ def index_contracts_current(config: Config) -> bool:
         conn.close()
 
 
-def workspace_matches_index(config: Config) -> bool:
+def workspace_matches_index(config: Config, *, sweep: SweepReport | None = None) -> bool:
     """Whether one workspace's current files are exactly what the served index holds.
 
     ``config`` is the workspace's configuration pinned to the served index. Its
@@ -354,7 +368,12 @@ def workspace_matches_index(config: Config) -> bool:
     come from this runtime's policy, and its discovery candidates must match
     the inventory the index stored, by content.
     """
-    sweep = files_changed_since_indexed(config)
+    # Installation also needs the census count; reuse its sweep instead of
+    # walking and hashing every file twice.
+    if config.workspace_id is None:
+        return False
+    if sweep is None:
+        sweep = files_changed_since_indexed(config)
     if sweep.paths or sweep.degraded:
         return False
     report = getattr(config, 'admission_report', None)
@@ -370,17 +389,17 @@ def workspace_matches_index(config: Config) -> bool:
 
 def _current_source_identities(
     config: Config, *, timings: dict[str, float] | None = None,
-) -> dict[str, tuple[Path, float]]:
+) -> dict[str, tuple[Path, os.stat_result, str]]:
     """Current source files keyed by stored ``source_path`` form.
 
-    Each value is the file and its mtime. Overlapping sources keep
+    Each value is the file, its stat observation and owning source name. Overlapping sources keep
     first-source-wins identity, exactly as indexing resolves them.
     """
-    current: dict[str, tuple[Path, float]] = {}
-    for src, observed in _walk_source_files(config, timings=timings):
+    current: dict[str, tuple[Path, os.stat_result, str]] = {}
+    for owner, src, observed in _walk_source_files(config, timings=timings):
         identity = _source_identity(src, config.repo_root)
         if identity is not None:
-            current.setdefault(identity[0], (identity[1], observed.st_mtime))
+            current.setdefault(identity[0], (identity[1], observed, owner))
     return current
 
 
@@ -388,45 +407,47 @@ def current_source_file_map(config: Config) -> dict[str, Path]:
     """Return current indexed source files keyed by stored source_path form."""
     return {
         source_path: path
-        for source_path, (path, _mtime) in _current_source_identities(config).items()
+        for source_path, (path, _observed, _owner) in _current_source_identities(config).items()
     }
 
 
-def _indexed_source_paths(conn, *, workspace_id: str | None) -> set[str]:
-    """Source paths the index knows for one workspace scope.
+def _indexed_source_fingerprints(conn, *, workspace_id: str | None) -> dict[str, dict[str, str | None]]:
+    """Read every known file and its settled parser hash in one workspace batch.
 
-    Chunk-bearing corpus paths count, and so do the paths whose last parse
-    reached a settled outcome — parsed or empty — which is how a file that
-    projects to zero chunks stays known to the startup sweep. An unreadable,
-    malformed, or unsupported parse is not settled: a lock or a truncated
+    Chunk-bearing corpus paths and parser entries count, including zero-chunk
+    files. An unreadable, malformed, or unsupported parse has no settled hash:
+    a lock or a truncated
     write can clear without the file's mtime moving, and an unsupported
     verdict can be a property of the installation (a size limit, an optional
-    parser extra) rather than of the file, so those paths stay unknown and
-    the next start re-attempts them. ``None`` means no trustworthy workspace
+    parser extra) rather than of the file, so the next start re-attempts it.
+    Missing or unsettled hashes within the owning source require replay.
+    Other overlapping source receipts do not override first-source ownership.
+    ``None`` means no trustworthy workspace
     scope and returns no paths. Memory rows are excluded: their provenance is
     not a file.
     """
     if workspace_id is None:
-        return set()
+        return {}
     params = (str(workspace_id),)
     sql = (
         "SELECT DISTINCT source_path FROM chunks "
         "WHERE memory_id IS NULL AND source_path IS NOT NULL "
         "AND source_path <> '' AND COALESCE(workspace_id, '') = ?"
     )
-    paths = {str(row['source_path']) for row in conn.execute(sql, params).fetchall()}
+    paths: dict[str, dict[str, str | None]] = {
+        str(row['source_path']): {} for row in conn.execute(sql, params).fetchall()}
     # `workspace_id` is NOT NULL and leads the primary key here, so the plain
     # equality is a key range rather than the expression scan the nullable
     # chunks column needs above.
     sql = (
-        "SELECT DISTINCT source_path FROM ingestion_report_entries "
+        "SELECT source_path, source_name, input_content_sha256, parser_disposition FROM ingestion_report_entries "
         "WHERE entry_kind = 'parser' "
-        "AND parser_disposition IN ('parsed', 'empty') "
         "AND workspace_id = ?"
     )
-    paths.update(
-        str(row['source_path']) for row in conn.execute(sql, params).fetchall()
-    )
+    for row in conn.execute(sql, params).fetchall():
+        digest = row['input_content_sha256'] if row['parser_disposition'] in {'parsed', 'empty'} else None
+        # The primary key permits one parser receipt per workspace/source/path.
+        paths.setdefault(str(row['source_path']), {})[str(row['source_name'])] = digest
     return paths
 
 

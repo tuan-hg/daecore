@@ -808,7 +808,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/cli/retrieval_commands/refresh.py:writer:schema_version=1': 4,
         'src/daecore/config/application.py:reader:schema_version=1': 1,
         'src/daecore/config/application.py:writer:schema_version=1': 2,
-        'src/daecore/setup/install/planning.py:reader:schema_version=2': 2,
         'src/daecore/setup/plan_file.py:default:version=1': 1,
         'src/daecore/setup/plan_file.py:reader:version=1': 1,
         'src/daecore/workspace/registry.py:reader:raw_version=1': 1,

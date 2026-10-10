@@ -57,17 +57,27 @@ def test_shutdown_timeout_keeps_one_worker_and_retains_late_retry():
     assert not queue.snapshot().worker_running
 
 
-def test_failed_worker_start_retains_pending_changes_and_allows_retry(monkeypatch):
+@pytest.mark.parametrize('stage', ['construct', 'start'])
+def test_failed_worker_start_retains_pending_changes_and_allows_retry(monkeypatch, stage):
+    real_thread = threading.Thread
     real_start = threading.Thread.start
+    failure = MemoryError if stage == 'construct' else RuntimeError
     attempts = 0
     applied = []
     done = threading.Event()
 
-    def start(thread):
+    def fail_once():
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            raise RuntimeError('thread unavailable')
+            raise failure('thread unavailable')
+
+    def construct(*args, **kwargs):
+        fail_once()
+        return real_thread(*args, **kwargs)
+
+    def start(thread):
+        fail_once()
         real_start(thread)
 
     def apply(key, _scope, _payload):
@@ -76,13 +86,16 @@ def test_failed_worker_start_retains_pending_changes_and_allows_retry(monkeypatc
             done.set()
         return QueueOutcome.APPLIED
 
-    monkeypatch.setattr(threading.Thread, 'start', start)
+    if stage == 'construct':
+        monkeypatch.setattr(threading, 'Thread', construct)
+    else:
+        monkeypatch.setattr(threading.Thread, 'start', start)
     queue = CoalescingChangeQueue(
         name='start-retry', quiet_seconds=0, max_wait_seconds=0, limit=4,
         apply=apply, recover=lambda *_a: QueueOutcome.APPLIED,
     )
     try:
-        with pytest.raises(RuntimeError, match='unavailable'):
+        with pytest.raises(failure, match='unavailable'):
             queue.enqueue('first.md', scope='workspace', payload=None)
         assert queue.snapshot().pending_paths == 1
         assert not queue.snapshot().worker_running

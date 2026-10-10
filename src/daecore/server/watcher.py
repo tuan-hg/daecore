@@ -378,19 +378,12 @@ class WatcherService:
                 on_watch=self._refresh_workspace_watches,
             )
         self._workspace_lifecycle.wake(on_available=on_available)
-        owed = [
-            *self._watch_queues.reconcile_given_up_record(),
-            *self._watch_queues.given_up_owed_after_publication(),
-        ]
+        owed = self._watch_queues.pending_replays()
         if owed:
             # Paths found in a given-up record the start could not read, or owed
             # a retry after a publication. Routing them may walk a workspace
             # root, which this tick never does.
-            def replay_owed() -> None:
-                for path in owed:
-                    self._enqueue_event(str(path), replay=True)
-
-            self._serving.run_background('daecore-given-up-replay', replay_owed)
+            self._serving.run_background('daecore-given-up-replay', lambda: self._deliver_replays(owed))
         # The configuration observer exists from the second tick on; a request
         # made before then waits here for it. Marked as admission, a failing
         # rebuild pauses only its own workspace.
@@ -407,6 +400,17 @@ class WatcherService:
                 watch_events.append_reindex_event({
                     'kind': 'config_rebuild_queued', 'scope': scope, 'trigger': 'admission-drift',
                 })
+
+    def _deliver_replays(self, owed) -> None:
+        for path, token in owed:
+            try:
+                accepted = self._enqueue_event(str(path), replay=True)
+            except Exception as exc:  # noqa: BLE001 - retain this and remaining delivery for the next tick
+                watch_events._queue_error('corpus-change', str(path), exc)
+                return
+            if accepted:
+                self._watch_queues.acknowledge_replay(path, token)
+
 
     def _invalidate_workspace_routing(self) -> None:
         with self._config_lock:
@@ -437,7 +441,7 @@ class WatcherService:
                 self._watcher_workspace_configs[workspace_id] = config
 
 
-    def _enqueue_event(self, abs_path: str, *, replay: bool = False) -> None:
+    def _enqueue_event(self, abs_path: str, *, replay: bool = False) -> bool:
         """Route one filesystem event into a bounded domain-specific queue.
 
         A path the startup sweep claimed as replay work reaches the delta worker
@@ -445,8 +449,10 @@ class WatcherService:
         that claim, so it is released at once rather than left to tag a later
         live edit of the same path.
         """
-        if not self._route_event(abs_path, replay=replay):
+        accepted = self._route_event(abs_path, replay=replay)
+        if not accepted:
             self._watch_queues.consume_replay_claim(abs_path)
+        return accepted
 
 
     def _route_event(self, abs_path: str, *, replay: bool = False) -> bool:
@@ -512,8 +518,8 @@ class WatcherService:
         if blocked:
             # The queue absorbs the event into the blocked scope's recovery
             # payload; the path itself never reaches the worker.
-            queue.enqueue(str(path), scope=scope, payload=corpus_config)
-            return False
+            self._watch_queues.consume_replay_claim(abs_path)
+            return bool(queue.enqueue(str(path), scope=scope, payload=corpus_config))
         if replay:
             # Overlapping roots can discover the same path. Stamp the actual
             # routing owner, so its pause, overflow, or shutdown can release it.
@@ -1272,8 +1278,7 @@ class WatcherService:
                         "warmup and watcher start"
                     )
                 t_enqueue = time.perf_counter()
-                for path in sweep.paths:
-                    self._enqueue_event(str(path), replay=True)
+                self._deliver_replays(self._watch_queues.pending_replays(sweep.paths))
                 watch_events.append_reindex_event({
                     'kind': 'watcher_sweep',
                     'pid': os.getpid(),

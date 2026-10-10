@@ -76,6 +76,54 @@ def test_an_approved_noop_cannot_expand_to_a_build_after_sources_change(
     assert "refresh" not in [call[0] for call in install_commands["calls"]]
 
 
+@pytest.mark.parametrize('after_approval', [False, True])
+def test_old_timestamp_content_changes_invalidate_sync_and_install_noops(
+    indexed_corpus, install_commands, after_approval, monkeypatch,
+):
+    import os
+    from argparse import Namespace
+
+    from daecore.cli.retrieval_commands import refresh
+    from daecore.cli.sync_catchup import catch_up_all
+    from daecore.memory import native_import
+
+    project, config = indexed_corpus
+    refreshes = []
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda *_args, **_kwargs: [])
+
+    def refused_refresh(args):
+        refreshes.append(args)
+        return 1
+
+    monkeypatch.setattr(refresh, 'cmd_refresh', refused_refresh)
+    assert all(lane.ok for lane in catch_up_all(Namespace(json=False)))
+    assert refreshes == []
+    source = project / 'docs' / 'guide.md'
+    stamp = source.stat()
+
+    def edit():
+        source.write_text('# Changed guide\n\n' + 'An old timestamp cannot hide these changed bytes.\n' * 20)
+        os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    with term.lifecycle('install test', stream=io.StringIO()) as flow:
+        if not after_approval:
+            edit()
+        plan = install.prepare_install(intent(project, install_commands['commands']), flow=flow)
+        try:
+            assert plan.refresh.action == ('skip-current' if after_approval else 'refresh')
+            if after_approval:
+                edit()
+            lanes = catch_up_all(Namespace(json=False))
+            assert any(lane.lane_id == 'ws-install' and not lane.ok for lane in lanes)
+            assert len(refreshes) == 1
+            assert refreshes[0]._workspace_id == 'ws-install'
+            result = install.apply_install(plan, flow=flow)
+        finally:
+            plan.close()
+    assert result.exit_code == (1 if after_approval else 0)
+    assert ('refresh' in [call[0] for call in install_commands['calls']]) is not after_approval
+
+
 @pytest.mark.parametrize("change", ["old-mtime-added", "removed"])
 def test_changed_source_membership_requires_refresh_even_without_new_timestamps(
     indexed_corpus, install_commands, change
