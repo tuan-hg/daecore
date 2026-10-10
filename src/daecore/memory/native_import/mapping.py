@@ -655,36 +655,51 @@ def _save_native_record(
     # call ``validate_record`` here to keep enum-membership + temporal-ordering
     # invariants enforced consistently across all write entrypoints.
     from daecore.memory.records.validation import validate_record
-    with store._locked():
-        # Classification runs outside this lock. Read attachments again here
-        # so an annotation written during inference cannot be overwritten.
-        prior = store.get(record.id)
-        if prior is None and store.backend.record_exists(record.id):
-            from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+    captured = cache(source_words)
+    checked_quotes: dict[str, bool] = {}
+    while True:
+        with store._locked():
+            # Classification and source preparation run outside this lock.
+            # Read the latest notes on every attempt; a concurrent annotation
+            # can introduce a quote that still needs checking against capture.
+            prior = store.get(record.id)
+            if prior is None and store.backend.record_exists(record.id):
+                from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
-            raise MemoryStoreIntegrityError(
-                f'native refresh cannot replace unreadable record {record.id}'
-            )
-        # Source classification and lock admission may span a newer note write.
-        # Sample the commit clock here and use the same chronological guard as
-        # other changes; never append a note version before the one it replaces.
-        record.updated_at = datetime.now(tz=UTC)
-        if prior is None:
-            record.created_at = record.updated_at
-        else:
-            store.backend.require_write_time([record.id], record.updated_at)
-        if prior is not None:
-            _preserve_native_notes(record, prior, source_words=source_words)
-        validate_record(record)
-        store._backend.commit_correction([record], [MemoryEvent(
-            record_id=record.id,
-            event_type=event_type,
-            created_at=record.updated_at,
-            reason=reason,
-        )])
+                raise MemoryStoreIntegrityError(
+                    f'native refresh cannot replace unreadable record {record.id}'
+                )
+            needed = {
+                quote for note in (prior.metadata or {}).get(ANNOTATIONS_KEY) or []
+                for quote in _note_self_quotes(note, record.id) if quote is not None
+            } if prior is not None and prior.content != record.content else set()
+            if needed <= checked_quotes.keys():
+                # Use the commit clock after all unlocked preparation. Notes
+                # added in between must precede this correction chronologically.
+                record.updated_at = datetime.now(tz=UTC)
+                if prior is None:
+                    record.created_at = record.updated_at
+                else:
+                    store.backend.require_write_time([record.id], record.updated_at)
+                    _preserve_native_notes(record, prior, checked_quotes=checked_quotes)
+                validate_record(record)
+                store._backend.commit_correction([record], [MemoryEvent(
+                    record_id=record.id,
+                    event_type=event_type,
+                    created_at=record.updated_at,
+                    reason=reason,
+                )])
+                return
+        # The outline, passage location and quote scans use immutable captured
+        # source bytes. Retain only the current notes' checks, so concurrent
+        # note edits cannot grow this preparation cache without bound.
+        checked_quotes = {
+            quote: checked_quotes[quote] if quote in checked_quotes else _source_quote_holds(captured(), quote)
+            for quote in needed
+        }
 
 
-def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord, *, source_words: Callable[[], tuple[str, ...]]) -> None:
+def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord, *, checked_quotes: dict[str, bool]) -> None:
     """Carry current authorship and keep notes tied to the text they describe."""
     from daecore.memory.records.authorship import AUTHORS_KEY
 
@@ -698,9 +713,8 @@ def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord, *, source_
     same_body = body_signal(
         prior.content, title=(prior.metadata or {}).get('_daecore_parser_title'),
     ) == body_signal(record.content, title=metadata.get('_daecore_parser_title'))
-    captured = cache(source_words)
     for note in deepcopy((prior.metadata or {}).get(ANNOTATIONS_KEY) or []):
-        words_hold, anchored = (True, False) if unchanged else _quoted_words(note, record.id, captured)
+        words_hold, anchored = (True, False) if unchanged else _quoted_words(note, record.id, checked_quotes)
         if unchanged or (words_hold and (same_body or anchored)):
             active.append(note)
         else:
@@ -773,8 +787,29 @@ def _source_passage(source_outline: Callable[[], DocumentOutline], chunk: Native
     return tuple(raw[start:end].decode('utf-8') for start, end in regions)
 
 
+def _note_self_quotes(note: dict[str, Any], record_id: str) -> list[str | None]:
+    return [citation['target_quote'] for citation in note.get('citations') or []
+            if citation['target_id'] == record_id]
+
+
+def _source_quote_holds(source_words: tuple[str, ...], quote: str) -> bool:
+    """Exactly one captured region contains the quote exactly once."""
+    from daecore.memory.records.citations import CitationError, quote_span
+
+    matches = 0
+    for words in source_words:
+        try:
+            quote_span(words, quote, role='target_quote')
+        except CitationError as exc:
+            if exc.code != 'quote_not_found':
+                return False
+        else:
+            matches += 1
+    return matches == 1
+
+
 def _quoted_words(
-    note: dict[str, Any], record_id: str, source_words: Callable[[], tuple[str, ...]],
+    note: dict[str, Any], record_id: str, checked_quotes: dict[str, bool],
 ) -> tuple[bool, bool]:
     """Whether a note's quotes of its own passage all still hold, and whether
     those quotes alone anchor it.
@@ -786,24 +821,6 @@ def _quoted_words(
     A citation's locator is never rewritten; reads judge what changed around
     the words.
     """
-    from daecore.memory.records.citations import CitationError, quote_span
-
-    quotes = [
-        citation['target_quote'] for citation in note.get('citations') or []
-        if citation['target_id'] == record_id
-    ]
-    for quote in quotes:
-        if quote is None:
-            continue
-        matches = 0
-        for words in source_words():
-            try:
-                quote_span(words, quote, role='target_quote')
-            except CitationError as exc:
-                if exc.code != 'quote_not_found':
-                    return False, False
-            else:
-                matches += 1
-        if matches != 1:
-            return False, False
-    return True, bool(quotes) and None not in quotes
+    quotes = _note_self_quotes(note, record_id)
+    words_hold = all(quote is None or checked_quotes[quote] for quote in quotes)
+    return words_hold, words_hold and bool(quotes) and None not in quotes

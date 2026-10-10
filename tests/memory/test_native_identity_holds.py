@@ -407,6 +407,100 @@ def test_a_note_added_during_refresh_is_preserved(mirror) -> None:
     ]
 
 
+@pytest.mark.parametrize('quoted', [False, True])
+def test_source_preparation_leaves_writes_free_and_rechecks_notes_added_during_it(mirror, monkeypatch, quoted):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    from daecore.documents import outline
+    from daecore.memory.records.citations import CitationInput
+
+    original, edited = '# Money\n\nUse Decimal for money.\n', '# Currency\n\nUse Decimal for money.\n'
+    (record,) = mirror.sync(original)
+    mirror.annotate(record.id, 'First note.', citations=(CitationInput(record.id, target_quote='Use Decimal for money.'),))
+    entered, release = threading.Event(), threading.Event()
+    prepare = outline.outline_document
+    preparations = []
+
+    def held_source(text, *args, **kwargs):
+        if text == edited:
+            preparations.append(True)
+            entered.set()
+            assert release.wait(5)
+        return prepare(text, *args, **kwargs)
+
+    monkeypatch.setattr(outline, 'outline_document', held_source)
+    with ThreadPoolExecutor(2) as callers:
+        refreshed = callers.submit(copy_context().run, mirror.sync, edited)
+        try:
+            assert entered.wait(3)
+            if quoted:
+                # A new citation requires the file to match the stored source.
+                # An editor can restore that version while preparation holds
+                # the newer capture, then reinstate its edit before publication.
+                (mirror.memories / mirror.FILE).write_text(original, encoding='utf-8')
+            note = callers.submit(copy_context().run, mirror.annotate, record.id, 'Added during preparation.',
+                                  citations=(CitationInput(record.id, target_quote='Decimal'),) if quoted else ())
+            note.result(timeout=2)
+        finally:
+            if quoted:
+                (mirror.memories / mirror.FILE).write_text(edited, encoding='utf-8')
+            release.set()
+        (same,) = refreshed.result(timeout=5)
+    assert preparations == [True]
+    assert [note['content'] for note in same.metadata['annotations']] == ['First note.', 'Added during preparation.']
+    assert not same.metadata.get('annotations_stale')
+
+
+def test_unannotated_or_unchanged_native_records_do_not_prepare_source_words(mirror, monkeypatch):
+    from daecore.documents import outline
+    from daecore.memory.records.citations import CitationInput
+
+    (record,) = mirror.sync('# Money\n\nUse Decimal for money.\n')
+    with monkeypatch.context() as fault:
+        fault.setattr(outline, 'outline_document', lambda *_a, **_k: pytest.fail('unneeded source preparation'))
+        (changed,) = mirror.sync('# Currency\n\nUse Decimal for money.\n')
+    assert changed.id == record.id
+    mirror.annotate(record.id, 'A quoted note.', citations=(CitationInput(record.id, target_quote='Decimal'),))
+    with monkeypatch.context() as fault:
+        fault.setattr(outline, 'outline_document', lambda *_a, **_k: pytest.fail('unneeded source preparation'))
+        (unchanged,) = mirror.sync('# Currency\n\nUse Decimal for money.\n')
+    assert [note['content'] for note in unchanged.metadata['annotations']] == ['A quoted note.']
+
+
+def test_failed_quote_preparation_preserves_the_record_and_retry_can_finish(mirror, monkeypatch):
+    from contextlib import closing
+
+    from daecore.memory.records import citations
+    from daecore.memory.records.citations import CitationInput
+
+    (record,) = mirror.sync('# Money\n\nUse Decimal for money.\n')
+    mirror.annotate(record.id, 'Keep this note.', citations=(CitationInput(record.id, target_quote='Decimal'),))
+    with closing(MemoryStore(mirror.config)) as store:
+        before = store.get(record.id).to_dict()
+        events = [event.to_dict() for event in store.subject_events_for_record(record.id)]
+    (mirror.memories / mirror.FILE).write_text('# Currency\n\nUse Decimal for money.\n', encoding='utf-8')
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError('quote preparation interrupted')
+
+    sources = [discover_native_memory_sources(mirror.home)[0]]
+    with monkeypatch.context() as fault:
+        fault.setattr(citations, 'quote_span', unavailable)
+        failed = import_native_memory_sources(mirror.config, sources)
+    assert len(failed.errors) == 1 and 'quote preparation interrupted' in failed.errors[0]
+    with closing(MemoryStore(mirror.config)) as store:
+        assert store.get(record.id).to_dict() == before
+        assert [event.to_dict() for event in store.subject_events_for_record(record.id)] == events
+    recovered = import_native_memory_sources(mirror.config, [discover_native_memory_sources(mirror.home)[0]])
+    assert not recovered.errors and recovered.records_updated == 1
+    with closing(MemoryStore(mirror.config)) as store:
+        changed = store.get(record.id)
+        assert 'Currency' in changed.content
+        assert [note['content'] for note in changed.metadata['annotations']] == ['Keep this note.']
+
+
 def test_changing_one_passage_does_not_reclassify_its_unchanged_sibling(mirror):
     from tests._helpers.classification import FakeClassifier
 
