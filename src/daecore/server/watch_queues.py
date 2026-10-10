@@ -29,6 +29,8 @@ BLOCKED_SCOPE_COOLDOWN_SECONDS = 60.0
 
 _GIVEN_UP_SCHEMA = 1
 
+_UNSEEN = object()
+
 
 def given_up_path() -> Path:
     """The record of corpus paths the watcher gave up on, kept across restarts."""
@@ -91,6 +93,9 @@ class WatchQueues:
         self._given_up_dirty = False
         self._given_up_save_failing = False
         self._given_up_save_lock = threading.Lock()
+        # The served generation at the last maintenance tick. A refresh run
+        # elsewhere publishes without telling this daemon.
+        self._given_up_generation = _UNSEEN
         self._startup_replay_pending: dict[str, str] = {}
         self._startup_replay_lock: threading.Lock = threading.Lock()
 
@@ -244,6 +249,19 @@ class WatchQueues:
             ]
             if any(cleared):
                 self._given_up_dirty = True
+
+    def given_up_owed_after_publication(self) -> list[Path]:
+        """The given-up paths owed a retry because a generation was published since the last tick.
+
+        A publication from elsewhere rebuilt from disk, so a path given up here may
+        have applied; the retry clears it or gives it up again.
+        """
+        generation = self._corpus_index_identity()
+        with self._change_queues_lock:
+            seen, self._given_up_generation = self._given_up_generation, generation
+            if seen is _UNSEEN or generation == seen:
+                return []
+            return [path for held in self._given_up.values() for path in held.values()]
 
     def reconcile_given_up_record(self) -> list[Path]:
         """Read a record the start could not, then save changes not yet saved.

@@ -298,6 +298,60 @@ def test_a_file_given_up_before_a_restart_is_retried_and_shown_after_it(watched_
     assert _recorded_given_up() == {}
 
 
+def _publish_as_a_refresh(harness) -> None:
+    """Publish a generation from outside the daemon, stamped as a refresh stamps it."""
+    config = harness.serving.config()
+    with closing(connections.open_db(publish_index(config.index_path))) as conn:
+        metadata.set_meta(conn, 'config_hash', config.registry_signature)
+        metadata.set_meta(conn, 'authority_geometry_hash', config.authority_geometry_hash)
+        conn.commit()
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_given_up_file_is_retried_once_a_refresh_publishes_elsewhere(watched_corpus, monkeypatch):
+    from daecore.workspace.filesystem import inspect_root
+    from daecore.workspace.probes import RootProbePool
+
+    harness = watched_corpus
+    _publish_as_a_refresh(harness)
+    # The first tick checks the workspace root in process; routed events wait for that check.
+    monkeypatch.setattr(RootProbePool, 'poll', lambda _pool, entries, **_kwargs: [
+        (entry, inspect_root(entry.root_path, entry.root_identity)) for entry in entries])
+    monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
+    bad, good = [harness.root / 'docs' / name for name in ('bad.md', 'good.md')]
+    for path in (bad, good):
+        path.write_text('# Guide\n', encoding='utf-8')
+    unreadable = {'bad.md'}
+    calls = Counter()
+
+    def delta(config, path, **_kwargs):
+        calls[path.name] += 1
+        if path.name in unreadable:
+            raise OSError('file is unreadable')
+        return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
+                'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
+
+    def corpus():
+        return harness.serving.watchers.snapshot()['corpus']
+
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
+    harness.emit(*(FileCreatedEvent(str(path)) for path in (bad, good)))
+    wait_for(lambda: corpus()['given_up_count'] == 1)
+    unreadable.clear()
+    tried = calls['bad.md']
+    for _ in range(3):
+        harness.serving.watchers.reconcile_corpus()
+    # Without a publication, ticks leave the given-up path alone; a retry
+    # would run in the background well within this pause.
+    threading.Event().wait(0.5)
+    assert calls['bad.md'] == tried and corpus()['given_up_count'] == 1
+
+    _publish_as_a_refresh(harness)
+    harness.serving.watchers.reconcile_corpus()
+    wait_for(lambda: corpus()['given_up_count'] == 0)
+    assert calls['bad.md'] == tried + 1
+
+
 @pytest.mark.parametrize('saved_by', ['tick', 'shutdown'])
 def test_a_given_up_record_that_failed_to_save_is_saved_later(watched_corpus, monkeypatch, saved_by):
     from daecore import _atomic_file

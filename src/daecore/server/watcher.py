@@ -378,10 +378,14 @@ class WatcherService:
                 on_watch=self._refresh_workspace_watches,
             )
         self._workspace_lifecycle.wake(on_available=on_available)
-        owed = self._watch_queues.reconcile_given_up_record()
+        owed = [
+            *self._watch_queues.reconcile_given_up_record(),
+            *self._watch_queues.given_up_owed_after_publication(),
+        ]
         if owed:
-            # Paths found in a given-up record the start could not read. Routing
-            # them may walk a workspace root, which this tick never does.
+            # Paths found in a given-up record the start could not read, or owed
+            # a retry after a publication. Routing them may walk a workspace
+            # root, which this tick never does.
             def replay_owed() -> None:
                 for path in owed:
                     self._enqueue_event(str(path), replay=True)
