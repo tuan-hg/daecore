@@ -363,6 +363,110 @@ class OfflineMaintenanceFence:
     _released: bool = False
     restart_on_reopen: bool = True
     _completion: tuple[Any, Any, Path] | None = None
+    _read_window: tuple[str, int, dict] | None = None
+
+    def open_read_window(self, host: str, port: int, *, events, result, timeout_sec=30.0) -> dict | None:
+        """Negotiate after quiescence and fenced capture, before candidate work.
+
+        Normal updates do not select this path yet. The later coordinator must
+        retain the daemon through entry, then close this window before loading
+        models. Every authority transition also closes it defensively.
+        """
+        from daecore.daemon.maintenance.events import measured_update_retry_seconds
+        from daecore.daemon.maintenance.identity import frozen_read_sources
+        from daecore.relay_support import protocol
+
+        self._assert_held()
+        if (self.manifest.operation_type != 'daecore.internal.runtime.update'
+                or self.manifest.phase is not MaintenancePhase.FENCED
+                or self.manifest.frozen_identity is None or self.manifest.recovery_lineage):
+            raise MaintenanceFenceError('only the original fenced update may negotiate frozen reads')
+        estimate = measured_update_retry_seconds(events, result)
+        if estimate is None:
+            self.close_read_window(timeout_sec=timeout_sec)
+            return None
+        try:
+            sources = frozen_read_sources(self.config)
+        except (OSError, RuntimeError):
+            self.close_read_window(timeout_sec=timeout_sec)
+            return None
+        if (sources['index_generation'] != self.manifest.frozen_identity.index_generation
+                or sources['config_signature'] != self.manifest.frozen_identity.config_index_signature):
+            self.close_read_window(timeout_sec=timeout_sec)
+            return None
+        binding = {
+            'version': protocol.UPDATE_WINDOW_VERSION,
+            'operation_id': self.manifest.operation_id,
+            'manifest_hash': self.manifest.manifest_hash,
+            'intent_hash': self.intent.intent_hash,
+            'correlation_id': self.intent.correlation_id,
+            'retry_after_sec': estimate,
+            'sources': sources,
+        }
+        if self._read_window is not None and self._read_window != (host, port, binding):
+            raise MaintenanceFenceError('a different frozen read negotiation is already owned')
+        self._read_window = host, port, binding
+        try:
+            answer = self._request_read_window('open', timeout_sec=timeout_sec)
+            if answer is None:  # A predecessor without this route stays offline.
+                self._read_window = None
+                return None
+            if answer.get('state') == 'closed':
+                self._read_window = None
+                return None
+            frozen = self.manifest.frozen_identity
+            if (answer.get('state') != 'open'
+                    or answer.get('snapshot_sha256') != installation_identity_sha256(frozen)
+                    or protocol.parse_time(answer.get('frozen_at')) != protocol.parse_time(frozen.captured_at)
+                    or type(answer.get('retry_after_sec')) is not int
+                    or answer['retry_after_sec'] != estimate
+                    or (answer.get('forget_at') is not None and protocol.parse_time(answer['forget_at']) is None)):
+                raise MaintenanceFenceError('daemon returned an unbound frozen read acknowledgement')
+            return answer
+        except Exception:  # noqa: BLE001 - optional availability falls back only after proven release
+            # A response may be lost after capture. Cancellation must settle
+            # before offline fallback; a timeout is never evidence of release.
+            self.close_read_window(timeout_sec=timeout_sec)
+            return None
+
+    def _request_read_window(self, action, *, timeout_sec):
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+
+        from daecore.relay_support import protocol
+
+        host, port, binding = self._read_window
+        credential = _admin_credential(host, port, timeout=min(5.0, timeout_sec), attempts=3)
+        if credential is None:
+            raise MaintenanceFenceError('daemon identity is not proven for frozen reads')
+        request = Request(
+            protocol.http_url(host, port, protocol.UPDATE_WINDOW_ROUTE),
+            data=json.dumps({**binding, 'action': action, 'timeout_sec': timeout_sec}).encode('utf-8'),
+            headers={'Content-Type': 'application/json', **credential}, method='POST')
+        try:
+            with urlopen(request, timeout=timeout_sec + 1) as response:  # noqa: S310
+                answer = json.loads(response.read(65536))
+                status = response.status
+        except HTTPError as exc:
+            if action == 'open' and exc.code == 404:
+                return None
+            raise MaintenanceFenceError('daemon did not acknowledge frozen read release or capture') from exc
+        if (status != 200 or not isinstance(answer, dict)
+                or type(answer.get('version')) is not int
+                or answer['version'] != protocol.UPDATE_WINDOW_VERSION
+                or any(answer.get(key) != binding[key] for key in (
+                    'operation_id', 'manifest_hash', 'intent_hash', 'correlation_id'))):
+            raise MaintenanceFenceError('daemon returned an invalid frozen read acknowledgement')
+        return answer
+
+    def close_read_window(self, *, timeout_sec=30.0) -> None:
+        """Revoke and drain the exact pin before models, mutation or cutover."""
+        if self._read_window is None:
+            return
+        answer = self._request_read_window('close', timeout_sec=timeout_sec)
+        if answer is None or answer.get('state') != 'closed':
+            raise MaintenanceFenceError('daemon has not released its frozen readers')
+        self._read_window = None
 
     def prepare_completion(self, *, timeout_sec: float = 10.0) -> None:
         """Reserve the completion record before any operation mutation."""
@@ -419,6 +523,7 @@ class OfflineMaintenanceFence:
         verification_sha256: str | None = None,
     ) -> MaintenanceManifest:
         self._assert_held()
+        self.close_read_window()
         self.manifest = transition_maintenance_manifest(
             lease=self.lease,
             expected_manifest_hash=self.manifest.manifest_hash,

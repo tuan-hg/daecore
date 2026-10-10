@@ -70,6 +70,28 @@ class OperationAdmissionLease:
         self.release()
 
 
+def exclusive_admission_held() -> bool:
+    """Observe the main lock, not a writer still waiting at its priority gate.
+
+    This is only an exclusion proof. The frozen-read handshake separately
+    proves the exact maintenance owner and its durable manifest.
+    """
+    try:
+        handle = operation_admission_lock_path().open('r+b')
+    except FileNotFoundError:
+        return False
+    lock, unlock = lock_operations(exclusive=False)
+    with handle:
+        try:
+            lock(handle.fileno())
+        except OSError as exc:
+            if _is_contention(exc):
+                return True
+            raise
+        unlock(handle.fileno())
+    return False
+
+
 def acquire_operation_admission_lease(
     *,
     exclusive: bool,
@@ -171,6 +193,7 @@ def acquire_operation_admission_lease(
 __all__ = [
     "OperationAdmissionLease",
     "acquire_operation_admission_lease",
+    "exclusive_admission_held",
     "operation_admission_gate_path",
     "operation_admission_lock_path",
 ]

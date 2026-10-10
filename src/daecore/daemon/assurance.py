@@ -22,6 +22,7 @@ from daecore.relay_support.protocol import (
     ATTACH_ROUTE_RELEASE,
     ATTACH_ROUTE_RENEW,
     HEALTH_ROUTE,
+    UPDATE_WINDOW_ROUTE,
 )
 
 _CAPABILITY_ID = "background.services"
@@ -43,6 +44,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:status",
             "http:/admin/maintenance/quiesce",
             "http:/admin/maintenance/reopen",
+            f"http:{UPDATE_WINDOW_ROUTE}",
             "http:/admin/replace",
             # The authenticated attachment boundary belongs to the same
             # service-continuity capability: leases and the readiness wait

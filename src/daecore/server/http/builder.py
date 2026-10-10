@@ -8,6 +8,7 @@ from daecore.relay_support.protocol import (
     ATTACH_ROUTE_RELEASE,
     ATTACH_ROUTE_RENEW,
     HEALTH_ROUTE,
+    UPDATE_WINDOW_ROUTE,
 )
 from daecore.server import attachments as server_attachments
 from daecore.server import maintenance as server_maintenance
@@ -41,6 +42,7 @@ def wrap_http_app(app):
         ('/admin/replace', admin.admin_replace, 'POST'),
         ('/admin/maintenance/quiesce', admin.maintenance_quiesce, 'POST'),
         ('/admin/maintenance/reopen', admin.maintenance_reopen, 'POST'),
+        (UPDATE_WINDOW_ROUTE, admin.maintenance_read_window, 'POST'),
         (HEALTH_ROUTE, routes.health, 'GET'),
     )
     for path, endpoint, method in table:

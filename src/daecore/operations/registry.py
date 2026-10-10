@@ -26,6 +26,7 @@ from daecore.relay_support.protocol import (
     ATTACH_ROUTE_RELEASE,
     ATTACH_ROUTE_RENEW,
     HEALTH_ROUTE,
+    UPDATE_WINDOW_ROUTE,
 )
 
 REGISTRY_SCHEMA_VERSION = 1
@@ -128,6 +129,7 @@ HTTP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     "/admin/replace": _op("http", "admin replace"),
     "/admin/maintenance/quiesce": _op("http", "maintenance quiesce"),
     "/admin/maintenance/reopen": _op("http", "maintenance reopen"),
+    UPDATE_WINDOW_ROUTE: _op("http", "maintenance read window"),
     HEALTH_ROUTE: _op("http", "health"),
     # Authenticated attachment boundary: lease control mutates the in-memory
     # registry that owns the daemon's demand lifetime; the readiness wait is
@@ -829,7 +831,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             # ordinary admission middleware.
             claims = _claims((Authority.CONTROL_PLANE, Effect.MUTATE))
             safe = False
-        elif path in {"/admin/maintenance/quiesce", "/admin/maintenance/reopen"}:
+        elif path in {"/admin/maintenance/quiesce", "/admin/maintenance/reopen", UPDATE_WINDOW_ROUTE}:
             claims = _claims((Authority.CONTROL_PLANE, Effect.MUTATE))
             safe = True
         elif path == "/retrieval":

@@ -126,8 +126,7 @@ def _quiesce_for_maintenance_unlocked(
             'error': 'maintenance manifest is missing',
         }, 409)
     if (
-        manifest.phase is not MaintenancePhase.ENTERING
-        or manifest.intent_hash != intent.intent_hash
+        manifest.intent_hash != intent.intent_hash
         or manifest.intent_correlation_id != intent.correlation_id
     ):
         return ({
@@ -142,6 +141,16 @@ def _quiesce_for_maintenance_unlocked(
             'quiesced': False,
             'error': 'maintenance intent identity mismatch',
         }, 409)
+
+    if manifest.phase is not MaintenancePhase.ENTERING:
+        from daecore.server.lifecycle import get_context
+
+        # A negotiated window may leave a retained daemon after its updater
+        # dies. Recovery must close that exact pin before stopping the daemon;
+        # it never reopens normal admission or revives the old capability.
+        if not get_context().update_window.close_for_maintenance(
+                intent, manifest, timeout=max(0.0, timeout_sec - (time.monotonic() - started_at))):
+            return ({'quiesced': False, 'error': 'maintenance manifest is not an exact entering operation'}, 409)
 
     triggered = drain.request_drain()
     if triggered:

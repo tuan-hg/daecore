@@ -130,3 +130,30 @@ async def maintenance_reopen(request):
     except OperationRefusedError as exc:
         return server_http_admission._http_operation_refusal(exc)
     return JSONResponse(body, status_code=status)
+
+
+async def maintenance_read_window(request):
+    import asyncio
+    import math
+
+    from daecore.operations.errors import OperationRefusedError
+    from daecore.relay_support.protocol import UPDATE_WINDOW_ROUTE
+    from daecore.server.frozen_reads import FrozenReads
+    from daecore.server.lifecycle import get_context
+
+    try:
+        payload = await request.json()
+    except ValueError:
+        payload = {}
+    timeout = payload.get('timeout_sec', 30.0) if isinstance(payload, dict) else 30.0
+    if type(timeout) not in (int, float) or not 0 <= timeout <= 300 or not math.isfinite(timeout):
+        return JSONResponse({'error': 'invalid update read-window timeout'}, status_code=400)
+    try:
+        body, status = await asyncio.get_running_loop().run_in_executor(
+            None, lambda: server_http_admission._run_http_operation(
+                UPDATE_WINDOW_ROUTE,
+                lambda: get_context().update_window.handle(payload, view_factory=FrozenReads,
+                                                          timeout_sec=timeout)))
+    except OperationRefusedError as exc:
+        return server_http_admission._http_operation_refusal(exc)
+    return JSONResponse(body, status_code=status)

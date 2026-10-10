@@ -360,9 +360,35 @@ def capture_installation_identity(config: Any) -> InstallationIdentity:
     )
 
 
+def frozen_read_sources(config: Any) -> dict[str, object]:
+    """Bind a retained daemon to the sources the fenced coordinator captured.
+
+    This is an authenticated, ephemeral handshake value, not a saved identity.
+    Exclusive admission and daemon quiescence keep these sources unchanged
+    between the manifest's semantic capture and reader pinning. No database
+    scan is repeated. Paths matter: a daemon can retain an older Config even
+    though both Config objects name the same, subsequently edited TOML file.
+    """
+    from daecore.memory.canonical.location import resolve_memory_store_location
+    from daecore.storage.index.generations import capture_generation_snapshot
+
+    base = Path(config.index_path).resolve()
+    snapshot = capture_generation_snapshot(base)
+    present = snapshot.path.exists()
+    store = resolve_memory_store_location(config).store_dir / 'store.enc'
+    return {
+        'index_base': str(base),
+        'index_file': str(snapshot.path.resolve()) if present else None,
+        'index_generation': (snapshot.generation or 0) if present else -1,
+        'store_file': str(store.resolve()) if store.exists() else None,
+        'config_signature': str(config.registry_signature or config.index_signature()),
+    }
+
+
 __all__ = [
     "IndexIdentitySnapshot",
     "MaintenanceIdentityError",
     "StoreIdentitySnapshot",
     "capture_installation_identity",
+    "frozen_read_sources",
 ]

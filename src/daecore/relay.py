@@ -127,6 +127,7 @@ def enforced_tool_timeout(seconds: float) -> float:
 # fence handshake. Missing or unknown versions retain ordinary offline update.
 UPDATE_WINDOW_CAPABILITY = 'update_frozen_reads'
 UPDATE_WINDOW_VERSION = 1
+UPDATE_WINDOW_ROUTE = '/admin/maintenance/read-window'
 UPDATE_WINDOW_READ_TOOLS = frozenset({'recall', 'browse', 'inspect', 'timeline', 'health'})
 MCP_TOOL_MAINTENANCE_ERROR_CODE = -32035
 

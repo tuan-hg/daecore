@@ -19,6 +19,7 @@ from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server.index_rebuilds import IndexRebuilds
 from daecore.server.memory_projection import MemoryProjection
 from daecore.server.model_residency import ModelResidency
+from daecore.server.update_window import UpdateReadWindow
 from daecore.server.warmup import Warmup
 from daecore.server.work import ServingClosed, ServingWork
 from daecore.storage.index import errors
@@ -91,6 +92,7 @@ class ServingContext:
         self._work = ServingWork()
         self._closed = False
         self._frozen_reads = None
+        self.update_window = UpdateReadWindow(self)
         self._read_effect_epoch = 0
         self._read_effect_lock = threading.Lock()
         self._close_lock = threading.Lock()
@@ -244,6 +246,17 @@ class ServingContext:
             finally:
                 with self._singleton_lock:
                     self._frozen_reads = None
+
+    def prepare_frozen_reads(self, *, timeout: float) -> None:
+        """Acquire the published reader without loading models, then settle work.
+
+        The handshake has already drained requests and background mutations.
+        A generation reopen may preload RAM caches; wait for that work and any
+        late admitted body before pinning the update-start representation.
+        """
+        deadline = time.monotonic() + timeout
+        self.searcher(allow_build=False)
+        self._work.wait_idle(timeout=max(0.0, deadline - time.monotonic()))
 
     def capture_read_effect(self):
         # Response construction runs on the event loop. Capture without

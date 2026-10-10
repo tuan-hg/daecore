@@ -450,6 +450,17 @@ test support  testing                  (crash-injection boundaries for recovery
                                         it lazily)
 ```
 
+The frozen serving view has an authenticated capture/release handshake in
+`server/update_window.py`. It accepts only the original fenced update, with a
+verified lifecycle owner, exclusive operation admission, and drained requests
+and background mutation. Cached configuration and actual pinned reader paths
+must match the coordinator's sources, without repeating a database scan. The
+existing daemon owns the retained readers; losing
+the owner or reaching a forget deadline revokes them. A release acknowledgement
+waits for their actual closure, including late work. Recovery can close that
+same pin without reopening normal admission. Normal updates do not select this
+handshake yet; routing and the update coordinator own the remaining integration.
+
 Placement rules:
 
 - A generic helper becomes a **root leaf module** only if it imports nothing

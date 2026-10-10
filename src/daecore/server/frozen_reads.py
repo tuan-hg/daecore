@@ -1,9 +1,9 @@
-"""A serving-owned, effect-free view of the update-start representation.
+"""A serving-owned view of the update-start representation.
 
 One worker owns both read transactions for the view's lifetime. It serializes
 calls rather than sharing active SQLite connections across threads. The normal
-tool guard still owns deadlines and slots. The later fence handshake must drain
-writers before capture and close this view before model loading or cutover.
+tool guard still owns deadlines and slots. The fence handshake drains writers
+before capture and closes this view before model loading or cutover.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
+from pathlib import Path
 
 from mcp.shared.exceptions import MCPError
 
@@ -75,7 +76,7 @@ def _policy(registry, consent):
 
 
 class FrozenReads:
-    """Explicit facade; no HTTP route or maintenance negotiation selects it yet.
+    """Explicit facade, pinned by the authenticated update handshake.
 
     Open only after ordinary writes and read completions have drained. Serving
     owns its resources and shutdown; callers own no model and cannot reopen a
@@ -83,11 +84,12 @@ class FrozenReads:
     Recall borrows resident models; only inference-safety coordination may write.
     """
 
-    def __init__(self, serving, capability):
+    def __init__(self, serving, capability, *, owner_check=None):
         self.capability = capability
         self.frozen_at = capability.frozen_at
         self.tool_limits = serving.tool_limits
         self._serving = serving
+        self._owner_check = owner_check
         self._stack = ExitStack()
         self._close_lock = threading.Lock()
         self._release = None
@@ -97,18 +99,22 @@ class FrozenReads:
         self._store = self._searcher = self._model = self._health = None
 
     @classmethod
-    def open(cls, serving, capability):
-        view = cls(serving, capability)
+    def open(cls, serving, capability, *, owner_check=None):
+        view = cls(serving, capability, owner_check=owner_check)
         try:
-            view._executor.submit(view._capture).result()
-            if capability.forget_at is not None:
-                view._forget_thread = threading.Thread(target=view._watch_forget,
-                                                       name='daecore-frozen-forget', daemon=True)
-                view._forget_thread.start()
+            return view.start()
         except BaseException:
             view.close()
             raise
-        return view
+
+    def start(self, *, timeout=None):
+        """Pin the view; its owner must close it even after a capture timeout."""
+        self._executor.submit(self._capture).result(timeout=timeout)
+        if self.capability.forget_at is not None or self._owner_check is not None:
+            self._forget_thread = threading.Thread(target=self._watch_forget,
+                                                  name='daecore-frozen-forget', daemon=True)
+            self._forget_thread.start()
+        return self
 
     def _capture(self):
         config, self._searcher, self._model = self._stack.enter_context(
@@ -130,6 +136,25 @@ class FrozenReads:
 
     def config(self):
         return self._config
+
+    def sources(self, *, timeout):
+        """Read the actual pinned paths as well as the cached configuration."""
+        from daecore.daemon.maintenance.identity import frozen_read_sources
+
+        def observe():
+            self.check('health')
+            result = frozen_read_sources(self._config)
+            result['store_file'] = str(self._store.backend.store_path.resolve()) if self._store else None
+            if self._searcher is None:
+                result.update(index_file=None, index_generation=-1)
+            else:
+                path = next(row[2] for row in self._searcher.conn.execute('PRAGMA database_list')
+                            if row[1] == 'main')
+                result.update(index_file=str(Path(path).resolve()),
+                              index_generation=self._searcher.generation or 0)
+            return result
+
+        return self._executor.submit(observe).result(timeout=timeout)
 
     def memory_store(self, *, prepare=True):
         return self._store
@@ -187,6 +212,11 @@ class FrozenReads:
         now = utc_now()
         try:
             self.capability.read_time(tool, now=now)
+            if self._owner_check is not None:
+                try:
+                    self._owner_check()
+                except Exception as exc:  # noqa: BLE001 - lost owner proof is an update refusal
+                    raise FrozenReadRefused(self.capability.retry_after_sec) from exc
             with read_posture.bind(None):
                 if sentinel_state(scope='user') != 'enabled':
                     raise FrozenReadRefused(self.capability.retry_after_sec)
@@ -248,11 +278,15 @@ class FrozenReads:
 
     def _watch_forget(self):
         while not self._forget_stop.is_set():
-            remaining = (self.capability.forget_at - utc_now()).total_seconds()
-            if remaining <= 0:
+            try:
+                self.capability.read_time('health', now=utc_now())
+                if self._owner_check is not None:
+                    self._owner_check()
+            except Exception:  # noqa: BLE001 - lost ownership revokes the idle view as well as its calls
                 self._revoke()
                 return
-            self._forget_stop.wait(min(remaining, 60.0))
+            remaining = (self.capability.forget_at - utc_now()).total_seconds() if self.capability.forget_at else 60.0
+            self._forget_stop.wait(max(0.0, min(remaining, 0.25 if self._owner_check is not None else 60.0)))
 
     def _revoke(self):
         self.capability.close()
