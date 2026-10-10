@@ -29,6 +29,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from typing import Any
 
+from daecore import read_posture
 from daecore.inference.execution import (
     GPU_PROVIDERS,
     MODEL_SCHEDULER,
@@ -100,7 +101,8 @@ class _Resident:
 class _Call:
     """One admitted operation; caller expiry never cancels its native owner."""
 
-    def __init__(self, operation, payload, *, maximum, start, generation, provider, deadline, ticket):
+    def __init__(self, operation, payload, *, maximum, start, generation, provider, deadline, ticket,
+                 quiet=False):
         self.operation = operation
         self.payload = payload
         self.maximum = maximum
@@ -109,6 +111,8 @@ class _Call:
         self.provider = provider
         self.deadline = deadline
         self.ticket = ticket
+        # Keep only the diagnostic policy, never a frozen view's model owners.
+        self.quiet = quiet or read_posture.active()
         self.budget = request_budget()
         self.admission = (None if self.budget is None else
                           {'deadline': self.budget.deadline, 'wait_remaining': self.budget.wait_remaining})
@@ -442,6 +446,7 @@ class _WorkerClient:
         self._io_lock = threading.Lock()
         self._calls = SimpleQueue()
         self._io_thread = None
+        self._io_quiet = False
         self._closing = False
 
     @property
@@ -556,6 +561,7 @@ class _WorkerClient:
         generation: int | None = None,
         provider: str = 'GPU',
         ticket=None,
+        quiet=False,
     ) -> tuple[Any, int]:
         if operation == 'create_session':
             # A closed session's release may outlive the previous request.
@@ -567,6 +573,7 @@ class _WorkerClient:
         with nullcontext(ticket) if ticket is not None else MODEL_SCHEDULER.dispatch(
             provider=provider, operation=operation,
             background_timeout=None if operation == 'release_session' else NATIVE_OPERATION_SECONDS,
+            quiet=quiet,
         ) as lease:
             maximum = timeout_sec or NATIVE_OPERATION_SECONDS
             budget = request_budget()
@@ -580,13 +587,14 @@ class _WorkerClient:
                 raise AcceleratorError(code, provider=provider, operation=operation)
             deadline = time.perf_counter() + seconds if math.isfinite(seconds) else None
             call = _Call(operation, payload, maximum=maximum, start=start, generation=generation,
-                         provider=provider, deadline=deadline, ticket=lease.identity)
+                         provider=provider, deadline=deadline, ticket=lease.identity, quiet=quiet)
             lease.retain()
             try:
                 with self._io_lock:
                     if self._closing:
                         raise AcceleratorWorkerError('The accelerator worker is shutting down.')
                     if self._io_thread is None or not self._io_thread.is_alive():
+                        self._io_quiet = call.quiet
                         thread = threading.Thread(target=Context().run, args=(self._serve_calls,),
                                                   name='daecore-accelerator-io', daemon=True)
                         thread.start()
@@ -626,7 +634,7 @@ class _WorkerClient:
         try:
             self._drain_calls()
         except BaseException as exc:  # noqa: BLE001 - the dispatcher recovers and answers waiting callers
-            self._dispatch_failure(exc)
+            self._dispatch_failure(exc, quiet=self._io_quiet)
         finally:
             # Never leave queued callers waiting on a dead dispatcher. The
             # gate normally admits one call; shutdown may also leave a sentinel.
@@ -644,12 +652,13 @@ class _WorkerClient:
                             lease.release()
                             call.done.set()
 
-    def _dispatch_failure(self, exc, *, operation='dispatch', generation=None):
+    def _dispatch_failure(self, exc, *, operation='dispatch', generation=None, quiet=False):
         with self._lock:
             if generation is None or generation == self._generation:
                 self._discard_locked(terminate=True)
         try:
-            _LOG.exception('GPU dispatcher recovered from an unexpected failure')
+            if not quiet:
+                _LOG.exception('GPU dispatcher recovered from an unexpected failure')
         except Exception:  # noqa: BLE001 - a broken logging handler cannot disable dispatch
             pass
         return AcceleratorWorkerError(f'GPU dispatch failed ({type(exc).__name__}).', operation=operation)
@@ -657,6 +666,7 @@ class _WorkerClient:
     def _drain_calls(self):
         while (entry := self._calls.get()) is not None:
             call, lease = entry
+            self._io_quiet = call.quiet
             try:
                 try:
                     with self._lock:
@@ -674,7 +684,7 @@ class _WorkerClient:
                         call.done.set()
                 if abandoned:
                     if error is not None:
-                        if not isinstance(error, AcceleratorError) or not error.temporary:
+                        if not call.quiet and (not isinstance(error, AcceleratorError) or not error.temporary):
                             _LOG.warning('Detached GPU %s failed: %s: %s',
                                          call.operation, type(error).__name__, error)
                     elif call.operation == 'create_session':
@@ -687,12 +697,13 @@ class _WorkerClient:
                             with self._lock:
                                 self._execute_locked(cleanup)
                         except Exception:  # noqa: BLE001 - a failed release is logged; dispatch continues
-                            _LOG.exception('Could not release an abandoned GPU session')
+                            if not call.quiet:
+                                _LOG.exception('Could not release an abandoned GPU session')
             except BaseException as exc:  # noqa: BLE001 - the caller is answered and dispatch stays usable
                 # Protocol completion, cleanup and observers are fallible too.
                 # Retire uncertain native state, answer the caller, and keep
                 # dispatch usable for its next independent request.
-                error = self._dispatch_failure(exc, operation=call.operation)
+                error = self._dispatch_failure(exc, operation=call.operation, quiet=call.quiet)
                 with call.lock:
                     call.error = error
                     if lease is not None:
@@ -842,7 +853,7 @@ class _WorkerClient:
         # obligation, and give it background admission without blocking that
         # response. One consumer drains all session releases for this client.
         with self._release_lock:
-            self._releases.append((operation, payload, generation))
+            self._releases.append((operation, payload, generation, read_posture.active()))
             self._released.clear()
             self._start_releases_locked()
 
@@ -866,10 +877,10 @@ class _WorkerClient:
                     self._released.set()
                     return
                 task = self._releases[0]
-                operation, payload, generation = task
+                operation, payload, generation, quiet = task
             try:
                 self.request(operation, payload, timeout_sec=_RELEASE_TIMEOUT_SEC,
-                             start=False, generation=generation)
+                             start=False, generation=generation, quiet=quiet)
             except AcceleratorError:
                 # A stale generation has no surviving allocation to release;
                 # an unresponsive release retires the whole worker instead.
@@ -877,7 +888,7 @@ class _WorkerClient:
             except BaseException as exc:  # noqa: BLE001 - only the generation owning this release is retired
                 # A failed cleanup controller cannot strand every future
                 # allocation. Retire only the generation owning this release.
-                self._dispatch_failure(exc, operation=operation, generation=generation)
+                self._dispatch_failure(exc, operation=operation, generation=generation, quiet=quiet)
             with self._release_lock:
                 if self._releases and self._releases[0] is task:
                     self._releases.popleft()

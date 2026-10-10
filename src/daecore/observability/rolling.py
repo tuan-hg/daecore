@@ -14,6 +14,8 @@ from collections import Counter, deque
 from math import ceil
 from threading import Lock
 
+from daecore import read_posture
+
 WINDOW = 1000
 FAULT_WINDOW_SECONDS = 24 * 3600
 
@@ -44,6 +46,8 @@ class RollingWindow:
         self.capacity = capacity
 
     def record(self, **fields):
+        if read_posture.active():
+            return
         with self._lock:
             self._entries.append({'at': time.time(), **fields})
 
@@ -64,6 +68,8 @@ class FaultWindow:
         self._evicted_at = None
 
     def record(self, kind: str):
+        if read_posture.active():
+            return
         with self._lock:
             if len(self._entries) == self._entries.maxlen:
                 at = self._entries[0][0]

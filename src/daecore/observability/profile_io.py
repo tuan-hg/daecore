@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from daecore import envconf
+from daecore import envconf, read_posture
 from daecore.observability.rotate import append_with_rotation
 from daecore.paths import home
 
@@ -21,7 +21,7 @@ _retry: tuple[Path, float] | None = None
 def profile_write(line: str) -> None:
     """Append one UTC-stamped line without making profiling a request blocker."""
     global _retry
-    if envconf.get('DAECORE_DISABLE_PROFILE_FILE'):
+    if read_posture.active() or envconf.get('DAECORE_DISABLE_PROFILE_FILE'):
         return
     try:
         custom = envconf.get('DAECORE_PROFILE_LOG_PATH')

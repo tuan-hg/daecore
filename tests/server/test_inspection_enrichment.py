@@ -76,7 +76,7 @@ def test_optional_enrichment_failures_and_imports_need_no_success_fallback():
         calls.append(True)
         raise OSError('reader unavailable')
 
-    serving = SimpleNamespace(inspection_store=unavailable, config=unavailable)
+    serving = SimpleNamespace(inspection_store=unavailable, inspection_index=unavailable)
     assert read_inspection_extras({'record': {'id': imp_ref()}}, serving=serving) == InspectionExtras()
     assert calls == []
     for payload in ({'record': {'id': mem_ref()}},
@@ -88,7 +88,8 @@ def test_optional_enrichment_failures_and_imports_need_no_success_fallback():
 @pytest.mark.parametrize('basis,expected', [('dated_in_document', 'dated_in_document'),
                                            ('last_committed', 'last_committed'), (None, 'unknown'), ('other', 'unknown')])
 def test_passage_basis_uses_the_read_only_index_and_shared_dating(monkeypatch, basis, expected):
-    from daecore.storage.index import connections
+    from daecore.server.lifecycle import ServingContext
+    from daecore.storage.index import connections, generations
     from daecore.storage.index.schema import CORPUS_DATE_BASIS_KEY
 
     connections_opened = []
@@ -106,7 +107,8 @@ def test_passage_basis_uses_the_read_only_index_and_shared_dating(monkeypatch, b
 
     monkeypatch.setattr(connections, 'open_db_readonly', open_index)
     payload = {'occurrence': {'id': corp_ref(), 'corpus_date': '2026-01-01'}}
-    serving = SimpleNamespace(config=lambda: SimpleNamespace(index_path='isolated-index'))
+    monkeypatch.setattr(generations, 'index_exists', lambda path: path == 'isolated-index')
+    serving = ServingContext(SimpleNamespace(index_path='isolated-index'))
     before = copy.deepcopy(payload)
     assert read_inspection_extras(payload, serving=serving) == InspectionExtras(corpus_date_basis=expected)
     assert payload == before
@@ -114,6 +116,7 @@ def test_passage_basis_uses_the_read_only_index_and_shared_dating(monkeypatch, b
         connections_opened[0].execute('SELECT 1')
     payload['occurrence']['corpus_date'] = '2026-02-01'
     assert read_inspection_extras(payload, serving=serving) == InspectionExtras()
+    serving.close()
 
 
 def test_real_store_enrichment_preserves_the_shared_inspection(tmp_path, canonical_store_authority):

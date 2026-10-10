@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from daecore import read_posture
 from daecore.memory.native_providers import validate_provider_identity
 from daecore.paths import home
 from daecore.time_utils import parse_time
@@ -83,6 +84,9 @@ def utc_timestamp() -> str:
 
 def consent_state() -> dict[str, dict[str, Any]]:
     """Return consent entries; a present but unreadable ledger fails closed."""
+    view = read_posture.current()
+    if view is not None:
+        return view.consent
     path = consent_path()
     try:
         raw = path.read_text(encoding='utf-8')

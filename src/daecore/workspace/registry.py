@@ -29,6 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import read_posture
 from daecore.paths import home
 from daecore.workspace.identity import root_key
 from daecore.workspace.scope import WorkspaceScope, resolve_request_scope
@@ -426,6 +427,9 @@ def load_registry_cached() -> Registry:
     registry. A missing or unstattable file bypasses the memo entirely so
     absence and corruption keep `load_registry`'s exact semantics.
     """
+    view = read_posture.current()
+    if view is not None:
+        return view.registry
     path = registry_path()
     try:
         st = path.stat()

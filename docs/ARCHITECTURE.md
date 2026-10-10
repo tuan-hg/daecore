@@ -294,13 +294,15 @@ root leaves   relay_support · paths · envconf · classifier_facets · cpu_capa
               · model_ids · source_identity · sqlite_identity · time_utils · term · _version
               · schema_versions · _durable_file
               · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock · ignore_policy
-              · exit_codes
+              · exit_codes · read_posture
               (import nothing but other leaves, at module load or at call time.
               `relay_support` holds the stdlib-only modules the standalone
               relay `daecore/relay.py` is generated from
               (`scripts/relay_bundle.py`): its protocol owns the relay/daemon
               wire contract, and `paths` and `time_utils` import it so the
               published relay copy and the package share one definition.
+              `read_posture` carries only call-local frozen content time and
+              effect suppression; it grants no mutation authority.
               `documents` owns what an indexed document's normalized text, outline,
               GitHub anchors, fingerprints and written links are, and where
               a written link lands, so indexing and reads apply one
@@ -403,7 +405,9 @@ retrieval     retrieval ─→ memory, inference, storage, config, parsers,
 
 policy        agent_use  (continuity constitution + stable policy + compiled
                            feature-owned capability guidance)
-serving       server ─→ retrieval, memory, storage, workspace,
+serving       server ─→ enablement, operations (the explicit frozen-read facade
+              rechecks the operator kill switch and consumes its negotiated capability)
+              server ─→ retrieval, memory, storage, workspace,
                         daemon, mcp, config, observability
               server ─→ inference       (the query-embedder warmup selects the
                                         query path's execution providers)

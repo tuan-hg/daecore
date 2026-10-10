@@ -16,6 +16,7 @@ from typing import Any
 from mcp.shared.jsonrpc_dispatcher import handler_exception_to_error_data
 from mcp_types.jsonrpc import INVALID_PARAMS
 
+from daecore import read_posture
 from daecore.relay_support import protocol
 from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
 from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
@@ -40,6 +41,7 @@ class CallAudit:
     tool: str
     arguments: Mapping | None
     ran: bool = False
+    frozen: bool = False
     outcome: str | None = None
     code: str | None = None
     rejected: tuple[str, ...] = ()
@@ -140,6 +142,8 @@ def _call_outcome(audit: CallAudit, result: Any, failure: BaseException | None, 
 def emit_call_audit(audit: CallAudit, ctx: Any | None, *, result: Any, failure: BaseException | None,
                     duration_ms: float, registered: bool) -> None:
     """Write the call's one content-free row; telemetry never changes a result."""
+    if audit.frozen or read_posture.active():
+        return
     try:
         from mcp.server.mcpserver import Context
 

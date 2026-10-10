@@ -33,6 +33,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, Literal, Protocol
 
+from daecore import read_posture
 from daecore.server.reads.pagination import PageError, decode_cursor, digest, encode_cursor
 
 DEPTH_MAX = 3
@@ -348,7 +349,7 @@ def read_instant() -> str:
     from daecore.memory.records.schema import format_time, utc_now
     from daecore.time_utils import sortable_time
 
-    return sortable_time(format_time(utc_now()))
+    return sortable_time(format_time(read_posture.content_time(utc_now)))
 
 
 def walk_page(

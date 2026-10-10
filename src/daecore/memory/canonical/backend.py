@@ -46,6 +46,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
+from daecore import read_posture
 from daecore.memory.canonical import (
     _erasure,
     _history,
@@ -647,12 +648,15 @@ class SqlcipherBackend:
         return type(self)(self.memory_dir, self._key, mode=self._mode)
 
     @contextmanager
-    def query_snapshot(self, *, include_activity: bool = False):
+    def query_snapshot(self, *, include_activity: bool = False, frozen: bool = False):
         """Read committed canonical records on an independent query connection.
 
         The query revision tracks content, eligibility and historical identity.
         Usage and attention updates do not restart reactive retrieval. Every
         reader owns a pooled connection, independent of the writer's transaction.
+        A frozen serving owner holds this transaction across calls and performs
+        live erasure/access checks itself; later revisions do not invalidate
+        that deliberately retained snapshot when it closes.
         """
         from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
         from daecore.storage.database import DB_ERRORS
@@ -684,7 +688,7 @@ class SqlcipherBackend:
             reader._check_reader_file()
         if changed is not None:
             raise changed
-        if after != before:
+        if not frozen and after != before:
             raise MemoryQueryChanged('canonical memory changed during retrieval')
 
     def attach_query_snapshot(self, connection: Any, *, link_scopes=None, include_metadata: bool = False) -> None:
@@ -707,10 +711,15 @@ class SqlcipherBackend:
             or connection.execute('PRAGMA query_only').fetchone()[0] != 1
         ):
             raise ValueError('canonical attachment requires two active read-only snapshots')
-        connection.execute(
-            'ATTACH DATABASE ? AS canonical_memory KEY ?',
-            (self.store_path.resolve().as_uri() + '?mode=ro', format_key_pragma(self._key)),
-        )
+        attached = next((row[2] for row in connection.execute('PRAGMA database_list')
+                         if row[1] == 'canonical_memory'), None)
+        if attached is None:
+            connection.execute(
+                'ATTACH DATABASE ? AS canonical_memory KEY ?',
+                (self.store_path.resolve().as_uri() + '?mode=ro', format_key_pragma(self._key)),
+            )
+        elif Path(attached).resolve() != self.store_path.resolve():
+            raise MemoryQueryChanged('the canonical attachment names another store')
         connection.execute(f'PRAGMA canonical_memory.cache_size=-{READ_PAGE_CACHE_KIB}')
         revisions = [(_rows._QUERY_REVISION_KEY, self.query_revision())]
         if include_metadata:
@@ -784,8 +793,10 @@ class SqlcipherBackend:
                 held = conn.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0]
                 pending, failed, oldest = conn.execute(
                     'SELECT COUNT(*), COALESCE(SUM(attempts >= ?), 0), '
-                    "MAX(0, (julianday('now') - MIN(julianday(enqueued_at))) * 86400) "
-                    'FROM projection_outbox', (MAX_PROJECTION_ATTEMPTS,),
+                    "MAX(0, (julianday(?) - MIN(julianday(enqueued_at))) * 86400) "
+                    'FROM projection_outbox', (MAX_PROJECTION_ATTEMPTS,
+                                              read_posture.current().frozen_at.isoformat()
+                                              if read_posture.active() else 'now'),
                 ).fetchone()
                 return {'current_memories': int(current), 'held_records': int(held),
                         'pending_updates': int(pending), 'failed_updates': int(failed),

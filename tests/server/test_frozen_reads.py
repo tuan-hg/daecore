@@ -1,0 +1,703 @@
+"""Frozen tools retain evidence and time without earning or persisting effects."""
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from mcp.shared.exceptions import MCPError
+
+from daecore import read_posture
+from daecore.operations.frozen_read import FrozenReadCapability
+from daecore.server import frozen_reads, lifecycle
+from daecore.server.frozen_reads import FrozenReads
+from tests._helpers.records import commit_test_records, make_record
+from tests._helpers.replies import internal_packet, rendered
+from tests._server_test_helpers import _BASIC_TOML, configured_server
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+@pytest.fixture
+def frozen_world(monkeypatch):
+    from daecore.inference import execution
+    from daecore.inference.model import registry
+    from daecore.inference.roles import lora_reranker
+    from daecore.memory.index_projection import record_to_chunk
+    from daecore.memory.projection_outbox import OutboxDrainer
+    from daecore.memory.store import MemoryStore
+    from daecore.server import model_residency
+    from daecore.storage.index import chunk_projection, connections, model_policy
+    from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
+    from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.execution_profile import (
+        stamp_active_embedding_execution,
+        write_execution_profile,
+    )
+
+    at = datetime(2026, 10, 9, 10, tzinfo=UTC)
+    clock = [at]
+    monkeypatch.setattr(frozen_reads, 'utc_now', lambda: clock[0])
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    monkeypatch.setattr(OutboxDrainer, 'start', lambda _self: None)
+    configured_server(_BASIC_TOML)
+    write_execution_profile('cuda')
+    serving = lifecycle.get_context()
+    with closing(MemoryStore(serving.config())) as store:
+        store.list_events()
+    store = serving.memory_store(prepare=False)
+    record = make_record('Keep the cache coherent nightly.', created_at=at - timedelta(days=1))
+    commit_test_records(store.backend, [record])
+    with closing(connections.open_db(serving.config().index_path)) as connection:
+        chunk_projection.init_schema(connection, embed_dim=3)
+        stamp_build_contract_meta(connection, character_geometry())
+        stamp_active_embedding_execution(connection)
+        chunk_projection.upsert_memory_chunk(connection, chunk=record_to_chunk(record),
+                                             embedding=[1., 0., 0.], now_epoch=0)
+        (chunk,) = project_chunks([make_chunk('Rebuild the cache nightly.', source_path='docs/lessons.md')])
+        rowid = chunk_projection.insert_chunk(connection, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
+        chunk_id = connection.execute("SELECT id FROM chunks WHERE rowid=?", (rowid,)).fetchone()[0]
+        connection.commit()
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
+    class QueryModel:
+        def __init__(self):
+            self.calls = []
+            self.budgets = []
+
+        def embed(self, texts, **_kwargs):
+            batch = list(texts)
+            self.calls.append(batch)
+            budget = execution.request_budget()
+            self.budgets.append(budget.deadline if budget is not None else None)
+            with execution.MODEL_SCHEDULER.hold(provider='CPUExecutionProvider', operation='query embedding'):
+                return [[1., 0., 0.] for _text in batch]
+
+        def close(self):
+            pass
+
+    class Reranker:
+        failure = None
+        model_manifest_sha256 = 'a' * 64
+        serving_realization_sha256 = 'b' * 64
+        ranking_contract_sha256 = 'c' * 64
+
+        def __init__(self):
+            self.calls = []
+
+        def rerank(self, query, passages, **_kwargs):
+            texts = list(passages)
+            self.calls.append((query, texts))
+            with execution.MODEL_SCHEDULER.hold(provider='CUDAExecutionProvider', operation='reranking'):
+                if self.failure is not None:
+                    raise self.failure
+                return [2.0 for _text in texts]
+
+    model, reranker = QueryModel(), Reranker()
+    monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: model)
+    monkeypatch.setattr(lora_reranker, 'make_reranker', lambda **_kw: reranker)
+    serving.embed('prime the resident model')
+    searcher = serving.searcher(allow_build=False)
+    assert searcher.reranker.warm()
+    from daecore.retrieval import prefix_selection
+
+    calibration_reader = prefix_selection.registered_calibration
+    monkeypatch.setattr(prefix_selection, 'registered_calibration', lambda binding: (
+        prefix_selection.Calibration(binding=binding, data_sha256='d' * 64, coefficients=(20., -10.))
+        if binding is not None else None))
+    model.calls.clear()
+    reranker.calls.clear()
+
+    monkeypatch.setattr(model_residency, 'make_embedder',
+                        lambda **_kw: pytest.fail('frozen reads constructed a model'))
+    monkeypatch.setattr(lora_reranker, 'make_reranker',
+                        lambda **_kw: pytest.fail('frozen reads constructed a reranker'))
+    from daecore.storage.index import citation_reading
+
+    health_since = []
+    count_stale = citation_reading.lasting_stale_citations
+
+    def observed(connection, *, since, **kwargs):
+        health_since.append(since)
+        return count_stale(connection, since=since, **kwargs)
+
+    monkeypatch.setattr(citation_reading, 'lasting_stale_citations', observed)
+    capability = FrozenReadCapability('update-test', 'a' * 64, at, at + timedelta(hours=1), 20)
+    with FrozenReads.open(serving, capability) as view:
+        yield SimpleNamespace(view=view, serving=serving, store=store, searcher=searcher, record=record,
+                              chunk_id=chunk_id, health_since=health_since, at=at, clock=clock, capability=capability,
+                              model=model, reranker=reranker, calibration_reader=calibration_reader)
+
+
+def arguments(world, tool):
+    return {
+        'recall': {'query': 'cache', 'workspaces': 'all'},
+        'browse': {'filters': {'id_prefix': ['mem_'], 'lifecycle': 'active'},
+                   'include': ['record_facts', 'full_text']},
+        'inspect': {'id': world.record.id, 'include': ['lifecycle', 'events', 'delivered_queries']},
+        'timeline': {'query': 'cache', 'workspaces': 'all'},
+        'health': {},
+    }[tool]
+
+
+@pytest.mark.parametrize('tool', ['recall', 'browse', 'inspect', 'timeline', 'health'])
+def test_frozen_reads_have_no_telemetry_history_credit_or_persistent_effects(frozen_world, monkeypatch, tool):
+    from daecore.observability import event_log, profile_io, query_log, rolling
+    from daecore.server import return_credit
+    from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
+
+    world = frozen_world
+    monkeypatch.setenv('DAECORE_DISABLE_PROFILE_FILE', '0')
+    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
+    monkeypatch.setenv('DAECORE_PROFILE_RECALL', '1')
+    writes = []
+    monkeypatch.setattr(event_log, 'append_with_rotation', lambda *_a, **_k: writes.append('event'))
+    monkeypatch.setattr(profile_io, 'append_with_rotation', lambda *_a, **_k: writes.append('profile'))
+    monkeypatch.setattr(query_log, 'telemetry_key', lambda: writes.append('query-key'))
+    monkeypatch.setattr(return_credit, 'record_written', lambda *_a: writes.append('credit'))
+    before = (world.store.backend.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
+    write = ResponseWrite()
+    ctx = SimpleNamespace(request_context=SimpleNamespace(
+        request=SimpleNamespace(scope={RESPONSE_WRITE_SCOPE_KEY: write}), request_id=7))
+    reply = world.view.call(tool, **arguments(world, tool), ctx=ctx)
+    packet = internal_packet(reply)
+    assert packet['ok'], packet
+    write.append(json.dumps({'jsonrpc': '2.0', 'id': 7,
+                             'result': {'content': [{'type': 'text', 'text': reply.content[0].text}]}}).encode())
+    asyncio.run(write.finish())
+    if tool == 'recall':
+        assert world.model.calls and world.reranker.calls
+        assert 'Rebuild the cache nightly.' in reply.content[0].text
+        assert 'selection' not in packet  # Confident is the default packet shape.
+    assert writes == []
+    assert before == (world.store.backend.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
+
+
+@pytest.mark.parametrize('tool', ['recall', 'browse', 'inspect', 'timeline', 'health'])
+def test_due_forget_closes_each_read_before_execution(frozen_world, tool):
+    world = frozen_world
+    world.clock[0] = world.at + timedelta(hours=1)
+    with pytest.raises(MCPError, match='updating'):
+        world.view.call(tool, **arguments(world, tool))
+    world.clock[0] = world.at
+    with pytest.raises(MCPError, match='updating'):
+        world.view.call(tool, **arguments(world, tool))
+
+
+@pytest.mark.parametrize('tool', ['recall', 'browse', 'inspect', 'timeline', 'health'])
+def test_forget_at_publication_discards_each_completed_read(frozen_world, monkeypatch, tool):
+    from daecore.server.packets import PendingToolResult
+
+    world = frozen_world
+    serialize = PendingToolResult.serialize
+
+    def late(result, started):
+        reply = serialize(result, started)
+        world.clock[0] = world.at + timedelta(hours=1)
+        return reply
+
+    monkeypatch.setattr(PendingToolResult, 'serialize', late)
+    with pytest.raises(MCPError, match='updating'):
+        world.view.call(tool, **arguments(world, tool))
+
+
+@pytest.mark.parametrize('tool', ['recall', 'browse', 'inspect', 'timeline', 'health'])
+def test_privacy_loss_during_serialization_discards_each_reply(frozen_world, monkeypatch, tool):
+    from daecore.security.lock_state import clear_locked, set_locked
+    from daecore.server.packets import PendingToolResult
+
+    serialize = PendingToolResult.serialize
+
+    def locked(result, started):
+        reply = serialize(result, started)
+        set_locked('locked during rendering')
+        return reply
+
+    monkeypatch.setattr(PendingToolResult, 'serialize', locked)
+    try:
+        with pytest.raises(MCPError, match='locked during rendering'):
+            frozen_world.view.call(tool, **arguments(frozen_world, tool))
+    finally:
+        clear_locked()
+
+
+def test_disallowed_tools_are_refused_without_a_mutation_or_queue(frozen_world, monkeypatch):
+    world = frozen_world
+    monkeypatch.setattr(world.view, 'run', lambda *_a, **_kw: pytest.fail('a refused tool was queued'))
+    for tool in ('remember', 'fetch_stats', 'recent_context', 'explore_link', 'supersede_memory', 'unknown'):
+        with pytest.raises(MCPError, match='updating'):
+            world.view.call(tool)
+
+
+def test_snapshot_keeps_memory_body_and_index_passage_after_live_changes(frozen_world):
+    from dataclasses import replace
+
+    from daecore.storage.index import connections
+
+    world = frozen_world
+    first = rendered(world.view.call('inspect', id=world.record.id, include=['provenance']))
+    commit_test_records(world.store.backend, [replace(world.record, metadata={'later': 'replacement'})])
+    assert _without_durations(rendered(world.view.call('inspect', id=world.record.id, include=['provenance']))) == _without_durations(first)
+    with closing(connections.open_db(world.serving.config().index_path)) as connection:
+        connection.execute("UPDATE chunks SET corpus_state='sealed', corpus_state_reason='superseded' WHERE id=?", (world.chunk_id,))
+        connection.commit()
+    reply = world.view.call('inspect', id=world.chunk_id)
+    assert rendered(reply).get('archived') is not True
+    assert 'Rebuild the cache nightly.' in reply.content[0].text
+    world.view.close()
+    from daecore.server.tools.inspect import inspect
+
+    assert rendered(inspect(id=world.chunk_id))['archived'] is True
+
+
+@pytest.mark.parametrize('prepared', ['before', 'during'])
+def test_prepared_credit_never_revives_after_the_frozen_view_closes(monkeypatch, frozen_world, prepared):
+    from daecore.server import return_credit
+    from daecore.server.response_write import ResponseWrite
+
+    world = frozen_world
+    if prepared == 'before':
+        world.view.close()
+    # A delayed delivery from before or during the window cannot revive at thaw.
+    write = ResponseWrite()
+    write.prepare(7, 'evidence', 'saved credit')
+    write.append(json.dumps({'jsonrpc': '2.0', 'id': 7,
+                             'result': {'content': [{'type': 'text', 'text': 'evidence'}]}}).encode())
+    credits = []
+    monkeypatch.setattr(return_credit, 'record_written', lambda *_a: credits.append('credit'))
+    if prepared == 'before':
+        capability = FrozenReadCapability('credit-window', 'f' * 64, world.at, None, 20)
+        with FrozenReads.open(world.serving, capability):
+            pass
+    else:
+        world.view.close()
+    asyncio.run(write.finish())
+    assert credits == []
+
+
+def _without_durations(value):
+    if isinstance(value, dict):
+        return {key: _without_durations(item) for key, item in value.items()
+                if key not in {'duration_ms', 'processing_ms', 'elapsed_ms'}}
+    if isinstance(value, list):
+        return [_without_durations(item) for item in value]
+    return value
+
+
+@pytest.mark.parametrize('tool', ['browse', 'inspect', 'timeline', 'health'])
+def test_content_clock_is_frozen_while_safety_time_stays_live(frozen_world, monkeypatch, tool):
+    from daecore import time_utils
+    from daecore.memory.records import schema
+    from daecore.server.reads import service
+
+    world = frozen_world
+    before = rendered(world.view.call(tool, **arguments(world, tool)))
+    assert before
+    later = world.at + timedelta(days=400)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: later)
+    monkeypatch.setattr(schema, 'utc_now', lambda: later)
+    monkeypatch.setattr(service, 'utc_now', lambda: later)
+    after = rendered(world.view.call(tool, **arguments(world, tool)))
+    assert _without_durations(after) == _without_durations(before)
+    if tool == 'inspect':
+        detail = internal_packet(world.view.call(tool, **arguments(world, tool)))['inspection']['lifecycle']
+        assert detail['attention'] == 'active'
+
+
+def test_a_deferred_call_audit_keeps_its_frozen_posture(frozen_world, monkeypatch):
+    from daecore.observability import event_log
+    from daecore.server.tool_audit import call_audit, emit_call_audit
+
+    writes = []
+    monkeypatch.setattr(event_log, 'append_mcp_event', lambda *_a, **_kw: writes.append('audit'))
+    with call_audit('health', {}) as audit:
+        reply = frozen_world.view.call('health')
+    assert not read_posture.active()
+    emit_call_audit(audit, None, result=reply, failure=None, duration_ms=1, registered=True)
+    assert writes == []
+
+
+def test_shutdown_closes_the_pinned_view_before_draining_serving(frozen_world):
+    frozen_world.serving.close()
+    with pytest.raises(MCPError, match='updating'):
+        frozen_world.view.call('health')
+
+
+@pytest.mark.parametrize('tool', ['recall', 'browse', 'inspect', 'timeline', 'health'])
+def test_lock_revokes_the_frozen_view_including_cached_health(frozen_world, tool):
+    from daecore.security.lock_state import clear_locked, set_locked
+
+    set_locked('test lock')
+    try:
+        with pytest.raises(MCPError, match='test lock'):
+            frozen_world.view.call(tool, **arguments(frozen_world, tool))
+    finally:
+        clear_locked()
+    with pytest.raises(MCPError, match='updating'):
+        frozen_world.view.call('health')
+
+
+def test_an_idle_forget_releases_the_view_without_a_request(frozen_world, monkeypatch):
+    import time
+
+    world = frozen_world
+    world.view.close()
+    started = time.monotonic()
+    monkeypatch.setattr(frozen_reads, 'utc_now', lambda: world.at + timedelta(seconds=time.monotonic() - started))
+    cap = FrozenReadCapability('short-window', 'b' * 64, world.at, world.at + timedelta(seconds=1), 20)
+    with FrozenReads.open(world.serving, cap):
+        deadline = time.monotonic() + 5
+        while True:
+            # Only ownership release can let this new view open. Reading the
+            # old capability would itself close it, hiding a missing timer.
+            next_cap = FrozenReadCapability('next-window', 'c' * 64, world.at, None, 20)
+            try:
+                following = FrozenReads.open(world.serving, next_cap)
+            except RuntimeError as exc:
+                assert 'already owned' in str(exc)
+                assert time.monotonic() < deadline, 'the idle forget kept the old snapshot owned'
+                time.sleep(0.02)
+            else:
+                with following:
+                    assert internal_packet(following.call('health'))['ok']
+                break
+
+
+def test_healths_relative_count_uses_the_capture_instant(frozen_world):
+    from daecore.server.tools.admin import STALE_CITATION_DAYS
+
+    world = frozen_world
+    assert world.health_since == [int(world.at.timestamp()) - STALE_CITATION_DAYS * 86_400]
+    world.view.call('health')
+    assert len(world.health_since) == 1, 'health reopened live evidence instead of using the captured packet'
+
+
+@pytest.mark.parametrize('tool', ['browse', 'health'])
+def test_serialization_and_publication_share_the_tool_deadline(frozen_world, monkeypatch, tool):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.server.packets import PendingToolResult
+    from daecore.server.tool_runtime import request_deadline
+
+    entered, release = threading.Event(), threading.Event()
+    serialize = PendingToolResult.serialize
+
+    def delayed(result, started):
+        entered.set()
+        assert release.wait(5)
+        return serialize(result, started)
+
+    def call():
+        with request_deadline(time.perf_counter(), 0.3):
+            return frozen_world.view.call(tool, **arguments(frozen_world, tool))
+
+    monkeypatch.setattr(PendingToolResult, 'serialize', delayed)
+    monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '30')
+    with ThreadPoolExecutor(1) as callers:
+        result = callers.submit(call)
+        try:
+            assert entered.wait(3)
+            with pytest.raises(MCPError, match='timed out'):
+                result.result(timeout=2)
+        finally:
+            release.set()
+
+
+def test_a_frozen_cursor_cannot_cross_a_source_revision(frozen_world):
+    from daecore.storage.index import chunk_projection, connections
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    world = frozen_world
+    world.view.close()
+    with closing(connections.open_db(world.serving.config().index_path)) as connection:
+        chunks = [project_chunks([make_chunk(f'Extra cache evidence {index}',
+                                             source_path=f'docs/item{index}.md')])[0] for index in range(21)]
+        for chunk in chunks:
+            chunk_projection.insert_chunk(connection, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
+        connection.commit()
+    args = {'filters': {'id_prefix': ['corp_']}, 'workspaces': 'all'}
+    cap = FrozenReadCapability('first-page', 'd' * 64, world.at, None, 20)
+    with FrozenReads.open(world.serving, cap) as first:
+        page = internal_packet(first.call('browse', **args))
+        assert page['ok'] and page['cursor'], page
+        with closing(connections.open_db(world.serving.config().index_path)) as connection:
+            connection.execute("UPDATE chunks SET corpus_state='sealed', corpus_state_reason='superseded' WHERE id=?",
+                               (world.chunk_id,))
+            connection.commit()
+        assert internal_packet(first.call('browse', **args, cursor=page['cursor']))['ok']
+    cap = FrozenReadCapability('second-page', 'e' * 64, world.at, None, 20)
+    with FrozenReads.open(world.serving, cap) as second:
+        stale = internal_packet(second.call('browse', **args, cursor=page['cursor']))
+        assert (stale['ok'], stale['code']) == (False, 'cursor_stale')
+
+
+def test_response_construction_never_waits_for_a_credit_write(frozen_world):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.server.response_write import ResponseWrite
+
+    world = frozen_world
+    world.view.close()
+    entered, release = threading.Event(), threading.Event()
+    epoch = world.serving.capture_read_effect()
+
+    def hold_credit():
+        with world.serving.read_effect(epoch) as allowed:
+            assert allowed
+            entered.set()
+            assert release.wait(5)
+
+    with ThreadPoolExecutor(2) as workers:
+        holder = workers.submit(hold_credit)
+        try:
+            assert entered.wait(3)
+            observer = workers.submit(ResponseWrite).result(timeout=1)
+            observer.close()
+        finally:
+            release.set()
+        holder.result(2)
+
+
+@pytest.mark.parametrize('change', ['consent', 'registry', 'erasure', 'due_forget', 'executing_forget'])
+def test_live_privacy_changes_revoke_the_whole_view(frozen_world, monkeypatch, change):
+    from dataclasses import replace
+
+    from daecore.workspace.registry import load_registry, save_registry
+
+    world = frozen_world
+    if change == 'registry':
+        registry = load_registry()
+        save_registry(replace(registry, workspaces=tuple(
+            replace(row, root_path=row.root_path + '-moved') for row in registry.workspaces)))
+    elif change == 'consent':
+        monkeypatch.setattr(frozen_reads, 'consent_state',
+                            lambda: {'new-consent': {'source_id': 'new', 'enabled': True}})
+    elif change == 'erasure':
+        monkeypatch.setattr(frozen_reads, 'erasure_admission', lambda *_a, **_kw: SimpleNamespace(generation=1))
+    else:
+        row = SimpleNamespace(status='executing' if change == 'executing_forget' else 'pending',
+                              execute_after=world.at if change == 'due_forget' else world.at + timedelta(days=1))
+        monkeypatch.setattr(frozen_reads, 'unresolved_forget_requests', lambda _config: [row])
+    with pytest.raises(MCPError, match='updating'):
+        world.view.call('health')
+    # Revocation remains after the read that detected it; no cached healthy
+    # answer can reopen the lost privacy proof.
+    with pytest.raises(MCPError, match='updating'):
+        world.view.call('health')
+
+
+def test_frozen_posture_suppresses_event_and_fault_writers_but_not_normal_writes(frozen_world, tmp_path):
+    from daecore.observability import event_log, rolling
+
+    path = tmp_path / 'diagnostic.jsonl'
+    faults = rolling.FaultWindow()
+    with read_posture.bind(frozen_world.view):
+        assert event_log.append_event(path, 'test_note', 'warn') is False
+        faults.record('test_fault')
+    assert not path.exists()
+    assert faults.snapshot()['count'] == 0
+    assert event_log.append_event(path, 'test_note', 'warn') is True
+    faults.record('test_fault')
+    assert path.exists() and faults.snapshot()['count'] == 1
+
+
+def test_inspection_link_facts_use_the_captured_instant(frozen_world, monkeypatch):
+    from daecore.memory.records import schema
+    from daecore.server.reads.link_walks import read_instant
+
+    monkeypatch.setattr(schema, 'utc_now', lambda: frozen_world.at + timedelta(days=400))
+    with read_posture.bind(frozen_world.view):
+        assert read_instant().startswith('2026-10-09T10:00:00')
+
+
+def test_a_failed_frozen_browse_does_not_write_a_log(frozen_world, monkeypatch):
+    import logging
+
+    from daecore.server.reads import exact
+
+    logs = []
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError('test unreadable snapshot')
+
+    monkeypatch.setattr(exact, 'read_exact_page', unavailable)
+    monkeypatch.setattr(logging.Logger, 'handle', lambda _self, record: logs.append(record))
+    packet = internal_packet(frozen_world.view.call('browse', **arguments(frozen_world, 'browse')))
+    assert not packet['ok'] and packet['code'] == 'metadata_unavailable'
+    assert logs == []
+
+
+def test_inspection_links_share_the_pinned_canonical_attachment(frozen_world):
+    packet = internal_packet(frozen_world.view.call('inspect', id=frozen_world.record.id,
+                                                  links=True, workspaces='all'))
+    assert packet['ok'], packet
+
+
+def test_frozen_recall_uses_the_captured_lifecycle_and_history(frozen_world, monkeypatch):
+    from daecore import time_utils
+    from daecore.memory.records import schema
+    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.server.reads.service import execute_search
+    from daecore.storage.index import connections
+
+    world = frozen_world
+    later = world.at + timedelta(days=400)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: later)
+    monkeypatch.setattr(schema, 'utc_now', lambda: later)
+    execution = world.view.run('recall', lambda: execute_search(
+        RetrievalRequest.search('cache', workspaces='all')))
+    assert execution.operation_now == world.at
+    held = next(row for row in execution.memory_context['items'] if row['memory_id'] == world.record.id)
+    assert held['lifecycle']['attention'] == 'active'
+    first = rendered(world.view.call('recall', query='cache', workspaces='all'))
+    assert 'Keep the cache coherent nightly.' in json.dumps(first)
+    assert 'dormant' not in json.dumps(first), first
+    with closing(connections.open_db(world.serving.config().index_path)) as connection:
+        connection.execute("UPDATE chunks SET corpus_state='sealed', corpus_state_reason='superseded' WHERE id=?",
+                           (world.chunk_id,))
+        connection.commit()
+    after = rendered(world.view.call('recall', query='cache', workspaces='all'))
+    assert _without_durations(first) == _without_durations(after)
+    historical = internal_packet(world.view.call('recall', query='cache', workspaces='all',
+                                                 as_of=world.at.isoformat()))
+    assert historical['ok'], historical
+    assert historical['as_of']['applied'] is True
+
+
+def test_frozen_recall_does_not_emit_stderr_profiles(frozen_world, monkeypatch, capsys):
+    monkeypatch.setenv('DAECORE_PROFILE_RECALL', '1')
+    capsys.readouterr()
+    assert internal_packet(frozen_world.view.call('recall', **arguments(frozen_world, 'recall')))['ok']
+    assert 'daecore recall profile:' not in capsys.readouterr().err
+
+
+def test_frozen_trace_writers_do_not_even_create_their_destinations(frozen_world, monkeypatch, tmp_path):
+    from daecore.observability import profile_io, query_log
+
+    profile = tmp_path / 'profiles' / 'profile.log'
+    queries = tmp_path / 'queries' / 'queries.jsonl'
+    monkeypatch.setenv('DAECORE_PROFILE_LOG_PATH', str(profile))
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(queries))
+    monkeypatch.setenv('DAECORE_DISABLE_PROFILE_FILE', '0')
+    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
+    monkeypatch.setattr(query_log, 'telemetry_key', lambda: b'k' * 32)
+    with read_posture.bind(frozen_world.view):
+        profile_io.profile_write('frozen profile')
+        assert query_log.append_recall(tool='recall', query='cache', results=[], duration_ms=1) is None
+    assert not profile.parent.exists() and not queries.parent.exists()
+    profile_io.profile_write('ordinary profile')
+    assert query_log.append_recall(tool='recall', query='cache', results=[], duration_ms=1)
+    assert profile.is_file() and queries.is_file()
+
+
+def test_frozen_recall_support_failure_has_a_notice_without_logging(frozen_world, monkeypatch):
+    import logging
+
+    from daecore.server.reads import links
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError('unreadable support')
+
+    logs = []
+    monkeypatch.setattr(links, 'recall_support', unavailable)
+    monkeypatch.setattr(logging.Logger, 'handle', lambda _self, record: logs.append(record))
+    packet = internal_packet(frozen_world.view.call('recall', **arguments(frozen_world, 'recall')))
+    assert packet['ok'] and 'link_support_unavailable' in json.dumps(packet)
+    assert logs == []
+
+
+def test_frozen_recall_preserves_the_inference_deadline_on_its_worker(frozen_world):
+    import time
+
+    from daecore.server.tool_runtime import request_deadline
+
+    started = time.perf_counter()
+    with request_deadline(started, 10):
+        packet = internal_packet(frozen_world.view.call('recall', **arguments(frozen_world, 'recall')))
+    assert packet['ok'], packet
+    assert frozen_world.model.budgets[-1] == started + 10
+
+
+def test_frozen_recall_writes_only_inference_safety_records(frozen_world, monkeypatch):
+    import hashlib
+
+    from daecore.inference import profile
+    from daecore.inference.execution import MODEL_SCHEDULER
+    from daecore.inference.memory_budget import MEMORY_BUDGET
+    from daecore.inference.profile import ModelRole, default_circuits
+    from daecore.lifecycle_gate import lifecycle_control_dir
+    from daecore.paths import home
+    from tests._helpers.memory_capacity import capacity
+
+    world = frozen_world
+    roots = (home(), lifecycle_control_dir())
+
+    def files():
+        return {path: hashlib.sha256(path.read_bytes()).hexdigest()
+                for root in roots for path in root.rglob('*') if path.is_file()}
+
+    before = files()
+    infer = world.reranker.rerank
+
+    def failed(query, passages, **kwargs):
+        # Real queue/admission/incident owners, with only native inference faked.
+        infer(query, passages, **kwargs)
+        with MODEL_SCHEDULER.hold():
+            capacity().admit(1, operation='frozen recall test')
+        default_circuits().note_incident(ModelRole.RERANKING, 'CUDAExecutionProvider', 'test native failure')
+        for _ in range(profile.LATCH_AFTER_CONSECUTIVE_FAILURES - 1):
+            profile.note_failure(ModelRole.RERANKING, ValueError('test native failure'))
+        raise ValueError('test native failure')
+
+    monkeypatch.setattr(world.reranker, 'rerank', failed)
+    packet = internal_packet(world.view.call('recall', **arguments(world, 'recall')))
+    assert packet['ok'], packet  # Fusion still serves the pinned evidence.
+    changed = {path for path, digest in files().items() if before.get(path) != digest}
+    expected = {lifecycle_control_dir() / 'model-execution.state',
+                lifecycle_control_dir() / 'model-memory.state',
+                home() / 'provider-circuits.json', home() / 'provider-circuits.json.lock', profile.state_path(),
+                profile.state_path().with_name('execution-profile.json.lock')}
+    assert changed <= expected, changed - expected
+    assert expected - {home() / 'provider-circuits.json.lock',
+                       profile.state_path().with_name('execution-profile.json.lock')} <= changed
+    assert MEMORY_BUDGET.admissions()[-1]['operation'] == 'frozen recall test'
+    assert default_circuits().snapshot_all()
+    assert profile.load_state().record.suspect[ModelRole.RERANKING.value]
+
+
+def test_frozen_fault_notes_cannot_write_to_redirected_stderr(frozen_world, capsys):
+    from daecore.relay_support.diagnostics import stderr_note
+
+    capsys.readouterr()
+    with read_posture.bind(frozen_world.view):
+        stderr_note('suppressed request diagnostic')
+        # Live security checks still belong to the frozen call.
+        with read_posture.bind(None):
+            stderr_note('suppressed admission diagnostic')
+    assert capsys.readouterr() == ('', '')
+    stderr_note('ordinary diagnostic')
+    assert capsys.readouterr().err == 'ordinary diagnostic\n'
+
+
+def test_frozen_recall_keeps_calibration_refusals_without_logging(frozen_world, monkeypatch, caplog):
+    from daecore.retrieval import prefix_selection
+
+    monkeypatch.setattr(prefix_selection, 'registered_calibration', frozen_world.calibration_reader)
+    prefix_selection._registered_calibrations.cache_clear()
+    asset = SimpleNamespace(joinpath=lambda _name: SimpleNamespace(read_text=lambda **_kw: '{broken'))
+    monkeypatch.setattr(prefix_selection, 'files', lambda _package: asset)
+    try:
+        packet = internal_packet(frozen_world.view.call('recall', **arguments(frozen_world, 'recall')))
+        assert packet['ok'] and 'calibration_rejected' in json.dumps(packet)
+        assert caplog.records == []
+        with pytest.raises(prefix_selection.CalibrationRejectedError):
+            prefix_selection.registered_calibration(prefix_selection.CalibrationBinding('a' * 64, 'b' * 64, 'c' * 64))
+        assert 'Packaged relevance calibration rejected' in caplog.text
+    finally:
+        prefix_selection._registered_calibrations.cache_clear()

@@ -12,6 +12,7 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
+from daecore import read_posture
 from daecore.server.notices import tool_notices
 from daecore.server.packets import InspectionPacket, inspection_result
 from daecore.server.rendering import ReplyView
@@ -212,7 +213,8 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started):
             retryable = True
             failure = ('unavailable', 'index_busy', str(exc), 'retry shortly')
         except Exception:  # noqa: BLE001 - the refusal names the lane; the log keeps the diagnosis
-            logger.exception('inspect link view failed')
+            if not read_posture.active():
+                logger.exception('inspect link view failed')
             failure = ('unavailable', 'links_unavailable', 'links could not be read; run daecore doctor',
                        'retry shortly')
     elapsed_ms = (time.perf_counter() - started) * 1000

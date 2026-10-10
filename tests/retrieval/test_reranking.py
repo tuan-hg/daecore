@@ -20,6 +20,23 @@ CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE = (
 MODEL_ID = 'daecore/ettin-150m-memory-reranker-ft-v1'
 
 
+def test_frozen_borrow_never_constructs_a_cold_reranker(monkeypatch):
+    from daecore import read_posture
+    from daecore.inference.roles import lora_reranker
+
+    monkeypatch.setattr(execution_profile, 'placement', CUDA_PROFILE.placement)
+    factory = mock.Mock()
+    monkeypatch.setattr(lora_reranker, 'make_reranker', factory)
+    lifetime = RerankerLifetime()
+    with read_posture.bind(object()), lifetime.session() as (session, _degradation):
+        assert session is None
+    factory.assert_not_called()
+    # Ordinary calls retain their existing lazy construction after thaw.
+    with lifetime.session() as (session, _degradation):
+        assert session is factory.return_value
+    factory.assert_called_once()
+
+
 @pytest.mark.parametrize('mode,expected', [(None, 'replace'), ('off', 'off'), ('replace', 'replace'),
                                            ('REPLACE', 'replace')])
 def test_rerank_mode_uses_the_shared_public_rule(monkeypatch, mode, expected):

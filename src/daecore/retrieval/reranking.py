@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from daecore import envconf
+from daecore import envconf, read_posture
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.storage.index import model_policy
 
@@ -270,7 +270,8 @@ class RerankerLifetime:
         session = None
         try:
             with request_lock(self._lock, provider='GPU', availability_wait=False):
-                self.prepare()
+                if not read_posture.active():
+                    self.prepare()
                 session = self._session
                 if session is not None and not should_attempt(ModelRole.RERANKING):
                     session = None

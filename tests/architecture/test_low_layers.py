@@ -49,6 +49,7 @@ MODULE_LEVEL = {
         'daecore.time_utils',
     }),
     'consent': frozenset({
+        'daecore.read_posture',  # Captured consent during an explicit frozen read.
         'daecore.memory.native_providers',
         'daecore.paths',
         'daecore.time_utils',

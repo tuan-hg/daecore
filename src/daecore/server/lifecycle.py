@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import envconf
+from daecore import envconf, read_posture
 from daecore.config import Config
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.freshness import index_is_stale
@@ -90,6 +90,9 @@ class ServingContext:
         self._model_build_lock: threading.Lock = threading.Lock()
         self._work = ServingWork()
         self._closed = False
+        self._frozen_reads = None
+        self._read_effect_epoch = 0
+        self._read_effect_lock = threading.Lock()
         self._close_lock = threading.Lock()
         self._pending_close: list[object] = []
         # Collaborators call this context's config() on each use, as its own
@@ -204,6 +207,58 @@ class ServingContext:
         finally:
             owned.close()
 
+    @contextmanager
+    def inspection_index(self):
+        """Open only an existing read-only index, never a model or rebuild."""
+        from daecore.storage.index import connections
+        from daecore.storage.index.generations import index_exists
+
+        base = self.config().index_path
+        if not index_exists(base):
+            yield None
+            return
+        connection = connections.open_db_readonly(base, allow_wal=True)
+        try:
+            yield connection
+        finally:
+            connection.close()
+
+    @contextmanager
+    def frozen_resources(self, view):
+        """Own one frozen view after its caller has drained writers and credit.
+
+        No lazy construction occurs. Shutdown closes this owner before waiting
+        for admitted work, so the long-lived read pin cannot deadlock draining.
+        """
+        with self.request():
+            with self._read_effect_lock, self._singleton_lock:
+                self._ensure_open()
+                if self._frozen_reads is not None:
+                    raise RuntimeError('a frozen serving view is already owned')
+                self._frozen_reads = view
+                self._read_effect_epoch += 1
+                model = self._model_residency.model if self._model_residency.primed else None
+                resources = self.config(), self._searcher, model
+            try:
+                yield resources
+            finally:
+                with self._singleton_lock:
+                    self._frozen_reads = None
+
+    def capture_read_effect(self):
+        # Response construction runs on the event loop. Capture without
+        # waiting for a prior credit write; read_effect rechecks under its
+        # lock. Read the epoch first so a concurrent freeze can only leave
+        # an older, ineligible token, never authorize a delayed delivery.
+        epoch = self._read_effect_epoch
+        return epoch if self._frozen_reads is None and not self._closed else None
+
+    @contextmanager
+    def read_effect(self, epoch):
+        """Serialize capture with actual credit, including a delayed delivery."""
+        with self._read_effect_lock:
+            yield not self._closed and self._frozen_reads is None and epoch == self._read_effect_epoch
+
     def run_background(self, name: str, operation: Callable[[], None]) -> bool:
         """Own one named worker until its actual execution ends."""
         return self._work.run_background(name, operation)
@@ -239,6 +294,11 @@ class ServingContext:
             failures.append(exc)
         # Readiness waits observe stopping on their next bounded slice.
         self._work.cancel_attachments()
+        if self._frozen_reads is not None:
+            try:
+                self._frozen_reads.close(timeout=max(0.0, deadline - time.monotonic()))
+            except Exception as exc:  # noqa: BLE001 - retain ownership until the frozen worker drains
+                failures.append(exc)
         try:
             self._work.wait_idle(timeout=max(0.0, deadline - time.monotonic()))
         except TimeoutError as exc:
@@ -749,6 +809,9 @@ def existing_context() -> ServingContext | None:
 def get_context() -> ServingContext:
     """The current process's lazy serving lifetime, shared by every caller."""
     global _context
+    frozen = read_posture.current()
+    if frozen is not None:
+        return frozen
     current = _context
     if current is not None:
         return current

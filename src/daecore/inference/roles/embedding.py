@@ -13,6 +13,7 @@ from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
 from tokenizers import Tokenizer
 
+from daecore import read_posture
 from daecore.inference.batch_geometry import (
     PAD_MULTIPLE,
     SessionGeometry,
@@ -102,6 +103,8 @@ class _EmbeddingSession:
             if self.closed:
                 raise ValueError('embedding session is closed')
             if not self.ready:
+                if read_posture.active():
+                    raise RuntimeError('the frozen embedding session is no longer resident')
                 if self.release_pending:
                     self.encoder.model.close()
                     self.release_pending = False

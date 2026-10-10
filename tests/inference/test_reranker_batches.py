@@ -208,3 +208,32 @@ def test_vulkan_rebuilds_once_before_retrying_unpublished_pairs(reranker, monkey
         assert reranker.calls == ([(4, 4)] if fault == 'crash' else [(2, 4), (2, 2)])
     assert len(created) == len(closed) == 1
     assert created[0]['retry_on_crash'] is False
+
+
+def test_frozen_reranking_never_reloads_a_crashed_worker(reranker, monkeypatch):
+    from daecore import read_posture
+    from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
+
+    reranker._provider = 'WebGpuExecutionProvider'
+    reranker._providers = ['WebGpuExecutionProvider', 'CPUExecutionProvider']
+    reranker.weights_path = 'qualified.onnx'
+    reranker.required_provider = 'WebGpuExecutionProvider'
+    reranker.include_cpu_control_provider = True
+    reloads = []
+
+    def fail(_names, _feeds):
+        raise AcceleratorWorkerCrashed(exit_code=99, operation='run_session')
+
+    def reload(*_args, **_kwargs):
+        reloads.append(True)
+        return SimpleNamespace(run=lambda *_a: [[1., 2., 3., 4.]],
+                               device_memory=lambda: capacity(provider='WebGpuExecutionProvider'),
+                               get_providers=lambda: reranker._providers,
+                               get_inputs=lambda: [SimpleNamespace(name=n) for n in reranker.input_names])
+
+    monkeypatch.setattr(module, 'create_resident_session', reload)
+    reranker.session = SimpleNamespace(run=fail, close=lambda: None,
+                                      device_memory=lambda: capacity(provider='WebGpuExecutionProvider'))
+    with read_posture.bind(object()), pytest.raises(AcceleratorWorkerCrashed):
+        list(reranker.rerank('query', ['1', '2', '3', '4']))
+    assert reloads == []

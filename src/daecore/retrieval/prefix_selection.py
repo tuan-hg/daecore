@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from importlib.resources import files
 
+from daecore import read_posture
+
 MAX_SELECTED = 20
 FALLBACK_RESULTS = 3
 MIN_RESULT_USEFULNESS = 0.75
@@ -156,7 +158,8 @@ def _registered_calibrations() -> CalibrationCatalog | None:
         return None
     except (OSError, ValueError, TypeError) as exc:
         reason = f'Packaged relevance calibration rejected: {exc}'
-        logging.getLogger(__name__).warning(reason)
+        if not read_posture.active():
+            logging.getLogger(__name__).warning(reason)
         raise CalibrationRejectedError(reason) from exc
 
 

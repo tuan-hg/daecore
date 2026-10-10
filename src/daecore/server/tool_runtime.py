@@ -24,7 +24,7 @@ from typing import Any, TypeVar
 
 from mcp.shared.exceptions import MCPError
 
-from daecore import envconf
+from daecore import envconf, read_posture
 from daecore.relay_support import protocol
 from daecore.server import content_access, tool_audit
 from daecore.server.lifecycle import get_context
@@ -84,7 +84,18 @@ def mcp_tool_guard(
             audit = tool_audit.current_call_audit()
             if audit is not None:
                 audit.ran = True
+                audit.frozen = read_posture.active()
             ctx = _extract_ctx(args, kwargs)
+            frozen = read_posture.current()
+            frozen_reply = None
+
+            def finalize_frozen(result):
+                nonlocal frozen_reply
+                if isinstance(result, PendingToolResult):
+                    result.validate(fn)
+                    frozen_reply = result.serialize(started)
+                return result
+
             mutating = tool_name in write_audit_tools()
             outcome = 'completed'
             try:
@@ -101,8 +112,9 @@ def mcp_tool_guard(
                     execute,
                     breach_check=breach_check,
                     content_readiness=content_readiness,
+                    finalize=finalize_frozen if frozen is not None else None,
                 )
-                if isinstance(result, PendingToolResult):
+                if frozen is None and isinstance(result, PendingToolResult):
                     result.validate(fn)
                 try:
                     outcome = tool_audit.result_outcome(result)
@@ -123,7 +135,13 @@ def mcp_tool_guard(
             if not isinstance(result, PendingToolResult):
                 return result
             try:
-                reply = result.serialize(started)
+                if frozen is None:
+                    reply = result.serialize(started)
+                else:
+                    # Serialization and the final live proof already ran in
+                    # the timed worker. Never queue a second, unbounded wait.
+                    frozen.admit(tool_name)
+                    reply = frozen_reply
             except BaseException as exc:
                 if audit is not None:
                     audit.failed(exc)
@@ -167,6 +185,7 @@ def run_mcp_tool(
     *,
     breach_check: bool = False,
     content_readiness: bool = False,
+    finalize: Callable[[_T], _T] | None = None,
 ) -> _T:
     """Run ``fn`` under the configured native MCP tool deadline.
 
@@ -175,10 +194,13 @@ def run_mcp_tool(
     no tool body carries its own enforcement call.
     """
     _enforce_public_tool_rate_limit(tool_name, ctx)
+    frozen = read_posture.current()
+    if frozen is not None:
+        frozen.admit(tool_name)
     prewait = _TOOL_REQUEST.get()
     timeout_sec = prewait[1] if prewait is not None else resolve_tool_timeout_seconds()
     deadline_started = prewait[0] if prewait is not None else time.perf_counter()
-    if content_readiness and prewait is None:
+    if frozen is None and content_readiness and prewait is None:
         # Recall-class only: park on the readiness completion event BEFORE
         # taking a timed-worker slot, so warm-up waits never occupy the
         # slots the rest of the tool surface needs. The wait still consumes
@@ -186,7 +208,7 @@ def run_mcp_tool(
         # same published cap, so a second full execution budget would let the
         # relay give up while the daemon later completed the call.
         content_access.wait_content_path_ready(timeout_sec)
-    elif tool_name == 'remember' and prewait is None:
+    elif frozen is None and tool_name == 'remember' and prewait is None:
         remaining = (
             max(0.0, timeout_sec - (time.perf_counter() - deadline_started)) if timeout_sec > 0 else None
         )
@@ -201,6 +223,9 @@ def run_mcp_tool(
         return fn()
 
     def _run_guarded() -> _T:
+        if frozen is not None:
+            return frozen.run(tool_name, _run_body, finalize=finalize,
+                              deadline=deadline_started + timeout_sec if timeout_sec > 0 else None)
         from daecore.inference.execution import inference_request
         from daecore.operations.contract import Initiator
         from daecore.operations.errors import OperationRefusedError
@@ -500,6 +525,8 @@ def _release_slot_when_done(
     *,
     hard_exit_cancel: threading.Event | None = None,
 ) -> None:
+    frozen = read_posture.active()
+
     def _settle(_future: Future) -> None:
         # The waiting caller owns the body's outcome; this observes only its end.
         if hard_exit_cancel is not None:
@@ -510,7 +537,8 @@ def _release_slot_when_done(
         elapsed_ms = ((time.perf_counter() - execution_started_at[0]) * 1000
                       if execution_started_at else 0.0)
         _release_worker_slot()
-        tool_audit.emit_late_finish(tool_name, client_id, elapsed_ms)
+        if not frozen:
+            tool_audit.emit_late_finish(tool_name, client_id, elapsed_ms)
 
     # Future owns its completion notification already; a second waiter thread
     # wastes the very thread resource this cleanup path is meant to protect.
@@ -525,10 +553,13 @@ def _schedule_timeout_hard_exit(
 ) -> None:
     """Exit the daemon once the grace passes unless ``cancel``, set when the body ends, arrives first."""
 
+    frozen = read_posture.active()
+
     def _watchdog() -> None:
         if cancel.wait(timeout=hard_exit_after_sec):
             return
-        tool_audit.emit_timeout_hard_exit(tool_name, client_id, hard_exit_after_sec)
+        if not frozen:
+            tool_audit.emit_timeout_hard_exit(tool_name, client_id, hard_exit_after_sec)
         _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
 
     watchdog = threading.Thread(

@@ -13,6 +13,7 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
+from daecore import read_posture
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import (
@@ -187,7 +188,8 @@ def browse(
     except PageError as exc:
         return failed(exc.code, str(exc))
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
-        logger.exception('browse metadata read failed')
+        if not read_posture.active():
+            logger.exception('browse metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
     view = ReplyView(include=sections, workspace=current_workspace(workspaces, selection.workspace_ids))
     packet = fitted_browse_packet(lambda count: browse_projection(page.prefix(count)), len(page.matches),
@@ -273,7 +275,8 @@ def fetch_stats(
     except PageError as exc:
         return failed(exc.code, str(exc))
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
-        logger.exception('fetch_stats metadata read failed')
+        if not read_posture.active():
+            logger.exception('fetch_stats metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
     view = ReplyView(include=sections, workspace=current_workspace(workspaces, selection.workspace_ids))
     return PendingToolResult(stats_packet(result, duration_ms=(time.perf_counter() - started) * 1000, view=view),

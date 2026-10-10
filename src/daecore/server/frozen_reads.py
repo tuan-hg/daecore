@@ -1,0 +1,286 @@
+"""A serving-owned, effect-free view of the update-start representation.
+
+One worker owns both read transactions for the view's lifetime. It serializes
+calls rather than sharing active SQLite connections across threads. The normal
+tool guard still owns deadlines and slots. The later fence handshake must drain
+writers before capture and close this view before model loading or cutover.
+"""
+from __future__ import annotations
+
+import dataclasses
+import inspect as signatures
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
+from copy import deepcopy
+
+from mcp.shared.exceptions import MCPError
+
+from daecore import read_posture
+from daecore.enablement import sentinel_state
+from daecore.inference.execution import inference_request
+from daecore.memory.canonical.erasure_ledger import daecore_home_for, erasure_admission
+from daecore.memory.consent import consent_state
+from daecore.memory.forget import unresolved_forget_requests
+from daecore.operations.frozen_read import FrozenReadRefused
+from daecore.server import content_access, tool_audit
+from daecore.server.reads.pagination import access_binding
+from daecore.server.scoping import load_registry_or_none
+from daecore.server.tools import admin, browse, inspect, recall
+from daecore.time_utils import utc_now
+
+_HANDLERS = {'browse': browse.browse, 'inspect': inspect.inspect,
+             'timeline': recall.timeline, 'health': admin.health, 'recall': recall.recall}
+
+
+class _SnapshotBackend:
+    def __init__(self, reader):
+        self.reader = reader
+
+    def __getattr__(self, name):
+        return getattr(self.reader, name)
+
+    @contextmanager
+    def query_snapshot(self, **_options):
+        yield self
+
+
+class _SnapshotStore:
+    """The canonical read interface, over the already pinned transaction."""
+
+    def __init__(self, reader):
+        self.backend = _SnapshotBackend(reader)
+
+    def get(self, record_id):
+        return self.backend.get_record(record_id)
+
+    def predecessors_of(self, record_id):
+        return self.backend.predecessors_of(record_id)
+
+    def subject_events_for_record(self, record_id):
+        return self.backend.subject_events_for_record(record_id)
+
+    def pending_projection_records(self, **options):
+        return self.backend.pending_projection_records(**options)
+
+    def delivered_queries_for(self, record_id, **options):
+        return self.backend.query_occurrences_for_record(record_id, **options)
+
+    def delivered_query_count_for(self, record_id):
+        return self.backend.query_occurrence_count_for_record(record_id)
+
+
+def _policy(registry, consent):
+    return {'registry': dataclasses.asdict(registry) if registry is not None else {}, 'consent': consent}
+
+
+class FrozenReads:
+    """Explicit facade; no HTTP route or maintenance negotiation selects it yet.
+
+    Open only after ordinary writes and read completions have drained. Serving
+    owns its resources and shutdown; callers own no model and cannot reopen a
+    cold one. Every admission and publication rechecks live security and erasure.
+    Recall borrows resident models; only inference-safety coordination may write.
+    """
+
+    def __init__(self, serving, capability):
+        self.capability = capability
+        self.frozen_at = capability.frozen_at
+        self.tool_limits = serving.tool_limits
+        self._serving = serving
+        self._stack = ExitStack()
+        self._close_lock = threading.Lock()
+        self._release = None
+        self._forget_stop = threading.Event()
+        self._forget_thread = None
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='daecore-frozen-read')
+        self._store = self._searcher = self._model = self._health = None
+
+    @classmethod
+    def open(cls, serving, capability):
+        view = cls(serving, capability)
+        try:
+            view._executor.submit(view._capture).result()
+            if capability.forget_at is not None:
+                view._forget_thread = threading.Thread(target=view._watch_forget,
+                                                       name='daecore-frozen-forget', daemon=True)
+                view._forget_thread.start()
+        except BaseException:
+            view.close()
+            raise
+        return view
+
+    def _capture(self):
+        config, self._searcher, self._model = self._stack.enter_context(
+            self._serving.frozen_resources(self))
+        self._config = deepcopy(config)
+        self.registry = deepcopy(load_registry_or_none())
+        self.consent = deepcopy(consent_state())
+        store = self._stack.enter_context(self._serving.inspection_store())
+        if store is not None:
+            reader = self._stack.enter_context(store.backend.query_snapshot(frozen=True))
+            self._store = _SnapshotStore(reader)
+        if self._searcher is not None:
+            self._stack.enter_context(self._searcher.read_snapshot(frozen=True))
+            if self._store is not None:
+                self._store.backend.attach_query_snapshot(self._searcher.conn, include_metadata=True)
+        with read_posture.bind(self):
+            self.check('health')
+            self._health = deepcopy(admin.health.__wrapped__())
+
+    def config(self):
+        return self._config
+
+    def memory_store(self, *, prepare=True):
+        return self._store
+
+    @contextmanager
+    def inspection_store(self):
+        yield self._store
+
+    @contextmanager
+    def inspection_index(self):
+        yield self._searcher.conn if self._searcher is not None else None
+
+    def searcher(self, *, allow_build=True):
+        return self._searcher
+
+    def query_searcher(self):
+        from daecore.server.lifecycle import ServingWarming
+
+        if self._searcher is not None and self._searcher.reranker.status == 'cold':
+            raise ServingWarming('reranker')
+        return self._searcher
+
+    def embed(self, text):
+        from daecore.retrieval.query_cache import QUERY_EMBEDDINGS
+        from daecore.retrieval.searcher import query_variant_pairs
+        from daecore.server.lifecycle import ServingWarming
+
+        if self._model is None:
+            raise ServingWarming('embedder')
+        # This bounded cache is memory-only and bound to the retained session.
+        # The ordinary serving entry point could construct a cold replacement.
+        return query_variant_pairs(self._model, text, cache=QUERY_EMBEDDINGS)
+
+    def search_capacity(self):
+        return self._serving.search_capacity()
+
+    def rerank_degradation(self):
+        return self._serving.rerank_degradation()
+
+    def index_build_in_progress(self):
+        return False
+
+    def admit(self, tool):
+        try:
+            self.capability.read_time(tool, now=utc_now())
+        except FrozenReadRefused:
+            if tool in _HANDLERS:
+                self._revoke()
+            raise
+        if tool not in _HANDLERS:
+            raise FrozenReadRefused(self.capability.retry_after_sec)
+
+    def check(self, tool):
+        """On the snapshot worker, check eligibility without converging state."""
+        now = utc_now()
+        try:
+            self.capability.read_time(tool, now=now)
+            with read_posture.bind(None):
+                if sentinel_state(scope='user') != 'enabled':
+                    raise FrozenReadRefused(self.capability.retry_after_sec)
+                content_access.check_frozen_content_access(tool, self._config)
+                requests = unresolved_forget_requests(self._config)
+                if any(row.status == 'executing' or row.execute_after <= now for row in requests):
+                    raise FrozenReadRefused(self.capability.retry_after_sec)
+                floor = self._store.backend.erasure_generation_floor() if self._store is not None else 0
+                erasure = erasure_admission(daecore_home_for(self._config), generation_floor=floor,
+                                           key_config=self._config)
+                if erasure.generation != floor:
+                    raise FrozenReadRefused(self.capability.retry_after_sec)
+                if access_binding(_policy(load_registry_or_none(), consent_state())) != access_binding(
+                        _policy(self.registry, self.consent)):
+                    raise FrozenReadRefused(self.capability.retry_after_sec)
+        except Exception:
+            # A lost security or erasure proof revokes the whole view, never
+            # just this call. The fence owns drain/closure after revocation.
+            self._revoke()
+            raise
+
+    def run(self, tool, operation, *, finalize=None, deadline=None):
+        self.admit(tool)
+
+        def execute():
+            with read_posture.bind(self), inference_request(deadline=deadline):
+                self.check(tool)
+                result = deepcopy(self._health) if tool == 'health' else operation()
+                if finalize is not None:
+                    result = finalize(result)
+                self.check(tool)
+                return result
+
+        return self._submit(tool, execute).result()
+
+    def _submit(self, tool, operation):
+        self.admit(tool)
+        try:
+            return self._executor.submit(operation)
+        except RuntimeError:
+            # Closure may win between eligibility and submission. Preserve the
+            # update refusal; an unrelated executor failure still propagates.
+            self.admit(tool)
+            raise
+
+    def call(self, tool, **arguments):
+        """Use the existing guarded handler; non-read tools are never queued."""
+        audit = tool_audit.current_call_audit()
+        if audit is not None:
+            audit.frozen = True
+        try:
+            self.admit(tool)
+            handler = _HANDLERS[tool]
+            signatures.signature(handler).bind(**arguments)
+            with read_posture.bind(self):
+                return handler(**arguments)
+        except FrozenReadRefused as exc:
+            raise MCPError(**exc.error) from exc
+
+    def _watch_forget(self):
+        while not self._forget_stop.is_set():
+            remaining = (self.capability.forget_at - utc_now()).total_seconds()
+            if remaining <= 0:
+                self._revoke()
+                return
+            self._forget_stop.wait(min(remaining, 60.0))
+
+    def _revoke(self):
+        self.capability.close()
+        self._forget_stop.set()
+        with self._close_lock:
+            if self._release is None:
+                self._release = self._executor.submit(self._stack.close)
+                self._release.add_done_callback(lambda _future: self._executor.shutdown(wait=False))
+            return self._release
+
+    def close(self, *, timeout=None):
+        release = self._revoke()
+        try:
+            release.result(timeout=timeout)
+        finally:
+            if release.done():
+                self._executor.shutdown(wait=True)
+                thread = self._forget_thread
+                if thread is not None and thread.ident is not None and thread is not threading.current_thread():
+                    thread.join(timeout=timeout)
+                    if thread.is_alive():
+                        raise TimeoutError('the frozen forget watcher has not stopped')
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+
+__all__ = ['FrozenReads']

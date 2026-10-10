@@ -157,9 +157,18 @@ def check_content_access(tool_name: str, *, breach_check: bool = False, content_
     _dispatch_autonomous_forget_sweep(serving, config)
 
 
-def _assert_tool_store_unlocked(tool_name: str) -> None:
+def check_frozen_content_access(tool_name: str, config) -> None:
+    """Read live safety evidence without warming, repairing or running forgets."""
+    from daecore.storage.database import ensure_active_config_filesystems
+
+    _assert_tool_store_unlocked(tool_name, allow_locked_health=False)
+    _assert_recall_breach_gate(tool_name)
+    ensure_active_config_filesystems(config)
+
+
+def _assert_tool_store_unlocked(tool_name: str, *, allow_locked_health: bool = True) -> None:
     """Keep health available and refuse all content before any other probe."""
-    if tool_name == 'health':
+    if tool_name == 'health' and allow_locked_health:
         return
     from daecore.security.lock_state import StoreLockedError, assert_unlocked
 
@@ -521,6 +530,7 @@ def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | 
 
 __all__ = [
     'check_content_access',
+    'check_frozen_content_access',
     'content_error',
     'wait_content_path_ready',
     'wait_content_path_ready_async',

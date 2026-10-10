@@ -78,7 +78,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from daecore import envconf
+from daecore import envconf, read_posture
 from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.observability.rotate import (
     read_rotated_lines,
@@ -153,7 +153,7 @@ def append_recall(
     channel_status: dict[str, Any] | None = None,
 ) -> str | None:
     """Append one entry. Return its id, or None if disabled or failed."""
-    if not is_enabled():
+    if read_posture.active() or not is_enabled():
         return None
     try:
         path = log_path()

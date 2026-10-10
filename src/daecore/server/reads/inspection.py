@@ -7,8 +7,8 @@ absent. It never constructs a searcher, prepares a store, or fails inspection.
 from __future__ import annotations
 
 import logging
-from contextlib import closing
 
+from daecore import read_posture
 from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.dating import STORED_BASIS_SQL, passage_basis
 from daecore.server.reply_views import InspectionExtras
@@ -43,9 +43,9 @@ def read_inspection_extras(payload: dict, *, serving) -> InspectionExtras:
                                             creator_model=_known(creator.get('model')))
         occurrence = payload.get('occurrence')
         if occurrence is not None and occurrence.get('corpus_date') is not None:
-            from daecore.storage.index import connections
-
-            with closing(connections.open_db_readonly(serving.config().index_path, allow_wal=True)) as conn:
+            with serving.inspection_index() as conn:
+                if conn is None:
+                    return InspectionExtras()
                 row = conn.execute(
                     f'SELECT corpus_date, {STORED_BASIS_SQL.format(alias="c")} AS stored_basis '
                     'FROM chunks c WHERE c.id = ?', (occurrence['id'],),
@@ -53,7 +53,8 @@ def read_inspection_extras(payload: dict, *, serving) -> InspectionExtras:
                 if row is not None and row['corpus_date'] == occurrence['corpus_date']:
                     return InspectionExtras(corpus_date_basis=passage_basis('corpus_date', row['stored_basis']))
     except Exception:  # noqa: BLE001 -- optional MCP enrichment cannot retract the primary evidence
-        _LOG.debug('inspection enrichment unavailable', exc_info=True)
+        if not read_posture.active():
+            _LOG.debug('inspection enrichment unavailable', exc_info=True)
     return InspectionExtras()
 
 

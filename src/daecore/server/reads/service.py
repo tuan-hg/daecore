@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from daecore import read_posture
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
@@ -34,6 +35,7 @@ from daecore.server.reads.degradation import (
 )
 from daecore.server.reads.recall import search_channels
 from daecore.server.scoping import load_registry_or_none, resolve_workspace_selection
+from daecore.time_utils import utc_now
 
 CLI_RESULT_LIMIT = 10
 
@@ -312,7 +314,7 @@ def _execute_search(
 
     started = time.perf_counter()
     query = validate_query(request.query or '')
-    operation_now = utc_now()
+    operation_now = read_posture.content_time(utc_now)
     config = get_context().config()
     if request.result_type == 'memory':
         corpus_selection = None
@@ -617,8 +619,6 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
 
     from daecore.evidence_identity import EvidenceKind, require_kind
     from daecore.memory.evidence_inspection import inspect_evidence
-    from daecore.storage.index import connections
-    from daecore.storage.index.generations import index_exists
 
     started = time.perf_counter()
     reference = request.reference or ''
@@ -640,18 +640,14 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
             # start a rebuild. Inspection opens only
             # the already-published generation through the read-only boundary.
             config = get_context().config()
-            if index_exists(config.index_path):
-                index_connection = connections.open_db_readonly(
-                    config.index_path,
-                    allow_wal=True,
-                )
-                readers.callback(index_connection.close)
+            index_connection = readers.enter_context(get_context().inspection_index())
         payload = inspect_evidence(
             reference,
             store=store,
             index_conn=index_connection,
             include_bodies=request.include_bodies,
             cursor=request.cursor,
+            now=read_posture.content_time(utc_now),
             selections=(
                 {EvidenceKind.CORPUS: _visible_passages(config)}
                 if parsed.kind is EvidenceKind.CORPUS else None

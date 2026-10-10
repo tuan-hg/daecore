@@ -6,6 +6,7 @@ from dataclasses import asdict
 
 from mcp.server.mcpserver import Context
 
+from daecore import read_posture
 from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
 from daecore.server._utils import _memory_health_block
 from daecore.server.lifecycle import get_context
@@ -29,12 +30,11 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
     """The one passive count of citations stale or unresolved for 30 days,
     as the index's status cache first observed them, with how many citations
     it checked; None when that cache cannot be read."""
-    import time
-
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids, indexed_memory_selection
     from daecore.storage.index import connections
     from daecore.storage.index.citation_reading import lasting_stale_citations
+    from daecore.time_utils import utc_now
     from daecore.workspace.registry import load_registry_cached
 
     try:
@@ -53,7 +53,7 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
                     # The citing memory must be visible, and so must the scope it
                     # cites: a disconnected source's files are not this reader's.
                     lasting, checked = lasting_stale_citations(
-                        conn, since=int(time.time()) - STALE_CITATION_DAYS * 86_400,
+                        conn, since=int(read_posture.content_time(utc_now).timestamp()) - STALE_CITATION_DAYS * 86_400,
                         selection=indexed_memory_selection(consent, current=False),
                         admits_scope=admitted.__contains__,
                         roots={entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path},
@@ -64,7 +64,8 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
                     finally:
                         conn.close()
     except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
-        logger.warning('the stale citation count could not be read', exc_info=True)
+        if not read_posture.active():
+            logger.warning('the stale citation count could not be read', exc_info=True)
         return None
     return {'stale_for_30_days': lasting, 'checked': checked}
 
@@ -102,7 +103,8 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
             finally:
                 conn.close()
     except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
-        logger.warning('archived source could not be counted', exc_info=True)
+        if not read_posture.active():
+            logger.warning('archived source could not be counted', exc_info=True)
         return None
     return [
         {'workspace': names[workspace], 'workspace_id': workspace,

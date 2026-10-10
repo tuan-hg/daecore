@@ -158,6 +158,21 @@ def test_worker_replacement_is_observed_by_both_views(factory):
     assert encoders[0].closed == 2
 
 
+def test_frozen_embedding_cannot_reload_a_failed_encoder(factory):
+    from daecore import read_posture
+
+    make, encoders = factory
+    query = make()
+    query.model.failure = embedding.AcceleratorWorkerCrashed(exit_code=97, operation='run_session')
+    with read_posture.bind(object()), pytest.raises(RuntimeError, match='no longer resident'):
+        list(query.embed(['query'], input_role='query'))
+    assert encoders[0].closed == 1 and encoders[0].rebuilds == 0
+    # Closure of the window leaves the ordinary self-healing path available.
+    assert list(query.embed(['query'], input_role='query')) == ['query']
+    assert encoders[0].rebuilds == 1
+    query.close()
+
+
 def test_closed_borrower_cannot_rejoin_or_close_a_live_sibling(factory):
     make, encoders = factory
     first = make()

@@ -207,6 +207,76 @@ def test_cancellation_recovers_when_its_cleanup_thread_could_not_start(monkeypat
         gate._finish_completions()
 
 
+@pytest.mark.parametrize('frozen', [False, True])
+@pytest.mark.parametrize('fault', ['start', 'completion'])
+def test_deferred_cleanup_retains_its_calls_diagnostic_policy(monkeypatch, caplog, capsys, frozen, fault):
+    from daecore import read_posture
+
+    gate = ModelScheduler()
+    state = gate._state()
+    complete = state.complete
+    start = threading.Thread.start
+
+    def failed(identity, **kwargs):
+        if 'deadline' in kwargs:
+            raise TimeoutError('queue is busy')
+        complete(identity)
+        if fault == 'completion':
+            raise OSError('completion observer failed')
+
+    def cannot_start(thread):
+        if thread.name == 'daecore-model-queue-cleanup':
+            raise RuntimeError('no cleanup thread')
+        return start(thread)
+
+    with read_posture.bind(object() if frozen else None), gate.dispatch() as ticket:
+        ticket.retain()
+    monkeypatch.setattr(state, 'complete', failed)
+    if fault == 'start':
+        monkeypatch.setattr(threading.Thread, 'start', cannot_start)
+    else:
+        gate._completion_lock.acquire()
+    try:
+        # The final owner releases outside the original caller's context.
+        ticket.release()
+    finally:
+        if fault == 'completion':
+            gate._completion_lock.release()
+    gate._finish_completions()
+    assert gate.snapshot()['active'] is None
+    if fault == 'start':
+        assert ('no cleanup thread' in capsys.readouterr().err) is not frozen
+    else:
+        assert ('Deferred model queue cleanup failed' in caplog.text) is not frozen
+
+
+def test_background_frozen_work_retries_cleanup_without_a_start_failure_note(monkeypatch, capsys):
+    gate = ModelScheduler()
+    state = gate._state()
+
+    def cannot_start(_thread):
+        raise RuntimeError('no cleanup thread')
+
+    monkeypatch.setattr(threading.Thread, 'start', cannot_start)
+    try:
+        with gate.dispatch():
+            state._threads.acquire()
+        state._threads.release()
+        assert 'no cleanup thread' in capsys.readouterr().err
+
+        def stop(**_kwargs):
+            raise ValueError('registration failure')
+
+        monkeypatch.setattr(state, 'register', stop)
+        with pytest.raises(ValueError, match='registration failure'), gate.dispatch(quiet=True):
+            pytest.fail('the failed registration ran work')
+        assert capsys.readouterr() == ('', '')
+    finally:
+        if state._threads.locked():
+            state._threads.release()
+        gate._finish_completions()
+
+
 def test_cancellation_does_not_wait_for_the_cleanup_coordinator():
     gate = ModelScheduler()
     state = gate._state()

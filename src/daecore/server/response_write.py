@@ -35,6 +35,7 @@ class ResponseWrite:
         from daecore.server.lifecycle import existing_context
 
         self._serving = existing_context()
+        self._epoch = self._serving.capture_read_effect() if self._serving is not None else None
         self.response_id = "resp_" + uuid.uuid4().hex
         self._lock = threading.Lock()
         self._closed = False
@@ -128,9 +129,17 @@ class ResponseWrite:
     async def _record(self, recalled):
         from daecore.server.return_credit import record_written
 
+        def record():
+            if self._serving is None:
+                return record_written(recalled, None)
+            with self._serving.read_effect(self._epoch) as allowed:
+                if allowed:
+                    return record_written(recalled, self._serving)
+            return None
+
         try:
             with anyio.CancelScope(shield=True):
-                await anyio.to_thread.run_sync(record_written, recalled, self._serving)
+                await anyio.to_thread.run_sync(record)
         except Exception as exc:  # noqa: BLE001 - a failed admission cannot retract the transport write
             # The response is already written.
             stderr_note(f"daecore: recall credit was not recorded ({type(exc).__name__}: {exc})")

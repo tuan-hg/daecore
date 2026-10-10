@@ -12,6 +12,7 @@ Result shape:
 
 `text` is the public result-field name for `chunks.content`.
 """
+
 import hashlib
 import json
 import sqlite3
@@ -205,20 +206,26 @@ class SemanticSearcher:
             raise
 
     @contextmanager
-    def read_snapshot(self, *, workspace_ids=None, include_memory=True, include_vectors=True):
+    def read_snapshot(self, *, workspace_ids=None, include_memory=True, include_vectors=True, frozen=False):
         """Use one SQLite snapshot per query without serializing native inference.
 
         A query owns its read connection. Concurrent requests cannot commit or
         roll back each other's transactions on the shared searcher, and an
         outbox writer cannot change candidate text halfway through reranking.
+        A frozen serving owner retains the snapshot across calls and rechecks
+        erasure and access itself; later withdrawals do not reject its close.
         """
+        from daecore.storage.index.search_atoms import search_revision, withdrawal_revision
+
         if getattr(self._query_connections, 'connection', None) is not None:
-            yield
+            # Nested exact reads need their scoped cursor identity even when
+            # a frozen owner already holds the transaction.
+            yield search_revision(self.conn, workspace_ids=workspace_ids, include_memory=include_memory,
+                                  include_vectors=include_vectors)
             return
         from daecore._exclusive_lock import LockHeldError
         from daecore.memory.canonical.errors import MemoryQueryChanged
         from daecore.storage.database import ReadPoolUnavailable
-        from daecore.storage.index.search_atoms import search_revision, withdrawal_revision
 
         readers = self.__dict__.get('_query_readers')
         if self.__dict__.get('_closed', False):
@@ -269,9 +276,9 @@ class SemanticSearcher:
         # their separate cross-database checks.
         if changed is not None:
             raise changed
-        if withdrawals != after_withdrawals:
+        if not frozen and withdrawals != after_withdrawals:
             raise RetrievalStateChanged('searchable evidence was withdrawn during retrieval')
-        if readers is not self.__dict__.get('_query_readers'):
+        if not frozen and readers is not self.__dict__.get('_query_readers'):
             raise RetrievalStateChanged('the search index closed or reloaded during retrieval')
 
 

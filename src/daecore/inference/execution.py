@@ -13,6 +13,7 @@ from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from queue import Empty, SimpleQueue
 
+from daecore import read_posture
 from daecore.relay_support.diagnostics import stderr_note
 
 AVAILABILITY_WAIT_SECONDS = 2.0
@@ -307,11 +308,12 @@ def request_lock(lock, *, provider: str, availability_wait: bool = True):
 class _DispatchTicket:
     """The caller and I/O owner share cancellation, never the native OS handle."""
 
-    def __init__(self, state, identity, defer_completion):
+    def __init__(self, state, identity, defer_completion, *, quiet=False):
         self.state, self.identity = state, identity
         self._defer_completion = defer_completion
         self._lock = threading.Lock()
         self._references = 1
+        self._quiet = quiet or read_posture.active()
 
     def retain(self):
         with self._lock:
@@ -326,7 +328,7 @@ class _DispatchTicket:
                 try:
                     self.state.complete(self.identity, deadline=time.perf_counter())
                 except TimeoutError:
-                    self._defer_completion(self.state, self.identity)
+                    self._defer_completion(self.state, self.identity, quiet=self._quiet)
 
 
 @dataclass
@@ -369,13 +371,13 @@ class ModelScheduler:
                 self._cached = (key, ExecutionState(lifecycle_control_dir(), deadline=deadline, on_wait=on_wait))
             return self._cached[1]
 
-    def _defer_completion(self, state, identity):
+    def _defer_completion(self, state, identity, *, quiet=False):
         # The last dispatcher reference is gone, but bookkeeping contention
         # cannot extend its caller's wait. No native lease is released here.
-        self._completions.put((state, identity))
-        self._start_completions()
+        self._completions.put((state, identity, quiet))
+        self._start_completions(quiet=quiet)
 
-    def _start_completions(self):
+    def _start_completions(self, *, quiet=False):
         # A resource shortage can prevent thread creation. Keep the pending
         # cancellation and retry on the next ordinary admission. A current
         # starter or departing worker takes responsibility if this lock is busy.
@@ -393,7 +395,8 @@ class ModelScheduler:
                     # next admission, and the dispatch keeps its own outcome,
                     # even when this note cannot be written.
                     self._completion_thread = None
-                    stderr_note(f'daecore: model queue cleanup waits for the next admission ({exc}).')
+                    if not quiet:
+                        stderr_note(f'daecore: model queue cleanup waits for the next admission ({exc}).')
                 except BaseException:
                     self._completion_thread = None
                     raise
@@ -404,7 +407,7 @@ class ModelScheduler:
         while True:
             with self._completion_lock:
                 try:
-                    state, identity = self._completions.get_nowait()
+                    state, identity, quiet = self._completions.get_nowait()
                 except Empty:
                     self._completion_thread = None
                     break
@@ -413,10 +416,13 @@ class ModelScheduler:
             except Exception:  # noqa: BLE001 - report failed bookkeeping without losing other completions
                 import logging
 
-                logging.getLogger(__name__).exception('Deferred model queue cleanup failed')
+                if not quiet:
+                    logging.getLogger(__name__).exception('Deferred model queue cleanup failed')
         # An enqueue can race the final empty check while its producer cannot
         # take the mutex. Recheck after releasing it so that work has an owner.
-        self._start_completions()
+        # A producer can have queued a frozen read after the empty check.
+        # The new worker applies each ticket's own policy when it drains it.
+        self._start_completions(quiet=True)
 
     def snapshot(self):
         """Content-free queue diagnostics, pruning only demonstrably dead owners."""
@@ -449,7 +455,7 @@ class ModelScheduler:
 
     @contextmanager
     def dispatch(self, *, provider='GPU', operation='inference',
-                 background_timeout=NATIVE_OPERATION_SECONDS):
+                 background_timeout=NATIVE_OPERATION_SECONDS, quiet=False):
         if self._owns_native():
             raise RuntimeError('cannot dispatch a worker while holding native execution')
         budget = request_budget()
@@ -459,12 +465,12 @@ class ModelScheduler:
         admitted = False
         try:
             try:
-                self._start_completions()
+                self._start_completions(quiet=quiet)
                 wait.check()
                 state = self._state(deadline=wait.deadline, on_wait=wait.on_wait)
                 identity = state.register(interactive=budget is not None, deadline=wait.operation_deadline,
                                           wait_deadline=wait.deadline, on_wait=wait.on_wait)
-                ticket = _DispatchTicket(state, identity, self._defer_completion)
+                ticket = _DispatchTicket(state, identity, self._defer_completion, quiet=quiet)
                 while True:
                     wait.check()
                     if state.select(ticket.identity, deadline=wait.deadline, on_wait=wait.on_wait):

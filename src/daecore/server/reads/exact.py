@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
 from typing import Any, Literal, NotRequired, TypedDict
 
+from daecore import read_posture
 from daecore.memory.canonical.query_projection import (
     padded_time_sql,
     records_phrase_query,
@@ -1188,7 +1189,7 @@ def _now_text() -> str:
     """The read instant as the same fixed-precision key stored times compare through."""
     from daecore.memory.records.schema import format_time, utc_now
 
-    return sortable_time(format_time(utc_now()))
+    return sortable_time(format_time(read_posture.content_time(utc_now)))
 
 
 # --------------------------------------------------------------------------

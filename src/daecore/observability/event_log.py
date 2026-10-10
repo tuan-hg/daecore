@@ -26,6 +26,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from daecore import read_posture
 from daecore.observability.rotate import append_with_rotation, read_rotated_lines
 from daecore.observability.semconv import runtime_issues_for_path
 from daecore.relay_support.diagnostics import stderr_note
@@ -84,6 +85,8 @@ def append_event(
     Daecore log file are validated against the semantic-convention registry;
     unknown event names or invalid payloads are dropped.
     """
+    if read_posture.active():
+        return False
     record: dict = {
         "timestamp": _utc_now(),
         "kind": kind,

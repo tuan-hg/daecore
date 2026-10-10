@@ -150,6 +150,8 @@ ALLOWED: dict[str, set[str]] = {
         "subprocesses",
     },
     "server": {
+        "enablement",  # Frozen reads revoke on the live operator kill switch.
+        "operations",  # The frozen facade consumes the negotiated read capability.
         "config",
         "daemon",
         "inference",  # The query-embedder warmup selects the query path's execution providers.

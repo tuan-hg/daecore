@@ -22,7 +22,7 @@ import time as _time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from daecore import envconf
+from daecore import envconf, read_posture
 from daecore.file_hash import sha256_file
 from daecore.filesystem_walk import physical_path
 from daecore.inference.batch_geometry import (
@@ -400,6 +400,8 @@ class LoraOnnxReranker:
                     else:
                         raise
                     if needs_session_rebuild(exc, self._provider):
+                        if read_posture.active():
+                            raise
                         self.session.close()
                         self._load_session()
                     self._budget_observed_at = float('-inf')

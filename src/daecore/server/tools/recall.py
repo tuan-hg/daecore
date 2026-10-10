@@ -7,6 +7,8 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
+from daecore import read_posture
+
 # mcp is bound before tools is imported
 from daecore.retrieval.presentation import FOCUS_PROFILES
 from daecore.server.attribution import extract_agent_attribution
@@ -71,7 +73,8 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
             get_store=lambda: get_context().memory_store(prepare=False), access=access,
         )
     except Exception:  # noqa: BLE001 - the served evidence stands; the notice says what is missing
-        logging.getLogger(__name__).exception('recall support flags could not be read')
+        if not read_posture.active():
+            logging.getLogger(__name__).exception('recall support flags could not be read')
         return [tool_notice('link_support_unavailable')]
     for atom in bundle['items']:
         reference = evidence_reference(atom)
@@ -200,7 +203,7 @@ def recall(
     t0 = time.perf_counter()
     from daecore.time_utils import utc_now
 
-    operation_now = utc_now()
+    operation_now = read_posture.content_time(utc_now)
     try:
         query = validate_query(query)
     except ValueError as e:

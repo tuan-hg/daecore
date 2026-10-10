@@ -812,14 +812,16 @@ def test_caller_expiry_preserves_started_work_and_other_resident_sessions():
         client.shutdown()
 
 
-def test_detached_native_stall_still_retires_worker_and_allows_recovery(caplog):
+@pytest.mark.parametrize('frozen', [False, True])
+def test_detached_native_stall_still_retires_worker_and_allows_recovery(caplog, frozen):
+    from daecore import read_posture
     from daecore.inference.execution import inference_request
 
     client = worker._WorkerClient(worker_main=_hang_after_ready, start_timeout_sec=5.)
     try:
         client._start_locked(deadline=time.perf_counter() + 5)
         process, generation = client._process, client.generation
-        with inference_request(deadline=time.perf_counter() + .55):
+        with read_posture.bind(object() if frozen else None), inference_request(deadline=time.perf_counter() + .55):
             with pytest.raises(worker.AcceleratorError, match='request deadline'):
                 client.request('run_session', {}, timeout_sec=.3, start=False)
         assert process.is_alive()
@@ -827,7 +829,7 @@ def test_detached_native_stall_still_retires_worker_and_allows_recovery(caplog):
         result, current = client.request('recovered', {}, timeout_sec=2., start=True)
         assert result == 'recovered' and current > generation
         assert not process.is_alive() and client._process.pid != process.pid
-        assert 'Detached GPU run_session failed' in caplog.text
+        assert ('Detached GPU run_session failed' in caplog.text) is not frozen
     finally:
         client.shutdown()
 
@@ -1089,7 +1091,9 @@ def test_bad_creation_metadata_releases_the_allocation(monkeypatch, metadata):
     assert len(created) == 1 and released == created
 
 
-def test_dispatcher_thread_failure_answers_queued_callers_and_restarts(monkeypatch):
+@pytest.mark.parametrize('frozen', [False, True])
+def test_dispatcher_thread_failure_answers_queued_callers_and_restarts(monkeypatch, caplog, frozen):
+    from daecore import read_posture
     client = worker._WorkerClient(worker_main=_echo_after_ready, start_timeout_sec=5.)
     drain = client._drain_calls
     attempts = []
@@ -1102,10 +1106,12 @@ def test_dispatcher_thread_failure_answers_queued_callers_and_restarts(monkeypat
 
     monkeypatch.setattr(client, '_drain_calls', fail_once)
     try:
-        with pytest.raises(worker.AcceleratorWorkerError, match='dispatcher stopped'):
+        with read_posture.bind(object() if frozen else None), pytest.raises(
+                worker.AcceleratorWorkerError, match='dispatcher stopped'):
             client.request('first', {}, timeout_sec=2., start=True)
         assert client.request('next', {}, timeout_sec=2., start=True)[0] == 'next'
         assert len(attempts) == 2
+        assert ('GPU dispatcher recovered from an unexpected failure' in caplog.text) is not frozen
     finally:
         client.shutdown()
 
@@ -1159,7 +1165,9 @@ def test_cleanup_thread_start_failure_keeps_the_obligation_and_next_allocation_r
         client.shutdown()
 
 
-def test_unexpected_release_failure_retires_its_owner_without_stranding_replacements(monkeypatch):
+@pytest.mark.parametrize('frozen', [False, True])
+def test_unexpected_release_failure_retires_its_owner_without_stranding_replacements(monkeypatch, caplog, frozen):
+    from daecore import read_posture
     client = worker._WorkerClient(worker_main=_echo_after_ready, start_timeout_sec=5.)
     request = client.request
 
@@ -1172,10 +1180,12 @@ def test_unexpected_release_failure_retires_its_owner_without_stranding_replacem
         _, generation = client.request('ready', {}, timeout_sec=2., start=True)
         old = client._process
         monkeypatch.setattr(client, 'request', fail_release)
-        client.release('release_session', {'session_id': 'old'}, generation=generation)
+        with read_posture.bind(object() if frozen else None):
+            client.release('release_session', {'session_id': 'old'}, generation=generation)
         assert client._released.wait(2)
         result, current = client.request('create_session', {}, timeout_sec=2., start=True)
         assert result == 'create_session' and current > generation
         assert not old.is_alive()
+        assert ('GPU dispatcher recovered from an unexpected failure' in caplog.text) is not frozen
     finally:
         client.shutdown()
