@@ -7,20 +7,20 @@ _REASON_ACTIONS = {
     "acceleration_not_active": "Run `daecore update --accelerator auto`.",
     "assurance_integrity_failed": (
         "Preserve the affected state and restore a "
-        "trusted checkpoint with `daecore store restore CHECKPOINT`."
+        "trusted checkpoint with `daecore memory restore CHECKPOINT`."
     ),
     "assurance_projection_failed": (
         "Preserve the affected state and "
-        "restore a trusted checkpoint with `daecore store restore CHECKPOINT`."
+        "restore a trusted checkpoint with `daecore memory restore CHECKPOINT`."
     ),
     "assurance_record_unavailable": (
         "Restore read access from the account that owns the Daecore "
         "home; if the encrypted record remains unreadable, restore a trusted "
-        "checkpoint with `daecore store restore CHECKPOINT`."
+        "checkpoint with `daecore memory restore CHECKPOINT`."
     ),
     "breach_active": (
         "Preserve the affected state and restore a "
-        "trusted checkpoint with `daecore store restore CHECKPOINT`."
+        "trusted checkpoint with `daecore memory restore CHECKPOINT`."
     ),
     "classifier_model_unavailable": "Run `daecore models prepare`.",
     "native_memory_items_skipped": (
@@ -59,9 +59,9 @@ _REASON_ACTIONS = {
         "Restore read access to the affected storage "
         "paths; do not delete unverified files."
     ),
-    "recovery_checkpoint_attempt_failed": "Run `daecore store backup`.",
-    "recovery_checkpoint_missing": "Run `daecore store backup`.",
-    "recovery_checkpoint_restore_failed": "Create a new checkpoint with `daecore store backup`.",
+    "recovery_checkpoint_attempt_failed": "Run `daecore memory backup`.",
+    "recovery_checkpoint_missing": "Run `daecore memory backup`.",
+    "recovery_checkpoint_restore_failed": "Create a new checkpoint with `daecore memory backup`.",
     "repair_execution_active": "Retry `daecore doctor` after the active operation finishes.",
     "required_model_missing": "Run `daecore models prepare`.",
     "reranker_provider_unavailable": "Run `daecore update --accelerator auto`.",
@@ -96,32 +96,32 @@ _REASON_ACTIONS = {
     "service_unresponsive": "Run `daecore restart`.",
     "storage_breach_detected": (
         "Preserve the affected state and restore a "
-        "trusted checkpoint with `daecore store restore CHECKPOINT`."
+        "trusted checkpoint with `daecore memory restore CHECKPOINT`."
     ),
     "storage_integrity_failed": (
         "Preserve the affected state and restore a "
-        "trusted checkpoint with `daecore store restore CHECKPOINT`."
+        "trusted checkpoint with `daecore memory restore CHECKPOINT`."
     ),
     "checkpoint_boundary_invalid": (
         "Preserve the Daecore home: the scan could not verify its signed "
         "boundary. Restore a trusted checkpoint with "
-        "`daecore store restore CHECKPOINT`."
+        "`daecore memory restore CHECKPOINT`."
     ),
     "checkpoint_chain_invalid": (
         "Preserve the Daecore home for investigation, then restore a trusted "
-        "checkpoint with `daecore store restore CHECKPOINT`."
+        "checkpoint with `daecore memory restore CHECKPOINT`."
     ),
     "checkpoint_inclusion_failed": (
         "Preserve the Daecore home for investigation, then restore a trusted "
-        "checkpoint with `daecore store restore CHECKPOINT`."
+        "checkpoint with `daecore memory restore CHECKPOINT`."
     ),
     "checkpoint_root_invalid": (
         "Preserve the Daecore home for investigation, then restore a trusted "
-        "checkpoint with `daecore store restore CHECKPOINT`."
+        "checkpoint with `daecore memory restore CHECKPOINT`."
     ),
     "checkpoint_signature_invalid": (
         "Preserve the Daecore home for investigation, then restore a trusted "
-        "checkpoint with `daecore store restore CHECKPOINT`."
+        "checkpoint with `daecore memory restore CHECKPOINT`."
     ),
     "subject_identity_unverified": "Restore access to the reported state, then repeat the diagnosis.",
     "store_locked": "Restore access to this installation's recorded encryption key; do not create a replacement key.",

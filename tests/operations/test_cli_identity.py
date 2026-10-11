@@ -45,11 +45,11 @@ def _load_registry(monkeypatch, path, *, spelling=None, identity=None):
 
 
 @pytest.mark.parametrize(('path', 'flags', 'expected'), [
-    ('absorb', {}, 'daecore.cli.absorb'),
-    ('absorb', {'dry_run': True}, 'daecore.cli.absorb.preview'),
-    ('unregister', {'dry_run': True}, 'daecore.cli.unregister.preview'),
-    ('store restore', {}, 'daecore.cli.store.restore'),
-    ('store restore', {'dry_run': True}, 'daecore.cli.store.restore.preview'),
+    ('add', {}, 'daecore.cli.absorb'),
+    ('add', {'dry_run': True}, 'daecore.cli.absorb.preview'),
+    ('remove', {'dry_run': True}, 'daecore.cli.unregister.preview'),
+    ('memory restore', {}, 'daecore.cli.store.restore'),
+    ('memory restore', {'dry_run': True}, 'daecore.cli.store.restore.preview'),
     ('refresh', {}, 'daecore.cli.refresh'),
     ('store relocate', {'dry_run': True}, 'daecore.cli.store.relocate.preview'),
     ('store relocate', {}, 'daecore.cli.store.relocate.apply'),
@@ -98,4 +98,4 @@ def test_renamed_route_keeps_identity_modes_and_authority(monkeypatch, path, fla
 def test_distinct_routes_cannot_share_an_operation_identity(monkeypatch, identity):
     assert identity in registry.OPERATION_REGISTRY or identity in registry._CLI_OPERATION_BASES.values()
     with pytest.raises(RuntimeError, match='distinct operation identities'):
-        _load_registry(monkeypatch, 'absorb', identity=identity)
+        _load_registry(monkeypatch, 'add', identity=identity)

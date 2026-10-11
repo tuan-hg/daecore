@@ -1,4 +1,4 @@
-"""Command adapters for continuity transfer: ``store import`` and ``store export``.
+"""Command adapters for continuity transfer: ``memory receive`` and ``memory send``.
 
 Both verbs are thin: they resolve arguments, render progress and receipts
 through the terminal boundary, collect the two interactive approvals the
@@ -118,7 +118,7 @@ def _finish(outcome: TransferOutcome, *, as_json: bool, flow) -> int:
                     'owned memory here and can be annotated, corrected, and forgotten. '
                     "This machine's own native sources are connected separately. "
                     'Documents and other source files were not moved: reattach and '
-                    'absorb the sources you want on this machine.'
+                    'add the workspaces you want on this machine.'
                 ),
                 stream=sys.stderr,
             )
@@ -188,11 +188,11 @@ def _fingerprint_lines(label: str, digest: str, stream) -> None:
 
 
 # ---------------------------------------------------------------------------
-# store export RECEIVE_FILE
+# memory send RECEIVE_FILE
 # ---------------------------------------------------------------------------
 
 
-def cmd_export(args) -> int:
+def cmd_send(args) -> int:
     from daecore.approval import ApprovalStatus, approve_binary
 
     config = load_config()
@@ -247,11 +247,11 @@ def cmd_export(args) -> int:
 
 
 # ---------------------------------------------------------------------------
-# store import RECEIVE_FILE --listen HOST[:PORT]
+# memory receive RECEIVE_FILE --listen HOST[:PORT]
 # ---------------------------------------------------------------------------
 
 
-def cmd_import(args) -> int:
+def cmd_receive(args) -> int:
     from daecore.approval import ApprovalStatus, approve_binary
 
     config = load_config()
@@ -279,7 +279,7 @@ def cmd_import(args) -> int:
         _fingerprint_lines('recipient fingerprint', request.recipient_fingerprint, chrome)
         term.step(
             'info', 'next',
-            detail=f'copy the receive file to the source and run `daecore store export {path.name}` there',
+            detail=f'copy the receive file to the source and run `daecore memory send {path.name}` there',
             persistent=True, stream=chrome,
         )
 
@@ -307,7 +307,7 @@ def cmd_import(args) -> int:
                 "The old device's Claude, Codex, and other native memory becomes "
                 'ordinary owned memory here: editable, correctable, and permanently '
                 'forgettable, and no longer tied to any source. Documents and other '
-                'corpus files are not moved; reattach and absorb them separately. '
+                'corpus files are not moved; add their workspaces separately. '
                 "This machine's own native sources stay independent."
             ),
             persistent=True, stream=chrome,
@@ -341,4 +341,4 @@ def cmd_import(args) -> int:
         return _finish(outcome, as_json=as_json, flow=flow)
 
 
-__all__ = ['cmd_export', 'cmd_import', 'parse_listen']
+__all__ = ['cmd_send', 'cmd_receive', 'parse_listen']

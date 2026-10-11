@@ -166,7 +166,7 @@ def test_lifecycle_toggle_descriptors_declare_control_plane_mutation() -> None:
 
 
 def test_absorb_keeps_its_mutation_identity_and_separates_preview() -> None:
-    operation_types = CLI_ENTRYPOINT_OPERATION_TYPES["absorb"]
+    operation_types = CLI_ENTRYPOINT_OPERATION_TYPES["add"]
     assert operation_types == ("daecore.cli.absorb", "daecore.cli.absorb.preview")
     descriptor = OPERATION_REGISTRY[operation_types[0]]
     assert descriptor.permits(Authority.CONFIGURATION, Effect.MUTATE)

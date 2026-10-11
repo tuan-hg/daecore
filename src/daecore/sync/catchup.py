@@ -34,7 +34,7 @@ def _catch_up_workspaces(refresh: Callable[[Any | None], int]) -> list[LaneResul
             source_ref=None,
             ok=False,
             detail=str(exc),
-            repair='daecore absorb',
+            repair='daecore add',
         )]
     if registry is None or not registry.enabled_workspaces():
         return []

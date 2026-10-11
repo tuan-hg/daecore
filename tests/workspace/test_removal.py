@@ -226,7 +226,7 @@ def test_removal_preview_is_read_only_and_reports_pending_state(installation, mo
     import json
     from types import SimpleNamespace
 
-    from daecore.cli.commands.remove import cmd_unregister
+    from daecore.cli.commands.remove import cmd_remove
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
@@ -235,7 +235,7 @@ def test_removal_preview_is_read_only_and_reports_pending_state(installation, mo
         first = request_removal(first)
     before = {p.relative_to(base.parent): p.read_bytes() for p in base.parent.rglob('*') if p.is_file() and not p.name.endswith('-shm')}
     with operation_scope('daecore.cli.unregister.preview', initiator=Initiator.CLI, trace_routine_lifecycle=False):
-        assert cmd_unregister(SimpleNamespace(workspace=first.workspace_id, dry_run=True, yes=False, json=True, cancel=cancel)) == 0
+        assert cmd_remove(SimpleNamespace(workspace=first.workspace_id, dry_run=True, yes=False, json=True, cancel=cancel)) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload['ok'] and payload['action'] == 'preview' and payload['pending'] is pending
     if cancel:
@@ -250,6 +250,28 @@ def test_removal_preview_is_read_only_and_reports_pending_state(installation, mo
     allowed = {path.with_name(path.name + '-wal') for path in before if path.suffix in {'.db', '.enc'}}
     assert set(created) <= allowed and all(data == b'' for data in created.values())
     assert after == {**before, **created}
+
+
+def test_removal_preview_keeps_its_impact_on_strict_ascii_stderr(installation, monkeypatch):
+    import io
+    import sys
+    from types import SimpleNamespace
+
+    from daecore.cli.commands.remove import cmd_remove
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    first, _second, _base, _memory = installation
+    output = io.BytesIO()
+    stream = io.TextIOWrapper(output, encoding='ascii', errors='strict')
+    monkeypatch.setattr(sys, 'stderr', stream)
+    with operation_scope('daecore.cli.unregister.preview', initiator=Initiator.CLI, trace_routine_lifecycle=False):
+        assert cmd_remove(SimpleNamespace(workspace=first.workspace_id, dry_run=True, yes=False, json=False)) == 0
+    stream.flush()
+    text = output.getvalue().decode('ascii')
+    for expected in (first.display_name, first.root_path, '1 file chunk - 1 document',
+                     'saved memories', 'kept with their provenance', 'original files', 'untouched on disk'):
+        assert expected in text
 
 
 def test_pending_removal_can_be_cancelled_without_serving_stale_corpus(installation):
@@ -312,12 +334,12 @@ def test_declined_cli_removal_uses_the_skip_convention(installation, monkeypatch
     from types import SimpleNamespace
 
     from daecore import term
-    from daecore.cli.commands.remove import cmd_unregister
+    from daecore.cli.commands.remove import cmd_remove
 
     first, _second, _base, _memory = installation
     before = load_registry()
     monkeypatch.setattr(term, 'confirm', lambda *_args, **_kwargs: False)
-    assert cmd_unregister(SimpleNamespace(workspace=first.workspace_id, yes=False, json=as_json)) == 1
+    assert cmd_remove(SimpleNamespace(workspace=first.workspace_id, yes=False, json=as_json)) == 1
     captured = capsys.readouterr()
     if as_json:
         payload = json.loads(captured.out)
@@ -344,7 +366,7 @@ def test_public_unregister_command_needs_no_index_or_models(tmp_path, monkeypatc
     save_registry(Registry(workspaces=(entry,)))
     write_authority(target_home, workspace_ids=(entry.workspace_id,))
     completed = subprocess.run(
-        [sys.executable, '-m', 'daecore.cli', 'unregister', entry.workspace_id, '--yes', '--json'],
+        [sys.executable, '-m', 'daecore.cli', 'remove', entry.workspace_id, '--yes', '--json'],
         capture_output=True, text=True, timeout=15,
     )
     assert completed.returncode == 0, completed.stderr

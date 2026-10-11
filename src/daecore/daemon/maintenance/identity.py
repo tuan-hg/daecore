@@ -180,7 +180,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
 
         if isinstance(store_path, Path) and store_path.is_file():
             # A corrupt encrypted store must still admit the fence: refusing
-            # here would strand `store restore` — the verb that repairs
+            # here would strand `memory restore` — the verb that repairs
             # exactly this state. Corruption-shaped (`unreadable`, not
             # `locked`): the key plane worked and the semantic read failed,
             # so reopen verification refuses to present this state as

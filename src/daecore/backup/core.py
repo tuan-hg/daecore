@@ -330,7 +330,7 @@ class _StoreRestoreRecoveryAdapter:
                 config,
                 plan.request.journal_id,
             )
-            with _store_access_for(config, operation='store restore recovery'), _RESTORE_ROLLBACK_FAMILY.read(_daecore_home(config), plan.request.journal_id):
+            with _store_access_for(config, operation='memory restore recovery'), _RESTORE_ROLLBACK_FAMILY.read(_daecore_home(config), plan.request.journal_id):
                 restore_rollback(
                     config,
                     rollback_dir,

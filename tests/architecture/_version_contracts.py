@@ -43,8 +43,8 @@ def _group(
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
-        test_owner='tests/cli/test_absorb_command.py', rows={
-            'src/daecore/cli/commands/add.py:ABSORB_SCHEMA_VERSION': 'cli.absorb-result',
+        test_owner='tests/cli/test_add_command.py', rows={
+            'src/daecore/cli/commands/add.py:ADD_SCHEMA_VERSION': 'cli.absorb-result',
         },
     ),
     **_group(
@@ -69,7 +69,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/workspace/test_removal.py', rows={
-            'src/daecore/cli/commands/remove.py:UNREGISTER_SCHEMA_VERSION': 'cli.unregister-result',
+            'src/daecore/cli/commands/remove.py:REMOVE_SCHEMA_VERSION': 'cli.unregister-result',
         },
     ),
     **_group(
@@ -278,13 +278,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
-        test_owner='tests/assurance/test_reporting.py', rows={
-            'src/daecore/assurance/reporting.py:ASSURANCE_REPORT_SCHEMA_VERSION':
-                'reports.assurance-result',
-        },
-    ),
-    **_group(
-        kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/cli/test_remember_command.py', rows={
             'src/daecore/cli/commands/memory/remember.py:REMEMBER_RESULT_SCHEMA_VERSION':
                 'cli.remember-result',
@@ -476,14 +469,8 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'retrieval.request',
             'src/daecore/retrieval/contracts.py:RETRIEVAL_RESPONSE_SCHEMA_VERSION':
                 'retrieval.response',
-            'src/daecore/reports/snapshots.py:STATS_REPORT_SCHEMA_VERSION':
-                'reports.stats',
             'src/daecore/status/sources.py:SOURCES_SCHEMA_VERSION':
                 'sources',
-            'src/daecore/reports/snapshots.py:MEMORY_REPORT_SCHEMA_VERSION':
-                'reports.memory',
-            'src/daecore/reports/snapshots.py:TELEMETRY_REPORT_SCHEMA_VERSION':
-                'reports.telemetry',
             'src/daecore/memory/evidence_inspection.py:INSPECTION_SCHEMA_VERSION':
                 'memory.evidence-inspection',
             'src/daecore/memory/evidence_inspection.py:_CURSOR_VERSION':
@@ -842,9 +829,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
 
 
 NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
-    "src/daecore/operations/registry.py:writer:version='daecore.cli.version'": LiteralExclusion(
-        1, 'command spelling mapped to an operation identity, not a format version',
-    ),
     'src/daecore/workspace/registry.py:default:availability_revision=0': LiteralExclusion(
         1, 'mutable workspace observation counter, not a format version',
     ),

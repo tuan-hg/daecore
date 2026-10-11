@@ -26,9 +26,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = DesignedVerbParser(
         prog='daecore install',
         description=(
-            'Bootstrap a working Daecore install in one shot -- '
-            'models, setup, absorb, refresh, doctor.'
+            'Set up Daecore, prepare its models, add the current workspace, '
+            'and verify that memory is ready for your agents.'
         ),
+        examples=('daecore install', 'daecore install --host codex', 'daecore install --accelerator cpu'),
         epilog=(
             'Completion: ready or memory-ready exits 0; operator-selected partial '
             'exits 4; required-stage failure exits 1; invalid usage exits 2.'
@@ -56,8 +57,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument('--yes', action='store_true',
                    help=(
-                       'Approve affirmative binary prompts for the already-resolved '
-                       'install actions. Does not select native-memory sources.'
+                       'Approve the resolved changes without prompting. '
+                       'Does not select hosts or native-memory sources.'
                    ))
     p.add_argument(
         '--confirm-detected',

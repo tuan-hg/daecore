@@ -182,19 +182,19 @@ def main():
 
     A raw traceback reaching an operator is a defect: unexpected exceptions
     render one crash frame (type + message + log pointer) with the full
-    traceback available under ``--traceback`` (alias ``--debug``) /
+    traceback available under ``--debug`` /
     ``DAECORE_DEBUG=1``; Ctrl-C
     renders ``‒ aborted`` and exits 130. ``SystemExit`` passes through —
     argparse usage errors (2) and verb return codes own their meaning.
     """
     from daecore import exit_codes
     from daecore.cli.dispatch import _dispatch
-    debug = _debug_enabled()
-    _traceback_flags = ('--traceback', '--debug')
-    if any(flag in sys.argv[1:] for flag in _traceback_flags):
-        # Consumed here, pre-parse, so the flag also works on the delegated
-        # setup/install path whose own parsers do not know it.
-        sys.argv = [sys.argv[0]] + [a for a in sys.argv[1:] if a not in _traceback_flags]
+    argv = sys.argv[1:]
+    boundary = argv.index('--') if '--' in argv else len(argv)
+    options, literals = argv[:boundary], argv[boundary:]
+    debug = envconf.get('DAECORE_DEBUG') or '--debug' in options
+    # Delegated parsers also receive this global control. After --, it is data.
+    sys.argv = [sys.argv[0], *(a for a in options if a != '--debug'), *literals]
     from daecore import term
 
     term._reset_interrupt_receipt()
@@ -221,12 +221,6 @@ def main():
                 traceback.print_exc()
         rc = exit_codes.FAILED
     sys.exit(rc)
-
-
-def _debug_enabled() -> bool:
-    if envconf.get('DAECORE_DEBUG'):
-        return True
-    return any(flag in sys.argv[1:] for flag in ('--debug', '--traceback'))
 
 
 def _write_crash_log(exc: BaseException) -> str | None:

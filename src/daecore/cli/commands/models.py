@@ -61,7 +61,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
         )
     except ValueError as e:
         term.step('fail', 'model identity mismatch', detail=str(e), stream=sys.stdout)
-        term.fix_hint('daecore reports stats', stream=sys.stdout)
+        term.fix_hint('daecore status', stream=sys.stdout)
         return exit_codes.FAILED
     # Disclose the owed work before any transfer: the missing bundles, the
     # expected bytes when known, and the disk they need. The plan and the run

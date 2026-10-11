@@ -30,11 +30,11 @@ def assurance_declarations() -> FeatureDeclarations:
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
-            "cli:store export",
-            "cli:store import",
+            "cli:memory send",
+            "cli:memory receive",
             "cli:store prune",
             "cli:store relocate",
-            "cli:store restore",
+            "cli:memory restore",
         ),
         persisted_authority_refs=(
             "authority:store:daecore_meta",

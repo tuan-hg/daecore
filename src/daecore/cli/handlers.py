@@ -31,8 +31,8 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         # Indexing & workspace intake
         'sync': LazyHandler('commands.sync', 'cmd_sync'),
         'refresh': LazyHandler('commands.retrieval.refresh', 'cmd_refresh'),
-        'absorb': LazyHandler('commands.add', 'cmd_absorb'),
-        'unregister': LazyHandler('commands.remove', 'cmd_unregister'),
+        'add': LazyHandler('commands.add', 'cmd_add'),
+        'remove': LazyHandler('commands.remove', 'cmd_remove'),
         # Retrieval & memory core
         'search': LazyHandler('commands.retrieval.search', 'cmd_search'),
         'remember': LazyHandler('commands.memory.remember', 'cmd_remember'),
@@ -44,7 +44,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'enable': LazyHandler('commands.lifecycle', 'cmd_enable'),
         'disable': LazyHandler('commands.lifecycle', 'cmd_disable'),
         # Versioning, update & daemon
-        'version': LazyHandler('commands.status', 'cmd_version'),
         'update': LazyHandler('commands.update', 'cmd_update'),
         'restart': LazyHandler('commands.restart', 'cmd_restart'),
         # Diagnostics
@@ -54,7 +53,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         # Noun groups
         'memory': _dispatch_group,
         'store': _dispatch_group,
-        'reports': _dispatch_group,
         'models': _dispatch_group,
         # Host-internal, never advertised.
         '_drift-plan': LazyHandler('commands.drift', 'cmd_drift_plan'),

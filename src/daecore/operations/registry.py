@@ -47,28 +47,22 @@ REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
 # Spellings may change; these identities are retained by journals and recovery.
 _CLI_OPERATION_BASES: Mapping[str, str] = {
     "store prune": "daecore.cli.store.prune",
-    "store export": "daecore.cli.store.export",
-    "store import": "daecore.cli.store.import",
-    "store backup": "daecore.cli.store.backup",
-    "store restore": "daecore.cli.store.restore",
+    "memory send": "daecore.cli.store.export",
+    "memory receive": "daecore.cli.store.import",
+    "memory backup": "daecore.cli.store.backup",
+    "memory restore": "daecore.cli.store.restore",
     "store relocate": "daecore.cli.store.relocate",
-    "reports stats": "daecore.cli.reports.stats",
     "sources": "daecore.cli.reports.sources",
-    "reports memory": "daecore.cli.reports.memory",
-    "reports audit": "daecore.cli.reports.audit",
-    "reports monitoring": "daecore.cli.reports.monitoring",
-    "reports telemetry": "daecore.cli.reports.telemetry",
     "models prepare": "daecore.cli.models.prepare",
     "sync": "daecore.cli.sync",
     "refresh": REFRESH_OPERATION_TYPE,
-    "absorb": "daecore.cli.absorb",
-    "unregister": "daecore.cli.unregister",
+    "add": "daecore.cli.absorb",
+    "remove": "daecore.cli.unregister",
     "forget": "daecore.cli.forget",
     "setup": "daecore.cli.setup",
     "install": "daecore.cli.install",
     "uninstall": "daecore.cli.uninstall",
     "disable": "daecore.cli.disable",
-    "version": "daecore.cli.version",
     "update": "daecore.cli.update",
     "restart": "daecore.cli.restart",
     "enable": "daecore.cli.enable",
@@ -80,13 +74,13 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
     "remember": "daecore.cli.remember",
     "memory tier": "daecore.cli.memory.tier",
     "memory reclassify": "daecore.cli.memory.reclassify",
-    "memory revert-correction": "daecore.cli.memory.revert_correction",
+    "memory revert": "daecore.cli.memory.revert_correction",
 }
 
 _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
-    "absorb": ("", "preview"),
-    "unregister": ("", "preview"),
-    "store restore": ("", "preview"),
+    "add": ("", "preview"),
+    "remove": ("", "preview"),
+    "memory restore": ("", "preview"),
     "store relocate": ("preview", "apply"),
     "memory reclassify": ("preview", "apply"),
     "uninstall": ("preview", "system"),
@@ -236,11 +230,6 @@ _CliSpec = Mapping[str, Any]
 
 _READ: _CliSpec = {"claims": _READ_CLAIMS, "idempotency": Idempotency.READ_ONLY}
 _STORE_WRITE: _CliSpec = {"claims": _STORE_WRITE_CLAIMS}
-_SAFE_OBSERVE: _CliSpec = {
-    "claims": _claims((Authority.CONTROL_PLANE, Effect.OBSERVE)),
-    "safe": True,
-    "idempotency": Idempotency.READ_ONLY,
-}
 _SAFE_READ: _CliSpec = {
     **_READ, "safe": True,
     "claims": _READ_CLAIMS + _claims((Authority.CONTROL_PLANE, Effect.OBSERVE)),
@@ -338,7 +327,6 @@ def _checked_cli_authority(
 
 _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # Safe control-plane surfaces: admissible while maintenance is fenced.
-    "version": _SAFE_OBSERVE,
     "status": _SAFE_READ,
     "disable": _SAFE_CONTROL_MUTATE,
     "serve": _SAFE_CONTROL_MUTATE,
@@ -412,7 +400,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # uses the network; the destination mints its key custody on a fresh home,
     # observes emptiness, and listens. Publication itself is the separate
     # internal offline operation the destination admits after staging.
-    "store export": {
+    "memory send": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.OBSERVE),
@@ -422,7 +410,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         ),
         "resource": "heavy-io",
     },
-    "store import": {
+    "memory receive": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.OBSERVE),
@@ -433,15 +421,11 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "resource": "heavy-io",
     },
     # Read-only surfaces.
-    "reports stats": _READ,
     "sources": _SAFE_READ,
-    "reports memory": _READ,
-    "reports audit": _READ,
-    "reports monitoring": _READ,
     # Not read-only despite their reporting/runtime framing: backup seals a
     # recovery artifact and appends its assurance receipt, while model
     # preparation materializes bundle bytes.
-    "store backup": {
+    "memory backup": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.MUTATE),
@@ -449,7 +433,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.KEY_MATERIAL, Effect.OBSERVE),
         ),
     },
-    "reports telemetry": _READ,
     "models prepare": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -462,7 +445,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # The hidden tier recovery action appends a typed event when mode changes
     # and rematerializes one record; it writes the canonical store only.
     "memory tier": _STORE_WRITE,
-    "memory revert-correction": _STORE_WRITE,
+    "memory revert": _STORE_WRITE,
     # Store maintenance verbs that touch recovery artifacts. Pruning deletes
     # superseded generations and crash orphans: recovery-artifact destruction
     # is the command's entire purpose, alongside the store-side expiry sweep.
@@ -523,7 +506,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "resource": "model-heavy",
         "additional_initiators": (Initiator.INTERNAL,),
     },
-    "absorb": {
+    "add": {
         "": {
             "claims": _claims(
                 (Authority.CONFIGURATION, Effect.MUTATE),
@@ -534,7 +517,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         },
         "preview": _SAFE_READ,
     },
-    "unregister": {
+    "remove": {
         "": {
             "claims": _claims(
                 (Authority.CONFIGURATION, Effect.MUTATE),
@@ -603,7 +586,8 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "resource": "heavy-io",
     },
     # Offline fenced operations.
-    "store restore": {
+    "memory restore": {
+        # The owner participates in retained maintenance descriptor hashes.
         "": _offline_spec("store restore", resource="model-heavy"),
         "preview": {
             "claims": _claims(
@@ -1121,7 +1105,6 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
         "daecore.cli.disable": WhileDisabledRule(_KILL_SWITCH_PERMITTED),
         # Reporting the state the fence put the installation in.
         "daecore.cli.status": WhileDisabledRule(_READ_PERMITTED | _OBSERVE_PERMITTED),
-        "daecore.cli.version": WhileDisabledRule(_OBSERVE_PERMITTED),
         "daecore.cli.forget.status": WhileDisabledRule(_permits(
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.OBSERVE),
@@ -1196,12 +1179,7 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
             (Authority.KEY_MATERIAL, Effect.DESTROY),
             (Authority.HOST_INTEGRATION, Effect.DESTROY),
         )),
-        "daecore.cli.reports.stats": WhileDisabledRule(_READ_PERMITTED),
         "daecore.cli.reports.sources": WhileDisabledRule(_READ_PERMITTED | _OBSERVE_PERMITTED),
-        "daecore.cli.reports.memory": WhileDisabledRule(_READ_PERMITTED),
-        "daecore.cli.reports.audit": WhileDisabledRule(_READ_PERMITTED),
-        "daecore.cli.reports.monitoring": WhileDisabledRule(_READ_PERMITTED),
-        "daecore.cli.reports.telemetry": WhileDisabledRule(_READ_PERMITTED),
     })
 )
 
@@ -1269,7 +1247,6 @@ def cli_entrypoint_path(args: Any) -> str:
     cmd = str(getattr(args, "cmd", "") or "")
     if cmd in {
         "store",
-        "reports",
         "models",
         "memory",
     }:

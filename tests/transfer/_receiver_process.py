@@ -33,8 +33,8 @@ def main() -> int:
     from daecore.operations.registry import CLI_ENTRYPOINT_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
 
-    # Admitted exactly as the CLI dispatcher admits `daecore store import`.
-    (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES['store import']
+    # Admitted exactly as the CLI dispatcher admits `daecore memory receive`.
+    (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES['memory receive']
     with model_free_release_stack(), operation_scope(operation_type, initiator=Initiator.CLI):
         outcome = receive_continuity(
             load_config(),

@@ -25,7 +25,6 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.enable',
     'daecore.cli.disable',
     'daecore.cli.status',
-    'daecore.cli.version',
     'daecore.cli.sync.off',
     'daecore.cli.doctor.deep',
     'daecore.cli.update',
@@ -34,12 +33,7 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.forget.undo',
     'daecore.cli.uninstall.preview',
     'daecore.cli.uninstall.system',
-    'daecore.cli.reports.stats',
     'daecore.cli.reports.sources',
-    'daecore.cli.reports.memory',
-    'daecore.cli.reports.audit',
-    'daecore.cli.reports.monitoring',
-    'daecore.cli.reports.telemetry',
 })
 _DRY_RUN_ONLY_OPERATIONS: frozenset[str] = frozenset()
 _UPDATE_CHILD_OPERATIONS = frozenset({
@@ -55,7 +49,6 @@ _EXEMPT_ARGV = [
     ['daecore', 'enable'],
     ['daecore', 'disable'],
     ['daecore', 'status'],
-    ['daecore', 'version'],
     ['daecore', 'sync', '--off'],
     ['daecore', 'doctor'],
     ['daecore', 'update', '--source', 'C:\\candidate'],
@@ -64,12 +57,7 @@ _EXEMPT_ARGV = [
     ['daecore', 'forget', 'undo', 'fg_' + '0' * 32],
     ['daecore', 'uninstall', '--dry-run'],
     ['daecore', 'uninstall', '--yes'],
-    ['daecore', 'reports', 'stats'],
     ['daecore', 'sources'],
-    ['daecore', 'reports', 'memory'],
-    ['daecore', 'reports', 'audit'],
-    ['daecore', 'reports', 'monitoring'],
-    ['daecore', 'reports', 'telemetry'],
 ]
 
 
@@ -162,7 +150,7 @@ def test_the_exempt_operation_set_is_exactly_the_declared_leaves():
 def test_every_exempt_operation_still_dispatches(disabled_home, monkeypatch, argv):
     """The operations that report or undo the fenced state stay reachable.
 
-    Their exit code is their own business -- `reports stats` legitimately fails
+    Their exit code is their own business -- `status` legitimately fails
     with no index. What matters is that the handler RAN rather than being
     refused at the boundary.
     """
@@ -178,11 +166,11 @@ def test_every_exempt_operation_still_dispatches(disabled_home, monkeypatch, arg
     'argv',
     [
         ['daecore', 'refresh'],
-        ['daecore', 'absorb'],
+        ['daecore', 'add'],
         ['daecore', 'restart'],
         ['daecore', 'search', 'anything'],
     ],
-    ids=['refresh', 'absorb', 'restart', 'search'],
+    ids=['refresh', 'add', 'restart', 'search'],
 )
 def test_blocked_command_refuses_without_running_its_handler(
     disabled_home, monkeypatch, capsys, argv,
@@ -438,7 +426,7 @@ def test_project_sentinel_still_gates_every_other_verb(tmp_path, monkeypatch):
     (project / '.daecore' / 'disabled').write_text('{}', encoding='utf-8')
     monkeypatch.chdir(project)
 
-    for command in ('refresh', 'absorb', 'restart'):
+    for command in ('refresh', 'add', 'restart'):
         code = _run(
             ['daecore', command],
             monkeypatch,

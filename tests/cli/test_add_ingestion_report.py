@@ -5,12 +5,12 @@ import pytest
 
 from daecore.storage.index import connections, ingestion_reports
 from daecore.workspace.registry import load_registry
-from tests.cli.test_absorb_command import _absorb
+from tests.cli.test_add_command import _add
 
 pytestmark = pytest.mark.usefixtures("absorb_authority")
 
 
-def test_toml_less_absorb_persists_discovery_and_parser_evidence(
+def test_toml_less_add_persists_discovery_and_parser_evidence(
     tmp_path,
     monkeypatch,
 ):
@@ -25,7 +25,7 @@ def test_toml_less_absorb_persists_discovery_and_parser_evidence(
         encoding="utf-8",
     )
 
-    assert _absorb(root) == 0
+    assert _add(root) == 0
 
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1

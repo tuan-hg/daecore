@@ -9,7 +9,7 @@ Daecore has one operator-owned configuration file per installation:
 `DAECORE_HOME` relocates the whole installation, including this file. There is
 no `--config` flag and no `DAECORE_CONFIG` selector. Repository-local
 `daecore.toml` and `.daecoreignore` files are not live configuration. A first
-`absorb` or install refuses either leftover so it cannot silently change the
+`add` or install refuses either leftover so it cannot silently change the
 installation. Remove or archive it, then configure the registered workspace
 only in the installation authority above.
 
@@ -25,13 +25,13 @@ not a user-selectable configuration generation: the product has one
 level. Every registered workspace, including a disabled one, has exactly one
 stanza keyed by its stable workspace ID.
 
-`daecore absorb <path>` creates the registry entry and authority stanza
+`daecore add <path>` creates the registry entry and authority stanza
 together, minting that root its own workspace ID. The ID is internal: it is
 never derived from the repository and never recomputed, so ordinary commands
 take the workspace's name instead — and `NAME@SUFFIX` when two workspaces
 share a name (any command refusing an ambiguous name prints the qualified
 forms to copy). The registry itself lives in `~/.daecore/config.toml`,
-written by `daecore absorb`; each workspace's stanza in the authority file
+written by `daecore add`; each workspace's stanza in the authority file
 below is keyed by the same ID.
 
 ```toml
@@ -73,7 +73,7 @@ quoted numbers, wrong scalar types, unknown workspace IDs, missing stanzas,
 and duplicate source names fail validation instead of being ignored.
 
 Save as UTF-8 without BOM and keep `schema_version` as the integer `2`.
-Edit the stanza that `daecore absorb` created instead of copying the example
+Edit the stanza that `daecore add` created instead of copying the example
 ID into a live file. TOML keys stay inside the most recent table header;
 place installation settings in their named top-level tables, not inside a
 workspace or source table. Each table must be declared only once.

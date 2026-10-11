@@ -235,8 +235,8 @@ def test_sources_does_not_scan_or_advertise_removed_consent_commands(
     assert rc in {exit_codes.OK, exit_codes.DRIFT}
     discover.assert_not_called()
     assert 'daecore memory sync-native' not in rendered
-    assert 'store import list' not in rendered
-    assert 'store import detach' not in rendered
+    assert 'memory receive list' not in rendered
+    assert 'memory receive detach' not in rendered
 
 
 def test_sources_reports_corrupt_consent_as_a_failure_without_crashing(

@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: simpler CLI commands (2026-10-11).** Use `add` and `remove`
+  for workspaces, `memory backup`, `memory send` and `memory receive` for
+  memory custody, and `memory revert` for corrections. These replace `absorb`,
+  `unregister`, the public `store` commands and `memory revert-correction`
+  without aliases. Emergency restore is `memory restore`. Use `--version`,
+  `--help` and `--debug`; the extra `version` verb and `--traceback` alias
+  are retired. `reports` is removed: totals are in `status`, source details
+  in `sources`, and diagnostic evidence in `doctor`. Existing renamed-command
+  JSON contracts and operation identities stay unchanged.
+
 - **Removed: DirectML runtimes are refused (2026-10-02).** DirectML, which
   0.1.0 offered through its `gpu-directml` extra and development builds used
   until Vulkan replaced it, is no longer read as a mode anywhere. A profile

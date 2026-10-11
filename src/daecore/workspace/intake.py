@@ -348,7 +348,7 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
     require_settled_configuration()
     registry = load_registry()
     if reattach and not path:
-        raise ValueError('reattachment needs the new workspace path: daecore absorb NEW_PATH --reattach WORKSPACE')
+        raise ValueError('reattachment needs the new workspace path: daecore add NEW_PATH --reattach WORKSPACE')
     root = normalize_root(path or Path.cwd())
     registered = workspace_at_root(registry, root)
     if reattach or (registered and registered.root_identity and root.is_dir()
@@ -427,7 +427,7 @@ def workspace_has_published_manifest(entry: Any) -> bool:
     """Return whether a registered workspace has a published corpus.
 
     A missing or unreadable publication is deliberately treated as unfinished:
-    repeating ``absorb`` must retry the build instead of reporting a false
+    repeating ``add`` must retry the build instead of reporting a false
     success. The index build remains the authority that explains any real
     failure once the operator approves that retry.
     """

@@ -61,8 +61,8 @@ _REASON_PROSE: dict[str, str] = {
 _REASON_REMEDY: dict[str, str] = {
     "no_request_root": "run from inside a registered workspace, or name one",
     "unusable_request_root": "run from inside a registered workspace",
-    "outside_registered_roots": "`daecore absorb <path>` registers it",
-    "no_workspaces_registered": "`daecore absorb <path>` registers one",
+    "outside_registered_roots": "`daecore add <path>` registers it",
+    "no_workspaces_registered": "`daecore add <path>` registers one",
     "workspace_disabled": "`daecore enable <workspace>` restores it",
     "workspace_unavailable": "restore the folder, then refresh that workspace if automatic sync is off",
     "registry_unreadable": "`daecore doctor` reports the registry state",
@@ -299,7 +299,7 @@ def workspace_at_root(registry, root):
     """The registered workspace whose root is exactly ``root``, or None.
 
     Exact identity of location, not containment: this is what makes repeating
-    `daecore absorb` against an already-registered root an honest no-op rather
+    `daecore add` against an already-registered root an honest no-op rather
     than a second registration of the same directory.
     """
     if registry is None:
@@ -359,7 +359,7 @@ def resolve_selector(registry, token: str):
     if registry is None or not registry.workspaces:
         raise WorkspaceSelectorError(
             f"workspace {token!r} was named but no workspaces are registered; "
-            "run `daecore absorb <path>`"
+            "run `daecore add <path>`"
         )
     text = str(token).strip()
     if not text:

@@ -33,7 +33,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:disable",
             "cli:enable",
             "cli:update",
-            "cli:version",
             "job:workspace-availability",
             "mcp:health",
         ),

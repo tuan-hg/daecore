@@ -107,7 +107,7 @@ def test_destination_without_a_workspace_refuses(homes) -> None:
     outcome, _sent = homes.receive(start_sender=False)
 
     assert outcome.refusal_code == 'workspace_required'
-    assert outcome.recovery_command == 'daecore absorb <repository>'
+    assert outcome.recovery_command == 'daecore add <repository>'
     assert not homes.receive_file.exists()
 
 
@@ -231,7 +231,7 @@ def test_receive_file_naming_a_foreign_listener_is_refused_before_any_read(homes
     publish_receive_file(homes.receive_file, request)
     asked: list[str] = []
     try:
-        with homes.as_source(), cli_operation('store export'):
+        with homes.as_source(), cli_operation('memory send'):
             from daecore.config import load_config
 
             outcome = send_continuity(
@@ -265,7 +265,7 @@ def test_source_staging_io_failure_is_a_typed_refusal(homes, monkeypatch) -> Non
         'daecore.transfer.snapshot.SenderStaging.append_member',
         _disk_full,
     )
-    with homes.as_source(), cli_operation('store export'):
+    with homes.as_source(), cli_operation('memory send'):
         from daecore.config import load_config
 
         outcome = send_continuity(
@@ -298,7 +298,7 @@ def test_request_close_failure_still_releases_the_receiver_lock(homes, monkeypat
         monkeypatch.setattr(ReceiveRequestState, 'close', close_failure)
         raise KeyboardInterrupt()
 
-    with homes.as_destination(), cli_operation('store import'):
+    with homes.as_destination(), cli_operation('memory receive'):
         from daecore.config import load_config
 
         with pytest.raises(OSError, match='request connection close failed'):

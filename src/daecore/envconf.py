@@ -339,7 +339,7 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_DEBUG': EnvVar(
         'DAECORE_DEBUG', bool, False,
         'Print the full traceback for an unexpected CLI failure; equivalent '
-        'to `--traceback` / `--debug`',
+        'to `--debug`',
         OwnerCategory.UI,
     ),
     'DAECORE_SHOW_DEV': EnvVar(

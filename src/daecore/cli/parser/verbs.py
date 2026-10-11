@@ -14,11 +14,13 @@ def _tcp_port(value: str) -> int:
 
 
 def _wire_workspace_verbs(sub):
-    """Indexing & workspace intake: sync, refresh, absorb."""
+    """Sync, exact index recovery and workspace membership."""
     sync_p = sub.add_parser(
         'sync',
         help='Catch up sources or control automatic syncing',
         description='Catch up sources or control automatic syncing.',
+        examples=('daecore sync', 'daecore sync --auto', 'daecore sync connect SOURCE --dry-run'),
+        epilog='Exit codes: 0 complete; 1 failed; 3 catch-up required; 4 partly complete; 130 interrupted',
     )
     sync_p.add_argument(
         'sync_action',
@@ -51,7 +53,7 @@ def _wire_workspace_verbs(sub):
     sync_p.add_argument(
         '--json',
         action='store_true',
-        help='emit one stable versioned JSON result',
+        help='Emit a versioned JSON result',
     )
     sync_p.add_argument(
         '--dry-run',
@@ -61,7 +63,7 @@ def _wire_workspace_verbs(sub):
     sync_p.add_argument(
         '--yes',
         action='store_true',
-        help='approve the displayed connect or disconnect plan without prompting',
+        help='Approve the resolved changes without prompting',
     )
     refresh_p = sub.add_parser(
         'refresh',
@@ -90,27 +92,29 @@ def _wire_workspace_verbs(sub):
         help=(
             'refresh ALL registered workspaces (rebuild the full shared index). '
             'Without this flag, `refresh` re-indexes ONLY the current '
-            '(cwd-resolved) workspace; if that workspace has not been absorbed it '
-            'refuses and points you at `daecore absorb`'
+            '(cwd-resolved) workspace; if that workspace has not been added it '
+            'refuses and points you at `daecore add`'
         ),
     )
-    absorb_p = sub.add_parser(
-        'absorb',
-        help='Review, register, and index a workspace in the shared index',
+    add_p = sub.add_parser(
+        'add',
+        help="Add a workspace's files to Daecore",
+        examples=('daecore add .', 'daecore add ../notes --dry-run', 'daecore add ../notes --yes'),
+        epilog='Exit codes: 0 complete; 1 failed; 4 workspace registered but indexing incomplete',
     )
-    absorb_p.add_argument(
+    add_p.add_argument(
         'path',
         nargs='?',
         help='Workspace root to register (default: the current directory)',
     )
-    absorb_p.add_argument('--dry-run', action='store_true', help='Preview registration and file decisions without making changes')
-    absorb_p.add_argument('--json', action='store_true', help='Emit a versioned result; applying changes requires --yes')
-    absorb_p.add_argument(
+    add_p.add_argument('--dry-run', action='store_true', help='Preview registration and file decisions without making changes')
+    add_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result; applying changes requires --yes')
+    add_p.add_argument(
         '--yes',
         action='store_true',
-        help='Approve the displayed registration-and-index plan without prompting',
+        help='Approve the resolved changes without prompting',
     )
-    absorb_p.add_argument(
+    add_p.add_argument(
         '--reattach',
         metavar='WORKSPACE',
         help=(
@@ -118,22 +122,24 @@ def _wire_workspace_verbs(sub):
             'and source references'
         ),
     )
-    unregister_p = sub.add_parser(
-        'unregister',
-        help="Remove a workspace's indexed file content from Daecore; keep saved memories",
+    remove_p = sub.add_parser(
+        'remove',
+        help='Remove workspace file chunks from Daecore; keep saved memories',
+        description=("Remove a workspace's indexed file chunks from Daecore and stop syncing it. "
+                     'Saved memories keep their provenance; original files on disk are untouched.'),
     )
-    unregister_p.add_argument('workspace', metavar='WORKSPACE', help='Exact workspace name')
-    unregister_p.add_argument('--yes', action='store_true', help='Approve removal without prompting')
-    unregister_p.add_argument('--cancel', action='store_true', help='Cancel a pending removal before it commits')
-    unregister_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
-    unregister_p.add_argument('--dry-run', action='store_true', help='Preview indexed file removal without making changes')
+    remove_p.add_argument('workspace', metavar='WORKSPACE', help='Exact workspace name')
+    remove_p.add_argument('--yes', action='store_true', help='Approve the resolved changes without prompting')
+    remove_p.add_argument('--cancel', action='store_true', help='Cancel a pending removal before it commits')
+    remove_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
+    remove_p.add_argument('--dry-run', action='store_true', help='Preview indexed file removal without making changes')
 
 
 def _wire_lifecycle_verbs(sub):
     """Install lifecycle & host wiring: setup, install, uninstall, disable."""
     sub.add_parser(
         'setup',
-        help='Connect Daecore to supported agent hosts',
+        help='Set up Daecore for your AI agents',
         add_help=False,
     )
     sub.add_parser(
@@ -162,7 +168,7 @@ def _wire_lifecycle_verbs(sub):
         '--yes',
         action='store_true',
         help=(
-            'Approve the resolved uninstall plan non-interactively. Purge also '
+            'Approve the resolved changes without prompting. Purge also '
             'requires --confirm-purge PURGE.'
         ),
     )
@@ -198,16 +204,12 @@ def _wire_lifecycle_verbs(sub):
 
 
 def _wire_versioning_verbs(sub):
-    """Versioning, update, daemon restart & diagnostics: version, update,
+    """Update, daemon restart & diagnostics: update,
     restart, enable, status, doctor."""
-    sub.add_parser(
-        'version',
-        help='Print the active version',
-    )
-
     update_p = sub.add_parser(
         'update',
         help='Install, repair, or confirm the managed Daecore runtime',
+        examples=('daecore update', 'daecore update --accelerator cpu'),
         description=(
             'Check live for the newest stable release, or use an explicit local '
             'source tree. Install or repair the runtime side-by-side, refresh '
@@ -280,7 +282,7 @@ def _wire_versioning_verbs(sub):
     status_p.add_argument(
         '--json',
         action='store_true',
-        help='Emit a machine-readable status report.',
+        help='Emit a versioned JSON result; --watch emits one object per changed state',
     )
     status_p.set_defaults(_skip_autonomous_housekeeping=True)
     status_p.add_argument('--watch', action='store_true',
@@ -292,7 +294,7 @@ def _wire_versioning_verbs(sub):
     detail = sources_p.add_mutually_exclusive_group()
     detail.add_argument('--path', help='Explain a stored file decision; relative to cwd, or the root with -w')
     detail.add_argument('--all', action='store_true', help='Show every stored file decision; requires -w WORKSPACE')
-    sources_p.add_argument('--json', action='store_true', help='Emit a versioned source snapshot')
+    sources_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
     sources_p.add_argument('-v', '--verbose', action='store_true', help='Include classifier evidence')
     sources_p.set_defaults(_skip_autonomous_housekeeping=True)
 
@@ -300,11 +302,13 @@ def _wire_versioning_verbs(sub):
     doctor_p = sub.add_parser(
         'doctor',
         help='Check installation, workspace, and memory health',
+        examples=('daecore doctor', 'daecore doctor --verbose', 'daecore doctor --json'),
+        epilog='Exit codes: 0 checks completed without failure; 1 failed or incomplete; 130 interrupted',
     )
     doctor_p.add_argument(
         '--json',
         action='store_true',
-        help='Emit a machine-readable doctor report',
+        help='Emit a versioned JSON result',
     )
     doctor_p.add_argument(
         '--verbose',
@@ -355,7 +359,9 @@ def _wire_daemon_verbs(sub):
 
     search_p = sub.add_parser(
         'search',
-        help='Search corpus and memory through the daemon',
+        help="Search your agents' memory and workspace files",
+        examples=('daecore search "why was this approach chosen?"',
+                  'daecore search "release checks" -w Atlas', 'daecore search --inspect MEM_ID'),
         description=(
             'Search the same fused corpus-and-memory relevance order agent '
             'recall uses, or inspect one exact result reference.'
@@ -372,7 +378,7 @@ def _wire_daemon_verbs(sub):
     search_scope = search_p.add_mutually_exclusive_group()
     search_scope.add_argument(
         '-w', '--workspace', action='append',
-        help='Search corpus from one workspace (name or NAME@SUFFIX)',
+        help='Workspace name or NAME@SUFFIX; repeat to include more corpus scopes',
     )
     search_scope.add_argument(
         '--all',
@@ -383,6 +389,7 @@ def _wire_daemon_verbs(sub):
     search_p.add_argument(
         '--type',
         dest='result_type',
+        metavar='TYPE',
         choices=('memory', 'corpus'),
         help='Restrict results to memory or corpus',
     )
@@ -394,7 +401,7 @@ def _wire_daemon_verbs(sub):
     search_p.add_argument(
         '--json',
         action='store_true',
-        help='Emit the versioned machine-readable result',
+        help='Emit a versioned JSON result',
     )
     search_p.add_argument(
         '--include-bodies',
@@ -413,6 +420,7 @@ def _wire_memory_root_verbs(sub):
     remember_p = sub.add_parser(
         'remember',
         help='Keep information available across future sessions',
+        examples=('daecore remember "Verify the changed behavior before committing"',),
     )
     remember_p.add_argument(
         'content',
@@ -422,12 +430,14 @@ def _wire_memory_root_verbs(sub):
     )
     remember_p.add_argument(
         '--json', action='store_true',
-        help='Emit one stable versioned JSON result',
+        help='Emit a versioned JSON result',
     )
 
     forget_p = sub.add_parser(
         'forget',
         help='Permanently erase owned memory after a 24-hour undo window',
+        examples=('daecore forget MEM_ID --dry-run', 'daecore forget --filter "@filters.json" --dry-run',
+                  'daecore forget status', 'daecore forget undo REQUEST'),
         description=(
             'Schedule permanent erasure of Daecore-owned memory: one exact '
             'mem_ reference (with its superseded revision history), every '
@@ -475,20 +485,20 @@ def _wire_memory_root_verbs(sub):
         '--filter', metavar='JSON|@FILE',
         help='select owned memory with fetch_stats filters; current revisions by default, no link filters',
     )
-    forget_p.add_argument('--dry-run', action='store_true', help='preview the exact impact without scheduling erasure')
+    forget_p.add_argument('--dry-run', action='store_true', help='Preview the exact impact without scheduling erasure')
     forget_p.add_argument(
         '--yes',
         action='store_true',
         help=(
-            'approve the displayed impact without the interactive typed '
-            'confirmation; the 24-hour wait still applies'
+            'Approve the resolved changes without prompting; '
+            'the 24-hour wait still applies'
         ),
     )
     forget_p.add_argument(
         '--json',
         action='store_true',
         help=(
-            'emit one stable versioned JSON result; scheduling additionally '
+            'Emit a versioned JSON result; scheduling additionally '
             'requires --yes because machine output never implies approval'
         ),
     )

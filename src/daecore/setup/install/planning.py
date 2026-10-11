@@ -666,9 +666,9 @@ _INSTALL_NODE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
     'native-memory': ('filesystem',),
     'models': ('filesystem',),
     'setup': ('filesystem',),
-    'absorb': ('filesystem',),
-    'refresh': ('models', 'absorb'),
-    'daemon+mcp': ('models', 'setup', 'absorb', 'refresh', 'native-memory'),
+    'add': ('filesystem',),
+    'refresh': ('models', 'add'),
+    'daemon+mcp': ('models', 'setup', 'add', 'refresh', 'native-memory'),
     'doctor': ('daemon+mcp',),
 }
 
@@ -769,7 +769,7 @@ def prepare_install(opts: InstallOptions, *, flow) -> InstallPlan:
 
     workspace_plan = (
         WorkspaceIntakePlan('skipped', opts.project_root, '--skip flag')
-        if 'absorb' in opts.skip
+        if 'add' in opts.skip
         else _resolve_workspace_intake_plan(opts)
     )
     # Native source selection is intentionally separate from binary approval.

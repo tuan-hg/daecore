@@ -333,7 +333,7 @@ def _resolve_request(session: _Session) -> bool:
         raise TransferRefusal(
             'destination_not_ready',
             f'the pending request state cannot be opened ({type(exc).__name__}); '
-            'repair key custody and run store import again',
+            'repair key custody and run memory receive again',
             repair=REPAIR_DOCTOR,
         ) from exc
     request = state.request()
@@ -350,7 +350,7 @@ def _resolve_request(session: _Session) -> bool:
             raise TransferRefusal(
                 'cleanup_incomplete',
                 'the expired request could not be removed completely; run the same '
-                'store import command again to finish cleanup',
+                'memory receive command again to finish cleanup',
             )
         session.report('expired', f'discarded expired request {request.request_id[:16]}')
         return False
@@ -360,7 +360,7 @@ def _resolve_request(session: _Session) -> bool:
         raise TransferRefusal(
             'request_in_progress',
             f'a receive request is already pending for {recorded_path}; run '
-            'store import with that path to resume it, or wait for it to expire',
+            'memory receive with that path to resume it, or wait for it to expire',
         )
     try:
         on_disk, actual_sha = read_receive_file(recorded_path)
@@ -434,7 +434,7 @@ def _bind(host: str, port: int) -> socket.socket:
     from daecore.operations.contract import Authority, Effect
 
     # Listening is the destination's network mutation; only an admitted
-    # `store import` operation may open the port.
+    # `memory receive` operation may open the port.
     require_operation_authority(Authority.NETWORK, Effect.MUTATE)
     try:
         infos = socket.getaddrinfo(
@@ -494,7 +494,7 @@ def _run(
         if listen_host != recorded.host or (listen_port is not None and listen_port != recorded.port):
             raise TransferRefusal(
                 'endpoint_mismatch',
-                f'the pending request listens on {recorded}; run store import with '
+                f'the pending request listens on {recorded}; run memory receive with '
                 f'--listen {recorded} to resume it, or wait for it to expire',
             )
     try:
@@ -540,7 +540,7 @@ def _listen(session: _Session, listener: socket.socket) -> TransferOutcome:
             raise TransferRefusal(
                 'request_expired',
                 'the receive request expired before a transfer completed; run '
-                'store import again to create a new one',
+                'memory receive again to create a new one',
             )
         try:
             conn, _peer = listener.accept()
@@ -990,7 +990,7 @@ def _ensure_receipt_file(session: _Session, state: ReceiveRequestState) -> None:
         raise TransferRefusal(
             'receipt_unsealed',
             f'the typed result could not be written under {path.parent} '
-            f'({type(exc).__name__}); run store import again to finish',
+            f'({type(exc).__name__}); run memory receive again to finish',
             repair=REPAIR_DOCTOR,
         ) from exc
     if on_disk is not None:

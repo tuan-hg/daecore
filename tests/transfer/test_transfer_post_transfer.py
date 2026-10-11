@@ -91,16 +91,16 @@ def test_converted_memory_is_searchable_and_inspectable(homes, transferred) -> N
     assert 'annotated, superseded, merged, tiered, and forgotten' in sentence
 
 
-def test_converted_memory_is_counted_by_the_memory_report(homes, transferred, capsys) -> None:
+def test_converted_memory_is_counted_by_status(homes, transferred, capsys) -> None:
     from daecore import exit_codes
-    from daecore.cli.commands.reports.observations import cmd_memory
+    from daecore.cli.commands.status import cmd_status
 
-    with homes.as_destination(), cli_operation('reports memory'):
-        rc = cmd_memory(SimpleNamespace(json=True, config=None))
+    with homes.as_destination(), cli_operation('status'):
+        rc = cmd_status(SimpleNamespace(json=True, verbose=False, watch=False, project_root=None))
     captured = capsys.readouterr()
     assert rc == exit_codes.OK, captured.err
     payload = json.loads(captured.out)
-    owned = payload['owned']
+    owned = payload['inventory']['memory']['data']['saved']
     assert owned['current'] == len(
         homes.read_store(homes.destination, DESTINATION_USER)['records']
     )

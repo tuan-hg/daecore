@@ -15,7 +15,6 @@ from daecore.cli.parser.groups import (
     _wire_group_parents,
     _wire_memory,
     _wire_models,
-    _wire_reports,
     _wire_store,
 )
 from daecore.cli.parser.suggest import (
@@ -45,13 +44,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         '--version', action='version', version=f'daecore {_pkg_version}',
     )
-    # `--traceback` (alias `--debug`) is consumed by main() BEFORE parsing (it
+    # `--debug` is consumed by main() BEFORE parsing (it
     # must also reach the delegated setup/install path, which never touches this
     # parser); it is registered here so `--help` documents it. It controls crash
     # diagnostics only — the full traceback on an unexpected error — not verbose
     # logging.
     parser.add_argument(
-        '--traceback', '--debug', dest='traceback', action='store_true',
+        '--debug', action='store_true',
         help='Print the full traceback on an unexpected error (crash '
              'diagnostics only, not verbose logging; or set DAECORE_DEBUG=1).',
     )
@@ -72,14 +71,12 @@ def build_parser() -> argparse.ArgumentParser:
     # through the suggestion-aware error().
     (
         store_sub,
-        reports_sub,
         models_sub,
     ) = _wire_group_parents(sub)
 
     # --- Standalone verbs + group members (top-level order lives here) --------
     _wire_workspace_verbs(sub)
     _wire_store(store_sub)
-    _wire_reports(reports_sub)
     _wire_models(models_sub)
     _wire_lifecycle_verbs(sub)
     _wire_versioning_verbs(sub)
@@ -88,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     memory_p = sub.add_parser(
         'memory',
-        help='Manage generated adaptive memory records',
+        help='Back up, transfer and correct saved memories',
     )
     memory_sub = memory_p.add_subparsers(dest='memory_cmd', required=True)
     _wire_memory(memory_sub)
@@ -103,9 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser._dc_role = 'root'  # noqa: SLF001
     parser._dc_subcommand_visibility = _TOP_LEVEL_VISIBILITY  # noqa: SLF001
     parser._dc_show_dev = show_dev  # noqa: SLF001
-    from daecore.cli.help_screens import _GROUP_ORDER
-    for group_name in _GROUP_ORDER:
-        group_parser = sub.choices.get(group_name)
-        if group_parser is not None:
+    for group_name, group_parser in sub.choices.items():
+        if any(isinstance(action, argparse._SubParsersAction) for action in group_parser._actions):  # noqa: SLF001
             group_parser._dc_role = ('group', group_name)  # noqa: SLF001
     return parser

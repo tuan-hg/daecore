@@ -6,7 +6,7 @@ This package implements `daecore setup` (and its CLI siblings:
 Setup architecture is summarised here so the package has a self-contained
 map:
 
-  - `daecore setup` is a top-level verb alongside `daecore absorb`
+  - `daecore setup` is a top-level verb alongside `daecore add`
     (workspace registration + indexing) and `daecore serve` (HTTP daemon).
   - `hosts.py` is the one inventory of supported hosts and their
     user-scoped artifact rows; templates live under `templates/` as

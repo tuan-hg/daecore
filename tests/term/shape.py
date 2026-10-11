@@ -25,7 +25,6 @@ _GLYPH_TOKENS = {
     '▲': 'WARN', '!': 'WARN',
     '‒': 'SKIP',
     '·': 'INFO',
-    '✔': 'PASS', '*': 'PASS',
     '→': '->',
 }
 

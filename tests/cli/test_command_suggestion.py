@@ -2,9 +2,9 @@
 full usage dump.
 
 Pins the `_SuggestiveParser` contract: an invalid subcommand renders
-``✗ unknown command 'x'`` + a `did you mean` hint (when a close match exists)
-and exits 2, while every OTHER usage error (missing command, bad flag) keeps
-argparse's default output. Covers the top level and one nested level.
+``✗ 'x' is not a`` + a `did you mean` hint (when a close match exists)
+and exits 2. Other usage errors use the same help pointer without a guessed
+command. Covers the top level and one nested level.
 """
 from __future__ import annotations
 
@@ -28,17 +28,17 @@ class CommandSuggestionTests(unittest.TestCase):
         self.assertIsInstance(build_parser(), _SuggestiveParser)
 
     def test_typo_suggests_closest_and_stays_clean(self):
-        code, out = self._err(['obsorb'])
+        code, out = self._err(['ad'])
         self.assertEqual(code, 2)
-        self.assertIn("unknown command 'obsorb'", out)
-        self.assertIn("did you mean 'absorb'", out)
+        self.assertIn("'ad' is not a", out)
+        self.assertIn("did you mean 'add'", out)
         self.assertNotIn('invalid choice', out)   # no raw argparse text
         self.assertNotIn('usage:', out)           # no full usage dump
 
     def test_unknown_with_no_close_match_omits_suggestion(self):
         code, out = self._err(['zzzzzzzz'])
         self.assertEqual(code, 2)
-        self.assertIn("unknown command 'zzzzzzzz'", out)
+        self.assertIn("'zzzzzzzz' is not a", out)
         self.assertNotIn('did you mean', out)      # no misleading guess
         self.assertIn('--help', out)               # help hint always shown
         self.assertNotIn('invalid choice', out)
@@ -60,7 +60,7 @@ class CommandSuggestionTests(unittest.TestCase):
     def test_nested_typo_suggests_at_nested_level(self):
         code, out = self._err(['memory', 'lsit'])
         self.assertEqual(code, 2)
-        self.assertIn("unknown command 'lsit'", out)
+        self.assertIn("'lsit' is not a", out)
         # prog names the level, so the help hint points at the right surface.
         self.assertIn('daecore memory --help', out)
         self.assertNotIn('invalid choice', out)
@@ -69,7 +69,7 @@ class CommandSuggestionTests(unittest.TestCase):
         # `runtime` no longer exists, and nothing may hint that it ever did.
         code, out = self._err(['runtime'])
         self.assertEqual(code, 2)
-        self.assertIn("unknown command 'runtime'", out)
+        self.assertIn("'runtime' is not a", out)
         self.assertNotIn('did you mean', out)
 
     def test_hidden_models_leaf_never_surfaces_as_a_suggestion(self):
@@ -77,7 +77,7 @@ class CommandSuggestionTests(unittest.TestCase):
         # must not advertise it.
         code, out = self._err(['models', 'prepar'])
         self.assertEqual(code, 2)
-        self.assertIn("unknown command 'prepar'", out)
+        self.assertIn("'prepar' is not a", out)
         self.assertNotIn('did you mean', out)
 
 

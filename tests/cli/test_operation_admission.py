@@ -135,14 +135,14 @@ def test_dispatch_admits_before_preambles_and_handler(
 
     @contextmanager
     def _scope(operation_type, *, initiator, **_kwargs):
-        assert operation_type == "daecore.cli.version"
+        assert operation_type == "daecore.cli.remember"
         assert initiator is Initiator.CLI
         order.append("admit")
         context = SimpleNamespace(cli_exit_code=None)
         yield context
         assert context.cli_exit_code == 0
 
-    monkeypatch.setattr(sys, "argv", ["daecore", "version"])
+    monkeypatch.setattr(sys, "argv", ["daecore", "remember", "A retained fact"])
     monkeypatch.setattr("daecore.operations.runtime.operation_scope", _scope)
     monkeypatch.setattr(
         cli_dispatch,
@@ -155,7 +155,7 @@ def test_dispatch_admits_before_preambles_and_handler(
         lambda _args: order.append("drift"),
     )
     handlers = cli_handlers._build_command_handlers()
-    handlers["version"] = lambda _args: order.append("handler") or 0
+    handlers["remember"] = lambda _args: order.append("handler") or 0
     monkeypatch.setattr(cli_handlers, "_build_command_handlers", lambda: handlers)
 
     assert cli_dispatch._dispatch() == 0

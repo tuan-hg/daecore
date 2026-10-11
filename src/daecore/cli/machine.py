@@ -97,38 +97,33 @@ def guard_json_call(
 # unstable ones say so in help (canon § 8 escape hatch).
 
 CONTRACTED: frozenset[str] = frozenset({
-    'absorb',
+    'add',
     'remember',
     'forget',
     'memory reclassify',
     'memory tier',
     'status',
-    'reports stats',
     'sources',
-    'reports memory',
-    'reports telemetry',
     'sync',
-    'unregister',
+    'remove',
 })
 """Stable surfaces using the shared ``schema_version`` + ``ok`` envelope."""
 
 DIRECT_CONTRACTED: frozenset[str] = frozenset({
     'doctor',
     'search',
-    'reports audit',
-    'reports monitoring',
     # Storage custody owns complete typed plan/result schemas. They carry
     # ``schema_version`` and ``ok`` inside their own object rather than through
     # the shared envelope, because a custody result is a full record of what
     # was captured, replaced, moved, or refused.
-    'store backup',
-    'store restore',
+    'memory backup',
+    'memory restore',
     'store relocate',
     # Continuity transfer renders the engine's typed outcome on both
     # terminals; it is one record of what was requested, sent, refused, or
     # published and verified.
-    'store export',
-    'store import',
+    'memory send',
+    'memory receive',
 })
 """Stable command-owned schemas that deliberately do not use the shared
 envelope helpers."""

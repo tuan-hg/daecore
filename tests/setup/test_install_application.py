@@ -443,7 +443,7 @@ def test_native_import_failure_keeps_independent_corpus_work_but_blocks_readines
     assert steps["doctor"].status == "blocked"
 
 
-@pytest.mark.parametrize("skipped", ["models", "setup", "absorb", "refresh", "doctor"])
+@pytest.mark.parametrize("skipped", ["models", "setup", "add", "refresh", "doctor"])
 def test_selected_skips_withhold_live_readiness(corpus, install_commands, skipped):
     _, result = apply(corpus, install_commands["commands"], skip=frozenset({skipped}))
     assert result.exit_code == 4, result.readiness
@@ -526,7 +526,7 @@ def test_failed_workspace_intake_blocks_refresh_without_claiming_registration(
     plan, result = apply(install_project, install_commands["commands"])
     steps = {step.name: step for step in result.steps}
     assert result.exit_code == 1
-    assert steps["absorb"].status == "failed"
+    assert steps["add"].status == "failed"
     assert steps["refresh"].status == "blocked"
     assert "refresh" not in [call[0] for call in install_commands["calls"]]
     assert load_registry().get(plan.workspace_intake.entry.workspace_id) is None

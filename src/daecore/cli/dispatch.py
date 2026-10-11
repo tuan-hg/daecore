@@ -429,12 +429,12 @@ def _designed_bare_screens(parser, argv) -> int | None:
     from daecore.cli import help_screens
     if not argv:
         if sys.stdout.isatty():
-            help_screens.render_front_door(parser)
+            help_screens.render_front_door()
         else:
             help_screens.render_bare_usage()
         return exit_codes.USAGE
     if len(argv) == 1:
-        sub = help_screens._subparsers_action(parser)  # noqa: SLF001
+        sub = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)  # noqa: SLF001
         candidate = sub.choices.get(argv[0]) if sub is not None else None
         if candidate is not None and isinstance(getattr(candidate, '_dc_role', None), tuple):
             help_screens.render_group_help(argv[0], candidate, bare=True)

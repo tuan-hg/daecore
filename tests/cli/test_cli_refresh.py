@@ -513,7 +513,7 @@ def test_refresh_refuses_when_registry_exists_but_workspace_absent(
 
     assert rc == 1
     err = capsys.readouterr().err
-    assert "absorb" in err
+    assert "add" in err
     assert "not registered" in err.lower()
 
 
@@ -544,7 +544,7 @@ def test_refresh_refuses_when_no_registry_at_all(monkeypatch, tmp_path, capsys):
     assert rc == 1
     err = capsys.readouterr().err
     assert "\u2717 no workspace registered" in err
-    assert "fix: daecore absorb <path>" in err
+    assert "fix: daecore add <path>" in err
     assert "ERROR:" not in err
 
 
@@ -949,7 +949,7 @@ def test_refresh_rebuild_global_refuses_when_registry_empty(
     assert rc == 1
     err = capsys.readouterr().err
     assert "\u2717 no workspace registered" in err
-    assert "fix: daecore absorb <path>" in err
+    assert "fix: daecore add <path>" in err
 
 
 def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(

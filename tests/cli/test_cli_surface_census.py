@@ -157,13 +157,13 @@ def test_a_parent_parser_handler_does_not_count_as_owned():
     root = parser.add_subparsers(dest='cmd', required=True)
     store = root.add_parser('store')
     children = store.add_subparsers(dest='store_cmd', required=True)
-    children.add_parser('backup', parents=[common])
+    children.add_parser('prune', parents=[common])
 
     route = next(
         item for item in command_routes(
             parser, top_level_handlers={'store': lambda _args: 0},
         )
-        if item.spelling == 'store backup'
+        if item.spelling == 'store prune'
     )
     assert route.handler is None
 

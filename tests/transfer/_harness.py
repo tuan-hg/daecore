@@ -66,8 +66,8 @@ def cli_operation(path: str) -> Iterator[None]:
     from daecore.operations.registry import CLI_ENTRYPOINT_OPERATION_TYPES, operation_type_for_cli
     from daecore.operations.runtime import operation_scope
 
-    if path == 'store restore':
-        operation_type = operation_type_for_cli(SimpleNamespace(cmd='store', store_cmd='restore', dry_run=False))
+    if path == 'memory restore':
+        operation_type = operation_type_for_cli(SimpleNamespace(cmd='memory', memory_cmd='restore', dry_run=False))
     else:
         (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES[path]
     with operation_scope(operation_type, initiator=Initiator.CLI):
@@ -826,7 +826,7 @@ class TransferHomes:
         from daecore.cli.commands.memory.backup import _run_backup
         from daecore.config import load_config
 
-        with self.as_destination(), cli_operation('store backup'):
+        with self.as_destination(), cli_operation('memory backup'):
             outcome = _run_backup(load_config(), destination_path)
         assert outcome.ok, outcome.detail
         return Path(outcome.destination)
@@ -837,7 +837,7 @@ class TransferHomes:
         from daecore.config import load_config
         from tests._helpers.model_stubs import model_free_release_stack
 
-        with self.as_destination(), model_free_release_stack(), cli_operation('store restore'):
+        with self.as_destination(), model_free_release_stack(), cli_operation('memory restore'):
             config = load_config()
             engine, plan = _plan_restore(config, checkpoint)
             outcome = _run_restore(config, engine, plan)
@@ -1370,7 +1370,7 @@ class TransferHomes:
         # A test has one sender, unlike the public day-long receive window.
         # Report a dead sender and its stderr instead of hanging until expiry.
         try:
-            with self.receiving() as config, cli_operation('store import'), mock.patch.object(
+            with self.receiving() as config, cli_operation('memory receive'), mock.patch.object(
                 receiver, '_bind', side_effect=lambda *args: SenderAwareListener(bind(*args)),
             ):
                 outcome = receive_continuity(

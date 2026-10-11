@@ -206,6 +206,27 @@ def block(text: str, *, stream=None) -> None:
     _emit_text(s, rendered if rendered.endswith('\n') else rendered + '\n')
 
 
+def paragraph(text: str, *, indent: int = 0, preserve_whitespace: bool = False, stream=None) -> None:
+    """Wrap complete prose or quoted evidence; preserve lines through a pipe."""
+    s = _resolve(stream)
+    margin = ' ' * indent
+    width = max(1, term_width(s) - indent) if s.isatty() else 0
+    lines = []
+    for line in str(text).split('\n'):
+        # Source indentation is evidence too. Keep it on continuation rows,
+        # and retain interior spaces even when they fall at a wrap boundary.
+        leading = line[:len(line) - len(line.lstrip(' '))] if width and preserve_whitespace else ''
+        if width and len(leading) >= width:
+            # No room remains for text. Soft-wrap the original line instead
+            # of expanding it into one fully indented row per character.
+            lines.append(margin + line)
+            continue
+        body = line[len(leading):]
+        available = max(1, width - len(leading)) if width else 0
+        lines.extend(margin + leading + row for row in _wrap_text(body, available, preserve_whitespace=preserve_whitespace))
+    _emit_text(s, '\n'.join(lines) + '\n')
+
+
 def step(
     status: str,
     label: str,
@@ -284,7 +305,7 @@ def state_notice(
     )
 
 
-def _wrap_text(text: str, width: int) -> list[str]:
+def _wrap_text(text: str, width: int, *, preserve_whitespace: bool = False) -> list[str]:
     """Greedy word-wrap ``text`` to ``width`` visible columns.
 
     Breaks on spaces; a single token longer than ``width`` (a long path/URL) is
@@ -295,7 +316,9 @@ def _wrap_text(text: str, width: int) -> list[str]:
     lines: list[str] = []
     cur = ''
     cur_width = 0
-    for word in text.split(' '):
+    separator = '' if preserve_whitespace else ' '
+    words = re.findall(r' +|[^ ]+', text) if preserve_whitespace else text.split(' ')
+    for word in words:
         word_width = _visible_len(word)
         if word_width > width:
             if cur:
@@ -317,9 +340,9 @@ def _wrap_text(text: str, width: int) -> list[str]:
         if not cur:
             cur = word
             cur_width = word_width
-        elif cur_width + 1 + word_width <= width:
-            cur = f'{cur} {word}'
-            cur_width += 1 + word_width
+        elif cur_width + len(separator) + word_width <= width:
+            cur = cur + separator + word
+            cur_width += len(separator) + word_width
         else:
             lines.append(cur)
             cur = word
@@ -414,7 +437,7 @@ def summary(
         mark = glyph('▲', s)
         codes = ('yellow', 'bold')
     elif ok:
-        mark = glyph('✔', s)
+        mark = glyph('✓', s)
         codes = ('green', 'bold')
     else:
         mark = glyph('✗', s)

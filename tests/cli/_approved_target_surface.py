@@ -18,8 +18,8 @@ APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
     # Activate and connect
     'install',
     'setup',
-    'absorb',
-    'unregister',
+    'add',
+    'remove',
     # Find and preserve continuity. `forget` is one leaf whose positional
     # action words carry `forget status [REQUEST]` and `forget undo REQUEST`;
     # the typed mem_ namespace keeps a memory reference from colliding with
@@ -35,19 +35,14 @@ APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
     'enable',
     'disable',
     'uninstall',
-    'version',
     # Memory rights and controls
-    'memory revert-correction',
+    'memory revert',
     # Reports
-    'reports stats',
-    'reports memory',
     'sources',
-    'reports audit',
     # Storage custody
-    'store backup',
-    'store restore',
-    'store export',
-    'store import',
+    'memory backup',
+    'memory send',
+    'memory receive',
 })
 """Commands that name a user goal and render in default help."""
 
@@ -57,8 +52,7 @@ APPROVED_WITHOUT_NORMAL_HELP: frozenset[str] = frozenset({
     'models prepare',
     'memory tier',
     'memory reclassify',
-    'reports monitoring',
-    'reports telemetry',
+    'memory restore',
     'store prune',
     'store relocate',
 })

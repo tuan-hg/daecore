@@ -1,8 +1,7 @@
 """Append-only sealed query log for local retrieval observability.
 
 The MCP server appends one line per recall call (``recall``,
-``timeline``, ``recent_context``). CLI reports and evaluation consume
-the same schema.
+``timeline``, ``recent_context``). Evaluation reads the retained schema.
 
 Default path: ``~/.daecore/queries.jsonl`` (auto-created on first write).
 Override: ``DAECORE_QUERY_LOG_PATH=/some/path.jsonl``.
@@ -74,7 +73,7 @@ readers for back-compat with older entries.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -97,9 +96,6 @@ from daecore.observability.telemetry_seal import (
 )
 from daecore.path_lock import serialized_path
 from daecore.relay_support.diagnostics import stderr_note
-
-# Default report window (a view, not retention — telemetry is kept forever).
-ACTIVITY_WINDOW_DAYS: int = 30
 
 # Version 2 means ``chunk_count`` is delivery-only, all delivered channels are
 # represented, and ``chunks`` may contain explicit ``shown="computed_only"``
@@ -469,199 +465,13 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC)
 
 
-def summarize_retrieval_activity(
-    entries: list[dict[str, Any]] | None = None,
-    *,
-    window_days: int | None = ACTIVITY_WINDOW_DAYS,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Summarize content-free retrieval delivery telemetry.
-
-    This is deliberately separate from generated-memory record counters:
-    query telemetry counts calls and delivered rows, while record counters
-    describe historical reinforcement on retained memory records.
-
-    ``result_schema_version >= 2`` marks calls with complete delivered-channel
-    coverage and delivery-only ``chunk_count`` semantics. Older facet-call
-    records may omit the federated memory channel, so they remain visible as
-    legacy/incomplete rather than being presented as evidence that no memory
-    rows were delivered.
-    """
-    if window_days is not None and window_days < 1:
-        raise ValueError('window_days must be at least 1')
-
-    now = now or datetime.now(UTC)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=UTC)
-    else:
-        now = now.astimezone(UTC)
-    cutoff = None if window_days is None else now - timedelta(days=window_days)
-    available = entries is not None
-    invalid_rows = 0
-    undated_calls = 0
-
-    if entries is None:
-        path = log_path()
-        available = bool(rotated_log_paths(path))
-        try:
-            raw_rows = read_rotated_lines(path) if available else []
-        except OSError:
-            raw_rows = []
-            available = False
-        key = telemetry_key()
-
-        def _parsed_rows():
-            nonlocal invalid_rows
-            for _segment, _line_number, line in raw_rows:
-                if not line.strip():
-                    continue
-                candidate = _open_entry(line.strip(), key)
-                if candidate is None:
-                    invalid_rows += 1
-                    continue
-                yield candidate
-
-        entries_to_scan = _parsed_rows()
-    else:
-        entries_to_scan = entries
-
-    calls = 0
-    complete_calls = 0
-    legacy_calls = 0
-    oldest_ts: datetime | None = None
-    newest_ts: datetime | None = None
-    delivered_memory_rows = 0
-    computed_memory_rows = 0
-    legacy_unlabeled_memory_rows = 0
-    calls_with_delivered_memory = 0
-    delivered_memory_ids: set[str] = set()
-    delivered_corpus_rows = 0
-    memory_attempted_calls = 0
-    memory_degraded_calls = 0
-    corpus_attempted_calls = 0
-    corpus_degraded_calls = 0
-
-    for entry in entries_to_scan:
-        if not isinstance(entry, dict):
-            invalid_rows += 1
-            continue
-        ts = _entry_datetime(entry)
-        if ts is None:
-            undated_calls += 1
-            continue
-        if (cutoff is not None and ts < cutoff) or ts > now:
-            continue
-
-        calls += 1
-        oldest_ts = ts if oldest_ts is None or ts < oldest_ts else oldest_ts
-        newest_ts = ts if newest_ts is None or ts > newest_ts else newest_ts
-        schema_version = entry.get('result_schema_version')
-        complete = (
-            isinstance(schema_version, int)
-            and not isinstance(schema_version, bool)
-            and schema_version >= QUERY_RESULT_SCHEMA_VERSION
-        )
-        if complete:
-            complete_calls += 1
-        else:
-            legacy_calls += 1
-
-        channel_status = entry.get('channel_status')
-        if isinstance(channel_status, dict):
-            corpus_status = channel_status.get('corpus')
-            if (
-                isinstance(corpus_status, dict)
-                and corpus_status.get('attempted') is True
-            ):
-                corpus_attempted_calls += 1
-                if corpus_status.get('degraded') is True:
-                    corpus_degraded_calls += 1
-            memory_status = channel_status.get('memory')
-            if (
-                isinstance(memory_status, dict)
-                and memory_status.get('attempted') is True
-            ):
-                memory_attempted_calls += 1
-                if memory_status.get('degraded') is True:
-                    memory_degraded_calls += 1
-
-        call_delivered_memory = False
-        chunks = entry.get('chunks')
-        if not isinstance(chunks, list):
-            chunks = []
-        for chunk in chunks:
-            if not isinstance(chunk, dict):
-                continue
-            is_memory = (
-                isinstance(chunk.get('memory_id'), str)
-                or chunk.get('source') == 'generated_memory'
-            )
-            computed_only = chunk.get('shown') == 'computed_only'
-            if is_memory:
-                if computed_only:
-                    computed_memory_rows += 1
-                    continue
-                delivered_memory_rows += 1
-                call_delivered_memory = True
-                if not complete and chunk.get('shown') is None:
-                    legacy_unlabeled_memory_rows += 1
-                memory_id = chunk.get('memory_id') or chunk.get('chunk_id')
-                if isinstance(memory_id, str) and memory_id:
-                    delivered_memory_ids.add(memory_id)
-            elif not computed_only:
-                delivered_corpus_rows += 1
-        if call_delivered_memory:
-            calls_with_delivered_memory += 1
-
-    return {
-        'available': available,
-        'collection_enabled': is_enabled(),
-        'window_days': window_days,
-        'calls': calls,
-        'oldest_ts': _format_summary_ts(oldest_ts),
-        'newest_ts': _format_summary_ts(newest_ts),
-        'complete_disposition_calls': complete_calls,
-        'legacy_incomplete_calls': legacy_calls,
-        'invalid_rows': invalid_rows,
-        'undated_calls': undated_calls,
-        'generated_memory': {
-            'delivered_rows': delivered_memory_rows,
-            'computed_only_rows': computed_memory_rows,
-            'legacy_unlabeled_rows': legacy_unlabeled_memory_rows,
-            'distinct_delivered_records': len(delivered_memory_ids),
-            'calls_with_delivered_rows': calls_with_delivered_memory,
-        },
-        'corpus': {'delivered_rows': delivered_corpus_rows},
-        'channel_health': {
-            'memory_attempted_calls': memory_attempted_calls,
-            'memory_degraded_calls': memory_degraded_calls,
-            'corpus_attempted_calls': corpus_attempted_calls,
-            'corpus_degraded_calls': corpus_degraded_calls,
-        },
-    }
 
 
-def _entry_datetime(entry: dict[str, Any]) -> datetime | None:
-    ts_value = entry.get('ts')
-    if not isinstance(ts_value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(ts_value.replace('Z', '+00:00'))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
-def _format_summary_ts(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    return value.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
 __all__ = [
-    'ACTIVITY_WINDOW_DAYS',
     'DEFAULT_LOG_FILENAME',
     'QUERY_RESULT_SCHEMA_VERSION',
     'append_recall',
@@ -669,5 +479,4 @@ __all__ = [
     'log_path',
     'read_entries',
     'reindex_log_path',
-    'summarize_retrieval_activity',
 ]

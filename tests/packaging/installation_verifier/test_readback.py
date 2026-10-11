@@ -2,37 +2,47 @@
 import json
 from types import SimpleNamespace
 
+import pytest
 from installation_verifier import runner, scenarios
 
+from tests._helpers.status import status_snapshot
 
-def test_only_a_positive_contracted_index_count_proves_publication() -> None:
-    def outcome(payload, *, returncode=0):
-        return runner.Outcome(
-            ('daecore', 'reports', 'stats', '--json'),
-            returncode,
-            json.dumps(payload),
-            '',
-            3.0,
-        )
 
-    assert scenarios.published_index_chunks(outcome({
-        'schema_version': 1, 'ok': True, 'totals': {'chunks': 2},
-    })) == 2
-    assert scenarios.published_index_chunks(outcome({
-        'schema_version': 1, 'ok': True, 'totals': {'chunks': 0},
-    })) is None
-    assert scenarios.published_index_chunks(outcome({
-        'schema_version': 1, 'ok': True, 'totals': None,
-    })) is None
-    assert scenarios.published_index_chunks(outcome({
-        'schema_version': 1, 'ok': False, 'totals': {'chunks': 2},
-    }, returncode=1)) is None
-    assert scenarios.published_index_chunks(outcome({
-        'schema_version': 2, 'ok': True, 'totals': {'chunks': 2},
-    })) is None
-    assert scenarios.published_index_chunks(outcome({
-        'schema_version': 1, 'ok': True, 'index': {'chunks': 2},
-    })) is None
+def _published_status():
+    snapshot = status_snapshot()
+    snapshot.inventory['corpus']['data']['chunks'] = 2
+    return {'schema_version': snapshot.schema_version, 'ok': True, **snapshot.as_dict()}
+
+
+@pytest.mark.parametrize('defect', [None, 'empty', 'boolean', 'missing', 'retained',
+                                  'unavailable', 'error', 'generation', 'schema', 'failed'])
+def test_only_a_positive_current_status_count_proves_publication(defect):
+    payload = _published_status()
+    corpus = payload['inventory']['corpus']
+    if defect in ('empty', 'boolean'):
+        corpus['data']['chunks'] = 0 if defect == 'empty' else True
+    elif defect == 'missing':
+        corpus['data'] = None
+    elif defect in ('retained', 'unavailable'):
+        corpus['state'] = defect
+    elif defect == 'error':
+        corpus['error'] = 'unreadable'
+    elif defect == 'generation':
+        corpus['data']['generation'] = None
+    elif defect == 'schema':
+        payload['schema_version'] += 1
+    elif defect == 'failed':
+        payload['ok'] = False
+    outcome = runner.Outcome(('daecore', 'status', '--json'), 0, json.dumps(payload), '', 3.0)
+    assert scenarios.published_index_chunks(outcome) == (2 if defect is None else None)
+
+
+def test_predecessor_stats_is_an_explicit_contract_not_a_candidate_fallback():
+    for chunks in (2, 0, True, None):
+        payload = {'schema_version': 1, 'ok': True, 'totals': {'chunks': chunks}}
+        outcome = runner.Outcome(('daecore', 'reports', 'stats', '--json'), 0, json.dumps(payload), '', 3.0)
+        assert scenarios.published_index_chunks(outcome) is None
+        assert scenarios.published_index_chunks(outcome, legacy_stats=True) == (2 if type(chunks) is int and chunks > 0 else None)
 
 
 def test_only_the_exact_update_provenance_refusal_allows_later_claims(
@@ -158,12 +168,8 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
                     1.0,
                     accept=(2,),
                 )
-            if args == ('reports', 'stats', '--json'):
-                return runner.Outcome(args, 0, json.dumps({
-                    'schema_version': 1,
-                    'ok': True,
-                    'totals': {'chunks': 2},
-                }), '', 1.0)
+            if args == ('status', '--json'):
+                return runner.Outcome(args, 0, json.dumps(_published_status()), '', 1.0)
             return runner.Outcome(args, 0, 'zarvintel', '', 1.0)
 
         def step(self, name, *_args, **_kwargs):
@@ -219,7 +225,7 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
         if event[0] == 'run' and event[1][:1] == ('doctor',)
     ]
     assert len(doctor_runs) == 2
-    intake_index = events.index(('run', ('absorb', '--yes')))
+    intake_index = events.index(('run', ('add', '--yes')))
     assert doctor_runs[0] < intake_index < daemon_index < doctor_runs[1]
     assert [event[1] for event in events if event[0] == 'step' and event[1].startswith('doctor')] == [
         'doctor_deep_before_intake', 'doctor_deep',

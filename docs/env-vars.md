@@ -95,5 +95,5 @@ applies.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_DEBUG` | bool | `False` | Print the full traceback for an unexpected CLI failure; equivalent to `--traceback` / `--debug` |
+| `DAECORE_DEBUG` | bool | `False` | Print the full traceback for an unexpected CLI failure; equivalent to `--debug` |
 | `DAECORE_SHOW_DEV` | bool | `False` | Include supported advanced commands in CLI help; internal routes remain hidden |

@@ -280,7 +280,7 @@ def test_cli_restore_preview_verifies_real_backup_without_changing_home_or_fenci
     monkeypatch.setattr(backup, '_checkpoint_engine', lambda _config: engine)
     before = {p.relative_to(tmp_path): p.read_bytes() for parent in (home, checkpoint)
               for p in parent.rglob('*') if p.is_file() and not p.name.endswith('-shm')}
-    monkeypatch.setattr(sys, 'argv', ['daecore', 'store', 'restore', str(checkpoint), '--dry-run', '--json'])
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'memory', 'restore', str(checkpoint), '--dry-run', '--json'])
     with pytest.raises(SystemExit) as stopped:
         main()
     assert stopped.value.code == (1 if damage else 0)
@@ -316,7 +316,7 @@ def test_restore_preview_refuses_damaged_custody_on_a_partial_home(tmp_path, mon
     (home / '.keystore' / 'provider.json').write_bytes(b'\xff')
     before = {p.relative_to(tmp_path): p.read_bytes() for parent in (home, checkpoint)
               for p in parent.rglob('*') if p.is_file()}
-    monkeypatch.setattr(sys, 'argv', ['daecore', 'store', 'restore', str(checkpoint), '--dry-run', '--json'])
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'memory', 'restore', str(checkpoint), '--dry-run', '--json'])
     with pytest.raises(SystemExit) as stopped:
         main()
     assert stopped.value.code == 1

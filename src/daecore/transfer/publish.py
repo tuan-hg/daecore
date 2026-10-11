@@ -63,7 +63,7 @@ from daecore.transfer.request import (
 Progress = Callable[[str, str], None]
 
 REPAIR_STATUS = 'daecore status'
-REPAIR_ABSORB = 'daecore absorb <repository>'
+REPAIR_ABSORB = 'daecore add <repository>'
 
 
 def _silent(_stage: str, _detail: str) -> None:
@@ -563,7 +563,7 @@ def _fence_refusal(state: ReceiveRequestState, exc: BaseException) -> TransferRe
         return TransferRefusal(
             'reopen_failed',
             f'the transfer was published and verified, but the maintenance '
-            f'fence could not reopen: {exc}. Run the same store import command '
+            f'fence could not reopen: {exc}. Run the same memory receive command '
             'again to finish',
             repair=REPAIR_STATUS,
         )
@@ -593,7 +593,7 @@ def _publish_fenced(
 
     timings: dict[str, float] = {}
     try:
-        with store_access(home, operation='store import'), ROLLBACK_FAMILY.allocate(home, journal_id) as rollback_work:
+        with store_access(home, operation='memory receive'), ROLLBACK_FAMILY.allocate(home, journal_id) as rollback_work:
             crashpoint('transfer-before-snapshot')
             refusal = destination_emptiness_refusal(config)
             if refusal is not None:

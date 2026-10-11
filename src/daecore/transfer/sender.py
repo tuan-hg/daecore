@@ -366,7 +366,7 @@ def _connect(request: ReceiveRequest) -> ssl.SSLSocket:
     from daecore.operations.contract import Authority, Effect
 
     # Transmitting canonical content is the source's network mutation; only an
-    # admitted `store export` operation may open the connection.
+    # admitted `memory send` operation may open the connection.
     require_operation_authority(Authority.NETWORK, Effect.MUTATE)
     try:
         raw = socket.create_connection(

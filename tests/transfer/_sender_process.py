@@ -21,8 +21,8 @@ def main() -> int:
 
     receive_file = Path(sys.argv[1])
     decision = sys.argv[2] if len(sys.argv) > 2 else 'approve'
-    # Admitted exactly as the CLI dispatcher admits `daecore store export`.
-    (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES['store export']
+    # Admitted exactly as the CLI dispatcher admits `daecore memory send`.
+    (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES['memory send']
     with operation_scope(operation_type, initiator=Initiator.CLI):
         outcome = send_continuity(
             load_config(),

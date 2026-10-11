@@ -1,12 +1,12 @@
 """Global multi-workspace registry at `~/.daecore/config.toml`.
 
-Every workspace absorbed via `daecore absorb` is recorded here with its minted
+Every workspace absorbed via `daecore add` is recorded here with its minted
 identity and source reference, display attribution, root, provenance, and
 registration time.
 Daecore is always in global-index mode — one `~/.daecore/index.db` tagged by
 `workspace_id`. An absent registry file means a fresh (un-absorbed) global
 install with zero workspaces, not a per-repo single-repo mode. Once a workspace
-is absorbed the file is written and grows with each subsequent `daecore absorb`.
+is absorbed the file is written and grows with each subsequent `daecore add`.
 
 Read uses stdlib `tomllib`; write uses a small escaped emitter so this
 module carries no third-party dependency (the daemon, which only reads,
@@ -620,7 +620,7 @@ def _toml_str(value: str) -> str:
 
 def _emit_registry(registry: Registry) -> str:
     lines = [
-        "# daecore global workspace registry. Managed by `daecore absorb`.",
+        "# daecore global workspace registry. Managed by `daecore add`.",
         "# Presence of this file enables global multi-workspace mode: one",
         "# ~/.daecore/index.db tagged by workspace_id across every absorbed repo.",
         "",

@@ -128,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = DesignedVerbParser(
         prog='daecore setup',
         description=(
-            'Connect or repair Daecore in supported AI agent hosts '
+            'Set up or repair Daecore in supported AI agent hosts '
             '(Claude Code, Cursor, Codex, GitHub Copilot).'
         ),
     )
@@ -150,7 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         '--yes',
         action='store_true',
-        help='Approve the same resolved setup plan that an interactive yes would apply.',
+        help='Approve the resolved changes without prompting; does not select hosts',
     )
     p.add_argument('--force', action='store_true', help='Re-write even when versions match.')
     p.add_argument(

@@ -1,12 +1,4 @@
-"""`daecore absorb` CLI — loading-state wiring + result lines.
-
-Covers the foreground presentation the `absorb` verb gained on top of the
-multi-workspace build: a `term.task` spinner over the (captured, blocking)
-source-resolution step, the `term.Progress` embedding bar surfaced by the
-global rebuild, and the registered/rebuilt result lines. Output is asserted
-under the captured/plain `term` tier (capsys is not a TTY), so a real glyph
-downgrade is exercised and no assertion is coupled to an ANSI escape.
-"""
+"""Public intake, previews, publication failure, reattachment and recovery."""
 from __future__ import annotations
 
 import os
@@ -20,7 +12,7 @@ from unittest import mock
 import pytest
 
 from daecore import exit_codes
-from daecore.cli.commands.add import cmd_absorb
+from daecore.cli.commands.add import cmd_add
 from daecore.retrieval.build import workspace_build
 from daecore.storage.index.generations import index_exists
 from daecore.workspace.registry import load_registry
@@ -36,10 +28,10 @@ def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     (docs / doc_name).write_text(body, encoding="utf-8")
 
 
-def _absorb(root: Path, **kw) -> int:
+def _add(root: Path, **kw) -> int:
     args = SimpleNamespace(path=str(root), yes=True, **kw)
     with model_free_release_stack():
-        return cmd_absorb(args)
+        return cmd_add(args)
 
 
 @pytest.mark.parametrize('with_documents', [False, True])
@@ -64,7 +56,7 @@ def test_public_intake_preview_never_provisions_or_runs_recovery(tmp_path, monke
                    'daecore.cli.dispatch._maybe_capture_drift', 'daecore.cli.dispatch._maybe_release_notice'):
         monkeypatch.setattr(target, forbidden)
     before = {p.relative_to(home()): p.read_bytes() for p in home().rglob('*') if p.is_file()}
-    monkeypatch.setattr(sys, 'argv', ['daecore', 'absorb', str(root), '--dry-run', '--json'])
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'add', str(root), '--dry-run', '--json'])
     with pytest.raises(SystemExit) as stopped:
         main()
     assert stopped.value.code == exit_codes.OK
@@ -87,7 +79,7 @@ def test_intake_preview_refuses_pending_recovery_without_repairing_it(tmp_path, 
     root.mkdir()
     journal = config_transaction_path()
     journal.write_bytes(b'unfinished transaction')
-    assert cmd_absorb(SimpleNamespace(path=str(root), dry_run=True, json=True, yes=False)) == exit_codes.FAILED
+    assert cmd_add(SimpleNamespace(path=str(root), dry_run=True, json=True, yes=False)) == exit_codes.FAILED
     payload = json.loads(capsys.readouterr().out)
     assert not payload['ok'] and 'recovery is pending' in payload['error']
     assert journal.read_bytes() == b'unfinished transaction'
@@ -110,12 +102,12 @@ def test_intake_resumes_declared_sources_without_discovery_admits(tmp_path, caps
     stanza = docs_source_stanza(entry.workspace_id) + (
         f'\n[workspace."{entry.workspace_id}".discovery]\ncascade = {str(cascade).lower()}\n')
     write_authority(home(), workspace_ids=(entry.workspace_id,), stanza_bodies={entry.workspace_id: stanza})
-    assert cmd_absorb(SimpleNamespace(path=str(root), dry_run=True, json=True, yes=False)) == exit_codes.OK
+    assert cmd_add(SimpleNamespace(path=str(root), dry_run=True, json=True, yes=False)) == exit_codes.OK
     preview = json.loads(capsys.readouterr().out)
     assert preview['document_count'] == 1 and preview['documents'] == ['docs/guide.md']
     assert preview['change'] == 'resume' and preview['complete']
     # Applying the same supported configuration must actually publish its declared file.
-    assert _absorb(root) == exit_codes.OK
+    assert _add(root) == exit_codes.OK
     from daecore.config import load_config
     from daecore.retrieval.workspace_resolution import workspace_manifest_envelope
 
@@ -148,7 +140,7 @@ def test_cancelled_intake_closes_captured_source_snapshot(
     )
     try:
         with pytest.raises(KeyboardInterrupt):
-            _absorb(root)
+            _add(root)
         assert len(captured) == 1 and captured[0] is not None
         assert captured[0].closed
         assert len(load_registry().workspaces) == (interrupted_at == 'build')
@@ -158,7 +150,7 @@ def test_cancelled_intake_closes_captured_source_snapshot(
                 snapshot.close()
 
 
-def test_absorb_recreated_root_adopts_it_through_catchup(tmp_path):
+def test_add_recreated_root_adopts_it_through_catchup(tmp_path):
     from contextlib import closing
 
     from daecore.config import load_config
@@ -167,14 +159,14 @@ def test_absorb_recreated_root_adopts_it_through_catchup(tmp_path):
 
     root = tmp_path / 'repo'
     _make_workspace(root, doc_name='old.md', body='# Old\n\nThe old checkout describes the retired deployment process.\n')
-    assert _absorb(root) == 0
+    assert _add(root) == 0
     original = load_registry().by_root(str(root))
     (root / 'docs' / 'old.md').unlink()
     (root / 'docs').rmdir()
     root.rmdir()
     _make_workspace(root, doc_name='new.md', body='# New\n\nThe new checkout describes the current deployment process.\n')
     assert root_identity(root) != original.root_identity
-    assert _absorb(root) == 0
+    assert _add(root) == 0
     adopted = load_registry().get(original.workspace_id)
     assert adopted.root_identity == root_identity(root)
     assert adopted.source_ref == original.source_ref and adopted.availability == 'available'
@@ -184,7 +176,7 @@ def test_absorb_recreated_root_adopts_it_through_catchup(tmp_path):
     assert 'docs/new.md' in paths and 'docs/old.md' not in paths
 
 
-def test_absorb_refuses_global_config_in_both_argument_positions() -> None:
+def test_add_refuses_global_config_in_both_argument_positions() -> None:
     env = os.environ.copy()
     env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
 
@@ -199,19 +191,19 @@ def test_absorb_refuses_global_config_in_both_argument_positions() -> None:
             check=False,
         )
 
-    help_result = run('absorb', '--help')
+    help_result = run('add', '--help')
     assert help_result.returncode == 0
     assert '--config' not in help_result.stdout
 
 
-def test_absorb_registers_and_builds(tmp_path, capsys):
+def test_add_registers_and_builds(tmp_path, capsys):
     root = tmp_path / "repo-a"
     _make_workspace(
         root, doc_name="a.md",
         body="# Alpha\n\nThe alpha workspace documentation, with enough body "
              "content for the section parser to index it as a real chunk.\n",
     )
-    rc = _absorb(root)
+    rc = _add(root)
     assert rc == 0
 
     registry = load_registry()
@@ -245,14 +237,14 @@ def test_repeat_absorb_uses_authority_and_never_reimports_repository_files(
         doc_name='guide.md',
         body='# Guide\n\nEnough durable workspace knowledge to index this file.\n',
     )
-    assert _absorb(root) == exit_codes.OK
+    assert _add(root) == exit_codes.OK
 
     # Leftover files after first intake must stay unread. Invalid bytes make
     # any second import unmistakable while the authority stanza remains valid.
     (root / 'daecore.toml').write_text('{ not toml', encoding='utf-8')
     (root / '.daecoreignore').write_bytes(b'\xff')
 
-    assert _absorb(root) == exit_codes.OK
+    assert _add(root) == exit_codes.OK
     from daecore.config import load_authority_document
 
     (entry,) = load_registry().workspaces
@@ -279,7 +271,7 @@ def test_repeat_absorb_refuses_to_narrow_a_registered_workspace_root(
         'daecore.workspace.registry.load_registry', lambda: registry,
     )
 
-    rc = _absorb(child)
+    rc = _add(child)
 
     assert rc == exit_codes.FAILED
     err = capsys.readouterr().err
@@ -287,7 +279,7 @@ def test_repeat_absorb_refuses_to_narrow_a_registered_workspace_root(
     assert str(registered_root) in err
 
 
-def test_absorb_refuses_a_disabled_registered_workspace_before_planning(
+def test_add_refuses_a_disabled_registered_workspace_before_planning(
     tmp_path, monkeypatch, capsys,
 ):
     from daecore.workspace.config_transaction import set_workspace_disabled
@@ -327,7 +319,7 @@ def test_absorb_refuses_a_disabled_registered_workspace_before_planning(
         lambda *_args, **_kwargs: pytest.fail("disabled intake built an index"),
     )
 
-    rc = cmd_absorb(SimpleNamespace(path=str(root), yes=True))
+    rc = cmd_add(SimpleNamespace(path=str(root), yes=True))
 
     assert rc == exit_codes.DISABLED
     assert load_registry().get(workspace_id).disabled is True
@@ -336,7 +328,7 @@ def test_absorb_refuses_a_disabled_registered_workspace_before_planning(
     assert f"daecore enable {default_display_name(root)}" in rendered
 
 
-def test_absorb_build_failure_keeps_registry_and_returns_partial(tmp_path, capsys):
+def test_add_build_failure_keeps_registry_and_returns_partial(tmp_path, capsys):
     # An index-build failure must NOT roll back the registry entry: the
     # registry is the durable record of the operator's deliberate intake intent
     # and indexing is retryable via `daecore refresh`. The command surfaces the
@@ -352,7 +344,7 @@ def test_absorb_build_failure_keeps_registry_and_returns_partial(tmp_path, capsy
     with mock.patch.object(
         workspace_build, "build_workspace_index", side_effect=RuntimeError("boom"),
     ):
-        rc = cmd_absorb(args)
+        rc = cmd_add(args)
 
     assert rc == exit_codes.PARTIAL
     registry = load_registry()
@@ -378,10 +370,10 @@ def test_repeat_absorb_repairs_a_registered_workspace_without_a_publication(
         'build_workspace_index',
         side_effect=RuntimeError('first build interrupted'),
     ):
-        assert _absorb(root) == exit_codes.PARTIAL
+        assert _add(root) == exit_codes.PARTIAL
     capsys.readouterr()
 
-    assert _absorb(root) == exit_codes.OK
+    assert _add(root) == exit_codes.OK
 
     rendered = capsys.readouterr()
     assert 'registered but has no published corpus' in rendered.out
@@ -389,7 +381,7 @@ def test_repeat_absorb_repairs_a_registered_workspace_without_a_publication(
     assert index_exists(tmp_path / 'home' / 'index.db')
 
 
-def test_absorb_withholds_ready_when_global_fallback_publication_is_incomplete(
+def test_add_withholds_ready_when_global_fallback_publication_is_incomplete(
     tmp_path, monkeypatch, capsys,
 ):
     root = tmp_path / "repo-partial"
@@ -408,7 +400,7 @@ def test_absorb_withholds_ready_when_global_fallback_publication_is_incomplete(
         },
     )
 
-    rc = cmd_absorb(SimpleNamespace(path=str(root), yes=True))
+    rc = cmd_add(SimpleNamespace(path=str(root), yes=True))
 
     assert rc == exit_codes.PARTIAL
     rendered = capsys.readouterr().err
@@ -416,14 +408,14 @@ def test_absorb_withholds_ready_when_global_fallback_publication_is_incomplete(
     assert "Ready" not in rendered
 
 
-def test_absorb_emits_loading_states(tmp_path, capsys):
+def test_add_emits_loading_states(tmp_path, capsys):
     root = tmp_path / "repo-a"
     _make_workspace(
         root, doc_name="a.md",
         body="# Alpha\n\nThe alpha workspace documentation, with enough body "
              "content for the section parser to index it as a real chunk.\n",
     )
-    rc = _absorb(root)
+    rc = _add(root)
     assert rc == 0
     err = capsys.readouterr().err
 
@@ -439,7 +431,7 @@ def test_absorb_emits_loading_states(tmp_path, capsys):
 
 
 @pytest.mark.parametrize('leftover', ['daecore.toml', '.daecoreignore'])
-def test_absorb_refuses_leftover_repository_local_files(tmp_path, capsys, leftover):
+def test_add_refuses_leftover_repository_local_files(tmp_path, capsys, leftover):
     root = tmp_path / 'repo-leftover'
     _make_workspace(
         root,
@@ -448,7 +440,7 @@ def test_absorb_refuses_leftover_repository_local_files(tmp_path, capsys, leftov
     )
     (root / leftover).write_text('schema_version = 1\n', encoding='utf-8')
 
-    rc = _absorb(root)
+    rc = _add(root)
     assert rc == exit_codes.FAILED
     rendered = capsys.readouterr().err
     assert 'repository-local source configuration is no longer read' in rendered
@@ -456,21 +448,21 @@ def test_absorb_refuses_leftover_repository_local_files(tmp_path, capsys, leftov
     assert load_registry().workspaces == ()
 
 
-def test_absorb_not_a_directory(tmp_path, capsys):
+def test_add_not_a_directory(tmp_path, capsys):
     missing = tmp_path / "nope"
-    rc = cmd_absorb(SimpleNamespace(path=str(missing), yes=True))
+    rc = cmd_add(SimpleNamespace(path=str(missing), yes=True))
     assert rc == 1
     err = capsys.readouterr().err
     assert "not a directory" in err
     # reject + actionable next-step hint (spec's "reject + hint" phrasing).
-    assert "daecore absorb" in err
+    assert "daecore add" in err
 
 
-def test_absorb_empty_workspace_registers_without_indexing(tmp_path, capsys):
+def test_add_empty_workspace_registers_without_indexing(tmp_path, capsys):
     root = tmp_path / "repo-empty"
     root.mkdir()
 
-    rc = _absorb(root)
+    rc = _add(root)
     assert rc == exit_codes.OK
     captured = capsys.readouterr()
     assert "nothing to index yet" in captured.out + captured.err
@@ -479,7 +471,7 @@ def test_absorb_empty_workspace_registers_without_indexing(tmp_path, capsys):
     assert not index_exists(tmp_path / "home" / "index.db")
 
 
-def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
+def test_add_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     # Convention discovery: absorbing a workspace with NO daecore.toml registers
     # it and indexes its knowledge docs via the admission cascade, and must NOT
     # write a daecore.toml (repository-local configuration is not a live input).
@@ -493,7 +485,7 @@ def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     )
     assert not (root / "daecore.toml").exists()
 
-    rc = _absorb(root)
+    rc = _add(root)
     assert rc == 0
     captured = capsys.readouterr()
     assert captured.err.count("lifecycle: Workspace intake") == 1
@@ -506,7 +498,7 @@ def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     )
 
 
-def test_absorb_toml_less_workspace_does_not_import_leftover_ignore(
+def test_add_toml_less_workspace_does_not_import_leftover_ignore(
     tmp_path, capsys,
 ):
     root = tmp_path / 'repo-convention-ignore'
@@ -521,13 +513,13 @@ def test_absorb_toml_less_workspace_does_not_import_leftover_ignore(
         'docs/drop.md\n', encoding='utf-8',
     )
 
-    assert _absorb(root) == exit_codes.FAILED
+    assert _add(root) == exit_codes.FAILED
     rendered = capsys.readouterr().err
     assert 'repository-local source configuration is no longer read' in rendered
     assert load_registry().workspaces == ()
 
 
-def test_absorb_sparse_repo_still_indexes(tmp_path, capsys):
+def test_add_sparse_repo_still_indexes(tmp_path, capsys):
     # A sparse repo with a single knowledge-root doc: the admission cascade
     # admits docs/only.md at Stage-1 (prose under a knowledge root), so absorb
     # registers it. Emptiness keys on the ADMITTED count, not a seed threshold.
@@ -541,13 +533,13 @@ def test_absorb_sparse_repo_still_indexes(tmp_path, capsys):
         encoding="utf-8",
     )
 
-    rc = _absorb(root)
+    rc = _add(root)
     assert rc == 0
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
 
 
-def test_absorb_path_derived_identity_warns_but_proceeds(tmp_path, capsys):
+def test_add_path_derived_identity_warns_but_proceeds(tmp_path, capsys):
     # A directory with no Git provenance registers exactly like any other: the
     # identity is minted, so there is no portability caveat to warn about.
     root = tmp_path / "repo-nogit"
@@ -557,7 +549,7 @@ def test_absorb_path_derived_identity_warns_but_proceeds(tmp_path, capsys):
              "content for the section parser to index it as a real chunk.\n",
     )
 
-    rc = _absorb(root)
+    rc = _add(root)
     assert rc == 0
     err = capsys.readouterr().err
     assert "no git provenance" in err
@@ -565,7 +557,7 @@ def test_absorb_path_derived_identity_warns_but_proceeds(tmp_path, capsys):
     assert registry is not None and len(registry.workspaces) == 1
 
 
-def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
+def test_add_yes_and_interactive_yes_apply_the_same_resolved_plan(
     tmp_path, monkeypatch,
 ):
     root = tmp_path / 'repo-parity'
@@ -611,11 +603,11 @@ def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
     )
 
     monkeypatch.setattr('builtins.input', lambda: 'n')
-    declined_rc = cmd_absorb(SimpleNamespace(path=str(root), yes=False))
+    declined_rc = cmd_add(SimpleNamespace(path=str(root), yes=False))
     assert (declined_rc, captured, built) == (1, [], [])
     monkeypatch.setattr('builtins.input', lambda: 'y')
-    interactive_rc = cmd_absorb(SimpleNamespace(path=str(root), yes=False))
-    yes_rc = cmd_absorb(SimpleNamespace(path=str(root), yes=True))
+    interactive_rc = cmd_add(SimpleNamespace(path=str(root), yes=False))
+    yes_rc = cmd_add(SimpleNamespace(path=str(root), yes=True))
 
     assert interactive_rc == yes_rc == 0
     assert len(captured) == 2
@@ -632,7 +624,7 @@ def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
 
 
 @pytest.mark.parametrize('mutation', ['config', 'source-membership', 'source-content'])
-def test_absorb_refuses_when_approved_source_plan_becomes_stale(
+def test_add_refuses_when_approved_source_plan_becomes_stale(
     tmp_path, monkeypatch, capsys, mutation,
 ):
     """Prompt-window changes cannot widen or alter the approved intake."""
@@ -668,7 +660,7 @@ def test_absorb_refuses_when_approved_source_plan_becomes_stale(
         lambda *_args, **_kwargs: built.append(True),
     )
 
-    assert cmd_absorb(SimpleNamespace(path=str(root), yes=False)) == 1
+    assert cmd_add(SimpleNamespace(path=str(root), yes=False)) == 1
     assert load_registry().workspaces == ()
     assert built == []
     rendered = capsys.readouterr().err
@@ -676,7 +668,7 @@ def test_absorb_refuses_when_approved_source_plan_becomes_stale(
     assert 'approved workspace intake no longer matches disk' in rendered
 
 
-def test_absorb_residency_escalation_keeps_registration_and_refuses_neutrally(
+def test_add_residency_escalation_keeps_registration_and_refuses_neutrally(
     tmp_path, capsys,
 ):
     # A live full index build on hardware that cannot fit the models escalates
@@ -713,7 +705,7 @@ def test_absorb_residency_escalation_keeps_registration_and_refuses_neutrally(
 
     args = SimpleNamespace(path=str(root), yes=True)
     with mock.patch.object(workspace_build, "build_workspace_index", _escalate):
-        rc = cmd_absorb(args)
+        rc = cmd_add(args)
 
     assert rc == exit_codes.PARTIAL
     # Config-side effect persisted: the workspace stays registered.

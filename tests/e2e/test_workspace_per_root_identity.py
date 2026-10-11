@@ -1,6 +1,6 @@
 """End-to-end: every registered root is its own workspace, at the real verbs.
 
-These drive `cmd_absorb` itself — not the resolver underneath it — because the
+These drive `cmd_add` itself — not the resolver underneath it — because the
 claim is about what a person gets when they register two checkouts of one
 repository: two workspaces, two corpora, and a refusal rather than a guess when
 their names collide.
@@ -61,9 +61,9 @@ def _make_repo(root: Path, *, remote: str, body: str) -> Path:
 
 
 def _absorb(root: Path, **kwargs):
-    from daecore.cli.commands.add import cmd_absorb
+    from daecore.cli.commands.add import cmd_add
 
-    return cmd_absorb(Namespace(
+    return cmd_add(Namespace(
         path=str(root), yes=True, reattach=kwargs.pop("reattach", None), **kwargs,
     ))
 

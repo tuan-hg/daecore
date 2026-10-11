@@ -290,6 +290,38 @@ def test_adoption_preserves_intent_and_appends_original_owner_lineage(
     assert entry.evidence_sha256 == decision.evidence_sha256
 
 
+def test_renamed_restore_adopts_a_predecessor_manifest(isolated_control, monkeypatch):
+    from dataclasses import replace
+
+    from daecore.operations.registry import descriptor_for
+
+    operation = 'daecore.cli.store.restore'
+    # The predecessor's owner is part of the saved policy fingerprint.
+    predecessor = replace(descriptor_for(operation), recovery_owner='store restore')
+    binding = replace(policy_binding_for(operation), descriptor_hash=predecessor.descriptor_hash)
+    lease = _lease(operation)
+    try:
+        intent = begin_maintenance_intent(lease=lease)
+        original = begin_maintenance_manifest(
+            lease=lease, intent=intent, operation_journal_kind='store-restore-v1',
+            operation_journal_id='a' * 32, daemon_was_running=False,
+            operation_binding=binding,
+        )
+        original = _transition(lease, original, MaintenancePhase.FENCED, installation_identity=_identity())
+    finally:
+        lease.release()
+    decision = _adjudicate(monkeypatch, intent)
+    recovery = _lease(operation)
+    try:
+        adopted = adopt_maintenance_manifest(lease=recovery, decision=decision)
+    finally:
+        recovery.release()
+    assert adopted.operation_id == original.operation_id
+    assert adopted.original_owner_pid == original.original_owner_pid
+    assert adopted.descriptor_hash == predecessor.descriptor_hash
+    assert adopted.recovery_lineage[-1].disposition is RecoveryDisposition.ROLL_BACK
+
+
 def test_same_recovery_lease_reuses_exact_adoption(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,

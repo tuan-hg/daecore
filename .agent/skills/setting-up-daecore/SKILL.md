@@ -74,7 +74,7 @@ The component commands remain available when a specific stage must be rerun:
 
 ```bash
 daecore setup
-daecore absorb
+daecore add
 daecore refresh
 daecore doctor
 ```
@@ -95,7 +95,7 @@ All live operator configuration is in:
 `~/.daecore/config.toml` is the machine-written workspace registry; never put
 operator settings there.
 
-`daecore absorb` writes each registered workspace's stanza into the global
+`daecore add` writes each registered workspace's stanza into the global
 authority (`~/.daecore/daecore.toml`), keyed by the workspace ID minted for
 that root. If the ID must be mapped back to a root, read the machine-written
 registry; do not edit it. Make the policy change only in the matching stanza of
@@ -175,12 +175,12 @@ mutates or deletes the host's native-memory files.
 ```bash
 daecore sync status
 daecore doctor
-daecore reports stats
+daecore status
 ```
 
 Treat `FAIL` as blocking. Explain `WARN` and the exact recovery command.
 `INFO` is context, not a defect. Verify a refresh with a read such as
-`daecore reports stats`; a successful build process alone does not prove the
+`daecore status`; a successful build process alone does not prove the
 new generation was published.
 
 Useful recovery paths:

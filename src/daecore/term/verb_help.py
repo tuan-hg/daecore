@@ -1,65 +1,123 @@
-"""The help and usage-error chrome every verb parser shares, root or standalone.
-
-argparse stays the parser; this module owns how a verb's help and a usage error
-look, so a command that owns its argument surface outside the root parser shows
-the same visual system.
-"""
+"""Designed help and usage errors shared by root and delegated parsers."""
 from __future__ import annotations
 
 import argparse
 import sys
 
 from daecore import exit_codes
-
-_INDENT = '  '
+from daecore.term.capabilities import glyph, style, term_width
+from daecore.term.rendering import _emit_text, _visible_len, _wrap_text
 
 
 def heading(text: str, *, stream) -> str:
-    """A help section heading, dimmed."""
-    from daecore import term
-    return term.style(text, 'dim', stream=stream)
+    return style(text, 'dim', stream=stream)
 
 
-def render_usage_error(prog: str, message: str, *, stream=None) -> None:
-    """The usage-error shape: one ``✗`` line + a dim help pointer (exit 2)."""
-    from daecore import term
-    s = stream or sys.stderr
-    term.step('fail', message, stream=s)
-    s.write(
-        _INDENT + _INDENT
-        + term.style(f"see '{prog} --help'", 'dim', stream=s) + '\n'
-    )
-    s.flush()
+def _help_chars(text: str, stream) -> str:
+    # Only interface-authored punctuation; quoted result bodies use their own path.
+    return text.translate(str.maketrans({ch: glyph(ch, stream) for ch in set(text) if ord(ch) > 127}))
 
 
-def restyled_verb_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
-    """Verb-level help: argparse's layout with section headings dimmed.
+def help_text(text: str, *, stream, indent: int = 0) -> str:
+    """Complete help text, with the same terminal-cell geometry as results."""
+    width = max(1, min(80, term_width(stream)) - indent)
+    return '\n'.join(' ' * indent + row for line in _help_chars(text, stream).split('\n')
+                     for row in _wrap_text(line, width))
 
-    Verb screens keep argparse's option formatting (it is already an aligned
-    name column); only the chrome is restyled so every help path shares the
-    register. The usage brace-wall is gone parser-wide via the subcommand
-    metavar.
-    """
-    s = stream or sys.stdout
-    for line in parser.format_help().splitlines():
-        if line and not line[0].isspace() and line.rstrip().endswith(':'):
-            s.write(heading(line.rstrip().removesuffix(':'), stream=s) + '\n')
+
+def help_rows(rows, *, stream) -> str:
+    """Aligned labels at ordinary widths; stacked labels on narrow screens."""
+    rows = [(_help_chars(label, stream), _help_chars(detail, stream)) for label, detail in rows]
+    if not rows:
+        return ''
+    column = max(_visible_len(label) for label, _ in rows) + 4
+    width = min(80, term_width(stream))
+    stacked = width - column < 24
+    lines = []
+    for label, detail in rows:
+        if stacked:
+            lines.append(help_text(label, stream=stream, indent=2))
+            if detail:
+                lines.append(style(help_text(detail, stream=stream, indent=4), 'dim', stream=stream))
         else:
-            s.write(line + '\n')
-    s.flush()
+            chunks = [row for line in detail.split('\n') for row in _wrap_text(line, width - column)]
+            lines.append('  ' + label + ' ' * (column - 2 - _visible_len(label))
+                         + style(chunks[0], 'dim', stream=stream))
+            lines.extend(' ' * column + style(row, 'dim', stream=stream) for row in chunks[1:])
+    return '\n'.join(lines)
+
+
+def render_usage_error(prog: str, message: str, *, suggestion: str | None = None, stream=None) -> None:
+    """One failure and one pointer, shared by all parser error paths."""
+    s = stream or sys.stderr
+    if message.startswith('the following arguments are required: '):
+        message = 'required: ' + message.partition(': ')[2]
+    elif message.startswith('unrecognized arguments: '):
+        message = 'unrecognized argument: ' + message.partition(': ')[2]
+    pointer = (f"did you mean '{suggestion}'?  " if suggestion else '') + f"see '{prog} --help'"
+    _emit_text(s, help_text(f"{glyph('✗', s)} {message}", stream=s, indent=2) + '\n'
+               + style(help_text(pointer, stream=s, indent=4), 'dim', stream=s) + '\n')
+
+
+def _operand(action) -> str:
+    label = action.metavar or action.dest.upper()
+    if isinstance(label, tuple):
+        return ' '.join(label)
+    if action.nargs == '?':
+        return f'[{label}]'
+    if action.nargs == '*':
+        return f'[{label} ...]'
+    if action.nargs == '+':
+        return f'{label} [{label} ...]'
+    if isinstance(action.nargs, int):
+        return ' '.join([label] * action.nargs)
+    return str(label)
+
+
+def render_verb_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
+    """Summary, compact usage, arguments/options, examples and meaningful exits."""
+    s = stream or sys.stdout
+    actions = [a for a in parser._actions if a.help is not argparse.SUPPRESS]  # noqa: SLF001
+    positionals = [a for a in actions if not a.option_strings]
+    options = [a for a in actions if a.option_strings]
+    usage = [parser.prog, *(_operand(a) for a in positionals)]
+    usage.extend(f'{a.option_strings[-1]} {_operand(a)}' for a in options if a.required)
+    if any(not a.required for a in options):
+        usage.append('[options]')
+    lines = [style(help_text(parser.prog, stream=s), 'bold', stream=s)]
+    if parser.description:
+        lines += [help_text(parser.description, stream=s)]
+    lines += ['', heading('Usage', stream=s), help_text(' '.join(usage), stream=s, indent=2)]
+    for title, group in [('Arguments', positionals), ('Options', options)]:
+        if not group:
+            continue
+        rows = []
+        for action in group:
+            label = ', '.join(action.option_strings) if action.option_strings else _operand(action)
+            if action.option_strings and action.nargs != 0:
+                label += ' ' + _operand(action)
+            detail = str(action.help or '').rstrip('.')
+            if '%(default)' in detail:
+                detail = detail.replace('%(default)s', str(action.default))
+            if action.choices is not None:
+                detail += '\nChoices: ' + ', '.join(map(str, action.choices))
+            rows.append((label, detail))
+        lines += ['', heading(title, stream=s), help_rows(rows, stream=s)]
+    examples = getattr(parser, 'examples', ())
+    if examples:
+        lines += ['', heading('Examples', stream=s)]
+        lines.extend(help_text(example, stream=s, indent=2) for example in examples)
+    if parser.epilog:
+        lines += ['', help_text(parser.epilog, stream=s)]
+    _emit_text(s, '\n'.join(lines) + '\n')
 
 
 class DesignedVerbParser(argparse.ArgumentParser):
-    """Standalone verb parser using the shared help and usage-error chrome.
-
-    Setup and install own their argument surfaces outside the root parser, but
-    operators should not see a different visual system at that delegation seam.
-    """
+    """Argparse owns parsing; Daecore owns help and errors."""
 
     def __init__(self, *args, **kwargs):
+        self.examples = kwargs.pop('examples', ())
         super().__init__(*args, **kwargs)
-        # Python 3.14's argparse colours its own help wherever the terminal
-        # allows; this parser's chrome comes from restyled_verb_help alone.
         self.color = False
 
     def error(self, message):
@@ -67,4 +125,4 @@ class DesignedVerbParser(argparse.ArgumentParser):
         self.exit(exit_codes.USAGE)
 
     def print_help(self, file=None):
-        restyled_verb_help(self, stream=file or sys.stdout)
+        render_verb_help(self, stream=file or sys.stdout)

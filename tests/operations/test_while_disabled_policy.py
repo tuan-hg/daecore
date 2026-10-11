@@ -23,8 +23,8 @@ from daecore.operations.registry import (
 def test_a_row_whose_operation_outgrew_its_ceiling_fails_construction():
     """A read exemption must not survive the read growing a write.
 
-    `reports stats` is exempt because it observes. Handing that same
-    observe-only ceiling to Deep Doctor stands in for the real regression:
+    `status` is exempt because it observes. Handing that same
+    observe-only ceiling to Doctor stands in for the real regression:
     an operation gaining authority under an exemption written for the narrower
     one. Construction refuses rather than admitting the wider effect.
     """
@@ -67,7 +67,7 @@ def test_an_exact_ceiling_is_accepted():
     # Kills a mutant that rejects everything: the shipped rows must pass the
     # same validator they were built through.
     table = {
-        'daecore.cli.version': WHILE_DISABLED_POLICY['daecore.cli.version'],
+        'daecore.cli.status': WHILE_DISABLED_POLICY['daecore.cli.status'],
     }
 
     assert _checked_while_disabled_policy(table) is table

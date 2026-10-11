@@ -4,7 +4,7 @@ from daecore.operations.registry import CLI_ENTRYPOINT_OPERATION_TYPES, OPERATIO
 
 
 def test_checkpoint_declares_exact_cross_layer_authority() -> None:
-    backup = OPERATION_REGISTRY[CLI_ENTRYPOINT_OPERATION_TYPES["store backup"][0]]
+    backup = OPERATION_REGISTRY[CLI_ENTRYPOINT_OPERATION_TYPES["memory backup"][0]]
 
     assert backup.permits(Authority.CANONICAL_STORE, Effect.MUTATE)
     assert backup.permits(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)

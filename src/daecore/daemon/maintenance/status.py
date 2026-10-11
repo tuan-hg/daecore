@@ -68,13 +68,13 @@ def _invalid(detail: str, *, operation: str | None = None) -> MaintenanceStatus:
 def _owner_action(operation: str | None) -> str:
     actions = {
         "daecore.cli.store.restore": (
-            "Retry the same `daecore store restore` command with its trusted checkpoint."
+            "Retry the same `daecore memory restore` command with its trusted checkpoint."
         ),
         "daecore.cli.store.relocate.apply": (
             "Retry `daecore store relocate --to TARGET` from the source installation."
         ),
         "daecore.internal.continuity.transfer.publication": (
-            "Run the same `daecore store import RECEIVE_FILE --listen HOST[:PORT]` "
+            "Run the same `daecore memory receive RECEIVE_FILE --listen HOST[:PORT]` "
             "command again; it resumes the pending transfer."
         ),
         "daecore.cli.memory.reclassify.apply": "Run `daecore memory reclassify`.",

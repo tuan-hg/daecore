@@ -214,7 +214,7 @@ def inspect_root(root: str, identity: str = '', *, discover_moves: bool = True) 
     if replaced:
         return RootObservation('replaced', root, actual, detail=(
             'a different directory occupies the registered path; '
-            f'run `daecore absorb "{root}"` to adopt it'
+            f'run `daecore add "{root}"` to adopt it'
         ))
     try:
         if _original_storage_accessible(path, identity):

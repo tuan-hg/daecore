@@ -9,15 +9,15 @@ from daecore.cli.parser.visibility import (
     _is_visible,
     _show_dev_commands,
 )
+from daecore.term.verb_help import DesignedVerbParser, render_usage_error
 
 
-class _SuggestiveParser(argparse.ArgumentParser):
+class _SuggestiveParser(DesignedVerbParser):
     """ArgumentParser that turns an invalid `choices=` value -- most visibly a
     mistyped subcommand (`daecore obsorb`) -- into a clean, suggestion-aware
-    line instead of argparse's full usage dump. Every other usage error keeps
-    the default output. The valid set is read back out of argparse's own error
-    text, so this covers the top-level command and any nested one (the prog in
-    the help hint already names the level, e.g. `daecore memory`)."""
+    line instead of argparse's full usage dump. The typed action supplies the
+    valid names and visibility policy at each level. Other usage errors use
+    the shared designed error renderer."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -51,12 +51,6 @@ class _SuggestiveParser(argparse.ArgumentParser):
             self.exit(exit_codes.USAGE)
         super()._check_value(action, value)  # noqa: SLF001
 
-    def error(self, message):
-        # One clean line + help pointer instead of argparse's usage dump.
-        from daecore.term.verb_help import render_usage_error
-        render_usage_error(self.prog, message)
-        self.exit(exit_codes.USAGE)
-
     def _offerable(self, action: argparse._SubParsersAction) -> list[str]:
         """Return commands this exact group may offer as suggestions."""
         choices = list(action.choices)
@@ -78,21 +72,12 @@ class _SuggestiveParser(argparse.ArgumentParser):
         elif isinstance(role, tuple):
             help_screens.render_group_help(role[1], self, stream=file or sys.stdout)
         else:
-            from daecore.term.verb_help import restyled_verb_help
-            restyled_verb_help(self, stream=file or sys.stdout)
+            super().print_help(file)
 
 def _render_unknown_choice(prog: str, bad: str, choices: list[str]) -> None:
     """Clean stderr lines for a mistyped command, with a `did you mean` hint."""
     import difflib
 
-    from daecore import term
-    s = sys.stderr
-    term.step('fail', f'unknown command {bad!r}', stream=s)
     match = difflib.get_close_matches(bad, choices, n=1, cutoff=0.6)
-    if match:
-        s.write('    ' + term.style('did you mean ', 'dim', stream=s)
-                + term.style(repr(match[0]), 'cyan', 'bold', stream=s)
-                + term.style('?', 'dim', stream=s) + '\n')
-    s.write('    ' + term.style(f'{prog} --help', 'cyan', stream=s)
-            + term.style(' lists all commands', 'dim', stream=s) + '\n')
-    s.flush()
+    render_usage_error(prog, f'{bad!r} is not a {prog} command',
+                       suggestion=match[0] if match else None)

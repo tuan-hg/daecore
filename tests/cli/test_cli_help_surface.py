@@ -101,20 +101,20 @@ def test_internal_machine_bridges_never_appear_in_help() -> None:
 
         store = _run_cli('store', '--help', env=env)
         assert store.returncode == 0 and 'restore' not in _screen_commands(store.stdout)
-        recovery = _run_cli('store', 'restore', '--help', env=env)
+        recovery = _run_cli('memory', 'restore', '--help', env=env)
         assert recovery.returncode == 0 and '--dry-run' in recovery.stdout
 
         for retired in ('maintenance', 'verify'):
             command = _run_cli(retired, '--help', env=env)
             assert command.returncode == 2
-            assert f"unknown command '{retired}'" in command.stderr
+            assert f"'{retired}' is not a" in command.stderr
 
 
 def test_internal_commands_never_appear_in_typo_suggestions() -> None:
     for argv, hidden in (
         (('maintenanc',), 'maintenance'),
         (('verif',), 'verify'),
-        (('store', 'restor'), 'restore'),
+        (('memory', 'restor'), 'restore'),
     ):
         result = _run_cli(*argv)
         assert result.returncode != 0
@@ -126,7 +126,7 @@ def test_default_memory_help_hides_dev_only_subcommands() -> None:
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert commands == {'revert-correction'}
+    assert commands == {'revert', 'send', 'receive', 'backup'}
 
 
 def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
@@ -135,7 +135,7 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
     assert commands == {
-        'revert-correction',
+        'revert', 'send', 'receive', 'backup',
         'tier',
         'reclassify',
     }
@@ -144,31 +144,20 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
         'store', 'attribute', '--help', env={'DAECORE_SHOW_DEV': '1'},
     )
     assert command_result.returncode != 0
-    assert "unknown command 'attribute'" in command_result.stderr
+    assert "'attribute' is not a" in command_result.stderr
 
 
-def test_absorb_and_report_stats_have_no_config_selector() -> None:
-    absorb = _run_cli('absorb', '--help')
+def test_add_has_no_config_selector() -> None:
+    absorb = _run_cli('add', '--help')
     assert absorb.returncode == 0
     assert '--yes' in absorb.stdout
     assert '--dry-run' in absorb.stdout and '--json' in absorb.stdout
     for retired in (('--config', 'alternate.toml'),):
         assert retired[0] not in absorb.stdout
-        result = _run_cli('absorb', *retired)
+        result = _run_cli('add', *retired)
         assert result.returncode != 0, retired
-    report = _run_cli('reports', 'stats', '--help')
-    assert report.returncode == 0
-    assert '--config' not in report.stdout
 
 
-def test_bare_reports_requires_an_explicit_observation() -> None:
-    import pytest
-
-    from daecore.cli.parser import build_parser
-
-    with pytest.raises(SystemExit) as exc:
-        build_parser().parse_args(['reports', '--json'])
-    assert exc.value.code == 2
 
 
 def test_root_help_offers_no_lifecycle_fence_override() -> None:

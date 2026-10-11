@@ -671,7 +671,7 @@ def _restore_checkpoint_owned(
             rollback_dir = rollback_work.payload
             rollback_dir.mkdir()
             stage = stage_work.payload
-            with backup_core._store_access_for(config, operation="store restore"):
+            with backup_core._store_access_for(config, operation="memory restore"):
                 try:
                     backup_core.snapshot_restore_targets(
                         config,

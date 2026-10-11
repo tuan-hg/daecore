@@ -366,12 +366,12 @@ class TestRecovery:
         assert recover_reattach().status == "none"
         assert load_registry().get(entry.workspace_id) == moved
 
-    @pytest.mark.parametrize('command', ['absorb', 'unregister'])
+    @pytest.mark.parametrize('command', ['add', 'remove'])
     def test_corrupt_config_stops_before_later_recovery(self, tmp_path, command):
         from types import SimpleNamespace
 
-        from daecore.cli.commands.add import cmd_absorb
-        from daecore.cli.commands.remove import cmd_unregister
+        from daecore.cli.commands.add import cmd_add
+        from daecore.cli.commands.remove import cmd_remove
         from daecore.workspace.config_transaction import config_transaction_path
 
         entry, plan = self._interrupted(tmp_path)
@@ -379,7 +379,7 @@ class TestRecovery:
         journal = reattach_journal_path().read_bytes()
         registry = load_registry()
         args = SimpleNamespace(path=plan.new_root, workspace=entry.workspace_id, yes=True, json=True)
-        result = cmd_absorb(args) if command == 'absorb' else cmd_unregister(args)
+        result = cmd_add(args) if command == 'add' else cmd_remove(args)
         assert result == 1
         assert reattach_journal_path().read_bytes() == journal
         assert load_registry() == registry

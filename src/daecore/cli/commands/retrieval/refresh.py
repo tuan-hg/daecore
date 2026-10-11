@@ -372,7 +372,7 @@ def _refresh_workspace_root(args) -> Path:
 def _print_no_workspace_registered(*, stream) -> None:
     """Render the empty-registry precondition shared by refresh paths."""
     term.step('fail', 'no workspace registered', stream=stream)
-    term.fix_hint('daecore absorb <path>', stream=stream)
+    term.fix_hint('daecore add <path>', stream=stream)
 
 
 def _require_registered_workspace(args):
@@ -433,7 +433,7 @@ def _require_registered_workspace(args):
         stream=sys.stderr,
     )
     term.step('fail', 'workspace is not registered', stream=sys.stderr)
-    term.fix_hint('daecore absorb <path>', stream=sys.stderr)
+    term.fix_hint('daecore add <path>', stream=sys.stderr)
     return exit_codes.FAILED
 
 

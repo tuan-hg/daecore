@@ -128,7 +128,7 @@ def crash_home(tmp_path, monkeypatch):
     return tmp_path / 'home'
 
 
-def _run_main_with(handler, argv, monkeypatch, *, command='version'):
+def _run_main_with(handler, argv, monkeypatch, *, command='status'):
     """Drive main() with one verb routed to ``handler``."""
     monkeypatch.setattr(sys, 'argv', argv)
     handlers = cli_handlers._build_command_handlers()
@@ -143,7 +143,7 @@ def test_unexpected_exception_renders_crash_frame_not_traceback(
         crash_home, monkeypatch, capsys):
     def _boom(args):
         raise ValueError('kaput')
-    code = _run_main_with(_boom, ['daecore', 'version'], monkeypatch)
+    code = _run_main_with(_boom, ['daecore', 'status'], monkeypatch)
     err = capsys.readouterr().err
     assert code == 1
     assert 'unexpected error' in err
@@ -176,7 +176,7 @@ def test_authority_errors_are_designed_failures_without_a_crash_log(
     def _refuse(_args):
         raise error
 
-    code = _run_main_with(_refuse, ['daecore', 'version'], monkeypatch)
+    code = _run_main_with(_refuse, ['daecore', 'status'], monkeypatch)
     err = capsys.readouterr().err
 
     assert code == 1
@@ -201,7 +201,7 @@ def test_unserved_candidate_is_a_clean_refusal_and_preserves_the_candidate(
     def refuse(_args):
         refuse_next_generation_candidate(base)
 
-    code = _run_main_with(refuse, ['daecore', 'version'], monkeypatch)
+    code = _run_main_with(refuse, ['daecore', 'status'], monkeypatch)
     err = capsys.readouterr().err
     assert code == 1
     assert 'unfinished index build' in err
@@ -238,7 +238,7 @@ def test_unknown_index_control_schemas_fail_cleanly_without_mutation_advice(
     def _refuse(_args):
         raise error
 
-    code = _run_main_with(_refuse, ['daecore', 'version'], monkeypatch)
+    code = _run_main_with(_refuse, ['daecore', 'status'], monkeypatch)
     err = capsys.readouterr().err
 
     assert code == 1
@@ -261,9 +261,9 @@ def test_store_fs_refusal_is_clean_failed_precondition_without_crash_log(
 
     code = _run_main_with(
         _refuse,
-        ['daecore', 'reports', 'memory'],
+        ['daecore', 'remember', 'durable fact'],
         monkeypatch,
-        command='reports',
+        command='remember',
     )
     err = capsys.readouterr().err
 
@@ -288,7 +288,7 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
         )
 
     monkeypatch.setattr(memory_store, 'MemoryStore', _refuse)
-    monkeypatch.setattr(sys, 'argv', ['daecore', 'reports', 'memory'])
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'remember', 'durable fact'])
     with pytest.raises(SystemExit) as exc:
         cli_entry.main()
 
@@ -304,10 +304,9 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
 @pytest.mark.parametrize(
     "argv",
     [
-        ['daecore', 'reports', 'memory'],
         ['daecore', 'remember', 'durable fact'],
     ],
-    ids=['read', 'mutating'],
+    ids=['mutating'],
 )
 def test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failure(
     crash_home, monkeypatch, capsys, argv,
@@ -340,7 +339,7 @@ def test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failu
 def test_crash_log_pointer_is_real(crash_home, monkeypatch, capsys):
     def _boom(args):
         raise RuntimeError('logged')
-    _run_main_with(_boom, ['daecore', 'version'], monkeypatch)
+    _run_main_with(_boom, ['daecore', 'status'], monkeypatch)
     err = capsys.readouterr().err
     log = crash_home / 'cli-crash.log'
     assert log.exists()
@@ -388,7 +387,7 @@ def test_debug_env_prints_traceback(crash_home, monkeypatch, capsys):
 
     def _boom(args):
         raise ValueError('verbose')
-    code = _run_main_with(_boom, ['daecore', 'version'], monkeypatch)
+    code = _run_main_with(_boom, ['daecore', 'status'], monkeypatch)
     err = capsys.readouterr().err
     assert code == 1
     assert 'Traceback' in err
@@ -397,31 +396,33 @@ def test_debug_env_prints_traceback(crash_home, monkeypatch, capsys):
 def test_debug_flag_is_consumed_before_parsing(crash_home, monkeypatch, capsys):
     def _boom(args):
         raise ValueError('flagged')
-    code = _run_main_with(_boom, ['daecore', '--debug', 'version'], monkeypatch)
+    code = _run_main_with(_boom, ['daecore', '--debug', 'status'], monkeypatch)
     err = capsys.readouterr().err
     assert code == 1
     assert 'Traceback' in err              # flag honored...
     assert 'unrecognized arguments' not in err  # ...and never reaches argparse
 
 
-def test_traceback_flag_alias_is_consumed_before_parsing(crash_home, monkeypatch, capsys):
-    # `--traceback` is the self-documenting primary name for the crash-diagnostics
-    # flag; `--debug` stays an alias. Both are consumed pre-parse, so either works
-    # in any position (here postfix) without reaching argparse.
-    def _boom(args):
-        raise ValueError('flagged')
-    code = _run_main_with(_boom, ['daecore', 'version', '--traceback'], monkeypatch)
-    err = capsys.readouterr().err
-    assert code == 1
-    assert 'Traceback' in err
-    assert 'unrecognized arguments' not in err
+@pytest.mark.parametrize('literal', ['--debug', '--traceback'])
+def test_debug_controls_never_consume_literal_memory_text(crash_home, monkeypatch, capsys, literal):
+    def receive(args):
+        assert args.content == literal
+        raise ValueError('literal received')
+
+    code = _run_main_with(receive, ['daecore', 'remember', '--', literal],
+                          monkeypatch, command='remember')
+    error = capsys.readouterr().err
+    assert code == 1 and 'ValueError: literal received' in error
+    assert 'Traceback' not in error
+
+
 
 
 def test_keyboard_interrupt_exits_130_with_aborted_line(
         crash_home, monkeypatch, capsys):
     def _interrupt(args):
         raise KeyboardInterrupt
-    code = _run_main_with(_interrupt, ['daecore', 'version'], monkeypatch)
+    code = _run_main_with(_interrupt, ['daecore', 'status'], monkeypatch)
     err = capsys.readouterr().err
     assert code == 130
     assert 'aborted' in err
@@ -443,7 +444,7 @@ def test_rendered_interrupt_exits_130_without_aborted_echo(
             with phases.phase('Building candidate'):
                 raise KeyboardInterrupt
 
-    code = _run_main_with(_interrupt, ['daecore', 'version'], monkeypatch)
+    code = _run_main_with(_interrupt, ['daecore', 'status'], monkeypatch)
     captured = capsys.readouterr()
     text = captured.out + captured.err
     assert code == 130
@@ -455,7 +456,7 @@ def test_rendered_interrupt_exits_130_without_aborted_echo(
     def _bare_interrupt(_args):
         raise KeyboardInterrupt
 
-    assert _run_main_with(_bare_interrupt, ['daecore', 'version'], monkeypatch) == 130
+    assert _run_main_with(_bare_interrupt, ['daecore', 'status'], monkeypatch) == 130
     assert capsys.readouterr().err.count('aborted') == 1
 
 
@@ -519,7 +520,7 @@ def test_usage_error_keeps_exit_2(crash_home, monkeypatch, capsys):
 
 
 def test_handler_return_code_passes_through(crash_home, monkeypatch):
-    code = _run_main_with(lambda args: 0, ['daecore', 'version'], monkeypatch)
+    code = _run_main_with(lambda args: 0, ['daecore', 'status'], monkeypatch)
     assert code == 0
-    code = _run_main_with(lambda args: 3, ['daecore', 'version'], monkeypatch)
+    code = _run_main_with(lambda args: 3, ['daecore', 'status'], monkeypatch)
     assert code == 3

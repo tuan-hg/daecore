@@ -87,8 +87,6 @@ ALLOWED: dict[str, set[str]] = {
     # the installer's pip helper at module level (cli/commands/update.py).
     "cli": {
         "_atomic_file",
-        "assurance",
-        "assurance_runtime",
         "backup",
         "config",
         "daemon",
@@ -97,7 +95,6 @@ ALLOWED: dict[str, set[str]] = {
         "memory",
         "package_build",
         "package_install",
-        "reports",
         "retrieval",
         "setup",
         "status",

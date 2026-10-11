@@ -4,9 +4,9 @@ Proves (against the live cmd_ functions, not mocks) the three operator-named
 contracts of the N=1 workspace model:
 
   1. `daecore refresh` on an EMPTY registry rejects (rc != 0) and hints at
-     `daecore absorb`.
-  2. `daecore absorb` on an empty / no-docs target registers without indexing.
-  3. A single `daecore absorb <repo>` then `daecore refresh` produces a
+     `daecore add`.
+  2. `daecore add` on an empty / no-docs target registers without indexing.
+  3. A single `daecore add <repo>` then `daecore refresh` produces a
      populated index whose chunks carry the absorbed `workspace_id` (the N=1
      path through the SOLE global build core).
 
@@ -97,7 +97,7 @@ def test_refresh_empty_registry_rejects_and_hints(tmp_path, capsys):
 
     assert rc != 0, "refresh on an empty registry MUST reject (rc != 0)"
     err = capsys.readouterr().err.lower()
-    assert "absorb" in err, f"reject hint must mention absorb; got: {err!r}"
+    assert "daecore add <path>" in err, f"reject hint must name the intake command; got: {err!r}"
     # No index should have been built into the global home.
     assert load_registry().workspaces == (), "refresh must not have registered anything"
 
@@ -106,12 +106,12 @@ def test_refresh_empty_registry_rejects_and_hints(tmp_path, capsys):
 # Edge case 2a: absorb a no-docs repo (toml-less, empty) registers, no index.
 # --------------------------------------------------------------------------
 def test_absorb_no_docs_no_toml_registers_without_indexing(tmp_path, capsys):
-    from daecore.cli.commands.add import cmd_absorb
+    from daecore.cli.commands.add import cmd_add
 
     repo = (tmp_path / "empty-repo")
     repo.mkdir()
 
-    rc = cmd_absorb(_absorb_args(repo))
+    rc = cmd_add(_absorb_args(repo))
 
     captured = capsys.readouterr()
     rendered = (captured.out + captured.err).lower()
@@ -126,14 +126,14 @@ def test_absorb_no_docs_no_toml_registers_without_indexing(tmp_path, capsys):
 # --------------------------------------------------------------------------
 def test_absorb_leftover_toml_refuses_without_register(tmp_path, capsys):
     """Leftover daecore.toml is not imported; first intake is convention-only."""
-    from daecore.cli.commands.add import cmd_absorb
+    from daecore.cli.commands.add import cmd_add
     from daecore.paths import home
 
     repo = _make_repo(
         tmp_path / "toml-empty", leftover_toml=True, empty_source_dir=True,
     )
 
-    rc = cmd_absorb(_absorb_args(repo))
+    rc = cmd_add(_absorb_args(repo))
 
     registered = load_registry()
     gidx = home() / "index.db"
@@ -178,14 +178,14 @@ def _distinct_workspace_ids(index_path: Path) -> list:
 # N=1 happy path: absorb then refresh -> populated, workspace-TAGGED index.
 # --------------------------------------------------------------------------
 def test_n1_absorb_then_refresh_tags_chunks(tmp_path):
-    from daecore.cli.commands.add import cmd_absorb
+    from daecore.cli.commands.add import cmd_add
     from daecore.cli.commands.retrieval.refresh import cmd_refresh
     from daecore.paths import home
     from daecore.workspace.identity import normalize_root
 
     repo = _make_repo(tmp_path / "solo-repo", docs=3)
 
-    rc_absorb = cmd_absorb(_absorb_args(repo))
+    rc_absorb = cmd_add(_absorb_args(repo))
     assert rc_absorb == 0, "absorb of a populated repo should succeed"
 
     reg = load_registry()

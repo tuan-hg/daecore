@@ -81,7 +81,7 @@ class CliParserTests:
         parser = build_parser()
         with pytest.raises(SystemExit):
             parser.parse_args(["--help"])
-        out = capsys.readouterr().out
+        out = ' '.join(capsys.readouterr().out.split())
         assert "name-based" in out
         assert "does not override network" in out
 
@@ -221,7 +221,7 @@ class OrchestratorTests:
             lambda *_a, **_kw: pytest.fail("planning failure must precede application"),
         )
         opts = install_types.InstallOptions(
-            skip=frozenset({"models", "absorb", "refresh", "doctor"}),
+            skip=frozenset({"models", "add", "refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
@@ -421,7 +421,7 @@ class OrchestratorTests:
         monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
 
         opts = install_types.InstallOptions(
-            skip=frozenset({"models", "absorb", "refresh", "doctor"}),
+            skip=frozenset({"models", "add", "refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
@@ -797,7 +797,7 @@ def test_interactive_install_closes_with_one_wordmark(monkeypatch, install_proje
 
     monkeypatch.setattr(install, "apply_install", apply)
     opts = install_types.InstallOptions(
-        skip=frozenset({'models', 'setup', 'refresh', 'doctor', 'absorb'}),
+        skip=frozenset({'models', 'setup', 'refresh', 'doctor', 'add'}),
         yes=True, refresh_templates=False, project_root=install_project, host=(),
         commands=unreachable_install_commands(), allow_editable_runtime=True,
     )

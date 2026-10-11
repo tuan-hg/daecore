@@ -12,7 +12,7 @@ points substitute the bare base path and proceed.
 The full-build entry point is drilled end to end in
 ``tests/e2e/test_crash_boundary_drills.py`` (a real child process killed at
 the boundary, then healed by a real rebuild). These pin the scoped-build
-route: ``daecore absorb`` enters through ``build_workspace_index`` and its
+route: ``daecore add`` enters through ``build_workspace_index`` and its
 ``workspace_refresh_requires_global`` projection, and both used to raise on
 the same read — so the workspace route could not even reach the global
 rebuild that heals.

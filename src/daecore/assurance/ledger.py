@@ -468,35 +468,6 @@ class AssuranceLedger:
                 rows.reverse()
         return tuple(_event_from_row(row) for row in rows)
 
-    def recent_events_at_boundary(
-        self,
-        *,
-        sequence: int,
-        event_hash: str,
-        limit: int | None = 100,
-    ) -> tuple[AssuranceLedgerEvent, ...]:
-        """Read recent rows from the exact already-verified ledger boundary."""
-        if limit is not None and (
-            not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0
-        ):
-            raise ValueError("audit event limit must be a positive integer or None")
-        expected = LedgerHead(sequence, event_hash)
-        with self._lock, read_snapshot(self._connection()) as conn:
-            if self._require_current_tip(conn) != expected:
-                raise LedgerIntegrityError(
-                    "assurance ledger advanced beyond the verified report boundary"
-                )
-            if limit is None:
-                rows = conn.execute(
-                    "SELECT * FROM assurance_ledger ORDER BY sequence"
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM assurance_ledger ORDER BY sequence DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
-                rows.reverse()
-        return tuple(_event_from_row(row) for row in rows)
 
     def head(self) -> LedgerHead:
         with self._lock:

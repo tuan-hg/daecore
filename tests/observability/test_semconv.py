@@ -123,7 +123,7 @@ def test_maintenance_event_schema_requires_its_identity_fields() -> None:
         'timestamp': '2026-07-17T12:00:00Z',
         'kind': 'maintenance.fenced',
         'level': 'info',
-        'operation': 'store restore',
+        'operation': 'memory restore',
         'posture': 'offline',
         'correlation_id': 'a' * 32,
         'frozen_identity_digest': 'b' * 64,

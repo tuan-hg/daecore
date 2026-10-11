@@ -28,7 +28,7 @@ def assurance_declarations() -> FeatureDeclarations:
         applicability=ApplicabilityPolicy.REQUIRED,
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_PROVIDER_ID,
-        entrypoint_refs=("cli:store backup",),
+        entrypoint_refs=("cli:memory backup",),
         persisted_authority_refs=(
             "authority:meta:assurance_recovery_state",
             "authority:meta:assurance_recovery_policy",

@@ -51,6 +51,7 @@ from daecore.term.rendering import (  # noqa: F401
     format_transfer_bytes,
     header,
     panel,
+    paragraph,
     report,
     section,
     state_notice,

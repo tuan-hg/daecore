@@ -111,7 +111,7 @@ def _normalize_remote(url: str) -> str:
     """Canonicalize a remote URL so clone-form differences read the same.
 
     Purely cosmetic now: two roots sharing a remote are still two workspaces.
-    A stable rendering keeps `daecore absorb` plans and reports from showing
+    A stable rendering keeps `daecore add` plans and reports from showing
     the same upstream three different ways.
     """
     from urllib.parse import urlsplit

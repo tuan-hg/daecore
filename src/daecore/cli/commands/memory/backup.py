@@ -1,4 +1,4 @@
-"""`daecore store backup` and `daecore store restore`.
+"""`daecore memory backup` and `daecore memory restore`.
 
 Two halves of one custody contract. A backup is an immutable, installation-
 bound encrypted checkpoint written to a destination the operator names; a
@@ -24,10 +24,10 @@ from daecore.config import load_config
 from daecore.storage.encrypted_snapshot import BackupRestoreError
 
 BACKUP_SCHEMA_VERSION = 1
-"""Stable machine contract for `store backup`."""
+"""Stable machine contract for `memory backup`."""
 
 RESTORE_SCHEMA_VERSION = 2
-"""Stable machine contract for `store restore`."""
+"""Stable machine contract for `memory restore`."""
 
 EXCLUDED_SURFACES = (
     'derived search indexes',
@@ -169,7 +169,7 @@ def _run_backup(config, destination: Path) -> BackupOutcome:
         return BackupOutcome(
             False, destination, str(exc),
             recovery_command=(
-                'daecore store backup <new-path>  (a checkpoint is immutable; '
+                'daecore memory backup <new-path>  (a checkpoint is immutable; '
                 'choose a destination that does not exist)'
             ),
         )

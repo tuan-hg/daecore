@@ -688,7 +688,7 @@ def _apply_install(plan: InstallPlan, *, flow) -> InstallResult:
                     acceleration_note = _apply_acceleration_install_plan(
                         plan.accelerator, plan.runtime_config,
                     )
-            elif name == 'absorb':
+            elif name == 'add':
                 rc = _apply_workspace_intake_plan(plan.workspace_intake)
             elif name == 'setup':
                 rc = _apply_resolved_setup_plan(
@@ -789,15 +789,15 @@ def _apply_install(plan: InstallPlan, *, flow) -> InstallResult:
             continue
         results.append(execute_step(name))
 
-    absorb_result = next(
-        (result for result in results if result.name == 'absorb'),
+    intake_result = next(
+        (result for result in results if result.name == 'add'),
         None,
     )
     if (
         plan.workspace_intake.status in {'register', 'error'}
         and (
-            absorb_result is None
-            or absorb_result.status not in {'ok', 'advisory', 'unfinished'}
+            intake_result is None
+            or intake_result.status not in {'ok', 'advisory', 'unfinished'}
         )
     ):
         results.append(StepResult(
@@ -1154,7 +1154,7 @@ def _print_summary(
     host_activations: tuple[HostActivationReceipt, ...] = (),
 ) -> None:
     # No second banner — the wordmark banner owns the only header. A light step
-    # marker introduces the consolidated roll-up; the `✔`/`✗` summary footer
+    # marker introduces the consolidated roll-up; the `✓`/`✗` summary footer
     # below closes the command.
     term.step('info', 'install summary', stream=sys.stdout)
     _status_map = {

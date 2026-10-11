@@ -135,7 +135,7 @@ def test_prepare_does_not_apply_recovery_for_an_earlier_operation(project, monke
 def test_apply_refuses_a_different_home_even_without_host_or_workspace_steps(project, monkeypatch):
     approved_home = home()
     other_home = approved_home.with_name("other-home")
-    intent = replace(options(project), skip=frozenset({"models", "setup", "absorb", "refresh", "doctor"}))
+    intent = replace(options(project), skip=frozenset({"models", "setup", "add", "refresh", "doctor"}))
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
         plan = install.prepare_install(intent, flow=flow)
         try:
@@ -244,7 +244,7 @@ def test_model_command_result_is_reported_through_the_applied_plan(
         options(project),
         commands=replace(unreachable_install_commands(), prepare_models=prepare_models),
         accelerator="cpu",
-        skip=frozenset({"setup", "absorb", "refresh", "doctor"}),
+        skip=frozenset({"setup", "add", "refresh", "doctor"}),
     )
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
         plan = install.prepare_install(intent, flow=flow)

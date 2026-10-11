@@ -169,9 +169,9 @@ class ReceiptStore:
 
     def diagnostics(self, proof, catalog) -> dict[str, object]:
         """Bounded verified context, without a second integrity scan or log browser."""
-        from daecore.assurance.reporting import build_monitoring_report
+        from daecore.assurance.diagnostics import build_diagnostics
 
-        report = build_monitoring_report(self._ledger, proof, catalog=catalog)
+        report = build_diagnostics(self._ledger, proof, catalog=catalog)
         sections = ('findings', 'repairs', 'breaches')
         return {
             'integrity': report['integrity'],

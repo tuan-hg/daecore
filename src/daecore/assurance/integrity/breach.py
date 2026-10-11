@@ -266,7 +266,7 @@ class BreachWatcher:
             f'recall refused: breach active (kind={state.kind!r}; '
             f'detected_at={state.detected_at}; detail={state.detail!r}). '
             'Run `daecore doctor`, then restore a trusted checkpoint '
-            'with `daecore store restore CHECKPOINT` if integrity is not proven.',
+            'with `daecore memory restore CHECKPOINT` if integrity is not proven.',
             state=state,
         )
 

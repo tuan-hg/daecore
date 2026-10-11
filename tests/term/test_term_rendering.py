@@ -242,7 +242,7 @@ def test_piped_summary_remains_a_complete_single_row_at_narrow_width(monkeypatch
     stream = _Plain()
     text = '12 passed · 1 unavailable · diagnosis partial'
     term.summary(text, elapsed='10.0s', stream=stream)
-    assert stream.getvalue().splitlines() == ['', f'* {text}  10.0s']
+    assert stream.getvalue().splitlines() == ['', f'+ {text}  10.0s']
 
 
 @pytest.mark.parametrize('suffix', ['', 'x' * 30])

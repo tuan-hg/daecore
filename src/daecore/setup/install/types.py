@@ -8,7 +8,7 @@ from typing import Any
 
 from daecore.health_readiness import HealthReadiness
 
-STEP_NAMES = ('models', 'setup', 'absorb', 'refresh', 'doctor')
+STEP_NAMES = ('models', 'setup', 'add', 'refresh', 'doctor')
 
 
 class InstallPreparationError(RuntimeError):

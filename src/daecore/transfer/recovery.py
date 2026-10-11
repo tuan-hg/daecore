@@ -291,7 +291,7 @@ class _TransferPublicationRecoveryAdapter:
     The journal names the receive request it publishes. When that request's
     encrypted state records the publication, it completed inside the fence and
     recovery rolls forward: the published store stays, the predecessor snapshot
-    is discarded, and the next ``store import`` run consumes the request.
+    is discarded, and the next ``memory receive`` run consumes the request.
     Otherwise the snapshot is restored exactly.
     """
 
@@ -359,7 +359,7 @@ class _TransferPublicationRecoveryAdapter:
             operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
             operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
             operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
-            with store_access(home, operation='store import recovery'), ROLLBACK_FAMILY.read(home, plan.request.journal_id):
+            with store_access(home, operation='memory receive recovery'), ROLLBACK_FAMILY.read(home, plan.request.journal_id):
                 restore_publication_targets(rollback_dir, journal_id=plan.request.journal_id)
         except (TransferError, OperationAuthorityError, OSError) as exc:
             raise OperationRecoveryError(f'transfer rollback could not be applied: {exc}') from exc

@@ -341,14 +341,14 @@ def test_sockets_open_only_under_an_admitted_transfer_operation() -> None:
     with pytest.raises(OperationAuthorityError):
         _connect(unreachable)
 
-    with cli_operation('store import'):
+    with cli_operation('memory receive'):
         listener = _bind('127.0.0.1', 0)
         listener.close()
         # A wildcard or a name with multiple address answers would publish an
         # ambiguous endpoint. The operator must choose one numeric address.
         with pytest.raises(TransferRefusal, match='exactly one unicast'):
             _bind('0.0.0.0', 0)
-    with cli_operation('store export'), pytest.raises(TransferRefusal) as refused:
+    with cli_operation('memory send'), pytest.raises(TransferRefusal) as refused:
         _connect(unreachable)
     assert refused.value.code == 'endpoint_unreachable'
 

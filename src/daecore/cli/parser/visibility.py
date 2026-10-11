@@ -43,8 +43,8 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Indexing & workspace intake
     'sync': VisibilityClass.OPERATOR,
     'refresh': VisibilityClass.INTERNAL,
-    'absorb': VisibilityClass.OPERATOR,
-    'unregister': VisibilityClass.OPERATOR,
+    'add': VisibilityClass.OPERATOR,
+    'remove': VisibilityClass.OPERATOR,
     # Retrieval & memory core
     'search': VisibilityClass.OPERATOR,
     'remember': VisibilityClass.OPERATOR,
@@ -56,7 +56,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'enable': VisibilityClass.OPERATOR,
     'disable': VisibilityClass.OPERATOR,
     # Versioning, update & daemon
-    'version': VisibilityClass.OPERATOR,
     'update': VisibilityClass.OPERATOR,
     # Daemon lifetime is demand-driven: hosts start it, `update`/`sync` replace
     # it, and Doctor names `restart` when diagnosis proves it is needed. The
@@ -69,8 +68,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'doctor': VisibilityClass.OPERATOR,
     # Noun groups
     'memory': VisibilityClass.OPERATOR,
-    'store': VisibilityClass.OPERATOR,
-    'reports': VisibilityClass.OPERATOR,
+    'store': VisibilityClass.INTERNAL,
     # Model custody is automatic: install and update prepare bundles, status
     # summarizes serving readiness, and Doctor owns the evidence. The group
     # survives only to carry the exact hidden recovery leaf, so it never
@@ -86,10 +84,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
 }
 
 _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    'backup': VisibilityClass.OPERATOR,
-    'restore': VisibilityClass.INTERNAL,
-    'export': VisibilityClass.OPERATOR,
-    'import': VisibilityClass.OPERATOR,
     # Cleanup and whole-home movement are recovery operations, not routine
     # storage management. The daily janitor and post-refresh sweep own normal
     # cleanup, and nothing but a filesystem-safety refusal should move a home.
@@ -99,16 +93,6 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'relocate': VisibilityClass.INTERNAL,
 }
 
-_REPORTS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    'stats': VisibilityClass.OPERATOR,
-    'memory': VisibilityClass.OPERATOR,
-    'audit': VisibilityClass.OPERATOR,
-    # Assurance and retrieval instrumentation remain callable for internal
-    # diagnosis but do not expand the operator command inventory.
-    'monitoring': VisibilityClass.DEV_ONLY,
-    'telemetry': VisibilityClass.DEV_ONLY,
-}
-
 _MODELS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     # Exact recovery: Doctor findings and readiness refusals print the full
     # runnable spelling; no help mode, completion, or suggestion offers it.
@@ -116,9 +100,13 @@ _MODELS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 }
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'backup': VisibilityClass.OPERATOR,
+    'restore': VisibilityClass.INTERNAL,
+    'send': VisibilityClass.OPERATOR,
+    'receive': VisibilityClass.OPERATOR,
     'tier': VisibilityClass.DEV_ONLY,
     'reclassify': VisibilityClass.DEV_ONLY,
-    'revert-correction': VisibilityClass.OPERATOR,
+    'revert': VisibilityClass.OPERATOR,
 }
 
 # Which policy governs the members of each command group, keyed by the group's
@@ -128,7 +116,6 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 _GROUP_VISIBILITY: Mapping[tuple[str, ...], Mapping[str, VisibilityClass]] = {
     (): _TOP_LEVEL_VISIBILITY,
     ('store',): _STORE_COMMAND_VISIBILITY,
-    ('reports',): _REPORTS_COMMAND_VISIBILITY,
     ('models',): _MODELS_COMMAND_VISIBILITY,
     ('memory',): _MEMORY_COMMAND_VISIBILITY,
 }
@@ -206,10 +193,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         owner='server/readiness.py',
         evidence='daecore models prepare',
     ),
-    'reports monitoring': RecoveryDisclosure(
-        DiscoveryKind.DEVELOPER_HELP,
-        'Listed by `daecore reports --help` when developer commands are shown.',
-    ),
     'store prune': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'A disk-space refusal that blocks progress prints the exact command '
@@ -224,14 +207,10 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         owner='storage/database/fs_safety.py',
         evidence='daecore store relocate',
     ),
-    'store restore': RecoveryDisclosure(
+    'memory restore': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'Integrity findings disclose the exact emergency recovery command; it also works when Doctor cannot run.',
-        owner='doctor/guidance.py', evidence='daecore store restore CHECKPOINT',
-    ),
-    'reports telemetry': RecoveryDisclosure(
-        DiscoveryKind.DEVELOPER_HELP,
-        'Listed by `daecore reports --help` when developer commands are shown.',
+        owner='doctor/guidance.py', evidence='daecore memory restore CHECKPOINT',
     ),
 }
 

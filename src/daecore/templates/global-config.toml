@@ -2,14 +2,14 @@
 #
 # This file is the single configuration authority for the installation:
 # installation-wide settings at top level, plus one [workspace."ws-<id>"]
-# stanza per registered workspace (created by `daecore absorb`). The machine
+# stanza per registered workspace (created by `daecore add`). The machine
 # keeps an exact recovery copy at daecore.toml.last-valid after validating a
 # save. Leave the adjacent machine-owned config.toml and recovery copy alone.
 # Runtime tuning defaults are omitted so upgrades can improve them.
 #
 # Editing this file:
 # - Save as UTF-8 without BOM. Keep schema_version as the integer below.
-# - Edit the workspace stanza created by `daecore absorb`; do not invent IDs
+# - Edit the workspace stanza created by `daecore add`; do not invent IDs
 #   or duplicate a table. Keep disabled workspaces' stanzas too.
 # - Settings after a [table] belong to that table until the next table header.
 # - Use forward slashes in paths, e.g. "C:/notes", or TOML literal strings

@@ -722,11 +722,11 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     # build class. A verifier-side RAM constant would be a shadow policy that can
     # disagree with it, especially on an accelerated runtime, so drive the public
     # commands and let their governed refusal be the evidence.
-    absorb = drive.run('absorb', '--yes', timeout=2400)
-    drive.step('absorb', absorb, required=False, proof='workspace absorbed')
+    added = drive.run('add', '--yes', timeout=2400)
+    drive.step('add', added, required=False, proof='workspace added')
     refresh = drive.run('refresh', timeout=3600)
     drive.step('refresh', refresh, required=False, proof='index published')
-    published = drive.run('reports', 'stats', '--json')
+    published = drive.run('status', '--json')
     published_chunks = scenarios.published_index_chunks(published)
     if published_chunks is None:
         drive.retain_for_diagnosis(published)
@@ -734,9 +734,9 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
         'index_published',
         status=STATUS_PASSED if published_chunks is not None else STATUS_DEGRADED,
         detail=(
-            f'the contracted stats view reports {published_chunks} published chunks'
+            f'the contracted status view reports {published_chunks} published file chunks'
             if published_chunks is not None
-            else 'the contracted stats view reports no positive published index'
+            else 'the contracted status view reports no positive published index'
         ),
         data={
             **published.receipt_evidence(),
@@ -752,7 +752,7 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
         drive.receipt.open_claim(
             name='index_build_and_recall',
             status=STATUS_NOT_RUN,
-            reason='public absorb and refresh did not yield a readable index',
+            reason='public add and refresh did not yield a readable index',
         )
 
     # These follow intake rather than sitting with the other lifecycle verbs:
@@ -1183,7 +1183,7 @@ def _exercise_custody(drive: runner.Runner) -> bool:
     checkpoint_dir = box.root / 'checkpoint'
 
     backup = drive.run(
-        'store', 'backup', str(checkpoint_dir), timeout=1200
+        'memory', 'backup', str(checkpoint_dir), timeout=1200
     )
     made = backup.ok and checkpoint_dir.is_dir()
     drive.step(
@@ -1203,7 +1203,7 @@ def _exercise_custody(drive: runner.Runner) -> bool:
 
     if made:
         restore = drive.run(
-            'store', 'restore', str(checkpoint_dir), '--yes',
+            'memory', 'restore', str(checkpoint_dir), '--yes',
             timeout=1200,
         )
         store_present = drive.store_provisioned()
@@ -1312,7 +1312,7 @@ def _exercise_interrupted_restore(
     # The crash is the drill, so its exit is the expected answer here and
     # does not belong in a transcript of children that failed.
     torn = drive.run(
-        'store', 'restore', str(checkpoint), '--yes',
+        'memory', 'restore', str(checkpoint), '--yes',
         timeout=1200,
         crash_at='restore-meta-replaced',
         accept=(97,),

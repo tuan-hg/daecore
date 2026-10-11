@@ -165,7 +165,7 @@ class BrandBannerTests(unittest.TestCase):
         self.assertNotIn('╭', plain)
         self.assertIn('\x1b[36;1mD A E C ◉ R E', text)
         self.assertIn('v9.9.9', text)
-        self.assertIn('local-first agent memory continuity', text)
+        self.assertIn('one local-first memory for your AI agents', text)
 
     def test_wordmark_falls_back_to_plain_name_off_utf8(self):
         class _AsciiTTY(io.StringIO):
@@ -254,7 +254,7 @@ class StepShapeTests(unittest.TestCase):
         term.summary('updated to 1.2.3', elapsed='2m 04s', ok=True, stream=s)
         lines = shape(s.getvalue())
         self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith('PASS updated to 1.2.3'), lines[0])
+        self.assertTrue(lines[0].startswith('OK updated to 1.2.3'), lines[0])
         self.assertIn('<ELAPSED>', lines[0])
 
     def test_fix_hint_names_the_exact_command(self):

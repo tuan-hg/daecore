@@ -159,7 +159,7 @@ def test_release_model_mismatch_refuses_before_any_work(capsys):
     assert rc == exit_codes.FAILED
     embedder.assert_not_called()
     assert 'model identity mismatch' in out
-    assert 'fix: daecore reports stats' in out
+    assert 'fix: daecore status' in out
 
 
 def test_models_verbs_skip_dispatch_housekeeping():

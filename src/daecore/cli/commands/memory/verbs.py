@@ -187,18 +187,18 @@ def cmd_correction_revert(args):
         return exit_codes.INTERRUPTED
     except MemoryStoreLockTimeout as exc:
         return _render_store_busy(
-            exc, f'daecore memory revert-correction {args.correction_id}',
+            exc, f'daecore memory revert {args.correction_id}',
         )
     except CorrectionError as exc:
         term.step(
             'fail', 'correction could not be reverted', detail=str(exc),
             stream=sys.stderr,
         )
-        term.fix_hint('daecore memory revert-correction --help', stream=sys.stderr)
+        term.fix_hint('daecore memory revert --help', stream=sys.stderr)
         return exit_codes.FAILED
     except OSError as exc:
         return _render_store_io_failure(
-            exc, f'daecore memory revert-correction {args.correction_id}',
+            exc, f'daecore memory revert {args.correction_id}',
         )
     data.emit_json(result)
     # The operator CLI has no daemon embedder, so it cannot re-embed the restored

@@ -10,6 +10,7 @@ from __future__ import annotations
 import sys
 
 from .capabilities import style, use_unicode
+from .rendering import block, paragraph
 
 
 def _version() -> str:
@@ -25,7 +26,7 @@ def _wordmark(stream) -> str:
 def brand_banner(
     *,
     version: str | None = None,
-    tagline: str = 'local-first agent memory continuity',
+    tagline: str = 'one local-first memory for your AI agents',
     stream=None,
 ) -> None:
     """Render the Daecore wordmark only to interactive output."""
@@ -38,14 +39,10 @@ def brand_banner(
 
     ver = version if version is not None else _version()
     ver_part = ('   ' + style(f'v{ver}', 'dim', stream=s)) if ver else ''
-    lines = [
-        '',
-        f'  {_wordmark(s)}{ver_part}',
-        f'  {style(tagline, "dim", stream=s)}',
-        '',
-    ]
-    s.write('\n'.join(lines) + '\n')
-    s.flush()
+    block('', stream=s)
+    paragraph(_wordmark(s) + ver_part, indent=2, stream=s)
+    paragraph(style(tagline, 'dim', stream=s), indent=2, stream=s)
+    block('', stream=s)
 
 
 __all__ = ['brand_banner']

@@ -350,7 +350,7 @@ def _anchor_classifier_version(config, store) -> None:
     package-level comparison (`stored != _classifier_package_fp()` fires the
     rule), so anchoring the derived `<dir>@<sha8>` tag can never satisfy it —
     a populated store would re-plan `memory reclassify` on every `daecore
-    update` forever, minting a fresh store backup each time. Per-record
+    update` forever, minting a fresh memory backup each time. Per-record
     artifact provenance is not lost: every re-stamped record carries the live
     classifier's own tag in its `classifier_version` field.
 

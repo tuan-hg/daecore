@@ -6,15 +6,8 @@ import sys
 from contextlib import closing
 
 from daecore import exit_codes, term
-from daecore.cli import data, machine
+from daecore.cli import machine
 from daecore.status.snapshot import STATUS_SCHEMA_VERSION, build_status_snapshot
-
-
-def cmd_version(args):
-    from daecore import __version__
-
-    data.emit(f'daecore {__version__}', flush=True)
-    return exit_codes.OK
 
 
 def _recall_state(daemon):

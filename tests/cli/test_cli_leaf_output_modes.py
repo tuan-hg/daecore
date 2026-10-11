@@ -9,10 +9,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import daecore.cli.commands.status as status_command
+import pytest
+
 from daecore import term
 from daecore.cli.commands import drift as drift_commands
 from daecore.cli.commands import prune as prune_commands
+from daecore.cli.parser import build_parser
 from daecore.storage.janitor import PrunePlan
 
 
@@ -35,7 +37,9 @@ def _render_flat(stream: io.StringIO) -> str:
         mock.patch.object(sys, "stdout", stream),
         mock.patch('daecore.__version__', '1.2.3'),
     ):
-        assert status_command.cmd_version(SimpleNamespace()) == 0
+        with pytest.raises(SystemExit) as result:
+            build_parser().parse_args(['--version'])
+        assert result.value.code == 0
     return stream.getvalue()
 
 

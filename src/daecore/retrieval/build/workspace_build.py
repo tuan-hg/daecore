@@ -38,7 +38,7 @@ def build_workspace_index(
 ) -> dict:
     """Incrementally (re)index ONLY `workspace_id` into the shared global index,
     surgically replacing that workspace's rows in one transaction and leaving
-    every OTHER workspace + the memory store untouched. `daecore absorb <dir>`
+    every OTHER workspace + the memory store untouched. `daecore add <dir>`
     uses this so adding/updating one repo is O(that repo), not O(all registered
     workspaces) -- no re-walk / re-admit / re-embed of the others.
 

@@ -32,7 +32,7 @@ def build_index(config: Config) -> dict:
     swap) and the empty-rebuild guard (`DAECORE_ALLOW_EMPTY_REBUILD=1` relaxes
     it).
 
-    Raises if no workspace has been absorbed yet — `daecore absorb` (or the
+    Raises if no workspace has been absorbed yet — `daecore add` (or the
     confirm-gated `daecore install`) is the deliberate intake that registers the
     first workspace. In steady state this is unreachable: an index exists only
     after an absorb, so any caller holding a populated index already has a
@@ -43,7 +43,7 @@ def build_index(config: Config) -> dict:
     registry = load_registry()
     if registry is None or not registry.workspaces:
         raise discovery.EmptyRebuildError(
-            "no workspace registered — nothing to build. Run `daecore absorb` "
+            "no workspace registered — nothing to build. Run `daecore add` "
             "here first (or `daecore install`) to intake this repo as a "
             "workspace; `daecore refresh` then rebuilds the shared index."
         )
@@ -195,7 +195,7 @@ def build_global_index_leased(
     target_encryption_key: bytes | None = None,
     yield_to_manual_priority: bool = False,
 ) -> dict:
-    """Atomic global rebuild from the registry. Used by `daecore absorb` /
+    """Atomic global rebuild from the registry. Used by `daecore add` /
     `daecore refresh`.
 
     Builds a fresh GENERATION file side-by-side, refuses to install a 0-chunk

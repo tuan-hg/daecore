@@ -79,7 +79,6 @@
   "_remove_temp_file"
  ],
  "daecore.cli.dispatch": [
-  "_designed_bare_screens",
   "_dispatch",
   "_maybe_capture_drift",
   "_maybe_release_notice",

@@ -4,6 +4,10 @@ From zero to your first useful query in under 2 minutes. Anything in
 this doc that fails should produce an actionable error message — if it
 doesn't, [open an issue](https://github.com/tuan-hg/daecore/issues).
 
+Daecore is built for AI agents. Its fourteen MCP tools provide the full memory
+interface; CLI `search` and `remember` are simple manual entrypoints, alongside
+installation and workspace management commands.
+
 ## Prerequisites
 
 - Python ≥ 3.12 (`python --version`)
@@ -141,7 +145,7 @@ you want to drive them individually:
 
 ```bash
 daecore setup         # 1. Connect the user-scoped agent hosts.
-daecore absorb        # 2. Register and index this workspace.
+daecore add        # 2. Register and index this workspace.
 daecore doctor        # 3. Full health check; exits 1 if failed or incomplete.
 daecore sources   # 4. Confirm automatic corpus/native sync is active.
 
@@ -490,13 +494,13 @@ Two diagnostics first:
 
 ```bash
 daecore doctor
-daecore reports stats
+daecore status
 ```
 
 Common fixes:
 
 - `daecore doctor` reports a schema issue → run `daecore refresh --all` to build one current-schema global generation.
-- `daecore reports stats` shows zero chunks under the workspace heading → the workspace stanza's `[[sources]]` paths in `~/.daecore/daecore.toml` do not match anything. The top totals cover the whole installation. Review the stanza, then run `daecore sources -w WORKSPACE --all` to inspect stored admission decisions after the next sync.
+- `daecore status` shows zero chunks for a workspace → check `daecore sources -w WORKSPACE` for source problems and `--all` for stored file decisions. Unmatched source paths or excluded files can leave a workspace empty; the installation totals alone do not explain why.
 - `daecore search` returns no relevant evidence → add `-v` to see the served workspace, generation, and ranking posture; use `--all` only when cross-workspace corpus search is actually intended.
 
 If those don't help, [`troubleshooting.md`](troubleshooting.md) has

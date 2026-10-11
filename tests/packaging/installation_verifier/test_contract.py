@@ -986,7 +986,7 @@ def test_interrupted_restore_proves_the_registered_rollback_side(
         receipt = FakeReceipt()
 
         def run(self, *args, **kwargs):
-            if args[:2] == ('store', 'restore'):
+            if args[:2] == ('memory', 'restore'):
                 checked.append(('restore_args', args))
                 return runner.Outcome(
                     tuple(args), 97, '', '', 1.0, accept=kwargs.get('accept', (0,)),
@@ -1288,7 +1288,7 @@ def test_low_free_memory_does_not_replace_the_product_residency_gate(
         SimpleNamespace(repeats=1),
     )
 
-    assert ('absorb', '--yes') in calls
+    assert ('add', '--yes') in calls
     assert ('refresh',) in calls
 
 

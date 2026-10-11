@@ -103,19 +103,37 @@ def poll_until(
     return outcome, {"attempts": attempts, "waited_ms": waited_ms}
 
 
-def published_index_chunks(outcome: runner.Outcome) -> int | None:
-    """Return a positive public chunk count, never infer from exit zero."""
+def published_index_chunks(outcome: runner.Outcome, *, legacy_stats: bool = False) -> int | None:
+    """Verify current status, or the pre-rename predecessor's reports schema.
+
+    Legacy stats is used only while seeding an explicitly selected predecessor
+    whose help advertises absorb. Candidate verification always uses status.
+    """
     if not outcome.ok:
         return None
     try:
         payload = json.loads(outcome.stdout)
     except (TypeError, ValueError):
         return None
-    totals = payload.get("totals") if isinstance(payload, dict) else None
-    chunks = totals.get("chunks") if isinstance(totals, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    if legacy_stats:
+        totals = payload.get('totals')
+        chunks = totals.get('chunks') if isinstance(totals, dict) else None
+        version = 1
+    else:
+        inventory = payload.get('inventory')
+        corpus = inventory.get('corpus') if isinstance(inventory, dict) else None
+        if not isinstance(corpus, dict) or corpus.get('state') != 'available' or corpus.get('error') is not None:
+            return None
+        data = corpus.get('data')
+        if not isinstance(data, dict) or type(data.get('generation')) is not int or data['generation'] <= 0:
+            return None
+        chunks = data.get('chunks')
+        version = 9
     if (
-        isinstance(payload, dict)
-        and payload.get("schema_version") == 1
+        type(payload.get("schema_version")) is int
+        and payload["schema_version"] == version
         and payload.get("ok") is True
         and type(chunks) is int
         and chunks > 0
@@ -816,6 +834,17 @@ def _seed_update_baseline(
     Returns the predecessor's managed runtime interpreter, or ``None`` when
     the predecessor could not be established.
     """
+    # The predecessor is a separate artifact, not the candidate's parser.
+    # Read its public vocabulary before invoking a renamed command or schema.
+    help_result = drive.run('--help')
+    intake_names = set(re.findall(r'^\s*(add|absorb)\s', help_result.stdout, flags=re.MULTILINE))
+    if not help_result.ok or len(intake_names) != 1:
+        drive.retain_for_diagnosis(help_result)
+        drive.record('baseline_cli', status=STATUS_FAILED,
+                     detail='the predecessor did not disclose a supported workspace command')
+        return None
+    intake_command = intake_names.pop()
+    legacy_stats = intake_command == 'absorb'
     runner.workspace_seed(drive.box.workspace)
     installed = drive.run(
         "install",
@@ -824,7 +853,7 @@ def _seed_update_baseline(
         "--host",
         "codex",
         "--skip",
-        "absorb",
+        intake_command,
         "--skip",
         "refresh",
         "--skip",
@@ -896,7 +925,7 @@ def _seed_update_baseline(
         return None
 
     absorbed = drive.run(
-        "absorb",
+        intake_command,
         str(drive.box.workspace),
         "--yes",
         timeout=2400,
@@ -917,7 +946,7 @@ def _seed_update_baseline(
             else "the predecessor did not accept workspace intake"
         ),
         data={
-            **absorbed.receipt_evidence(operation="absorb"),
+            **absorbed.receipt_evidence(operation=intake_command),
             "repair_required": repair_required,
         },
         duration_ms=absorbed.duration_ms,
@@ -945,8 +974,9 @@ def _seed_update_baseline(
         repaired = drive.run("refresh", timeout=2400)
         if not repaired.ok:
             drive.retain_for_diagnosis(repaired)
-    stats = drive.run("reports", "stats", "--json", timeout=120)
-    chunk_count = published_index_chunks(stats)
+    stats_command = ('reports', 'stats') if legacy_stats else ('status',)
+    stats = drive.run(*stats_command, '--json', timeout=120)
+    chunk_count = published_index_chunks(stats, legacy_stats=legacy_stats)
     index_ready = chunk_count is not None and (
         repaired is None or repaired.ok
     )
@@ -963,7 +993,7 @@ def _seed_update_baseline(
             else "the predecessor did not publish a readable served index"
         ),
         data={
-            **stats.receipt_evidence(operation="reports_stats"),
+            **stats.receipt_evidence(operation='_'.join(stats_command)),
             "published_chunks": chunk_count,
             "maintenance_refresh": (
                 repaired.receipt_evidence(operation="refresh")
@@ -1045,7 +1075,7 @@ def exercise_quick(drive: runner.Runner) -> bool:
         "--skip",
         "models",
         "--skip",
-        "absorb",
+        "add",
         "--skip",
         "refresh",
         "--skip",

@@ -71,15 +71,14 @@ def test_manifest_has_no_stale_entries():
 
 def test_all_operational_surfaces_are_contracted():
     assert machine.CONTRACTED == {
-        'status', 'reports stats', 'sources', 'reports memory',
-        'reports telemetry',
+        'status', 'sources',
         'remember', 'forget', 'memory tier', 'memory reclassify',
-        'sync', 'absorb', 'unregister',
+        'sync', 'add', 'remove',
     }
     assert machine.DIRECT_CONTRACTED == {
-        'doctor', 'search', 'reports audit', 'reports monitoring',
-        'store backup', 'store restore', 'store relocate',
-        'store export', 'store import',
+        'doctor', 'search',
+        'memory backup', 'memory restore', 'store relocate',
+        'memory send', 'memory receive',
     }
 
 
@@ -134,15 +133,6 @@ def test_guard_json_call_emits_one_error_envelope_and_returns_failure():
     }
 
 
-def test_report_json_help_names_versioned_snapshots():
-    root = build_parser()
-    reports = _subparsers_action(root).choices['reports']
-    report_sub = _subparsers_action(reports)
-    for name in ('stats', 'memory', 'telemetry'):
-        leaf = report_sub.choices[name]
-        json_action = next(action for action in leaf._actions if action.dest == 'json')
-        assert 'versioned' in json_action.help
-        assert 'best-effort' not in json_action.help
 
 
 @pytest.mark.parametrize(

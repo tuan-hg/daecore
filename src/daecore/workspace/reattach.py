@@ -75,7 +75,7 @@ class ReattachAlreadyAtRoot(ReattachRefused):
 
     Distinguished so the CLI can treat a retry of a finished (or recovered)
     reattachment as the honest no-op it is — the same contract as repeating
-    `daecore absorb` against an already-registered root — instead of reporting
+    `daecore add` against an already-registered root — instead of reporting
     failure for a state the user asked for and has.
     """
 
@@ -150,7 +150,7 @@ def plan_reattach(registry, selector: str, new_root, *, verified_identity: str |
     if entry.availability == 'removing' and not entry.missing_since:
         token = selector_argument(entry, registry)
         raise ReattachRefused(
-            f'workspace removal is pending; run `daecore unregister {token} --cancel` '
+            f'workspace removal is pending; run `daecore remove {token} --cancel` '
             'before reattaching it'
         )
     if entry.disabled and verified_identity is None:

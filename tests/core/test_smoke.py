@@ -6,7 +6,7 @@ import paths. Each class names the invariant it defends and which regression
 finding it guards, so a failure message is self-contained.
 
 Run:
-    pytest tests/test_smoke.py -v --basetemp=C:\\tmp\\pytest-daecore
+    pytest tests/core/test_smoke.py -v --basetemp=C:\\tmp\\pytest-daecore
     pytest -m smoke
 
 Target runtime: <=120s end-to-end.
@@ -79,7 +79,8 @@ class CliEntryPointSmokeTests:
         result = _run("--help", timeout=15)
         assert result.returncode == 0
         combined = result.stdout + result.stderr
-        assert "command groups" in combined
+        assert [row for row in combined.splitlines() if row in ('Memory', 'Workspaces', 'Installation')] == [
+            'Memory', 'Workspaces', 'Installation']
         assert "doctor" in combined
 
     def test_doctor_help_exits_zero(self):
@@ -87,9 +88,9 @@ class CliEntryPointSmokeTests:
         result = _run("doctor", "--help", timeout=15)
         assert result.returncode == 0
 
-    def test_stats_help_exits_zero(self):
-        """reports stats --help exits 0 (grouped under the reports noun)."""
-        result = _run("reports", "stats", "--help", timeout=15)
+    def test_memory_backup_help_exits_zero(self):
+        """memory backup --help exits 0 (grouped memory custody)."""
+        result = _run("memory", "backup", "--help", timeout=15)
         assert result.returncode == 0
 
 

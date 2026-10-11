@@ -11,8 +11,8 @@ from daecore.cli.parser import build_parser
     'argv',
     [
         ['memory', 'sync-native'],
-        ['store', 'import', 'list'],
-        ['store', 'import', 'detach'],
+        ['memory', 'receive', 'list'],
+        ['memory', 'receive', 'detach'],
         ['sync', '--status'],
         ['sync', '--connect', 'codex'],
         ['sync', '--disconnect', 'codex'],

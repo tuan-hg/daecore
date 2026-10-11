@@ -7,7 +7,7 @@ from daecore import exit_codes, term
 from daecore.cli import machine
 from daecore.workspace import intake
 
-ABSORB_SCHEMA_VERSION = 1
+ADD_SCHEMA_VERSION = 1
 
 
 def _plan_payload(plan) -> dict:
@@ -166,7 +166,7 @@ def _run(args, flow) -> tuple[int, str, dict]:
         return code, detail, {**payload, **result, 'complete': code == exit_codes.OK}
 
 
-def cmd_absorb(args) -> int:
+def cmd_add(args) -> int:
     as_json, preview = bool(getattr(args, 'json', False)), bool(getattr(args, 'dry_run', False))
     with term.lifecycle('Workspace intake', stream=sys.stderr) as flow:
         try:
@@ -175,7 +175,7 @@ def cmd_absorb(args) -> int:
             code, detail, payload = exit_codes.DISABLED, str(exc), {}
         except Exception as exc:  # noqa: BLE001 - preserve the command's one result boundary
             code, detail, payload = exit_codes.FAILED, str(exc), {}
-            term.fix_hint('daecore absorb --help', stream=sys.stderr)
+            term.fix_hint('daecore add --help', stream=sys.stderr)
         if code != exit_codes.OK:
             term.step('warn' if code == exit_codes.PARTIAL else 'fail', detail, stream=sys.stderr)
         flow.finish('complete' if preview and code == exit_codes.OK else 'ready' if code == exit_codes.OK
@@ -183,10 +183,10 @@ def cmd_absorb(args) -> int:
     if as_json:
         payload = {'action': 'preview' if preview else 'apply', **payload}
         if code == exit_codes.OK:
-            machine.emit_success({**payload, 'detail': detail}, schema_version=ABSORB_SCHEMA_VERSION)
+            machine.emit_success({**payload, 'detail': detail}, schema_version=ADD_SCHEMA_VERSION)
         else:
-            machine.emit_error(detail, schema_version=ABSORB_SCHEMA_VERSION, **payload)
+            machine.emit_error(detail, schema_version=ADD_SCHEMA_VERSION, **payload)
     return code
 
 
-__all__ = ['cmd_absorb']
+__all__ = ['cmd_add']

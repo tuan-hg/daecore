@@ -162,7 +162,7 @@ def test_exclusive_maintenance_refuses_a_running_daemon_and_releases_lease(
 
     with acquire_exclusive(daemon_lock):
         with pytest.raises(MaintenanceBusyError, match='daemon is running'):
-            with acquire_exclusive_maintenance(operation='store restore'):
+            with acquire_exclusive_maintenance(operation='memory restore'):
                 raise AssertionError('maintenance entered while daemon owned the store')
 
     assert read_lifecycle_decision().active is False
@@ -171,14 +171,14 @@ def test_exclusive_maintenance_refuses_a_running_daemon_and_releases_lease(
 def test_exclusive_maintenance_blocks_new_startup_for_its_full_extent(
     isolated_control: Path,
 ) -> None:
-    with acquire_exclusive_maintenance(operation='store restore'):
+    with acquire_exclusive_maintenance(operation='memory restore'):
         startup = acquire_lifecycle_lease(
             LifecycleMode.STARTUP,
             operation='serve',
         )
         assert startup.lease is None
         assert startup.decision.mode is LifecycleMode.MAINTENANCE
-        assert startup.decision.operation == 'store restore'
+        assert startup.decision.operation == 'memory restore'
 
     retry = acquire_lifecycle_lease(LifecycleMode.STARTUP, operation='serve')
     assert retry.lease is not None
@@ -189,7 +189,7 @@ def test_exclusive_maintenance_does_not_mislabel_body_lock_errors(
     isolated_control: Path,
 ) -> None:
     with pytest.raises(LockHeldError, match='different subsystem'):
-        with acquire_exclusive_maintenance(operation='store restore'):
+        with acquire_exclusive_maintenance(operation='memory restore'):
             raise LockHeldError('different subsystem lock failed')
 
 

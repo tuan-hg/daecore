@@ -30,9 +30,6 @@ def assurance_declarations() -> FeatureDeclarations:
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
             "cli:doctor",
-            "cli:reports audit",
-            "cli:reports monitoring",
-            "cli:reports telemetry",
             "job:assurance-monitor",
             "job:cli-activation-drift-capture",
             "mcp:browse",

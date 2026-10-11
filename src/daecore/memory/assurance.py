@@ -31,10 +31,9 @@ def assurance_declarations() -> FeatureDeclarations:
         entrypoint_refs=(
             "cli:forget",
             "cli:memory reclassify",
-            "cli:memory revert-correction",
+            "cli:memory revert",
             "cli:memory tier",
             "cli:remember",
-            "cli:reports memory",
             "job:recall-return",
             "job:due-forget-sweep",
             "job:memory-store-initialize",

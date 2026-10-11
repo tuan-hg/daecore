@@ -258,7 +258,7 @@ def _resolve_workspace_token(token: str):
         return None, str(exc)
     if not registry.workspaces:
         return None, (
-            'no workspace registered — run `daecore absorb <path>` first'
+            'no workspace registered — run `daecore add <path>` first'
         )
     try:
         return resolve_selector(registry, token), None
