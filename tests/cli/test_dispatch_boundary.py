@@ -425,23 +425,35 @@ def test_keyboard_interrupt_exits_130_with_aborted_line(
     assert 'Traceback' not in err
 
 
-def test_lifecycle_interrupt_renders_one_cancelled_receipt_without_aborted_echo(
-    crash_home, monkeypatch, capsys,
+@pytest.mark.parametrize('owner', ['lifecycle', 'phase', 'verbose-phase'])
+def test_rendered_interrupt_exits_130_without_aborted_echo(
+    crash_home, monkeypatch, capsys, owner,
 ):
     from daecore import term
 
     def _interrupt(_args):
-        with term.lifecycle('daecore refresh') as flow:
-            flow.stage('apply', 'Building candidate')
-            raise KeyboardInterrupt
+        if owner == 'lifecycle':
+            with term.lifecycle('daecore refresh') as flow:
+                flow.stage('apply', 'Building candidate')
+                raise KeyboardInterrupt
+        with term.phases(verbose=owner == 'verbose-phase') as phases:
+            with phases.phase('Building candidate'):
+                raise KeyboardInterrupt
 
     code = _run_main_with(_interrupt, ['daecore', 'version'], monkeypatch)
     captured = capsys.readouterr()
     text = captured.out + captured.err
     assert code == 130
-    assert text.count('Cancelled') == 1
+    assert text.count('Cancelled' if owner == 'lifecycle' else 'cancelled') == 1
     assert 'aborted' not in text
     assert 'failed' not in text.lower()
+    assert 'KeyboardInterrupt' not in text
+    # A prior receipt cannot suppress the next command's unrendered interrupt.
+    def _bare_interrupt(_args):
+        raise KeyboardInterrupt
+
+    assert _run_main_with(_bare_interrupt, ['daecore', 'version'], monkeypatch) == 130
+    assert capsys.readouterr().err.count('aborted') == 1
 
 
 @pytest.mark.parametrize("command", _live_leaf_names(), ids=_leaf_id)

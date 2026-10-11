@@ -10,7 +10,7 @@ from __future__ import annotations
 import sys
 
 from .capabilities import glyph, style
-from .rendering import fix_hint, step
+from .rendering import _emit_text, fix_hint, step
 
 
 def _err_stream(stream):
@@ -42,8 +42,7 @@ def aborted(state_note: str = '', *, stream=None) -> None:
     line = f'\n  {mark} aborted'
     if state_note:
         line += '  ' + style(state_note, 'dim', stream=s)
-    s.write(line + '\n')
-    s.flush()
+    _emit_text(s, line + '\n')
 
 
 def crash_frame(exc: BaseException, *, log_pointer: str | None = None, stream=None) -> None:
@@ -58,13 +57,13 @@ def crash_frame(exc: BaseException, *, log_pointer: str | None = None, stream=No
     dash = glyph('—', s)
     kind = type(exc).__name__
     msg = str(exc) or '(no message)'
-    s.write(f'\n  {mark} {style("unexpected error", "red", "bold", stream=s)} '
+    text = (f'\n  {mark} {style("unexpected error", "red", "bold", stream=s)} '
             f'{dash} {kind}: {msg}\n')
     if log_pointer:
-        s.write('    ' + style(f'log: {log_pointer}', 'dim', stream=s) + '\n')
-    s.write('    ' + style('re-run with --debug (or DAECORE_DEBUG=1) for the full traceback',
-                           'dim', stream=s) + '\n')
-    s.flush()
+        text += '    ' + style(f'log: {log_pointer}', 'dim', stream=s) + '\n'
+    text += '    ' + style('re-run with --debug (or DAECORE_DEBUG=1) for the full traceback',
+                           'dim', stream=s) + '\n'
+    _emit_text(s, text)
 
 
 __all__ = ['precondition', 'degraded', 'aborted', 'crash_frame']

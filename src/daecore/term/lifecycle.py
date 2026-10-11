@@ -8,6 +8,7 @@ renders through them.
 from __future__ import annotations
 
 import time
+from contextlib import suppress
 from contextvars import ContextVar
 
 from daecore.term.capabilities import (
@@ -20,12 +21,13 @@ from daecore.term.capabilities import (
 )
 from daecore.term.live_region import (
     _ACTIVE_LIFECYCLE_RAILS,
-    _LIVE_RENDERERS,
     _acquire_live,
     _active_lifecycle_rail,
     _active_live_renderer,
     _release_live,
     _resume_lifecycle_rail,
+    _start_renderer,
+    _stop_renderer,
     _suspend_lifecycle_rail,
 )
 from daecore.term.rendering import (
@@ -162,10 +164,7 @@ def _start_state_line(stream, *, prefix: str = '', label: str = ''):
         redirect_stdout=False,
         redirect_stderr=False,
     )
-    rp.start()
-    task_id = rp.add_task(label, total=None, t0=time.monotonic())
-    _LIVE_RENDERERS[id(stream)] = rp
-    return rp, task_id
+    return _start_renderer(stream, rp, label, total=None, t0=time.monotonic())
 
 
 class LifecycleRail:
@@ -197,15 +196,19 @@ class LifecycleRail:
 
     def __enter__(self) -> LifecycleRail:
         self._t0 = time.monotonic()
-        if self._live and _acquire_live(self._s):
-            self._owns_live = True
-            mark = style(glyph('┌', self._s), 'cyan', stream=self._s)
-            self._s.write(f'{mark}  {style(self.title, "bold", stream=self._s)}\n')
-        else:
-            self._live = False
-            self._s.write(f'  lifecycle: {self.title}\n')
-        _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
-        _flush_terminal(self._s)
+        try:
+            if self._live and _acquire_live(self._s):
+                self._owns_live = True
+                mark = style(glyph('┌', self._s), 'cyan', stream=self._s)
+                self._s.write(f'{mark}  {style(self.title, "bold", stream=self._s)}\n')
+            else:
+                self._live = False
+                self._s.write(f'  lifecycle: {self.title}\n')
+            _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
+            _flush_terminal(self._s)
+        except BaseException:
+            self._release()
+            raise
         return self
 
     @property
@@ -314,11 +317,8 @@ class LifecycleRail:
     def _stop_live_row(self) -> None:
         if self._rich is not None:
             rp, _ = self._rich
-            try:
-                rp.stop()
-            except Exception:  # noqa: BLE001 - teardown cannot change command semantics
-                pass
             self._rich = None
+            _stop_renderer(self._s, rp)
         self._erase_active()
 
     @staticmethod
@@ -380,9 +380,17 @@ class LifecycleRail:
 
     def _begin_activity(self, label: str, detail: str | None = None) -> None:
         """Temporarily replace the active lifecycle description."""
+        previous = self._transient
         self._transient = None
         self._activities.append((str(label), detail))
-        self._set_live_state(reset_clock=True)
+        try:
+            self._set_live_state(reset_clock=True)
+        except BaseException:
+            self._activities.pop()
+            self._transient = previous
+            with suppress(BaseException):
+                self._set_live_state(reset_clock=True)
+            raise
 
     def _end_activity(self) -> None:
         if self._activities:
@@ -414,69 +422,78 @@ class LifecycleRail:
             self._suspended = False
         self._set_live_state(reset_clock=True)
 
+    def _release(self) -> None:
+        if _ACTIVE_LIFECYCLE_RAILS.get(id(self._s)) is self:
+            _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s))
+        if self._owns_live:
+            self._owns_live = False
+            _release_live(self._s)
+
     def finish(self, status: str, *, detail: str | None = None) -> None:
         """Close the rail exactly once with a terminal lifecycle state."""
         if self._finished:
             return
         self._finished = True
-        status = str(status)
-        verdict_text = _LIFECYCLE_VERDICTS.get(status, status.replace('-', ' ').capitalize())
-        elapsed = _fmt_secs(max(0.0, time.monotonic() - self._t0))
-        if not self._live:
-            line = f'  {verdict_text}'
-            if detail:
-                line += f' {glyph("—", self._s)} {detail}'
-            self._s.write(f'{line}  [{elapsed}]\n')
+        try:
+            status = str(status)
+            verdict_text = _LIFECYCLE_VERDICTS.get(status, status.replace('-', ' ').capitalize())
+            elapsed = _fmt_secs(max(0.0, time.monotonic() - self._t0))
+            if not self._live:
+                line = f'  {verdict_text}'
+                if detail:
+                    line += f' {glyph("—", self._s)} {detail}'
+                self._s.write(f'{line}  [{elapsed}]\n')
+                _flush_terminal(self._s)
+                return
+            # The last active row is transient. In particular, an approval that
+            # never advanced must not become a false granted-approval receipt.
+            self._discard_active()
+            connector = style(glyph('│', self._s), 'dim', stream=self._s)
+            mark_ch, codes = _LIFECYCLE_MARKS.get(status, ('', ('dim',)))
+            close = style(glyph('└', self._s), *codes, stream=self._s)
+            verdict = style(
+                f'{glyph(mark_ch, self._s)} {verdict_text}'.strip(),
+                *codes,
+                stream=self._s,
+            )
+            body = f'{close}  {verdict}'
+            elapsed_text = style(elapsed, 'dim', stream=self._s)
+            separator = f' {glyph("—", self._s)} '
+            if detail and (
+                _visible_len(body + separator + detail)
+                + 2
+                + _visible_len(elapsed_text)
+                > _row_width(self._s)
+            ):
+                # Keep the closing verdict and elapsed time on one stable row.
+                # Long receipt text is rendered immediately above it, still inside
+                # the rail, instead of pushing the terminal beyond COLUMNS.
+                detail_prefix = f'{connector}  '
+                available = max(8, _row_width(self._s) - _visible_len(detail_prefix))
+                for chunk in _wrap_text(str(detail), available):
+                    self._s.write(detail_prefix + chunk + '\n')
+            elif detail:
+                body += separator + detail
+            self._s.write(_align_right(body, elapsed_text, self._s) + '\n')
             _flush_terminal(self._s)
-            _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s), None)
-            return
-        # The last active row is transient. In particular, an approval that
-        # never advanced must not become a false granted-approval receipt.
-        self._discard_active()
-        connector = style(glyph('│', self._s), 'dim', stream=self._s)
-        mark_ch, codes = _LIFECYCLE_MARKS.get(status, ('', ('dim',)))
-        close = style(glyph('└', self._s), *codes, stream=self._s)
-        verdict = style(
-            f'{glyph(mark_ch, self._s)} {verdict_text}'.strip(),
-            *codes,
-            stream=self._s,
-        )
-        body = f'{close}  {verdict}'
-        elapsed_text = style(elapsed, 'dim', stream=self._s)
-        separator = f' {glyph("—", self._s)} '
-        if detail and (
-            _visible_len(body + separator + detail)
-            + 2
-            + _visible_len(elapsed_text)
-            > _row_width(self._s)
-        ):
-            # Keep the closing verdict and elapsed time on one stable row.
-            # Long receipt text is rendered immediately above it, still inside
-            # the rail, instead of pushing the terminal beyond COLUMNS.
-            detail_prefix = f'{connector}  '
-            available = max(8, _row_width(self._s) - _visible_len(detail_prefix))
-            for chunk in _wrap_text(str(detail), available):
-                self._s.write(detail_prefix + chunk + '\n')
-        elif detail:
-            body += separator + detail
-        self._s.write(_align_right(body, elapsed_text, self._s) + '\n')
-        _flush_terminal(self._s)
-        _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s), None)
-        if self._owns_live:
-            _release_live(self._s)
-            self._owns_live = False
+        finally:
+            self._release()
 
     def __exit__(self, exc_type, exc, tb) -> bool:
-        if not self._finished:
-            interrupted = (
-                isinstance(exc_type, type) and issubclass(exc_type, KeyboardInterrupt)
-            )
-            if exc_type is None or interrupted:
-                self.finish('interrupted')
-                if interrupted:
-                    _mark_interrupt_receipt()
-            else:
-                self.finish('failed', detail=str(exc) if exc is not None else exc_type.__name__)
+        try:
+            if not self._finished:
+                interrupted = (
+                    isinstance(exc_type, type) and issubclass(exc_type, KeyboardInterrupt)
+                )
+                if exc_type is None or interrupted:
+                    self.finish('interrupted')
+                    if interrupted:
+                        _mark_interrupt_receipt()
+                else:
+                    self.finish('failed', detail=str(exc) if exc is not None else exc_type.__name__)
+        except Exception:  # noqa: BLE001 - closing output must preserve an existing work failure
+            if exc_type is None:
+                raise
         return False
 
 
@@ -540,12 +557,14 @@ class ChildFlow:
         self._finished = True
         self.finished = True
         if self._parent is None:
-            self._stop_live_row()
-            if self._owns_live:
-                _release_live(self._s)
-                self._owns_live = False
-            if _ACTIVE_LIFECYCLE_RAILS.get(id(self._s)) is self:
-                _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s), None)
+            try:
+                self._stop_live_row()
+            finally:
+                if _ACTIVE_LIFECYCLE_RAILS.get(id(self._s)) is self:
+                    _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s))
+                if self._owns_live:
+                    self._owns_live = False
+                    _release_live(self._s)
 
     def __enter__(self) -> ChildFlow:
         return self
@@ -575,9 +594,11 @@ class ChildFlow:
                 self._owns_live = True
             try:
                 self._rich = _start_state_line(self._s, prefix=glyph('│', self._s))
-            except Exception:  # noqa: BLE001 - rendering cannot break child work
+            except BaseException as exc:
                 _release_live(self._s)
                 self._owns_live = False
+                if not isinstance(exc, Exception):
+                    raise
                 self._live = False
                 return
         rp, task_id = self._rich
@@ -594,11 +615,8 @@ class ChildFlow:
     def _stop_live_row(self) -> None:
         if self._rich is not None:
             rp, _ = self._rich
-            try:
-                rp.stop()
-            except Exception:  # noqa: BLE001 - teardown cannot change semantics
-                pass
             self._rich = None
+            _stop_renderer(self._s, rp)
         # Stopping a renderer does not end the flow's ownership. A nested bar
         # borrows this slot and its logging guard; finish releases them together.
 
@@ -619,7 +637,13 @@ class ChildFlow:
 
     def _begin_activity(self, label: str, detail: str | None = None) -> None:
         self._activities.append((str(label), detail))
-        self._set_live_state(reset_clock=True)
+        try:
+            self._set_live_state(reset_clock=True)
+        except BaseException:
+            self._activities.pop()
+            with suppress(BaseException):
+                self._set_live_state(reset_clock=True)
+            raise
 
     def _end_activity(self) -> None:
         if self._activities:
@@ -659,25 +683,38 @@ class _SuspendedLiveOutput:
         self._renderer = None
 
     def __enter__(self):
-        self._token = _suspend_lifecycle_rail(self._s)
-        renderer = _active_live_renderer(self._s)
-        if renderer is not None and renderer.live.is_started:
-            try:
-                renderer.stop()
+        try:
+            self._token = _suspend_lifecycle_rail(self._s)
+            renderer = _active_live_renderer(self._s)
+            if renderer is not None and renderer.live.is_started:
                 self._renderer = renderer
-            except Exception:  # noqa: BLE001 - display failures cannot block child work
-                pass
+                try:
+                    renderer.stop()
+                except Exception:  # noqa: BLE001 - display failures cannot block child work
+                    pass
+        except BaseException:
+            # __exit__ will not run for failed entry; undo any completed pause.
+            with suppress(BaseException):
+                self.__exit__(None, None, None)
+            raise
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
-        if self._renderer is not None and _active_live_renderer(self._s) is self._renderer:
-            try:
-                self._renderer.start()
-            except Exception:  # noqa: BLE001 - repaint failure cannot replace the work's result
-                pass
-        self._renderer = None
-        _resume_lifecycle_rail(self._token)
-        self._token = (None, False)
+        try:
+            if self._renderer is not None and _active_live_renderer(self._s) is self._renderer:
+                try:
+                    self._renderer.start()
+                except BaseException as failure:
+                    with suppress(BaseException):
+                        _stop_renderer(self._s, self._renderer)
+                    if not isinstance(failure, Exception):
+                        raise
+        finally:
+            self._renderer = None
+            token, self._token = self._token, (None, False)
+            # Repainting cannot replace the child operation's result.
+            with suppress(Exception):
+                _resume_lifecycle_rail(token)
         return False
 
 

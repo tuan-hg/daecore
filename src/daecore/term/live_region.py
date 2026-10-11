@@ -1,12 +1,13 @@
 """Live-region ownership: one animated row per stream, plus the log bridge.
 
-This module owns the live registries and the log bridge. The public facade
-only exposes rendering operations.
+This module owns the registries and log bridge. A renderer may borrow a
+flow's slot, but only the flow's final cleanup releases that ownership.
 """
 from __future__ import annotations
 
 import logging
 import sys
+from contextlib import suppress
 
 # One live region (spinner, bar, phase row, or lifecycle rail) per stream.
 # Lifecycle rails also register here so ordinary term output can suspend and
@@ -19,48 +20,68 @@ _ACTIVE_LIFECYCLE_RAILS: dict[int, object] = {}
 _LIVE_RENDERERS: dict[int, object] = {}
 
 
-def _active_live_renderer(stream):
-    """Find the live renderer without redirecting captured stdout or stderr."""
-    renderer = _LIVE_RENDERERS.get(id(stream))
-    if renderer is not None:
-        return renderer
+def _start_renderer(stream, renderer, label: str, **fields):
+    """Publish only a fully started renderer; roll back even interrupted entry."""
+    try:
+        renderer.start()
+        task_id = renderer.add_task(label, **fields)
+    except BaseException:
+        # Preserve the startup exception even if clearing its partial row fails.
+        with suppress(BaseException):
+            _stop_renderer(stream, renderer)
+        raise
+    _LIVE_RENDERERS[id(stream)] = renderer
+    return renderer, task_id
+
+
+def _stop_renderer(stream, renderer) -> None:
+    """Retire a row without releasing its owner's slot or logging guard."""
+    try:
+        renderer.stop()
+    except BaseException as exc:
+        # Rich can fail before installing its render hook, or while clearing
+        # the row, and then skip cursor restoration in its own stop().
+        with suppress(BaseException):
+            renderer.console.show_cursor(True)
+        if not isinstance(exc, Exception):
+            raise
+    finally:
+        if _LIVE_RENDERERS.get(id(stream)) is renderer:
+            _LIVE_RENDERERS.pop(id(stream))
+
+
+def _shared_terminal_stream(stream):
     if stream is not sys.stdout and stream is not sys.stderr:
         return None
     other = sys.stderr if stream is sys.stdout else sys.stdout
     try:
-        if stream.isatty() and other.isatty():
-            return _LIVE_RENDERERS.get(id(other))
+        return other if stream.isatty() and other.isatty() else None
     except Exception:  # noqa: BLE001 - unknown streams cannot share a live cursor
-        pass
-    return None
+        return None
+
+
+def _active_live_renderer(stream):
+    """Find the renderer on this stream or the shared stdout/stderr terminal."""
+    return _LIVE_RENDERERS.get(id(stream)) or _LIVE_RENDERERS.get(id(_shared_terminal_stream(stream)))
 
 
 def _active_lifecycle_rail(stream):
-    """Return the rail that owns ``stream`` or its shared foreground TTY."""
-    rail = _ACTIVE_LIFECYCLE_RAILS.get(id(stream))
-    if rail is None:
-        try:
-            shares_foreground_terminal = bool(stream.isatty())
-        except Exception:  # noqa: BLE001 - unknown streams cannot share a live cursor
-            shares_foreground_terminal = False
-        if shares_foreground_terminal:
-            candidates = [
-                candidate
-                for candidate in _ACTIVE_LIFECYCLE_RAILS.values()
-                if candidate._tty and not candidate._finished
-            ]
-            if len(candidates) == 1:
-                # stdout and stderr are distinct Python objects but normally
-                # address the same foreground console cursor.
-                rail = candidates[0]
-    return rail
+    """Independent streams never borrow a rail just because they are terminals."""
+    return (_ACTIVE_LIFECYCLE_RAILS.get(id(stream))
+            or _ACTIVE_LIFECYCLE_RAILS.get(id(_shared_terminal_stream(stream))))
 
 
 def _suspend_lifecycle_rail(stream):
     rail = _active_lifecycle_rail(stream)
     was_suspended = bool(rail is not None and rail._suspended)
     if rail is not None:
-        rail._suspend_for_output()
+        try:
+            rail._suspend_for_output()
+        except BaseException:
+            if not was_suspended:
+                with suppress(BaseException):
+                    rail._reclaim_live_region()
+            raise
     return rail, bool(rail is not None and rail._suspended and not was_suspended)
 
 
@@ -160,11 +181,12 @@ def _attach_log_bridge() -> None:
 
 def _detach_log_bridge() -> None:
     global _LOG_BRIDGE
-
     if _LOG_BRIDGE is not None:
-        _LOG_BRIDGE.flush_summaries()
-        logging.getLogger().removeHandler(_LOG_BRIDGE)
-        _LOG_BRIDGE = None
+        bridge, _LOG_BRIDGE = _LOG_BRIDGE, None
+        try:
+            bridge.flush_summaries()
+        finally:
+            logging.getLogger().removeHandler(bridge)
 
 
 def _acquire_live(stream) -> bool:

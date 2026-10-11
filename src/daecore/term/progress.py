@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import sys
 import time
+from contextlib import suppress
 
 from daecore.term.capabilities import _resolve, glyph, style, term_width, use_color, use_unicode
 from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
 from daecore.term.live_region import (
+    _LIVE_RENDERERS,
     _acquire_live,
     _active_lifecycle_rail,
     _release_live,
-    _resume_lifecycle_rail,
-    _suspend_lifecycle_rail,
+    _start_renderer,
+    _stop_renderer,
 )
 from daecore.term.rendering import (
     _ANSI_RE,
@@ -49,9 +51,8 @@ class _Task:
         self._s = _resolve(stream)
         self._t0 = 0.0
         self._done = False
-        self._animate = use_color(self._s)  # a color-capable TTY drives animation
+        self._animate = use_color(self._s)
         self._rich = None
-        self._rail_token = (None, False)
         self._rail = None
         self._note = ''
 
@@ -61,13 +62,13 @@ class _Task:
         if self._rail is not None:
             self._rail._begin_activity(self.label)
             return self
-        self._rail_token = _suspend_lifecycle_rail(self._s)
         if self._animate and _acquire_live(self._s):
             try:
                 self._rich = _start_state_line(self._s, label=self.label)
-            except Exception:  # noqa: BLE001 — a broken spinner must never break the work
+            except BaseException as exc:
                 _release_live(self._s)
-                self._rich = None
+                if not isinstance(exc, Exception):
+                    raise
         if self._rich is None:
             _emit_text(self._s, f'  {self.label} {glyph("…", self._s)}\n')
         return self
@@ -95,22 +96,16 @@ class _Task:
         if self._rich is not None:
             rp, _ = self._rich
             try:
-                rp.stop()  # transient=True clears the spinner line in place
-            except Exception:  # noqa: BLE001 — teardown hiccups must not eat the result line
-                pass
+                _stop_renderer(self._s, rp)
             finally:
                 _release_live(self._s)
                 self._rich = None
-        try:
-            step('skip' if interrupted else status, self.label, detail=(
-                      detail or 'cancelled' if interrupted else detail
-                  ),
-                  elapsed=(elapsed if status != 'skip' else None), stream=self._s)
-            if interrupted:
-                _mark_interrupt_receipt()
-        finally:
-            _resume_lifecycle_rail(self._rail_token)
-            self._rail_token = (None, False)
+        step('skip' if interrupted else status, self.label, detail=(
+                  detail or 'cancelled' if interrupted else detail
+              ),
+              elapsed=(elapsed if status != 'skip' else None), stream=self._s)
+        if interrupted:
+            _mark_interrupt_receipt()
 
     def set_note(self, text: str) -> None:
         """Update transient activity detail without creating another line."""
@@ -135,10 +130,14 @@ class _Task:
         interrupted = (
             isinstance(exc_type, type) and issubclass(exc_type, KeyboardInterrupt)
         )
-        self.stop(
-            'interrupted' if interrupted else 'fail' if exc_type else 'ok',
-            detail='failed' if exc_type is not None and not interrupted else None,
-        )
+        try:
+            self.stop(
+                'interrupted' if interrupted else 'fail' if exc_type else 'ok',
+                detail='failed' if exc_type is not None and not interrupted else None,
+            )
+        except Exception:  # noqa: BLE001 - closing output must preserve an existing work failure
+            if exc_type is None:
+                raise
 
 
 def task(label: str, *, stream=None) -> _Task:
@@ -204,25 +203,38 @@ class _Phase:
             try:
                 self._rich = _start_state_line(s, label=self.label)
                 self._mode = 'spinner'
-            except Exception:  # noqa: BLE001 — a broken spinner must never break the work
+            except BaseException as exc:
                 _release_live(s)
-                self._rich = None
+                if not isinstance(exc, Exception):
+                    raise
         if self._mode == 'plain':
             _emit_text(s, f'  {self.label} {glyph("…", s)}\n')
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
+        try:
+            return self._finish(exc_type, exc)
+        except Exception:  # noqa: BLE001 - closing output must preserve an existing work failure
+            if exc_type is None:
+                raise
+            return False
+
+    def _finish(self, exc_type, exc) -> bool:
         o, s = self._o, self._o._s
         elapsed = _fmt_secs(time.monotonic() - self._t0)
         if self._rich is not None:
             rp, _ = self._rich
             try:
-                rp.stop()  # transient=True clears the spinner line in place
-            except Exception:  # noqa: BLE001 — teardown hiccups must not eat the result
-                pass
+                _stop_renderer(s, rp)
             finally:
                 _release_live(s)
                 self._rich = None
+        interrupted = isinstance(exc_type, type) and issubclass(exc_type, KeyboardInterrupt)
+        if interrupted and self._failed is None:
+            o._clear_live()
+            step('skip', self.label, detail='cancelled', elapsed=elapsed, stream=s)
+            _mark_interrupt_receipt()
+            return False
         if exc_type is not None and self._failed is None:
             msg = str(exc) if exc is not None else ''
             reason = f'{exc_type.__name__}: {msg}' if msg else exc_type.__name__
@@ -275,9 +287,10 @@ class _PhaseStream:
                 return
             try:
                 self._live = _start_state_line(self._s)
-            except Exception:  # noqa: BLE001 - rendering must never break the work
+            except BaseException as exc:
                 _release_live(self._s)
-                self._live = None
+                if not isinstance(exc, Exception):
+                    raise
                 self._animate = False
                 return
         rp, tid = self._live
@@ -292,9 +305,7 @@ class _PhaseStream:
             return
         rp, _ = self._live
         try:
-            rp.stop()  # transient=True clears the row in place
-        except Exception:  # noqa: BLE001 — teardown must not eat what follows
-            pass
+            _stop_renderer(self._s, rp)
         finally:
             _release_live(self._s)
             self._live = None
@@ -342,8 +353,8 @@ def _bar(done: int, total: int, width: int, *, stream=None) -> str:
     """A proportional bar of visible width ``width``.
 
     Capable UTF-8 terminals get statusline-style cells — accent-tinted ``▮``
-    fill, dim ``▯`` remainder. Everything else (legacy code page, pipe,
-    captured stream) degrades to ``[####....]`` with no color, so the width
+    fill, dim ``▯`` remainder. Legacy encodings use ``[####....]``;
+    pipes and NO_COLOR omit color while retaining supported glyphs, so the width
     is stable and nothing leaks escape codes."""
     frac = max(0.0, min(1.0, (done / total) if total > 0 else 0.0))
     if use_unicode(stream):
@@ -440,12 +451,7 @@ def _start_rich_bar(
         redirect_stdout=False,
         redirect_stderr=False,
     )
-    rp.start()
-    task_id = rp.add_task(label, total=total, note='', eta='')
-    from daecore.term.live_region import _LIVE_RENDERERS
-
-    _LIVE_RENDERERS[id(stream)] = rp
-    return rp, task_id
+    return _start_renderer(stream, rp, label, total=total, note='', eta='')
 
 
 class Progress:
@@ -536,7 +542,6 @@ class Progress:
             self._tty = False
         self._color_tty = self._tty and use_color(self.stream) and use_unicode(self.stream)
         self._rich = None
-        self._rail_token = (None, False)
         self._rail = None
         self._borrowed_live = False
 
@@ -691,20 +696,27 @@ class Progress:
         per console), this instance drops to sparse milestone lines — static
         output that cannot fight the active region's repaints.
         """
-        if self._rich is not None or self._closed:
+        if self._closed:
             return
-        if self._rail is not None:
-            if not self._rail._lend_live_region():
-                return
-            self._borrowed_live = True
-        elif not _acquire_live(self.stream):
+        restarting = self._rich is not None
+        if restarting:
+            renderer, _ = self._rich
+            if renderer.live.is_started or _LIVE_RENDERERS.get(id(self.stream)) is renderer:
+                return  # a registered stopped row is deliberately paused
+            self._rich = None  # failed resume retired this renderer; retain the owned slot
+        if not restarting and self._rail is None and not _acquire_live(self.stream):
             self._color_tty = False
             self._tty = False
             return
         # A borrowed rail row keeps the group's connector, and the cells it
         # costs come out of the bar so the row still fits one physical line.
-        prefix = glyph('│', self.stream) if self._borrowed_live else ''
         try:
+            if self._rail is not None:
+                self._borrowed_live = True
+                if not self._rail._lend_live_region():
+                    self._borrowed_live = False
+                    return
+            prefix = glyph('│', self.stream) if self._borrowed_live else ''
             rich_options = {'prefix': prefix}
             if self.gradient is not None:
                 rich_options['gradient'] = self.gradient
@@ -715,13 +727,17 @@ class Progress:
                 max(6, self.width - 2) if prefix else self.width,
                 **rich_options,
             )
-        except Exception:  # noqa: BLE001 — a broken bar must never break the work
+        except BaseException as exc:
             if self._borrowed_live:
-                self._rail._reclaim_live_region()
                 self._borrowed_live = False
+                # A second repaint failure must not replace the startup error.
+                with suppress(BaseException):
+                    self._rail._reclaim_live_region()
             else:
                 _release_live(self.stream)
             self._rich = None
+            if not isinstance(exc, Exception):
+                raise
             if self._rail is None:
                 self._color_tty = False
                 self._tty = False
@@ -818,38 +834,33 @@ class Progress:
             )
 
     def close(self, status: str = 'ok') -> None:
-        if self._closed or self.total <= 0:
-            self._closed = True
-            if self._rail is not None:
-                rail = self._rail
-                self._rail = None
-                rail._end_activity()
-                if self._borrowed_live:
-                    rail._reclaim_live_region()
-                    self._borrowed_live = False
-            _resume_lifecycle_rail(self._rail_token)
-            self._rail_token = (None, False)
+        if self._closed:
             return
         self._closed = True
-        if self._rich is not None:
-            rp, _ = self._rich
-            try:
-                rp.stop()  # transient=True clears the bar line in place
-            except Exception:  # noqa: BLE001 — teardown must not eat the result line
-                pass
-            finally:
-                if self._rail is None:
-                    _release_live(self.stream)
+        rail = self._rail
+        try:
+            if self._rich is not None:
+                rp, _ = self._rich
                 self._rich = None
+                try:
+                    _stop_renderer(self.stream, rp)
+                finally:
+                    if rail is None:
+                        _release_live(self.stream)
+        finally:
+            if rail is not None:
+                self._rail = None
+                try:
+                    rail._end_activity()
+                finally:
+                    if self._borrowed_live:
+                        self._borrowed_live = False
+                        rail._reclaim_live_region()
+        if self.total <= 0:
+            return
         elapsed = _fmt_secs(time.monotonic() - self._start)
         interrupted = status in {'cancel', 'cancelled', 'interrupted'}
-        if self._rail is not None:
-            rail = self._rail
-            self._rail = None
-            rail._end_activity()
-            if self._borrowed_live:
-                rail._reclaim_live_region()
-                self._borrowed_live = False
+        if rail is not None:
             if status != 'ok' and not interrupted:
                 step(
                     status,
@@ -859,37 +870,32 @@ class Progress:
                     stream=self.stream,
                 )
             return
-        try:
-            if self._tty:
-                if not self._color_tty and self._last_line_len:
-                    self.stream.write('\r' + (' ' * self._last_line_len) + '\r')
-                    self.stream.flush()
-                step('skip' if interrupted else status, self.label.strip(),
-                      detail=(
-                          'cancelled' if interrupted
-                          else 'failed' if status == 'fail'
-                          else None
-                      ),
-                      elapsed=elapsed, stream=self.stream)
-                if interrupted:
-                    _mark_interrupt_receipt()
-            else:
-                state = (
-                    'cancelled' if interrupted
-                    else 'failed' if status == 'fail'
-                    else f'{self._done}/{self.total}'
-                )
-                _emit_text(self.stream, f'{self.label}: {state} in {elapsed}\n')
-        finally:
-            _resume_lifecycle_rail(self._rail_token)
-            self._rail_token = (None, False)
+        if self._tty:
+            if not self._color_tty and self._last_line_len:
+                self.stream.write('\r' + (' ' * self._last_line_len) + '\r')
+                self.stream.flush()
+            step('skip' if interrupted else status, self.label.strip(),
+                  detail=(
+                      'cancelled' if interrupted
+                      else 'failed' if status == 'fail'
+                      else None
+                  ),
+                  elapsed=elapsed, stream=self.stream)
+            if interrupted:
+                _mark_interrupt_receipt()
+        else:
+            state = (
+                'cancelled' if interrupted
+                else 'failed' if status == 'fail'
+                else f'{self._done}/{self.total}'
+            )
+            _emit_text(self.stream, f'{self.label}: {state} in {elapsed}\n')
 
     def __enter__(self) -> Progress:
         self._rail = _active_lifecycle_rail(self.stream)
         if self._rail is not None:
             self._rail._begin_activity(self.label.strip())
             return self
-        self._rail_token = _suspend_lifecycle_rail(self.stream)
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -898,4 +904,8 @@ class Progress:
         interrupted = (
             isinstance(exc_type, type) and issubclass(exc_type, KeyboardInterrupt)
         )
-        self.close('interrupted' if interrupted else 'fail' if exc_type else 'ok')
+        try:
+            self.close('interrupted' if interrupted else 'fail' if exc_type else 'ok')
+        except Exception:  # noqa: BLE001 - closing output must preserve an existing work failure
+            if exc_type is None:
+                raise

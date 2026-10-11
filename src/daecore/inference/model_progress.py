@@ -126,16 +126,20 @@ def model_preparation_observer(config):
                 # Under the note lock: the bounded join can return with the
                 # ticker still mid-walk, and its next note must not repaint
                 # a finalized row.
-                with note_lock:
-                    if isinstance(failure, KeyboardInterrupt):
-                        task.stop('interrupted')
-                    elif failure is not None or outcome is None:
-                        task.stop('fail', detail='preparation did not complete')
-                    elif outcome.state == PREPARE_READY:
-                        task.stop(detail=detail)
-                    elif outcome.state == PREPARE_DEGRADED:
-                        task.stop('warn', detail=outcome.detail)
-                    else:
-                        task.stop('fail', detail=outcome.detail)
+                try:
+                    with note_lock:
+                        if isinstance(failure, KeyboardInterrupt):
+                            task.stop('interrupted')
+                        elif failure is not None or outcome is None:
+                            task.stop('fail', detail='preparation did not complete')
+                        elif outcome.state == PREPARE_READY:
+                            task.stop(detail=detail)
+                        elif outcome.state == PREPARE_DEGRADED:
+                            task.stop('warn', detail=outcome.detail)
+                        else:
+                            task.stop('fail', detail=outcome.detail)
+                except Exception:  # noqa: BLE001 - final display failure must not replace preparation failure
+                    if failure is None:
+                        raise
 
     return observe
