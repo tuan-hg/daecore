@@ -13,6 +13,7 @@ import io
 import os
 import sys
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
@@ -58,35 +59,35 @@ def test_rich_imports_are_confined_to_terminal_facade():
     assert violations == []
 
 
-def test_rich_live_renderers_never_replace_process_stdio():
-    """Daecore coordinates live output; Rich must not proxy global streams."""
-    package_root = SRC / 'daecore' / 'term'
-    live_calls: list[str] = []
-    violations: list[str] = []
-    for path in package_root.rglob('*.py'):
-        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if isinstance(node.func, ast.Name):
-                constructor = node.func.id
-            else:
-                continue
-            if constructor not in {'_RichProgress', 'Live'}:
-                continue
-            location = f'{path.relative_to(package_root)}:{node.lineno}'
-            live_calls.append(location)
-            values = {keyword.arg: keyword.value for keyword in node.keywords}
-            for option in ('redirect_stdout', 'redirect_stderr'):
-                value = values.get(option)
-                if not (
-                    isinstance(value, ast.Constant)
-                    and value.value is False
-                ):
-                    violations.append(f'{location}:{option}')
+@pytest.mark.parametrize('kind', ['task', 'phase', 'verbose-phase', 'bar', 'lifecycle', 'child'])
+def test_rich_live_renderers_never_replace_process_stdio(monkeypatch, kind):
+    """Exercise each live route: renaming its constructor must not evade this guard."""
+    from daecore.term import live_region
+    from tests.term.streams import ColorTTY
 
-    assert live_calls, 'the guard is vacuous because no live renderer remains'
-    assert violations == []
+    monkeypatch.setenv('FORCE_COLOR', '1')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    out, err = ColorTTY(), ColorTTY()
+    monkeypatch.setattr(sys, 'stdout', out)
+    monkeypatch.setattr(sys, 'stderr', err)
+    with ExitStack() as stack:
+        if kind == 'task':
+            stack.enter_context(term.task('Working', stream=err))
+        elif kind in {'phase', 'verbose-phase'}:
+            phases = stack.enter_context(term.phases(stream=err, verbose=kind == 'verbose-phase'))
+            stack.enter_context(phases.phase('Working'))
+        elif kind == 'bar':
+            bar = stack.enter_context(term.Progress('Working', 10, stream=err))
+            bar.update(1)
+        else:
+            flow = stack.enter_context(term.lifecycle('Operation', stream=err) if kind == 'lifecycle'
+                                       else term.child_flow(stream=err))
+            flow.stage('apply', 'Working')
+        assert live_region._LIVE_RENDERERS[id(err)].live.is_started
+        assert sys.stdout is out
+        assert sys.stderr is err
+    assert sys.stdout is out
+    assert sys.stderr is err
 
 
 class _ColorTTY(io.StringIO):
@@ -199,7 +200,7 @@ class PanelTests(unittest.TestCase):
 
     def test_width_clamp_no_line_overflows(self):
         with mock.patch.dict(os.environ, {'COLUMNS': '30', 'NO_COLOR': '1'}, clear=False):
-            s = _Plain()
+            s = _ColorTTY()
             term.panel(
                 'title',
                 [('a-very-long-label-name',

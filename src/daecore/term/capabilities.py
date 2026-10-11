@@ -2,17 +2,34 @@
 
 Every rendering decision starts here. Verdicts are made per stream at call
 time (`use_color`/`use_unicode`/`term_width`), never by Rich; the plain tier
-renders through stdlib string composition so captured and legacy streams get
-ASCII with no escape codes.
+renders through stdlib string composition. Legacy encodings use ASCII; UTF-8
+streams keep Unicode independently of whether color is enabled.
 """
 from __future__ import annotations
 
 import os
 import sys
+import time
 
 _TRUTHY = {'1', 'true', 'yes', 'on'}
 
-# Single-width ASCII stand-ins so a downgrade never shifts column alignment.
+
+class LiveWidth:
+    """Share the bounded width policy across Rich and plain live rows."""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+        self._width = term_width(stream)
+        self._next_probe = time.monotonic() + 0.25
+
+    def read(self) -> int:
+        now = time.monotonic()
+        if now >= self._next_probe:
+            self._width = term_width(self._stream)
+            self._next_probe = now + 0.25
+        return self._width
+
+# ASCII stand-ins for streams which cannot encode the Unicode vocabulary.
 _ASCII = {
     '✓': '+', '✗': 'x', '‒': '-', '◆': '*', '✔': '*', '·': '-', '→': '->',
     '…': '...', '▲': '!', '⟳': '~', '⌛': '~', '—': '--', '▍': '|', '○': 'O',

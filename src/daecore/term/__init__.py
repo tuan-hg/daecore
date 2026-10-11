@@ -19,7 +19,6 @@ from daecore.term.capabilities import (  # noqa: F401
     use_unicode,
 )
 from daecore.term.lifecycle import (  # noqa: F401
-    _LIVE_ROW_CHROME,
     ChildFlow,
     LifecycleRail,
     _consume_interrupt_receipt,

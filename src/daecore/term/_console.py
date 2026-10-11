@@ -12,10 +12,10 @@ and hook stdout free of the import tax (pinned by test).
 """
 from __future__ import annotations
 
-from .capabilities import term_width, use_color, use_unicode
+from .capabilities import LiveWidth, term_width, use_color, use_unicode
 
 
-def console_for(stream, *, width: int | None = None):
+def console_for(stream, *, width: int | None = None, height: int | None = None):
     """A Rich Console bound to ``stream``, obeying the detected capability verdicts."""
     from rich.console import Console
 
@@ -26,6 +26,7 @@ def console_for(stream, *, width: int | None = None):
         force_terminal=color,
         no_color=not color,
         width=console_width,
+        height=height,
         highlight=False,   # data safety: never auto-colorize numbers/paths
         markup=False,      # '[...]' in labels/paths must never be eaten
         emoji=False,
@@ -35,4 +36,27 @@ def console_for(stream, *, width: int | None = None):
     )
 
 
-__all__ = ['console_for']
+def progress_for(stream, *columns, **options):
+    """Resize live rows with at most four width probes per second.
+
+    The final column stays unused to avoid Windows terminal auto-wrap.
+    Capability detection stays here; static and piped rendering are unchanged.
+    """
+    from rich.progress import Progress
+
+    width = LiveWidth(stream)
+    # Rich probes the OS if either dimension is absent, even for .width reads.
+    console = console_for(stream, width=width.read() - 1, height=1)
+
+    class ResponsiveProgress(Progress):
+        def get_renderable(self):
+            console.width = max(1, width.read() - 1)
+            return super().get_renderable()
+
+    return ResponsiveProgress(
+        *columns, console=console, transient=True,
+        redirect_stdout=False, redirect_stderr=False, **options,
+    )
+
+
+__all__ = ['console_for', 'progress_for']

@@ -11,7 +11,7 @@ import sys
 import time
 from contextlib import suppress
 
-from daecore.term.capabilities import _resolve, glyph, style, term_width, use_color, use_unicode
+from daecore.term.capabilities import LiveWidth, _resolve, glyph, style, use_color, use_unicode
 from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
 from daecore.term.live_region import (
     _LIVE_RENDERERS,
@@ -22,11 +22,11 @@ from daecore.term.live_region import (
     _stop_renderer,
 )
 from daecore.term.rendering import (
-    _ANSI_RE,
     _emit_text,
     _fmt_eta_coarse,
     _fmt_secs,
     _truncate,
+    _visible_len,
     fix_hint,
     step,
 )
@@ -51,7 +51,7 @@ class _Task:
         self._s = _resolve(stream)
         self._t0 = 0.0
         self._done = False
-        self._animate = use_color(self._s)
+        self._animate = use_color(self._s) and use_unicode(self._s)
         self._rich = None
         self._rail = None
         self._note = ''
@@ -274,7 +274,7 @@ class _PhaseStream:
     def __init__(self, *, stream=None, verbose: bool = False) -> None:
         self._s = _resolve(stream)
         self._verbose = verbose
-        self._animate = use_color(self._s)
+        self._animate = use_color(self._s) and use_unicode(self._s)
         self._live = None  # the shared morphing row: (progress, task_id)
 
     def _set_state(self, label: str) -> None:
@@ -383,11 +383,10 @@ def _start_rich_bar(
     joined to the group instead of floating at column 0. Returns ``(progress,
     task_id)``; the caller feeds real progress via ``update``.
     """
-    from rich.progress import Progress as _RichProgress
     from rich.progress import ProgressColumn
     from rich.text import Text
 
-    from ._console import console_for
+    from ._console import progress_for
 
     class _Prefix(ProgressColumn):
         def render(self, task):
@@ -438,18 +437,15 @@ def _start_rich_bar(
             cells.append(_BAR_EMPTY * (width - whole), style='dim')
             return cells
 
-    rp = _RichProgress(
+    rp = progress_for(
+        stream,
         *((_Prefix(),) if prefix else ()),
         _Desc(),
         _Cells(),
         _Pct(),
         _CoarseEta(),
         _Note(),
-        console=console_for(stream),
-        transient=True,
         auto_refresh=False,
-        redirect_stdout=False,
-        redirect_stderr=False,
     )
     return _start_renderer(stream, rp, label, total=total, note='', eta='')
 
@@ -496,8 +492,9 @@ class Progress:
         # Fit the bar to the terminal so the whole line (label+bar+pct+eta)
         # never wraps on a narrow terminal — a wrapped bar reads as broken. Floor
         # at 6 cells so it stays a recognizable bar; never widen past the request.
-        self.width = max(
-            6, min(width, term_width(self.stream) - (len(self.label) + 20)))
+        self._width = LiveWidth(self.stream)
+        self._requested_width = width
+        self.width = max(6, min(width, self._width.read() - (_visible_len(self.label) + 20)))
         self.milestone_pct = max(1, int(milestone_pct))
         self.min_interval = min_interval
         self.eta_min_elapsed = max(0.0, float(eta_min_elapsed))
@@ -520,7 +517,7 @@ class Progress:
         self._last_render = 0.0
         self._next_milestone = self.milestone_pct
         self._last_line_len = 0
-        self._last_frame_key: tuple[int, str] | None = None
+        self._last_frame_key: tuple[int, str, str, int] | None = None
         self._done = 0
         self._eta_last_done = 0
         self._eta_updates = 0
@@ -671,8 +668,17 @@ class Progress:
 
     def _render_line(self, pct: int, eta: str) -> str:
         """Static (plain-TTY) frame: ``label  ▕bar▏  62%  ~2 min`` (no spinner)."""
-        bar = _bar(self._done, self.total, self.width, stream=self.stream)
-        parts = [self.label, bar, f'{pct:3d}%']
+        columns = self._width.read() - 1
+        cells = max(6, min(self._requested_width, columns + 1 - (_visible_len(self.label) + 20)))
+        bar = _bar(self._done, self.total, cells, stream=self.stream)
+        label_width = columns - _visible_len(bar) - 8
+        # The percentage always fits; optional ETA and notes use remaining room.
+        if eta and _visible_len(self.label) + len(eta) + 2 > label_width:
+            eta = ''
+        if eta:
+            label_width -= len(eta) + 2
+        label = _truncate(self.label, label_width, ell=glyph('…', self.stream))
+        parts = [label, bar, f'{pct:3d}%']
         if eta:
             parts.append(eta)
         return self._with_note('  '.join(parts))
@@ -684,10 +690,11 @@ class Progress:
         room — a missing note beats a broken-looking bar."""
         if not self._note:
             return line
-        avail = term_width(self.stream) - len(_ANSI_RE.sub('', line)) - 2
+        avail = self._width.read() - 1 - _visible_len(line) - 2
         if avail < 4:
             return line
-        return line + '  ' + style(_truncate(self._note, avail), 'yellow', stream=self.stream)
+        note = _truncate(self._note, avail, ell=glyph('…', self.stream))
+        return line + '  ' + style(note, 'yellow', stream=self.stream)
 
     def _ensure_rich(self) -> None:
         """Start the transient Rich bar once; degrade on a contended stream.
@@ -808,7 +815,8 @@ class Progress:
             # static tiers below on this and every later update.
         pct = self._done * 100 // self.total
         if self._tty:
-            frame_key = (pct, eta)
+            columns = self._width.read()
+            frame_key = (pct, eta, self._note, columns)
             is_final = self._done == self.total
             if (
                 not is_final
@@ -821,8 +829,8 @@ class Progress:
             self._last_render = now
             self._last_frame_key = frame_key
             line = self._render_line(pct, eta)
-            visible = len(_ANSI_RE.sub('', line))
-            pad = ' ' * max(0, self._last_line_len - visible)
+            visible = _visible_len(line)
+            pad = ' ' * max(0, min(self._last_line_len, columns - 1) - visible)
             self._last_line_len = visible
             self.stream.write(f'\r{line}{pad}')
             self.stream.flush()
@@ -872,7 +880,8 @@ class Progress:
             return
         if self._tty:
             if not self._color_tty and self._last_line_len:
-                self.stream.write('\r' + (' ' * self._last_line_len) + '\r')
+                clear_width = min(self._last_line_len, self._width.read() - 1)
+                self.stream.write('\r' + (' ' * clear_width) + '\r')
                 self.stream.flush()
             step('skip' if interrupted else status, self.label.strip(),
                   detail=(

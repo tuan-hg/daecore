@@ -32,15 +32,17 @@ DETAIL = 'side-by-side install + atomic current-pointer flip'
 class LiveRowWidthTests(unittest.TestCase):
 
     def test_child_without_animation_uses_the_live_safe_output_boundary(self):
-        import importlib
-
-        lifecycle = importlib.import_module('daecore.term.lifecycle')
-        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}), \
-             mock.patch.object(lifecycle, '_emit_text', wraps=lifecycle._emit_text) as emit:
-            stream = ColorTTY()
-            with term.ChildFlow(stream=stream) as flow:
-                flow.stage('apply', 'Preparing models')
-            emit.assert_called_once_with(stream, '  Preparing models\n')
+        stream = ColorTTY()
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}):
+            with term.Progress('Outer work', 10, stream=stream) as bar:
+                bar.update(1)
+                with mock.patch.dict(os.environ, {'NO_COLOR': '1'}):
+                    with term.ChildFlow(stream=stream) as flow:
+                        flow.stage('apply', 'Preparing models')
+                bar.update(2)
+                visible = terminal_screen(stream.getvalue())
+                self.assertEqual([line for line in visible if 'Preparing models' in line],
+                                 ['  Preparing models'])
 
     def test_clipped_labels_keep_their_truncation_marker_before_loading_dots(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
@@ -54,12 +56,13 @@ class LiveRowWidthTests(unittest.TestCase):
 
     def test_spinner_frames_do_not_repeat_terminal_size_probes(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
-             mock.patch('daecore.term.lifecycle.term_width', return_value=60) as width:
+             mock.patch('daecore.term.capabilities.term_width', return_value=60) as width:
             with term.task(LABEL, stream=ColorTTY()) as task:
                 progress, task_id = task._rich
                 column = next(column for column in progress.columns if type(column).__name__ == '_Desc')
                 column.render(progress.tasks[task_id])
                 before = width.call_count
+                self.assertGreater(before, 0)
                 for _ in range(50):
                     column.render(progress.tasks[task_id])
                 self.assertEqual(width.call_count, before)
@@ -79,24 +82,14 @@ class LiveRowWidthTests(unittest.TestCase):
                         self.assertNotIn('settings....', strip_ansi(stream.getvalue()))
 
     def test_child_flow_reserves_chrome_and_returns_the_row_after_a_bar(self):
-        # Import before patching the facade: this module binds its width seam
-        # at import, so importing it under a mock would leak that width later.
-        from daecore.term import _console
-
         for width in (24, 60, 91):
             with self.subTest(width=width):
                 stream = ColorTTY()
-                with mock.patch.dict(os.environ, {'COLUMNS': str(width)}), mock.patch.object(
-                    _console, 'term_width', return_value=width,
-                ), mock.patch.dict(
-                    os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''},
+                with mock.patch.dict(
+                    os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': '', 'COLUMNS': str(width)},
                 ):
                     with term.ChildFlow(stream=stream) as flow:
                         flow.stage('apply', LABEL, detail=DETAIL)
-                        progress, task_id = flow._rich
-                        description = progress.tasks[task_id].description
-                        chrome = 5 + len(term._fmt_secs(12 * 60 + 34)) + 1
-                        self.assertLessEqual(len(description) + chrome, width)
                         with term.Progress('Embedding', 100, stream=stream) as bar:
                             bar.update(40)
                             self.assertIsNotNone(bar._rich)
@@ -111,27 +104,6 @@ class LiveRowWidthTests(unittest.TestCase):
             with term.lifecycle('update', stream=s) as rail:
                 rail.stage('apply', LABEL, detail=DETAIL)
         return terminal_screen(s.getvalue())
-
-    def test_description_reserves_the_rows_own_chrome(self):
-        """The budget must leave room for prefix, spinner, spaces and clock.
-
-        The expectation is DERIVED from the row's parts, never read back from
-        the reservation constant — asserting against the constant would pass
-        for any value of it, including the one this test exists to reject.
-        """
-        # `│` + sep + spinner + sep + <description> + sep + clock, and the
-        # console deliberately leaves the terminal's final cell unused.
-        chrome = 1 + 1 + 1 + 1 + 1 + len(term._fmt_secs(12 * 60 + 34)) + 1
-        for width in (24, 25, 60, 80, 91, 100, 120):
-            with self.subTest(width=width):
-                with mock.patch.dict(os.environ, {'COLUMNS': str(width)}):
-                    rail = term.lifecycle('update', stream=ColorTTY())
-                    rail._active = ('apply', LABEL, DETAIL)
-                    body = rail._display_text()
-                self.assertLessEqual(
-                    len(body) + chrome, width,
-                    f'description overruns the row at width={width}',
-                )
 
     def test_rendered_row_never_exceeds_the_terminal_width(self):
         """End to end: no emitted line may exceed the real column count."""
@@ -154,14 +126,6 @@ class LiveRowWidthTests(unittest.TestCase):
             len(spinner_rows), 1,
             f'live row repainted onto new lines: {spinner_rows}',
         )
-
-    def test_chrome_reservation_covers_the_widest_clock(self):
-        """`_fmt_secs` reaches "12m 34s"; the reservation must cover it."""
-        widest = term._fmt_secs(12 * 60 + 34)
-        self.assertEqual(widest, '12m 34s')
-        # prefix(1) + sep(1) + spinner(1) + sep(1) + sep(1) + clock + final cell
-        self.assertGreaterEqual(term._LIVE_ROW_CHROME, 5 + len(widest) + 1)
-
 
 if __name__ == '__main__':
     unittest.main()

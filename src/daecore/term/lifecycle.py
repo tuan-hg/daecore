@@ -83,29 +83,6 @@ def _consume_interrupt_receipt() -> bool:
     _INTERRUPT_RECEIPT.set(False)
     return rendered
 
-# Columns the live state row spends on everything EXCEPT the description, so a
-# description sized against this always fits one physical row:
-#
-#   │ ⠋ <description>... 12m 34s
-#   ^ ^ ^            ^^      ^
-#   | | |            ||      `- elapsed, up to 7 cells ("12m 34s", `_fmt_secs`)
-#   | | |            |`-------- Rich's inter-column space
-#   | | `--------------------- spinner glyph + its inter-column space
-#   | `----------------------- `│` prefix + its inter-column space
-#   `------------------------- plus the terminal's final cell, which
-#                              `_start_state_line` deliberately leaves unused
-#
-# Prefix/spinner (4) + loading dots (3) + separator (1) + clock (7)
-# + final cell (1) = 16.
-#
-# Under-reserving here is not a cosmetic rounding error. The row overflows the
-# real terminal width, the terminal soft-wraps it onto a second physical line,
-# and a one-row Live then erases only the row it believes it drew — so every
-# repaint lands on a NEW line and the spinner scrolls the screen instead of
-# animating in place.
-_LIVE_ROW_CHROME = 16
-
-
 def _start_state_line(stream, *, prefix: str = '', label: str = ''):
     """The shared morphing state row: ``⠋ <state>…  3.2s``.
 
@@ -113,15 +90,10 @@ def _start_state_line(stream, *, prefix: str = '', label: str = ''):
     clock (``t0`` task field) are updated as states change, so operations
     flow through a single terminal line instead of stacking settled lines.
     """
-    from rich.progress import Progress as _RichProgress
     from rich.progress import ProgressColumn, SpinnerColumn
     from rich.text import Text
 
-    from ._console import console_for
-
-    live_width = max(1, term_width(stream) - 1)
-    # Spinner + gaps + clock + loading dots; a rail adds its own prefix/gap.
-    label_width = max(1, live_width - 3 - 7 - 3 - (len(prefix) + 1 if prefix else 0))
+    from ._console import progress_for
 
     class _Desc(ProgressColumn):
         def __init__(self):
@@ -130,8 +102,11 @@ def _start_state_line(stream, *, prefix: str = '', label: str = ''):
             self._text = Text()
 
         def render(self, task):  # plain Text: labels may contain '[' (paths)
-            if task.description != self._description:
-                self._description = task.description
+            # Width is cached by the renderer, never probed per column/frame.
+            label_width = max(1, rp.console.width - 3 - 7 - 3 - (len(prefix) + 1 if prefix else 0))
+            key = task.description, label_width
+            if key != self._description:
+                self._description = key
                 shown = _truncate(str(task.description), label_width)
                 self._text = Text(shown + '...', overflow='ellipsis', no_wrap=True)
             return self._text
@@ -156,14 +131,7 @@ def _start_state_line(stream, *, prefix: str = '', label: str = ''):
     # Keep the state region to one physical row and leave the terminal's final
     # cell unused. Filling that cell can trigger an implicit Windows auto-wrap,
     # which turns every cursor repaint into another visible row.
-    rp = _RichProgress(
-        *columns,
-        console=console_for(stream, width=live_width),
-        transient=True,
-        refresh_per_second=10,
-        redirect_stdout=False,
-        redirect_stderr=False,
-    )
+    rp = progress_for(stream, *columns, refresh_per_second=10)
     return _start_renderer(stream, rp, label, total=None, t0=time.monotonic())
 
 
@@ -276,7 +244,7 @@ class LifecycleRail:
         body = label
         if detail:
             body += f' {glyph("—", self._s)} {detail}'
-        return _truncate(body, max(1, term_width(self._s) - _LIVE_ROW_CHROME))
+        return body
 
     def _active_line(self) -> str:
         body = self._display_text()
@@ -585,7 +553,6 @@ class ChildFlow:
             return
         label, detail = state
         description = label + (f' {glyph("—", self._s)} {detail}' if detail else '')
-        description = _truncate(description, max(1, term_width(self._s) - _LIVE_ROW_CHROME))
         if self._rich is None:
             if not self._owns_live:
                 if not _acquire_live(self._s):

@@ -313,9 +313,7 @@
  ],
  "daecore.term": [
   "_bar",
-  "_console",
   "_fmt_eta_coarse",
-  "_fmt_secs",
   "_truncate"
  ],
  "daecore.term.live_region": [

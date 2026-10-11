@@ -13,11 +13,12 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from daecore.term.capabilities import _resolve, glyph, style, term_width, use_unicode
+from daecore.term.capabilities import _resolve, glyph, style, term_width
 from daecore.term.live_region import (
     _active_lifecycle_rail,
     _resume_lifecycle_rail,
@@ -59,9 +60,16 @@ def _row_width(stream) -> int:
     return min(term_width(stream), _DESIGN_WIDTH)
 
 
+def _cell_width(char: str) -> int:
+    if unicodedata.category(char) in {'Mn', 'Me', 'Cf'}:
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in {'W', 'F'} else 1
+
+
 def _visible_len(text: str) -> int:
-    """Column count of ``text`` with SGR escape codes stripped."""
-    return len(_ANSI_RE.sub('', text))
+    """Terminal cells, excluding SGR and combining/format characters."""
+    plain = _ANSI_RE.sub('', text)
+    return len(plain) if plain.isascii() else sum(map(_cell_width, plain))
 
 
 def _flush_terminal(stream) -> None:
@@ -268,24 +276,38 @@ def _wrap_text(text: str, width: int) -> list[str]:
     Breaks on spaces; a single token longer than ``width`` (a long path/URL) is
     hard-split so it still fits the column. Always returns at least one line.
     """
-    if width <= 0 or len(text) <= width:
+    if width <= 0 or _visible_len(text) <= width:
         return [text]
     lines: list[str] = []
     cur = ''
+    cur_width = 0
     for word in text.split(' '):
-        while len(word) > width:
+        word_width = _visible_len(word)
+        if word_width > width:
             if cur:
                 lines.append(cur)
-                cur = ''
-            lines.append(word[:width])
-            word = word[width:]
+            chunk: list[str] = []
+            cells = 0
+            for char in word:
+                size = _cell_width(char)
+                if chunk and size and cells + size > width:
+                    lines.append(''.join(chunk))
+                    chunk = []
+                    cells = 0
+                chunk.append(char)
+                cells += size
+            cur, cur_width = ''.join(chunk), cells
+            continue
         if not cur:
             cur = word
-        elif len(cur) + 1 + len(word) <= width:
+            cur_width = word_width
+        elif cur_width + 1 + word_width <= width:
             cur = f'{cur} {word}'
+            cur_width += 1 + word_width
         else:
             lines.append(cur)
             cur = word
+            cur_width = word_width
     lines.append(cur)
     return lines
 
@@ -314,7 +336,7 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
     if not norm:
         return
     margin = ' ' * max(0, int(indent))
-    label_w = max(len(label) for _, label, _ in norm)
+    label_w = max(_visible_len(label) for _, label, _ in norm)
     try:
         is_tty = bool(s.isatty())
     except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
@@ -332,25 +354,22 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
     for st, label, detail in norm:
         mark_ch, codes = _STATUS.get(st, ('·', ()))
         mark = style(glyph(mark_ch, s), *codes, stream=s)
-        # A label that alone overflows a narrow terminal is clipped so the
-        # status line never soft-wraps under the glyph.
-        overflow = is_tty and len(margin) + 2 + len(label) > tw
-        lbl = _truncate(label, tw - len(margin) - 2) if overflow else label
-        if not detail:
-            out.append(f'{margin}{mark} {lbl}')
-            continue
-        if stacked:
-            # Status + label on one line; the detail wraps onto indented
-            # continuation lines below — no crushed right column.
-            out.append(f'{margin}{mark} {lbl}')
+        if not detail or stacked:
+            # Durable labels stay complete; only temporary live text may clip.
+            labels = _wrap_text(label, max(1, tw - len(margin) - 2)) if is_tty else [label]
+            out.append(f'{margin}{mark} {labels[0]}')
+            out.extend(margin + '  ' + chunk for chunk in labels[1:])
+            if not detail:
+                continue
             stack_indent = margin + '    '
-            vw = max(8, tw - len(stack_indent))
+            vw = max(1, tw - len(stack_indent))
             out.extend(
                 stack_indent + style(c, 'dim', stream=s)
                 for c in _wrap_text(detail, vw)
             )
             continue
-        head = f'{margin}{mark} {label.ljust(label_w)}  '
+        padding = ' ' * (label_w - _visible_len(label))
+        head = f'{margin}{mark} {label}{padding}  '
         value_w = max(16, tw - value_col) if is_tty else 0
         chunks = _wrap_text(detail, value_w) if value_w else [detail]
         out.append(head + style(chunks[0], 'dim', stream=s))
@@ -390,14 +409,19 @@ def summary(
 
 
 def _truncate(text: str, width: int, ell: str = '…') -> str:
-    """Clip ``text`` to ``width`` visible columns, ellipsizing if it overflows."""
+    """Clip plain text by terminal cells, retaining combining marks with their base."""
     if width <= 0:
         return ''
-    if len(text) <= width:
+    if _visible_len(text) <= width:
         return text
-    if width <= len(ell):
-        return text[:width]
-    return text[:width - len(ell)] + ell
+    suffix = ell if width > _visible_len(ell) else ''
+    budget = width - _visible_len(suffix)
+    cells = 0
+    for index, char in enumerate(text):
+        cells += _cell_width(char)
+        if cells > budget:
+            return text[:index] + suffix
+    return text
 
 
 def panel(
@@ -414,25 +438,33 @@ def panel(
     weight and dimming. Each row is ``(label, value)`` or ``(label, value,
     value_styles)``; the third element colors just that value (e.g. green
     ``ready`` / red ``down``). Labels render dim and right-align to one
-    column; values clamp to the terminal width with ``…``.
+    column. Narrow terminals wrap or stack complete fields; pipes keep full rows.
     """
     s = _resolve(stream)
-    ell = '…' if use_unicode(s) else '...'
     norm = [
         (str(r[0]), str(r[1]), tuple(r[2]) if len(r) >= 3 and r[2] else ())
         for r in rows
     ]
-    label_w = max((len(k) for k, _, _ in norm), default=0)
+    label_w = max((_visible_len(k) for k, _, _ in norm), default=0)
     tw = term_width(s)
-    t = _truncate(str(title), max(8, tw - 1), ell)
-    out = ['', style(t, *title_styles, stream=s)]
+    try:
+        is_tty = bool(s.isatty())
+    except Exception:  # noqa: BLE001 - unknown streams keep complete captured rows
+        is_tty = False
+    titles = _wrap_text(str(title), tw - 1) if is_tty else [str(title)]
+    out = ['', *(style(t, *title_styles, stream=s) for t in titles)]
     for k, v, vstyles in norm:
-        prefix = f'  {k.rjust(label_w)}  '
-        v_clipped = _truncate(v, max(0, tw - len(prefix)), ell)
-        out.append(
-            style(prefix, *label_styles, stream=s)
-            + (style(v_clipped, *vstyles, stream=s) if vstyles else v_clipped)
-        )
+        prefix = '  ' + ' ' * (label_w - _visible_len(k)) + k + '  '
+        prefix_width = _visible_len(prefix)
+        if is_tty and tw - prefix_width < 24:
+            out.extend('  ' + style(chunk, *label_styles, stream=s)
+                       for chunk in _wrap_text(k, tw - 2))
+            out.extend('    ' + style(chunk, *vstyles, stream=s)
+                       for chunk in _wrap_text(v, tw - 4))
+        else:
+            values = _wrap_text(v, tw - prefix_width) if is_tty else [v]
+            out.append(style(prefix, *label_styles, stream=s) + style(values[0], *vstyles, stream=s))
+            out.extend(' ' * prefix_width + style(chunk, *vstyles, stream=s) for chunk in values[1:])
     _emit_text(s, '\n'.join(out) + '\n')
 
 
