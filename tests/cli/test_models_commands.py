@@ -29,7 +29,7 @@ def _prepare_patches(stack, plan=None):
     from daecore.inference.model_preparation import PreparePlan
 
     stack.enter_context(patch(
-        'daecore.cli.retrieval_commands._load_config', return_value=_CONFIG,
+        'daecore.cli.commands.retrieval._load_config', return_value=_CONFIG,
     ))
     stack.enter_context(patch('daecore.storage.index.model_policy.check_model_allowed'))
     stack.enter_context(patch(
@@ -62,7 +62,7 @@ def test_prepare_probes_every_role_on_every_invocation(capsys):
     that hash-verifies can still fail to construct a session after a runtime
     change (the exact drift `update` runs this command to catch), so all
     three roles prepare on every run."""
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
         embedder, reranker, classifier = _prepare_patches(stack)
         rc = cmd_models_prepare(argparse.Namespace())
@@ -77,7 +77,7 @@ def test_prepare_probes_every_role_on_every_invocation(capsys):
 
 
 def test_embedder_failure_fails_the_run_with_the_detail_and_retry(capsys):
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
         embedder, reranker, _classifier = _prepare_patches(stack)
         embedder.side_effect = RuntimeError('network down')
@@ -92,7 +92,7 @@ def test_embedder_failure_fails_the_run_with_the_detail_and_retry(capsys):
 
 
 def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     with ExitStack() as stack:
         _embedder, reranker, classifier = _prepare_patches(stack)
@@ -109,7 +109,7 @@ def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
 
 
 def test_hard_reranker_failure_is_failure_not_degradation(capsys):
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
         _embedder, reranker, classifier = _prepare_patches(stack)
         reranker.side_effect = RuntimeError('graph refused to load')
@@ -128,7 +128,7 @@ def test_classifier_staging_failure_is_warn_and_degraded_exit(capsys):
     """A classifier that cannot stage (network/checksum) is a visible WARN and
     an honest degraded exit — never a success shape — because facet stamping
     silently degrades to deterministic mode."""
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
         _embedder, _reranker, classifier = _prepare_patches(stack)
         classifier.side_effect = RuntimeError('checksum mismatch')
@@ -142,10 +142,10 @@ def test_classifier_staging_failure_is_warn_and_degraded_exit(capsys):
 
 
 def test_release_model_mismatch_refuses_before_any_work(capsys):
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
         stack.enter_context(patch(
-            'daecore.cli.retrieval_commands._load_config', return_value=_CONFIG,
+            'daecore.cli.commands.retrieval._load_config', return_value=_CONFIG,
         ))
         stack.enter_context(patch(
             'daecore.storage.index.model_policy.check_model_allowed',
@@ -172,7 +172,7 @@ def test_models_verbs_skip_dispatch_housekeeping():
 
 
 def test_connected_mode_stays_quiet_for_the_install_rail(capsys):
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
         _prepare_patches(stack)
         rc = cmd_models_prepare(
@@ -206,7 +206,7 @@ def _plan(transfers, free=1 << 40):
 
 
 def test_prepare_discloses_missing_bundles_size_and_disk_before_transfer(capsys):
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     plan = _plan([
         ('embedder', 'org/embed', ('model.onnx',), 150 << 20, 150 << 20),
         ('classifier', 'daecore/classifier', ('model.onnx', 'tokenizer.json'),
@@ -228,7 +228,7 @@ def test_prepare_discloses_missing_bundles_size_and_disk_before_transfer(capsys)
 
 
 def test_prepare_refuses_before_transfer_when_disk_is_short(capsys):
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     plan = _plan(
         [('embedder', 'org/embed', ('model.onnx',), 150 << 20, 150 << 20)],
         free=10 << 20,
@@ -246,7 +246,7 @@ def test_prepare_refuses_before_transfer_when_disk_is_short(capsys):
 
 
 def test_prepare_reports_unknown_sizes_honestly_and_proceeds(capsys):
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     plan = _plan(
         [('embedder', 'org/embed', (), None, None)],
         free=None,
@@ -267,7 +267,7 @@ def test_prepare_mixed_unknown_size_keeps_known_totals_and_the_refusal(capsys):
     # One size-unknown role must not erase the known gigabytes or turn off
     # the disk guard: the known bytes are a lower bound, so they alone can
     # prove the shortfall.
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     plan = _plan(
         [
             ('embedder', 'org/embed', ('model.onnx',), 2 << 30, 2 << 30),
@@ -290,7 +290,7 @@ def test_prepare_mixed_unknown_size_keeps_known_totals_and_the_refusal(capsys):
 
 def test_prepare_mixed_unknown_size_with_room_proceeds(capsys):
     # Known bytes fit; the unknown remainder cannot prove a shortfall.
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     plan = _plan(
         [
             ('embedder', 'org/embed', ('model.onnx',), 150 << 20, 150 << 20),
@@ -308,7 +308,7 @@ def test_prepare_mixed_unknown_size_with_room_proceeds(capsys):
 
 
 def test_prepare_shows_no_transfer_rows_when_everything_is_verified(capsys):
-    from daecore.cli.models_commands import cmd_models_prepare
+    from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
         _prepare_patches(stack)
         rc = cmd_models_prepare(argparse.Namespace())

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from daecore.cli import core_wheels
-from daecore.cli import update_commands as update
+from daecore.cli.commands import update as update
 from tests._helpers.fingerprint_tree import NATIVE_CORE_IDENTITY, write_fingerprint_tree
 
 

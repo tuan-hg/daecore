@@ -461,7 +461,7 @@ def test_dangerous_root_refuses_ancestor_of_home(tmp_path, monkeypatch):
 def test_cmd_uninstall_foreign_home_fails_and_preserves_everything(
     tmp_path, monkeypatch, capsys,
 ):
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     foreign = tmp_path / 'foreign'
     foreign.mkdir()
     (foreign / 'novel.txt').write_text('chapters', encoding='utf-8')
@@ -485,7 +485,7 @@ def test_cmd_uninstall_foreign_home_fails_and_preserves_everything(
 def test_recovery_receipt_survives_uninstall_lifecycle(
     tmp_path, monkeypatch, capsys,
 ):
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
     from daecore.setup.uninstall import UninstallItem, UninstallReport
 
@@ -528,7 +528,7 @@ def test_cmd_uninstall_purge_refused_home_is_not_wiped(tmp_path, monkeypatch):
     # The purge extras (bundle removal, keychain, final home rmtree) must all
     # stop behind the refusal — remove_home_root would otherwise delete the
     # very directory the guard protected.
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     foreign = tmp_path / 'foreign'
     foreign.mkdir()
     (foreign / 'novel.txt').write_text('chapters', encoding='utf-8')
@@ -793,7 +793,7 @@ def test_adopt_null_count_omits_number(tmp_path, monkeypatch, capsys):
 # --------------------------------------------------------------------------
 
 def test_cmd_uninstall_default_reduces_and_writes_manifest(tmp_path, monkeypatch, capsys):
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
@@ -831,7 +831,7 @@ def test_cmd_uninstall_precommit_failure_leaves_prepared_staging_for_rollback(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     from daecore.daemon import uninstall_transaction
 
     home = _make_home(tmp_path)
@@ -862,7 +862,7 @@ def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     from daecore.daemon import activation, uninstall_transaction
 
     home = _make_home(tmp_path)
@@ -905,7 +905,7 @@ def test_cmd_uninstall_interactive_yes_and_flag_yes_apply_equivalent_plan(
 ):
     """Ordinary ``--yes`` answers only the same frozen binary plan question."""
     from daecore import approval
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
 
     roots = {
         'interactive': tmp_path / 'interactive',
@@ -983,7 +983,7 @@ def test_cmd_uninstall_interactive_yes_and_flag_yes_apply_equivalent_plan(
 
 
 def test_cmd_uninstall_purge_removes_bundle_and_keychain(tmp_path, monkeypatch):
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
@@ -1008,7 +1008,7 @@ def test_cmd_uninstall_purge_removes_bundle_and_keychain(tmp_path, monkeypatch):
 def test_cmd_uninstall_purge_linked_store_residue_keeps_keys_and_recovers(
     tmp_path, monkeypatch,
 ):
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     from daecore.daemon.uninstall_transaction import (
         RecoveryStatus,
         read_uninstall_transaction,
@@ -1059,7 +1059,7 @@ def test_cmd_uninstall_purge_linked_store_residue_keeps_keys_and_recovers(
 def test_purge_payload_failure_never_deletes_key_material(
     tmp_path, monkeypatch,
 ):
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     from daecore.setup.uninstall import UninstallItem, UninstallReport
 
     home = _make_home(tmp_path)
@@ -1097,7 +1097,7 @@ def test_purge_preflight_checks_credentials_only_when_the_plan_uses_them(
     tmp_path, monkeypatch, capsys,
 ):
     import daecore.security.key_material as key_material
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
 
     home = _make_home(tmp_path)
     home_id = 'a' * 32
@@ -1133,7 +1133,7 @@ def test_cmd_uninstall_purge_corrupt_home_identity_refuses_before_mutation(
     capsys,
     _uninstall_authority,
 ):
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
 
     home = _make_home(tmp_path)
     (home / '.keystore' / 'home-id.json').write_text('{not-json', encoding='utf-8')
@@ -1169,7 +1169,7 @@ def test_cmd_uninstall_purge_keychain_failure_fails_run(tmp_path, monkeypatch, c
     # "Nothing survives" is the --purge contract; a keychain entry that could
     # not be deleted breaks it, so the run must exit non-zero and name the
     # surviving account instead of reporting a clean purge.
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
@@ -1193,7 +1193,7 @@ def test_cmd_uninstall_purge_keychain_failure_fails_run(tmp_path, monkeypatch, c
 def test_cmd_uninstall_default_confirm_abort_removes_nothing(
     tmp_path, monkeypatch, capsys,
 ):
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     _stub_bundle_proof(monkeypatch)
@@ -1221,7 +1221,7 @@ def test_uninstall_refuses_before_mutation_when_daemon_stop_is_not_proven(
     tmp_path, monkeypatch,
 ):
     import daecore.daemon_lock as daemon_lock
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
 
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
@@ -1276,7 +1276,7 @@ def test_false_stop_is_safe_only_when_the_singleton_lock_is_proven_absent(
 
 def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     """The unit of correctness: uninstall → bundle → install adopts it."""
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     monkeypatch.setattr(uninstall, 'home', lambda: home)
@@ -1431,7 +1431,7 @@ def test_cmd_uninstall_manifest_write_failure_fails_run_store_preserved(
     # Adoption is manifest-gated (`daecore install` reads orphaned.json), so a
     # bundle without a manifest breaks the default uninstall's own contract —
     # the run exits non-zero. The store itself must still be preserved.
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
@@ -1452,7 +1452,7 @@ def test_cmd_uninstall_renders_sentinel_skip_line(tmp_path, monkeypatch, capsys)
     # must be VISIBLE in the receipt: the file stays behind, and a receipt
     # that says only "uninstalled" would misreport what survived. The
     # conservative refusal itself is designed behavior, so the exit stays 0.
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     from daecore.setup.uninstall import UninstallItem
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
@@ -1479,7 +1479,7 @@ def test_cmd_uninstall_purge_removes_the_installation_home(
 ):
     # Runtime, configuration, key material, and memory share DAECORE_HOME;
     # a purge removes that installation root wholesale.
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
@@ -1501,7 +1501,7 @@ def test_cmd_uninstall_purge_removes_owned_keystore_and_manifest(
 ):
     # Seed a real manifest so purge proves the whole owned bundle disappears,
     # not merely the generated-memory database.
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
     home = _make_home(tmp_path)
     uninstall.write_orphaned_manifest(
         home, version='1.0.0', record_count=3,

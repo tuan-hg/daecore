@@ -255,7 +255,7 @@ def test_declined_cli_removal_uses_the_skip_convention(installation, monkeypatch
     from types import SimpleNamespace
 
     from daecore import term
-    from daecore.cli.workspace_commands import cmd_unregister
+    from daecore.cli.commands.remove import cmd_unregister
 
     first, _second, _base, _memory = installation
     before = load_registry()

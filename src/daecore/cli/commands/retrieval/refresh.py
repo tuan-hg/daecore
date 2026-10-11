@@ -524,7 +524,7 @@ def _cmd_refresh(
     workspace_config_overrides=None,
     registry_override=None,
 ):
-    import daecore.cli.retrieval_commands as _pkg
+    import daecore.cli.commands.retrieval as _pkg
     from daecore import term
     cold = bool(getattr(args, 'cold', False))
     if cold and not bool(getattr(args, 'rebuild_global', False)):
@@ -856,7 +856,7 @@ def _cmd_refresh(
                     detail='published generation serves immediately',
                 )
             try:
-                from daecore.cli.restart_commands import cmd_restart
+                from daecore.cli.commands.restart import cmd_restart
                 restart_rc = cmd_restart(
                     args,
                     flow=term.child_flow(stream=sys.stdout),
@@ -1016,7 +1016,7 @@ def _cmd_refresh_offline(
     """
     import uuid
 
-    import daecore.cli.retrieval_commands as _pkg
+    import daecore.cli.commands.retrieval as _pkg
     from daecore.daemon.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.daemon.refresh_recovery import (

@@ -47,7 +47,7 @@ def _open_source_store():
 
 def _sync_status_json(homes: TransferHomes, capsys) -> dict:
     from daecore import exit_codes
-    from daecore.cli.sync_commands import cmd_sync
+    from daecore.cli.commands.sync import cmd_sync
 
     with homes.as_destination():
         rc = cmd_sync(SimpleNamespace(

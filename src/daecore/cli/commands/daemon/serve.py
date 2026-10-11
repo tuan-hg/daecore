@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from daecore import exit_codes, term
-from daecore.cli.daemon_commands.key_cache import _PROJECT_KEY_CACHE
+from daecore.cli.commands.daemon.key_cache import _PROJECT_KEY_CACHE
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import maintenance_refusal
@@ -21,7 +21,7 @@ def _daemon_note(label: str, *, detail=None) -> None:
 
 def _ensure_daemon_store_filesystems(_config) -> None:
     """Guard the installation home before daemon store use."""
-    import daecore.cli.daemon_commands as _pkg
+    import daecore.cli.commands.daemon as _pkg
     from daecore.paths import home
     from daecore.storage.database import ensure_active_store_fs
 
@@ -42,7 +42,7 @@ def _start_noncritical_daemon_services(
     state. They are useful background services, not prerequisites for health,
     attachment, or recall readiness, so none may delay the demand-start bind.
     """
-    import daecore.cli.daemon_commands as _pkg
+    import daecore.cli.commands.daemon as _pkg
 
     if stop_event.is_set():
         return
@@ -105,7 +105,7 @@ def cmd_serve(args):
     import json
     import os
 
-    import daecore.cli.daemon_commands as _pkg
+    import daecore.cli.commands.daemon as _pkg
     from daecore.daemon.spawn_guard import (
         hand_off_serve_to_current,
         maintenance_artifact_spawn_refusal,
@@ -286,7 +286,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
     import socket as _socket
     import time as _time
 
-    import daecore.cli.daemon_commands as _pkg
+    import daecore.cli.commands.daemon as _pkg
 
     # Arm the no-staging rule before any scheduler, convergence, assurance,
     # or transport thread can start. `common_boot` repeats this defensively
@@ -1108,7 +1108,7 @@ def _record_daemon_stopped(reason: str, *, started_mono: float | None = None) ->
     import os as _os
     import time as _time
 
-    import daecore.cli.daemon_commands as _pkg
+    import daecore.cli.commands.daemon as _pkg
 
     try:
         from daecore.observability.event_log import append_daemon_event
@@ -1173,7 +1173,7 @@ def _shutdown_daemon_if_lifecycle_fenced(pidfile, *, exit_process=None) -> bool:
             _lifecycle_indeterminate_warned = False
         return False
 
-    import daecore.cli.daemon_commands as _pkg
+    import daecore.cli.commands.daemon as _pkg
 
     return _pkg._drain_and_exit(
         pidfile, reason='user disable sentinel', exit_process=exit_process,
@@ -1194,7 +1194,7 @@ def _start_lifecycle_watcher(pidfile, *, listener_failed, baseline_doc=None):
     def _watch() -> None:
         while not stop_event.is_set():
             if listener_failed.is_set():
-                import daecore.cli.daemon_commands as _pkg
+                import daecore.cli.commands.daemon as _pkg
 
                 if _pkg._drain_and_exit(pidfile, reason='listener failed'):
                     return

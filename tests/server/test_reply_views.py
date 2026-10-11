@@ -362,7 +362,7 @@ def test_failure_packet_is_preserved_without_any_view_requirements(view):
 
 
 def test_cli_json_and_markdown_are_unchanged_after_mcp_projection():
-    from daecore.cli.retrieval_commands.inspection import render_inspection_markdown
+    from daecore.cli.commands.retrieval.inspection import render_inspection_markdown
 
     payload = memory_packet()['inspection']
     before_json = json.dumps(payload, sort_keys=True)

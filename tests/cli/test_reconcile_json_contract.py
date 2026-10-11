@@ -18,7 +18,7 @@ import pytest
 import daecore.reconcile as reconcile_mod
 from daecore import __version__ as runtime_version
 from daecore import exit_codes
-from daecore.cli import drift_commands as rc
+from daecore.cli.commands import drift as rc
 from daecore.reconcile import ReconcileRule
 
 
@@ -146,7 +146,8 @@ def test_bridge_rejects_arguments_outside_the_closed_protocol():
 
 
 def test_public_reconcile_verb_is_removed_and_internal_drift_bridge_is_hidden():
-    from daecore.cli.parser import _build_command_handlers, build_parser
+    from daecore.cli.handlers import _build_command_handlers
+    from daecore.cli.parser import build_parser
 
     parser = build_parser()
     with pytest.raises(SystemExit) as exc:
@@ -158,5 +159,5 @@ def test_public_reconcile_verb_is_removed_and_internal_drift_bridge_is_hidden():
     handlers = _build_command_handlers()
     assert 'reconcile' not in handlers
     assert (handlers['_drift-plan'].module, handlers['_drift-plan'].name) == (
-        'drift_commands', 'cmd_drift_plan',
+        'commands.drift', 'cmd_drift_plan',
     )

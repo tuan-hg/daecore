@@ -22,24 +22,16 @@ the owning submodule instead.
 """
 from __future__ import annotations
 
-# Tests target ``daecore.cli.daemon_commands.sys`` (a benign self-rebind)
+# Tests target ``daecore.cli.commands.daemon.sys`` (a benign self-rebind)
 # and ``daemon_commands.sys.stdout``; the binding must exist here.
 import sys  # noqa: F401
 
-# Collaborator bindings owned by this namespace: tests patch them here and
-# the domain modules call them back through the package at call time.
-# ``derive_project_key`` is re-exported for test imports, never patched.
-from daecore.cli.common import (  # noqa: F401
-    _load_config,
-    _load_daemon_boot_state,
-    _load_daemon_config,
-)
-from daecore.cli.daemon_commands.doctor import cmd_doctor  # noqa: F401
-from daecore.cli.daemon_commands.key_cache import (  # noqa: F401
+from daecore.cli.commands.daemon.doctor import cmd_doctor  # noqa: F401
+from daecore.cli.commands.daemon.key_cache import (  # noqa: F401
     _PROJECT_KEY_CACHE,
     _ProjectKeyCache,
 )
-from daecore.cli.daemon_commands.lifecycle import (  # noqa: F401
+from daecore.cli.commands.daemon.lifecycle import (  # noqa: F401
     _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
     _DEGRADED_TCP_DOWN_TIMEOUT_SEC,
     _IDENTITY_SETTLE_TIMEOUT_SEC,
@@ -56,7 +48,7 @@ from daecore.cli.daemon_commands.lifecycle import (  # noqa: F401
     cmd_disable,
     cmd_enable,
 )
-from daecore.cli.daemon_commands.serve import (  # noqa: F401
+from daecore.cli.commands.daemon.serve import (  # noqa: F401
     _check_singleton,
     _cmd_serve_with_lifecycle_lease,
     _default_last_seen_path,
@@ -69,17 +61,26 @@ from daecore.cli.daemon_commands.serve import (  # noqa: F401
     _start_lifecycle_watcher,
     cmd_serve,
 )
-from daecore.cli.daemon_commands.services import (  # noqa: F401
+from daecore.cli.commands.daemon.services import (  # noqa: F401
     ASSURANCE_MONITOR_POLL_SECONDS,
     _replay_scheduler_if_due,
     _start_assurance_monitor_loop,
     _start_convergence_executor,
     _start_scheduler,
 )
-from daecore.cli.daemon_commands.status import (  # noqa: F401
+from daecore.cli.commands.daemon.status import (  # noqa: F401
     _daecore_version,
     cmd_status,
     cmd_version,
+)
+
+# Collaborator bindings owned by this namespace: tests patch them here and
+# the domain modules call them back through the package at call time.
+# ``derive_project_key`` is re-exported for test imports, never patched.
+from daecore.cli.common import (  # noqa: F401
+    _load_config,
+    _load_daemon_boot_state,
+    _load_daemon_config,
 )
 from daecore.security.key_material import (  # noqa: F401
     bootstrap_master,

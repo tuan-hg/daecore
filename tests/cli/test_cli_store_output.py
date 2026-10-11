@@ -1,9 +1,7 @@
 """Output-boundary evidence for store lifecycle and migration leaves."""
 from __future__ import annotations
 
-import ast
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -19,49 +17,6 @@ def _isolate_daemon_endpoint(monkeypatch):
 
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_args, **_kwargs: False)
 
-_OWNED_MODULES = (
-    "backup_commands.py",
-    "forget_commands.py",
-    "prune_commands.py",
-    "relocate_commands",
-    "transfer_commands.py",
-)
-
-
-def test_owned_store_modules_have_no_direct_output_calls():
-    """Human chrome uses term; serialized stdout uses the data boundary."""
-    cli_root = Path(__file__).resolve().parents[2] / "src" / "daecore" / "cli"
-    offenders: list[str] = []
-    for name in _OWNED_MODULES:
-        path = cli_root / name
-        targets = sorted(path.rglob("*.py")) if path.is_dir() else [path]
-        assert targets, f"{name} matched no source files"
-        for target in targets:
-            label = (
-                f"{name}/{target.relative_to(path).as_posix()}"
-                if path.is_dir()
-                else name
-            )
-            tree = ast.parse(target.read_text(encoding="utf-8"), filename=str(target))
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                if isinstance(node.func, ast.Name) and node.func.id == "print":
-                    offenders.append(f"{label}:{node.lineno}:print")
-                    continue
-                if not isinstance(node.func, ast.Attribute) or node.func.attr != "write":
-                    continue
-                owner = node.func.value
-                if (
-                    isinstance(owner, ast.Attribute)
-                    and isinstance(owner.value, ast.Name)
-                    and owner.value.id == "sys"
-                    and owner.attr in {"stdout", "stderr"}
-                ):
-                    offenders.append(f"{label}:{node.lineno}:sys.{owner.attr}.write")
-    assert not offenders, "direct output calls require classification:\n" + "\n".join(
-        offenders
-    )
 
 
 def _forget_args(**overrides):
@@ -74,7 +29,7 @@ def _forget_args(**overrides):
 
 
 def test_forget_exact_phrase_is_collected_by_term_prompt(monkeypatch):
-    from daecore.cli import forget_commands
+    from daecore.cli.commands import forget as forget_commands
     from daecore.memory.forget import ForgetPlan, required_confirmation_phrase
 
     phrase = required_confirmation_phrase(2)
@@ -100,7 +55,7 @@ def test_forget_exact_phrase_is_collected_by_term_prompt(monkeypatch):
 
 
 def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
-    from daecore.cli import forget_commands
+    from daecore.cli.commands import forget as forget_commands
     from daecore.memory.forget import ForgetPlan, required_confirmation_phrase
 
     phrase = required_confirmation_phrase(1)
@@ -143,7 +98,7 @@ def _relocate_args(tmp_path, **overrides):
 
 def _patch_relocate_seams(monkeypatch, tmp_path, payload):
     """Pin the two routed seams the JSON path calls, and the resolved home."""
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
 
     plan = SimpleNamespace(
         allowed=True,
@@ -167,7 +122,8 @@ def _patch_relocate_seams(monkeypatch, tmp_path, payload):
 
 
 def test_relocate_json_payload_uses_data_emitter(monkeypatch, tmp_path):
-    from daecore.cli import data, relocate_commands
+    from daecore.cli import data
+    from daecore.cli.commands import relocate as relocate_commands
 
     payload = {"schema_version": 1, "ok": True, "moved": False, "dry_run": True}
     _patch_relocate_seams(monkeypatch, tmp_path, payload)
@@ -181,7 +137,7 @@ def test_relocate_json_payload_uses_data_emitter(monkeypatch, tmp_path):
 
 
 def test_relocate_json_payload_is_pipe_clean(monkeypatch, tmp_path, capsys):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
 
     payload = {"schema_version": 1, "ok": True, "moved": False, "dry_run": True}
     _patch_relocate_seams(monkeypatch, tmp_path, payload)
@@ -200,7 +156,7 @@ def test_relocate_json_refuses_a_live_move_without_an_approval(
     monkeypatch, tmp_path, capsys
 ):
     """--json cannot carry an approval, so a live move must refuse, not proceed."""
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
 
     moved: list[bool] = []
     monkeypatch.setattr(

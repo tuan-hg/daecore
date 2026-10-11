@@ -36,7 +36,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     the background — a successful run means verified, servable bytes on
     disk, never a warm daemon.
     """
-    import daecore.cli.retrieval_commands as _pkg
+    import daecore.cli.commands.retrieval as _pkg
     from daecore import term
     from daecore.inference.model_preparation import (
         PREPARE_DEGRADED,

@@ -21,7 +21,7 @@ def _prune_action(tmp_path):
 
 
 def test_prune_empty_and_preview_states_do_not_delete(monkeypatch, tmp_path, capsys):
-    from daecore.cli import prune_commands
+    from daecore.cli.commands import prune as prune_commands
 
     monkeypatch.setattr(prune_commands, "home", lambda: tmp_path)
     monkeypatch.setattr(prune_commands, "plan_prune", lambda _home, **_scope: PrunePlan())
@@ -46,7 +46,7 @@ def test_prune_empty_and_preview_states_do_not_delete(monkeypatch, tmp_path, cap
 
 
 def test_prune_apply_executes_the_planned_artifacts(monkeypatch, tmp_path, capsys):
-    from daecore.cli import prune_commands
+    from daecore.cli.commands import prune as prune_commands
 
     action = _prune_action(tmp_path)
     monkeypatch.setattr(prune_commands, "home", lambda: tmp_path)
@@ -76,7 +76,7 @@ def test_prune_apply_executes_the_planned_artifacts(monkeypatch, tmp_path, capsy
 def test_prune_failure_reaches_shared_dispatch_boundary(
     monkeypatch, tmp_path, failure,
 ):
-    from daecore.cli import prune_commands
+    from daecore.cli.commands import prune as prune_commands
 
     monkeypatch.setattr(prune_commands, "home", lambda: tmp_path)
     monkeypatch.setattr(
@@ -92,7 +92,7 @@ def test_prune_failure_reaches_shared_dispatch_boundary(
 @pytest.mark.usefixtures('artifact_prune_authority')
 def test_prune_uses_the_configured_index_and_recovers_interrupted_work(tmp_path, monkeypatch, capsys):
     from daecore import config
-    from daecore.cli import prune_commands
+    from daecore.cli.commands import prune as prune_commands
 
     index = tmp_path / 'indexes' / 'corpus.db'
     index.parent.mkdir()
@@ -117,7 +117,7 @@ def test_prune_uses_the_configured_index_and_recovers_interrupted_work(tmp_path,
 
 
 def test_a_bounded_prune_preview_reports_partial_inspection_instead_of_failure(tmp_path, monkeypatch, capsys):
-    from daecore.cli import prune_commands
+    from daecore.cli.commands import prune as prune_commands
     from daecore.work import WorkResult
 
     monkeypatch.setattr(prune_commands, 'home', lambda: tmp_path)

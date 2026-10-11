@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli.retrieval_commands.search import cmd_search
+from daecore.cli.commands.retrieval.search import cmd_search
 from daecore.retrieval.contracts import RetrievalResponse
 
 
@@ -18,7 +18,7 @@ def _response(request, *, items, **kwargs):
 
 
 def test_inspection_renderer_tolerates_optional_continuity_details() -> None:
-    from daecore.cli.retrieval_commands.inspection import render_inspection_markdown
+    from daecore.cli.commands.retrieval.inspection import render_inspection_markdown
 
     rendered = render_inspection_markdown({
         'id': 'mem_' + 'a' * 64,
@@ -63,7 +63,7 @@ def test_inspection_renders_retained_predecessors(tmp_path, canonical_store_auth
     from contextlib import closing
     from datetime import UTC, datetime, timedelta
 
-    from daecore.cli.retrieval_commands.inspection import render_inspection_markdown
+    from daecore.cli.commands.retrieval.inspection import render_inspection_markdown
     from daecore.memory.correction import supersede_record
     from daecore.memory.evidence_inspection import inspect_evidence
     from daecore.memory.store import MemoryStore

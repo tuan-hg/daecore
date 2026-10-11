@@ -10,9 +10,10 @@ from unittest.mock import patch
 import pytest
 
 from daecore import exit_codes
-from daecore.cli.parser import _build_command_handlers, build_parser
-from daecore.cli.parser.dispatch import _validate_sync_args
-from daecore.cli.sync_commands import cmd_sync
+from daecore.cli.commands.sync import cmd_sync
+from daecore.cli.dispatch import _validate_sync_args
+from daecore.cli.handlers import _build_command_handlers
+from daecore.cli.parser import build_parser
 from daecore.daemon.sync_policy import (
     SyncPolicy,
     SyncPolicyError,
@@ -130,10 +131,10 @@ def test_bare_sync_does_not_restart_and_does_not_write_policy(
     with (
         _catchup_home(tmp_path, monkeypatch),
         patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            'daecore.cli.commands.retrieval.refresh.cmd_refresh',
             side_effect=lambda child: refresh_calls.append(child) or exit_codes.OK,
         ),
-        patch('daecore.cli.restart_commands.cmd_restart') as restart,
+        patch('daecore.cli.commands.restart.cmd_restart') as restart,
         patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
         patch(
             'daecore.memory.native_import.discover_native_memory_sources',
@@ -198,11 +199,11 @@ def test_empty_registry_catch_up_is_success(tmp_path, monkeypatch):
     with (
         _catchup_home(tmp_path, monkeypatch, entries=()),
         patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            'daecore.cli.commands.retrieval.refresh.cmd_refresh',
             side_effect=AssertionError('no corpus exists to refresh'),
         ),
         patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
-        patch('daecore.cli.restart_commands.cmd_restart') as restart,
+        patch('daecore.cli.commands.restart.cmd_restart') as restart,
     ):
         rc = cmd_sync(_args('auto'))
 
@@ -224,7 +225,7 @@ def test_sync_auto_enables_only_after_every_lane_succeeds(
     with (
         _catchup_home(tmp_path, monkeypatch, native=(native,)),
         patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            'daecore.cli.commands.retrieval.refresh.cmd_refresh',
             return_value=exit_codes.FAILED,
         ),
         patch(
@@ -232,7 +233,7 @@ def test_sync_auto_enables_only_after_every_lane_succeeds(
             return_value=SimpleNamespace(errors=(), records_imported=1, records_updated=0),
         ),
         patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
-        patch('daecore.cli.restart_commands.cmd_restart') as restart,
+        patch('daecore.cli.commands.restart.cmd_restart') as restart,
     ):
         rc = cmd_sync(_args('auto'))
 
@@ -260,7 +261,7 @@ def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
     with (
         _catchup_home(tmp_path, monkeypatch, native=(native,)),
         patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            'daecore.cli.commands.retrieval.refresh.cmd_refresh',
             return_value=exit_codes.OK,
         ),
         patch(
@@ -285,7 +286,7 @@ def test_hard_refresh_is_one_failed_corpus_lane(tmp_path, monkeypatch, capsys):
     with (
         _catchup_home(tmp_path, monkeypatch),
         patch('daecore.config.hard_refresh_required', return_value=True),
-        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh') as refresh,
+        patch('daecore.cli.commands.retrieval.refresh.cmd_refresh') as refresh,
     ):
         rc = cmd_sync(_args())
 
@@ -304,10 +305,10 @@ def _auto_sync_seams(
     with (
         _catchup_home(tmp_path, monkeypatch),
         patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            'daecore.cli.commands.retrieval.refresh.cmd_refresh',
             return_value=exit_codes.OK,
         ),
-        patch('daecore.cli.sync_commands._daemon_running', return_value=daemon_alive),
+        patch('daecore.cli.commands.sync._daemon_running', return_value=daemon_alive),
         patch(
             'daecore.daemon.sync_policy.restore_sync_policy_preimage',
             side_effect=lambda payload, **_kwargs: recorded.append(('restore', payload)),
@@ -329,7 +330,7 @@ def _auto_sync_seams(
             )[-1],
         ),
         patch(
-            'daecore.cli.restart_commands.cmd_restart',
+            'daecore.cli.commands.restart.cmd_restart',
             side_effect=lambda _a: recorded.append(('restart', None)) or restart_rc,
         ),
     ):
@@ -370,9 +371,9 @@ def test_sync_auto_restart_failure_restores_a_corrupt_policy_byte_for_byte(
     sync_policy_path().write_bytes(original)
     with (
         patch('daecore.cli.sync_catchup.catch_up_all', return_value=[]),
-        patch('daecore.cli.sync_commands._daemon_running', return_value=True),
+        patch('daecore.cli.commands.sync._daemon_running', return_value=True),
         patch(
-            'daecore.cli.restart_commands.cmd_restart',
+            'daecore.cli.commands.restart.cmd_restart',
             return_value=exit_codes.FAILED,
         ),
     ):
@@ -394,7 +395,7 @@ def test_sync_off_writes_policy_without_catch_up(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     with (
         patch('daecore.cli.sync_catchup.catch_up_all') as catch_up,
-        patch('daecore.cli.sync_commands._daemon_running', return_value=True),
+        patch('daecore.cli.commands.sync._daemon_running', return_value=True),
         patch(
             'daecore.daemon.sync_policy.replace_sync_policy',
             return_value=SyncPolicyWrite(
@@ -404,7 +405,7 @@ def test_sync_off_writes_policy_without_catch_up(tmp_path, monkeypatch):
                 previous_readable=True,
             ),
         ) as write_policy,
-        patch('daecore.cli.restart_commands.cmd_restart', return_value=exit_codes.OK) as restart,
+        patch('daecore.cli.commands.restart.cmd_restart', return_value=exit_codes.OK) as restart,
         patch(
             'daecore.sync.snapshot.load_source_snapshot',
             return_value=SimpleNamespace(sources=(), pending_unknown=False),
@@ -446,7 +447,7 @@ def test_status_is_read_only(tmp_path, monkeypatch):
         patch('daecore.sync.discovery.persist_native_discovery') as persist,
         patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
         patch('daecore.memory.native_import.discover_native_memory_sources') as discover,
-        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh') as refresh,
+        patch('daecore.cli.commands.retrieval.refresh.cmd_refresh') as refresh,
     ):
         rc = cmd_sync(_args(action='status'))
 
@@ -617,7 +618,7 @@ def test_interactive_connect_decline_does_not_print_a_json_remedy(
     )
     with (
         patch('daecore.sync.consent.plan_connect', return_value=plan),
-        patch('daecore.cli.sync_commands._approve_plan', return_value=False),
+        patch('daecore.cli.commands.sync._approve_plan', return_value=False),
         patch('daecore.sync.consent.apply_connect') as apply_connect,
     ):
         rc = cmd_sync(_args(action='connect', source_ref='codex'))
@@ -822,7 +823,7 @@ def test_sync_rebuilds_nothing_when_the_index_matches_every_workspace(tmp_path, 
     with (
         _catchup_home(tmp_path, monkeypatch, entries=_two_workspaces()),
         _served_index(),
-        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh', side_effect=AssertionError('nothing to rebuild')),
+        patch('daecore.cli.commands.retrieval.refresh.cmd_refresh', side_effect=AssertionError('nothing to rebuild')),
     ):
         assert cmd_sync(_args()) == exit_codes.OK
 
@@ -834,7 +835,7 @@ def test_sync_refreshes_only_the_workspace_the_index_does_not_match(tmp_path, mo
         _catchup_home(tmp_path, monkeypatch, entries=_two_workspaces()),
         _served_index(**({} if reason == 'given-up' else {reason: {'ws-b'}})),
         patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            'daecore.cli.commands.retrieval.refresh.cmd_refresh',
             side_effect=lambda child: refreshed.append(child) or exit_codes.OK,
         ),
     ):
@@ -855,7 +856,7 @@ def test_sync_catches_up_several_workspaces_in_one_build(tmp_path, monkeypatch, 
             mismatched={'ws-a', 'ws-b'} if cause == 'two-mismatched' else (),
         ),
         patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            'daecore.cli.commands.retrieval.refresh.cmd_refresh',
             side_effect=lambda child: refreshed.append(child) or exit_codes.OK,
         ),
     ):
@@ -872,7 +873,7 @@ def test_independent_lanes_return_partial_when_one_fails(tmp_path, monkeypatch):
     with (
         _catchup_home(tmp_path, monkeypatch, entries=_two_workspaces()),
         _served_index(mismatched={'ws-b'}),
-        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh', return_value=exit_codes.FAILED),
+        patch('daecore.cli.commands.retrieval.refresh.cmd_refresh', return_value=exit_codes.FAILED),
     ):
         rc = cmd_sync(_args())
 
@@ -880,7 +881,7 @@ def test_independent_lanes_return_partial_when_one_fails(tmp_path, monkeypatch):
 
 
 def test_unconsented_discovery_does_not_turn_total_failure_into_partial():
-    from daecore.cli.sync_commands import _lanes_to_result
+    from daecore.cli.commands.sync import _lanes_to_result
     from daecore.sync.result import LaneResult
 
     result = _lanes_to_result(
@@ -917,7 +918,7 @@ def test_json_manual_sync_routes_workspace_refresh_progress_to_stderr(
         patch('daecore.config.load_config', return_value=object()),
         patch('daecore.config.hard_refresh_required', return_value=False),
         patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            'daecore.cli.commands.retrieval.refresh.cmd_refresh',
             side_effect=noisy_refresh,
         ),
         patch('daecore.cli.sync_catchup._catch_up_native', return_value=[]),
@@ -932,14 +933,14 @@ def test_json_manual_sync_routes_workspace_refresh_progress_to_stderr(
 
 
 def test_json_policy_restart_keeps_human_progress_off_stdout(capsys):
-    from daecore.cli.sync_commands import _restart
+    from daecore.cli.commands.sync import _restart
 
     def rendered_restart(_args):
         print('human restart progress')
         return exit_codes.OK
 
     with patch(
-        'daecore.cli.restart_commands.cmd_restart',
+        'daecore.cli.commands.restart.cmd_restart',
         side_effect=rendered_restart,
     ):
         rc = _restart(_args('auto', json_mode=True))

@@ -23,13 +23,13 @@ def _config():
 
 
 def test_startup_reports_both_metadata_recoveries(monkeypatch, capsys):
-    from daecore.cli.daemon_commands.serve import cmd_serve
+    from daecore.cli.commands.daemon.serve import cmd_serve
 
     monkeypatch.setattr('daecore.workspace.config_transaction.recover_config_transaction',
                         lambda: types.SimpleNamespace(status='completed', detail='intake restored'))
     monkeypatch.setattr('daecore.workspace.reattach.recover_reattach',
                         lambda: types.SimpleNamespace(status='pending', detail='corpus catch-up needed'))
-    monkeypatch.setattr('daecore.cli.daemon_commands._check_singleton', lambda *_args: 0)
+    monkeypatch.setattr('daecore.cli.commands.daemon._check_singleton', lambda *_args: 0)
     assert cmd_serve(types.SimpleNamespace(host='127.0.0.1', port=0, pidfile=None)) == 0
     output = capsys.readouterr().err
     assert 'configuration transaction recovery: completed' in output
@@ -85,7 +85,7 @@ class ServeKeyMaterialTests:
         monkeypatch,
         published,
     ) -> None:
-        from daecore.cli import daemon_commands
+        from daecore.cli.commands import daemon as daemon_commands
         from daecore.relay_support import startup
         from daecore.security import lock_state
         from daecore.security.key_material import KeyMaterialUnavailableError
@@ -163,7 +163,7 @@ class ServeKeyMaterialTests:
             ) as convergence, mock.patch(
                 'threading.Thread', side_effect=make_thread,
             ), mock.patch(
-                'daecore.cli.daemon_commands.serve._daemon_listener_owned',
+                'daecore.cli.commands.daemon.serve._daemon_listener_owned',
                 return_value=True,
             ), mock.patch(
                 'daecore.server.transport.run_http', side_effect=run_service,

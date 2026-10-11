@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from daecore import exit_codes
-from daecore.cli import daemon_commands
+from daecore.cli.commands import daemon as daemon_commands
 from daecore.daemon import spawn_guard
 
 ROOT = Path(__file__).resolve().parents[2]

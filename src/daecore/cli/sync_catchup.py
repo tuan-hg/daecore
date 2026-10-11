@@ -126,7 +126,7 @@ def _workspaces_behind(config: Any, entries: list[Any]) -> set[str]:
 
 def _refresh(args: argparse.Namespace, entry: Any | None) -> int | Exception:
     """Refresh one workspace, or every workspace when ``entry`` is None."""
-    from daecore.cli.retrieval_commands.refresh import cmd_refresh
+    from daecore.cli.commands.retrieval.refresh import cmd_refresh
 
     child = argparse.Namespace(**dict(vars(args)))
     child.rebuild_global = entry is None

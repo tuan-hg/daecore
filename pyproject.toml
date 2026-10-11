@@ -115,7 +115,7 @@ dependencies = [
     # on PATH. uv hardlinks from a shared wheel cache instead of pip's
     # copy+unpack — on Windows that also avoids the per-file Defender scans that
     # dominate an update's wall-clock. The CLI resolves a venv-local uv via
-    # `_uv_exe` (cli/update_commands.py) and only falls back to `pipx runpip`
+    # `_uv_exe` (cli/commands/update.py) and only falls back to `pipx runpip`
     # when neither PATH nor the venv has one.
     "uv>=0.5",
     # psutil backs the ingest RAM governor (retrieval/ingest_governor.IngestRamGovernor):

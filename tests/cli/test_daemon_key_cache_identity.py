@@ -13,8 +13,8 @@ import pytest
 
 
 def test_project_key_cache_is_one_object_across_facade_and_serve():
-    import daecore.cli.daemon_commands as facade
-    from daecore.cli.daemon_commands import key_cache, serve
+    import daecore.cli.commands.daemon as facade
+    from daecore.cli.commands.daemon import key_cache, serve
 
     assert facade._PROJECT_KEY_CACHE is key_cache._PROJECT_KEY_CACHE
     assert serve._PROJECT_KEY_CACHE is key_cache._PROJECT_KEY_CACHE
@@ -22,7 +22,7 @@ def test_project_key_cache_is_one_object_across_facade_and_serve():
 
 
 def test_master_rotation_invalidates_cached_project_derivations():
-    from daecore.cli.daemon_commands.key_cache import _ProjectKeyCache
+    from daecore.cli.commands.daemon.key_cache import _ProjectKeyCache
 
     cache = _ProjectKeyCache()
     cache.set_master(b'A' * 32)

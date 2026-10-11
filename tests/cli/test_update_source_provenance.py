@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.cli import update_commands as up
+from daecore.cli.commands import update as up
 from daecore.daemon import update, update_state
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")

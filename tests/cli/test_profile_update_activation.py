@@ -15,7 +15,7 @@ from unittest import mock
 import pytest
 
 from daecore import exit_codes
-from daecore.cli import update_commands as up
+from daecore.cli.commands import update as up
 from daecore.daemon import activation, switching
 from daecore.daemon import update as daemon_update
 

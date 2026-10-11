@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli.daemon_commands import serve
+from daecore.cli.commands.daemon import serve
 from daecore.server import boot as server_boot
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.boot import isolated_content_plane
@@ -134,7 +134,7 @@ def test_post_bind_service_failures_do_not_skip_independent_services(
 ):
     import sys
 
-    from daecore.cli import daemon_commands
+    from daecore.cli.commands import daemon as daemon_commands
 
     calls = []
 

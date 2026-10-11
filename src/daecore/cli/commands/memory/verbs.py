@@ -5,7 +5,7 @@ import sys
 
 from daecore import exit_codes, term
 from daecore.cli import data
-from daecore.cli.memory_commands.common import (
+from daecore.cli.commands.memory.common import (
     _lifecycle_label,
     _memory_store,
     _render_store_busy,

@@ -640,7 +640,7 @@ def test_restart_refuses_maintenance_before_stop_or_spawn(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore.cli.restart_commands import cmd_restart
+    from daecore.cli.commands.restart import cmd_restart
     from daecore.daemon import process_control as control
     from daecore.relay_support import identity
 
@@ -673,7 +673,7 @@ def test_relocate_restart_refuses_before_process_spawn(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
 
     monkeypatch.setattr(relocate_commands.subprocess, 'Popen', _popen_must_not_run)
 

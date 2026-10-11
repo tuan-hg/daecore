@@ -293,7 +293,7 @@ class McpStdioSmokeTests:
                 (
                     "import daecore.server; "
                     "import daecore.server.lifecycle; "
-                    "from daecore.cli.retrieval_commands.refresh import cmd_refresh; "
+                    "from daecore.cli.commands.retrieval.refresh import cmd_refresh; "
                     "print('OK')"
                 ),
             ],

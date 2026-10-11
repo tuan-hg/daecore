@@ -6,26 +6,19 @@
       "remove_when": "Remove each group when its command interface is split and callers use the published owners.",
       "groups": [
         [
-          "daecore.cli.daemon_commands",
-          "daecore.cli.daemon_commands.lifecycle",
-          "daecore.cli.daemon_commands.serve",
-          "daecore.cli.daemon_commands.services",
-          "daecore.cli.daemon_commands.status"
+          "daecore.cli.commands.daemon",
+          "daecore.cli.commands.daemon.lifecycle",
+          "daecore.cli.commands.daemon.serve",
+          "daecore.cli.commands.daemon.services",
+          "daecore.cli.commands.daemon.status"
         ],
         [
-          "daecore.cli.parser",
-          "daecore.cli.parser.builder",
-          "daecore.cli.parser.dispatch",
-          "daecore.cli.parser.entry",
-          "daecore.cli.parser.surface"
+          "daecore.cli.commands.relocate",
+          "daecore.cli.commands.relocate.move"
         ],
         [
-          "daecore.cli.relocate_commands",
-          "daecore.cli.relocate_commands.move"
-        ],
-        [
-          "daecore.cli.retrieval_commands",
-          "daecore.cli.retrieval_commands.refresh"
+          "daecore.cli.commands.retrieval",
+          "daecore.cli.commands.retrieval.refresh"
         ]
       ]
     },
@@ -264,18 +257,18 @@
       "remove_when": "Remove each name after its callers use the public terminal interface.",
       "names": {
         "_consume_interrupt_receipt": [
-          "daecore.cli.parser.entry"
+          "daecore.cli.entry"
         ],
         "_fmt_secs": [
-          "daecore.cli.daemon_commands.doctor",
-          "daecore.cli.models_commands",
-          "daecore.cli.retrieval_commands.refresh",
-          "daecore.cli.update_commands",
+          "daecore.cli.commands.daemon.doctor",
+          "daecore.cli.commands.models",
+          "daecore.cli.commands.retrieval.refresh",
+          "daecore.cli.commands.update",
           "daecore.doctor.deep.render",
           "daecore.doctor.standard.render"
         ],
         "_reset_interrupt_receipt": [
-          "daecore.cli.parser.entry"
+          "daecore.cli.entry"
         ],
         "_truncate": [
           "daecore.doctor.rendering"
@@ -291,7 +284,7 @@
     }
   },
   "forwarding_modules": {
-    "daecore.cli.daemon_commands": {
+    "daecore.cli.commands.daemon": {
       "owner": "cli.daemon_commands module interfaces",
       "reason": "Existing callers import this package interface.",
       "remove_when": "Remove when callers import the modules that own these operations directly."
@@ -301,12 +294,12 @@
       "reason": "Existing callers import this package interface.",
       "remove_when": "Remove when callers import the modules that own these operations directly."
     },
-    "daecore.cli.relocate_commands": {
+    "daecore.cli.commands.relocate": {
       "owner": "cli.relocate_commands module interfaces",
       "reason": "Existing callers import this package interface.",
       "remove_when": "Remove when callers import the modules that own these operations directly."
     },
-    "daecore.cli.retrieval_commands": {
+    "daecore.cli.commands.retrieval": {
       "owner": "cli.retrieval_commands module interfaces",
       "reason": "Existing callers import this package interface.",
       "remove_when": "Remove when callers import the modules that own these operations directly."

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import exit_codes
-from daecore.cli import daemon_commands
+from daecore.cli.commands import daemon as daemon_commands
 from tests._helpers.broken_stream import full_stderr_pipe
 from tests.term.shape import terminal_screen
 
@@ -188,7 +188,7 @@ def test_enable_user_restarts_through_the_shared_restart_command(
         return exit_codes.OK
 
     monkeypatch.setattr(
-        'daecore.cli.restart_commands.cmd_restart', restart,
+        'daecore.cli.commands.restart.cmd_restart', restart,
     )
 
     code = daemon_commands.cmd_enable(_args(tmp_path))
@@ -272,7 +272,7 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
             daemon_transition()
             return exit_codes.OK
 
-        monkeypatch.setattr('daecore.cli.restart_commands.cmd_restart', restart)
+        monkeypatch.setattr('daecore.cli.commands.restart.cmd_restart', restart)
     else:
         monkeypatch.setattr(
             daemon_commands,
@@ -299,7 +299,7 @@ def test_enable_restart_failure_reports_the_enabled_state(tmp_path, monkeypatch,
         lambda **_kwargs: [_sentinel_result(tmp_path, status="noop")],
     )
     monkeypatch.setattr(
-        'daecore.cli.restart_commands.cmd_restart',
+        'daecore.cli.commands.restart.cmd_restart',
         lambda *_a, **_k: exit_codes.FAILED,
     )
 
@@ -316,7 +316,7 @@ def test_enable_does_not_restart_when_the_disabled_state_cannot_be_removed(tmp_p
         lambda **_kwargs: [_sentinel_result(tmp_path, status="error")],
     )
     monkeypatch.setattr(
-        'daecore.cli.restart_commands.cmd_restart',
+        'daecore.cli.commands.restart.cmd_restart',
         lambda *_a, **_k: pytest.fail('restart ran after sentinel removal failed'),
     )
 
@@ -362,7 +362,7 @@ def test_enable_checks_the_final_state_after_restart(tmp_path, monkeypatch, caps
         state[0] = final_state
         return exit_codes.OK
 
-    monkeypatch.setattr("daecore.cli.restart_commands.cmd_restart", restart)
+    monkeypatch.setattr("daecore.cli.commands.restart.cmd_restart", restart)
 
     assert daemon_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
     output = capsys.readouterr().out

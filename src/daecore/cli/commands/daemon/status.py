@@ -16,7 +16,7 @@ def _daecore_version() -> str:
 
 def cmd_version(args):
     """Print the active Daecore version."""
-    import daecore.cli.daemon_commands as _pkg
+    import daecore.cli.commands.daemon as _pkg
 
     data.emit(f"daecore {_pkg._daecore_version()}", flush=True)
     return exit_codes.OK

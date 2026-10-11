@@ -190,7 +190,7 @@ def command_routes(
     omitted.
     """
     if top_level_handlers is None:
-        from daecore.cli.parser.dispatch import _build_command_handlers
+        from daecore.cli.handlers import _build_command_handlers
 
         top_level_handlers = _build_command_handlers()
 
@@ -305,7 +305,7 @@ def finalize_surface(parser: argparse.ArgumentParser, show_dev: bool) -> None:
 
 
 def _require_owned_handlers(parser: argparse.ArgumentParser) -> None:
-    from daecore.cli.parser.dispatch import _build_command_handlers
+    from daecore.cli.handlers import _build_command_handlers
 
     table = _build_command_handlers()
     routes = command_routes(parser, top_level_handlers=table)

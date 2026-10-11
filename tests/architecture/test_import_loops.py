@@ -199,10 +199,10 @@ def test_string_routes_are_edges_and_stale_ones_fail(tmp_path, monkeypatch):
         '__init__.py': '',
         'cli/__init__.py': '',
         'cli/parser/__init__.py': '',
-        'cli/parser/handlers.py': 'class LazyHandler:\n    pass\n',
+        'cli/handlers.py': 'class LazyHandler:\n    pass\n',
         'cli/parser/groups.py': (
-            'from daecore.cli.parser import handlers\n'
-            'from daecore.cli.parser.handlers import LazyHandler as lazy\n'
+            'from daecore.cli import handlers\n'
+            'from daecore.cli.handlers import LazyHandler as lazy\n'
             "HANDLERS = {'go': lazy('go_commands', 'cmd_go'),\n"
             "            'stop': lazy(module='stop_commands', name='cmd_stop'),\n"
             "            'wait': handlers.LazyHandler('wait_commands', 'cmd_wait')}\n"
@@ -254,9 +254,9 @@ def test_a_registration_without_a_module_literal_fails(tmp_path, monkeypatch):
             '__init__.py': '',
             'cli/__init__.py': '',
             'cli/parser/__init__.py': '',
-            'cli/parser/handlers.py': 'class LazyHandler:\n    pass\n',
+            'cli/handlers.py': 'class LazyHandler:\n    pass\n',
             'cli/parser/groups.py': (
-                'from daecore.cli.parser.handlers import LazyHandler\n'
+                'from daecore.cli.handlers import LazyHandler\n'
                 "NAME = 'go_commands'\n"
                 "HANDLERS = {'go': LazyHandler(module=NAME, name='cmd_go')}\n"
             ),

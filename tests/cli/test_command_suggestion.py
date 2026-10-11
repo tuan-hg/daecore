@@ -9,17 +9,11 @@ argparse's default output. Covers the top level and one nested level.
 from __future__ import annotations
 
 import io
-import sys
 import unittest
 from contextlib import redirect_stderr
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.cli.parser import _SuggestiveParser, build_parser  # noqa: E402
+from daecore.cli.parser import build_parser
+from daecore.cli.parser.suggest import _SuggestiveParser
 
 
 class CommandSuggestionTests(unittest.TestCase):

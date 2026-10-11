@@ -615,7 +615,7 @@ def test_direct_serve_refuses_durable_intent_after_owner_exit(
     from argparse import Namespace
 
     from daecore import exit_codes
-    from daecore.cli import daemon_commands
+    from daecore.cli.commands import daemon as daemon_commands
 
     lease = _maintenance_lease("classifier promotion")
     begin_maintenance_intent(lease=lease)

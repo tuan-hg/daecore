@@ -34,7 +34,7 @@ def test_retired_doctor_repair_flags_are_unparseable(flag) -> None:
 
 def test_deep_command_routes_machine_output_without_repair_controls(monkeypatch) -> None:
     from daecore import exit_codes
-    from daecore.cli.daemon_commands.doctor import cmd_doctor
+    from daecore.cli.commands.daemon.doctor import cmd_doctor
     from daecore.doctor.standard.contracts import DoctorVerdict
 
     class Result:
@@ -59,14 +59,14 @@ def test_deep_command_routes_machine_output_without_repair_controls(monkeypatch)
 
 def test_deep_failure_reports_real_elapsed_time(monkeypatch, capsys) -> None:
     from daecore import exit_codes
-    from daecore.cli.daemon_commands.doctor import cmd_doctor
+    from daecore.cli.commands.daemon.doctor import cmd_doctor
 
     monkeypatch.setattr(
         "daecore.doctor.deep.run_deep_doctor",
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("proof failed")),
     )
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.time.monotonic",
+        "daecore.cli.commands.daemon.doctor.time.monotonic",
         iter((10.0, 10.375)).__next__,
     )
     args = argparse.Namespace(json=True, verbose=False, deep=True)

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.cli.relocate_commands import (
+from daecore.cli.commands.relocate import (
     _relocation_identity_config,
     _write_retired_marker,
 )

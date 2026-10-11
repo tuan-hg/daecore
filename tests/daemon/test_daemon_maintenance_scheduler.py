@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 from types import SimpleNamespace
 
-from daecore.cli import daemon_commands
+from daecore.cli.commands import daemon as daemon_commands
 
 
 def _config(*, artifact_prune_enabled: bool = True) -> SimpleNamespace:

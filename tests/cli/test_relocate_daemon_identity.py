@@ -1,7 +1,7 @@
 """Relocation signals only the daemon proven to own the source home."""
 from __future__ import annotations
 
-from daecore.cli.relocate_commands.move import _read_daemon_pid
+from daecore.cli.commands.relocate.move import _read_daemon_pid
 from daecore.daemon import process_control as control
 from daecore.daemon.pidfile import running_record, write_pidfile
 

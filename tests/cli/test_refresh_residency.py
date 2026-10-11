@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import exit_codes
-from daecore.cli import retrieval_commands as retrieval
+from daecore.cli.commands import retrieval as retrieval
 from daecore.inference.residency import (
     BuildClass,
     ResidencyDecision,
@@ -203,7 +203,7 @@ def test_offline_residency_routes_before_live_publication_recovery(
 ):
     config = _config(tmp_path)
     refresh_module = importlib.import_module(
-        'daecore.cli.retrieval_commands.refresh'
+        'daecore.cli.commands.retrieval.refresh'
     )
     registry = _registry_stub()
     monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
@@ -579,7 +579,7 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
 
 @pytest.mark.parametrize('serving', [False, True])
 def test_dispatch_prices_single_workspace_full_fallback(tmp_path, monkeypatch, serving):
-    from daecore.cli import parser
+    import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
     from daecore.retrieval import resource_posture as rp
     from daecore.retrieval.build import global_build
@@ -611,14 +611,14 @@ def test_dispatch_prices_single_workspace_full_fallback(tmp_path, monkeypatch, s
 
     monkeypatch.setattr(rp, 'decide', decide)
     args = SimpleNamespace(workspace_root=tmp_path)
-    assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OFFLINE_OPERATION_TYPE
+    assert cli_dispatch._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OFFLINE_OPERATION_TYPE
     assert classes == [BuildClass.FULL if serving else BuildClass.COLD]
     assert args._daecore_residency_decision is decision
 
 
 @pytest.mark.parametrize('scope', ['scoped', 'disabled', 'unregistered'])
 def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkeypatch, scope):
-    from daecore.cli import parser
+    import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
     from daecore.retrieval.build import workspace_build
 
@@ -645,7 +645,7 @@ def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkey
         lambda *_a, **_k: pytest.fail('unexpected escalation'),
     )
     args = SimpleNamespace(workspace_root=tmp_path / ('outside' if scope == 'unregistered' else 'a'))
-    assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
+    assert cli_dispatch._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
     assert args._daecore_residency_decision is None
     assert plans == (['a'] if scope == 'scoped' else [])
 
@@ -655,7 +655,7 @@ def test_dispatch_seam_leaves_ordinary_scoped_refresh_live_and_stashes_config(mo
     # may implicitly promote to global cold. An ordinary scoped refresh still
     # keeps the live operation type, and execution must reuse that exact config.
     import daecore.cli.common as cli_common
-    from daecore.cli import parser
+    import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
     from daecore.retrieval import resource_posture as rp
 
@@ -674,7 +674,7 @@ def test_dispatch_seam_leaves_ordinary_scoped_refresh_live_and_stashes_config(mo
         ) if supplied is config else pytest.fail("dispatch changed config objects"),
     )
     args = SimpleNamespace(rebuild_global=False)
-    assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
+    assert cli_dispatch._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
     assert args._daecore_residency_decision is None
     assert args._daecore_resolved_config is config
 
@@ -683,7 +683,7 @@ def test_dispatch_seam_passes_non_refresh_through_without_loading_config(monkeyp
     # A non-refresh operation is never escalated and never triggers a config load
     # at the seam. Killing mutation: probing/escalating unrelated commands.
     import daecore.cli.common as cli_common
-    from daecore.cli import parser
+    import daecore.cli.dispatch as cli_dispatch
 
     monkeypatch.setattr(
         cli_common,
@@ -691,7 +691,7 @@ def test_dispatch_seam_passes_non_refresh_through_without_loading_config(monkeyp
         lambda _a: pytest.fail("non-refresh must not load config"),
     )
     args = SimpleNamespace(rebuild_global=True)
-    assert parser._resolve_dispatch_residency(args, "daecore.cli.status") == "daecore.cli.status"
+    assert cli_dispatch._resolve_dispatch_residency(args, "daecore.cli.status") == "daecore.cli.status"
 
 
 def test_dispatch_seam_rewrites_build_shaped_refresh_and_stashes_decision(monkeypatch):
@@ -700,7 +700,7 @@ def test_dispatch_seam_rewrites_build_shaped_refresh_and_stashes_decision(monkey
     # Killing mutation: not stashing (cmd_refresh would fall to the live path
     # under an offline admission) or not rewriting the type.
     import daecore.cli.common as cli_common
-    from daecore.cli import parser
+    import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import (
         REFRESH_OFFLINE_OPERATION_TYPE,
         REFRESH_OPERATION_TYPE,
@@ -715,7 +715,7 @@ def test_dispatch_seam_rewrites_build_shaped_refresh_and_stashes_decision(monkey
         lambda op, args, config, **_kw: (REFRESH_OFFLINE_OPERATION_TYPE, decision),
     )
     args = SimpleNamespace(rebuild_global=True)
-    out = parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE)
+    out = cli_dispatch._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE)
     assert out == REFRESH_OFFLINE_OPERATION_TYPE
     assert args._daecore_residency_decision is decision
     assert args._daecore_resolved_config is config
@@ -727,7 +727,7 @@ def test_dispatch_seam_rewrites_implicit_hard_refresh(monkeypatch):
     # because the handler discovers the implicit cold build only after live
     # admission.
     import daecore.cli.common as cli_common
-    from daecore.cli import parser
+    import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import (
         REFRESH_OFFLINE_OPERATION_TYPE,
         REFRESH_OPERATION_TYPE,
@@ -748,7 +748,7 @@ def test_dispatch_seam_rewrites_implicit_hard_refresh(monkeypatch):
     args = SimpleNamespace(rebuild_global=False)
 
     assert (
-        parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE)
+        cli_dispatch._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE)
         == REFRESH_OFFLINE_OPERATION_TYPE
     )
     assert args._daecore_residency_decision is decision
@@ -760,7 +760,7 @@ def test_dispatch_seam_falls_back_to_live_type_on_config_error(monkeypatch):
     # type — it falls back to the live type so cmd_refresh can surface the real
     # error/refusal. Killing mutation: an unguarded config load in dispatch.
     import daecore.cli.common as cli_common
-    from daecore.cli import parser
+    import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
 
     def _boom(_a):
@@ -768,7 +768,7 @@ def test_dispatch_seam_falls_back_to_live_type_on_config_error(monkeypatch):
 
     monkeypatch.setattr(cli_common, "_load_config", _boom)
     args = SimpleNamespace(rebuild_global=True)
-    assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
+    assert cli_dispatch._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
 
 
 def test_refresh_execution_reuses_dispatch_resolved_config(monkeypatch):

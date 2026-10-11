@@ -14,6 +14,6 @@ from daecore import term as _term  # noqa: E402
 
 _term.enable_windows_vt()
 
-from daecore.cli.parser.entry import main  # noqa: E402, F401
+from daecore.cli.entry import main  # noqa: E402, F401
 
 __all__ = ['main']

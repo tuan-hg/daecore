@@ -14,7 +14,7 @@ def test_disallowed_relocation_never_enters_apply_stage(
     tmp_path,
     capsys,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
 
     source = tmp_path / "source"
     target = tmp_path / "target"
@@ -55,7 +55,7 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
     tmp_path,
     capsys,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
 
     source = tmp_path / "source"
     target = tmp_path / "target"
@@ -99,7 +99,7 @@ def test_relocate_live_move_renders_one_success_and_reports_activation(
     tmp_path,
     capsys,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
 
     source = tmp_path / "source"
     target = tmp_path / "target"
@@ -141,7 +141,7 @@ def test_relocate_live_move_renders_one_success_and_reports_activation(
 
 
 def test_relocate_home_refuses_virtualized_target(tmp_path):
-    from daecore.cli.relocate_commands import plan_relocate_home
+    from daecore.cli.commands.relocate import plan_relocate_home
 
     current = tmp_path / "current"
     current.mkdir()
@@ -154,7 +154,7 @@ def test_relocate_home_refuses_virtualized_target(tmp_path):
 
 
 def test_relocate_plan_refuses_property_unsafe_target_with_rule(monkeypatch, tmp_path):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.storage.database import FsSafetyVerdict
 
     current = tmp_path / "current"
@@ -180,7 +180,7 @@ def test_relocate_plan_refuses_property_unsafe_target_with_rule(monkeypatch, tmp
 
 
 def test_relocate_plan_refuses_indeterminate_target(monkeypatch, tmp_path):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.storage.database import FsSafetyVerdict
 
     current = tmp_path / "current"
@@ -208,7 +208,7 @@ def test_relocate_plan_reports_exact_sealed_residual_without_deleting_it(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon.relocation_state import (
         publish_relocation_marker,
         relocation_staging_path,
@@ -248,7 +248,7 @@ def test_relocate_rerun_refuses_when_promoted_target_is_the_only_live_copy(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon.relocation_state import (
         payload_tree_sha256,
         publish_relocation_marker,
@@ -291,7 +291,7 @@ def test_relocate_rerun_refuses_when_promoted_target_is_the_only_live_copy(
 
 
 def test_relocate_plan_refuses_overlapping_source_and_target(monkeypatch, tmp_path):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
@@ -310,7 +310,7 @@ def test_relocate_plan_refuses_overlapping_source_and_target(monkeypatch, tmp_pa
 
 
 def test_relocate_plan_refuses_an_inert_source_home(monkeypatch, tmp_path):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon.relocation_state import publish_relocation_marker
     from daecore.storage.database import FsSafetyVerdict
 
@@ -343,7 +343,7 @@ def test_relocate_plan_normalizes_relative_paths_before_sealing(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.storage.database import FsSafetyVerdict
 
     monkeypatch.chdir(tmp_path)
@@ -362,7 +362,7 @@ def test_relocate_plan_normalizes_relative_paths_before_sealing(
 
 
 def test_relocate_home_dry_run_still_plans(tmp_path):
-    from daecore.cli.relocate_commands import relocate_home
+    from daecore.cli.commands.relocate import relocate_home
 
     current = tmp_path / "current"
     current.mkdir()
@@ -377,7 +377,7 @@ def test_relocate_home_dry_run_still_plans(tmp_path):
 
 def test_relocate_home_live_move_stops_and_restarts_daemon(tmp_path):
     """Live move: daemon is stopped, files migrate, marker writes, daemon restarts."""
-    from daecore.cli.relocate_commands import relocate_home
+    from daecore.cli.commands.relocate import relocate_home
 
     source = tmp_path / "source-home"
     source.mkdir()
@@ -452,7 +452,7 @@ def test_same_filesystem_relocation_renames_source_into_staging(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
 
     source = tmp_path / "source-home"
     source.mkdir()
@@ -482,7 +482,7 @@ def test_cross_filesystem_relocation_keeps_the_sealed_copy_path(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
 
     source = tmp_path / "source-home"
     source.mkdir()
@@ -514,7 +514,7 @@ def test_sealed_residual_cleanup_runs_after_cutover_callback(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon.relocation_state import publish_relocation_marker
     from daecore.storage.database import FsSafetyVerdict
 
@@ -571,7 +571,7 @@ def test_relative_target_rerun_uses_the_normalized_plan_path(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon.relocation_state import (
         publish_relocation_marker,
         relocation_staging_path,
@@ -618,7 +618,7 @@ def test_staging_residual_rerun_removes_an_allowed_empty_target_shell(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon.relocation_state import (
         publish_relocation_marker,
         relocation_staging_path,
@@ -663,7 +663,7 @@ def test_empty_markerless_staging_rerun_completes_without_a_superseded_journal(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon.relocation_state import relocation_staging_path
     from daecore.storage.database import FsSafetyVerdict
 
@@ -696,7 +696,7 @@ def test_sealed_residual_changed_at_cutover_is_preserved(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon.relocation_state import (
         RelocationStateError,
         publish_relocation_marker,
@@ -752,7 +752,7 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon.maintenance.intent import read_maintenance_intent
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
     from daecore.relay_support import identity
@@ -802,8 +802,8 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
-    from daecore.cli.relocate_commands.activation import ActivationError
+    from daecore.cli.commands import relocate as relocate_commands
+    from daecore.cli.commands.relocate.activation import ActivationError
     from daecore.daemon.maintenance.intent import read_maintenance_intent
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
     from daecore.relay_support import identity
@@ -842,7 +842,7 @@ def test_fenced_relocation_does_not_activate_before_reopen_verifies(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon import fence as fence_module
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.storage.database import FsSafetyVerdict
@@ -912,7 +912,7 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon import fence as fence_module
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.operations.lease import acquire_operation_admission_lease
@@ -992,7 +992,7 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
 
 
 def test_relocate_moves_source_from_unsafe_named_path(monkeypatch, tmp_path):
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "OneDrive" / "source-home"
@@ -1026,7 +1026,7 @@ def test_relocate_home_moves_data_without_activating(tmp_path, monkeypatch):
     home reopens and verifies. A mover that also activated would repoint
     future processes at a home that had not yet proved itself readable.
     """
-    from daecore.cli.relocate_commands import relocate_home
+    from daecore.cli.commands.relocate import relocate_home
 
     fake_home = tmp_path / "fake-user-home"
     fake_home.mkdir()
@@ -1060,7 +1060,7 @@ def test_relocate_home_moves_data_without_activating(tmp_path, monkeypatch):
 
 def test_relocate_home_no_daemon_pidfile_still_moves(tmp_path):
     """No daemon → stop_daemon returns False; move still proceeds; restart skipped."""
-    from daecore.cli.relocate_commands import relocate_home
+    from daecore.cli.commands.relocate import relocate_home
 
     source = tmp_path / "source-home"
     source.mkdir()
@@ -1093,7 +1093,7 @@ def test_relocate_home_no_daemon_pidfile_still_moves(tmp_path):
 
 
 def test_stop_daemon_returns_false_when_no_pidfile(tmp_path):
-    from daecore.cli.relocate_commands import stop_daemon
+    from daecore.cli.commands.relocate import stop_daemon
 
     source = tmp_path / "empty-home"
     source.mkdir()
@@ -1103,7 +1103,7 @@ def test_stop_daemon_returns_false_when_no_pidfile(tmp_path):
 
 def test_stop_daemon_returns_false_on_dead_pidfile(tmp_path):
     """Stale pidfile with dead pid — stop_daemon must not signal anyone."""
-    from daecore.cli.relocate_commands import stop_daemon
+    from daecore.cli.commands.relocate import stop_daemon
 
     source = tmp_path / "stale-home"
     source.mkdir()
@@ -1120,7 +1120,7 @@ def test_stop_daemon_returns_false_on_dead_pidfile(tmp_path):
 def test_stop_daemon_reports_failure_when_force_kill_does_not_settle(
     monkeypatch, tmp_path,
 ):
-    from daecore.cli.relocate_commands import move
+    from daecore.cli.commands.relocate import move
 
     source = tmp_path / 'home'
     source.mkdir()
@@ -1144,7 +1144,7 @@ def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path)
     finished — proving the marker-before-copy ordering, not just the
     happy-path end state.
     """
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
     from daecore.daemon.relocation_state import normalize_relocation_path
     from daecore.storage import database
 
@@ -1216,7 +1216,7 @@ def test_relocation_restart_starts_its_launcher_without_a_window(monkeypatch, tm
     import subprocess
     import sys
 
-    from daecore.cli import relocate_commands
+    from daecore.cli.commands import relocate as relocate_commands
 
     launched: list[tuple[list[str], int]] = []
     monkeypatch.setattr("daecore.daemon.spawn_guard.daemon_spawn_refusal", lambda: None)

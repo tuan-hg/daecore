@@ -8,8 +8,8 @@ import sys
 import unittest
 from pathlib import Path
 
-from daecore.cli.parser import _build_command_handlers, build_parser
-from daecore.cli.parser.handlers import LazyHandler
+from daecore.cli.handlers import LazyHandler, _build_command_handlers
+from daecore.cli.parser import build_parser
 
 SRC = Path(__file__).resolve().parents[2] / 'src'
 
@@ -33,14 +33,14 @@ class CliLazyImportTests(unittest.TestCase):
     def test_handler_table_does_not_import_command_owners(self) -> None:
         script = (
             'import json, sys\n'
-            'from daecore.cli.parser import _build_command_handlers\n'
+            'from daecore.cli.handlers import _build_command_handlers\n'
             '_build_command_handlers()\n'
             'owners = [\n'
-            '  "daecore.cli.absorb_commands",\n'
-            '  "daecore.cli.setup_commands",\n'
-            '  "daecore.cli.update_commands",\n'
-            '  "daecore.cli.memory_commands",\n'
-            '  "daecore.cli.retrieval_commands.refresh",\n'
+            '  "daecore.cli.commands.add",\n'
+            '  "daecore.cli.commands.setup",\n'
+            '  "daecore.cli.commands.update",\n'
+            '  "daecore.cli.commands.memory",\n'
+            '  "daecore.cli.commands.retrieval.refresh",\n'
             '  "daecore.memory.store",\n'
             '  "numpy",\n'
             ']\n'

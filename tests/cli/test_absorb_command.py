@@ -20,7 +20,7 @@ from unittest import mock
 import pytest
 
 from daecore import exit_codes
-from daecore.cli.absorb_commands import cmd_absorb
+from daecore.cli.commands.add import cmd_absorb
 from daecore.retrieval.build import workspace_build
 from daecore.storage.index.generations import index_exists
 from daecore.workspace.registry import load_registry
@@ -490,7 +490,7 @@ def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
         SimpleNamespace(isatty=lambda: True),
     )
     monkeypatch.setattr(
-        'daecore.cli.absorb_commands.datetime',
+        'daecore.cli.commands.add.datetime',
         SimpleNamespace(now=lambda _tz: datetime(2026, 7, 12, 12, 0, 0)),
     )
 

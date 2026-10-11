@@ -97,7 +97,7 @@ def _assert_guard_precedes_action(
 def test_process_spawn_site_census_is_exact() -> None:
     """A new process-creation site must be classified before it can ship."""
     assert _qualified_popen_sites() == {
-        'src/daecore/cli/relocate_commands/move.py::restart_daemon',
+        'src/daecore/cli/commands/relocate/move.py::restart_daemon',
         f'{RELAY_STARTUP}::tracked_daemon_popen',
     }
 
@@ -134,12 +134,12 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         f'{RELAY_STARTUP}::spawn_daemon_process',
     }
     _assert_guard_precedes_action(
-        'src/daecore/cli/relocate_commands/move.py',
+        'src/daecore/cli/commands/relocate/move.py',
         'restart_daemon',
         'daemon_spawn_refusal()',
         'subprocess.Popen',
     )
-    serve = _function_source('src/daecore/cli/daemon_commands/serve.py', 'cmd_serve')
+    serve = _function_source('src/daecore/cli/commands/daemon/serve.py', 'cmd_serve')
     assert 'acquire_lifecycle_lease' in serve
     assert 'LifecycleMode.STARTUP' in serve
     assert serve.count('maintenance_artifact_spawn_refusal()') == 2
@@ -161,7 +161,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'maintenance_artifact_spawn_refusal()',
     )
     serve_window = _function_source(
-        'src/daecore/cli/daemon_commands/serve.py',
+        'src/daecore/cli/commands/daemon/serve.py',
         '_cmd_serve_with_lifecycle_lease',
     )
     assert serve_window.index('write_pidfile(pidfile, pidfile_data)') < serve_window.index(
@@ -169,7 +169,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     )
 
     _assert_guard_precedes_action(
-        'src/daecore/cli/restart_commands.py',
+        'src/daecore/cli/commands/restart.py',
         '_cmd_restart',
         'daemon_spawn_refusal()',
         'control.spawn_and_wait(',

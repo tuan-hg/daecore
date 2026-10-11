@@ -1,6 +1,6 @@
 """Lifecycle safety when a bound daemon endpoint has no owned identity."""
 from daecore import exit_codes
-from daecore.cli import daemon_commands
+from daecore.cli.commands import daemon as daemon_commands
 from tests.cli.test_lifecycle_daemon_toggle import (
     _args,
     _daemon_result,

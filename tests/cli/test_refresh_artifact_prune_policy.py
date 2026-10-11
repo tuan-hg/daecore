@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from daecore.cli.retrieval_commands.refresh import _artifact_hygiene_enabled
+from daecore.cli.commands.retrieval.refresh import _artifact_hygiene_enabled
 
 
 def _config(enabled: bool):

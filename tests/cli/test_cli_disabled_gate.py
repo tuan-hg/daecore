@@ -11,8 +11,10 @@ from unittest import mock
 
 import pytest
 
+import daecore.cli.dispatch as cli_dispatch
+import daecore.cli.handlers as cli_handlers
+import daecore.cli.parser.builder as parser_builder
 from daecore import exit_codes
-from daecore.cli import parser as _parser
 from daecore.operations.registry import (
     CLI_ENTRYPOINT_OPERATION_TYPES,
     while_disabled_permission,
@@ -101,25 +103,25 @@ def _run(argv, monkeypatch, *, handlers=None):
     """Drive _dispatch() with argv, optionally overriding the handler map."""
     monkeypatch.setattr(sys, 'argv', list(argv))
     stack = [
-        mock.patch.object(_parser, '_maybe_capture_drift'),
+        mock.patch.object(cli_dispatch, '_maybe_capture_drift'),
     ]
     if handlers is not None:
         stack.append(
             mock.patch.object(
-                _parser, '_build_command_handlers', return_value=handlers
+                cli_handlers, '_build_command_handlers', return_value=handlers
             )
         )
     for patcher in stack:
         patcher.start()
     try:
-        return _parser._dispatch()
+        return cli_dispatch._dispatch()
     finally:
         for patcher in reversed(stack):
             patcher.stop()
 
 
 def _exploding_handlers(command):
-    handlers = _parser._build_command_handlers()
+    handlers = cli_handlers._build_command_handlers()
 
     def _never(_args):
         pytest.fail(f'{command!r} handler ran while Daecore was disabled')
@@ -129,7 +131,7 @@ def _exploding_handlers(command):
 
 
 def _reaching_handlers(command, reached):
-    handlers = _parser._build_command_handlers()
+    handlers = cli_handlers._build_command_handlers()
     handlers[command] = lambda _args: reached.append(command) or exit_codes.OK
     return handlers
 
@@ -269,7 +271,7 @@ def test_the_token_after_an_end_of_options_marker_is_search_data(
     and the invocation is an ordinary search.
     """
     reached: list[object] = []
-    handlers = _parser._build_command_handlers()
+    handlers = cli_handlers._build_command_handlers()
     handlers['search'] = (
         lambda args: reached.append(getattr(args, 'query', None)) or exit_codes.OK
     )
@@ -290,7 +292,7 @@ def test_delegated_setup_path_is_gated_too(disabled_home, monkeypatch, capsys):
     They never reach argparse, so the gate has to resolve their operation type
     from the command name alone -- and neither is exempt.
     """
-    with mock.patch('daecore.cli.setup_commands.cmd_setup') as cmd_setup:
+    with mock.patch('daecore.cli.commands.setup.cmd_setup') as cmd_setup:
         code = _run(['daecore', 'setup'], monkeypatch)
 
     assert code == exit_codes.DISABLED
@@ -586,17 +588,17 @@ def test_indeterminate_json_refusal_carries_a_distinct_code(
 def _dispatch_observing_housekeeping(argv, monkeypatch, *, command):
     """Run _dispatch with the command's handler stubbed, returning the
     passive/background mocks so a test can assert whether hidden writes ran."""
-    handlers = _parser._build_command_handlers()
+    handlers = cli_handlers._build_command_handlers()
     handlers[command] = lambda _args: exit_codes.OK
     monkeypatch.setattr(sys, 'argv', list(argv))
     with mock.patch(
-            'daecore.cli.parser.dispatch._maybe_release_notice',
+            'daecore.cli.dispatch._maybe_release_notice',
         ) as release_notice, \
-            mock.patch.object(_parser, '_maybe_capture_drift') as drift, \
+            mock.patch.object(cli_dispatch, '_maybe_capture_drift') as drift, \
             mock.patch.object(
-                _parser, '_build_command_handlers', return_value=handlers,
+                cli_handlers, '_build_command_handlers', return_value=handlers,
             ):
-        code = _parser._dispatch()
+        code = cli_dispatch._dispatch()
     return code, drift, release_notice
 
 
@@ -668,9 +670,9 @@ def test_mcp_stdio_entry_point_never_reaches_this_gate():
     """
     import argparse
 
-    parser = _parser.build_parser()
+    parser = parser_builder.build_parser()
     action = next(
         a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
     )
     assert 'mcp' not in action.choices
-    assert 'mcp' not in _parser._build_command_handlers()
+    assert 'mcp' not in cli_handlers._build_command_handlers()

@@ -81,8 +81,8 @@ def _fence_home_activation(monkeypatch):
     replaced with a loud failure rather than a no-op, so a test that means to
     exercise activation must say so by patching it deliberately.
     """
-    from daecore.cli import relocate_commands
-    from daecore.cli.relocate_commands import activation, move
+    from daecore.cli.commands import relocate as relocate_commands
+    from daecore.cli.commands.relocate import activation, move
 
     def _refuse(*_args, **_kwargs):
         raise AssertionError(
@@ -98,6 +98,7 @@ def _fence_home_activation(monkeypatch):
     # re-exports both names, so a future test reaching them through the
     # package must hit the fence too.
     monkeypatch.setattr(move, 'apply_activation', _refuse)
+    monkeypatch.setattr(move, 'restore_activation', _refuse)
     monkeypatch.setattr(relocate_commands, 'apply_activation', _refuse)
     monkeypatch.setattr(relocate_commands, 'restore_activation', _refuse)
 

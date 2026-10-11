@@ -112,7 +112,7 @@ def test_status_exposes_failed_background_work_without_mutating_it(
     import json
     from argparse import Namespace
 
-    from daecore.cli.daemon_commands.status import cmd_status
+    from daecore.cli.commands.daemon.status import cmd_status
     from daecore.daemon.scheduler import Scheduler
 
     home = tmp_path / 'home'
@@ -279,7 +279,7 @@ def test_status_reports_rollback_damage_without_repairing_the_marker(
 ) -> None:
     from argparse import Namespace
 
-    from daecore.cli.daemon_commands.status import cmd_status
+    from daecore.cli.commands.daemon.status import cmd_status
 
     home = tmp_path / "home"
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -317,13 +317,13 @@ def test_status_dispatch_creates_no_product_state(
     monkeypatch,
     capsys,
 ) -> None:
-    from daecore.cli import parser as cli_parser
+    import daecore.cli.dispatch as cli_dispatch
 
     home = _isolate_dispatch_control(tmp_path, monkeypatch)
     _bound_owners(monkeypatch)
     monkeypatch.setattr(sys, "argv", ["daecore", "status", "--json"])
 
-    assert cli_parser._dispatch() == 0
+    assert cli_dispatch._dispatch() == 0
 
     assert _tree_digest(home) == ()
     assert "daemon_events.jsonl" not in capsys.readouterr().out
@@ -334,12 +334,12 @@ def test_standard_doctor_dispatch_creates_no_product_state(
     monkeypatch,
     capsys,
 ) -> None:
-    from daecore.cli import parser as cli_parser
+    import daecore.cli.dispatch as cli_dispatch
 
     home = _isolate_dispatch_control(tmp_path, monkeypatch)
     monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--json"])
 
-    assert cli_parser._dispatch() == 1
+    assert cli_dispatch._dispatch() == 1
 
     assert _tree_digest(home) == ()
     assert "daemon_events.jsonl" not in capsys.readouterr().out

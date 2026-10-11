@@ -12,7 +12,7 @@ import pytest
 
 import daecore
 from daecore import exit_codes
-from daecore.cli import daemon_commands
+from daecore.cli.commands import daemon as daemon_commands
 from daecore.daemon import identity, process_control, spawn_guard, uninstall_transaction
 from daecore.relay_support import identity as relay_identity
 from daecore.relay_support import startup

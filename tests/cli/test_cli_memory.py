@@ -8,8 +8,11 @@ import types
 import pytest
 
 from daecore import cli  # noqa: E402
-from daecore.cli.parser import _build_command_handlers, build_parser  # noqa: E402
-from daecore.cli.parser.handlers import LazyHandler  # noqa: E402
+from daecore.cli.handlers import (
+    LazyHandler,  # noqa: E402
+    _build_command_handlers,
+)
+from daecore.cli.parser import build_parser  # noqa: E402
 from tests._helpers.evidence_ids import corr_ref, mem_ref
 
 # Direct handler invocations reach guarded store writers without the parser's
@@ -42,7 +45,7 @@ def test_visible_revert_correction_command_restores_the_exact_target(
     tmp_path, monkeypatch, capsys,
 ) -> None:
     from daecore import exit_codes
-    from daecore.cli.memory_commands import verbs
+    from daecore.cli.commands.memory import verbs
     from daecore.memory.correction import supersede_record
     from daecore.memory.store import MemoryStore
 
@@ -241,7 +244,7 @@ def test_cli_commands_dispatch_to_expected_handler(
         seen.append(args)
         return 0
 
-    from daecore.cli.parser.dispatch import _ordered_leaf_argv
+    from daecore.cli.dispatch import _ordered_leaf_argv
 
     # Handler selection mirrors dispatch, including the forget token
     # normalization dispatch applies before parsing.

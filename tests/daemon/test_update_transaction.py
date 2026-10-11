@@ -527,7 +527,7 @@ def test_candidate_verification_rejects_a_later_configuration_save(installation,
 def test_current_package_data_convergence_preserves_options_and_probes_before_handoff(
     installation, monkeypatch, skip_models, restart_daemon,
 ):
-    from daecore.cli import update_commands
+    from daecore.cli.commands import update as update_commands
     from daecore.daemon.switching import ActivationOutcome, candidate_exe
 
     item = installation

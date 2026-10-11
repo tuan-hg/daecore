@@ -19,7 +19,7 @@ import pytest
 
 import _daecore_entry as entry
 from daecore import term
-from daecore.cli import update_commands
+from daecore.cli.commands import update as update_commands
 from daecore.relay_support import identity
 from tests._helpers.runtime_targets import make_runtime_target
 
@@ -128,7 +128,7 @@ def test_consoleless_parent_preserves_a_real_stdio_round_trip(target, tmp_path, 
         dispatch = "import _daecore_entry; sys.argv = ['daecore-mcp']; _daecore_entry.main()"
     else:
         dispatch = (
-            "from daecore.cli import update_commands; "
+            "from daecore.cli.commands import update as update_commands; "
             f"sys.exit(update_commands._run([sys.executable, '-I', '-c', {_PROBE!r}]))"
         )
     parent = "import ctypes, sys; assert ctypes.windll.kernel32.GetConsoleWindow() == 0; " + dispatch
@@ -184,7 +184,7 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
         encoding='utf-8',
     )
     driver = (
-        observe + '\nfrom daecore.cli.update_commands import _build_source_wheels\n'
+        observe + '\nfrom daecore.cli.commands.update import _build_source_wheels\n'
         f'with _build_source_wheels({str(source)!r}) as result:\n'
         '    assert len(result[0]) == 1 and result[1] == "0.0.0"\n'
     )

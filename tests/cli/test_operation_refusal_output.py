@@ -6,7 +6,8 @@ import sys
 
 import pytest
 
-from daecore.cli import parser as cli_parser
+import daecore.cli.dispatch as cli_dispatch
+import daecore.cli.entry as cli_entry
 from daecore.operations.errors import OperationRefusal, OperationRefusedError
 
 
@@ -29,13 +30,13 @@ def test_operation_refusal_is_rendered_without_a_crash_frame(
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(sys, "argv", ["daecore", "version"])
     monkeypatch.setattr(
-        cli_parser,
+        cli_dispatch,
         "_dispatch",
         lambda: (_ for _ in ()).throw(OperationRefusedError(refusal)),
     )
 
     with pytest.raises(SystemExit) as raised:
-        cli_parser.main()
+        cli_entry.main()
 
     assert raised.value.code == 1
     stderr = capsys.readouterr().err
@@ -66,13 +67,13 @@ def test_busy_deep_doctor_returns_the_typed_immediate_result(
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(sys, "argv", ["embedded-host"])
     monkeypatch.setattr(
-        cli_parser,
+        cli_dispatch,
         "_dispatch",
         lambda: (_ for _ in ()).throw(OperationRefusedError(refusal)),
     )
 
     with pytest.raises(SystemExit) as raised:
-        cli_parser.main()
+        cli_entry.main()
 
     assert raised.value.code == 1
     captured = capsys.readouterr()
@@ -102,13 +103,13 @@ def test_busy_deep_doctor_json_keeps_the_schema_four_scan_shape(
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--deep", "--json"])
     monkeypatch.setattr(
-        cli_parser,
+        cli_dispatch,
         "_dispatch",
         lambda: (_ for _ in ()).throw(OperationRefusedError(refusal)),
     )
 
     with pytest.raises(SystemExit) as raised:
-        cli_parser.main()
+        cli_entry.main()
 
     captured = capsys.readouterr()
     payload = json.loads(captured.out)

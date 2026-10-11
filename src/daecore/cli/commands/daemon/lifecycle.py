@@ -598,7 +598,7 @@ def cmd_disable(args):
     """
     if getattr(args, 'workspace', None):
         return _cmd_workspace_availability(args, disable=True)
-    import daecore.cli.daemon_commands as _pkg
+    import daecore.cli.commands.daemon as _pkg
     from daecore.enablement import disable as lifecycle_disable
 
     project_root = Path.cwd().resolve()
@@ -660,7 +660,7 @@ def cmd_enable(args):
     """
     if getattr(args, 'workspace', None):
         return _cmd_workspace_availability(args, disable=False)
-    from daecore.cli.restart_commands import cmd_restart
+    from daecore.cli.commands.restart import cmd_restart
     from daecore.enablement import enable as lifecycle_enable
 
     project_root = Path.cwd().resolve()

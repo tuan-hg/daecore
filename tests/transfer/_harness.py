@@ -818,7 +818,7 @@ class TransferHomes:
 
     def backup_destination(self, destination_path: Path) -> Path:
         """Take one same-installation checkpoint through the real backup path."""
-        from daecore.cli.backup_commands import _run_backup
+        from daecore.cli.commands.memory.backup import _run_backup
         from daecore.config import load_config
 
         with self.as_destination(), cli_operation('store backup'):
@@ -828,7 +828,7 @@ class TransferHomes:
 
     def restore_destination(self, checkpoint: Path) -> Any:
         """Restore that checkpoint through the real restore path."""
-        from daecore.cli.backup_commands import _plan_restore, _run_restore
+        from daecore.cli.commands.memory.backup import _plan_restore, _run_restore
         from daecore.config import load_config
         from tests._helpers.model_stubs import model_free_release_stack
 

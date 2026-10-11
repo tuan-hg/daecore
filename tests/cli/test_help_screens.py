@@ -69,7 +69,8 @@ class TestBareInvocations:
         assert '{' not in out
 
     def test_plain_verbs_are_not_intercepted(self):
-        from daecore.cli.parser import _designed_bare_screens, build_parser
+        from daecore.cli.dispatch import _designed_bare_screens
+        from daecore.cli.parser import build_parser
         parser = build_parser()
         assert _designed_bare_screens(parser, ['status']) is None
         assert _designed_bare_screens(parser, ['store', 'backup', 'D']) is None

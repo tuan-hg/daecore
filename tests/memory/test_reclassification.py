@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli.memory_commands.reclassify import (
+from daecore.cli.commands.memory.reclassify import (
     cmd_reclassify as run_classifier_transition,
 )
 from daecore.daemon import classifier_transition

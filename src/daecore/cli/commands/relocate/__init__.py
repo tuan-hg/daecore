@@ -19,7 +19,7 @@ from __future__ import annotations
 # stay importable here.
 import subprocess  # noqa: F401
 
-from daecore.cli.relocate_commands.activation import (  # noqa: F401
+from daecore.cli.commands.relocate.activation import (  # noqa: F401
     ActivationError,
     ActivationPlan,
     apply_activation,
@@ -27,7 +27,7 @@ from daecore.cli.relocate_commands.activation import (  # noqa: F401
     read_activation,
     restore_activation,
 )
-from daecore.cli.relocate_commands.move import (  # noqa: F401
+from daecore.cli.commands.relocate.move import (  # noqa: F401
     _DAEMON_POLL_INTERVAL,
     _DAEMON_STOP_TIMEOUT,
     RELOCATE_SCHEMA_VERSION,

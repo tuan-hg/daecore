@@ -352,7 +352,7 @@ class DaemonCommandSchedulerWiringTests:
     def test_idle_scheduler_poll_does_not_enter_operation_scope(
         self, monkeypatch, tmp_path,
     ):
-        from daecore.cli.daemon_commands import _replay_scheduler_if_due
+        from daecore.cli.commands.daemon import _replay_scheduler_if_due
 
         scheduler = Scheduler(tmp_path / 'state.json')
         scheduler.register('task', 3600.0, lambda: None)
@@ -374,7 +374,7 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
-        from daecore.cli import daemon_commands
+        from daecore.cli.commands import daemon as daemon_commands
 
         cfg = SimpleNamespace(maintenance=SimpleNamespace(
             decay_enabled=False,
@@ -390,7 +390,7 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.delenv('DAECORE_UPDATE_CHECK', raising=False)
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
         import daecore.daemon.update as update
-        from daecore.cli import daemon_commands
+        from daecore.cli.commands import daemon as daemon_commands
 
         cfg = SimpleNamespace(maintenance=SimpleNamespace(
             decay_enabled=False,
@@ -428,7 +428,7 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
         import daecore.daemon.update as update
         import daecore.storage.janitor as janitor
-        from daecore.cli import daemon_commands
+        from daecore.cli.commands import daemon as daemon_commands
         from daecore.operations.context import current_operation_context
         from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
@@ -456,7 +456,7 @@ class DaemonCommandSchedulerWiringTests:
 
 
 def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
-    from daecore.cli import daemon_commands
+    from daecore.cli.commands import daemon as daemon_commands
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')

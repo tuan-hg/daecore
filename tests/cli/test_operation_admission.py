@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from daecore.cli import main, setup_commands
-from daecore.cli import parser as cli_parser
-from daecore.cli.parser import dispatch as parser_dispatch
+import daecore.cli.dispatch as cli_dispatch
+import daecore.cli.handlers as cli_handlers
+from daecore.cli import main
+from daecore.cli.commands import setup as setup_commands
 from daecore.operations import registry
 from daecore.operations.contract import Initiator
 from daecore.operations.lease import acquire_operation_admission_lease
@@ -48,9 +49,9 @@ def test_boot_recovery_is_left_to_serve_before_any_background_work(
     monkeypatch.setattr(automatic_recovery, "attempt_automatic_maintenance_recovery", recover)
     monkeypatch.setattr(drift_state, "capture_cli_preamble", lambda _config: events.append("drift"))
     monkeypatch.setattr(sys, "argv", ["daecore", command])
-    monkeypatch.setattr(cli_parser, "_build_command_handlers", lambda: {
-        command: lambda _args: events.append("handler") or 0,
-    })
+    handlers = cli_handlers._build_command_handlers()
+    handlers[command] = lambda _args: events.append("handler") or 0
+    monkeypatch.setattr(cli_handlers, "_build_command_handlers", lambda: handlers)
 
     with pytest.raises(SystemExit) as result:
         main()
@@ -78,9 +79,9 @@ def test_ordinary_cli_drift_capture_still_uses_background_admission(tmp_path, mo
 
     monkeypatch.setattr(drift_state, "capture_cli_preamble", capture)
     monkeypatch.setattr(sys, "argv", ["daecore", "refresh"])
-    monkeypatch.setattr(cli_parser, "_build_command_handlers", lambda: {
-        "refresh": lambda _args: events.append("handler") or 0,
-    })
+    handlers = cli_handlers._build_command_handlers()
+    handlers['refresh'] = lambda _args: events.append('handler') or 0
+    monkeypatch.setattr(cli_handlers, '_build_command_handlers', lambda: handlers)
 
     with pytest.raises(SystemExit) as result:
         main()
@@ -120,10 +121,10 @@ def _active_work_for(delay_sec: float) -> Iterator[None]:
 
 
 def _stub_doctor_handler(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(parser_dispatch, "_maybe_release_notice", lambda _args: None)
-    handlers = cli_parser._build_command_handlers()
+    monkeypatch.setattr(cli_dispatch, "_maybe_release_notice", lambda _args: None)
+    handlers = cli_handlers._build_command_handlers()
     handlers["doctor"] = lambda _args: 0
-    monkeypatch.setattr(cli_parser, "_build_command_handlers", lambda: handlers)
+    monkeypatch.setattr(cli_handlers, "_build_command_handlers", lambda: handlers)
 
 
 def test_dispatch_admits_before_preambles_and_handler(
@@ -141,20 +142,20 @@ def test_dispatch_admits_before_preambles_and_handler(
     monkeypatch.setattr(sys, "argv", ["daecore", "version"])
     monkeypatch.setattr("daecore.operations.runtime.operation_scope", _scope)
     monkeypatch.setattr(
-        parser_dispatch,
+        cli_dispatch,
         "_maybe_release_notice",
         lambda _args: order.append("release"),
     )
     monkeypatch.setattr(
-        cli_parser,
+        cli_dispatch,
         "_maybe_capture_drift",
         lambda _args: order.append("drift"),
     )
-    handlers = cli_parser._build_command_handlers()
+    handlers = cli_handlers._build_command_handlers()
     handlers["version"] = lambda _args: order.append("handler") or 0
-    monkeypatch.setattr(cli_parser, "_build_command_handlers", lambda: handlers)
+    monkeypatch.setattr(cli_handlers, "_build_command_handlers", lambda: handlers)
 
-    assert cli_parser._dispatch() == 0
+    assert cli_dispatch._dispatch() == 0
     assert order == ["admit", "release", "drift", "handler"]
 
 
@@ -173,13 +174,13 @@ def test_delegated_dispatch_is_admitted_before_its_handler(
     monkeypatch.setattr(sys, "argv", ["daecore", "setup"])
     monkeypatch.setattr("daecore.operations.runtime.operation_scope", _scope)
     monkeypatch.setattr(
-        parser_dispatch,
+        cli_dispatch,
         "_maybe_release_notice",
         lambda _args: order.append("release"),
     )
     monkeypatch.setattr(setup_commands, "cmd_setup", lambda _args: order.append("handler") or 0)
 
-    assert cli_parser._dispatch() == 0
+    assert cli_dispatch._dispatch() == 0
     assert order == ["admit", "release", "handler"]
 
 
@@ -193,7 +194,7 @@ def test_deep_dispatch_waits_briefly_for_active_work_to_finish(
     _stub_doctor_handler(monkeypatch)
 
     with _active_work_for(0.1):
-        assert cli_parser._dispatch() == 0
+        assert cli_dispatch._dispatch() == 0
 
     assert capsys.readouterr().out == ""
 
@@ -214,7 +215,7 @@ def test_deep_dispatch_refuses_when_work_outlives_its_bounded_wait(
 
     with _active_work_for(0.1):
         with pytest.raises(Exception) as raised:
-            cli_parser._dispatch()
+            cli_dispatch._dispatch()
 
     from daecore.operations.errors import OperationRefusedError
 

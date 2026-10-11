@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.cli import update_commands
+from daecore.cli.commands import update as update_commands
 from daecore.inference import profile
 
 

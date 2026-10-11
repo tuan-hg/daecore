@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from daecore import exit_codes
-from daecore.cli import daemon_commands
+from daecore.cli.commands import daemon as daemon_commands
 from daecore.doctor.standard.contracts import DoctorVerdict
 
 
@@ -16,11 +16,11 @@ def test_doctor_forwards_the_install_workspace(monkeypatch, tmp_path) -> None:
         return result
 
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
         _run,
     )
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.render_json",
+        "daecore.cli.commands.daemon.doctor.render_json",
         lambda _result, **_kwargs: None,
     )
 

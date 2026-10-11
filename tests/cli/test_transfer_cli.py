@@ -29,7 +29,7 @@ from daecore.transfer.contracts import TransferOutcome
     ],
 )
 def test_listen_addresses_parse_to_host_and_optional_port(value, expected) -> None:
-    from daecore.cli.transfer_commands import parse_listen
+    from daecore.cli.commands.memory.transfer import parse_listen
 
     assert parse_listen(value) == expected
 
@@ -39,7 +39,7 @@ def test_listen_addresses_parse_to_host_and_optional_port(value, expected) -> No
     ['', ':7700', 'host:', 'host:0', 'host:70000', 'host:abc', 'fd00::10', '[fd00::10', '[fd00::10]x', 'a b'],
 )
 def test_malformed_listen_addresses_are_refused(value) -> None:
-    from daecore.cli.transfer_commands import parse_listen
+    from daecore.cli.commands.memory.transfer import parse_listen
 
     with pytest.raises(ValueError):
         parse_listen(value)
@@ -116,7 +116,7 @@ def _args(**fields):
 
 @pytest.mark.parametrize('command', ['cmd_import', 'cmd_export'])
 def test_a_non_interactive_terminal_is_refused_before_any_engine_call(monkeypatch, capsys, command) -> None:
-    from daecore.cli import transfer_commands
+    from daecore.cli.commands.memory import transfer as transfer_commands
 
     monkeypatch.setattr(transfer_commands, '_interactive_ready', lambda _chrome: False)
     monkeypatch.setattr(transfer_commands, '_load_config', lambda _args: SimpleNamespace())
@@ -143,7 +143,7 @@ def test_a_non_interactive_terminal_is_refused_before_any_engine_call(monkeypatc
 def test_redirected_human_output_is_not_treated_as_an_interactive_approval_channel(
     monkeypatch, capsys,
 ) -> None:
-    from daecore.cli import transfer_commands
+    from daecore.cli.commands.memory import transfer as transfer_commands
 
     probes: list[object] = []
 
@@ -169,7 +169,7 @@ def test_redirected_human_output_is_not_treated_as_an_interactive_approval_chann
 
 
 def test_a_malformed_listen_address_is_a_usage_error(monkeypatch, capsys) -> None:
-    from daecore.cli import transfer_commands
+    from daecore.cli.commands.memory import transfer as transfer_commands
 
     monkeypatch.setattr(transfer_commands, '_load_config', lambda _args: SimpleNamespace())
 
@@ -180,7 +180,7 @@ def test_a_malformed_listen_address_is_a_usage_error(monkeypatch, capsys) -> Non
 
 
 def test_json_renders_the_typed_outcome_on_stdout_only(monkeypatch, capsys) -> None:
-    from daecore.cli import transfer_commands
+    from daecore.cli.commands.memory import transfer as transfer_commands
 
     outcome = TransferOutcome(
         ok=True,
@@ -219,7 +219,7 @@ def test_json_renders_the_typed_outcome_on_stdout_only(monkeypatch, capsys) -> N
 
 def test_second_hop_does_not_report_historical_conversions_as_new(capsys) -> None:
     from daecore import exit_codes
-    from daecore.cli import transfer_commands
+    from daecore.cli.commands.memory import transfer as transfer_commands
 
     completed: list[tuple[str, str]] = []
     outcome = TransferOutcome(
@@ -256,7 +256,7 @@ def test_second_hop_does_not_report_historical_conversions_as_new(capsys) -> Non
 
 def test_source_completion_does_not_claim_its_own_memory_was_converted(capsys) -> None:
     from daecore import exit_codes
-    from daecore.cli import transfer_commands
+    from daecore.cli.commands.memory import transfer as transfer_commands
 
     completed: list[tuple[str, str]] = []
     outcome = TransferOutcome(
@@ -293,7 +293,7 @@ def test_source_completion_does_not_claim_its_own_memory_was_converted(capsys) -
 
 
 def test_a_refused_transfer_exits_failed_and_names_the_repair(monkeypatch, capsys) -> None:
-    from daecore.cli import transfer_commands
+    from daecore.cli.commands.memory import transfer as transfer_commands
 
     outcome = TransferOutcome(
         ok=False,
@@ -322,7 +322,7 @@ def test_a_refused_transfer_exits_failed_and_names_the_repair(monkeypatch, capsy
 def test_recipient_approval_is_the_interactive_confirm_prompt(monkeypatch, capsys) -> None:
     from datetime import UTC, datetime
 
-    from daecore.cli import transfer_commands
+    from daecore.cli.commands.memory import transfer as transfer_commands
     from daecore.transfer.contracts import Endpoint, ReceiveRequest
 
     request = ReceiveRequest(

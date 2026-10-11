@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.cli import restart_commands as rc
+from daecore.cli.commands import restart as rc
 
 # Glyph assertions ride the shared status-token canon instead of raw styling bytes.
 from tests.term.shape import shape
@@ -162,7 +162,7 @@ class RestartFlowTests:
     ):
         from types import SimpleNamespace
 
-        from daecore.cli.daemon_commands.lifecycle import cmd_enable
+        from daecore.cli.commands.daemon.lifecycle import cmd_enable
 
         with mock.patch(
             'daecore.enablement.enable',

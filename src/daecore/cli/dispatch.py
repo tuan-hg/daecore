@@ -1,74 +1,16 @@
 """Dispatch: handler table, the lifecycle-sentinel gate, and housekeeping.
 
-Names tests patch through the ``daecore.cli.parser`` namespace
-(``_build_command_handlers``, ``_maybe_capture_drift``, ``build_parser``) are resolved through the package
-at call time so those patches keep intercepting.
 """
 from __future__ import annotations
 
 import argparse
 import os
 import sys
-from collections.abc import Callable
 
+import daecore.cli.handlers as handlers
+import daecore.cli.parser.builder as parser_builder
 from daecore import exit_codes
-from daecore.cli.parser.handlers import LazyHandler as lazy
 from daecore.cli.parser.visibility import _USER_SCOPE_ONLY_COMMANDS
-
-
-# Noun-group dispatch: each leaf stamps one deferred handler during parser
-# construction, and these routers call only the selected leaf.
-def _cmd_store(args) -> int:
-    return args.store_func(args)
-
-
-def _cmd_reports(args) -> int:
-    return args.reports_func(args)
-
-
-def _cmd_memory(args) -> int:
-    return args.memory_func(args)
-
-
-def _cmd_models(args) -> int:
-    return args.models_func(args)
-
-
-def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
-    """Map every top-level command without importing command owners."""
-    return {
-        # Indexing & workspace intake
-        'sync': lazy('sync_commands', 'cmd_sync'),
-        'refresh': lazy('retrieval_commands.refresh', 'cmd_refresh'),
-        'absorb': lazy('absorb_commands', 'cmd_absorb'),
-        'unregister': lazy('workspace_commands', 'cmd_unregister'),
-        # Retrieval & memory core
-        'search': lazy('retrieval_commands.search', 'cmd_search'),
-        'remember': lazy('memory_commands.remember', 'cmd_remember'),
-        'forget': lazy('forget_commands', 'cmd_forget'),
-        # Install lifecycle & kill-switch
-        'setup': lazy('setup_commands', 'cmd_setup'),
-        'install': lazy('setup_commands', 'cmd_install'),
-        'uninstall': lazy('setup_commands', 'cmd_uninstall'),
-        'enable': lazy('daemon_commands.lifecycle', 'cmd_enable'),
-        'disable': lazy('daemon_commands.lifecycle', 'cmd_disable'),
-        # Versioning, update & daemon
-        'version': lazy('daemon_commands.status', 'cmd_version'),
-        'update': lazy('update_commands', 'cmd_update'),
-        'restart': lazy('restart_commands', 'cmd_restart'),
-        # Diagnostics
-        'status': lazy('daemon_commands.status', 'cmd_status'),
-        'doctor': lazy('daemon_commands.doctor', 'cmd_doctor'),
-        # Noun groups
-        'memory': _cmd_memory,
-        'store': _cmd_store,
-        'reports': _cmd_reports,
-        'models': _cmd_models,
-        # Host-internal, never advertised.
-        '_drift-plan': lazy('drift_commands', 'cmd_drift_plan'),
-        # Hidden (DEV_ONLY)
-        'serve': lazy('daemon_commands.serve', 'cmd_serve'),
-    }
 
 
 def _machine_output_requested(args) -> bool:
@@ -327,7 +269,6 @@ def _ordered_leaf_argv(argv: list[str]) -> list[str] | None:
 
 
 def _dispatch() -> int:
-    import daecore.cli.parser as _pkg
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import operation_type_for_cli
     from daecore.operations.runtime import operation_scope
@@ -347,8 +288,8 @@ def _dispatch() -> int:
             return refusal
         with operation_scope(operation_type, initiator=Initiator.CLI):
             _maybe_release_notice(delegated_args)
-            return _pkg._build_command_handlers()[command](delegated_args)
-    parser = _pkg.build_parser()
+            return handlers._build_command_handlers()[command](delegated_args)
+    parser = parser_builder.build_parser()
     bare_rc = _designed_bare_screens(parser, sys.argv[1:])
     if bare_rc is not None:
         return bare_rc
@@ -416,8 +357,8 @@ def _dispatch() -> int:
         if not getattr(
             args, '_skip_autonomous_housekeeping', False,
         ) and not getattr(args, '_daecore_lifecycle_fenced', False):
-            _pkg._maybe_capture_drift(args)
-        handler = _pkg._build_command_handlers()[args.cmd]
+            _maybe_capture_drift(args)
+        handler = handlers._build_command_handlers()[args.cmd]
         return handler(args)
 
 
@@ -445,7 +386,7 @@ def _resolve_dispatch_residency(args, operation_type: str) -> str:
         args._daecore_resolved_config = config
         scoped_requires_global = False
         if not getattr(args, 'rebuild_global', False):
-            from daecore.cli.retrieval_commands.refresh import _refresh_workspace_root
+            from daecore.cli.commands.retrieval.refresh import _refresh_workspace_root
             from daecore.retrieval.build.workspace_build import workspace_refresh_requires_global
             from daecore.workspace.registry import load_registry
             from daecore.workspace.scope import workspace_owning_path

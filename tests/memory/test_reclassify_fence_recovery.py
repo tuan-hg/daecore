@@ -116,7 +116,7 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
 
     monkeypatch.setattr('daecore.term.Progress', _Progress)
 
-    from daecore.cli.memory_commands.reclassify import cmd_reclassify
+    from daecore.cli.commands.memory.reclassify import cmd_reclassify
 
     rc = cmd_reclassify(
         SimpleNamespace(dry_run=False, json=False),

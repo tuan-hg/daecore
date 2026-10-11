@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import exit_codes
-from daecore.cli.daemon_commands.lifecycle import cmd_disable, cmd_enable
+from daecore.cli.commands.daemon.lifecycle import cmd_disable, cmd_enable
 from daecore.workspace.identity import qualified_name
 from daecore.workspace.registry import (
     WorkspaceEntry,

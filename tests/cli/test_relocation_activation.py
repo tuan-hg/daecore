@@ -7,7 +7,7 @@ import pytest
 
 
 def _preimage(path):
-    from daecore.cli.relocate_commands.activation import ActivationPreimage
+    from daecore.cli.commands.relocate.activation import ActivationPreimage
 
     body = path.read_bytes()
     return ActivationPreimage(
@@ -19,7 +19,7 @@ def _preimage(path):
 
 
 def _plan(preimages, intended):
-    from daecore.cli.relocate_commands.activation import ActivationPlan
+    from daecore.cli.commands.relocate.activation import ActivationPlan
 
     return ActivationPlan(
         supported=True,
@@ -33,7 +33,7 @@ def _plan(preimages, intended):
 
 
 def test_posix_activation_quotes_the_path_and_preserves_unowned_exports(tmp_path):
-    from daecore.cli.relocate_commands import activation
+    from daecore.cli.commands.relocate import activation
 
     profile = tmp_path / '.bashrc'
     profile.write_text(
@@ -56,7 +56,7 @@ def test_posix_activation_restores_exact_preimages_after_a_partial_write(
     monkeypatch,
 ):
     from daecore import _atomic_file
-    from daecore.cli.relocate_commands import activation
+    from daecore.cli.commands.relocate import activation
 
     first = tmp_path / '.bashrc'
     second = tmp_path / '.zshrc'
@@ -83,7 +83,7 @@ def test_posix_activation_restores_exact_preimages_after_a_partial_write(
 
 
 def test_posix_activation_refuses_a_profile_changed_after_approval(tmp_path):
-    from daecore.cli.relocate_commands import activation
+    from daecore.cli.commands.relocate import activation
 
     profile = tmp_path / '.bashrc'
     profile.write_bytes(b'before\n')
@@ -97,7 +97,7 @@ def test_posix_activation_refuses_a_profile_changed_after_approval(tmp_path):
 
 
 def test_posix_activation_refuses_a_malformed_owned_block(tmp_path):
-    from daecore.cli.relocate_commands import activation
+    from daecore.cli.commands.relocate import activation
 
     profile = tmp_path / '.bashrc'
     profile.write_text(

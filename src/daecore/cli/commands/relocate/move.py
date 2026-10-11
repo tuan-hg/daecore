@@ -50,7 +50,7 @@ from types import SimpleNamespace
 
 from daecore import exit_codes, term
 from daecore.cli import data
-from daecore.cli.relocate_commands.activation import (
+from daecore.cli.commands.relocate.activation import (
     ENV_VAR,
     ActivationError,
     ActivationPlan,
@@ -179,7 +179,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
     installation, so a home that cannot be activated is refused here — before
     anything is copied — rather than reported as a partial success.
     """
-    import daecore.cli.relocate_commands as _pkg
+    import daecore.cli.commands.relocate as _pkg
     source = normalize_relocation_path(source)
     target = normalize_relocation_path(target)
     source_final = source.resolve(strict=False)
@@ -549,7 +549,7 @@ def relocate_home(
         the backup's retired marker so a crashed move's backup binds to
         the exact operation that made it.
     """
-    import daecore.cli.relocate_commands as _pkg
+    import daecore.cli.commands.relocate as _pkg
     plan = _pkg.plan_relocate_home(source, target)
     if not plan.allowed:
         return RelocateResult(
@@ -757,7 +757,7 @@ def cmd_relocate_home(args) -> int:
     before touching data if it cannot repoint future processes, because a home
     that moved without being activated is stranded rather than relocated.
     """
-    import daecore.cli.relocate_commands as _pkg
+    import daecore.cli.commands.relocate as _pkg
     from daecore.approval import ApprovalStatus, approve_binary
 
     source = normalize_relocation_path(daecore_home())
@@ -962,7 +962,7 @@ def _relocation_identity_config(root: Path):
 
 
 def _relocate_home_fenced(source: Path, target: Path) -> RelocateResult:
-    import daecore.cli.relocate_commands as _pkg
+    import daecore.cli.commands.relocate as _pkg
     from daecore.daemon.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.operations.runtime import domain_operation_scope

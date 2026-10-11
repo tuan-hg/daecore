@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import exit_codes
-from daecore.cli import forget_commands
-from daecore.cli.forget_commands import FORGET_RESULT_SCHEMA_VERSION, cmd_forget
+from daecore.cli.commands import forget as forget_commands
+from daecore.cli.commands.forget import FORGET_RESULT_SCHEMA_VERSION, cmd_forget
 from daecore.memory.forget import (
     FORGET_DELAY,
     find_request,

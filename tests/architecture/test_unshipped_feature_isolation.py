@@ -182,7 +182,7 @@ def test_retired_sink_modules_are_absent_from_the_package():
         ),
         (
             'daemon-serve-module',
-            'import daecore.cli.daemon_commands.serve',
+            'import daecore.cli.commands.daemon.serve',
             None,
         ),
         (

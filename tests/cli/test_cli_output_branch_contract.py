@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import exit_codes
-from daecore.cli import daemon_commands
+from daecore.cli.commands import daemon as daemon_commands
 
 
 def _doctor_args(**overrides):
@@ -46,7 +46,7 @@ def test_doctor_human_report_is_flat_and_closes_with_timed_verdict(
         duration_ms=0,
     )
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
         lambda **_kwargs: result,
     )
 

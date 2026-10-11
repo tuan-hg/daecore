@@ -134,7 +134,7 @@ class TestResolveRequestScope:
     def test_refresh_uses_the_same_containing_workspace_rule(
         self, tmp_path, monkeypatch,
     ):
-        from daecore.cli.retrieval_commands.refresh import (
+        from daecore.cli.commands.retrieval.refresh import (
             _require_registered_workspace,
         )
 

@@ -10,11 +10,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 from daecore import term
-from daecore.cli import (
-    daemon_commands,
-    drift_commands,
-    prune_commands,
-)
+from daecore.cli.commands import daemon as daemon_commands
+from daecore.cli.commands import drift as drift_commands
+from daecore.cli.commands import prune as prune_commands
 from daecore.storage.janitor import PrunePlan
 
 

@@ -45,13 +45,13 @@ DYNAMIC_IMPORT_SITES: dict[tuple[str, str], str | None] = {
     ('daecore.operations.recovery', '_adapter_for'): 'recovery_adapters',
     ('daecore.operations.recovery', 'operation_recovery_config'): 'recovery_adapters',
     ('daecore.operations.recovery', 'recovery_work_releaser'): 'recovery_adapters',
-    ('daecore.cli.parser.handlers', 'LazyHandler.__call__'): 'cli_lazy_handlers',
+    ('daecore.cli.handlers', 'LazyHandler.__call__'): 'cli_lazy_handlers',
     ('daecore.setup.render', 'source_tree_project_location'): None,
 }
 
 _RECOVERY_MODULE = 'daecore.operations.recovery'
 _RECOVERY_SPECS = '_ADAPTER_SPECS'
-_LAZY_HANDLER_OWNER = 'daecore.cli.parser.handlers'
+_LAZY_HANDLER_OWNER = 'daecore.cli.handlers'
 _LAZY_HANDLER_CLASS = 'LazyHandler'
 _LAZY_HANDLER_PACKAGE = 'daecore.cli'
 

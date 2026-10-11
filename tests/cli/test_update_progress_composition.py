@@ -7,7 +7,7 @@ import subprocess
 import sys
 from unittest import mock
 
-from daecore.cli import update_commands as update
+from daecore.cli.commands import update as update
 
 
 class _InteractiveStream(io.StringIO):

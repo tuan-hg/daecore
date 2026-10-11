@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.cli import update_commands as up
+from daecore.cli.commands import update as up
 from daecore.daemon import update_state
 from daecore.subprocesses import no_window_kwargs
 

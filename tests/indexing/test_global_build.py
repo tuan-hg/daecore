@@ -166,7 +166,7 @@ def _sync_refreshes() -> list[tuple[bool, str | None]]:
 
     refreshed = []
     with mock.patch(
-        "daecore.cli.retrieval_commands.refresh.cmd_refresh",
+        "daecore.cli.commands.retrieval.refresh.cmd_refresh",
         side_effect=lambda child: refreshed.append((child.rebuild_global, child._workspace_id)) or 0,
     ):
         lanes = sync_catchup.catch_up_all(argparse.Namespace(json=False))

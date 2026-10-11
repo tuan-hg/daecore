@@ -184,7 +184,7 @@ def test_an_empty_checkpoint_declares_that_it_would_leave_nothing(tmp_path) -> N
     surface renders.
     """
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.cli.backup_commands import _restore_plan_lines
+    from daecore.cli.commands.memory.backup import _restore_plan_lines
 
     source_home = tmp_path / "empty-source"
     destination_home = tmp_path / "destination"

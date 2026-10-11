@@ -758,7 +758,7 @@ def _daemon_running() -> bool:
 def _restart(args) -> int:
     import contextlib
 
-    from daecore.cli.restart_commands import cmd_restart
+    from daecore.cli.commands.restart import cmd_restart
 
     if bool(getattr(args, 'json', False)):
         with contextlib.redirect_stdout(sys.stderr):

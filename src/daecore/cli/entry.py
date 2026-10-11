@@ -162,7 +162,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         if exc.refusal.requested_operation == "daecore.cli.doctor.deep":
             from argparse import Namespace
 
-            from daecore.cli.daemon_commands.doctor import (
+            from daecore.cli.commands.daemon.doctor import (
                 render_deep_admission_refusal,
             )
 
@@ -187,8 +187,8 @@ def main():
     renders ``‒ aborted`` and exits 130. ``SystemExit`` passes through —
     argparse usage errors (2) and verb return codes own their meaning.
     """
-    import daecore.cli.parser as _pkg
     from daecore import exit_codes
+    from daecore.cli.dispatch import _dispatch
     debug = _debug_enabled()
     _traceback_flags = ('--traceback', '--debug')
     if any(flag in sys.argv[1:] for flag in _traceback_flags):
@@ -200,7 +200,7 @@ def main():
     term._reset_interrupt_receipt()
     try:
         with term.command_timing():
-            rc = _pkg._dispatch()
+            rc = _dispatch()
     except KeyboardInterrupt as exc:
         if not term._consume_interrupt_receipt():
             # A bare Ctrl-C carries no message; a BuildCancelled (cooperative
@@ -215,7 +215,7 @@ def main():
         raise
     except Exception as exc:  # noqa: BLE001 — the boundary this exists to be
         if not _render_designed_failure(exc, term, debug=debug):
-            term.crash_frame(exc, log_pointer=_pkg._write_crash_log(exc), stream=sys.stderr)
+            term.crash_frame(exc, log_pointer=_write_crash_log(exc), stream=sys.stderr)
             if debug:
                 import traceback
                 traceback.print_exc()

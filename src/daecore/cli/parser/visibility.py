@@ -174,7 +174,7 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         DiscoveryKind.FINDING,
         'Sync, refresh, and runtime findings print it when the live daemon '
         'still carries superseded state.',
-        owner='cli/sync_commands.py',
+        owner='cli/commands/sync.py',
         evidence='daecore restart',
     ),
     'serve': RecoveryDisclosure(
@@ -186,7 +186,7 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
     '_drift-plan': RecoveryDisclosure(
         DiscoveryKind.CALLER,
         'Update probes the new runtime for package-owned data migrations.',
-        owner='cli/update_commands.py',
+        owner='cli/commands/update.py',
         evidence="'_drift-plan'",
     ),
     'memory reclassify': RecoveryDisclosure(
@@ -214,7 +214,7 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         DiscoveryKind.FINDING,
         'A disk-space refusal that blocks progress prints the exact command '
         'for reclaiming superseded recovery artifacts.',
-        owner='cli/models_commands.py',
+        owner='cli/commands/models.py',
         evidence='daecore store prune',
     ),
     'store relocate': RecoveryDisclosure(

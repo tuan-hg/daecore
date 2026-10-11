@@ -1,25 +1,25 @@
 {
- "src/daecore/cli/absorb_commands.py": {
+ "src/daecore/cli/commands/add.py": {
   "_cmd_absorb: except Exception as e": 1
  },
- "src/daecore/cli/daemon_commands/serve.py": {
+ "src/daecore/cli/commands/daemon/serve.py": {
   "_cmd_serve_with_lifecycle_lease: except Exception as exc": 1,
   "_drain_and_exit: except Exception as exc": 1
  },
- "src/daecore/cli/daemon_commands/services.py": {
+ "src/daecore/cli/commands/daemon/services.py": {
   "_start_assurance_monitor_loop._loop: except Exception as exc": 3
  },
- "src/daecore/cli/parser/entry.py": {
+ "src/daecore/cli/entry.py": {
   "_write_crash_log: except Exception": 1
  },
- "src/daecore/cli/setup_commands.py": {
+ "src/daecore/cli/commands/setup.py": {
   "_cmd_uninstall: except Exception as exc": 1
  },
  "src/daecore/cli/sync_catchup.py": {
   "_catch_up_native: except Exception as exc": 2,
   "_catch_up_workspaces: except Exception as exc": 1
  },
- "src/daecore/cli/workspace_commands.py": {
+ "src/daecore/cli/commands/remove.py": {
   "cmd_unregister: except Exception as exc": 1
  },
  "tests/cli/test_cli_data_output.py": {

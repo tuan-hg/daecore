@@ -63,7 +63,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/workspace/test_removal.py', rows={
-            'src/daecore/cli/workspace_commands.py:UNREGISTER_SCHEMA_VERSION': 'cli.unregister-result',
+            'src/daecore/cli/commands/remove.py:UNREGISTER_SCHEMA_VERSION': 'cli.unregister-result',
         },
     ),
     **_group(
@@ -258,9 +258,9 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='machine-output', compatibility='mirrored-exact', disposition='current',
         test_owner='tests/cli/test_reconcile_json_contract.py', rows={
-            'src/daecore/cli/drift_commands.py:_DRIFT_JSON_SCHEMA':
+            'src/daecore/cli/commands/drift.py:_DRIFT_JSON_SCHEMA':
                 'reconcile.drift-plan',
-            'src/daecore/cli/update_commands.py:_DRIFT_PLAN_SCHEMA':
+            'src/daecore/cli/commands/update.py:_DRIFT_PLAN_SCHEMA':
                 'reconcile.drift-plan',
         },
     ),
@@ -280,14 +280,14 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/cli/test_remember_command.py', rows={
-            'src/daecore/cli/memory_commands/remember.py:REMEMBER_RESULT_SCHEMA_VERSION':
+            'src/daecore/cli/commands/memory/remember.py:REMEMBER_RESULT_SCHEMA_VERSION':
                 'cli.remember-result',
         },
     ),
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_reclassification.py', rows={
-            'src/daecore/cli/memory_commands/reclassify.py:'
+            'src/daecore/cli/commands/memory/reclassify.py:'
             'RECLASSIFY_RESULT_SCHEMA_VERSION': 'cli.reclassify-result',
         },
     ),
@@ -426,7 +426,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/cli/test_cli_forget.py', rows={
-            'src/daecore/cli/forget_commands.py:FORGET_RESULT_SCHEMA_VERSION':
+            'src/daecore/cli/commands/forget.py:FORGET_RESULT_SCHEMA_VERSION':
                 'cli.forget-result',
         },
     ),
@@ -539,9 +539,9 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         kind='machine-output', compatibility='additive-only',
         disposition='current',
         test_owner='tests/cli/test_checkpoint_cli.py', rows={
-            'src/daecore/cli/backup_commands.py:BACKUP_SCHEMA_VERSION':
+            'src/daecore/cli/commands/memory/backup.py:BACKUP_SCHEMA_VERSION':
                 'storage-custody.backup-result',
-            'src/daecore/cli/backup_commands.py:RESTORE_SCHEMA_VERSION':
+            'src/daecore/cli/commands/memory/backup.py:RESTORE_SCHEMA_VERSION':
                 'storage-custody.restore-result',
         },
     ),
@@ -549,7 +549,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         kind='machine-output', compatibility='additive-only',
         disposition='current',
         test_owner='tests/cli/test_cli_store_output.py', rows={
-            'src/daecore/cli/relocate_commands/move.py:RELOCATE_SCHEMA_VERSION':
+            'src/daecore/cli/commands/relocate/move.py:RELOCATE_SCHEMA_VERSION':
                 'storage-custody.relocate-result',
         },
     ),
@@ -772,7 +772,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/backup/checkpoint/restore.py:writer:schema_version=1': 2,
         'src/daecore/backup/checkpoint/verify.py:reader:version=1': 1,
         'src/daecore/backup/core.py:writer:schema_version=1': 1,
-        'src/daecore/cli/relocate_commands/move.py:writer:schema_version=1': 3,
+        'src/daecore/cli/commands/relocate/move.py:writer:schema_version=1': 3,
         'src/daecore/daemon/relocation_recovery.py:reader:schema_version=1': 3,
         'src/daecore/daemon/relocation_recovery.py:writer:schema_version=1': 1,
         'src/daecore/daemon/relocation_state.py:reader:schema_version=1': 2,
@@ -781,10 +781,10 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,
     }),
     **_literal_group(disposition='cli-finalization', rows={
-        'src/daecore/cli/parser/dispatch.py:constructor:schema_version=1': 1,
+        'src/daecore/cli/dispatch.py:constructor:schema_version=1': 1,
     }),
     **_literal_group(disposition='query-surfaces', rows={
-        'src/daecore/cli/memory_commands/verbs.py:constructor:schema_version=1': 9,
+        'src/daecore/cli/commands/memory/verbs.py:constructor:schema_version=1': 9,
         'src/daecore/server/return_credit.py:writer:schema_version=1': 1,
         'src/daecore/retrieval/prefix_selection.py:reader:schema=1': 1,
         # Catalog envelope and semantic policy digest each own a schema-1 input.
@@ -805,7 +805,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/inference/profile/registry.py:constructor:revision='6ca39f135a487199694dee9a11a5be944bfe8348'": 1,
     }),
     **_literal_group(disposition='source-sync', rows={
-        'src/daecore/cli/retrieval_commands/refresh.py:writer:schema_version=1': 4,
+        'src/daecore/cli/commands/retrieval/refresh.py:writer:schema_version=1': 4,
         'src/daecore/config/application.py:reader:schema_version=1': 1,
         'src/daecore/config/application.py:writer:schema_version=1': 2,
         'src/daecore/setup/plan_file.py:default:version=1': 1,
@@ -859,7 +859,7 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
     'src/daecore/assurance/intent.py:reader:revision=0': LiteralExclusion(
         1, 'mutable registry revision default',
     ),
-    "src/daecore/cli/update_commands.py:reader:target_version='+'": LiteralExclusion(
+    "src/daecore/cli/commands/update.py:reader:target_version='+'": LiteralExclusion(
         1, 'local-version string inspection',
     ),
     "src/daecore/setup/install/apply.py:default:runtime_version='unverified'": (

@@ -6,7 +6,7 @@ from argparse import Namespace
 
 from daecore import exit_codes
 from daecore.assurance.contracts import AssuranceArea
-from daecore.cli import daemon_commands
+from daecore.cli.commands import daemon as daemon_commands
 from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
 from daecore.doctor.standard.engine import assemble_standard_result
 
@@ -40,7 +40,7 @@ def _result(*, verdict: DoctorVerdict = DoctorVerdict.PASS):
 
 def test_doctor_json_emits_schema_four_without_legacy_ok(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
         lambda **_kwargs: _result(),
     )
 
@@ -58,7 +58,7 @@ def test_doctor_json_emits_schema_four_without_legacy_ok(monkeypatch, capsys) ->
 
 def test_failed_health_is_a_complete_report_with_nonzero_exit(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
         lambda **_kwargs: _result(verdict=DoctorVerdict.FAILED),
     )
 
@@ -72,7 +72,7 @@ def test_failed_health_is_a_complete_report_with_nonzero_exit(monkeypatch, capsy
 
 def test_attention_only_keeps_the_public_exit_zero(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
         lambda **_kwargs: _result(verdict=DoctorVerdict.ATTENTION),
     )
 
@@ -105,7 +105,7 @@ def test_stale_evidence_is_explained_as_old_proof_not_a_detected_fault(
         checks, completed=True, evidence_persisted=True, duration_ms=17,
     )
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
         lambda **_kwargs: result,
     )
 
@@ -147,7 +147,7 @@ def test_a_disabled_installation_is_named_and_keeps_the_public_exit_zero(
         checks, completed=True, evidence_persisted=True, duration_ms=17,
     )
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
         lambda **_kwargs: result,
     )
 
@@ -161,7 +161,7 @@ def test_a_disabled_installation_is_named_and_keeps_the_public_exit_zero(
     assert "does not mean this component is broken" in rendered
 
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
         lambda **_kwargs: result,
     )
     code = daemon_commands.cmd_doctor(_args())
@@ -201,7 +201,7 @@ def test_a_paused_check_inside_a_proven_component_stays_visible(
         checks, completed=True, evidence_persisted=True, duration_ms=17,
     )
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
         lambda **_kwargs: result,
     )
 
@@ -214,7 +214,7 @@ def test_a_paused_check_inside_a_proven_component_stays_visible(
     assert "1 component paused while Daecore is disabled" in rendered
 
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
         lambda **_kwargs: result,
     )
     code = daemon_commands.cmd_doctor(_args())

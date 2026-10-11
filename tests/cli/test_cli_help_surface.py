@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -169,11 +171,13 @@ def test_root_help_offers_no_lifecycle_fence_override() -> None:
     assert '--while-disabled' not in build_parser().format_help()
 
 
-def test_update_help_describes_automatic_normal_data_convergence() -> None:
-    result = _run_cli('update', '--help')
+@pytest.mark.parametrize('columns', [40, 80, 100, 140])
+def test_update_help_describes_automatic_normal_data_convergence(columns) -> None:
+    result = _run_cli('update', '--help', env={'COLUMNS': str(columns)})
 
     assert result.returncode == 0
-    assert 'complete any required index rebuild or memory restamp' in result.stdout
-    assert 'never chooses the clean-room --cold path' in result.stdout
+    help_text = ' '.join(result.stdout.split())
+    assert 'complete any required index rebuild or memory restamp' in help_text
+    assert 'never chooses the clean-room --cold path' in help_text
     assert 'exits 3' not in result.stdout
     assert '--verbose' not in result.stdout

@@ -5,13 +5,13 @@ import time
 
 
 def test_assurance_monitor_default_poll_avoids_one_hertz_idle_work() -> None:
-    from daecore.cli.daemon_commands import ASSURANCE_MONITOR_POLL_SECONDS
+    from daecore.cli.commands.daemon import ASSURANCE_MONITOR_POLL_SECONDS
 
     assert ASSURANCE_MONITOR_POLL_SECONDS == 5.0
 
 
 def test_managed_checkpoint_schedule_rate_limits_and_backs_off() -> None:
-    from daecore.cli.daemon_commands.services import _ManagedCheckpointSchedule
+    from daecore.cli.commands.daemon.services import _ManagedCheckpointSchedule
 
     schedule = _ManagedCheckpointSchedule(
         normal_interval=60.0,
@@ -40,7 +40,7 @@ def test_managed_checkpoint_schedule_rate_limits_and_backs_off() -> None:
 
 
 def test_monitor_loop_without_master_key_is_inert(tmp_path) -> None:
-    from daecore.cli.daemon_commands import _start_assurance_monitor_loop
+    from daecore.cli.commands.daemon import _start_assurance_monitor_loop
 
     assert _start_assurance_monitor_loop(home=tmp_path, master_key=None) is None
     assert not any(tmp_path.iterdir())
@@ -53,7 +53,7 @@ def test_monitor_loop_creates_first_managed_checkpoint_for_governed_state(
 ) -> None:
     from daecore.assurance.events import AssuranceEventType
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.cli.daemon_commands import _start_assurance_monitor_loop
+    from daecore.cli.commands.daemon import _start_assurance_monitor_loop
     from daecore.storage.meta_store import open_meta_store
 
     del canonical_store_authority

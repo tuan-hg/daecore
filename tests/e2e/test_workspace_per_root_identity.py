@@ -61,7 +61,7 @@ def _make_repo(root: Path, *, remote: str, body: str) -> Path:
 
 
 def _absorb(root: Path, **kwargs):
-    from daecore.cli.absorb_commands import cmd_absorb
+    from daecore.cli.commands.add import cmd_absorb
 
     return cmd_absorb(Namespace(
         path=str(root), yes=True, reattach=kwargs.pop("reattach", None), **kwargs,

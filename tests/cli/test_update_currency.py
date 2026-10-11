@@ -2,7 +2,7 @@
 from pathlib import Path
 from unittest import mock
 
-from daecore.cli import update_commands as up
+from daecore.cli.commands import update as up
 from daecore.daemon import update_state
 
 

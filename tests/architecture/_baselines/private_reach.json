@@ -16,19 +16,7 @@
   "_load_prototypes_cached",
   "_prototypes_raw_bytes"
  ],
- "daecore.cli.backup_commands": [
-  "_checkpoint_engine",
-  "_load_config",
-  "_plan_restore",
-  "_restore_plan_lines",
-  "_run_backup",
-  "_run_restore"
- ],
- "daecore.cli.common": [
-  "_load_config",
-  "_load_daemon_config"
- ],
- "daecore.cli.daemon_commands": [
+ "daecore.cli.commands.daemon": [
   "_check_singleton",
   "_cmd_serve_with_lifecycle_lease",
   "_daecore_version",
@@ -43,10 +31,10 @@
   "_start_scheduler",
   "_stop_daemon_for_lifecycle"
  ],
- "daecore.cli.daemon_commands.key_cache": [
+ "daecore.cli.commands.daemon.key_cache": [
   "_ProjectKeyCache"
  ],
- "daecore.cli.daemon_commands.serve": [
+ "daecore.cli.commands.daemon.serve": [
   "_check_singleton",
   "_cmd_serve_with_lifecycle_lease",
   "_daemon_listener_owned",
@@ -57,59 +45,51 @@
   "_start_heartbeat",
   "_start_noncritical_daemon_services"
  ],
- "daecore.cli.daemon_commands.services": [
+ "daecore.cli.commands.daemon.services": [
   "_ManagedCheckpointSchedule",
   "_start_scheduler"
  ],
- "daecore.cli.data": [
-  "_cross_process_publish_guard",
-  "_fsync_parent_directory",
-  "_remove_temp_file"
- ],
- "daecore.cli.forget_commands": [
+ "daecore.cli.commands.forget": [
   "_load_config"
  ],
- "daecore.cli.memory_commands.remember": [
+ "daecore.cli.commands.memory.backup": [
+  "_checkpoint_engine",
+  "_load_config",
+  "_plan_restore",
+  "_restore_plan_lines",
+  "_run_backup",
+  "_run_restore"
+ ],
+ "daecore.cli.commands.memory.remember": [
   "_remember_content",
   "_render_success"
  ],
- "daecore.cli.memory_commands.verbs": [
+ "daecore.cli.commands.memory.transfer": [
+  "_finish",
+  "_interactive_ready",
+  "_load_config",
+  "_stream_is_console"
+ ],
+ "daecore.cli.commands.memory.verbs": [
   "_memory_store"
  ],
- "daecore.cli.parser": [
-  "_SuggestiveParser",
-  "_build_command_handlers",
-  "_designed_bare_screens",
-  "_dispatch",
-  "_maybe_capture_drift",
-  "_resolve_dispatch_residency",
-  "_write_crash_log"
- ],
- "daecore.cli.parser.dispatch": [
-  "_maybe_release_notice",
-  "_ordered_leaf_argv",
-  "_validate_sync_args"
- ],
- "daecore.cli.parser.suggest": [
-  "_SuggestiveParser"
- ],
- "daecore.cli.relocate_commands": [
+ "daecore.cli.commands.relocate": [
   "_relocate_home_fenced",
   "_relocation_identity_config",
   "_same_filesystem",
   "_write_retired_marker"
  ],
- "daecore.cli.relocate_commands.activation": [
+ "daecore.cli.commands.relocate.activation": [
   "_apply_posix_activation",
   "_owned_block_value",
   "_rewrite_posix_block"
  ],
- "daecore.cli.relocate_commands.move": [
+ "daecore.cli.commands.relocate.move": [
   "_read_daemon_pid",
   "_send_force_kill",
   "_send_terminate"
  ],
- "daecore.cli.retrieval_commands": [
+ "daecore.cli.commands.retrieval": [
   "_cmd_refresh",
   "_cmd_refresh_offline",
   "_complete_interrupted_publication",
@@ -117,7 +97,7 @@
   "_load_config",
   "_require_registered_workspace"
  ],
- "daecore.cli.retrieval_commands.refresh": [
+ "daecore.cli.commands.retrieval.refresh": [
   "_artifact_hygiene_enabled",
   "_cmd_refresh_offline",
   "_refuse_live_residency_escalation",
@@ -125,22 +105,13 @@
   "_render_refresh_preflight",
   "_require_registered_workspace"
  ],
- "daecore.cli.sync_catchup": [
-  "_catch_up_native"
- ],
- "daecore.cli.sync_commands": [
+ "daecore.cli.commands.sync": [
   "_approve_plan",
   "_daemon_running",
   "_lanes_to_result",
   "_restart"
  ],
- "daecore.cli.transfer_commands": [
-  "_finish",
-  "_interactive_ready",
-  "_load_config",
-  "_stream_is_console"
- ],
- "daecore.cli.update_commands": [
+ "daecore.cli.commands.update": [
   "_ConfigUnavailableError",
   "_ReconcileAction",
   "_ServedEmbeddingIdentity",
@@ -168,6 +139,36 @@
   "_unfinished_update_detail",
   "_update_receipt",
   "_venv_root"
+ ],
+ "daecore.cli.common": [
+  "_load_config",
+  "_load_daemon_config"
+ ],
+ "daecore.cli.data": [
+  "_cross_process_publish_guard",
+  "_fsync_parent_directory",
+  "_remove_temp_file"
+ ],
+ "daecore.cli.dispatch": [
+  "_designed_bare_screens",
+  "_dispatch",
+  "_maybe_capture_drift",
+  "_maybe_release_notice",
+  "_ordered_leaf_argv",
+  "_resolve_dispatch_residency",
+  "_validate_sync_args"
+ ],
+ "daecore.cli.entry": [
+  "_write_crash_log"
+ ],
+ "daecore.cli.handlers": [
+  "_build_command_handlers"
+ ],
+ "daecore.cli.parser.suggest": [
+  "_SuggestiveParser"
+ ],
+ "daecore.cli.sync_catchup": [
+  "_catch_up_native"
  ],
  "daecore.daemon.refresh_recovery": [
   "_verified_served_generation"

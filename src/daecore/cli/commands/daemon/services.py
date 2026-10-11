@@ -47,7 +47,7 @@ def _start_scheduler(
     import threading as _threading
     import time as _time
 
-    import daecore.cli.daemon_commands as _pkg
+    import daecore.cli.commands.daemon as _pkg
     from daecore.daemon.quiescence import background_mutation_unit
     from daecore.daemon.scheduler import Scheduler, default_state_path
     from daecore.daemon.update import (

@@ -1,5 +1,5 @@
 """Daemon shutdown ownership at the listener-release boundary."""
-from daecore.cli import daemon_commands
+from daecore.cli.commands import daemon as daemon_commands
 from tests.cli.test_lifecycle_daemon_toggle import _stop_helper_seams
 
 

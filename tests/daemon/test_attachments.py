@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from daecore.cli.daemon_commands import serve
+from daecore.cli.commands.daemon import serve
 from daecore.daemon.attachments import (
     ATTACHMENT_KINDS,
     FINAL_DETACH_GRACE_SEC,

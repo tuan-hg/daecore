@@ -145,7 +145,7 @@ class TestRefreshSurfaces:
     def test_a_live_refusal_always_points_at_the_fence(self, decide, capsys):
         # Including at the floor: the fence stops the daemon and re-probes, so
         # the rerun measures a host this refusal could not.
-        from daecore.cli.retrieval_commands import refresh
+        from daecore.cli.commands.retrieval import refresh
 
         rc = refresh._refuse_live_residency_escalation(
             residency.ResidencyEscalationRequired(decide()),
@@ -164,7 +164,7 @@ class TestRefreshSurfaces:
     ):
         # This scope runs after the fence re-measured a host with its daemon
         # stopped, so repeating the command returns the identical refusal.
-        from daecore.cli.retrieval_commands import refresh
+        from daecore.cli.commands.retrieval import refresh
         from daecore.operations import runtime as operations_runtime
 
         def _refuse(*_args, **_kwargs):
@@ -192,7 +192,7 @@ class TestRefreshSurfaces:
         # The pre-fence verdict measured a host the daemon was still resident
         # on. Refusing on it would skip the one re-measurement that can clear
         # the floor, and would strand an interrupted publication as well.
-        from daecore.cli.retrieval_commands import refresh
+        from daecore.cli.commands.retrieval import refresh
         from daecore.operations import runtime as operations_runtime
 
         entered = []
@@ -216,7 +216,7 @@ class TestRefreshSurfaces:
     def test_a_generic_offline_failure_keeps_the_neutral_refusal(
         self, monkeypatch, capsys,
     ):
-        from daecore.cli.retrieval_commands import refresh
+        from daecore.cli.commands.retrieval import refresh
         from daecore.operations import runtime as operations_runtime
 
         def _break(*_args, **_kwargs):

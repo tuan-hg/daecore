@@ -16,7 +16,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from daecore.cli.parser import _build_command_handlers, build_parser
+from daecore.cli.handlers import _build_command_handlers
+from daecore.cli.parser import build_parser
 from daecore.cli.parser.suggest import _SuggestiveParser
 from daecore.cli.parser.surface import (
     CommandRoute,
@@ -74,9 +75,11 @@ def test_visibility_policies_carry_no_rows_for_absent_commands(routes):
 
 
 def test_top_level_dispatch_table_matches_the_registered_verbs(routes):
-    assert set(_build_command_handlers()) == {
+    handlers = _build_command_handlers()
+    assert set(handlers) == {
         r.path[0] for r in routes if len(r.path) == 1
     }
+    assert all(callable(handler) for handler in handlers.values())
 
 
 def test_every_hidden_route_declares_how_its_spelling_is_discovered(routes):

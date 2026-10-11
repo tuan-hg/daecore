@@ -93,7 +93,7 @@ def test_converted_memory_is_searchable_and_inspectable(homes, transferred) -> N
 
 def test_converted_memory_is_counted_by_the_memory_report(homes, transferred, capsys) -> None:
     from daecore import exit_codes
-    from daecore.cli.report_commands.observations import cmd_memory
+    from daecore.cli.commands.reports.observations import cmd_memory
 
     with homes.as_destination(), cli_operation('reports memory'):
         rc = cmd_memory(SimpleNamespace(json=True, config=None))
@@ -116,7 +116,7 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
     homes, transferred,
 ) -> None:
     from daecore import exit_codes
-    from daecore.cli.memory_commands.verbs import cmd_memory_tier
+    from daecore.cli.commands.memory.verbs import cmd_memory_tier
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
         PreparedMemoryAction,

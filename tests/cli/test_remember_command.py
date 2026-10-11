@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import exit_codes
-from daecore.cli.memory_commands import remember as command
+from daecore.cli.commands.memory import remember as command
 from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.remember import (
     ClassificationState,

@@ -5,7 +5,7 @@ import sys
 import pytest
 
 from daecore import package_install
-from daecore.cli import update_commands
+from daecore.cli.commands import update as update_commands
 
 
 def test_full_runtime_install_preserves_pip_policy_and_has_no_accelerator_deadline(monkeypatch):

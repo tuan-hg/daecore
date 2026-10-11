@@ -18,11 +18,7 @@ from __future__ import annotations
 # Module object reached through this namespace by tests
 # (``retrieval.envconf``); patch.object on it mutates the shared module.
 from daecore import envconf  # noqa: F401
-
-# Collaborator binding owned by this namespace: tests patch it here and the
-# domain modules call it back through the package at call time.
-from daecore.cli.common import _load_config  # noqa: F401
-from daecore.cli.retrieval_commands.refresh import (  # noqa: F401
+from daecore.cli.commands.retrieval.refresh import (  # noqa: F401
     _cmd_refresh,
     _cmd_refresh_offline,
     _complete_interrupted_publication,
@@ -34,4 +30,8 @@ from daecore.cli.retrieval_commands.refresh import (  # noqa: F401
     _require_registered_workspace,
     cmd_refresh,
 )
-from daecore.cli.retrieval_commands.search import cmd_search  # noqa: F401
+from daecore.cli.commands.retrieval.search import cmd_search  # noqa: F401
+
+# Collaborator binding owned by this namespace: tests patch it here and the
+# domain modules call it back through the package at call time.
+from daecore.cli.common import _load_config  # noqa: F401

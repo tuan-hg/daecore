@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from daecore import exit_codes, lifecycle_gate
-from daecore.cli import daemon_commands
+from daecore.cli.commands import daemon as daemon_commands
 from daecore.daemon import automatic_recovery, spawn_guard, uninstall_transaction
 from daecore.relay_support import identity, startup
 from tests._helpers.broken_stream import BrokenStream

@@ -83,7 +83,7 @@ def test_old_timestamp_content_changes_invalidate_sync_and_install_noops(
     import os
     from argparse import Namespace
 
-    from daecore.cli.retrieval_commands import refresh
+    from daecore.cli.commands.retrieval import refresh
     from daecore.cli.sync_catchup import catch_up_all
     from daecore.memory import native_import
 

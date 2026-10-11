@@ -171,7 +171,7 @@ def test_index_failure_keeps_pending_write_without_a_store_scan(
 def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsys):
     import time
 
-    from daecore.cli.retrieval_commands.search import cmd_search
+    from daecore.cli.commands.retrieval.search import cmd_search
     from daecore.retrieval.contracts import RetrievalResponse
     from daecore.retrieval.prefix_selection import Calibration, CalibrationBinding
     from daecore.server.packets import PendingToolResult, recall_packet

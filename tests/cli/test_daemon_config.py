@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
+from daecore.cli.commands.daemon import _effective_config_identity
 from daecore.cli.common import _load_daemon_config
-from daecore.cli.daemon_commands import _effective_config_identity
 from daecore.cli.parser import build_parser
 from daecore.config import load_config
 from daecore.paths import home

@@ -14,7 +14,10 @@ from unittest import mock
 
 import pytest
 
-from daecore.cli import parser as _parser
+import daecore.cli.dispatch as cli_dispatch
+import daecore.cli.entry as cli_entry
+import daecore.cli.handlers as cli_handlers
+import daecore.cli.parser.builder as parser_builder
 
 
 def _live_leaf_names() -> tuple[str, ...]:
@@ -33,7 +36,7 @@ def _live_leaf_names() -> tuple[str, ...]:
             for name, child in action.choices.items():
                 walk(child, (*path, name))
 
-    walk(_parser.build_parser())
+    walk(parser_builder.build_parser())
     return tuple(sorted(leaves))
 
 
@@ -128,11 +131,11 @@ def crash_home(tmp_path, monkeypatch):
 def _run_main_with(handler, argv, monkeypatch, *, command='version'):
     """Drive main() with one verb routed to ``handler``."""
     monkeypatch.setattr(sys, 'argv', argv)
-    handlers = _parser._build_command_handlers()
+    handlers = cli_handlers._build_command_handlers()
     handlers[command] = handler
-    with mock.patch.object(_parser, '_build_command_handlers', return_value=handlers):
+    with mock.patch.object(cli_handlers, '_build_command_handlers', return_value=handlers):
         with pytest.raises(SystemExit) as exc:
-            _parser.main()
+            cli_entry.main()
     return exc.value.code
 
 
@@ -287,7 +290,7 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
     monkeypatch.setattr(memory_store, 'MemoryStore', _refuse)
     monkeypatch.setattr(sys, 'argv', ['daecore', 'reports', 'memory'])
     with pytest.raises(SystemExit) as exc:
-        _parser.main()
+        cli_entry.main()
 
     err = capsys.readouterr().err
     assert exc.value.code == 1
@@ -321,7 +324,7 @@ def test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failu
     monkeypatch.setattr(memory_store, 'MemoryStore', _refuse)
     monkeypatch.setattr(sys, 'argv', argv)
     with pytest.raises(SystemExit) as exc:
-        _parser.main()
+        cli_entry.main()
 
     err = capsys.readouterr().err
     assert exc.value.code == 1
@@ -370,7 +373,7 @@ def test_crash_log_redacts_positional_arguments_and_uses_serialized_rotation(
     try:
         raise RuntimeError('boom')
     except RuntimeError as exc:
-        pointer = _parser._write_crash_log(exc)
+        pointer = cli_entry._write_crash_log(exc)
 
     assert pointer == str(crash_home / 'cli-crash.log')
     assert captured['path'] == crash_home / 'cli-crash.log'
@@ -464,23 +467,23 @@ def test_each_parser_leaf_keyboard_interrupt_exits_130(
     capsys,
 ):
     """Every executable leaf reaches the real global Ctrl-C boundary."""
-    from daecore.cli import setup_commands
+    from daecore.cli.commands import setup as setup_commands
 
     def _interrupt(_args):
         raise KeyboardInterrupt
 
-    parser = _parser.build_parser()
+    parser = parser_builder.build_parser()
     argv = ["daecore", *_minimal_leaf_argv(parser, command)]
     monkeypatch.setattr(sys, "argv", argv)
 
     patches = [
-        mock.patch.object(_parser, "_maybe_capture_drift"),
+        mock.patch.object(cli_dispatch, "_maybe_capture_drift"),
     ]
     if command in {"setup", "install"}:
         monkeypatch.setattr(setup_commands, f"cmd_{command}", _interrupt)
     else:
         words = command.split()
-        handlers = _parser._build_command_handlers()
+        handlers = cli_handlers._build_command_handlers()
         if len(words) == 1:
             handlers[words[0]] = _interrupt
         else:
@@ -490,16 +493,16 @@ def test_each_parser_leaf_keyboard_interrupt_exits_130(
             ]
             assert len(func_keys) == 1, (command, func_keys)
             leaf.set_defaults(**{func_keys[0]: _interrupt})
-            patches.append(mock.patch.object(_parser, "build_parser", return_value=parser))
+            patches.append(mock.patch.object(parser_builder, "build_parser", return_value=parser))
         patches.append(
-            mock.patch.object(_parser, "_build_command_handlers", return_value=handlers)
+            mock.patch.object(cli_handlers, "_build_command_handlers", return_value=handlers)
         )
 
     with ExitStack() as stack:
         for patcher in patches:
             stack.enter_context(patcher)
         with pytest.raises(SystemExit) as exc:
-            _parser.main()
+            cli_entry.main()
 
     captured = capsys.readouterr()
     assert exc.value.code == 130
@@ -511,7 +514,7 @@ def test_each_parser_leaf_keyboard_interrupt_exits_130(
 def test_usage_error_keeps_exit_2(crash_home, monkeypatch, capsys):
     monkeypatch.setattr(sys, 'argv', ['daecore', 'no-such-verb-zzz'])
     with pytest.raises(SystemExit) as exc:
-        _parser.main()
+        cli_entry.main()
     assert exc.value.code == 2
 
 

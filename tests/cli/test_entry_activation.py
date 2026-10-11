@@ -1,4 +1,4 @@
-"""`parser.main()` activation and current `update` contract regression pins.
+"""`cli.entry.main()` activation and current `update` contract regression pins.
 
 `setup` and `install` reach the dispatcher through a delegated early-return
 because their argparse surface lives in `daecore.setup.*`. The dispatcher must
@@ -15,8 +15,9 @@ from unittest import mock
 
 import pytest
 
-from daecore.cli import parser as _parser
-from daecore.cli.parser import dispatch as _dispatch
+import daecore.cli.entry as cli_entry
+import daecore.cli.parser.builder as parser_builder
+from daecore.cli import dispatch as _dispatch
 
 
 class _TTY:
@@ -33,16 +34,16 @@ class _TTY:
 def test_delegated_verb_runs_its_handler_once(verb, handler, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["daecore", verb])
     with mock.patch(
-        f"daecore.cli.setup_commands.{handler}", return_value=0,
+        f"daecore.cli.commands.setup.{handler}", return_value=0,
     ) as cmd:
         with pytest.raises(SystemExit) as exc:
-            _parser.main()
+            cli_entry.main()
     assert exc.value.code == 0  # main always exits with the handler's rc
     cmd.assert_called_once()
 
 
 def test_update_help_does_not_advertise_a_rebuild(capsys):
-    parser = _parser.build_parser()
+    parser = parser_builder.build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["update", "--help"])
     out = capsys.readouterr().out.lower()
@@ -52,14 +53,14 @@ def test_update_help_does_not_advertise_a_rebuild(capsys):
 
 
 def test_update_rejects_retired_no_refresh_flag():
-    parser = _parser.build_parser()
+    parser = parser_builder.build_parser()
     with pytest.raises(SystemExit) as exc:
         parser.parse_args(["update", "--no-refresh"])
     assert exc.value.code == 2
 
 
 def test_update_exposes_one_direct_operator_surface():
-    parser = _parser.build_parser()
+    parser = parser_builder.build_parser()
     subparsers = next(
         action
         for action in parser._actions

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from daecore.cli.daemon_commands.services import _start_scheduler
+from daecore.cli.commands.daemon.services import _start_scheduler
 
 
 def test_configuration_can_disable_automatic_artifact_collection(

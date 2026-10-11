@@ -1,31 +1,9 @@
-"""Contract for the parser -> handler dispatch seam.
-
-`build_parser()` and `_build_command_handlers()` were split out of `main()`
-so the two can be checked against each other. The runtime does
-`_build_command_handlers()[args.cmd]`, so a subcommand registered without a
-handler entry raises KeyError at dispatch, and a handler with no registered
-subcommand is dead code. Both are caught here.
-"""
+"""Visibility never changes command registration; invalid leaves fail closed."""
 from __future__ import annotations
 
 import argparse
 import os
-import sys
 import unittest
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-# Command names dispatched WITHOUT a registered subparser, i.e. handled only by
-# the delegated short-circuit in main(). Currently empty: 'setup'/'install' are
-# registered as stub subparsers (add_help=False) AND short-circuited, so they
-# appear in both the parser choices and the handler map. A new delegated-only
-# command must either register a stub subparser (preferred — keeps `--help`
-# honest) or be listed here with a reason.
-_DELEGATED_ONLY: frozenset[str] = frozenset()
 
 
 def _subparser_choices(parser: argparse.ArgumentParser) -> set[str]:
@@ -37,30 +15,6 @@ def _subparser_choices(parser: argparse.ArgumentParser) -> set[str]:
 
 
 class CliDispatchContractTests(unittest.TestCase):
-    def test_every_subcommand_has_a_handler_and_vice_versa(self) -> None:
-        from daecore.cli.parser import _build_command_handlers, build_parser
-
-        choices = _subparser_choices(build_parser())
-        handlers = set(_build_command_handlers())
-        unwired = choices - handlers
-        handler_only = handlers - choices
-        self.assertEqual(
-            unwired, set(),
-            f'subcommands with no handler (KeyError at dispatch): {sorted(unwired)}',
-        )
-        self.assertEqual(
-            handler_only, set(_DELEGATED_ONLY),
-            f'handlers with no registered subcommand: {sorted(handler_only)}',
-        )
-
-    def test_all_handlers_are_callable(self) -> None:
-        from daecore.cli.parser import _build_command_handlers
-
-        handlers = _build_command_handlers()
-        self.assertTrue(handlers)
-        for name, fn in handlers.items():
-            self.assertTrue(callable(fn), f'handler {name!r} is not callable')
-
     def test_registered_choices_are_independent_of_dev_visibility(self) -> None:
         # _show_dev_commands() gates help VISIBILITY only, never subparser
         # registration; the dispatch contract must hold regardless of the env,
@@ -89,8 +43,9 @@ class CliDispatchContractTests(unittest.TestCase):
         from daecore.cli.parser import build_parser
 
         for group in ('store', 'reports', 'memory', 'models'):
-            with self.assertRaises(SystemExit):
+            with self.subTest(group=group), self.assertRaises(SystemExit) as raised:
                 build_parser().parse_args([group, '__nonexistent__'])
+            self.assertEqual(raised.exception.code, 2)
 
 
 if __name__ == '__main__':

@@ -16,7 +16,7 @@ _MUTATION_UNITS = {
     # A directory key spans every module in the package: the loops live in
     # services.py, but the name-set contract must also catch a stray
     # registration added in a sibling module.
-    "src/daecore/cli/daemon_commands": {
+    "src/daecore/cli/commands/daemon": {
         "daemon-scheduler",
         "package-convergence",
         "assurance-monitor",

@@ -269,7 +269,7 @@ def test_cached_safe_verdict_reprobes_after_ttl(monkeypatch, tmp_path):
 
 
 def test_retired_marker_writer_invalidates_cached_safe_verdict(monkeypatch, tmp_path):
-    from daecore.cli.relocate_commands import _write_retired_marker
+    from daecore.cli.commands.relocate import _write_retired_marker
     from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)

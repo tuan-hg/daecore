@@ -175,7 +175,7 @@ def test_preview_refuses_an_identical_replacement_file(tmp_path):
 def test_malformed_work_is_an_incomplete_preview_and_never_a_clean_home(tmp_path, capsys, monkeypatch):
     from types import SimpleNamespace
 
-    from daecore.cli import prune_commands
+    from daecore.cli.commands import prune as prune_commands
     from daecore.work import WorkArea
 
     with WorkArea(tmp_path).allocate('snapshot', state='retained', reason='keep recovery bytes') as group:

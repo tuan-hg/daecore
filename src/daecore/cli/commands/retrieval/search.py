@@ -139,7 +139,7 @@ def _render_search(response, *, verbose: bool) -> None:
 
 
 def _render_inspection(response) -> None:
-    from daecore.cli.retrieval_commands.inspection import (
+    from daecore.cli.commands.retrieval.inspection import (
         render_inspection_markdown,
     )
 

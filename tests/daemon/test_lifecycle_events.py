@@ -95,7 +95,7 @@ class TestFinalDetach:
 
 class TestStopped:
     def test_stop_record_carries_reason_detached_duration_and_identity(self, emitted, monkeypatch):
-        from daecore.cli.daemon_commands import serve
+        from daecore.cli.commands.daemon import serve
 
         monkeypatch.setattr(
             'daecore.daemon.attachments.get_registry',
@@ -113,7 +113,7 @@ class TestStopped:
         assert isinstance(fields['pid'], int)
 
     def test_stop_record_survives_a_missing_registry_and_start_time(self, emitted, monkeypatch):
-        from daecore.cli.daemon_commands import serve
+        from daecore.cli.commands.daemon import serve
 
         def no_registry():
             raise RuntimeError('no registry installed')

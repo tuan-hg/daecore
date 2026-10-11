@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.cli import update_commands as update
+from daecore.cli.commands import update as update
 
 
 @pytest.mark.parametrize('with_native', [False, True])

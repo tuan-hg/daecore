@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli import retrieval_commands as retrieval
+from daecore.cli.commands import retrieval as retrieval
 from daecore.retrieval.rebuild import (
     memory_only_index_exists,
 )
@@ -34,7 +34,7 @@ def test_refresh_all_rebuilds_an_existing_memory_only_index(
         lambda _cfg, _registry: None,
     )
     monkeypatch.setattr(
-        "daecore.cli.retrieval_commands.refresh._render_refresh_preflight",
+        "daecore.cli.commands.retrieval.refresh._render_refresh_preflight",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(

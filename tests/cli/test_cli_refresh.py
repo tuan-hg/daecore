@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli import retrieval_commands as retrieval
-from daecore.cli.retrieval_commands.refresh import (
+from daecore.cli.commands import retrieval as retrieval
+from daecore.cli.commands.retrieval.refresh import (
     _render_refresh_build_receipt,
     _render_refresh_preflight,
 )
@@ -465,22 +465,24 @@ def test_refresh_cold_usage_error_precedes_autonomous_drift_capture(
     monkeypatch,
     capsys,
 ):
+    import sys
+
+    import daecore.cli.dispatch as cli_dispatch
     from daecore import exit_codes
-    from daecore.cli import parser as cli_parser
 
     monkeypatch.setattr(
-        cli_parser.sys,
+        sys,
         "argv",
         ["daecore", "refresh", "--cold"],
     )
     monkeypatch.setattr(
-        cli_parser,
+        cli_dispatch,
         "_maybe_capture_drift",
         lambda _args: pytest.fail("usage error reached drift capture"),
     )
 
     with pytest.raises(SystemExit) as exc_info:
-        cli_parser._dispatch()
+        cli_dispatch._dispatch()
 
     assert exc_info.value.code == exit_codes.USAGE
     assert "--cold requires --all" in capsys.readouterr().err
@@ -1180,7 +1182,7 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
         "daecore.daemon.status.build_snapshot",
         lambda **_kw: _make_alive_snap(accel_label='Vulkan', port=7424),
     )
-    from daecore.cli import restart_commands
+    from daecore.cli.commands import restart as restart_commands
     restart_calls = []
     monkeypatch.setattr(
         restart_commands, "cmd_restart",
@@ -1206,7 +1208,7 @@ def test_cmd_refresh_reports_partial_when_restart_fails(monkeypatch, tmp_path, c
         "daecore.daemon.status.build_snapshot",
         lambda **_kw: _make_alive_snap(),
     )
-    from daecore.cli import restart_commands
+    from daecore.cli.commands import restart as restart_commands
 
     def _boom(_args, **_kwargs):
         raise RuntimeError("daemon busy")

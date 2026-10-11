@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from daecore import exit_codes
-from daecore.cli.sync_commands import cmd_sync
+from daecore.cli.commands.sync import cmd_sync
 from tests.cli.test_sync_command import _args, _catchup_home
 
 
@@ -20,7 +20,7 @@ def test_a_partial_sync_does_not_deny_the_work_it_already_did(
     with (
         _catchup_home(tmp_path, monkeypatch, native=(native,)),
         patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            'daecore.cli.commands.retrieval.refresh.cmd_refresh',
             return_value=exit_codes.OK,
         ),
         patch(

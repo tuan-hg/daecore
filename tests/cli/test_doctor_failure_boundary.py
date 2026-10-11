@@ -5,7 +5,7 @@ import json
 from argparse import Namespace
 
 from daecore import exit_codes
-from daecore.cli import daemon_commands
+from daecore.cli.commands import daemon as daemon_commands
 
 
 def test_command_failure_emits_an_uncompleted_schema_four_report(
@@ -16,7 +16,7 @@ def test_command_failure_emits_an_uncompleted_schema_four_report(
         raise RuntimeError("assurance unavailable")
 
     monkeypatch.setattr(
-        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
         fail,
     )
     code = daemon_commands.cmd_doctor(

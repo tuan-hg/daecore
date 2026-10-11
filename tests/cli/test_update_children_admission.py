@@ -46,17 +46,17 @@ _DISABLED_UPDATE_CHILD_PROBE = textwrap.dedent(
     import sys
     from unittest import mock
 
-    import daecore.cli.parser as parser
+    from daecore.cli import dispatch, handlers as command_handlers
 
     reached = []
-    handlers = parser._build_command_handlers()
+    handlers = command_handlers._build_command_handlers()
     handlers['setup'] = lambda _args: reached.append('setup') or 0
     sys.argv = ['daecore', 'setup']
     with (
-        mock.patch.object(parser, '_build_command_handlers', return_value=handlers),
-        mock.patch.object(parser, '_maybe_capture_drift'),
+        mock.patch.object(command_handlers, '_build_command_handlers', return_value=handlers),
+        mock.patch.object(dispatch, '_maybe_capture_drift'),
     ):
-        result = parser._dispatch()
+        result = dispatch._dispatch()
     print(f'CHILD_RESULT={result};REACHED={reached!r}')
     raise SystemExit(result)
     """

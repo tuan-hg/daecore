@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from argparse import ArgumentTypeError
 
-from daecore.cli.parser.handlers import LazyHandler as lazy
+from daecore.cli.handlers import LazyHandler as lazy
 
 
 def _positive_days(value: str) -> int:
@@ -56,7 +56,7 @@ def _wire_store(store_sub):
         '--apply', action='store_true',
         help='Execute the plan (default only prints it)',
     )
-    prune_p.set_defaults(store_func=lazy('prune_commands', 'cmd_prune'))
+    prune_p.set_defaults(store_func=lazy('commands.prune', 'cmd_prune'))
     # --- Continuity transfer & backup ----------------------------------------
     export_p = store_sub.add_parser(
         'export',
@@ -70,7 +70,7 @@ def _wire_store(store_sub):
         '--json', action='store_true',
         help='Emit one stable machine-readable result object',
     )
-    export_p.set_defaults(store_func=lazy('transfer_commands', 'cmd_export'))
+    export_p.set_defaults(store_func=lazy('commands.memory.transfer', 'cmd_export'))
     import_p = store_sub.add_parser(
         'import',
         help='Receive memory from another installation into this empty one',
@@ -90,7 +90,7 @@ def _wire_store(store_sub):
         '--json', action='store_true',
         help='Emit one stable machine-readable result object',
     )
-    import_p.set_defaults(store_func=lazy('transfer_commands', 'cmd_import'))
+    import_p.set_defaults(store_func=lazy('commands.memory.transfer', 'cmd_import'))
     backup_p = store_sub.add_parser(
         'backup',
         help='Create an encrypted canonical-state checkpoint directory',
@@ -100,7 +100,7 @@ def _wire_store(store_sub):
         '--json', action='store_true',
         help='Emit one stable machine-readable result object',
     )
-    backup_p.set_defaults(store_func=lazy('backup_commands', 'cmd_backup'))
+    backup_p.set_defaults(store_func=lazy('commands.memory.backup', 'cmd_backup'))
     restore_p = store_sub.add_parser(
         'restore',
         help='Restore an encrypted canonical-state checkpoint directory',
@@ -117,7 +117,7 @@ def _wire_store(store_sub):
             'so an actual restore also requires --yes.'
         ),
     )
-    restore_p.set_defaults(store_func=lazy('backup_commands', 'cmd_restore'))
+    restore_p.set_defaults(store_func=lazy('commands.memory.backup', 'cmd_restore'))
     relocate_p = store_sub.add_parser(
         'relocate',
         help='Move the active Daecore home to a local-only path',
@@ -139,7 +139,7 @@ def _wire_store(store_sub):
         ),
     )
     relocate_p.set_defaults(
-        store_func=lazy('relocate_commands.move', 'cmd_relocate_home'),
+        store_func=lazy('commands.relocate.move', 'cmd_relocate_home'),
     )
 
 
@@ -164,7 +164,7 @@ def _wire_reports(reports_sub):
         help='Emit a versioned machine-readable corpus snapshot',
     )
     stats_p.set_defaults(
-        reports_func=lazy('report_commands.observations', 'cmd_stats'),
+        reports_func=lazy('commands.reports.observations', 'cmd_stats'),
         _skip_autonomous_housekeeping=True,
     )
     audit_p = reports_sub.add_parser(
@@ -190,7 +190,7 @@ def _wire_reports(reports_sub):
         help='Output format (default: text)',
     )
     audit_p.set_defaults(
-        reports_func=lazy('report_commands.assurance', 'cmd_audit'),
+        reports_func=lazy('commands.reports.assurance', 'cmd_audit'),
         _skip_autonomous_housekeeping=True,
     )
     monitoring_p = reports_sub.add_parser(
@@ -203,7 +203,7 @@ def _wire_reports(reports_sub):
         help='Emit a machine-readable monitoring report',
     )
     monitoring_p.set_defaults(
-        reports_func=lazy('report_commands.assurance', 'cmd_monitoring'),
+        reports_func=lazy('commands.reports.assurance', 'cmd_monitoring'),
         _skip_autonomous_housekeeping=True,
     )
     sources_p = reports_sub.add_parser(
@@ -230,7 +230,7 @@ def _wire_reports(reports_sub):
         help='Emit a versioned machine-readable source snapshot',
     )
     sources_p.set_defaults(
-        reports_func=lazy('report_commands.observations', 'cmd_sources'),
+        reports_func=lazy('commands.reports.observations', 'cmd_sources'),
         _skip_autonomous_housekeeping=True,
     )
     memory_p = reports_sub.add_parser(
@@ -243,7 +243,7 @@ def _wire_reports(reports_sub):
         help='Emit a versioned machine-readable memory snapshot',
     )
     memory_p.set_defaults(
-        reports_func=lazy('report_commands.observations', 'cmd_memory'),
+        reports_func=lazy('commands.reports.observations', 'cmd_memory'),
         _skip_autonomous_housekeeping=True,
     )
     telemetry_p = reports_sub.add_parser(
@@ -264,7 +264,7 @@ def _wire_reports(reports_sub):
         help='Emit a versioned machine-readable telemetry snapshot',
     )
     telemetry_p.set_defaults(
-        reports_func=lazy('report_commands.observations', 'cmd_telemetry'),
+        reports_func=lazy('commands.reports.observations', 'cmd_telemetry'),
         _skip_autonomous_housekeeping=True,
     )
 def _wire_models(models_sub):
@@ -277,7 +277,7 @@ def _wire_models(models_sub):
     # may not carry the dispatch-time forget sweep's durable deletions or the
     # drift-snapshot write as a side effect.
     models_prepare_p.set_defaults(
-        models_func=lazy('models_commands', 'cmd_models_prepare'),
+        models_func=lazy('commands.models', 'cmd_models_prepare'),
         _skip_autonomous_housekeeping=True,
     )
 
@@ -302,7 +302,7 @@ def _wire_memory(memory_sub):
         help='Emit the stable machine-readable result',
     )
     memory_tier_p.set_defaults(
-        memory_func=lazy('memory_commands.verbs', 'cmd_memory_tier'),
+        memory_func=lazy('commands.memory.verbs', 'cmd_memory_tier'),
     )
 
     memory_reclassify_p = memory_sub.add_parser(
@@ -323,7 +323,7 @@ def _wire_memory(memory_sub):
         help='Emit the stable machine-readable result',
     )
     memory_reclassify_p.set_defaults(
-        memory_func=lazy('memory_commands.reclassify', 'cmd_reclassify'),
+        memory_func=lazy('commands.memory.reclassify', 'cmd_reclassify'),
     )
 
     memory_revert_p = memory_sub.add_parser(
@@ -333,5 +333,5 @@ def _wire_memory(memory_sub):
     memory_revert_p.add_argument('correction_id', help='The correction id to revert')
     memory_revert_p.add_argument('--reason', help='Optional reason recorded on the authorship chain')
     memory_revert_p.set_defaults(
-        memory_func=lazy('memory_commands.verbs', 'cmd_correction_revert'),
+        memory_func=lazy('commands.memory.verbs', 'cmd_correction_revert'),
     )

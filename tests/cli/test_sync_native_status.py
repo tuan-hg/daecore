@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from daecore import exit_codes
-from daecore.cli.sync_commands import cmd_sync
+from daecore.cli.commands.sync import cmd_sync
 from daecore.daemon.sync_policy import SyncPolicy
 from daecore.memory.consent import LIFECYCLE_CURRENT
 from daecore.sync.snapshot import (

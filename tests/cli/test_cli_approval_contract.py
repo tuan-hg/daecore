@@ -98,7 +98,7 @@ def _internal_yes_argv_builders() -> set[str]:
 
 def test_internal_yes_argv_builder_census_is_exact() -> None:
     assert _internal_yes_argv_builders() == {
-        'src/daecore/cli/update_commands.py::_refresh_host_configs',
+        'src/daecore/cli/commands/update.py::_refresh_host_configs',
         'src/daecore/setup/install/readiness.py::_install_retry_command',
     }
 
