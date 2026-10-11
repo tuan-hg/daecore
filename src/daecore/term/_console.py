@@ -15,7 +15,7 @@ from __future__ import annotations
 from .capabilities import LiveWidth, term_width, use_color, use_unicode
 
 
-def console_for(stream, *, width: int | None = None, height: int | None = None):
+def console_for(stream, *, width: int | None = None, height: int | None = None, interactive: bool | None = None):
     """A Rich Console bound to ``stream``, obeying the detected capability verdicts."""
     from rich.console import Console
 
@@ -23,7 +23,7 @@ def console_for(stream, *, width: int | None = None, height: int | None = None):
     console_width = term_width(stream) if width is None else max(1, int(width))
     return Console(
         file=stream,
-        force_terminal=color,
+        force_terminal=color if interactive is None else interactive,
         no_color=not color,
         width=console_width,
         height=height,

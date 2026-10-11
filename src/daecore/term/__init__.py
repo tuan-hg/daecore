@@ -27,6 +27,7 @@ from daecore.term.lifecycle import (  # noqa: F401
     lifecycle,
     suspend_live_output,
 )
+from daecore.term.live_region import screen as screen
 from daecore.term.progress import (  # noqa: F401
     Progress,
     _bar,

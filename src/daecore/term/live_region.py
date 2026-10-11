@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 
 # One live region (spinner, bar, phase row, or lifecycle rail) per stream.
 # Lifecycle rails also register here so ordinary term output can suspend and
@@ -204,3 +204,55 @@ def _release_live(stream) -> None:
     _LIVE_RENDERERS.pop(id(stream), None)
     if not _LIVE_STREAMS:
         _detach_log_bridge()
+
+
+@contextmanager
+def screen(stream):
+    """Redraw a read-only screen; retain its final view and restore the cursor."""
+    from rich.live import Live
+    from rich.text import Text
+
+    from daecore.term._console import console_for
+    from daecore.term.capabilities import term_width
+
+    if not _acquire_live(stream):
+        raise RuntimeError('this terminal already has a live view')
+    renderer = None
+    try:
+        console = console_for(stream, interactive=True)
+
+        def start():
+            nonlocal renderer
+            renderer = Live('', console=console, auto_refresh=False, vertical_overflow='visible',
+                            redirect_stdout=False, redirect_stderr=False)
+            renderer.start()
+            _LIVE_RENDERERS[id(stream)] = renderer
+
+        start()
+
+        def redraw(text, *, changed=True):
+            nonlocal renderer
+            console.width = term_width(stream)
+            frame = Text.from_ansi(text)
+            if len(console.render_lines(frame, pad=False)) >= console.height:
+                # Rich cannot clear a live region taller than its viewport.
+                # Preserve the complete view and print only changed states
+                # until it fits again; never crop an off-screen warning.
+                if renderer is not None:
+                    _stop_renderer(stream, renderer)
+                    renderer = None
+                    changed = True
+                if changed:
+                    console.print(frame, end='')
+                return
+            if renderer is None:
+                start()
+            renderer.update(frame, refresh=True)
+
+        yield redraw
+    finally:
+        try:
+            if renderer is not None:
+                _stop_renderer(stream, renderer)
+        finally:
+            _release_live(stream)
