@@ -42,6 +42,12 @@ def _group(
 
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_absorb_command.py', rows={
+            'src/daecore/cli/commands/add.py:ABSORB_SCHEMA_VERSION': 'cli.absorb-result',
+        },
+    ),
+    **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
         test_owner='tests/relay/test_update_window.py', rows={
             'src/daecore/relay_support/protocol.py:UPDATE_WINDOW_VERSION': 'update.frozen-read',

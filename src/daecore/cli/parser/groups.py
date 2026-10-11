@@ -26,7 +26,7 @@ def _wire_group_parents(sub):
     """Create the store, reports, and models noun-group parents."""
     store_p = sub.add_parser(
         'store',
-        help='Back up, restore, export/import, and prune the memory store',
+        help='Back up and transfer saved memories',
     )
     store_sub = store_p.add_subparsers(dest='store_cmd', required=True)
     reports_p = sub.add_parser(
@@ -106,6 +106,7 @@ def _wire_store(store_sub):
         help='Restore an encrypted canonical-state checkpoint directory',
     )
     restore_p.add_argument('path', help='Checkpoint directory path')
+    restore_p.add_argument('--dry-run', action='store_true', help='Verify the backup and preview replacement without restoring')
     restore_p.add_argument(
         '--yes', action='store_true',
         help='Approve the resolved replacement plan non-interactively',

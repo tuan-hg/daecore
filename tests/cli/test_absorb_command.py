@@ -42,6 +42,86 @@ def _absorb(root: Path, **kw) -> int:
         return cmd_absorb(args)
 
 
+@pytest.mark.parametrize('with_documents', [False, True])
+def test_public_intake_preview_never_provisions_or_runs_recovery(tmp_path, monkeypatch, capsys, with_documents):
+    import json
+
+    from daecore.cli.entry import main
+    from daecore.paths import home
+
+    root = tmp_path / 'preview-root'
+    root.mkdir()
+    if with_documents:
+        (root / 'README.md').write_text('# Local preview\n\nUse this guide to configure a source workspace.\n', encoding='utf-8')
+    def forbidden(*_args, **_kwargs):
+        pytest.fail('preview entered a mutating or model-loading path')
+
+    for target in ('daecore.workspace.config_transaction.recover_config_transaction',
+                   'daecore.workspace.reattach.recover_reattach',
+                   'daecore.workspace.intake.perform_workspace_intake',
+                   'daecore.retrieval.rebuild.rebuild_index',
+                   'daecore.retrieval.embedders.make_admission_embedder',
+                   'daecore.cli.dispatch._maybe_capture_drift', 'daecore.cli.dispatch._maybe_release_notice'):
+        monkeypatch.setattr(target, forbidden)
+    before = {p.relative_to(home()): p.read_bytes() for p in home().rglob('*') if p.is_file()}
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'absorb', str(root), '--dry-run', '--json'])
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    assert stopped.value.code == exit_codes.OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['ok'] and payload['action'] == 'preview' and payload['change'] == 'register'
+    assert payload['document_count'] == int(with_documents)
+    assert payload['documents'] == (['README.md'] if with_documents else [])
+    assert payload['complete'] is (payload['pending_admission_count'] == 0)
+    assert not load_registry().workspaces
+    after = {p.relative_to(home()): p.read_bytes() for p in home().rglob('*') if p.is_file()}
+    assert after == before
+
+
+def test_intake_preview_refuses_pending_recovery_without_repairing_it(tmp_path, capsys):
+    import json
+
+    from daecore.workspace.config_transaction import config_transaction_path
+
+    root = tmp_path / 'preview-with-recovery'
+    root.mkdir()
+    journal = config_transaction_path()
+    journal.write_bytes(b'unfinished transaction')
+    assert cmd_absorb(SimpleNamespace(path=str(root), dry_run=True, json=True, yes=False)) == exit_codes.FAILED
+    payload = json.loads(capsys.readouterr().out)
+    assert not payload['ok'] and 'recovery is pending' in payload['error']
+    assert journal.read_bytes() == b'unfinished transaction'
+    assert not load_registry().workspaces
+
+
+@pytest.mark.parametrize('cascade', [False, True])
+def test_intake_resumes_declared_sources_without_discovery_admits(tmp_path, capsys, cascade):
+    import json
+
+    from daecore.paths import home
+    from daecore.workspace.filesystem import root_identity
+    from daecore.workspace.registry import Registry, WorkspaceEntry, save_registry
+    from tests._authority_fixtures import docs_source_stanza, write_authority
+
+    root = tmp_path / 'declared'
+    _make_workspace(root, doc_name='guide.md', body='# Declared guide\n\nRead this workspace guide.\n')
+    entry = WorkspaceEntry('ws-' + 'a' * 26, 'Declared', str(root), root_identity=root_identity(root))
+    save_registry(Registry(workspaces=(entry,)))
+    stanza = docs_source_stanza(entry.workspace_id) + (
+        f'\n[workspace."{entry.workspace_id}".discovery]\ncascade = {str(cascade).lower()}\n')
+    write_authority(home(), workspace_ids=(entry.workspace_id,), stanza_bodies={entry.workspace_id: stanza})
+    assert cmd_absorb(SimpleNamespace(path=str(root), dry_run=True, json=True, yes=False)) == exit_codes.OK
+    preview = json.loads(capsys.readouterr().out)
+    assert preview['document_count'] == 1 and preview['documents'] == ['docs/guide.md']
+    assert preview['change'] == 'resume' and preview['complete']
+    # Applying the same supported configuration must actually publish its declared file.
+    assert _absorb(root) == exit_codes.OK
+    from daecore.config import load_config
+    from daecore.retrieval.workspace_resolution import workspace_manifest_envelope
+
+    assert workspace_manifest_envelope(entry.workspace_id, load_config().index_path) is not None
+
+
 @pytest.mark.parametrize('interrupted_at', ['approval', 'build'])
 def test_cancelled_intake_closes_captured_source_snapshot(
     tmp_path, monkeypatch, interrupted_at,
@@ -526,7 +606,7 @@ def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
         SimpleNamespace(isatty=lambda: True),
     )
     monkeypatch.setattr(
-        'daecore.cli.commands.add.datetime',
+        'daecore.workspace.intake.datetime',
         SimpleNamespace(now=lambda _tz: datetime(2026, 7, 12, 12, 0, 0)),
     )
 

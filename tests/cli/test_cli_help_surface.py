@@ -99,6 +99,11 @@ def test_internal_machine_bridges_never_appear_in_help() -> None:
         # A hand-started `serve` bypasses the spawn guard and lifecycle lease.
         assert 'serve' not in commands
 
+        store = _run_cli('store', '--help', env=env)
+        assert store.returncode == 0 and 'restore' not in _screen_commands(store.stdout)
+        recovery = _run_cli('store', 'restore', '--help', env=env)
+        assert recovery.returncode == 0 and '--dry-run' in recovery.stdout
+
         for retired in ('maintenance', 'verify'):
             command = _run_cli(retired, '--help', env=env)
             assert command.returncode == 2
@@ -109,6 +114,7 @@ def test_internal_commands_never_appear_in_typo_suggestions() -> None:
     for argv, hidden in (
         (('maintenanc',), 'maintenance'),
         (('verif',), 'verify'),
+        (('store', 'restor'), 'restore'),
     ):
         result = _run_cli(*argv)
         assert result.returncode != 0
@@ -145,7 +151,8 @@ def test_absorb_and_report_stats_have_no_config_selector() -> None:
     absorb = _run_cli('absorb', '--help')
     assert absorb.returncode == 0
     assert '--yes' in absorb.stdout
-    for retired in (('--dry-run',), ('--json',), ('--config', 'alternate.toml')):
+    assert '--dry-run' in absorb.stdout and '--json' in absorb.stdout
+    for retired in (('--config', 'alternate.toml'),):
         assert retired[0] not in absorb.stdout
         result = _run_cli('absorb', *retired)
         assert result.returncode != 0, retired

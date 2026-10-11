@@ -101,18 +101,25 @@ def _provider_record_digest(home: Path) -> str | None:
 def _live_preimage(
     home: Path, master_key: bytes | None,
 ) -> tuple[str, int, int]:
-    source = inspection.inspect_source(home, master_key)
-    generation, marker_count = _erasure_state(home, master_key)
-    return (
-        digest_json({
-            'canonical_and_custody': source.source_digest,
-            'provider_record': _provider_record_digest(home),
-            'erasure_generation': generation,
-            'erasure_marker_count': marker_count,
-        }),
-        generation,
-        marker_count,
-    )
+    try:
+        source = inspection.inspect_source(home, master_key)
+        generation, marker_count = _erasure_state(home, master_key)
+        return (
+            digest_json({
+                'canonical_and_custody': source.source_digest,
+                'provider_record': _provider_record_digest(home),
+                'erasure_generation': generation,
+                'erasure_marker_count': marker_count,
+            }),
+            generation,
+            marker_count,
+        )
+    except CheckpointError:
+        raise
+    except Exception as exc:
+        # Like checkpoint verification, live-state proof may fail at the SQL,
+        # schema, integrity or custody boundary. Never turn that into an approvable plan.
+        raise CheckpointError(f'live canonical state could not be verified: {exc}') from exc
 
 
 def _checkpoint_master(

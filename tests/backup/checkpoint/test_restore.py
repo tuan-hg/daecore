@@ -249,6 +249,84 @@ def test_restore_refuses_if_the_live_preimage_changes_after_approval(
         engine.restore_explicit(config, plan)
 
 
+@pytest.mark.parametrize('damage', [None, 'schema', 'unreadable'])
+def test_cli_restore_preview_verifies_real_backup_without_changing_home_or_fencing(tmp_path, monkeypatch, capsys, damage):
+    import json
+
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.cli.commands.memory import backup
+    from daecore.cli.entry import main
+
+    home, checkpoint = tmp_path / 'destination', tmp_path / 'preview-checkpoint'
+    with _canonical_mutation():
+        _seed_project(home, 'first', 'backed up memory')
+        engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+        engine.create_explicit(checkpoint)
+        _seed_project(home, 'later', 'keep until approval')
+        live_store = home / 'projects' / 'default' / 'store.enc'
+        if damage == 'schema':
+            from daecore.security.key_material import derive_project_key
+            from daecore.storage.database import open_encrypted_db
+
+            conn = open_encrypted_db(live_store, derive_project_key(MASTER_KEY, 'default'))
+            try:
+                conn.execute("UPDATE daecore_meta SET value='999' WHERE key='encrypted_schema_version'")
+                conn.commit()
+            finally:
+                conn.close()
+        elif damage == 'unreadable':
+            live_store.write_bytes(b'not an encrypted database')
+    monkeypatch.setattr(backup, 'load_config', lambda: _config(home))
+    monkeypatch.setattr(backup, '_checkpoint_engine', lambda _config: engine)
+    before = {p.relative_to(tmp_path): p.read_bytes() for parent in (home, checkpoint)
+              for p in parent.rglob('*') if p.is_file() and not p.name.endswith('-shm')}
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'store', 'restore', str(checkpoint), '--dry-run', '--json'])
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    assert stopped.value.code == (1 if damage else 0)
+    payload = json.loads(capsys.readouterr().out)
+    assert not payload['approved']
+    if damage:
+        assert not payload['ok'] and payload['schema_version'] == backup.RESTORE_SCHEMA_VERSION
+    else:
+        assert payload['ok'] and payload['action'] == 'preview'
+        assert payload['contains']['records'] == 1
+        assert payload['checkpoint_id'] and payload['manifest_digest'] and payload['permanent_erasure_preserved']
+    after = {p.relative_to(tmp_path): p.read_bytes() for parent in (home, checkpoint)
+             for p in parent.rglob('*') if p.is_file() and not p.name.endswith('-shm')}
+    # Read-only SQLite coordinates with live writers through empty WAL sidecars.
+    created = {path: data for path, data in after.items() if path not in before}
+    allowed = {path.with_name(path.name + '-wal') for path in before if path.suffix == '.enc' and path.parts[0] == 'destination'}
+    assert set(created) <= allowed and all(data == b'' for data in created.values())
+    assert after == {**before, **created}
+    if not damage:
+        assert set(_read_project(home)) == {seeded_reference('backed up memory'), seeded_reference('keep until approval')}
+
+
+def test_restore_preview_refuses_damaged_custody_on_a_partial_home(tmp_path, monkeypatch, capsys):
+    import json
+
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.cli.entry import main
+    from tests._authority_fixtures import write_authority
+
+    home, checkpoint = tmp_path / 'destination', tmp_path / 'empty-backup'
+    CanonicalCheckpointEngine(home, None).create_explicit(checkpoint)
+    write_authority(home)
+    (home / '.keystore' / 'provider.json').write_bytes(b'\xff')
+    before = {p.relative_to(tmp_path): p.read_bytes() for parent in (home, checkpoint)
+              for p in parent.rglob('*') if p.is_file()}
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'store', 'restore', str(checkpoint), '--dry-run', '--json'])
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    assert stopped.value.code == 1
+    result = json.loads(capsys.readouterr().out)
+    assert not result['ok'] and not result['approved']
+    assert 'could not be verified' in result['detail']
+    assert {p.relative_to(tmp_path): p.read_bytes() for parent in (home, checkpoint)
+            for p in parent.rglob('*') if p.is_file()} == before
+
+
 def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
     tmp_path,
     monkeypatch,

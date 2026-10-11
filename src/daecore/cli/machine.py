@@ -97,6 +97,7 @@ def guard_json_call(
 # unstable ones say so in help (canon § 8 escape hatch).
 
 CONTRACTED: frozenset[str] = frozenset({
+    'absorb',
     'remember',
     'forget',
     'memory reclassify',

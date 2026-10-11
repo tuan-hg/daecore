@@ -366,6 +366,30 @@ class TestRecovery:
         assert recover_reattach().status == "none"
         assert load_registry().get(entry.workspace_id) == moved
 
+    @pytest.mark.parametrize('command', ['absorb', 'unregister'])
+    def test_corrupt_config_stops_before_later_recovery(self, tmp_path, command):
+        from types import SimpleNamespace
+
+        from daecore.cli.commands.add import cmd_absorb
+        from daecore.cli.commands.remove import cmd_unregister
+        from daecore.workspace.config_transaction import config_transaction_path
+
+        entry, plan = self._interrupted(tmp_path)
+        config_transaction_path().write_bytes(b'corrupt configuration transaction')
+        journal = reattach_journal_path().read_bytes()
+        registry = load_registry()
+        args = SimpleNamespace(path=plan.new_root, workspace=entry.workspace_id, yes=True, json=True)
+        result = cmd_absorb(args) if command == 'absorb' else cmd_unregister(args)
+        assert result == 1
+        assert reattach_journal_path().read_bytes() == journal
+        assert load_registry() == registry
+        assert config_transaction_path().read_bytes() == b'corrupt configuration transaction'
+        # Remove only the deliberately injected bad fixture, then prove the
+        # untouched root-move journal still supports normal recovery.
+        config_transaction_path().unlink()
+        assert recover_reattach().status == 'pending'
+        assert not reattach_journal_path().exists()
+
     def test_installed_v2_root_moved_journal_drains_without_rebuilding(self, tmp_path):
         from daecore.workspace import config_transaction as txn
 

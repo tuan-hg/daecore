@@ -103,6 +103,8 @@ def _wire_workspace_verbs(sub):
         nargs='?',
         help='Workspace root to register (default: the current directory)',
     )
+    absorb_p.add_argument('--dry-run', action='store_true', help='Preview registration and file decisions without making changes')
+    absorb_p.add_argument('--json', action='store_true', help='Emit a versioned result; applying changes requires --yes')
     absorb_p.add_argument(
         '--yes',
         action='store_true',
@@ -118,12 +120,13 @@ def _wire_workspace_verbs(sub):
     )
     unregister_p = sub.add_parser(
         'unregister',
-        help='Remove a workspace and its corpus; retain memories',
+        help="Remove a workspace's indexed file content from Daecore; keep saved memories",
     )
     unregister_p.add_argument('workspace', metavar='WORKSPACE', help='Exact workspace name')
     unregister_p.add_argument('--yes', action='store_true', help='Approve removal without prompting')
     unregister_p.add_argument('--cancel', action='store_true', help='Cancel a pending removal before it commits')
     unregister_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
+    unregister_p.add_argument('--dry-run', action='store_true', help='Preview indexed file removal without making changes')
 
 
 def _wire_lifecycle_verbs(sub):

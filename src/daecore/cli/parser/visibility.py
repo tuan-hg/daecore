@@ -87,7 +87,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
 
 _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'backup': VisibilityClass.OPERATOR,
-    'restore': VisibilityClass.OPERATOR,
+    'restore': VisibilityClass.INTERNAL,
     'export': VisibilityClass.OPERATOR,
     'import': VisibilityClass.OPERATOR,
     # Cleanup and whole-home movement are recovery operations, not routine
@@ -223,6 +223,11 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         'exact command, including install, backup, restore, import, and MCP.',
         owner='storage/database/fs_safety.py',
         evidence='daecore store relocate',
+    ),
+    'store restore': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'Integrity findings disclose the exact emergency recovery command; it also works when Doctor cannot run.',
+        owner='doctor/guidance.py', evidence='daecore store restore CHECKPOINT',
     ),
     'reports telemetry': RecoveryDisclosure(
         DiscoveryKind.DEVELOPER_HELP,

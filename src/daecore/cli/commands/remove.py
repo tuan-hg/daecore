@@ -7,51 +7,76 @@ from contextlib import ExitStack
 from daecore import exit_codes, term
 from daecore.cli import machine
 
-UNREGISTER_SCHEMA_VERSION = 1
+UNREGISTER_SCHEMA_VERSION = 2
 
 
 def cmd_unregister(args) -> int:
-    from daecore.retrieval.workspace_withdrawal import finish_removal
+    from daecore.retrieval.workspace_withdrawal import finish_removal, plan_removal
     from daecore.storage.index.generations import GenerationLeaseHeldError
     from daecore.workspace.availability import RemovalDeferred, cancel_removal
-    from daecore.workspace.config_transaction import recover_config_transaction
-    from daecore.workspace.reattach import recover_reattach
+    from daecore.workspace.recovery import (
+        recover_workspace_configuration,
+        require_settled_configuration,
+    )
     from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import display_label, resolve_selector
 
     as_json = bool(getattr(args, 'json', False))
+    dry_run = bool(getattr(args, 'dry_run', False))
+    if dry_run and getattr(args, 'yes', False):
+        message = '--dry-run cannot approve removal; omit --yes'
+        if as_json:
+            machine.emit_error(message, schema_version=UNREGISTER_SCHEMA_VERSION)
+        else:
+            term.step('fail', message, stream=sys.stderr)
+        return exit_codes.USAGE
     entry = None
     try:
-        for recovery in (recover_config_transaction(), recover_reattach()):
-            if recovery.status == 'corrupt':
-                raise ValueError(f'configuration recovery is required: {recovery.detail}')
+        if dry_run:
+            require_settled_configuration()
+        else:
+            recover_workspace_configuration()
         registry = load_registry()
         entry = resolve_selector(registry, args.workspace)
         label = display_label(entry, registry)
         if getattr(args, 'cancel', False):
-            result = {'workspace_id': entry.workspace_id, 'cancellation_applied': cancel_removal(entry)}
+            if dry_run:
+                result = {'workspace_id': entry.workspace_id, 'action': 'preview', 'change': 'cancel_removal',
+                          'pending': entry.availability == 'removing', 'cancellation_applied': False}
+            else:
+                result = {'workspace_id': entry.workspace_id, 'cancellation_applied': cancel_removal(entry)}
         else:
             from daecore.approval import approve_binary
             from daecore.retrieval.rebuild import wait_for_manual_build
             from daecore.storage.index.generations import manual_build_priority
 
+            plan = plan_removal(entry)
+            if dry_run:
+                result = {'workspace_id': entry.workspace_id, 'action': 'preview', 'change': 'remove',
+                          'chunk_count': plan.inventory.chunk_count, 'document_count': len(plan.inventory.documents),
+                          'documents': list(plan.inventory.documents), 'pending': entry.availability == 'removing',
+                          'can_cancel': entry.availability == 'removing', 'original_files_untouched': True}
+                if as_json:
+                    machine.emit_success({'command': 'unregister', 'workspace': label, 'memories_retained': True,
+                                          **result}, schema_version=UNREGISTER_SCHEMA_VERSION)
+                else:
+                    _render_plan(plan, label)
+                    term.summary('Preview only; nothing removed.', stream=sys.stdout)
+                return exit_codes.OK
             decision = None
             with ExitStack() as priority:
                 def approve(count):
                     nonlocal decision
                     if decision is None:
-                        term.panel('workspace removal', [
-                            ('workspace', label), ('root', entry.root_path), ('corpus chunks', str(count)),
-                            ('retained', 'memories, memory provenance, and source files'),
-                        ], stream=sys.stderr)
-                        decision = approve_binary(prompt=f'Unregister {label} and remove its corpus?',
+                        _render_plan(plan, label)
+                        decision = approve_binary(prompt=f'Remove {label} and its indexed file content from Daecore?',
                                                   assume_yes=bool(getattr(args, 'yes', False)),
                                                   dry_run=False, stream=sys.stderr)
                         if decision.approved:
                             priority.enter_context(manual_build_priority('workspace removal'))
                     return decision.approved
 
-                result = wait_for_manual_build(lambda: finish_removal(entry, approve=approve))
+                result = wait_for_manual_build(lambda: finish_removal(entry, approve=approve, plan=plan))
             if result.get('cancelled'):
                 detail = decision.detail or 'workspace removal was not approved'
                 if as_json:
@@ -79,13 +104,26 @@ def cmd_unregister(args) -> int:
         else:
             machine.emit_error(payload.pop('error'), schema_version=UNREGISTER_SCHEMA_VERSION, **payload)
     elif result['ok']:
-        if getattr(args, 'cancel', False):
+        if dry_run:
+            term.step('info', 'Pending removal would be cancelled' if result['pending'] else 'No removal is pending')
+            term.summary('Preview only; nothing changed.')
+        elif getattr(args, 'cancel', False):
             term.step('ok', f'Removal cancelled for {label}' if result['cancellation_applied'] else 'No removal was pending',
                       detail='corpus stays unavailable until a successful refresh' if result['cancellation_applied'] else None)
         else:
             term.step('ok', f'Unregistered {label}',
-                      detail=f"{result['removed_chunks']} corpus chunks removed; memories and source files retained")
+                      detail=f"{result['removed_chunks']} file chunks removed from Daecore; saved memories remain")
     else:
         term.step('warn' if result['pending'] else 'fail', 'Workspace removal incomplete',
                   detail=result['error'], stream=sys.stderr)
     return code
+
+
+def _render_plan(plan, label: str) -> None:
+    term.panel('workspace removal', [
+        ('workspace', label), ('root', plan.entry.root_path),
+        ('remove from Daecore', f'{plan.inventory.chunk_count} file chunks · {len(plan.inventory.documents)} documents'),
+        ('saved memories', 'kept with their provenance'),
+        ('original files', 'untouched on disk'),
+        ('removal pending', 'yes; can be cancelled before publication' if plan.entry.availability == 'removing' else 'no'),
+    ], stream=sys.stderr)

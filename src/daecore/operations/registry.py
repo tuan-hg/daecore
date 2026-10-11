@@ -84,6 +84,9 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
 }
 
 _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
+    "absorb": ("", "preview"),
+    "unregister": ("", "preview"),
+    "store restore": ("", "preview"),
     "store relocate": ("preview", "apply"),
     "memory reclassify": ("preview", "apply"),
     "uninstall": ("preview", "system"),
@@ -104,7 +107,7 @@ def _cli_types(path: str) -> tuple[str, ...]:
     base = _CLI_OPERATION_BASES[path]
     suffixes = _DYNAMIC_SUFFIXES.get(path)
     if suffixes is not None:
-        return tuple(f"{base}.{suffix}" for suffix in suffixes)
+        return tuple(f"{base}.{suffix}" if suffix else base for suffix in suffixes)
     # `refresh` carries an extra offline sibling for automatic resource
     # escalation. The live type stays first so `operation_type_for_cli`
     # (which returns `known[0]`) and every existing caller keep resolving it.
@@ -521,20 +524,26 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "additional_initiators": (Initiator.INTERNAL,),
     },
     "absorb": {
-        "claims": _claims(
-            (Authority.CONFIGURATION, Effect.MUTATE),
-            (Authority.CANONICAL_STORE, Effect.OBSERVE),
-            (Authority.INDEX_GENERATION, Effect.REPLACE),
-        ),
-        "resource": "model-heavy",
+        "": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+                (Authority.INDEX_GENERATION, Effect.REPLACE),
+            ),
+            "resource": "model-heavy",
+        },
+        "preview": _SAFE_READ,
     },
     "unregister": {
-        "claims": _claims(
-            (Authority.CONFIGURATION, Effect.MUTATE),
-            (Authority.CANONICAL_STORE, Effect.OBSERVE),
-            (Authority.INDEX_GENERATION, Effect.REPLACE),
-            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
-        ),
+        "": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+                (Authority.INDEX_GENERATION, Effect.REPLACE),
+                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+            ),
+        },
+        "preview": _SAFE_READ,
     },
     "_drift-plan": {
         "claims": _claims(
@@ -594,7 +603,18 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "resource": "heavy-io",
     },
     # Offline fenced operations.
-    "store restore": _offline_spec("store restore", resource="model-heavy"),
+    "store restore": {
+        "": _offline_spec("store restore", resource="model-heavy"),
+        "preview": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+                (Authority.RECOVERY_ARTIFACT, Effect.OBSERVE),
+                (Authority.KEY_MATERIAL, Effect.OBSERVE),
+            ),
+            "safe": True, "idempotency": Idempotency.READ_ONLY,
+        },
+    },
     "store relocate": {
         "preview": _READ,
         "apply": _offline_spec(
@@ -684,11 +704,11 @@ def _cli_descriptor(path: str, operation_type: str) -> OperationDescriptor:
     if "claims" not in spec:
         base = _CLI_OPERATION_BASES[path]
         prefix = f"{base}."
-        if not operation_type.startswith(prefix):
+        if operation_type != base and not operation_type.startswith(prefix):
             raise RuntimeError(
                 f"operation {operation_type!r} is not a variant of {base!r}"
             )
-        spec = spec[operation_type.removeprefix(prefix)]
+        spec = spec["" if operation_type == base else operation_type.removeprefix(prefix)]
     return _descriptor(operation_type, initiator=Initiator.CLI, **spec)
 
 
@@ -1264,6 +1284,8 @@ def operation_type_for_cli(args: Any) -> str:
     if known is None:
         return _op("cli", f"unknown {path or 'missing'}")
     base = _CLI_OPERATION_BASES[path]
+    if _DYNAMIC_SUFFIXES.get(path) == ("", "preview"):
+        return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else base
     if base in {"daecore.cli.store.relocate", "daecore.cli.memory.reclassify"}:
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
     if base == "daecore.cli.sync":

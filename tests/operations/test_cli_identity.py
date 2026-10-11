@@ -46,7 +46,10 @@ def _load_registry(monkeypatch, path, *, spelling=None, identity=None):
 
 @pytest.mark.parametrize(('path', 'flags', 'expected'), [
     ('absorb', {}, 'daecore.cli.absorb'),
+    ('absorb', {'dry_run': True}, 'daecore.cli.absorb.preview'),
+    ('unregister', {'dry_run': True}, 'daecore.cli.unregister.preview'),
     ('store restore', {}, 'daecore.cli.store.restore'),
+    ('store restore', {'dry_run': True}, 'daecore.cli.store.restore.preview'),
     ('refresh', {}, 'daecore.cli.refresh'),
     ('store relocate', {'dry_run': True}, 'daecore.cli.store.relocate.preview'),
     ('store relocate', {}, 'daecore.cli.store.relocate.apply'),

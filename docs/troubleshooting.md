@@ -591,3 +591,29 @@ In rough order of effectiveness for typical corpora:
 
 Include the full output of `daecore doctor`, the relevant redacted stanza from
 `~/.daecore/daecore.toml`, and the exact command + error.
+
+## Restoring from a checkpoint
+
+Use restore only for necessary recovery, such as integrity damage. It is hidden
+from ordinary help but remains callable when Doctor cannot run. Preview a trusted
+same-installation backup first:
+
+```text
+daecore store restore daecore-backup/ --dry-run
+daecore store restore daecore-backup/ --dry-run --json
+```
+
+Daecore verifies the backup and reports its identity, contents and destination.
+Preview replaces nothing, starts no daemon and takes no maintenance fence. Full
+verification uses temporary scratch; read-only SQLite may create empty WAL/SHM
+coordination files. Installation content and backup bytes stay unchanged.
+If the backup or live state cannot be verified, preview reports a refusal and
+leaves both untouched.
+
+Run without `--dry-run` to review and approve the replacement. JSON application
+requires `--yes`; there is no `--force`. Restore rechecks the backup and live state,
+holds the maintenance fence while replacing canonical state and rebuilding the
+index, then verifies before reopening. Permanently erased memories stay erased.
+A failed restore rolls canonical state and the index back together. If rollback
+also fails, its recovery snapshot is retained and the error names the recovery action.
+An empty backup means the restored installation will contain no saved memory.

@@ -8,7 +8,9 @@ authority writer locks.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -305,6 +307,120 @@ class WorkspaceIntakePlan:
     ignore_path: Path | None
     ignore_hash: str | None
     registry: Any
+    pending_admission_count: int = 0
+
+
+@dataclass(frozen=True)
+class UnchangedIntake:
+    entry: Any
+    detail: str
+    complete: bool = True
+
+
+class WorkspaceIntakeDisabled(ValueError):
+    """A registered root cannot be indexed until it is enabled."""
+
+
+@contextmanager
+def resolve_intake(path=None, *, reattach=None, preview=False):
+    """One resolver for preview and apply; captured source bytes live through approval."""
+    from daecore.config import authority_config_path, load_authority, load_config
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build.discovery import collect_source_files
+    from daecore.workspace.filesystem import root_identity
+    from daecore.workspace.identity import (
+        default_display_name,
+        describe_root,
+        mint_workspace_id,
+        normalize_root,
+    )
+    from daecore.workspace.reattach import ReattachAlreadyAtRoot, plan_reattach
+    from daecore.workspace.recovery import require_settled_configuration
+    from daecore.workspace.registry import WorkspaceEntry, load_registry
+    from daecore.workspace.scope import (
+        display_label,
+        resolve_selector,
+        workspace_at_root,
+        workspace_owning_path,
+        workspaces_under_root,
+    )
+
+    require_settled_configuration()
+    registry = load_registry()
+    if reattach and not path:
+        raise ValueError('reattachment needs the new workspace path: daecore absorb NEW_PATH --reattach WORKSPACE')
+    root = normalize_root(path or Path.cwd())
+    registered = workspace_at_root(registry, root)
+    if reattach or (registered and registered.root_identity and root.is_dir()
+                    and root_identity(root) != registered.root_identity):
+        selector = reattach or registered.workspace_id
+        try:
+            resolved = plan_reattach(registry, selector, str(root))
+        except ReattachAlreadyAtRoot:
+            entry = resolve_selector(registry, selector)
+            complete = entry.availability == 'available'
+            resolved = UnchangedIntake(entry, 'workspace already at that root' if complete else 'corpus catch-up is pending', complete)
+        yield resolved
+        return
+    if not root.is_dir():
+        raise ValueError(f'{root} is not a directory; choose an existing workspace directory')
+    if registered and registered.disabled:
+        raise WorkspaceIntakeDisabled(f'Workspace is disabled: {registered.display_name}; run daecore enable {registered.display_name}')
+    if registered and workspace_has_published_manifest(registered):
+        yield UnchangedIntake(registered, f'{display_label(registered, registry)} is already registered')
+        return
+    if registered is None:
+        container = workspace_owning_path(registry, root)
+        if container is not None:
+            raise ValueError(f'this path is inside a registered workspace: {display_label(container, registry)} ({normalize_root(container.root_path)}); '
+                             'use its registered root or move this directory outside it')
+        swallowed = workspaces_under_root(registry, root)
+        if swallowed:
+            raise ValueError('this path contains registered workspaces: ' + ', '.join(display_label(w, registry) for w in swallowed))
+        leftover = [name for name in ('daecore.toml', '.daecoreignore') if (root / name).exists()]
+        if leftover:
+            raise ValueError('repository-local source configuration is no longer read: ' + ', '.join(leftover) +
+                             '; remove or archive those files before registering this workspace')
+    entry = registered or WorkspaceEntry(
+        workspace_id=mint_workspace_id({w.workspace_id for w in registry.workspaces}),
+        display_name=default_display_name(root), root_path=str(root), git_remote=describe_root(root).git_remote,
+        added_at=datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'), root_identity=root_identity(root),
+    )
+    config_path = authority_config_path() if registered else root / 'daecore.toml'
+    config_payload = config_path.read_bytes() if registered else None
+    root_config = load_config()
+    policy = None if registered else prospective_workspace_policy(load_authority('ordinary'), entry.workspace_id, (), None)
+    with ExitStack() as resources:
+        kwargs = dict(embedder_model=root_config.embedder_model, embed_for_admission=not preview,
+                      persistent_admission_cache=not preview, scope_label=root.name)
+        if registered:
+            cfg = workspace_resolution.resolve_workspace_config(registered, **kwargs)
+        else:
+            cfg = workspace_resolution.autodetect_workspace_config(root, **kwargs, ignore_rules=policy.ignore_rules,
+                                                                  policy_hash=policy.policy_hash)
+        if cfg is None:
+            raise ValueError('workspace source resolution returned no configuration')
+        if cfg.discovery_content_snapshot_store is not None:
+            resources.callback(cfg.discovery_content_snapshot_store.close)
+        cfg = replace(cfg, index_path=root_config.index_path)
+        if policy is not None:
+            cfg = replace(cfg, ignore_patterns=policy.ignore_patterns, policy_hash=policy.policy_hash)
+        report = cfg.admission_report
+        if report is not None and report.discovery_inventory is not None and not report.discovery_inventory.complete:
+            raise ValueError('workspace enumeration is incomplete; no complete intake plan was produced')
+        files = tuple(sorted(collect_source_files(cfg)))
+        if registered and not files:
+            yield UnchangedIntake(entry, f'{entry.display_name} is already registered; there is still nothing to index')
+            return
+        yield WorkspaceIntakePlan(
+            entry=entry, target_index=Path(cfg.index_path), is_update=registered is not None,
+            source_count=len(cfg.sources) if files else 0, document_count=len(files), workspace_config=cfg,
+            resolved_files=files, source_preimages=tuple((file, hashlib.sha256(file.read_bytes()).hexdigest()) for file in files),
+            config_path=config_path, config_exists=registered is not None,
+            config_hash=hashlib.sha256(config_payload).hexdigest() if config_payload is not None else None,
+            ignore_path=None if registered else root / '.daecoreignore', ignore_hash=None, registry=registry,
+            pending_admission_count=sum(v.stage == 'fail-open' for v in report.admitted) if preview and report else 0,
+        )
 
 
 def workspace_has_published_manifest(entry: Any) -> bool:
@@ -335,8 +451,12 @@ def workspace_has_published_manifest(entry: Any) -> bool:
 def validate_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
     """Revalidate the identity, registry, config, and exact source file set."""
     from daecore.retrieval.build.discovery import collect_source_files
+    from daecore.workspace.filesystem import root_identity
     from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import workspace_at_root
+
+    if plan.entry.root_identity and root_identity(Path(plan.entry.root_path)) != plan.entry.root_identity:
+        return 'workspace directory changed after intake plan resolution'
 
     # Identity is never re-derived: it was minted for this root (new intake) or
     # read from the registry (repeat intake). What must still hold is that the

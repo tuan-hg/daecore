@@ -165,13 +165,17 @@ def test_lifecycle_toggle_descriptors_declare_control_plane_mutation() -> None:
         assert descriptor.permits(Authority.RUNTIME, Effect.REPLACE) is (path == "enable")
 
 
-def test_absorb_has_one_permissioned_mutation_boundary() -> None:
+def test_absorb_keeps_its_mutation_identity_and_separates_preview() -> None:
     operation_types = CLI_ENTRYPOINT_OPERATION_TYPES["absorb"]
-    assert operation_types == ("daecore.cli.absorb",)
+    assert operation_types == ("daecore.cli.absorb", "daecore.cli.absorb.preview")
     descriptor = OPERATION_REGISTRY[operation_types[0]]
     assert descriptor.permits(Authority.CONFIGURATION, Effect.MUTATE)
     assert descriptor.permits(Authority.CANONICAL_STORE, Effect.OBSERVE)
     assert descriptor.permits(Authority.INDEX_GENERATION, Effect.REPLACE)
+    preview = OPERATION_REGISTRY[operation_types[1]]
+    assert all(claim.effect is Effect.OBSERVE for claim in preview.authorities)
+    assert not preview.permits(Authority.CONFIGURATION, Effect.MUTATE)
+    assert not preview.permits(Authority.INDEX_GENERATION, Effect.REPLACE)
 
 
 def test_install_owns_the_refresh_publication_it_composes() -> None:

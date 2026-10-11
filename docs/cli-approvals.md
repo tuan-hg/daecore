@@ -32,6 +32,29 @@ implies `--json`, and `--json` never implies approval.
 Its explicit flag is a source-selection instruction, not a binary approval
 shortcut.
 
+## Change previews
+
+`absorb`, `unregister`, `forget` and the emergency `store restore` accept `--dry-run`.
+Preview needs no approval, including with `--json`; combining `--dry-run` and `--yes`
+refuses. A preview writes no approval receipt, performs no recovery and starts no daemon.
+Read-only SQLite can create empty WAL/SHM coordination files. Restore verification
+also uses owned temporary scratch; neither changes installation content.
+
+Intake shows candidate files and any admission decisions it cannot settle without
+an embedding model. The small packaged classifier still runs; no persistent
+admission cache is written. Apply resolves the
+full plan, obtains approval and rechecks source bytes, root identity and configuration.
+Removal reports indexed file chunks, document inventory and pending/cancel state;
+changed contents or cancellation invalidate the approved plan. Saved memories remain,
+and original files are untouched. Imported agent memory is unrelated to workspace removal.
+Restore verifies the actual backup before presenting its replacement plan and rechecks
+both backup and destination before applying it.
+
+[Deliberate erasure](erasure.md) has a stronger typed confirmation, a fixed 24-hour delay
+and exact sealed targets. Filters select current memories by default and include their
+older revisions. Neither a preview nor a filter file is saved approval. Update and simple
+enable/disable controls have no preview flag.
+
 ## Install completion states
 
 A successful process exit is not, by itself, presented as full readiness.

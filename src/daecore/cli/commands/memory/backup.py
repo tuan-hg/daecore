@@ -26,7 +26,7 @@ from daecore.storage.encrypted_snapshot import BackupRestoreError
 BACKUP_SCHEMA_VERSION = 1
 """Stable machine contract for `store backup`."""
 
-RESTORE_SCHEMA_VERSION = 1
+RESTORE_SCHEMA_VERSION = 2
 """Stable machine contract for `store restore`."""
 
 EXCLUDED_SURFACES = (
@@ -310,8 +310,16 @@ def cmd_restore(args) -> int:
     checkpoint = Path(args.path)
     as_json = bool(getattr(args, 'json', False))
     assume_yes = bool(getattr(args, 'yes', False))
+    dry_run = bool(getattr(args, 'dry_run', False))
 
-    if as_json and not assume_yes:
+    if dry_run and assume_yes:
+        detail = '--dry-run cannot approve a restore; omit --yes'
+        if as_json:
+            data.emit_json(RestoreOutcome(False, checkpoint, detail).to_dict())
+        else:
+            term.step('fail', detail, stream=sys.stderr)
+        return exit_codes.USAGE
+    if as_json and not assume_yes and not dry_run:
         # JSON is non-interactive by construction, so it can never carry an
         # approval for a complete replacement of canonical state.
         data.emit_json(
@@ -328,8 +336,26 @@ def cmd_restore(args) -> int:
 
     try:
         with checkpoint_access(checkpoint):
+            if dry_run:
+                _engine, plan = _plan_restore(config, checkpoint)
+                if as_json:
+                    data.emit_json({
+                        'schema_version': RESTORE_SCHEMA_VERSION, 'ok': True, 'action': 'preview',
+                        'approved': False, 'checkpoint': str(plan.path), 'checkpoint_id': plan.checkpoint_id,
+                        'manifest_digest': plan.manifest_digest, 'captured_at': plan.created_at,
+                        'destination_home': str(plan.destination_home),
+                        'contains': {'canonical_meta': plan.meta_included, 'canonical_stores': plan.project_count,
+                                     'records': plan.record_count, 'key_envelopes': plan.key_envelope_count},
+                        'permanent_erasure_preserved': True, 'index_rebuild_required': True,
+                    })
+                else:
+                    term.header('Restore preview', stream=sys.stdout)
+                    for line in _restore_plan_lines(plan):
+                        term.step('info', line, stream=sys.stdout)
+                    term.summary('Preview only; nothing replaced.', stream=sys.stdout)
+                return exit_codes.OK
             return _restore_approved_checkpoint(config, checkpoint, as_json=as_json, assume_yes=assume_yes)
-    except (CheckpointError, OSError) as exc:
+    except (BackupRestoreError, CheckpointError, OSError) as exc:
         outcome = RestoreOutcome(False, checkpoint, str(exc), recovery_command='daecore status')
         if as_json:
             data.emit_json(outcome.to_dict())

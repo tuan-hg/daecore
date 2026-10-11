@@ -60,11 +60,16 @@ def free_port() -> int:
 @contextlib.contextmanager
 def cli_operation(path: str) -> Iterator[None]:
     """Admit the engine the way the CLI dispatcher does for ``daecore <path>``."""
+    from types import SimpleNamespace
+
     from daecore.operations.contract import Initiator
-    from daecore.operations.registry import CLI_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.registry import CLI_ENTRYPOINT_OPERATION_TYPES, operation_type_for_cli
     from daecore.operations.runtime import operation_scope
 
-    (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES[path]
+    if path == 'store restore':
+        operation_type = operation_type_for_cli(SimpleNamespace(cmd='store', store_cmd='restore', dry_run=False))
+    else:
+        (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES[path]
     with operation_scope(operation_type, initiator=Initiator.CLI):
         yield
 

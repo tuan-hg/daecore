@@ -187,8 +187,8 @@ class WorkspaceLifecycle:
         from daecore.retrieval.workspace_withdrawal import finish_removal
         from daecore.server.work import ServingClosed
         from daecore.workspace.availability import request_removal
-        from daecore.workspace.config_transaction import recover_config_transaction
-        from daecore.workspace.reattach import plan_reattach, recover_reattach, run_reattach
+        from daecore.workspace.reattach import plan_reattach, run_reattach
+        from daecore.workspace.recovery import recover_workspace_configuration
 
         while not self._stop.is_set():
             with self._lock:
@@ -228,9 +228,7 @@ class WorkspaceLifecycle:
                         else:
                             self._clear_error(workspace_id, 'action')
                         continue
-                    for outcome in (recover_config_transaction(), recover_reattach()):
-                        if outcome.status == 'corrupt':
-                            raise ValueError(outcome.detail)
+                    recover_workspace_configuration()
                     registry = load_registry_cached()
                     if registry.get(workspace_id) != entry:
                         continue

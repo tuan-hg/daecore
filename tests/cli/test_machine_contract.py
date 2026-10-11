@@ -74,7 +74,7 @@ def test_all_operational_surfaces_are_contracted():
         'status', 'reports stats', 'sources', 'reports memory',
         'reports telemetry',
         'remember', 'forget', 'memory tier', 'memory reclassify',
-        'sync', 'unregister',
+        'sync', 'absorb', 'unregister',
     }
     assert machine.DIRECT_CONTRACTED == {
         'doctor', 'search', 'reports audit', 'reports monitoring',
