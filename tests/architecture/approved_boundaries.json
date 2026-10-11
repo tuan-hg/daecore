@@ -124,9 +124,10 @@
     },
     "observability": {
       "owner": "observability module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "reason": "Late transport telemetry uses operation-owned write admission so it cannot change a live Doctor subject. Security calls resolve log encryption.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
+        "operations",
         "security"
       ]
     },

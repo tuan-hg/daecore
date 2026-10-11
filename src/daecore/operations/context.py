@@ -39,6 +39,7 @@ class OperationContext:
     _capability: object = field(default_factory=object, repr=False)
     _nonce: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
     _lease: OperationAdmissionLease | None = field(default=None, repr=False)
+    _admission_parent: OperationContext | None = field(default=None, repr=False)
     _active: bool = field(default=True, repr=False)
     _admission_suspended: bool = field(default=False, repr=False)
     _offline_ready: bool = field(default=False, repr=False)
@@ -58,12 +59,17 @@ class OperationContext:
     def active(self) -> bool:
         return self._active and not self._admission_suspended and (
             self._lease is None or self._lease.active
-        )
+        ) and (self._admission_parent is None or self._admission_parent.active)
 
     @property
     def has_admission_lease(self) -> bool:
         """Whether an admission lease is bound to this context."""
         return self._lease is not None
+
+    @property
+    def read_only(self) -> bool:
+        """This reader entered after Doctor closed write admission."""
+        return self._lease is not None and self._lease.read_only
 
     @property
     def admission_suspended(self) -> bool:
@@ -82,6 +88,8 @@ class OperationContext:
             raise OperationAuthorityError(
                 f"{posture.value} operation requires an exclusive lease"
             )
+        if posture is Posture.OFFLINE and lease.observation:
+            raise OperationAuthorityError('offline operation requires global exclusion')
         if posture is Posture.LIVE and lease.exclusive:
             raise OperationAuthorityError("live operation cannot bind an exclusive lease")
         self._lease = lease
@@ -90,12 +98,34 @@ class OperationContext:
         if self._offline_ready:
             self._offline_phase = "entering"
 
+    def borrow_admission_lease(self, parent: OperationContext) -> None:
+        """Borrow lock custody, never another operation's authority.
+
+        A queued diagnostic must let existing live work finish its internal
+        steps. The parent's exact lease remains the lifetime boundary, even
+        if that parent later suspends and acquires a different lease.
+        """
+        if (not self.active or self.has_admission_lease
+                or self.initiator is not Initiator.INTERNAL
+                or self.descriptor.minimum_posture is not Posture.LIVE
+                or self.descriptor.safe_during_maintenance
+                or not parent.active or not parent.has_admission_lease
+                or parent.descriptor.minimum_posture is not Posture.LIVE
+                or parent.descriptor.safe_during_maintenance or parent.read_only):
+            raise OperationAuthorityError('only active writable live custody can be borrowed')
+        self._lease = parent._lease
+        self._admission_parent = parent
+
     def release_admission_lease(self) -> None:
         """Release the bound cross-process lease without forging a new context."""
         lease, self._lease = self._lease, None
+        borrowed = self._admission_parent is not None
+        self._admission_parent = None
+        if borrowed:
+            self._admission_suspended = True
         self._offline_ready = False
         self._offline_phase = None
-        if lease is not None:
+        if lease is not None and not borrowed:
             lease.release()
 
     def suspend_admission_lease(self) -> None:
@@ -105,6 +135,8 @@ class OperationContext:
         needs a stronger posture.  Re-entry must go through central admission;
         merely binding another lock would skip the durable maintenance checks.
         """
+        if self._admission_parent is not None:
+            raise OperationAuthorityError('borrowed admission cannot suspend its parent')
         if not self.active or self._lease is None:
             raise OperationAuthorityError(
                 "operation context has no active admission lease to suspend"
@@ -277,10 +309,33 @@ def activate_operation_context(context: OperationContext) -> Iterator[OperationC
         _current_context.reset(token)
 
 
+@contextmanager
+def diagnostic_log_write():
+    """Do not let late read telemetry change a subject Doctor is observing.
+
+    Ordinary admitted work already holds write permission. Transport audit
+    may run after that scope closes, so it must acquire its own short lease.
+    Logs are best effort; this never suppresses canonical or assurance writes.
+    """
+    context = current_operation_context()
+    if context is not None and context.active and context.has_admission_lease:
+        yield not context.read_only
+        return
+    from daecore.operations.lease import acquire_diagnostic_log_lease
+
+    lease = acquire_diagnostic_log_lease()
+    try:
+        yield lease is not None
+    finally:
+        if lease is not None:
+            lease.release()
+
+
 __all__ = [
     "OperationContext",
     "activate_operation_context",
     "checkpoint_preparation_scope",
     "current_operation_context",
+    "diagnostic_log_write",
     "require_operation_authority",
 ]

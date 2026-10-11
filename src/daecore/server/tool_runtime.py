@@ -194,6 +194,7 @@ def run_mcp_tool(
     no tool body carries its own enforcement call.
     """
     _enforce_public_tool_rate_limit(tool_name, ctx)
+    call_audit = tool_audit.current_call_audit()
     frozen = read_posture.current()
     if frozen is not None:
         frozen.admit(tool_name)
@@ -237,8 +238,12 @@ def run_mcp_tool(
             f'daecore.mcp.unknown.{tool_name}',
         )
         try:
-            with (serving.request(), operation_scope(operation_type, initiator=Initiator.MCP),
+            admission_timeout = max(0.0, deadline_started + timeout_sec - time.perf_counter()) if timeout_sec > 0 else 0.0
+            with (serving.request(), operation_scope(operation_type, initiator=Initiator.MCP,
+                                                    timeout_sec=admission_timeout),
                   inference_request(deadline=deadline_started + timeout_sec if timeout_sec > 0 else None)):
+                if call_audit is not None and read_posture.active():
+                    call_audit.frozen = True
                 if tool_name == 'health':
                     return _run_body()
 

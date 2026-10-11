@@ -283,7 +283,9 @@ def prepare_return(
     body, *, bundle, request, requester, retrieval_identity, eligible, request_id=None
 ):
     """Bind evidence to transport-owned request state; composition grants nothing."""
-    if not eligible or request is None:
+    from daecore import read_posture
+
+    if not eligible or request is None or read_posture.active():
         return body
 
     from daecore.server.return_credit import ReturnedRecall, returned_links

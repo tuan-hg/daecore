@@ -5,8 +5,12 @@ import time
 import uuid
 from collections.abc import Callable
 
-from daecore.operations.context import OperationContext, _mint_operation_context
-from daecore.operations.contract import Idempotency, Initiator, Posture
+from daecore.operations.context import (
+    OperationContext,
+    _mint_operation_context,
+    current_operation_context,
+)
+from daecore.operations.contract import Effect, Initiator, Posture
 from daecore.operations.errors import OperationRefusal, OperationRefusedError
 from daecore.operations.lease import acquire_operation_admission_lease
 from daecore.operations.registry import descriptor_for, registry_generation
@@ -164,11 +168,24 @@ def _acquire_registered_lease(
     trace_expected_refusals: bool,
 ):
     exclusive = posture is Posture.RESTRICTED_READ
-    lease_timeout = 0.0 if timeout_sec is None else timeout_sec
+    # Foreground CLI work waits for a diagnostic writer pause. Request owners
+    # pass their remaining deadline; cadence workers defer to their next turn.
+    lease_timeout = timeout_sec if exclusive else (timeout_sec or 0.0)
+    descriptor = descriptor_for(operation_type)
+
+    def check_barrier():
+        refusal = _current_barrier_refusal(operation_type, initiator=initiator, trace=False)
+        if refusal is not None:
+            raise refusal
+
     lease = acquire_operation_admission_lease(
         exclusive=exclusive,
         timeout_sec=lease_timeout,
         on_wait=on_wait,
+        observation=exclusive,
+        wait_for_writes=initiator is Initiator.CLI and timeout_sec is None and not exclusive,
+        read_only=all(claim.effect is Effect.OBSERVE for claim in descriptor.authorities),
+        on_poll=check_barrier,
     )
     if lease is None:
         raise _refuse(
@@ -195,7 +212,7 @@ def _acquire_registered_lease(
     return lease
 
 
-def admit_operation(
+def _admit_operation_once(
     operation_type: str,
     *,
     initiator: Initiator,
@@ -240,7 +257,7 @@ def admit_operation(
     if (
         initiator is not Initiator.RECOVERY
         and not descriptor.safe_during_maintenance
-        and descriptor.idempotency is not Idempotency.READ_ONLY
+        and any(claim.effect is not Effect.OBSERVE for claim in descriptor.authorities)
         and descriptor.minimum_posture is not Posture.RESTRICTED_READ
     ):
         from daecore.daemon.automatic_recovery import (
@@ -277,22 +294,28 @@ def admit_operation(
     if descriptor.safe_during_maintenance or descriptor.minimum_posture is Posture.OFFLINE:
         return context
 
+    parent = current_operation_context()
     try:
-        lease = _acquire_registered_lease(
-            operation_type=operation_type,
-            initiator=initiator,
-            posture=descriptor.minimum_posture,
-            timeout_sec=timeout_sec,
-            on_wait=on_wait,
-            trace_expected_refusals=trace_expected_refusals,
-        )
+        if (initiator is Initiator.INTERNAL and descriptor.minimum_posture is Posture.LIVE
+                and parent is not None and parent.active and parent.has_admission_lease
+                and parent.descriptor.minimum_posture is Posture.LIVE
+                and not parent.descriptor.safe_during_maintenance and not parent.read_only):
+            context.borrow_admission_lease(parent)
+        else:
+            lease = _acquire_registered_lease(
+                operation_type=operation_type,
+                initiator=initiator,
+                posture=descriptor.minimum_posture,
+                timeout_sec=timeout_sec,
+                on_wait=on_wait,
+                trace_expected_refusals=trace_expected_refusals,
+            )
+            try:
+                context.bind_admission_lease(lease)
+            except BaseException:
+                lease.release()
+                raise
     except BaseException:
-        context.close()
-        raise
-    try:
-        context.bind_admission_lease(lease)
-    except BaseException:
-        lease.release()
         context.close()
         raise
 
@@ -312,6 +335,50 @@ def admit_operation(
         context.close()
         raise refusal
     return context
+
+
+def admit_operation(
+    operation_type: str,
+    *,
+    initiator: Initiator,
+    correlation_id: str | None = None,
+    timeout_sec: float | None = None,
+    on_wait: Callable[[], None] | None = None,
+    trace_expected_refusals: bool = True,
+) -> OperationContext:
+    """Wait for live work only when a complete diagnostic observation needs it.
+
+    A durable fence alone is not proof of a live owner. Corrupt, orphaned or
+    recovery-required state returns a refusal; Doctor never repairs it or
+    waits indefinitely for a resource that cannot become available by itself.
+    """
+    descriptor = descriptor_for(operation_type)
+    wait_for_owner = (descriptor is not None
+                      and descriptor.minimum_posture is Posture.RESTRICTED_READ
+                      and timeout_sec is None)
+    while True:
+        try:
+            return _admit_operation_once(
+                operation_type, initiator=initiator, correlation_id=correlation_id,
+                timeout_sec=timeout_sec, on_wait=on_wait,
+                trace_expected_refusals=trace_expected_refusals and not wait_for_owner,
+            )
+        except OperationRefusedError as exc:
+            if not wait_for_owner:
+                raise
+            from daecore.daemon.maintenance.status import read_maintenance_status
+
+            status = read_maintenance_status()
+            if (exc.refusal.code != 'operation.maintenance_active' or not status.active
+                    or status.integrity != 'ok' or status.recovery_required):
+                if trace_expected_refusals:
+                    from daecore.operations.trace import emit_operation_refusal
+
+                    emit_operation_refusal(exc.refusal, initiator=initiator)
+                raise
+            if on_wait is not None:
+                on_wait()
+            time.sleep(0.2)
 
 
 def resume_operation_admission(

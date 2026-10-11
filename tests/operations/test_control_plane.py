@@ -253,85 +253,6 @@ def test_cancelled_exclusive_wait_reopens_shared_admission(
         first.release()
 
 
-def test_deep_doctor_uses_a_bounded_exclusive_observation_lease(
-    isolated_control: Path,
-) -> None:
-    operation_type = "daecore.cli.doctor.deep"
-    descriptor = descriptor_for(operation_type)
-    assert descriptor is not None
-    assert descriptor.minimum_posture is Posture.RESTRICTED_READ
-    assert descriptor.lock_plan == ("operation-admission-exclusive",)
-
-    shared = acquire_operation_admission_lease(exclusive=False)
-    assert shared is not None
-    try:
-        with pytest.raises(OperationRefusedError) as raised:
-            admit_operation(
-                operation_type,
-                initiator=Initiator.CLI,
-                timeout_sec=0,
-            )
-        assert raised.value.refusal.code == "operation.admission_busy"
-        assert raised.value.refusal.posture == Posture.RESTRICTED_READ.value
-    finally:
-        shared.release()
-
-    context = admit_operation(operation_type, initiator=Initiator.CLI)
-    try:
-        assert context.effective_posture is Posture.RESTRICTED_READ
-        context.require(Authority.CANONICAL_STORE, Effect.MUTATE)
-        assert acquire_operation_admission_lease(exclusive=False) is None
-    finally:
-        context.close()
-
-    reopened = acquire_operation_admission_lease(exclusive=False)
-    assert reopened is not None
-    reopened.release()
-
-
-def test_deep_observation_defers_background_without_refusal_log_churn(
-    isolated_control: Path,
-    tmp_path: Path,
-) -> None:
-    from daecore.daemon.quiescence import background_mutation_unit
-
-    event_path = tmp_path / "system-home" / "daemon_events.jsonl"
-    with operation_scope(
-        "daecore.cli.doctor.deep",
-        initiator=Initiator.CLI,
-    ):
-        with background_mutation_unit("assurance-monitor") as admitted:
-            assert admitted is False
-
-    rows = [
-        json.loads(line)
-        for line in event_path.read_text(encoding="utf-8").splitlines()
-    ]
-    assert [row["kind"] for row in rows] == [
-        "operation.started",
-        "operation.completed",
-    ]
-
-
-def test_deep_observation_never_advances_maintenance_recovery(
-    isolated_control: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        "daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery",
-        lambda: (_ for _ in ()).throw(
-            AssertionError("diagnosis must not advance recovery")
-        ),
-    )
-
-    context = admit_operation(
-        "daecore.cli.doctor.deep",
-        initiator=Initiator.CLI,
-        timeout_sec=0,
-    )
-    context.close()
-
-
 def test_background_monitor_can_suppress_routine_lifecycle_churn(
     isolated_control: Path,
     tmp_path: Path,
@@ -466,7 +387,7 @@ def test_normal_operation_refuses_corrupt_maintenance_artifact_but_health_remain
     assert raised.value.refusal.code == "operation.maintenance_active"
     assert raised.value.refusal.recovery_action is not None
     assert "Preserve the maintenance artifacts" in raised.value.refusal.recovery_action
-    assert "doctor --deep" not in raised.value.refusal.recovery_action
+    assert "doctor" not in raised.value.refusal.recovery_action
 
     context = admit_operation("daecore.mcp.health", initiator=Initiator.MCP)
     try:
@@ -811,10 +732,12 @@ def test_only_minting_claims_key_material_mutation_authority(
     assert observed and set(observed) == {None}
 
 
+@pytest.mark.parametrize('doctor_waiting', [False, True])
 def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    doctor_waiting: bool,
 ) -> None:
     from daecore.memory.store import ensure_master_key_provisioned
     from daecore.security import key_material as keystore
@@ -839,8 +762,32 @@ def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
     )
     monkeypatch.setattr(keystore, "provisioning_order", order)
     monkeypatch.setattr(keystore, "adapter", lambda _provider: stub)
-    with operation_scope("daecore.cli.absorb", initiator=Initiator.CLI):
-        ensure_master_key_provisioned(config)
+    waiting, admitted = threading.Event(), threading.Event()
+    failures = []
+
+    def doctor():
+        try:
+            with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI,
+                                 timeout_sec=3, on_wait=waiting.set):
+                admitted.set()
+        except BaseException as exc:  # noqa: BLE001 - surface every worker failure on the test thread
+            failures.append(exc)
+
+    thread = None
+    try:
+        with operation_scope("daecore.cli.absorb", initiator=Initiator.CLI):
+            if doctor_waiting:
+                thread = threading.Thread(target=doctor)
+                thread.start()
+                assert waiting.wait(2)
+                assert not admitted.is_set()
+            ensure_master_key_provisioned(config)
+    finally:
+        if thread is not None:
+            thread.join(4)
+            assert not thread.is_alive()
+    if doctor_waiting:
+        assert admitted.is_set() and failures == []
 
     assert observed == [INTERNAL_OPERATION_TYPES["key-material-provision"]]
 

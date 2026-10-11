@@ -99,7 +99,12 @@ def append_event(
         return False
     line = json.dumps(record, default=str) + "\n"
     try:
-        append_with_rotation(path, line, max_bytes=max_bytes)
+        from daecore.operations.context import diagnostic_log_write
+
+        with diagnostic_log_write() as allowed:
+            if not allowed:
+                return False
+            append_with_rotation(path, line, max_bytes=max_bytes)
     except OSError as exc:
         # Telemetry must not turn a healthy tool call, daemon transition, or
         # connection close into an operational failure. Most callers cannot

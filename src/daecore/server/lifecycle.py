@@ -403,6 +403,7 @@ class ServingContext:
 
     def memory_store(self, *, prepare: bool = True):
         """Open canonical memory; queryless reads neither provision nor prepare projection."""
+        prepare = prepare and not read_posture.active()
         from daecore.security.lock_state import assert_unlocked
 
         assert_unlocked()
@@ -555,6 +556,7 @@ class ServingContext:
         from daecore.security.lock_state import assert_unlocked
         from daecore.storage.index import generations as gens
 
+        allow_build = allow_build and not read_posture.active()
         assert_unlocked()
 
         config = self.config()

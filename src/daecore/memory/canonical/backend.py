@@ -157,6 +157,7 @@ class SqlcipherBackend:
         self._mode = mode
         self._conn_lock = threading.RLock()
         self._conn: Any | None = None
+        self._open_maintenance_pending = False
         from daecore.memory.canonical.admission import CanonicalAdmission
         from daecore.storage.database import ReadPool
 
@@ -183,10 +184,14 @@ class SqlcipherBackend:
         invocation = current_invocation(self)
         if invocation is not None:
             return invocation.connection
-        if self._conn is not None:
+        if self._conn is not None and (not self._open_maintenance_pending or read_posture.active()):
             return self._conn
         with self._conn_lock:
             if self._conn is not None:
+                if self._open_maintenance_pending and not read_posture.active():
+                    self._revalidate_stale_holds(self._conn)
+                    self._converge_reference_index(self._conn)
+                    self._open_maintenance_pending = False
                 return self._conn
             store_existed = self.store_path.exists()
             if not store_existed and self._mode != 'recovery-ro':
@@ -263,9 +268,13 @@ class SqlcipherBackend:
                 ):
                     init_encrypted_schema(conn)
             if self._mode != 'recovery-ro':
-                if store_existed:
-                    self._revalidate_stale_holds(conn)
-                self._converge_reference_index(conn)
+                # These projections can wait; schema and erasure checks cannot.
+                # Retry on the same cached backend's first writable access.
+                self._open_maintenance_pending = read_posture.active()
+                if not self._open_maintenance_pending:
+                    if store_existed:
+                        self._revalidate_stale_holds(conn)
+                    self._converge_reference_index(conn)
         except BaseException:
             conn.close()
             raise
@@ -781,6 +790,7 @@ class SqlcipherBackend:
         Use an independent reusable reader so saturated recall readers cannot
         make diagnostics report an otherwise healthy store as unavailable.
         """
+        view = read_posture.current()
         with self._health_lock, self._health_readers.acquire() as reader:
             conn = reader._connection()
             conn.execute('BEGIN')
@@ -795,8 +805,7 @@ class SqlcipherBackend:
                     'SELECT COUNT(*), COALESCE(SUM(attempts >= ?), 0), '
                     "MAX(0, (julianday(?) - MIN(julianday(enqueued_at))) * 86400) "
                     'FROM projection_outbox', (MAX_PROJECTION_ATTEMPTS,
-                                              read_posture.current().frozen_at.isoformat()
-                                              if read_posture.active() else 'now'),
+                                              view.frozen_at.isoformat() if view is not None else 'now'),
                 ).fetchone()
                 return {'current_memories': int(current), 'held_records': int(held),
                         'pending_updates': int(pending), 'failed_updates': int(failed),

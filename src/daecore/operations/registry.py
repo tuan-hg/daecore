@@ -653,7 +653,7 @@ def _descriptor(
     lock_plan = (
         ("maintenance-fence", "generation-lease", "store-access", "transaction")
         if posture is Posture.OFFLINE
-        else ("operation-admission-exclusive",)
+        else ("operation-admission-shared", "operation-writes-exclusive")
         if posture is Posture.RESTRICTED_READ
         else ("operation-admission-shared",)
         if not safe

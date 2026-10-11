@@ -156,39 +156,44 @@ def append_recall(
     if read_posture.active() or not is_enabled():
         return None
     try:
-        path = log_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        entry = _build_entry(
-            tool=tool,
-            query=query,
-            results=results,
-            duration_ms=duration_ms,
-            max_results=max_results,
-            agent_runtime=agent_runtime,
-            agent_session=agent_session,
-            recall_focus=recall_focus,
-            focus_explicit=focus_explicit,
-            strict_role_inventory=strict_role_inventory,
-            inspection_hint_reasons=inspection_hint_reasons,
-            channel_status=channel_status,
-        )
-        issues = validate_event_record('queries', entry, file=path.name)
-        if issues:
-            stderr_note(f'daecore query_log: dropped invalid event ({issues[0].message})')
-            return None
-        key = telemetry_key()
-        if key is None:
-            stderr_note(
-                'daecore query_log: dropped event (telemetry key unavailable; '
-                'content-bearing telemetry is never written in plaintext)',
+        from daecore.operations.context import diagnostic_log_write
+
+        with diagnostic_log_write() as allowed:
+            if not allowed:
+                return None
+            path = log_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            entry = _build_entry(
+                tool=tool,
+                query=query,
+                results=results,
+                duration_ms=duration_ms,
+                max_results=max_results,
+                agent_runtime=agent_runtime,
+                agent_session=agent_session,
+                recall_focus=recall_focus,
+                focus_explicit=focus_explicit,
+                strict_role_inventory=strict_role_inventory,
+                inspection_hint_reasons=inspection_hint_reasons,
+                channel_status=channel_status,
             )
-            return None
-        plaintext = json.dumps(entry, ensure_ascii=False, separators=(',', ':'))
-        _rotate_append(
-            path,
-            seal_line(plaintext, key) + '\n',
-            on_evict=lambda oldest: archive_sealed_segment(oldest, base_path=path),
-        )
+            issues = validate_event_record('queries', entry, file=path.name)
+            if issues:
+                stderr_note(f'daecore query_log: dropped invalid event ({issues[0].message})')
+                return None
+            key = telemetry_key()
+            if key is None:
+                stderr_note(
+                    'daecore query_log: dropped event (telemetry key unavailable; '
+                    'content-bearing telemetry is never written in plaintext)',
+                )
+                return None
+            plaintext = json.dumps(entry, ensure_ascii=False, separators=(',', ':'))
+            _rotate_append(
+                path,
+                seal_line(plaintext, key) + '\n',
+                on_evict=lambda oldest: archive_sealed_segment(oldest, base_path=path),
+            )
     except Exception as e:  # noqa: BLE001 - telemetry cannot break recall
         stderr_note(f'daecore query_log: append failed ({type(e).__name__}: {e})')
         return None

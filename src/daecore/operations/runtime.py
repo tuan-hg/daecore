@@ -50,6 +50,10 @@ def _activate_scope(
     trace_routine_lifecycle: bool = True,
     trace_failures: bool = True,
 ) -> Iterator[OperationContext]:
+    from daecore import read_posture
+
+    if context.read_only:
+        trace_routine_lifecycle = trace_failures = False
     active = ActiveOperation(
         operation_type=context.descriptor.operation_type,
         correlation_id=context.correlation_id,
@@ -62,47 +66,25 @@ def _activate_scope(
             context.close()
             raise RuntimeError("operation correlation id is already active")
         _active_operations[context.correlation_id] = active
-    if trace_routine_lifecycle:
-        emit_operation_event("operation.started", context)
     try:
-        with activate_operation_context(context):
-            yield context
-    except BaseException as exc:
-        duration_ms = round(
-            (time.monotonic() - context.started_monotonic) * 1000,
-            1,
-        )
-        if (
-            trace_routine_lifecycle
-            and isinstance(exc, SystemExit)
-            and exc.code in {None, 0}
-        ):
-            emit_operation_event(
-                "operation.completed",
-                context,
-                duration_ms=duration_ms,
-                outcome="help",
-            )
-        elif trace_failures and (
-            not isinstance(exc, SystemExit) or exc.code not in {None, 0}
-        ):
-            emit_operation_event(
-                "operation.failed",
-                context,
-                level="error",
-                duration_ms=duration_ms,
-                error_type=type(exc).__name__,
-            )
-        raise
-    else:
-        if not trace_routine_lifecycle:
-            return
-        emit_operation_event(
-            "operation.completed",
-            context,
-            duration_ms=round((time.monotonic() - context.started_monotonic) * 1000, 1),
-            outcome="completed",
-        )
+        with activate_operation_context(context), read_posture.observation_read(context.read_only):
+            if trace_routine_lifecycle:
+                emit_operation_event("operation.started", context)
+            try:
+                yield context
+            except BaseException as exc:
+                duration_ms = round((time.monotonic() - context.started_monotonic) * 1000, 1)
+                if trace_routine_lifecycle and isinstance(exc, SystemExit) and exc.code in {None, 0}:
+                    emit_operation_event("operation.completed", context, duration_ms=duration_ms, outcome="help")
+                elif trace_failures and (not isinstance(exc, SystemExit) or exc.code not in {None, 0}):
+                    emit_operation_event("operation.failed", context, level="error", duration_ms=duration_ms,
+                                         error_type=type(exc).__name__)
+                raise
+            else:
+                if trace_routine_lifecycle:
+                    emit_operation_event("operation.completed", context,
+                                         duration_ms=round((time.monotonic() - context.started_monotonic) * 1000, 1),
+                                         outcome="completed")
     finally:
         with _active_lock:
             _active_operations.pop(context.correlation_id, None)

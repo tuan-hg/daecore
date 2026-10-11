@@ -31,8 +31,6 @@ def _is_contention(exc: OSError) -> bool:
     ) in {32, 33}
 
 
-
-
 @dataclass
 class OperationAdmissionLease:
     path: Path
@@ -42,6 +40,9 @@ class OperationAdmissionLease:
     _gate_handle: BinaryIO | None = None
     _gate_unlock: Callable[[int], None] | None = None
     _released: bool = False
+    observation: bool = False
+    read_only: bool = False
+    _parent: OperationAdmissionLease | None = None
 
     @property
     def active(self) -> bool:
@@ -57,11 +58,15 @@ class OperationAdmissionLease:
             finally:
                 self._handle.close()
         finally:
-            if self._gate_handle is not None and self._gate_unlock is not None:
-                try:
-                    self._gate_unlock(self._gate_handle.fileno())
-                finally:
-                    self._gate_handle.close()
+            try:
+                if self._gate_handle is not None and self._gate_unlock is not None:
+                    try:
+                        self._gate_unlock(self._gate_handle.fileno())
+                    finally:
+                        self._gate_handle.close()
+            finally:
+                if self._parent is not None:
+                    self._parent.release()
 
     def __enter__(self) -> OperationAdmissionLease:
         return self
@@ -92,24 +97,74 @@ def exclusive_admission_held() -> bool:
     return False
 
 
+def acquire_diagnostic_log_lease() -> OperationAdmissionLease | None:
+    """Take nonblocking write permission for telemetry outside an operation."""
+    return acquire_operation_admission_lease(exclusive=False)
+
+
+
 def acquire_operation_admission_lease(
     *,
     exclusive: bool,
-    timeout_sec: float = 0.0,
+    timeout_sec: float | None = 0.0,
     on_wait: Callable[[], None] | None = None,
+    observation: bool = False,
+    read_only: bool = False,
+    on_poll: Callable[[], None] | None = None,
+    wait_for_writes: bool = False,
 ) -> OperationAdmissionLease | None:
-    """Acquire shared live admission or a writer-priority exclusive lease.
+    """Keep offline exclusion global; let diagnostic readers bypass only writes.
 
-    Shared callers briefly cross a separate gate before taking the main lock.
-    An exclusive caller holds that gate while existing shared holders drain,
-    so newly queued watcher or foreground work cannot continually overtake it.
-    ``on_wait`` runs at most once, after the first retryable contention.
+    A read that enters before Doctor holds the writer lock through its read
+    effects. A read arriving after Doctor closes the writer gate proceeds with
+    effects disabled. Both keep the global shared lease, so offline maintenance
+    still drains every live reader before replacing state.
     """
-    if timeout_sec < 0:
+    if timeout_sec is not None and timeout_sec < 0:
         raise ValueError("operation admission timeout must be non-negative")
-    path = operation_admission_lock_path()
+    if observation and not exclusive:
+        raise ValueError('observation requires exclusive writer admission')
+    deadline = None if timeout_sec is None else time.monotonic() + timeout_sec
+    main = _acquire_gate(
+        operation_admission_lock_path(), operation_admission_gate_path(),
+        exclusive=exclusive and not observation, deadline=deadline,
+        on_wait=on_wait, on_poll=on_poll,
+    )
+    if main is None or exclusive and not observation:
+        return main
+    try:
+        writer = _acquire_gate(
+            main.path.with_name('operation-writes.lock'),
+            main.path.with_name('operation-writes-gate.lock'),
+            exclusive=observation,
+            deadline=time.monotonic() if read_only else (None if wait_for_writes else deadline),
+            on_wait=on_wait, on_poll=on_poll,
+        )
+        if writer is None:
+            if read_only:
+                main.read_only = True
+                return main
+            main.release()
+            return None
+        writer.observation = observation
+        writer._parent = main
+        return writer
+    except BaseException:
+        main.release()
+        raise
+
+
+def _acquire_gate(
+    path: Path,
+    gate_path: Path,
+    *,
+    exclusive: bool,
+    deadline: float | None,
+    on_wait: Callable[[], None] | None,
+    on_poll: Callable[[], None] | None,
+) -> OperationAdmissionLease | None:
+    """One writer-priority lock; the exclusive holder keeps its gate closed."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + timeout_sec
     waiting_reported = False
 
     def report_waiting() -> None:
@@ -126,22 +181,31 @@ def acquire_operation_admission_lease(
     ) -> tuple[BinaryIO, Callable[[int], None]] | None:
         while True:
             flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
-            handle = os.fdopen(os.open(lock_path, flags, 0o600), "r+b")
-            lock, unlock = lock_operations(exclusive=lock_exclusive)
+            fd = os.open(lock_path, flags, 0o600)
             try:
+                handle = os.fdopen(fd, "r+b")
+            except BaseException:
+                os.close(fd)
+                raise
+            try:
+                lock, unlock = lock_operations(exclusive=lock_exclusive)
                 lock(handle.fileno())
                 return handle, unlock
-            except OSError as exc:
+            except BaseException as exc:
+                # Closing also releases a native lock acquired just before
+                # cancellation. A traceback must never retain lock custody.
                 handle.close()
-                if not _is_contention(exc):
+                if not isinstance(exc, OSError) or not _is_contention(exc):
                     raise
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     return None
+                if on_poll is not None:
+                    on_poll()
                 report_waiting()
-                time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                time.sleep(0.05 if deadline is None else min(0.05, max(0.0, deadline - time.monotonic())))
 
     gate = acquire_file_lock(
-        operation_admission_gate_path(),
+        gate_path,
         lock_exclusive=exclusive,
     )
     if gate is None:
@@ -176,18 +240,20 @@ def acquire_operation_admission_lease(
         handed_off = True
         return lease
     finally:
-        if not handed_off and main_handle is not None and main_unlock is not None:
-            try:
-                main_unlock(main_handle.fileno())
-            finally:
-                main_handle.close()
-        # A returned exclusive lease owns the gate until its main lock is
-        # released. Every other path must reopen admission immediately.
-        if gate_handle is not None and not handed_off:
-            try:
-                gate_unlock(gate_handle.fileno())
-            finally:
-                gate_handle.close()
+        try:
+            if not handed_off and main_handle is not None and main_unlock is not None:
+                try:
+                    main_unlock(main_handle.fileno())
+                finally:
+                    main_handle.close()
+        finally:
+            # An exclusive lease owns its gate; every failed acquisition must
+            # reopen it even if releasing the main lock also fails.
+            if gate_handle is not None and not handed_off:
+                try:
+                    gate_unlock(gate_handle.fileno())
+                finally:
+                    gate_handle.close()
 
 
 __all__ = [
