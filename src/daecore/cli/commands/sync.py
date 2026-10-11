@@ -19,15 +19,18 @@ def cmd_sync(args) -> int:
     json_mode = bool(getattr(args, 'json', False))
     action = getattr(args, 'sync_action', None)
     mode = getattr(args, 'sync_mode', 'manual')
+    if action not in {None, 'connect', 'disconnect'}:
+        return _emit_result(SyncResult(
+            mode=str(action), ok=False, exit_code=exit_codes.USAGE,
+            summary='use `daecore sources` to inspect source state',
+        ), json_mode=json_mode)
 
     def finish(result: SyncResult) -> int:
-        if json_mode and result.mode != 'status':
+        if json_mode:
             _attach_runtime_state(result)
         return _emit_result(result, json_mode=json_mode)
 
     try:
-        if action == 'status':
-            return finish(_status_result())
         if action == 'connect':
             return finish(_connect_result(args))
         if action == 'disconnect':
@@ -102,20 +105,7 @@ def _emit_result(result: SyncResult, *, json_mode: bool) -> int:
         )
         if lane.repair:
             term.fix_hint(lane.repair, stream=sys.stderr)
-    rendered_repairs = (
-        _emit_status_sources(result.sources)
-        if result.mode == 'status'
-        else set()
-    )
-    if result.mode == 'status' and result.exit_code != exit_codes.FAILED:
-        _emit_status_pending(result.watcher, pending_unknown=result.pending_unknown)
-        _emit_status_corpus_unresolved(result.watcher)
-        _emit_status_skipped(result.watcher)
-    if (
-        result.repair
-        and result.exit_code != exit_codes.OK
-        and result.repair not in rendered_repairs
-    ):
+    if result.repair and result.exit_code != exit_codes.OK:
         term.fix_hint(result.repair, stream=sys.stderr)
     return result.exit_code
 
@@ -139,208 +129,6 @@ def _attach_runtime_state(result: SyncResult) -> None:
     if result.policy_source is None:
         result.policy_source = snapshot.policy.source
     result.source_state_error = snapshot.error
-
-
-def _emit_status_sources(sources: list[dict[str, Any]]) -> set[str]:
-    """Render copyable source identities and their current next actions."""
-    repairs: set[str] = set()
-    for source in sources:
-        lifecycle = str(source.get('lifecycle') or 'unknown')
-        consent = str(source.get('consent') or 'not applicable')
-        availability = str(source.get('availability') or 'unknown')
-        source_ref = str(
-            source.get('source_ref') or source.get('source_id') or 'source'
-        )
-        detail_parts = [
-            str(source.get('family') or 'source'),
-            consent,
-            availability,
-            lifecycle,
-        ]
-        attribution = source.get('display_attribution')
-        if isinstance(attribution, str) and attribution and attribution != source_ref:
-            detail_parts.append(f'workspace: {attribution}')
-        paths = source.get('paths')
-        if isinstance(paths, list | tuple):
-            if len(paths) == 1:
-                detail_parts.append(str(paths[0]))
-            elif paths:
-                detail_parts.append(f'{len(paths)} locations')
-        if (
-            lifecycle == 'current'
-            and availability == 'available'
-            and source.get('enabled') != 'disabled'
-        ):
-            marker = 'ok'
-        elif lifecycle in {'available', 'current', 'disconnected'}:
-            marker = 'info'
-        else:
-            marker = 'warn'
-        term.step(
-            marker,
-            source_ref,
-            detail=' · '.join(detail_parts),
-            stream=sys.stdout,
-        )
-        repair = source.get('repair')
-        if isinstance(repair, str) and repair and lifecycle != 'current':
-            repairs.add(repair)
-            term.fix_hint(repair, stream=sys.stderr)
-    return repairs
-
-
-def _emit_status_pending(
-    watcher: dict[str, Any] | None,
-    *,
-    pending_unknown: bool,
-) -> None:
-    """Render bounded queue evidence without pretending it is per-source."""
-
-    for family, label in (
-        ('corpus', 'corpus updates'),
-        ('native_memory', 'native-memory updates'),
-    ):
-        evidence = watcher.get(family) if isinstance(watcher, dict) else None
-        if not isinstance(evidence, dict) or evidence.get('state') != 'active':
-            continue
-        counters = {
-            field: value
-            for field in (
-                'queue_depth', 'inflight', 'dirty_scopes', 'blocked_scopes',
-            )
-            if type(value := evidence.get(field)) is int and value > 0
-        }
-        if not counters:
-            continue
-        counter_labels = {
-            'queue_depth': 'queued',
-            'inflight': 'in flight',
-            'dirty_scopes': 'full rescans owed',
-            'blocked_scopes': 'blocked',
-        }
-        detail = ' · '.join(
-            f'{value} {counter_labels[field]}'
-            for field, value in counters.items()
-        )
-        marker = 'warn' if counters.get('blocked_scopes', 0) else 'info'
-        term.step(marker, label, detail=detail, stream=sys.stdout)
-    if pending_unknown:
-        term.step(
-            'info',
-            'pending work',
-            detail='unknown until an admitted watcher is running',
-            stream=sys.stdout,
-        )
-
-
-def _emit_status_corpus_unresolved(watcher: dict[str, Any] | None) -> None:
-    """Name workspace admission in progress and files the running daemon gave up on."""
-    corpus = watcher.get('corpus') if isinstance(watcher, dict) else None
-    if not isinstance(corpus, dict):
-        return
-    readmitting = corpus.get('readmission_pending_count')
-    if type(readmitting) is int and readmitting > 0:
-        term.step(
-            'info', 'workspace admission',
-            detail=(
-                f'{readmitting} workspace(s) being admitted again under the '
-                'current policy; their new edits apply when it finishes'
-            ),
-            stream=sys.stdout,
-        )
-    shown = corpus.get('given_up_paths') if isinstance(corpus.get('given_up_paths'), list) else []
-    for path in shown:
-        term.step(
-            'warn', 'corpus file not updated',
-            detail=f'{path} (failed repeatedly; its next change retries it)', stream=sys.stdout,
-        )
-    total = corpus.get('given_up_count')
-    if type(total) is int and total > len(shown):
-        term.step(
-            'warn', 'corpus files not updated',
-            detail=f'{total - len(shown)} more not shown', stream=sys.stdout,
-        )
-    if corpus.get('given_up_record_unreadable') is True:
-        term.step(
-            'warn', 'given-up corpus files unknown',
-            detail='their record could not be read; the daemon keeps retrying it', stream=sys.stdout,
-        )
-
-
-def _emit_status_skipped(watcher: dict[str, Any] | None) -> None:
-    """Name the native-memory items the running daemon found too large to mirror."""
-    native = watcher.get('native_memory') if isinstance(watcher, dict) else None
-    if not isinstance(native, dict):
-        return
-    shown = native.get('skipped') if isinstance(native.get('skipped'), list) else []
-    for item in shown:
-        term.step('warn', 'native memory item skipped', detail=str(item), stream=sys.stdout)
-    total = native.get('skipped_count')
-    if type(total) is int and total > len(shown):
-        term.step(
-            'warn', 'native memory items skipped',
-            detail=f'{total - len(shown)} more not shown', stream=sys.stdout,
-        )
-
-
-def _status_result() -> SyncResult:
-    from daecore.sync.snapshot import load_source_snapshot
-
-    snapshot = load_source_snapshot()
-    sources = [record.as_dict() for record in snapshot.sources]
-    if snapshot.error or not snapshot.policy_readable:
-        return SyncResult(
-            mode='status',
-            ok=False,
-            exit_code=exit_codes.FAILED,
-            summary='source-state authority is unreadable',
-            error=snapshot.error,
-            policy_automatic=None,
-            policy_source=snapshot.policy.source,
-            daemon_alive=snapshot.daemon_alive,
-            watcher=dict(snapshot.watcher),
-            sources=sources,
-            pending_unknown=True,
-            repair=(
-                'daecore sync --off'
-                if not snapshot.policy_readable
-                else None
-            ),
-        )
-    exit_code = {
-        'ok': exit_codes.OK,
-        'drift': exit_codes.DRIFT,
-        'failed': exit_codes.FAILED,
-    }[snapshot.status_posture()]
-    if not snapshot.policy.automatic:
-        summary = 'automatic synchronization is intentionally off'
-    elif snapshot.needs_action:
-        summary = 'source state needs action'
-    elif snapshot.pending_unknown:
-        summary = 'source state is readable; some pending work is unknown'
-    elif any(
-        row.get('consent') == 'unconsented'
-        and row.get('availability') == 'available'
-        for row in sources
-    ):
-        summary = 'connected sources are current; additional sources are available'
-    else:
-        summary = 'sources are current'
-    if snapshot.policy.source == 'default':
-        summary += '; automatic policy is default-on'
-    return SyncResult(
-        mode='status',
-        ok=exit_code == exit_codes.OK,
-        exit_code=exit_code,
-        summary=summary,
-        policy_automatic=snapshot.policy.automatic,
-        policy_source=snapshot.policy.source,
-        daemon_alive=snapshot.daemon_alive,
-        watcher=dict(snapshot.watcher),
-        sources=sources,
-        pending_unknown=snapshot.pending_unknown,
-        repair=next((row['repair'] for row in sources if row.get('repair')), None),
-    )
 
 
 def _manual_result(args) -> SyncResult:
@@ -479,7 +267,7 @@ def _connect_result(args) -> SyncResult:
             exit_code=exit_codes.FAILED,
             summary='cannot connect that source',
             error=str(exc),
-            repair='daecore sync status',
+            repair='daecore sources',
         )
     if bool(getattr(args, 'dry_run', False)):
         return SyncResult(
@@ -578,7 +366,7 @@ def _disconnect_result(args) -> SyncResult:
             exit_code=exit_codes.FAILED,
             summary='cannot disconnect that source',
             error=str(exc),
-            repair='daecore sync status',
+            repair='daecore sources',
         )
     if bool(getattr(args, 'dry_run', False)):
         return SyncResult(

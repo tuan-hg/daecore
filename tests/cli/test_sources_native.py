@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from daecore import exit_codes
-from daecore.cli.commands.sync import cmd_sync
+from daecore.cli.commands.sources import cmd_sources
 from daecore.daemon.sync_policy import SyncPolicy
 from daecore.memory.consent import LIFECYCLE_CURRENT
 from daecore.sync.snapshot import (
@@ -84,6 +84,29 @@ def _consent_record(watcher_state: str, **kwargs):
     return record
 
 
+def test_unreadable_registry_keeps_native_evidence_and_unknown_consent_has_no_connect_advice():
+    from daecore.memory.consent import NativeConsentError
+
+    discovered = SimpleNamespace(
+        consent_key='imported:codex', source_id='src_test', source_ref='codex', kind='codex',
+        workspace_id=None, readable=True, scan_complete=True, paths=('C:/native/codex',),
+    )
+    with (
+        patch('daecore.workspace.registry.load_registry', side_effect=ValueError('damaged registry')),
+        patch('daecore.sync.snapshot.read_native_discovery', return_value=(discovered,)),
+        patch('daecore.memory.consent.consent_state', side_effect=NativeConsentError('damaged consent')),
+    ):
+        snapshot = load_source_snapshot()
+    assert snapshot.sections['workspaces'] == 'damaged registry'
+    assert snapshot.sections['consent'] == 'damaged consent'
+    assert snapshot.sections['discovery'] is None
+    assert len(snapshot.sources) == 1
+    source = snapshot.sources[0]
+    assert source.source_ref == 'codex' and source.paths == discovered.paths
+    assert source.consent == source.enabled == 'unknown'
+    assert source.lifecycle == LIFECYCLE_UNKNOWN and source.repair is None
+
+
 @pytest.mark.parametrize(
     'watcher_state',
     ['disabled', 'not_running', 'partial', 'paused', 'policy_error', 'stopping'],
@@ -102,7 +125,7 @@ def test_stopped_demand_start_daemon_is_not_a_watcher_fault():
     assert record.lifecycle == LIFECYCLE_CURRENT
     assert record.repair is None
     assert snapshot.pending_unknown is True
-    assert snapshot.status_posture() == 'ok'
+    assert not snapshot.needs_action and snapshot.error is None
 
 
 def test_live_pending_work_is_visible_without_failing_an_active_worker(capsys):
@@ -127,12 +150,8 @@ def test_live_pending_work_is_visible_without_failing_an_active_worker(capsys):
         generated_at='2026-08-30T00:00:00Z',
     )
 
-    with patch('daecore.sync.snapshot.load_source_snapshot', return_value=snapshot):
-        rc = cmd_sync(SimpleNamespace(
-            sync_action='status',
-            sync_mode='manual',
-            json=False,
-        ))
+    with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):
+        rc = cmd_sources(SimpleNamespace(json=False))
 
     assert rc == exit_codes.OK
     rendered = capsys.readouterr().out
@@ -162,7 +181,7 @@ def test_blocked_live_queue_is_drift_not_ordinary_progress():
         generated_at='2026-08-30T00:00:00Z',
     )
 
-    assert snapshot.status_posture() == 'drift'
+    assert snapshot.needs_action
 
 
 def test_source_unavailability_is_not_hidden_by_a_stopped_watcher():
@@ -182,7 +201,7 @@ def test_intentionally_disconnected_source_has_no_reconnect_hint():
     assert record.repair is None
 
 
-def test_status_does_not_scan_or_advertise_removed_consent_commands(
+def test_sources_does_not_scan_or_advertise_removed_consent_commands(
     tmp_path, monkeypatch, capsys,
 ) -> None:
     memories = tmp_path / 'user-home' / '.codex' / 'memories'
@@ -208,15 +227,8 @@ def test_status_does_not_scan_or_advertise_removed_consent_commands(
         patch('daecore.daemon.status.build_snapshot', return_value={'alive': False}),
         patch('daecore.memory.native_import.discover_native_memory_sources') as discover,
     ):
-        rc = cmd_sync(
-            SimpleNamespace(
-                sync_mode='manual',
-                sync_action='status',
-                source_ref=None,
-                json=False,
-                dry_run=False,
-                yes=False,
-            )
+        rc = cmd_sources(
+            SimpleNamespace(json=False)
         )
 
     rendered = capsys.readouterr().out + capsys.readouterr().err
@@ -227,7 +239,7 @@ def test_status_does_not_scan_or_advertise_removed_consent_commands(
     assert 'store import detach' not in rendered
 
 
-def test_status_reports_corrupt_consent_as_a_failure_without_crashing(
+def test_sources_reports_corrupt_consent_as_a_failure_without_crashing(
     tmp_path, monkeypatch, capsys,
 ):
     home = tmp_path / 'home'
@@ -242,23 +254,16 @@ def test_status_reports_corrupt_consent_as_a_failure_without_crashing(
         patch('daecore.sync.discovery.read_native_discovery', return_value=()),
         patch('daecore.daemon.status.build_snapshot', return_value={'alive': False}),
     ):
-        rc = cmd_sync(
-            SimpleNamespace(
-                sync_mode='manual',
-                sync_action='status',
-                source_ref=None,
-                json=False,
-                dry_run=False,
-                yes=False,
-            )
+        rc = cmd_sources(
+            SimpleNamespace(json=False)
         )
 
     rendered = capsys.readouterr()
-    assert rc == exit_codes.FAILED
+    assert rc == exit_codes.PARTIAL
     assert 'consent is unreadable' in rendered.out + rendered.err
 
 
-def test_status_reports_predecessor_registry_without_a_crash_frame(
+def test_sources_reports_predecessor_registry_without_a_crash_frame(
     monkeypatch,
     capsys,
 ):
@@ -273,21 +278,14 @@ def test_status_reports_predecessor_registry_without_a_crash_frame(
         ),
         patch('daecore.daemon.status.build_snapshot', return_value={'alive': False}),
     ):
-        rc = cmd_sync(SimpleNamespace(
-            sync_mode='manual',
-            sync_action='status',
-            source_ref=None,
-            json=False,
-            dry_run=False,
-            yes=False,
-        ))
+        rc = cmd_sources(SimpleNamespace(json=False))
 
     rendered = capsys.readouterr()
-    assert rc == exit_codes.FAILED
+    assert rc == exit_codes.PARTIAL
     assert message in rendered.out + rendered.err
 
 
-def test_status_lists_newly_detected_source_with_copyable_connect_action(
+def test_sources_lists_newly_detected_source_with_copyable_connect_action(
     capsys,
 ):
     source_ref = 'claude:workspace@abcd1234'
@@ -317,23 +315,16 @@ def test_status_lists_newly_detected_source_with_copyable_connect_action(
         pending_unknown=False,
         generated_at='2026-08-30T00:00:00+00:00',
     )
-    with patch('daecore.sync.snapshot.load_source_snapshot', return_value=snapshot):
-        rc = cmd_sync(SimpleNamespace(
-            sync_mode='manual',
-            sync_action='status',
-            source_ref=None,
-            json=False,
-            dry_run=False,
-            yes=False,
-        ))
+    with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):
+        rc = cmd_sources(SimpleNamespace(json=False, verbose=True))
 
     rendered = capsys.readouterr()
     assert rc == exit_codes.OK
-    assert 'additional sources are available' in rendered.out
+    assert 'needs your approval' in rendered.out
     assert source_ref in rendered.out
     assert 'workspace: workspace' in rendered.out
     assert 'C:/workspace' in rendered.out
-    assert f'daecore sync connect {source_ref}' in rendered.err
+    assert f'daecore sync connect {source_ref}' in rendered.out
 
 
 def test_unreadable_unconnected_source_is_informational_not_drift(capsys):
@@ -359,15 +350,8 @@ def test_unreadable_unconnected_source_is_informational_not_drift(capsys):
         pending_unknown=False,
         generated_at='2026-08-30T00:00:00+00:00',
     )
-    with patch('daecore.sync.snapshot.load_source_snapshot', return_value=snapshot):
-        rc = cmd_sync(SimpleNamespace(
-            sync_mode='manual',
-            sync_action='status',
-            source_ref=None,
-            json=False,
-            dry_run=False,
-            yes=False,
-        ))
+    with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):
+        rc = cmd_sources(SimpleNamespace(json=False))
 
     rendered = capsys.readouterr()
     assert rc == exit_codes.OK
@@ -377,13 +361,19 @@ def test_unreadable_unconnected_source_is_informational_not_drift(capsys):
     assert 'daecore sync' not in rendered.err
 
 
-def test_missing_workspace_root_is_reported_without_a_recursive_scan(tmp_path):
+def test_persisted_missing_workspace_is_reported_without_probing_its_root(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    def no_probe(*args):
+        pytest.fail("source observation must not probe a workspace root")
+
+    monkeypatch.setattr(Path, "is_dir", no_probe)
     entry = SimpleNamespace(
         workspace_id='ws-test',
         source_ref='workspace@abcd1234',
         display_name='workspace',
         root_path=str(tmp_path / 'missing'),
-        disabled=False,
+        disabled=False, availability='missing',
     )
     (record,) = _snapshot(workspaces=[entry], watcher={'corpus': {'state': 'active'}}).sources
     snapshot = SourceSnapshot(
@@ -398,4 +388,72 @@ def test_missing_workspace_root_is_reported_without_a_recursive_scan(tmp_path):
 
     assert record.availability == 'unavailable'
     assert record.lifecycle == LIFECYCLE_UNAVAILABLE
-    assert snapshot.status_posture() == 'drift'
+    assert snapshot.needs_action
+
+
+def test_sources_is_read_only(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    with (
+        patch('daecore.workspace.registry.load_registry', return_value=SimpleNamespace(workspaces=())),
+        patch('daecore.memory.consent.consent_state', return_value={}),
+        patch('daecore.sync.discovery.read_native_discovery', return_value=()),
+        patch('daecore.daemon.status.build_snapshot', return_value={'alive': False}),
+        patch('daecore.sync.discovery.persist_native_discovery') as persist,
+        patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
+        patch('daecore.memory.native_import.discover_native_memory_sources') as discover,
+        patch('daecore.cli.commands.retrieval.refresh.cmd_refresh') as refresh,
+    ):
+        rc = cmd_sources(SimpleNamespace(json=False))
+
+    assert rc == exit_codes.OK
+    persist.assert_not_called()
+    write_policy.assert_not_called()
+    discover.assert_not_called()
+    refresh.assert_not_called()
+    assert not (tmp_path / 'home' / 'sync-policy.json').exists()
+
+
+def test_sources_intentionally_off_stays_ok_when_pending_is_unknown(
+    tmp_path, monkeypatch,
+):
+    from daecore.sync.snapshot import SourceSnapshot
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    snapshot = SourceSnapshot(
+        policy=SyncPolicy(automatic=False, source='operator'),
+        policy_readable=True,
+        daemon_alive=False,
+        watcher={'corpus': {'state': 'not_running'}},
+        sources=(),
+        pending_unknown=True,
+        generated_at='2026-08-29T00:00:00+00:00',
+    )
+    with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):
+        rc = cmd_sources(SimpleNamespace(json=False))
+    assert rc == exit_codes.OK
+
+
+def test_sources_names_native_items_the_daemon_could_not_mirror(tmp_path, monkeypatch, capsys):
+    from daecore.sync.snapshot import SourceSnapshot
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    snapshot = SourceSnapshot(
+        policy=SyncPolicy(automatic=True, source='operator'),
+        policy_readable=True,
+        daemon_alive=True,
+        watcher={'native_memory': {
+            'state': 'active', 'skipped': ['C:/memories/raw_memories.md: passage 3 is too large'],
+            'skipped_count': 4,
+        }},
+        sources=(),
+        pending_unknown=False,
+        generated_at='2026-10-09T00:00:00+00:00',
+    )
+    with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):
+        rc = cmd_sources(SimpleNamespace(json=False))
+
+    out = capsys.readouterr().out
+    # A size refusal is a warning: syncing again cannot repair it.
+    assert rc == exit_codes.OK
+    assert 'raw_memories.md: passage 3 is too large' in out
+    assert '3 more not shown' in out

@@ -143,7 +143,7 @@ you want to drive them individually:
 daecore setup         # 1. Connect the user-scoped agent hosts.
 daecore absorb        # 2. Register and index this workspace.
 daecore doctor        # 3. Full health check; exits 1 if failed or incomplete.
-daecore sync status   # 4. Confirm automatic corpus/native sync is active.
+daecore sources   # 4. Confirm automatic corpus/native sync is active.
 
 daecore search "how to handle webhook signatures"
 ```
@@ -160,19 +160,35 @@ complete catch-up of every enabled registered workspace and consented native
 memory mirror. That explicit command also checks every built-in native-memory
 provider (currently Claude Code and Codex) for newly available sources. The
 default-on daily pass repeats the same discovery; daemon startup scans only
-already-consented roots. A new source is listed by `sync status` but is never
+already-consented roots. A new source is listed by `sources` but is never
 consented automatically — review it, then run the exact `sync connect SOURCE`
 action shown there. Use `sync --off` to pause both automatic lanes without
 disabling MCP, and `sync --auto` to catch up before enabling them again.
-While Daecore is disabled, `sync status` and `sync --off` remain available
+While Daecore is disabled, `sources` and `sync --off` remain available
 for inspection and shutdown; catch-up and `sync --auto` stay fenced until
 Daecore is enabled again.
+
+`daecore sources` gives a short installation-wide overview. Use `-w WORKSPACE`
+to narrow it, `--path README.md` to explain one stored file decision, or
+`-w WORKSPACE --all` for every file decision. Without `-w`, relative paths start
+at the current directory inside a registered workspace; with `-w`, they start
+at its root. Deleted files can still have stored decisions. Normal exclusions
+are not warnings, and unreadable sections are marked unavailable.
+
+`daecore status` shows current usable memories and workspace totals. `-v` adds
+retained history, disconnected imports and provider details. Use
+`daecore status --watch` to watch ongoing work; Ctrl-C stops only the view.
+Small terminal windows show complete changed states instead of clipping the view.
+Counts refresh at most every 30 seconds and show their age. A failed refresh
+keeps earlier counts clearly marked; an unknown outcome is never success.
+Pipes receive only changed states with timestamps. `--json --watch` emits one
+JSON object per line; ordinary `--json` emits one snapshot.
 
 Use `daecore refresh --all` when a package/schema repair or explicit global
 generation rebuild is required. This ordinary global rebuild reuses compatible
 classifier facets and vectors.
-When `sync status` reports a staged model, LoRA, index-path, or other hard
-geometry change, run plain `daecore refresh`; it automatically widens to the
+For a staged index-path or other hard geometry change,
+run plain `daecore refresh`; it automatically widens to the
 required all-workspace cold build.
 Use `daecore refresh --all --cold` when a clean-room rebuild is needed:
 it starts a fresh candidate and recomputes classifier facets plus every
@@ -480,7 +496,7 @@ daecore reports stats
 Common fixes:
 
 - `daecore doctor` reports a schema issue → run `daecore refresh --all` to build one current-schema global generation.
-- `daecore reports stats` shows zero chunks under the workspace heading → the workspace stanza's `[[sources]]` paths in `~/.daecore/daecore.toml` do not match anything. The top totals cover the whole installation. Review the stanza, then run `daecore reports sources --all` to inspect stored admission decisions after the next sync.
+- `daecore reports stats` shows zero chunks under the workspace heading → the workspace stanza's `[[sources]]` paths in `~/.daecore/daecore.toml` do not match anything. The top totals cover the whole installation. Review the stanza, then run `daecore sources -w WORKSPACE --all` to inspect stored admission decisions after the next sync.
 - `daecore search` returns no relevant evidence → add `-v` to see the served workspace, generation, and ranking posture; use `--all` only when cross-workspace corpus search is actually intended.
 
 If those don't help, [`troubleshooting.md`](troubleshooting.md) has

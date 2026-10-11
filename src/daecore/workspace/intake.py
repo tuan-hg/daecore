@@ -96,7 +96,7 @@ def _render_workspace_stanza(
     lines = [
         '',
         f'# {label}',
-        f'# Evidence: daecore reports sources --workspace {selector_label}',
+        f'# Evidence: daecore sources --workspace {selector_label}',
         f'[workspace."{workspace_id}"]',
     ]
     if ignore_patterns:

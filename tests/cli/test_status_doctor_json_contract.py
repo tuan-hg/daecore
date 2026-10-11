@@ -9,15 +9,7 @@ from unittest import mock
 
 import daecore.cli.commands.status as status_command
 from daecore import exit_codes, term
-from daecore.status import (
-    DaemonStatus,
-    IndexStatus,
-    ModelStatus,
-    RuntimeStatus,
-    SyncStatus,
-    SystemStatusSnapshot,
-    WorkspaceStatus,
-)
+from tests._helpers.status import status_snapshot
 
 
 def _run_json(fn, args):
@@ -33,55 +25,8 @@ def _status_args(**overrides):
     return Namespace(**values)
 
 
-def _status_snapshot() -> SystemStatusSnapshot:
-    return SystemStatusSnapshot(
-        daemon=DaemonStatus(
-            state="running",
-            host="127.0.0.1",
-            port=7424,
-            accelerator="CPU",
-            recall_ready=True,
-            attachments={"keep_running": False},
-            readiness={"phase": "ready", "posture": "model-free"},
-            locked=False,
-            execution_profile={"active_profile": "cpu.r3"},
-        ),
-        runtime=RuntimeStatus(state="up", repair_needed=False, rollback_error=None),
-        sync=SyncStatus(automatic=True, source="default", error=None),
-        workspace=WorkspaceStatus(
-            requested_root="C:/work/repo/src",
-            workspace_id="ws-example",
-            name="repo",
-            root="C:/work/repo",
-            user_disabled=False,
-            workspace_disabled=False,
-            user_sentinel_state="enabled",
-            workspace_sentinel_state="enabled",
-        ),
-        index=IndexStatus(generation=7, last_flip=42.0, rebuild_deferred=True),
-        models=ModelStatus(
-            posture="model-free",
-            detail=None,
-            roles=({"role": "embedder", "state": "unavailable"},),
-        ),
-        background_tasks={'state': 'absent', 'tasks': 0, 'failed_tasks': {}, 'error': None},
-        maintenance={
-            "active": False,
-            "integrity": "ok",
-            "operation": None,
-            "phase": "open",
-            "recovery_required": False,
-            "action": None,
-        },
-        current_operation=None,
-        degradation=(),
-        daecore_home="C:/state/daecore",
-        memory_store_present=True,
-    )
-
-
-def test_status_json_is_one_schema_eight_snapshot() -> None:
-    snapshot = _status_snapshot()
+def test_status_json_is_one_schema_nine_snapshot() -> None:
+    snapshot = status_snapshot()
     with mock.patch(
         'daecore.cli.commands.status.build_status_snapshot',
         return_value=snapshot,
@@ -92,15 +37,16 @@ def test_status_json_is_one_schema_eight_snapshot() -> None:
     expected = json.loads(json.dumps(snapshot.as_dict()))
     assert payload == {
         **expected,
-        "schema_version": 8,
+        "schema_version": 9,
         "ok": True,
     }
-    assert "live_updates" not in payload
+    assert payload['live_updates'] == {}
     assert "residency" not in payload
     assert set(payload) == {
         'schema_version', 'ok', 'daemon', 'runtime', 'sync', 'workspace',
         'workspaces', 'index', 'models', 'background_tasks', 'maintenance',
         'current_operation', 'degradation', 'daecore_home', 'memory_store_present',
+        'inventory', 'observed_at', 'operations', 'live_updates',
     }
     assert payload['workspaces'] == []
 
@@ -116,31 +62,31 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 8,
+        "schema_version": 9,
     }
 
 
 def test_status_human_view_uses_the_same_snapshot(capsys) -> None:
     with mock.patch(
         'daecore.cli.commands.status.build_status_snapshot',
-        return_value=_status_snapshot(),
+        return_value=status_snapshot(),
     ), mock.patch.object(
         term,
         "summary",
         wraps=term.summary,
     ) as summary:
-        code = status_command.cmd_status(_status_args(json=False))
+        code = status_command.cmd_status(_status_args(json=False, verbose=True))
 
     output = capsys.readouterr().out
     assert code == exit_codes.OK
-    assert "System status" in output
+    assert "Daecore status" in output
     assert "127.0.0.1:7424" in output
     assert "repo" in output
     assert "index generation" in output
     assert "index rebuild" in output
     assert "pending" in output
     assert "cpu.r3" in output
-    assert "status ready" in output
+    assert "usable memories" in output
     assert summary.call_args.kwargs["ok"] is True
 
 
@@ -149,7 +95,7 @@ def test_status_human_view_does_not_call_an_unreadable_sentinel_enabled(
 ) -> None:
     from dataclasses import replace
 
-    snapshot = _status_snapshot()
+    snapshot = status_snapshot()
     snapshot = replace(
         snapshot,
         workspace=replace(
@@ -167,20 +113,20 @@ def test_status_human_view_does_not_call_an_unreadable_sentinel_enabled(
         "summary",
         wraps=term.summary,
     ) as summary:
-        code = status_command.cmd_status(_status_args(json=False))
+        code = status_command.cmd_status(_status_args(json=False, verbose=True))
 
     output = capsys.readouterr().out
     assert code == exit_codes.OK
     assert "indeterminate" in output
     assert "user disable state unreadable" in output
-    assert "status ready" in output
+    assert "usable memories" in output
     assert summary.call_args.kwargs["ok"] is None
 
 
 def test_status_human_view_names_failed_recall_readiness(capsys) -> None:
     from dataclasses import replace
 
-    snapshot = _status_snapshot()
+    snapshot = status_snapshot()
     snapshot = replace(
         snapshot,
         daemon=replace(
@@ -193,7 +139,7 @@ def test_status_human_view_names_failed_recall_readiness(capsys) -> None:
         'daecore.cli.commands.status.build_status_snapshot',
         return_value=snapshot,
     ):
-        code = status_command.cmd_status(_status_args(json=False))
+        code = status_command.cmd_status(_status_args(json=False, verbose=True))
 
     output = capsys.readouterr().out
     assert code == exit_codes.OK

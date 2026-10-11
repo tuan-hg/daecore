@@ -58,7 +58,7 @@ def _load_registry(monkeypatch, path, *, spelling=None, identity=None):
     ('sync', {}, 'daecore.cli.sync.manual'),
     ('sync', {'sync_mode': 'auto'}, 'daecore.cli.sync.auto'),
     ('sync', {'sync_mode': 'off'}, 'daecore.cli.sync.off'),
-    ('sync', {'sync_action': 'status'}, 'daecore.cli.sync.status'),
+    ('sources', {}, 'daecore.cli.reports.sources'),
     ('sync', {'sync_action': 'connect', 'dry_run': True}, 'daecore.cli.sync.connect.preview'),
     ('sync', {'sync_action': 'connect'}, 'daecore.cli.sync.connect.apply'),
     ('sync', {'sync_action': 'disconnect', 'dry_run': True}, 'daecore.cli.sync.disconnect.preview'),

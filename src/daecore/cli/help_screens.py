@@ -34,7 +34,7 @@ _TAGLINE = 'local context infrastructure for AI agents'
 # so a new verb can never silently vanish from help.
 _ROOT_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('core', ('search', 'remember', 'forget')),
-    ('workspace', ('absorb', 'sync', 'unregister')),
+    ('workspace', ('absorb', 'sources', 'sync', 'unregister')),
     ('machine', (
         'install', 'setup', 'update', 'doctor', 'status',
         'enable', 'disable', 'uninstall', 'version',

@@ -6,9 +6,8 @@ mutates discovery.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from daecore.daemon.sync_policy import SyncPolicy, SyncPolicyError, read_sync_policy
@@ -24,7 +23,6 @@ from daecore.sync.discovery import (
     NativeDiscoveryError,
     read_native_discovery,
 )
-from daecore.sync.identity import SourceIdentityError
 from daecore.workspace.identity import (
     reject_workspace_suffix_collisions,
     short_suffix,
@@ -43,10 +41,6 @@ _ACTIONABLE_LIFECYCLES = frozenset({
     LIFECYCLE_INVALID,
     LIFECYCLE_UNKNOWN,
 })
-
-
-class SourceSnapshotError(RuntimeError):
-    """The source-state authority cannot be read safely."""
 
 
 @dataclass(frozen=True)
@@ -82,6 +76,7 @@ class SourceSnapshot:
     pending_unknown: bool
     generated_at: str
     error: str | None = None
+    sections: dict[str, str | None] = field(default_factory=dict)
 
     @property
     def needs_action(self) -> bool:
@@ -94,19 +89,6 @@ class SourceSnapshot:
             automatic=self.policy.automatic,
             daemon_alive=self.daemon_alive,
         )
-
-    def status_posture(self) -> str:
-        """Return the domain posture; the CLI adapter owns numeric exit codes."""
-        if self.error or not self.policy_readable:
-            return 'failed'
-        if not self.policy.automatic:
-            if any(_record_needs_action(record) for record in self.sources):
-                return 'drift'
-            return 'ok'
-        if self.needs_action:
-            return 'drift'
-        return 'ok'
-
 
 def _record_needs_action(record: SourceRecord) -> bool:
     """Only admitted sources create synchronization obligations."""
@@ -210,42 +192,22 @@ def load_source_snapshot() -> SourceSnapshot:
         policy_readable = False
         policy_error = str(exc)
     daemon_alive, watcher = _bounded_watcher_evidence()
-    try:
-        sources = _collect_records(policy=policy, daemon_alive=daemon_alive, watcher=watcher)
-        pending_unknown = (
-            any(
-                record.imported_count is None
-                and record.family != 'workspace'
-                and record.consent == 'consented'
-                for record in sources
-            )
-            or _watcher_pending_unknown(
-                watcher,
-                sources,
-                daemon_alive=daemon_alive,
-            )
-        )
-        return SourceSnapshot(
-            policy=policy,
-            policy_readable=policy_readable,
-            daemon_alive=daemon_alive,
-            watcher=watcher,
-            sources=sources,
-            pending_unknown=pending_unknown,
-            generated_at=generated_at,
-            error=policy_error,
-        )
-    except (SourceSnapshotError, SourceIdentityError, NativeDiscoveryError) as exc:
-        return SourceSnapshot(
-            policy=policy,
-            policy_readable=policy_readable,
-            daemon_alive=daemon_alive,
-            watcher=watcher,
-            sources=(),
-            pending_unknown=True,
-            generated_at=generated_at,
-            error=str(exc),
-        )
+    sources, sections = _collect_records(policy=policy, daemon_alive=daemon_alive, watcher=watcher)
+    sections['policy'] = policy_error
+    sections['watcher'] = watcher.get('error')
+    pending_unknown = (
+        any(record.imported_count is None and record.family != 'workspace'
+            and record.consent == 'consented' for record in sources)
+        or _watcher_pending_unknown(watcher, sources, daemon_alive=daemon_alive)
+        or bool(watcher.get('error'))
+    )
+    return SourceSnapshot(
+        policy=policy, policy_readable=policy_readable, daemon_alive=daemon_alive,
+        watcher=watcher, sources=sources, pending_unknown=pending_unknown,
+        generated_at=generated_at,
+        error='; '.join(f'{name}: {error}' for name, error in sections.items() if error) or None,
+        sections=sections,
+    )
 
 
 def _collect_records(
@@ -253,14 +215,18 @@ def _collect_records(
     policy: SyncPolicy,
     daemon_alive: bool,
     watcher: dict[str, Any],
-) -> tuple[SourceRecord, ...]:
+) -> tuple[tuple[SourceRecord, ...], dict[str, str | None]]:
     from daecore.memory.consent import NativeConsentError, consent_state
     from daecore.workspace.registry import load_registry
 
+    sections = {}
     try:
         registry = load_registry()
     except (OSError, ValueError) as exc:
-        raise SourceSnapshotError(str(exc)) from exc
+        registry = None
+        sections['workspaces'] = str(exc)
+    else:
+        sections['workspaces'] = None
     workspaces = registry.workspaces if registry is not None else ()
     names = {entry.workspace_id: entry.display_name for entry in workspaces}
     refs: list[tuple[str, str]] = []
@@ -273,13 +239,26 @@ def _collect_records(
         records.append(
             _workspace_record(entry, policy=policy, daemon_alive=daemon_alive, watcher=watcher)
         )
-    reject_workspace_suffix_collisions(suffixes)
+    try:
+        reject_workspace_suffix_collisions(suffixes)
+    except ValueError as exc:
+        sections['workspaces'] = str(exc)
+        records = []
 
     try:
         consent = consent_state()
     except NativeConsentError as exc:
-        raise SourceSnapshotError(str(exc)) from exc
-    discovery_rows = read_native_discovery()
+        consent = {}
+        sections['consent'] = str(exc)
+    else:
+        sections['consent'] = None
+    try:
+        discovery_rows = read_native_discovery()
+    except NativeDiscoveryError as exc:
+        discovery_rows = ()
+        sections['discovery'] = str(exc)
+    else:
+        sections['discovery'] = None
     discovery_by_key = {row.consent_key: row for row in discovery_rows}
     for key, entry in consent.items():
         refs.append((entry['source_ref'], key))
@@ -292,6 +271,10 @@ def _collect_records(
             daemon_alive=daemon_alive,
             watcher=watcher,
         )
+        if sections.get('discovery') and record.lifecycle not in {
+            LIFECYCLE_DISCONNECTED, LIFECYCLE_DISCONNECTING,
+        }:
+            record = replace(record, availability='unknown', lifecycle=LIFECYCLE_UNKNOWN, repair=None)
         if discovered is not None and (
             discovered.source_id != entry['source_id'] or discovered.source_ref != entry['source_ref']
         ):
@@ -314,12 +297,14 @@ def _collect_records(
         if discovered.consent_key in consent or discovered.source_id in known_source_ids:
             continue
         refs.append((source_ref, discovered.consent_key))
-        records.append(
-            _native_discovered_record(
-                discovered,
-                names=names,
-            )
-        )
+        # A damaged consent ledger cannot establish that a source is new or
+        # unconsented. Keep its discovery facts without offering to overwrite
+        # the unknown consent decision.
+        record = _native_discovered_record(discovered, names=names)
+        if sections.get('consent'):
+            record = replace(record, consent='unknown', enabled='unknown',
+                             lifecycle=LIFECYCLE_UNKNOWN, repair=None)
+        records.append(record)
         known_source_ids.add(discovered.source_id)
     owners_by_ref: dict[str, set[str]] = {}
     for source_ref, owner in refs:
@@ -330,7 +315,7 @@ def _collect_records(
         if len(owners) > 1
     }
     if not collisions:
-        return tuple(records)
+        return tuple(records), sections
     return tuple(
         replace(
             record,
@@ -347,7 +332,7 @@ def _collect_records(
         if record.source_ref in collisions
         else record
         for record in records
-    )
+    ), sections
 
 
 def _workspace_record(
@@ -362,14 +347,17 @@ def _workspace_record(
     watcher_state = str(corpus.get('state') or 'unknown')
     repair = None
     lifecycle = LIFECYCLE_CURRENT
-    try:
-        root_available = Path(entry.root_path).is_dir()
-    except OSError:
-        root_available = False
+    # The availability owner probes roots with deadlines. Observation must
+    # not call is_dir on an unplugged or slow network volume.
+    availability = entry.availability
+    root_available = availability == 'available'
     if entry.disabled:
         lifecycle = LIFECYCLE_CURRENT
-    elif not root_available:
+    elif availability in {'missing', 'inaccessible', 'removing'}:
         lifecycle = LIFECYCLE_UNAVAILABLE
+        repair = 'daecore sync'
+    elif availability == 'catchup':
+        lifecycle = LIFECYCLE_PENDING
         repair = 'daecore sync'
     elif policy.automatic and daemon_alive and watcher_state != 'active':
         lifecycle = LIFECYCLE_UNKNOWN
@@ -542,9 +530,11 @@ def _bounded_watcher_evidence() -> tuple[bool, dict[str, Any]]:
         alive = bool(snapshot.get('alive'))
         updates = snapshot.get('live_updates')
         if isinstance(updates, dict):
-            live_updates = updates
-    except Exception:  # noqa: BLE001 - persisted sources remain reportable
-        pass
+            live_updates = dict(updates)
+        if snapshot.get('health_error'):
+            live_updates['error'] = 'daemon health unavailable: ' + str(snapshot['health_error']).replace('_', ' ')
+    except Exception as exc:  # noqa: BLE001 - persisted sources remain reportable
+        live_updates['error'] = f'daemon health unavailable: {type(exc).__name__}: {exc}'
     return alive, live_updates
 
 
@@ -560,6 +550,5 @@ __all__ = [
     'LIFECYCLE_UNKNOWN',
     'SourceRecord',
     'SourceSnapshot',
-    'SourceSnapshotError',
     'load_source_snapshot',
 ]

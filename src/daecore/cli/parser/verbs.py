@@ -23,8 +23,8 @@ def _wire_workspace_verbs(sub):
     sync_p.add_argument(
         'sync_action',
         nargs='?',
-        metavar='status|connect|disconnect',
-        help='read-only status, or later source connect/disconnect',
+        metavar='connect|disconnect',
+        help='Connect or disconnect an agent memory source',
     )
     sync_p.add_argument(
         'source_ref',
@@ -280,6 +280,18 @@ def _wire_versioning_verbs(sub):
         help='Emit a machine-readable status report.',
     )
     status_p.set_defaults(_skip_autonomous_housekeeping=True)
+    status_p.add_argument('--watch', action='store_true',
+                          help='Watch until Ctrl-C; stopping this view leaves ongoing work running')
+    status_p.add_argument('-v', '--verbose', action='store_true', help='Show the full storage breakdown')
+
+    sources_p = sub.add_parser('sources', help='Show connected sources and stored file decisions')
+    sources_p.add_argument('-w', '--workspace', help='Workspace name or NAME@SUFFIX (default: all workspaces)')
+    detail = sources_p.add_mutually_exclusive_group()
+    detail.add_argument('--path', help='Explain a stored file decision; relative to cwd, or the root with -w')
+    detail.add_argument('--all', action='store_true', help='Show every stored file decision; requires -w WORKSPACE')
+    sources_p.add_argument('--json', action='store_true', help='Emit a versioned source snapshot')
+    sources_p.add_argument('-v', '--verbose', action='store_true', help='Include classifier evidence')
+    sources_p.set_defaults(_skip_autonomous_housekeeping=True)
 
     # --- Diagnostics ----------------------------------------------------------
     doctor_p = sub.add_parser(

@@ -19,7 +19,7 @@
 # While the daemon runs, a valid source-policy save queues indexing when
 # automatic sync is enabled. Existing search results stay available until
 # replacement results are ready. Invalid saves pause corpus synchronization;
-# fix and save the file to resume. Use `daecore sync status` or `daecore doctor`
+# fix and save the file to resume. Use `daecore sources` or `daecore doctor`
 # for pending work and errors. See docs/configuring.md for runtime settings.
 
 schema_version = 2
@@ -99,7 +99,7 @@ patterns = [
 # Workspace example (commented out; edit your existing stanza):
 #
 # # my-project — C:/repos/my-project
-# # Evidence: daecore reports sources --workspace example
+# # Evidence: daecore sources --workspace example
 # [workspace."ws-example"]
 #
 # [workspace."ws-example".discovery]

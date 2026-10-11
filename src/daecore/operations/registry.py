@@ -53,7 +53,7 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
     "store restore": "daecore.cli.store.restore",
     "store relocate": "daecore.cli.store.relocate",
     "reports stats": "daecore.cli.reports.stats",
-    "reports sources": "daecore.cli.reports.sources",
+    "sources": "daecore.cli.reports.sources",
     "reports memory": "daecore.cli.reports.memory",
     "reports audit": "daecore.cli.reports.audit",
     "reports monitoring": "daecore.cli.reports.monitoring",
@@ -88,7 +88,7 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "memory reclassify": ("preview", "apply"),
     "uninstall": ("preview", "system"),
     "sync": (
-        "manual", "auto", "off", "status",
+        "manual", "auto", "off",
         "connect.preview", "connect.apply",
         "disconnect.preview", "disconnect.apply",
     ),
@@ -238,6 +238,10 @@ _SAFE_OBSERVE: _CliSpec = {
     "safe": True,
     "idempotency": Idempotency.READ_ONLY,
 }
+_SAFE_READ: _CliSpec = {
+    **_READ, "safe": True,
+    "claims": _READ_CLAIMS + _claims((Authority.CONTROL_PLANE, Effect.OBSERVE)),
+}
 _SAFE_CONTROL_MUTATE: _CliSpec = {
     "claims": _claims((Authority.CONTROL_PLANE, Effect.MUTATE)),
     "safe": True,
@@ -332,7 +336,7 @@ def _checked_cli_authority(
 _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # Safe control-plane surfaces: admissible while maintenance is fenced.
     "version": _SAFE_OBSERVE,
-    "status": _SAFE_OBSERVE,
+    "status": _SAFE_READ,
     "disable": _SAFE_CONTROL_MUTATE,
     "serve": _SAFE_CONTROL_MUTATE,
     "sync": {
@@ -364,14 +368,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
                 (Authority.RUNTIME, Effect.REPLACE),
             ),
             "safe": True,
-        },
-        "status": {
-            "claims": _claims(
-                (Authority.CONFIGURATION, Effect.OBSERVE),
-                (Authority.CONTROL_PLANE, Effect.OBSERVE),
-            ),
-            "safe": True,
-            "idempotency": Idempotency.READ_ONLY,
         },
         "connect.preview": {
             "claims": _claims(
@@ -435,7 +431,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     },
     # Read-only surfaces.
     "reports stats": _READ,
-    "reports sources": _READ,
+    "sources": _SAFE_READ,
     "reports memory": _READ,
     "reports audit": _READ,
     "reports monitoring": _READ,
@@ -1096,7 +1092,7 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
         )),
         "daecore.cli.disable": WhileDisabledRule(_KILL_SWITCH_PERMITTED),
         # Reporting the state the fence put the installation in.
-        "daecore.cli.status": WhileDisabledRule(_OBSERVE_PERMITTED),
+        "daecore.cli.status": WhileDisabledRule(_READ_PERMITTED | _OBSERVE_PERMITTED),
         "daecore.cli.version": WhileDisabledRule(_OBSERVE_PERMITTED),
         "daecore.cli.forget.status": WhileDisabledRule(_permits(
             (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -1106,12 +1102,6 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.MUTATE),
         )),
-        "daecore.cli.sync.status": WhileDisabledRule(
-            _permits(
-                (Authority.CONFIGURATION, Effect.OBSERVE),
-                (Authority.CONTROL_PLANE, Effect.OBSERVE),
-            ),
-        ),
         # `sync --off` is the automatic-synchronization kill switch. It writes
         # a policy and stops the daemon that would act on the old one, so it
         # belongs with the fence owners rather than with the catch-up modes.
@@ -1179,7 +1169,7 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
             (Authority.HOST_INTEGRATION, Effect.DESTROY),
         )),
         "daecore.cli.reports.stats": WhileDisabledRule(_READ_PERMITTED),
-        "daecore.cli.reports.sources": WhileDisabledRule(_READ_PERMITTED),
+        "daecore.cli.reports.sources": WhileDisabledRule(_READ_PERMITTED | _OBSERVE_PERMITTED),
         "daecore.cli.reports.memory": WhileDisabledRule(_READ_PERMITTED),
         "daecore.cli.reports.audit": WhileDisabledRule(_READ_PERMITTED),
         "daecore.cli.reports.monitoring": WhileDisabledRule(_READ_PERMITTED),
@@ -1270,8 +1260,8 @@ def operation_type_for_cli(args: Any) -> str:
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
     if base == "daecore.cli.sync":
         action = getattr(args, "sync_action", None)
-        if action == "status":
-            return f"{base}.{action}"
+        if action is not None and action not in {'connect', 'disconnect'}:
+            return _op('cli', f'unknown sync {action}')
         if action in {"connect", "disconnect"}:
             suffix = "preview" if bool(getattr(args, "dry_run", False)) else "apply"
             return f"{base}.{action}.{suffix}"

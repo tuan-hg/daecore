@@ -7,14 +7,11 @@ import pytest
 
 from daecore.memory.records.coordinates import Origin
 from daecore.reports.snapshots import (
-    ReportError,
     build_memory_snapshot,
-    build_sources_snapshot,
     build_stats_snapshot,
     build_telemetry_snapshot,
 )
-from daecore.storage.index import chunk_projection, connections, ingestion_reports, metadata, schema
-from daecore.storage.index.ingestion_reports import IngestionReportEntry
+from daecore.storage.index import chunk_projection, connections, metadata, schema
 from tests._helpers.annotations import make_annotation
 from tests._helpers.chunks import projected_chunk
 from tests._helpers.evidence_ids import evt_ref
@@ -90,171 +87,6 @@ def test_stats_all_keeps_indexed_and_registered_empty_workspaces_distinct(
     assert by_id['ws-b']['chunks'] == 1
     assert by_id['ws-empty']['chunks'] == 0
     assert payload['totals']['chunks'] == 2
-
-
-def test_sources_snapshot_verifies_one_workspace(tmp_path) -> None:
-    index = tmp_path / 'index.db'
-    connection = connections.open_db(index)
-    try:
-        chunk_projection.init_schema(connection, embed_dim=3)
-        ingestion_reports.begin_ingestion_report(
-            connection,
-            workspace_id='ws-a',
-            admission_snapshot_sha256=None,
-            ignore_sha256=None,
-            source_manifest_sha256='a' * 64,
-            enumeration_complete=True,
-            enumeration_error=None,
-            directories_seen=1,
-            files_seen=1,
-            prototype_fingerprint=None,
-            embedder_fingerprint='model',
-        )
-        ingestion_reports.upsert_ingestion_entries(connection, (
-            IngestionReportEntry(
-                workspace_id='ws-a',
-                entry_kind='admission',
-                source_name='docs',
-                source_path='docs/guide.md',
-                origin='declared',
-                verdict='admit',
-                stage='declared',
-                reason='declared source',
-                input_content_sha256='b' * 64,
-            ),
-            IngestionReportEntry(
-                workspace_id='ws-a',
-                entry_kind='parser',
-                source_name='docs',
-                source_path='docs/guide.md',
-                origin='declared',
-                reason='chunks_emitted',
-                parser_name='auto',
-                parser_disposition='parsed',
-                input_content_sha256='b' * 64,
-                input_bytes=100,
-                chunk_count=2,
-            ),
-        ))
-        ingestion_reports.finalize_ingestion_report(connection, 'ws-a')
-        connection.commit()
-    finally:
-        connection.close()
-
-    payload = build_sources_snapshot(
-        index,
-        workspace_id='ws-a',
-        workspace_label='alpha',
-        source_path='docs/guide.md',
-    )
-
-    assert payload['workspace'] == 'alpha'
-    assert payload['entry_scope'] == 'path'
-    assert len(payload['entries']) == 2
-
-
-def test_sources_snapshot_refuses_tampered_stored_evidence(tmp_path) -> None:
-    index = tmp_path / 'index.db'
-    connection = connections.open_db(index)
-    try:
-        chunk_projection.init_schema(connection, embed_dim=3)
-        ingestion_reports.begin_ingestion_report(
-            connection,
-            workspace_id='ws-a',
-            admission_snapshot_sha256=None,
-            ignore_sha256=None,
-            source_manifest_sha256='a' * 64,
-            enumeration_complete=True,
-            enumeration_error=None,
-            directories_seen=1,
-            files_seen=1,
-            prototype_fingerprint=None,
-            embedder_fingerprint='model',
-        )
-        ingestion_reports.upsert_ingestion_entries(connection, (
-            IngestionReportEntry(
-                workspace_id='ws-a',
-                entry_kind='admission',
-                source_name='docs',
-                source_path='docs/guide.md',
-                origin='declared',
-                verdict='admit',
-                stage='declared',
-                reason='declared source',
-                input_content_sha256='b' * 64,
-            ),
-            IngestionReportEntry(
-                workspace_id='ws-a',
-                entry_kind='parser',
-                source_name='docs',
-                source_path='docs/guide.md',
-                origin='declared',
-                reason='chunks_emitted',
-                parser_name='auto',
-                parser_disposition='parsed',
-                input_content_sha256='b' * 64,
-                input_bytes=100,
-                chunk_count=1,
-            ),
-        ))
-        ingestion_reports.finalize_ingestion_report(connection, 'ws-a')
-        connection.execute(
-            "UPDATE ingestion_report_entries SET reason = 'tampered' "
-            "WHERE workspace_id = 'ws-a'",
-        )
-        connection.commit()
-    finally:
-        connection.close()
-
-    with pytest.raises(ReportError, match='could not be verified'):
-        build_sources_snapshot(
-            index,
-            workspace_id='ws-a',
-            workspace_label='alpha',
-        )
-
-
-@pytest.mark.parametrize('source_path', ['../outside.md', 'C:/outside.md', '/tmp/x'])
-def test_sources_snapshot_rejects_non_relative_paths(tmp_path, source_path) -> None:
-    with pytest.raises(ReportError, match='repository-relative'):
-        build_sources_snapshot(
-            tmp_path / 'missing.db',
-            workspace_id='ws-a',
-            workspace_label='alpha',
-            source_path=source_path,
-        )
-
-
-def test_sources_snapshot_names_an_unrecorded_exact_path(tmp_path) -> None:
-    index = tmp_path / 'index.db'
-    connection = connections.open_db(index)
-    try:
-        chunk_projection.init_schema(connection, embed_dim=3)
-        ingestion_reports.begin_ingestion_report(
-            connection,
-            workspace_id='ws-a',
-            admission_snapshot_sha256=None,
-            ignore_sha256=None,
-            source_manifest_sha256='a' * 64,
-            enumeration_complete=True,
-            enumeration_error=None,
-            directories_seen=0,
-            files_seen=0,
-            prototype_fingerprint=None,
-            embedder_fingerprint='model',
-        )
-        ingestion_reports.finalize_ingestion_report(connection, 'ws-a')
-        connection.commit()
-    finally:
-        connection.close()
-
-    with pytest.raises(ReportError, match='no stored source decision'):
-        build_sources_snapshot(
-            index,
-            workspace_id='ws-a',
-            workspace_label='alpha',
-            source_path='docs\\missing.md',
-        )
 
 
 def test_memory_snapshot_contains_counts_but_no_record_content(tmp_path, monkeypatch) -> None:

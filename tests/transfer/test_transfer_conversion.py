@@ -45,15 +45,12 @@ def _open_source_store():
     return MemoryStore(load_config())
 
 
-def _sync_status_json(homes: TransferHomes, capsys) -> dict:
+def _sources_json(homes: TransferHomes, capsys) -> dict:
     from daecore import exit_codes
-    from daecore.cli.commands.sync import cmd_sync
+    from daecore.cli.commands.sources import cmd_sources
 
     with homes.as_destination():
-        rc = cmd_sync(SimpleNamespace(
-            sync_mode='manual', sync_action='status', source_ref=None,
-            json=True, dry_run=False, yes=False,
-        ))
+        rc = cmd_sources(SimpleNamespace(json=True))
     captured = capsys.readouterr()
     assert rc in {exit_codes.OK, exit_codes.DRIFT}, captured.err
     return json.loads(captured.out)
@@ -488,7 +485,7 @@ def test_the_destination_keeps_its_own_native_sources_and_consent(homes, capsys)
     with homes.as_destination():
         ledger = consent_state()
     assert ledger == {}
-    status = _sync_status_json(homes, capsys)
+    status = _sources_json(homes, capsys)
     # Only this machine's own discovered sources are listed, none consented and
     # none carrying old-device history.
     assert all(row['consent'] != 'transferred' for row in status['sources'])

@@ -27,7 +27,7 @@ def test_reports_help_hides_telemetry_instrumentation() -> None:
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert commands == {'stats', 'sources', 'memory', 'audit'}
+    assert commands == {'stats', 'memory', 'audit'}
     for hidden in ('telemetry', 'near-dup-shadow'):
         assert hidden not in commands
     # The retired shapes are gone from parsing entirely.

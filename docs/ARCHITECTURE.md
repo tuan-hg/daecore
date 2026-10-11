@@ -438,9 +438,11 @@ serving       server ─→ enablement, operations (the explicit frozen-read fac
                                         the registered workspaces)
 
 operator      doctor ─→ assurance, assurance_runtime, backup
-                                        (standard reads bounded evidence;
-                                        Deep creates a coherent proof session;
+                                        (full checks share a coherent proof session;
                                         feature probes stay lazy)
+              status ─→ sync, observability (installation and source read models;
+                                        storage observations are dated and
+                                        watching never owns the observed work)
               reconcile                (read-only package-data rule,
                                         fingerprint, and planning authority;
                                         execution stays with update and the
@@ -495,12 +497,13 @@ Placement rules:
   `build_contract.py` and `build_state.py` files). Apply this when the domain is
   introduced or materially changed; mirror the boundary in its tests, and do
   not perform unrelated mechanical moves.
-- New health checks are feature-owned assurance providers. Standard Doctor
-  reads each feature's latest bounded evidence; assurance reports verify the
-  complete ledger and rebuild its projections in memory; Deep Doctor invokes
-  explicit proof providers and adds event semantics, signed checkpoints,
-  Merkle-boundary, and inclusion proof. One `AssuranceIntegrityOwner` owns all
-  three proof depths and is the only component allowed to publish breach
+- New health checks are feature-owned assurance providers. Bounded health
+  observations use each feature's latest evidence; assurance reports verify
+  the complete ledger and rebuild its projections in memory. The unified
+  Doctor runs the full campaign, including explicit proof providers, event
+  semantics, signed checkpoints, Merkle-boundary and inclusion proof. One
+  `AssuranceIntegrityOwner` owns these internal proof depths and is the only
+  component allowed to publish breach
   state. Only a trusted clean checkpoint restore may clear that state, after
   full proof confirms the restored ledger has no active breach projection. New
   CLI adapters live in `cli/commands/`, with concise names such as `update.py`
@@ -545,7 +548,7 @@ modules are plug-ins that only the assurance package loads by name.
 
 ## Universal parser
 
-The parser is fully automatic — there is no `parser =` field for users to configure. At index time, each file is classified by shape and chunked by the appropriate internal handler. Each immutable index generation stores a content-free source report alongside the chunks. `daecore doctor` verifies its aggregate integrity, while `daecore reports sources` shows the stored discovery, admission, and parser disposition for one workspace or path.
+The parser is fully automatic — there is no `parser =` field for users to configure. At index time, each file is classified by shape and chunked by the appropriate internal handler. Each immutable index generation stores a content-free source report alongside the chunks. `daecore doctor` verifies its aggregate integrity, while `daecore sources` shows the stored discovery, admission, and parser disposition for one workspace or path.
 
 The internal detected shapes are:
 
@@ -931,7 +934,8 @@ that may reach a daemon internal, each with the failure it fakes.
 |---|---|
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model preparation, host setup, workspace intake (`absorb`), refresh, and doctor; prove daemon + MCP readiness before the final state |
 | `daecore setup` | Connect or repair Daecore in supported agent hosts (Claude Code, Cursor, Codex CLI, GitHub Copilot CLI); user-scoped continuity rendering plus MCP registration |
-| `daecore sync [--auto \| --off]` / `daecore sync status` / `daecore sync connect SOURCE` / `daecore sync disconnect SOURCE` | Catch up registered corpus sources and consented native-memory mirrors, inspect source state, or control automatic synchronization and later consent |
+| `daecore sync [--auto \| --off]` / `daecore sync connect SOURCE` / `daecore sync disconnect SOURCE` | Catch up registered corpus sources and consented native-memory mirrors, or control automatic synchronization and later consent |
+| `daecore status [-v] [--watch] [--json]` | Read installation state, current usable-memory totals and per-workspace counts; optionally keep watching without owning the observed work |
 | `daecore store import RECEIVE_FILE --listen HOST[:PORT]` | Wait for another installation's memory on an empty destination |
 | `daecore store export RECEIVE_FILE` | Send this installation's memory to the waiting destination |
 | `daecore store backup DIR` | Create an encrypted canonical-state checkpoint at an unoccupied destination |
@@ -941,7 +945,7 @@ that may reach a daemon internal, each with the failure it fakes.
 | `daecore search QUERY [-n N] [-w WORKSPACE \| --all] [--type memory\|corpus] [-v] [--json]` | Search corpus and memory through the daemon's one fused relevance authority |
 | `daecore search --inspect REFERENCE [--include-bodies] [--cursor TOKEN] [--json]` | Expand one exact typed result without rerunning relevance or mutating state |
 | `daecore reports stats [-w WORKSPACE \| --all] [--json]` | Read installation corpus totals, with details for the selected workspace or all workspaces |
-| `daecore reports sources [-w WORKSPACE] [--path PATH \| --all] [--json]` | Verify stored source discovery, admission, and parser decisions |
+| `daecore sources [-w WORKSPACE] [--path PATH \| --all] [--json]` | Show source connections, synchronization policy and stored file decisions; `--all` requires a workspace |
 | `daecore reports memory [--json]` | Read content-free memory, corpus projection, history, relationship, activity, and storage arithmetic |
 | `daecore reports audit` | Read assurance and governance history |
 | `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, the execution profile and its GPU runtime route, schema, ingestion-report integrity, index generation, host wiring, and memory-store state |
@@ -992,9 +996,9 @@ build within the full-path gate above has not yet run.
 - **Source paths.** All declared source paths must resolve inside their registered workspace root. There is no containment override; anything indexed becomes recallable via MCP.
 - **Model identities.** The embedder, reranker, and classifier are fixed by the Daecore release and checksum-bound to immutable manifests. Configuration can choose supported execution posture, never substitute model bytes.
 - **MCP inputs.** Recall queries are capped at 4000 characters; timeline queries at 2000 characters and 32 distinct words. Focus, workspace selectors, dates, and cursors are validated. Retired result-limit and threshold arguments are rejected.
-- **MCP runtime.** Tool execution has a native server-side deadline so hosts without their own timeout do not hang indefinitely. Launcher proxy sessions append open/close/failure records to `mcp_events.jsonl`; `mcp_connections.json` is best-effort active/recent state. Daemon pidfiles and `/health` include a runtime fingerprint derived from the installed package metadata; auto-mode launchers reject stale fingerprints and replace the daemon after same-version reinstalls or side-by-side runtime flips. One-shot `daecore status` reads only bounded owner snapshots and at most one bounded one-second loopback health probe; it never starts the daemon, scans retained event history, waits for another operation, or writes state.
+- **MCP runtime.** Tool execution has a native server-side deadline so hosts without their own timeout do not hang indefinitely. Launcher proxy sessions append open/close/failure records to `mcp_events.jsonl`; `mcp_connections.json` is best-effort active/recent state. Daemon pidfiles and `/health` include a runtime fingerprint derived from the installed package metadata; auto-mode launchers reject stale fingerprints and replace the daemon after same-version reinstalls or side-by-side runtime flips. `daecore status` reads owner snapshots, content-free population counts and at most 256 KiB of recent operation traces, plus at most one one-second loopback health probe. It never starts the daemon or writes product state. Watch polls serially at most once per second and refreshes dated population counts at most once per 30 seconds; unavailable or retained observations are explicit. SQL progress deadlines bound population work, not filesystem or key-provider calls.
 - **Transport authentication.** Every daemon HTTP route except the public health tier and the credential challenge requires a per-request ticket derived from the current run's attach secret, which is published only in the pidfile and never crosses the socket. Before each request the client sends a nonce to `/attach/challenge`; the daemon answers with a keyed digest over that nonce and its current 30-second bucket, which proves it holds the secret without storing anything, and the client then presents `Bearer v1.<client nonce>.<answer>.<authenticator>`. The daemon recomputes the answer for its current or previous bucket and remembers each accepted authenticator until that window closes, so a captured ticket cannot be replayed, an unauthenticated flood of challenges has nothing to evict, and a listener that fails the challenge receives no content at all. One ASGI gate outside the drain gate resolves the credential to a principal and refuses before any request span, drain accounting, or demand exists; the refusal is HTTP 401 with a typed JSON-RPC error on the MCP route so a relay started before the gate forwards a readable reconnect instruction. The stdio relay sends nothing to the default endpoint without a proved secret; an unproven challenge or a typed refusal makes it re-read the pidfile once and retry once with a fresh ticket, so a respawned daemon is picked up without restarting the relay. An operator-explicit endpoint that no local pidfile describes is treated as the operator's decision and receives bare frames, which a gated daemon answers with its typed refusal. Unauthenticated `/health` serves exactly the identity fields (`pid`, `version`, `protocol_version`, `runtime_fingerprint`, `started_at`, `drain.state`); the credential unlocks the rest. The daemon repairs POSIX mode bits on its home, relay directory, and pidfile at boot and reports Windows access-control exposure through Doctor.
-- **Event logs.** Known Daecore log files use `observability.semconv` for event-name registration and lightweight payload validation. Runtime writers reject unknown event names before appending. The event provider supplies bounded persisted evidence to standard Doctor and complete retained-log proof to Deep Doctor.
+- **Event logs.** Known Daecore log files use `observability.semconv` for event-name registration and lightweight payload validation. Runtime writers reject unknown event names before appending. The event provider supplies bounded persisted health evidence and complete retained-log proof for Doctor.
 ## Storage paths
 
 | Path | Purpose | Override |

@@ -97,7 +97,6 @@ def test_sync_parser_defaults_and_removed_flags_are_unparseable():
     assert (bare.sync_mode, bare.sync_action, bare.source_ref) == ('manual', None, None)
     assert parser.parse_args(['sync', '--auto']).sync_mode == 'auto'
     assert parser.parse_args(['sync', '--off']).sync_mode == 'off'
-    assert parser.parse_args(['sync', 'status']).sync_action == 'status'
     assert parser.parse_args(['sync', 'connect', 'codex']).source_ref == 'codex'
     assert parser.parse_args(['sync', 'disconnect', 'codex']).sync_action == 'disconnect'
     assert 'sync' in _build_command_handlers()
@@ -112,7 +111,7 @@ def test_sync_parser_defaults_and_removed_flags_are_unparseable():
 
 def test_sync_validation_rejects_illegal_combinations():
     parser = build_parser()
-    args = parser.parse_args(['sync', 'status', '--auto'])
+    args = parser.parse_args(['sync', 'connect', 'codex', '--auto'])
     with pytest.raises(SystemExit) as exc:
         _validate_sync_args(parser, args)
     assert exc.value.code == exit_codes.USAGE
@@ -456,115 +455,6 @@ def test_unreadable_policy_fails_closed(tmp_path, monkeypatch):
     (home / 'sync-policy.json').write_text('{not json', encoding='utf-8')
     with pytest.raises(SyncPolicyError):
         read_sync_policy()
-
-
-def test_status_is_read_only(tmp_path, monkeypatch):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    with (
-        patch('daecore.workspace.registry.load_registry', return_value=SimpleNamespace(workspaces=())),
-        patch('daecore.memory.consent.consent_state', return_value={}),
-        patch('daecore.sync.discovery.read_native_discovery', return_value=()),
-        patch('daecore.daemon.status.build_snapshot', return_value={'alive': False}),
-        patch('daecore.sync.discovery.persist_native_discovery') as persist,
-        patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
-        patch('daecore.memory.native_import.discover_native_memory_sources') as discover,
-        patch('daecore.cli.commands.retrieval.refresh.cmd_refresh') as refresh,
-    ):
-        rc = cmd_sync(_args(action='status'))
-
-    assert rc == exit_codes.OK
-    persist.assert_not_called()
-    write_policy.assert_not_called()
-    discover.assert_not_called()
-    refresh.assert_not_called()
-    assert not (tmp_path / 'home' / 'sync-policy.json').exists()
-
-
-def test_status_intentionally_off_stays_ok_when_pending_is_unknown(
-    tmp_path, monkeypatch,
-):
-    from daecore.sync.snapshot import SourceSnapshot
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    snapshot = SourceSnapshot(
-        policy=SyncPolicy(automatic=False, source='operator'),
-        policy_readable=True,
-        daemon_alive=False,
-        watcher={'corpus': {'state': 'not_running'}},
-        sources=(),
-        pending_unknown=True,
-        generated_at='2026-08-29T00:00:00+00:00',
-    )
-    with patch('daecore.sync.snapshot.load_source_snapshot', return_value=snapshot):
-        rc = cmd_sync(_args(action='status'))
-    assert rc == exit_codes.OK
-
-
-def test_status_names_native_items_the_daemon_could_not_mirror(tmp_path, monkeypatch, capsys):
-    from daecore.sync.snapshot import SourceSnapshot
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    snapshot = SourceSnapshot(
-        policy=SyncPolicy(automatic=True, source='operator'),
-        policy_readable=True,
-        daemon_alive=True,
-        watcher={'native_memory': {
-            'state': 'active', 'skipped': ['C:/memories/raw_memories.md: passage 3 is too large'],
-            'skipped_count': 4,
-        }},
-        sources=(),
-        pending_unknown=False,
-        generated_at='2026-10-09T00:00:00+00:00',
-    )
-    with patch('daecore.sync.snapshot.load_source_snapshot', return_value=snapshot):
-        rc = cmd_sync(_args(action='status'))
-
-    out = capsys.readouterr().out
-    # A size refusal is a warning: syncing again cannot repair it.
-    assert rc == exit_codes.OK
-    assert 'raw_memories.md: passage 3 is too large' in out
-    assert '3 more not shown' in out
-
-
-@pytest.mark.parametrize(('given_up_count', 'record_unreadable', 'exit_code'), [
-    (0, False, exit_codes.OK), (3, False, exit_codes.DRIFT), (0, True, exit_codes.DRIFT),
-])
-def test_status_names_workspace_admission_and_corpus_files_the_daemon_gave_up_on(
-    tmp_path, monkeypatch, capsys, given_up_count, record_unreadable, exit_code,
-):
-    from daecore.sync.snapshot import SourceRecord, SourceSnapshot
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    workspace = SourceRecord(
-        source_id='ws-test', source_ref='notes', kind='corpus', family='workspace', workspace_id='ws-test',
-        display_attribution='notes', paths=(str(tmp_path),), consent='not_applicable', enabled='enabled',
-        availability='available', lifecycle='current', last_reconciled_at=None, imported_count=None,
-        indexed_count=None, watcher={'state': 'active', 'family': 'corpus'}, repair=None,
-    )
-    snapshot = SourceSnapshot(
-        policy=SyncPolicy(automatic=True, source='operator'),
-        policy_readable=True,
-        daemon_alive=True,
-        watcher={'corpus': {
-            'state': 'active', 'queue_depth': 0, 'inflight': 0, 'dirty_scopes': 0, 'blocked_scopes': 0,
-            'worker_running': True, 'readmission_pending': ['ws-test'], 'readmission_pending_count': 1,
-            'given_up_paths': ['C:/notes/broken.md'] if given_up_count else [], 'given_up_count': given_up_count,
-            'given_up_record_unreadable': record_unreadable,
-        }},
-        sources=(workspace,),
-        pending_unknown=False,
-        generated_at='2026-10-09T00:00:00+00:00',
-    )
-    with patch('daecore.sync.snapshot.load_source_snapshot', return_value=snapshot):
-        rc = cmd_sync(_args(action='status'))
-
-    out = capsys.readouterr().out
-    # Admission again heals itself; a file the daemon gave up on stays stale until it changes.
-    assert rc == exit_code
-    assert '1 workspace(s) being admitted again' in out
-    assert ('C:/notes/broken.md' in out, '2 more not shown' in out) == (bool(given_up_count),) * 2
-    # A record the daemon cannot read may name more such files.
-    assert ('record could not be read' in out) == record_unreadable
 
 
 def test_unknown_source_connect_fails_without_writing(tmp_path, monkeypatch):

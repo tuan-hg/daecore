@@ -760,7 +760,7 @@ def _require_source_consent(record) -> None:
     if not imported_record_is_eligible(record):
         raise StaleEvidenceReference(
             f'reference {record.id!r} belongs to a disconnected native source; '
-            'run `daecore sync status` to inspect its source state'
+            'run `daecore sources` to inspect its source state'
         )
 
 

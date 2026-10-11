@@ -71,7 +71,7 @@ def test_manifest_has_no_stale_entries():
 
 def test_all_operational_surfaces_are_contracted():
     assert machine.CONTRACTED == {
-        'status', 'reports stats', 'reports sources', 'reports memory',
+        'status', 'reports stats', 'sources', 'reports memory',
         'reports telemetry',
         'remember', 'forget', 'memory tier', 'memory reclassify',
         'sync', 'unregister',
@@ -138,7 +138,7 @@ def test_report_json_help_names_versioned_snapshots():
     root = build_parser()
     reports = _subparsers_action(root).choices['reports']
     report_sub = _subparsers_action(reports)
-    for name in ('stats', 'sources', 'memory', 'telemetry'):
+    for name in ('stats', 'memory', 'telemetry'):
         leaf = report_sub.choices[name]
         json_action = next(action for action in leaf._actions if action.dest == 'json')
         assert 'versioned' in json_action.help

@@ -121,7 +121,7 @@ def test_a_finished_attempt_is_not_starting_even_while_its_owner_lives(home, ter
 
 
 def test_starting_observation_reaches_system_status_without_an_endpoint(home):
-    from daecore.status import build_status_snapshot
+    from daecore.status.snapshot import build_status_snapshot
 
     attempt = lifecycle_gate.acquire_lifecycle_lease(lifecycle_gate.LifecycleMode.STARTUP, operation='test startup')
     assert attempt.lease is not None

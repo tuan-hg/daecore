@@ -1051,7 +1051,7 @@ def test_geometry_change_stages_refresh_without_corpus_work():
     assert len(change) == 1
     assert change[0]['staged_refresh'] is True
     assert change[0]['changed_workspaces'] == 0
-    # The staged action is visible as a stamp divergence (sync status /
+    # The staged action is visible as a stamp divergence (sources /
     # doctor compare exactly these groups).
     live = runtime_config_stamp_payload(load_authority_document())
     assert live['geometry_hash'] != boot_stamp['geometry_hash']

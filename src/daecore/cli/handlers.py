@@ -49,6 +49,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'restart': LazyHandler('commands.restart', 'cmd_restart'),
         # Diagnostics
         'status': LazyHandler('commands.status', 'cmd_status'),
+        'sources': LazyHandler('commands.sources', 'cmd_sources'),
         'doctor': LazyHandler('commands.doctor', 'cmd_doctor'),
         # Noun groups
         'memory': _dispatch_group,

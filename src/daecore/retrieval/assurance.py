@@ -31,7 +31,7 @@ def assurance_declarations() -> FeatureDeclarations:
         entrypoint_refs=(
             "cli:absorb",
             "cli:refresh",
-            "cli:reports sources",
+            "cli:sources",
             "cli:reports stats",
             "cli:search",
             "cli:sync",

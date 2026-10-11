@@ -41,7 +41,7 @@ APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
     # Reports
     'reports stats',
     'reports memory',
-    'reports sources',
+    'sources',
     'reports audit',
     # Storage custody
     'store backup',

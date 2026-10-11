@@ -99,7 +99,7 @@ def open_db_readonly(
     allow_wal: bool = False,
     metadata_only: bool = False,
 ) -> sqlite3.Connection:
-    """Open an existing index for evidence-only reads without disk mutation.
+    """Open an existing index for evidence-only reads without database mutation.
 
     Unlike :func:`open_db`, this boundary never creates a parent/database,
     changes journal mode, sets writer pragmas, or opens a write-capable
@@ -111,6 +111,8 @@ def open_db_readonly(
     daemon holds a non-empty WAL almost continuously, so the default answers
     "refused" for the whole time it is up. The connection remains URI
     read-only and ``query_only`` either way.
+    SQLite may materialize an empty WAL and shared-memory coordination file;
+    this never grants a database write or provisions an application authority.
     """
     from daecore.storage.index.key import key_for_open
     from daecore.storage.index.pointer import logical_index_base, resolve_index_path

@@ -11,6 +11,7 @@ from daecore.chunk_identity import canonical_json, sha256_text
 from daecore.storage.index.schema import INGESTION_REPORT_SCHEMA
 
 EntryKind = Literal["admission", "walker", "parser"]
+_ATTENTION_DISPOSITIONS = ("unreadable", "malformed", "unsupported")
 
 
 class IngestionReportIntegrityError(RuntimeError):
@@ -41,6 +42,14 @@ class IngestionReportEntry:
     skipped_records: int = 0
     malformed_records: int = 0
     chunk_count: int | None = None
+
+    @property
+    def needs_attention(self) -> bool:
+        return (self.entry_kind == "admission" and self.flagged) or (
+            self.entry_kind == "parser" and (
+                self.parser_disposition in _ATTENTION_DISPOSITIONS or self.malformed_records > 0
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -160,6 +169,8 @@ def _summary_from_row(row) -> IngestionReportSummary:
 
 
 def _entry_from_row(row) -> IngestionReportEntry:
+    if row['entry_sha256'] != _entry_sha256(row):
+        raise IngestionReportIntegrityError('stored source decision does not match its row digest')
     values = {name: row[name] for name in _ENTRY_COLUMNS}
     values["flagged"] = bool(values["flagged"])
     return IngestionReportEntry(**values)
@@ -928,7 +939,7 @@ def read_ingestion_report_entries(
         clauses.append("source_path = ?")
         params.append(source_path)
     rows = conn.execute(
-        f"SELECT {', '.join(_ENTRY_COLUMNS)} FROM ingestion_report_entries "
+        f"SELECT {', '.join(_ENTRY_COLUMNS)}, entry_sha256 FROM ingestion_report_entries "
         f"WHERE {' AND '.join(clauses)} "
         "ORDER BY entry_kind, source_name, source_path",
         tuple(params),
@@ -949,28 +960,23 @@ def read_ingestion_report_anomalies(
     """
     if limit < 1:
         raise ValueError("ingestion anomaly limit must be positive")
+    dispositions = ", ".join("?" for _ in _ATTENTION_DISPOSITIONS)
     clauses = [
         "((entry_kind = 'parser' AND "
-        "(chunk_count = 0 OR parser_disposition <> 'parsed')) "
+        f"(parser_disposition IN ({dispositions}) OR malformed_records > 0)) "
         "OR (entry_kind = 'admission' AND "
-        "(verdict = 'reject' OR flagged = 1)))"
+        "flagged = 1))"
     ]
-    params: list[object] = []
+    params: list[object] = list(_ATTENTION_DISPOSITIONS)
     if workspace_id is not None:
         clauses.append("workspace_id = ?")
         params.append(workspace_id)
     params.append(limit + 1)
-    columns = ", ".join(_ENTRY_COLUMNS)
+    columns = ", ".join((*_ENTRY_COLUMNS, 'entry_sha256'))
     rows = conn.execute(
-        "WITH anomalies AS ("
-        f"SELECT {columns}, "
-        "ROW_NUMBER() OVER (PARTITION BY entry_kind "
-        "ORDER BY workspace_id, source_name, source_path) AS kind_rank "
-        "FROM ingestion_report_entries "
+        f"SELECT {columns} FROM ingestion_report_entries "
         f"WHERE {' AND '.join(clauses)}"
-        ") "
-        f"SELECT {columns} FROM anomalies "
-        "ORDER BY kind_rank, workspace_id, entry_kind, source_name, source_path "
+        " ORDER BY workspace_id, entry_kind, source_name, source_path "
         "LIMIT ?",
         tuple(params),
     ).fetchall()

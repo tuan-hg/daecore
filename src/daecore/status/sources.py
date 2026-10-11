@@ -1,0 +1,149 @@
+"""Combined connection and stored file-decision observations."""
+from __future__ import annotations
+
+import time
+from dataclasses import asdict, replace
+from pathlib import Path
+
+from daecore.sync.snapshot import load_source_snapshot
+
+SOURCES_SCHEMA_VERSION = 2
+ATTENTION_LIMIT = 50
+
+
+class SourceSelectionError(ValueError):
+    """The requested source scope cannot be identified without guessing."""
+
+
+def _selection(workspace, source_path, include_all, cwd):
+    from daecore.filesystem_walk import logical_relative_path, resolved_logical_path
+    from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import resolve_selector
+
+    if include_all and not workspace:
+        raise SourceSelectionError('--all requires -w WORKSPACE')
+    if include_all and source_path is not None:
+        raise SourceSelectionError('--all and --path cannot be combined')
+    if workspace is None and source_path is None:
+        return None, None
+    registry = load_registry()
+    if workspace:
+        entry = resolve_selector(registry, workspace)
+    else:
+        here = resolved_logical_path(cwd or Path.cwd())
+        entry = registry.workspace_for_path(here)
+    if entry is None:
+        raise SourceSelectionError('outside a registered workspace; use -w WORKSPACE with --path')
+    if source_path is None:
+        return entry, None
+    root = Path(entry.root_path)
+    path = Path(source_path)
+    if not path.is_absolute():
+        path = (root if workspace else here) / path
+    try:
+        relative = logical_relative_path(path, root)
+    except (OSError, ValueError) as exc:
+        raise SourceSelectionError('--path must be inside the selected workspace') from exc
+    if relative == '.':
+        raise SourceSelectionError('--path must name a file inside the selected workspace')
+    return entry, relative
+
+
+def _decisions(rows, *, source_path, include_all):
+    from daecore.storage.index import connections, ingestion_reports
+    from daecore.storage.index.generations import capture_generation_snapshot, observed_index_base
+
+    corpus = [row for row in rows if row['kind'] == 'corpus']
+    if not corpus:
+        return
+    conn = None
+    try:
+        snapshot = capture_generation_snapshot(observed_index_base())
+        conn = connections.open_db_readonly(snapshot.path, allow_wal=True, metadata_only=True)
+        deadline = time.monotonic() + 2.0
+        conn.execute('PRAGMA busy_timeout=100')
+        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        conn.execute('BEGIN')
+        for row in corpus:
+            try:
+                workspace_id = row['workspace_id']
+                summary = ingestion_reports.verify_ingestion_report_summary(conn, workspace_id)
+                if source_path is not None or include_all:
+                    entries = ingestion_reports.read_ingestion_report_entries(
+                        conn, workspace_id=workspace_id, source_path=source_path,
+                    )
+                    if source_path is not None and not entries:
+                        raise SourceSelectionError(f'no stored decision exists for {source_path!r}')
+                    truncated = False
+                else:
+                    entries, truncated = ingestion_reports.read_ingestion_report_anomalies(
+                        conn, workspace_id=workspace_id, limit=ATTENTION_LIMIT,
+                    )
+                row['decisions'] = {
+                    'generation': snapshot.generation,
+                    'verification': 'header',
+                    'summary': asdict(summary),
+                    'entries': [{**asdict(entry), 'needs_attention': entry.needs_attention}
+                                for entry in entries],
+                    'entries_truncated': truncated,
+                    'entry_scope': 'path' if source_path is not None else 'all' if include_all else 'attention',
+                }
+                row['indexed_count'] = summary.emitted_chunks
+                row['last_reconciled_at'] = summary.finalized_at
+                if not summary.enumeration_complete:
+                    row['decisions_error'] = summary.enumeration_error or 'file enumeration was incomplete'
+            except Exception as exc:  # noqa: BLE001 - another workspace may still be readable
+                row['decisions_error'] = str(exc)
+    except Exception as exc:  # noqa: BLE001 - source connections survive an unavailable index
+        for row in corpus:
+            row['decisions_error'] = str(exc)
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def build_sources_snapshot(*, workspace=None, source_path=None, include_all=False, cwd=None) -> dict:
+    """Observe independently owned sections; never repair or scan a source."""
+    entry, relative = _selection(workspace, source_path, include_all, cwd)
+    snapshot = load_source_snapshot()
+    snapshot = replace(snapshot, sources=tuple(
+        record for record in snapshot.sources
+        if (entry is None or record.workspace_id == entry.workspace_id)
+        and (source_path is None and not include_all or record.kind == 'corpus')
+    ))
+    rows = [record.as_dict() for record in snapshot.sources]
+    if entry is not None and not any(
+        row['source_id'] == entry.workspace_id and row['paths'] == (entry.root_path,)
+        for row in rows
+    ):
+        raise RuntimeError('workspace registration changed or is unreadable; retry sources')
+    for row in rows:
+        row['decisions'] = None
+        row['decisions_error'] = None
+    _decisions(rows, source_path=relative, include_all=include_all)
+    sections = {name: {'complete': error is None, 'error': error}
+                for name, error in snapshot.sections.items()}
+    if snapshot.error and not any(not section['complete'] for section in sections.values()):
+        sections['connections'] = {'complete': False, 'error': snapshot.error}
+    decision_errors = [row['decisions_error'] for row in rows if row['decisions_error']]
+    sections['file_decisions'] = {'complete': not decision_errors,
+                                 'error': '; '.join(dict.fromkeys(decision_errors)) or None}
+    complete = all(section['complete'] for section in sections.values())
+    return {
+        'scope': {'workspace_id': entry.workspace_id if entry else None, 'path': relative,
+                  'all_files': include_all},
+        'generated_at': snapshot.generated_at,
+        'complete': complete,
+        'sections': sections,
+        'policy': {'automatic': snapshot.policy.automatic if snapshot.policy_readable else None,
+                   'source': snapshot.policy.source},
+        'daemon_alive': snapshot.daemon_alive,
+        'watcher': snapshot.watcher,
+        'watcher_scope': 'installation',
+        'pending_unknown': snapshot.pending_unknown,
+        'needs_action': snapshot.needs_action or any(
+            item['needs_attention'] for row in rows if row['decisions']
+            for item in row['decisions']['entries']
+        ),
+        'sources': rows,
+    }

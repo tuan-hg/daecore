@@ -163,7 +163,7 @@ def _parse_policy_bytes(raw: bytes, *, path: Path) -> SyncPolicy:
         payload = json.loads(raw.decode('utf-8'))
         if not isinstance(payload, dict):
             raise TypeError('policy must be an object')
-        if payload.get('schema_version') != SYNC_POLICY_SCHEMA_VERSION:
+        if type(payload.get('schema_version')) is not int or payload['schema_version'] != SYNC_POLICY_SCHEMA_VERSION:
             raise ValueError('unsupported schema version')
         automatic = payload['automatic']
         if type(automatic) is not bool:
@@ -174,9 +174,8 @@ def _parse_policy_bytes(raw: bytes, *, path: Path) -> SyncPolicy:
     except (
         KeyError,
         TypeError,
-        UnicodeDecodeError,
         ValueError,
-        json.JSONDecodeError,
+        RecursionError,
     ) as exc:
         raise SyncPolicyError(
             f'automatic-sync policy is unreadable at {path}: {exc}'

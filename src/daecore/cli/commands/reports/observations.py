@@ -7,12 +7,10 @@ from daecore import exit_codes, term
 from daecore.cli import machine
 from daecore.reports.snapshots import (
     MEMORY_REPORT_SCHEMA_VERSION,
-    SOURCES_REPORT_SCHEMA_VERSION,
     STATS_REPORT_SCHEMA_VERSION,
     TELEMETRY_REPORT_SCHEMA_VERSION,
     ReportError,
     build_memory_snapshot,
-    build_sources_snapshot,
     build_stats_snapshot,
     build_telemetry_snapshot,
 )
@@ -109,75 +107,6 @@ def cmd_stats(args) -> int:
             stream=sys.stdout,
         )
     term.summary('corpus stats ready', stream=sys.stdout)
-    return exit_codes.OK
-
-
-def cmd_sources(args) -> int:
-    """Report one workspace's stored source admission decisions."""
-    machine_mode = bool(getattr(args, 'json', False))
-    try:
-        from daecore.config import load_config
-        from daecore.workspace.scope import display_label
-
-        config = load_config()
-        registry, entries, _scope = _workspace_selection(args, allow_all=False)
-        entry = entries[0]
-        payload = build_sources_snapshot(
-            config.index_path,
-            workspace_id=entry.workspace_id,
-            workspace_label=display_label(entry, registry),
-            source_path=getattr(args, 'path', None),
-            include_all=bool(getattr(args, 'all', False)),
-        )
-    except Exception as exc:  # noqa: BLE001 - one closed report envelope
-        return _report_failure(
-            'source report unavailable',
-            exc,
-            machine_mode=machine_mode,
-            schema_version=SOURCES_REPORT_SCHEMA_VERSION,
-        )
-    if machine_mode:
-        machine.emit_success(payload, schema_version=SOURCES_REPORT_SCHEMA_VERSION)
-        return exit_codes.OK
-
-    term.header(
-        'Source decisions',
-        str(payload['workspace']),
-        stream=sys.stdout,
-    )
-    for summary in payload['summaries']:
-        term.panel(
-            'admission',
-            [
-                ('candidates', str(summary['admission_candidates'])),
-                ('admitted files', str(summary['admitted_files'])),
-                ('rejected files', str(summary['rejected_files'])),
-                ('flagged files', str(summary['flagged_files'])),
-                ('parser files', str(summary['parser_files'])),
-                ('zero-chunk files', str(summary['zero_chunk_files'])),
-                ('emitted chunks', str(summary['emitted_chunks'])),
-            ],
-            stream=sys.stdout,
-        )
-    for entry in payload['entries']:
-        detail = (
-            f"{entry.get('stage') or entry.get('parser_disposition') or '-'}: "
-            f"{entry['reason']}"
-        )
-        term.step(
-            'warn' if payload['entry_scope'] == 'attention' else 'info',
-            f"{entry['entry_kind']} {entry['source_path']}",
-            detail=detail,
-            stream=sys.stdout,
-        )
-    if payload['entries_truncated']:
-        term.step(
-            'info',
-            'more source decisions available',
-            detail=f"showing {payload['entry_limit']}; use --all or --path",
-            stream=sys.stdout,
-        )
-    term.summary('source decisions verified', stream=sys.stdout)
     return exit_codes.OK
 
 
@@ -308,4 +237,4 @@ def cmd_telemetry(args) -> int:
     return exit_codes.OK
 
 
-__all__ = ['cmd_memory', 'cmd_sources', 'cmd_stats', 'cmd_telemetry']
+__all__ = ['cmd_memory', 'cmd_stats', 'cmd_telemetry']

@@ -59,6 +59,7 @@ from tests.architecture import _census
 
 # Package -> the modules code outside it may import.
 PUBLIC_MODULES = {
+    'daecore.status': frozenset({'daecore.status', 'daecore.status.snapshot', 'daecore.status.sources', 'daecore.status.watch'}),
     'daecore.config': frozenset({'daecore.config'}),
     'daecore.daemon': frozenset({
         'daecore.daemon',
@@ -286,6 +287,9 @@ TEST_IMPORTERS = ('tests/', 'eval/')
 # Internal module -> the implementation tests that may reach it, each with the hardware or failure it fakes.
 # Nothing else reaches these modules, and a test that no longer does leaves the list.
 FAULT_TEST_INTERNALS = {
+    'daecore.status.inventory': {
+        'tests/status/test_inventory.py': 'Advance refresh time and damage local authorities to prove dated cache recovery.',
+    },
     'daecore.inference.assurance_provider': {
         'tests/inference/test_placement_policy.py':
             'model inventory and accelerated proof assembly with unavailable hardware',

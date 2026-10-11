@@ -3,17 +3,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 STATS_REPORT_SCHEMA_VERSION = 1
-SOURCES_REPORT_SCHEMA_VERSION = 1
 MEMORY_REPORT_SCHEMA_VERSION = 1
 TELEMETRY_REPORT_SCHEMA_VERSION = 1
-
-_SOURCE_ATTENTION_LIMIT = 50
 
 
 class ReportError(RuntimeError):
@@ -22,26 +18,6 @@ class ReportError(RuntimeError):
     def __init__(self, message: str, *, code: str = 'report_unavailable') -> None:
         super().__init__(message)
         self.code = code
-
-
-def _report_source_path(value: str) -> str:
-    """Return one canonical repository-relative stored source path."""
-    text = str(value).strip().replace('\\', '/')
-    posix = PurePosixPath(text)
-    windows = PureWindowsPath(text)
-    if (
-        not text
-        or text == '.'
-        or posix.is_absolute()
-        or windows.is_absolute()
-        or bool(windows.drive)
-        or '..' in posix.parts
-    ):
-        raise ReportError(
-            'source path must be a repository-relative path without `..`',
-            code='source_path_invalid',
-        )
-    return posix.as_posix()
 
 
 @contextmanager
@@ -195,80 +171,6 @@ def build_stats_snapshot(
                 item for item in workspaces
                 if scope == 'all' or item['workspace_id'] == workspace_ids[0]
             ],
-        }
-
-
-def build_sources_snapshot(
-    index_path: str | Path,
-    *,
-    workspace_id: str,
-    workspace_label: str,
-    source_path: str | None = None,
-    include_all: bool = False,
-) -> dict[str, Any]:
-    """Verify one workspace's stored discovery, admission, and parser decisions."""
-    if not workspace_id:
-        raise ValueError('workspace_id is required')
-    if source_path is not None and include_all:
-        raise ValueError('source_path and include_all are mutually exclusive')
-    source_path = _report_source_path(source_path) if source_path is not None else None
-    from daecore.storage.index import ingestion_reports
-
-    with _generation_connection(index_path) as (snapshot, connection):
-        try:
-            summaries = ingestion_reports.read_ingestion_report_summaries(
-                connection,
-                workspace_id=workspace_id,
-                verify=True,
-            )
-        except Exception as exc:
-            raise ReportError(
-                f'source decisions for {workspace_label!r} could not be verified: {exc}',
-                code='sources_unreadable',
-            ) from exc
-        if not summaries:
-            raise ReportError(
-                f'workspace {workspace_label!r} has no stored source decisions',
-                code='sources_missing',
-            )
-        if source_path is not None:
-            entries = ingestion_reports.read_ingestion_report_entries(
-                connection,
-                workspace_id=workspace_id,
-                source_path=source_path,
-            )
-            if not entries:
-                raise ReportError(
-                    f'no stored source decision exists for {source_path!r}',
-                    code='source_not_recorded',
-                )
-            entry_scope = 'path'
-            truncated = False
-        elif include_all:
-            entries = ingestion_reports.read_ingestion_report_entries(
-                connection,
-                workspace_id=workspace_id,
-            )
-            entry_scope = 'all'
-            truncated = False
-        else:
-            entries, truncated = ingestion_reports.read_ingestion_report_anomalies(
-                connection,
-                workspace_id=workspace_id,
-                limit=_SOURCE_ATTENTION_LIMIT,
-            )
-            entry_scope = 'attention'
-        return {
-            'workspace_id': workspace_id,
-            'workspace': workspace_label,
-            'generation': snapshot.generation,
-            'entry_scope': entry_scope,
-            'entry_limit': (
-                _SOURCE_ATTENTION_LIMIT if entry_scope == 'attention' else None
-            ),
-            'entries_truncated': bool(truncated),
-            'summaries': [asdict(summary) for summary in summaries],
-            'entries': [asdict(entry) for entry in entries],
         }
 
 

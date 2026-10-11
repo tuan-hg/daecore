@@ -206,33 +206,6 @@ def _wire_reports(reports_sub):
         reports_func=lazy('commands.reports.assurance', 'cmd_monitoring'),
         _skip_autonomous_housekeeping=True,
     )
-    sources_p = reports_sub.add_parser(
-        'sources',
-        help='Show one workspace\'s stored discovery and admission decisions',
-    )
-    sources_p.add_argument(
-        '-w', '--workspace',
-        help='Workspace name or NAME@SUFFIX (default: workspace containing cwd)',
-    )
-    sources_detail = sources_p.add_mutually_exclusive_group()
-    sources_detail.add_argument(
-        '--path',
-        help='Show evidence for one exact repository-relative path',
-    )
-    sources_detail.add_argument(
-        '--all',
-        action='store_true',
-        help='Show all stored file evidence; the default is a bounded attention list',
-    )
-    sources_p.add_argument(
-        '--json',
-        action='store_true',
-        help='Emit a versioned machine-readable source snapshot',
-    )
-    sources_p.set_defaults(
-        reports_func=lazy('commands.reports.observations', 'cmd_sources'),
-        _skip_autonomous_housekeeping=True,
-    )
     memory_p = reports_sub.add_parser(
         'memory',
         help='Show content-free memory, history, relationship, and activity totals',

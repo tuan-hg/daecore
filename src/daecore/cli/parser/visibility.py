@@ -65,6 +65,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'restart': VisibilityClass.DEV_ONLY,
     # Diagnostics
     'status': VisibilityClass.OPERATOR,
+    'sources': VisibilityClass.OPERATOR,
     'doctor': VisibilityClass.OPERATOR,
     # Noun groups
     'memory': VisibilityClass.OPERATOR,
@@ -100,7 +101,6 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 
 _REPORTS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'stats': VisibilityClass.OPERATOR,
-    'sources': VisibilityClass.OPERATOR,
     'memory': VisibilityClass.OPERATOR,
     'audit': VisibilityClass.OPERATOR,
     # Assurance and retrieval instrumentation remain callable for internal

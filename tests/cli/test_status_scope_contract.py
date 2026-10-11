@@ -8,8 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.status import build_status_snapshot
-from daecore.storage.index.pointer import GenerationSchemaError
+from daecore.status.snapshot import build_status_snapshot
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
 
@@ -37,10 +36,6 @@ def _bound_owners(monkeypatch) -> None:
                 "action": None,
             },
         },
-    )
-    monkeypatch.setattr(
-        "daecore.storage.index.generations.served_generation_state",
-        lambda _base: (None, None),
     )
     monkeypatch.setattr(
         "daecore.retrieval.resource_posture.read_daemon_residency_skip",
@@ -181,13 +176,11 @@ def test_status_surfaces_daemon_and_index_observation_failures(
             },
         },
     )
-    def unreadable_generation(_base):
-        raise GenerationSchemaError("unsupported generation schema")
+    from daecore.storage.index.pointer import pointer_path
 
-    monkeypatch.setattr(
-        "daecore.storage.index.generations.served_generation_state",
-        unreadable_generation,
-    )
+    pointer = pointer_path(tmp_path / 'home' / 'index.db')
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_text('{"schema":999}', encoding='utf-8')
 
     snapshot = build_status_snapshot(requested_root=tmp_path)
 

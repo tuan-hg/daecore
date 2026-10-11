@@ -1,7 +1,7 @@
 """Persisted native-memory discovery evidence.
 
 Installation, daemon startup, watchers, and explicit catch-up may refresh
-this file. ``sync status`` may only read it. A missing file is empty
+this file. ``sources`` may only read it. A missing file is empty
 evidence, not a live scan.
 """
 from __future__ import annotations
@@ -67,7 +67,7 @@ def read_native_discovery_state() -> NativeDiscoveryState:
         raw = path.read_text(encoding='utf-8')
     except FileNotFoundError:
         return NativeDiscoveryState((), None)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise NativeDiscoveryError(
             f'native discovery is unreadable at {path}: '
             f'{type(exc).__name__}: {exc}'
@@ -98,7 +98,7 @@ def read_native_discovery_state() -> NativeDiscoveryState:
         if len({row.source_id for row in parsed}) != len(parsed):
             raise ValueError('sources contain duplicate source identities')
         return NativeDiscoveryState(parsed, last_complete_scan_at)
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
         raise NativeDiscoveryError(
             f'native discovery is unreadable at {path}: {exc}'
         ) from exc

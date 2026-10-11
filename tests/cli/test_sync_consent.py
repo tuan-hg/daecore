@@ -578,7 +578,7 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
         source_ref=mint_workspace_source_ref('new-name', workspace_id),
         display_name='new-name',
         root_path=str(tmp_path / 'workspace'),
-        disabled=False,
+        disabled=False, availability="available",
     )
     monkeypatch.setattr(
         'daecore.workspace.registry.load_registry',

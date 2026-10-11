@@ -1,0 +1,397 @@
+"""The public sources path over real registry and encrypted report producers."""
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from dataclasses import replace
+
+import pytest
+
+from daecore.cli.entry import main
+from daecore.status.sources import SourceSelectionError, build_sources_snapshot
+from daecore.storage.index import chunk_projection, connections, ingestion_reports
+from daecore.storage.index.ingestion_reports import IngestionReportEntry
+from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+
+@pytest.fixture
+def source_home(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    home.mkdir()
+    root = tmp_path / 'workspace'
+    (root / 'docs').mkdir(parents=True)
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    register_workspace(WorkspaceEntry(workspace_id='ws-alpha', display_name='Alpha', root_path=str(root)))
+    # The default source view reads persisted availability; it must never
+    # walk or probe these source directories to invent freshness.
+    index = home / 'index.db'
+    conn = connections.open_db(index)
+    try:
+        chunk_projection.init_schema(conn, embed_dim=3)
+        ingestion_reports.begin_ingestion_report(
+            conn, workspace_id='ws-alpha', admission_snapshot_sha256=None,
+            ignore_sha256=None, source_manifest_sha256='a' * 64,
+            enumeration_complete=True, enumeration_error=None,
+            directories_seen=1, files_seen=3, prototype_fingerprint=None, embedder_fingerprint='model',
+        )
+        parser = IngestionReportEntry(
+            workspace_id='ws-alpha', entry_kind='parser', source_name='docs', source_path='README.md',
+            reason='chunks_emitted', origin='declared', parser_name='markdown',
+            parser_disposition='parsed', input_content_sha256='b' * 64, chunk_count=1,
+        )
+        rows = []
+        for path in ('README.md', 'docs/README.md'):
+            rows.extend([
+                IngestionReportEntry(workspace_id='ws-alpha', entry_kind='admission', source_name='docs',
+                                     source_path=path, reason='declared source', origin='declared',
+                                     verdict='admit', stage='declared', input_content_sha256='b' * 64),
+                replace(parser, source_path=path),
+            ])
+        rows.append(IngestionReportEntry(workspace_id='ws-alpha', entry_kind='walker', source_name='',
+                                         source_path='ignored.log', reason='ignore rule', stage='walker'))
+        ingestion_reports.upsert_ingestion_entries(conn, rows)
+        ingestion_reports.finalize_ingestion_report(conn, 'ws-alpha')
+        conn.commit()
+    finally:
+        conn.close()
+    return home, root
+
+
+def test_path_rules_use_cwd_or_explicit_root_without_requiring_file_existence(source_home):
+    _, root = source_home
+    local = build_sources_snapshot(source_path='README.md', cwd=root / 'docs')
+    explicit = build_sources_snapshot(workspace='Alpha', source_path='README.md', cwd=root / 'docs')
+    absolute = build_sources_snapshot(workspace='Alpha', source_path=str(root / 'docs/README.md'))
+    assert local['scope']['path'] == absolute['scope']['path'] == 'docs/README.md'
+    assert explicit['scope']['path'] == 'README.md'
+    for result in (local, explicit, absolute):
+        assert result['complete']
+        decisions = result['sources'][0]['decisions']
+        assert {row['source_path'] for row in decisions['entries']} == {result['scope']['path']}
+        assert len(decisions['entries']) == 2
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'workspace': 'Alpha', 'source_path': '../escape.md'},
+    {'source_path': 'README.md'},
+    {'include_all': True},
+])
+def test_invalid_selection_never_opens_the_index(source_home, tmp_path, kwargs, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail('invalid scope reached the encrypted index')
+
+    monkeypatch.setattr(connections, 'open_db_readonly', forbidden)
+    with pytest.raises((SourceSelectionError, ValueError)):
+        build_sources_snapshot(cwd=tmp_path, **kwargs)
+
+
+def test_ambiguous_workspace_is_not_chosen_by_name(source_home, tmp_path):
+    register_workspace(WorkspaceEntry(workspace_id='ws-other', display_name='Alpha', root_path=str(tmp_path / 'other')))
+    with pytest.raises(ValueError, match='matches 2 workspaces'):
+        build_sources_snapshot(workspace='Alpha')
+
+
+def test_workspace_move_between_selection_and_observation_refuses_old_path(source_home, monkeypatch, tmp_path):
+    from daecore.sync.snapshot import load_source_snapshot
+
+    def moved():
+        register_workspace(WorkspaceEntry(workspace_id='ws-alpha', display_name='Alpha',
+                                          root_path=str(tmp_path / 'moved')))
+        return load_source_snapshot()
+
+    monkeypatch.setattr('daecore.status.sources.load_source_snapshot', moved)
+    with pytest.raises(RuntimeError, match='registration changed'):
+        build_sources_snapshot(workspace='Alpha', source_path='README.md')
+
+
+def test_default_exclusions_are_quiet_and_complete_listing_keeps_their_evidence(source_home):
+    _, root = source_home
+    overview = build_sources_snapshot(cwd=root)
+    assert overview['scope']['workspace_id'] is None
+    assert overview['sources'][0]['decisions']['entries'] == []
+    complete = build_sources_snapshot(workspace='Alpha', include_all=True)
+    assert not complete['needs_action']
+    assert not any(row['needs_attention'] for row in complete['sources'][0]['decisions']['entries'])
+    assert len(complete['sources'][0]['decisions']['entries']) == 5
+    assert next(row for row in complete['sources'][0]['decisions']['entries']
+                if row['source_path'] == 'ignored.log')['reason'] == 'ignore rule'
+
+
+def test_human_sources_preserves_the_saved_sync_policy(source_home, capsys):
+    from daecore.cli.commands.sources import render_sources
+
+    payload = build_sources_snapshot()
+    for automatic, expected in ((True, 'on'), (False, 'off'), (None, 'unavailable')):
+        payload['policy']['automatic'] = automatic
+        render_sources(payload)
+        output = capsys.readouterr().out
+        assert any('Automatic sync' in line and expected in line for line in output.splitlines())
+
+
+def test_scoped_unreadable_registry_is_a_failure_not_bad_user_input(source_home, capsys):
+    from argparse import Namespace
+
+    from daecore.cli.commands.sources import cmd_sources
+    from daecore.workspace.registry import registry_path
+
+    registry_path().write_text('{broken', encoding='utf-8')
+    assert cmd_sources(Namespace(workspace='Alpha', json=True)) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['ok'] is False
+    assert payload.get('code') != 'source_selection'
+
+
+@pytest.mark.parametrize('section', ['policy', 'consent', 'discovery'])
+@pytest.mark.parametrize('payload', [
+    b'\xff', b'[' * 12000 + b']' * 12000, b'{"schema_version":true,"automatic":true}',
+], ids=['encoding', 'nesting', 'boolean_schema'])
+def test_corrupt_source_authorities_keep_independent_evidence_and_recover(source_home, section, payload):
+    from daecore.daemon.sync_policy import sync_policy_path
+    from daecore.memory.consent import consent_path
+    from daecore.sync.discovery import discovery_path
+
+    path = {'policy': sync_policy_path, 'consent': consent_path, 'discovery': discovery_path}[section]()
+    path.write_bytes(payload)
+    broken = build_sources_snapshot()
+    assert broken['complete'] is False and broken['sections'][section]['complete'] is False
+    assert broken['sections']['workspaces']['complete']
+    assert broken['sources'][0]['decisions']['summary']['parser_files'] == 2
+    path.unlink()
+    assert build_sources_snapshot()['complete']
+
+
+def test_invalid_consent_lifecycle_stays_within_the_consent_error_boundary(source_home):
+    from daecore.memory.consent import (
+        CONSENT_SCHEMA_VERSION,
+        NativeConsentError,
+        consent_path,
+        consent_state,
+    )
+    from tests._helpers.records import source_id_fixture
+
+    root = str(source_home[1])
+    entry = {
+        'consent_key': 'imported:codex', 'source_id': source_id_fixture(), 'source_ref': 'codex',
+        'kind': 'codex', 'enabled': True, 'lifecycle': [], 'workspace_id': None,
+        'source_paths': [root], 'source_segments': {root: ''},
+        'consented_at': '2026-10-11T00:00:00Z', 'updated_at': '2026-10-11T00:00:00Z',
+    }
+    consent_path().write_text(json.dumps({'schema_version': CONSENT_SCHEMA_VERSION, 'sources': [entry]}), encoding='utf-8')
+    with pytest.raises(NativeConsentError, match='invalid lifecycle'):
+        consent_state()
+    result = build_sources_snapshot()
+    assert not result['complete'] and result['sections']['workspaces']['complete']
+
+
+def test_selected_sources_do_not_inherit_another_workspaces_fault(source_home):
+    register_workspace(WorkspaceEntry(workspace_id='ws-beta', display_name='Beta',
+                               root_path=str(source_home[1].parent / 'other'), availability='missing'))
+    healthy = build_sources_snapshot(workspace='Alpha')
+    failed = build_sources_snapshot(workspace='Beta')
+    assert healthy['complete'] and not healthy['needs_action']
+    assert failed['needs_action']
+    assert {row['source_id'] for row in healthy['sources']} == {'ws-alpha'}
+    assert healthy['watcher_scope'] == 'installation'
+
+
+def test_explicit_workspace_does_not_resolve_an_irrelevant_cwd(source_home, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail('an explicit workspace overview must not resolve cwd')
+
+    monkeypatch.setattr('daecore.filesystem_walk.resolved_logical_path', forbidden)
+    assert build_sources_snapshot(workspace='Alpha')['complete']
+
+
+def test_attention_is_bounded_and_full_listing_keeps_every_decision(source_home):
+    home, _ = source_home
+    conn = connections.open_db(home / 'index.db')
+    try:
+        entries = [IngestionReportEntry(
+            workspace_id='ws-alpha', entry_kind='admission', source_name='docs',
+            source_path=f'flagged-{n:02d}.md', origin='discovered', verdict='admit',
+            stage='classifier', reason='uncertain', flagged=True, input_content_sha256='c' * 64,
+        ) for n in range(55)]
+        ingestion_reports.upsert_ingestion_entries(conn, entries)
+        ingestion_reports.finalize_ingestion_report(conn, 'ws-alpha')
+        conn.commit()
+    finally:
+        conn.close()
+    overview = build_sources_snapshot(workspace='Alpha')
+    decisions = overview['sources'][0]['decisions']
+    assert overview['needs_action'] and decisions['entries_truncated']
+    assert len(decisions['entries']) == 50
+    all_decisions = build_sources_snapshot(workspace='Alpha', include_all=True)['sources'][0]['decisions']
+    assert not all_decisions['entries_truncated'] and len(all_decisions['entries']) == 60
+
+
+@pytest.mark.parametrize('kind', ['flagged', 'unreadable', 'malformed', 'unsupported', 'malformed_records', 'empty'])
+def test_file_attention_survives_listing_mode_and_clears_after_repair(source_home, capsys, kind):
+    from argparse import Namespace
+
+    from daecore.cli.commands.sources import cmd_sources
+
+    fields = {'workspace_id': 'ws-alpha', 'source_name': 'docs', 'source_path': 'sample.md',
+              'origin': 'declared', 'input_content_sha256': 'c' * 64}
+    admission = IngestionReportEntry(**fields, entry_kind='admission', verdict='admit',
+                                     stage='declared', reason='declared source', flagged=kind == 'flagged')
+    parser = IngestionReportEntry(**fields, entry_kind='parser', parser_name='markdown', reason=kind,
+                                  parser_disposition=kind if kind in {'unreadable', 'malformed', 'unsupported', 'empty'} else 'parsed',
+                                  malformed_records=int(kind == 'malformed_records'), chunk_count=0)
+    conn = connections.open_db(source_home[0] / 'index.db')
+    try:
+        ingestion_reports.upsert_ingestion_entries(conn, [admission, parser])
+        ingestion_reports.finalize_ingestion_report(conn, 'ws-alpha')
+        conn.commit()
+    finally:
+        conn.close()
+    expected = 0 if kind == 'empty' else 3
+    for extra in ({}, {'all': True}, {'path': 'sample.md'}):
+        assert cmd_sources(Namespace(workspace='Alpha', json=True, **extra)) == expected
+        payload = json.loads(capsys.readouterr().out)
+        assert payload['complete'] and payload['needs_action'] is (expected == 3)
+        entries = payload['sources'][0]['decisions']['entries']
+        assert any(item['needs_attention'] for item in entries) is (expected == 3)
+        assert cmd_sources(Namespace(workspace='Alpha', **extra)) == expected
+        output = capsys.readouterr().out
+        if expected == 3:
+            assert any('sample.md' in line and ('▲' in line or '!' in line) for line in output.splitlines())
+        else:
+            assert 'needs attention' not in output
+    # A scoped healthy file stays healthy even when another file needs action.
+    assert cmd_sources(Namespace(workspace='Alpha', path='README.md', json=True)) == 0
+    capsys.readouterr()
+    conn = connections.open_db(source_home[0] / 'index.db')
+    try:
+        ingestion_reports.upsert_ingestion_entries(conn, [
+            replace(admission, flagged=False),
+            replace(parser, parser_disposition='parsed', malformed_records=0, chunk_count=1),
+        ])
+        ingestion_reports.finalize_ingestion_report(conn, 'ws-alpha')
+        conn.commit()
+    finally:
+        conn.close()
+    assert cmd_sources(Namespace(workspace='Alpha', all=True, json=True)) == 0
+    assert not json.loads(capsys.readouterr().out)['needs_action']
+
+
+@pytest.mark.parametrize('encoding', ['ascii', 'utf-8'])
+def test_sources_decorations_follow_stream_encoding(source_home, monkeypatch, encoding):
+    import io
+
+    from daecore.cli.commands.sources import render_sources
+
+    payload = build_sources_snapshot(workspace='Alpha', include_all=True)
+    payload['watcher'] = {'corpus': {'state': 'active', 'queue_depth': 2, 'inflight': 1}}
+    with io.BytesIO() as buffer, io.TextIOWrapper(buffer, encoding=encoding, errors='strict') as stream:
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, 'stdout', stream)
+            render_sources(payload, verbose=True)
+        stream.flush()
+        output = buffer.getvalue().decode(encoding)
+    assert 'Sources' in output and 'README.md' in output
+    assert ('2 queued · 1 in flight' if encoding == 'utf-8' else '2 queued - 1 in flight') in output
+
+
+@pytest.mark.parametrize('argv', [['sync', 'status'], ['reports', 'sources']])
+def test_retired_source_routes_refuse_before_work(monkeypatch, argv):
+    monkeypatch.setattr(sys, 'argv', ['daecore', *argv])
+    monkeypatch.setattr('daecore.cli.handlers.LazyHandler.__call__',
+                        lambda *args: pytest.fail('retired route reached a handler'))
+    with pytest.raises(SystemExit) as result:
+        main()
+    assert result.value.code == 2
+
+
+def test_unreadable_consent_keeps_workspace_evidence_and_returns_partial(source_home, monkeypatch, capsys):
+    from daecore.memory.consent import consent_path
+
+    home, _ = source_home
+    consent_path().write_text('{broken', encoding='utf-8')
+    before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+              for path in home.rglob('*') if path.is_file()}
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'sources', '--json'])
+    with pytest.raises(SystemExit) as outcome:
+        main()
+    assert outcome.value.code == 4
+    result = json.loads(capsys.readouterr().out)
+    assert result['ok'] is False and result['schema_version'] == 2
+    assert result['sections']['consent']['complete'] is False
+    assert result['sections']['workspaces']['complete'] is True
+    assert result['sources'][0]['decisions']['summary']['parser_files'] == 2
+    after = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+             for path in home.rglob('*') if path.is_file()}
+    # SQLite can materialize coordination sidecars on the first WAL-mode
+    # read. No database frames or application-owned state may be written.
+    sidecars = {str(home / 'index.db-wal'), str(home / 'index.db-shm')}
+    assert set(after) - set(before) <= sidecars
+    assert {path: digest for path, digest in after.items() if path not in sidecars} == before
+    assert (home / 'index.db-wal').read_bytes() == b''
+    consent_path().unlink()
+    assert build_sources_snapshot()['complete'] is True
+
+
+def test_missing_index_preserves_connections_and_unknown_counts(source_home):
+    home, _ = source_home
+    # Switch to a different, genuinely absent index through the real pointer
+    # capture seam; the connection failure remains real.
+    from unittest.mock import patch
+
+    with patch('daecore.storage.index.generations.observed_index_base', return_value=home / 'absent.db'):
+        result = build_sources_snapshot()
+    assert not result['complete']
+    assert result['sources'][0]['source_ref']
+    assert result['sources'][0]['decisions'] is None
+    assert result['sources'][0]['indexed_count'] is None
+    assert result['sections']['file_decisions']['error']
+
+
+def test_selected_row_tamper_and_missing_path_are_not_success(source_home):
+    home, _ = source_home
+    missing = build_sources_snapshot(workspace='Alpha', source_path='not-recorded.md')
+    assert not missing['complete']
+    assert 'no stored decision' in missing['sources'][0]['decisions_error']
+    conn = connections.open_db(home / 'index.db')
+    try:
+        conn.execute("UPDATE ingestion_report_entries SET reason='tampered' WHERE source_path='README.md'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    damaged = build_sources_snapshot(workspace='Alpha', source_path='README.md')
+    assert not damaged['complete']
+    assert 'row digest' in damaged['sources'][0]['decisions_error']
+    # Summary verification deliberately does not claim to scan all rows.
+    overview = build_sources_snapshot()
+    assert overview['sources'][0]['decisions']['verification'] == 'header'
+    conn = connections.open_db_readonly(home / 'index.db', allow_wal=True)
+    try:
+        with pytest.raises(ingestion_reports.IngestionReportIntegrityError):
+            ingestion_reports.verify_ingestion_report(conn, 'ws-alpha')
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(('given_up_count', 'record_unreadable', 'expected'), [
+    (0, False, 0), (3, False, 3), (0, True, 3),
+])
+def test_sources_names_admission_and_files_the_daemon_gave_up_on(
+    source_home, monkeypatch, capsys, given_up_count, record_unreadable, expected,
+):
+    from argparse import Namespace
+
+    from daecore.cli.commands.sources import cmd_sources
+
+    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {
+        'alive': True, 'live_updates': {'corpus': {
+            'state': 'active', 'queue_depth': 0, 'inflight': 0, 'dirty_scopes': 0, 'blocked_scopes': 0,
+            'worker_running': True, 'readmission_pending': ['ws-alpha'], 'readmission_pending_count': 1,
+            'given_up_paths': ['C:/notes/broken.md'] if given_up_count else [], 'given_up_count': given_up_count,
+            'given_up_record_unreadable': record_unreadable,
+        }},
+    })
+    assert cmd_sources(Namespace(json=False)) == expected
+    output = capsys.readouterr().out
+    assert '1 workspace(s) being admitted again' in output
+    assert ('C:/notes/broken.md' in output, '2 more not shown' in output) == (bool(given_up_count),) * 2
+    assert ('record could not be read' in output) == record_unreadable

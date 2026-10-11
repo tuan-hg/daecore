@@ -53,7 +53,7 @@ from daecore.transfer.members import (
     MEMBER_EVENT,
     MEMBER_RECORD,
     REPAIR_DOCTOR,
-    REPAIR_SYNC_STATUS,
+    REPAIR_SOURCES,
     ChunkPacker,
     MemberValidator,
     decode_member,
@@ -435,7 +435,7 @@ def capture_source_snapshot(
         raise TransferRefusal(
             'source_state_inconsistent',
             f'native-source consent cannot be read: {exc}',
-            repair=REPAIR_SYNC_STATUS,
+            repair=REPAIR_SOURCES,
         ) from exc
 
     _refuse_scheduled_erasure(config)
@@ -772,13 +772,13 @@ def _require_live_family(record: Any, ledger: dict[str, dict[str, Any]]) -> None
             'source_state_inconsistent',
             f'native record {record.id} names a source family this installation '
             'does not know',
-            repair=REPAIR_SYNC_STATUS,
+            repair=REPAIR_SOURCES,
         )
     if record.metadata.get('_daecore_source_id') != family['source_id']:
         raise TransferRefusal(
             'source_state_inconsistent',
             f'native record {record.id} does not belong to this installation\'s source identity',
-            repair=REPAIR_SYNC_STATUS,
+            repair=REPAIR_SOURCES,
         )
     lifecycle = str(family.get('lifecycle'))
     if lifecycle not in _TRANSFERABLE_FAMILY_LIFECYCLES:

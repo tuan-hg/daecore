@@ -887,7 +887,7 @@ def _cmd_absorb(args, *, flow) -> int:
             'info',
             'ingestion evidence',
             detail=(
-                'daecore reports sources --workspace '
+                'daecore sources --workspace '
                 f'{display_label(entry, load_registry())}'
             ),
             stream=sys.stderr,

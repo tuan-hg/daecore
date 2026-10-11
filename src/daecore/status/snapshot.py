@@ -1,11 +1,11 @@
 """One bounded, typed operating snapshot shared by status renderers."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-STATUS_SCHEMA_VERSION = 8
+STATUS_SCHEMA_VERSION = 9
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +19,8 @@ class DaemonStatus:
     readiness: dict[str, Any] | None
     locked: bool
     execution_profile: dict[str, Any] | None
+    pid: int | None = None
+    started_at: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,10 @@ class SystemStatusSnapshot:
     daecore_home: str
     memory_store_present: bool
     workspaces: tuple[dict[str, Any], ...] = ()
+    inventory: dict[str, Any] = field(default_factory=dict)
+    observed_at: str | None = None
+    operations: dict[str, Any] = field(default_factory=dict)
+    live_updates: dict[str, Any] = field(default_factory=dict)
 
     schema_version = STATUS_SCHEMA_VERSION
 
@@ -94,18 +100,22 @@ class SystemStatusSnapshot:
             "degradation": list(self.degradation),
             "daecore_home": self.daecore_home,
             "memory_store_present": self.memory_store_present,
+            "inventory": self.inventory,
+            "observed_at": self.observed_at,
+            "operations": self.operations,
+            "live_updates": self.live_updates,
         }
 
 
 def _served_generation() -> tuple[int | None, float | None, str | None]:
     from daecore.storage.index.generations import (
+        capture_generation_snapshot,
         observed_index_base,
-        served_generation_state,
     )
 
     try:
-        generation, last_flip = served_generation_state(observed_index_base())
-        return generation, last_flip, None
+        snapshot = capture_generation_snapshot(observed_index_base())
+        return snapshot.generation, snapshot.pointer_created_at, None
     except Exception as exc:  # noqa: BLE001 - status reports an unreadable generation by its error type
         return None, None, type(exc).__name__
 
@@ -127,11 +137,15 @@ def _managed_runtime_status() -> tuple[RuntimeStatus, str | None]:
 def build_status_snapshot(
     *,
     requested_root: Path | str | None = None,
+    inventory: dict[str, Any] | None = None,
 ) -> SystemStatusSnapshot:
     """Read each bounded owner once without starting or mutating anything."""
     from daecore.daemon.scheduler import read_status as read_task_status
     from daecore.daemon.status import build_snapshot as build_daemon_snapshot
     from daecore.enablement import status as lifecycle_status
+    from daecore.observability.operation_status import read_operation_status
+    from daecore.status.inventory import read_inventory
+    from daecore.time_utils import utc_now
 
     try:
         requested = Path(requested_root or Path.cwd()).resolve()
@@ -201,6 +215,8 @@ def build_status_snapshot(
             if isinstance(daemon_raw.get("execution_profile"), dict)
             else None
         ),
+        pid=daemon_raw.get('pid'),
+        started_at=daemon_raw.get('started_at'),
     )
 
     from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
@@ -274,6 +290,10 @@ def build_status_snapshot(
         else None
     )
     return SystemStatusSnapshot(
+        inventory=inventory if inventory is not None else read_inventory(),
+        observed_at=utc_now().isoformat(),
+        operations=read_operation_status(),
+        live_updates=dict(daemon_raw.get('live_updates') or {}),
         workspaces=workspace_rows,
         daemon=daemon,
         runtime=runtime,

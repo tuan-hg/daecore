@@ -24,7 +24,7 @@ _REASON_ACTIONS = {
     ),
     "classifier_model_unavailable": "Run `daecore models prepare`.",
     "native_memory_items_skipped": (
-        "Run `daecore sync status` to see which items were skipped; they mirror once smaller."
+        "Run `daecore sources` to see which items were skipped; they mirror once smaller."
     ),
     "configuration_authority_invalid": "Run `daecore setup`.",
     "configuration_authority_missing": "Run `daecore setup`.",

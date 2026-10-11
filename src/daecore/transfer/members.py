@@ -69,7 +69,7 @@ HOST_FIELDS = frozenset({
 })
 
 REPAIR_DOCTOR = 'daecore doctor --verbose'
-REPAIR_SYNC_STATUS = 'daecore sync status'
+REPAIR_SOURCES = 'daecore sources'
 
 # Only imported identities change when native memory becomes owned memory.
 _IMPORTED_REFERENCE = re.compile(
@@ -297,7 +297,7 @@ def _refuse_host_fields(payload: dict[str, Any], subject: str) -> None:
             'payload_invalid',
             f'{subject} carries the source machine\'s own state '
             f'({", ".join(sorted(leaked))})',
-            repair=REPAIR_SYNC_STATUS,
+            repair=REPAIR_SOURCES,
         )
 
 
@@ -430,7 +430,7 @@ class MemberValidator:
                 'imported source-owned memory cannot be published into an '
                 'installation that has no source for it; native memory is '
                 'converted to owned memory before it is offered',
-                repair=REPAIR_SYNC_STATUS,
+                repair=REPAIR_SOURCES,
             )
         _refuse_host_fields(data, 'a record')
         _refuse_imported_residue(data, kind=MEMBER_RECORD)
@@ -644,7 +644,7 @@ __all__ = [
     'MEMBER_ORDER',
     'MEMBER_RECORD',
     'REPAIR_DOCTOR',
-    'REPAIR_SYNC_STATUS',
+    'REPAIR_SOURCES',
     'ChunkPacker',
     'MemberValidator',
     'decode_member',

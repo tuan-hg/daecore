@@ -203,9 +203,9 @@ provider discovery, and the automatic daily pass repeats it so a newly
 installed supported agent becomes visible without reinstalling Daecore.
 Detection never grants consent: a new source stays unconsented until the
 operator runs the exact `daecore sync connect SOURCE` action shown by
-`sync status`. Use `daecore sync --off` to stop both automatic lanes without
+`sources`. Use `daecore sync --off` to stop both automatic lanes without
 disabling MCP, `daecore sync --auto` to catch up before enabling them, and
-`daecore sync status` to inspect the policy and live watcher state.
+`daecore sources` to inspect the policy and live watcher state.
 
 Interactive installs show a multi-select before importing newly detected
 sources. Generic `--yes` never answers that materially different selection,
@@ -214,7 +214,7 @@ whether the command is local, scripted, or running in CI. Add
 otherwise new sources are shown and skipped while install continues.
 Previously consented sources remain selected. Imported memory follows source
 authority: to remove it, remove or exclude it at the source, or use
-`daecore sync status` to inspect import families and
+`daecore sources` to inspect import families and
 `daecore sync disconnect SOURCE` to revoke one source's consent and remove
 its mirrored records. A still-consented, still-present source re-imports its
 content on the next sync.

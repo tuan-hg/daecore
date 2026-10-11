@@ -33,7 +33,7 @@ from daecore.transfer.members import (
     MEMBER_EVENT,
     MEMBER_RECORD,
     REPAIR_DOCTOR,
-    REPAIR_SYNC_STATUS,
+    REPAIR_SOURCES,
     MemberValidator,
     decode_member,
     iter_member_lines,
@@ -147,7 +147,7 @@ def destination_emptiness_refusal(config: Any) -> TransferRefusal | None:
         return TransferRefusal(
             'destination_not_ready',
             f'native-source consent cannot be read: {exc}',
-            repair=REPAIR_SYNC_STATUS,
+            repair=REPAIR_SOURCES,
         )
     live = sorted(
         str(entry.get('source_ref'))
@@ -160,7 +160,7 @@ def destination_emptiness_refusal(config: Any) -> TransferRefusal | None:
             'this installation already has native memory sources '
             f'({", ".join(live)}); continuity transfer publishes only into an '
             'empty destination',
-            repair=REPAIR_SYNC_STATUS,
+            repair=REPAIR_SOURCES,
         )
     return None
 

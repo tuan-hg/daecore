@@ -184,7 +184,7 @@ the absence window.
 Ordinary source edits should not require a rebuild command. Automatic sync is
 on by default and watches every enabled registered corpus plus consented
 native-memory mirrors. It also replays edits and deletions that happened while
-the daemon was being replaced. Check it with `daecore sync status`.
+the daemon was being replaced. Check it with `daecore sources`.
 
 Run bare `daecore sync` for an explicit complete catch-up. It reconciles every
 enabled registered corpus and consented native-memory mirror, uses the normal
@@ -234,8 +234,8 @@ next daemon start, and an unavailable workspace resumes automatically when its
 root returns.
 
 Model, index-path, LoRA, or other hard geometry changes do not half-apply in
-the background. `daecore sync status` reports `daecore refresh`; running that
-plain command automatically selects the required all-workspace cold build.
+the background. Run plain `daecore refresh` to apply them; it automatically
+selects the required all-workspace cold build.
 The previous generation remains readable until the verified pointer flip.
 
 ### Doctor reports an owed classifier transition
@@ -580,7 +580,7 @@ In rough order of effectiveness for typical corpora:
 2. **Read the search notices.** Missing workspace scope, an unavailable model,
    or incomplete index coverage can narrow the result. Resolve the named cause
    before judging relevance.
-3. **Audit the stored source evidence and layout.** Run `daecore doctor` to verify the current generation's report. Use `daecore reports sources --workspace WORKSPACE --path RELATIVE_PATH` for one file's stored admission and parser disposition. `WORKSPACE` is its name, or the copyable `NAME@SUFFIX` form printed when names collide. If the file was assigned the wrong shape, adjust its structure (for example, ensure dated-entry bullets follow `- TYPE (YYYY-MM-DD): body`) and refresh the index.
+3. **Audit the stored source evidence and layout.** Run `daecore doctor` to verify the current generation's report. Use `daecore sources --workspace WORKSPACE --path RELATIVE_PATH` for one file's stored admission and parser disposition. `WORKSPACE` is its name, or the copyable `NAME@SUFFIX` form printed when names collide. If the file was assigned the wrong shape, adjust its structure (for example, ensure dated-entry bullets follow `- TYPE (YYYY-MM-DD): body`) and refresh the index.
 4. **Run `daecore reports stats`** and check the per-source chunk count. If one
    source dominates 10:1 over others, queries get crowded out by the
    dominant source.

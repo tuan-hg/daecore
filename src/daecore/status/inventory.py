@@ -1,0 +1,108 @@
+"""Read-only installation totals, with explicitly dated watch observations."""
+from __future__ import annotations
+
+import time
+
+from daecore.time_utils import utc_now
+
+INVENTORY_REFRESH_SECONDS = 30.0
+
+
+class InventoryReader:
+    """Reuse canonical admission; never run a population query on every tick.
+
+    Failed refreshes retain a dated observation, explicitly marked retained.
+    A first failure has no counts. The two authorities fail independently.
+    """
+
+    def __init__(self):
+        self._store = None
+        self._next_refresh = 0.0
+        self._snapshot = {}
+
+    def close(self):
+        if self._store is not None:
+            self._store.close()
+            self._store = None
+
+    def sample(self) -> dict:
+        if self._snapshot and time.monotonic() < self._next_refresh:
+            return self._snapshot
+        result = {}
+        for section, read in (('memory', self._memory), ('corpus', read_corpus_inventory)):
+            observed_at = utc_now().isoformat()
+            try:
+                data = read()
+                result[section] = {'state': 'available', 'observed_at': observed_at,
+                                   'data': data, 'error': None}
+            except Exception as exc:  # noqa: BLE001 - independent observation boundary
+                previous = self._snapshot.get(section, {})
+                result[section] = {
+                    'state': 'retained' if previous.get('data') is not None else 'unavailable',
+                    'observed_at': previous.get('observed_at'),
+                    'data': previous.get('data'),
+                    'error': f'{type(exc).__name__}: {exc}',
+                }
+                if section == 'memory':
+                    self.close()
+        self._snapshot = result
+        # Wait after completion; a slow observation cannot build a poll backlog.
+        self._next_refresh = time.monotonic() + INVENTORY_REFRESH_SECONDS
+        return result
+
+    def _memory(self):
+        from daecore.config import load_config
+        from daecore.memory.consent import consent_state
+        from daecore.memory.store import (
+            MemoryStore,
+            StoreNotProvisionedError,
+            empty_inventory_counts,
+        )
+
+        if self._store is None:
+            try:
+                self._store = MemoryStore(load_config(), create=False, recovery_ro=True)
+            except StoreNotProvisionedError:
+                return empty_inventory_counts()
+        result = self._store.backend.inventory_counts(consent=consent_state(), now=utc_now())
+        result['bytes'] = self._store.backend.store_path.stat().st_size
+        return result
+
+
+def read_corpus_inventory() -> dict:
+    """Group corpus rows once; no payloads, vectors, source walks or writes."""
+    from daecore.storage.index import connections
+    from daecore.storage.index.generations import capture_generation_snapshot, observed_index_base
+
+    snapshot = capture_generation_snapshot(observed_index_base())
+    if not snapshot.path.exists():
+        if snapshot.generation is not None:
+            raise FileNotFoundError('the published index generation is missing')
+        return {'generation': None, 'chunks': 0, 'files': 0, 'workspaces': []}
+    conn = connections.open_db_readonly(snapshot.path, allow_wal=True, metadata_only=True)
+    deadline = time.monotonic() + 2.0
+    try:
+        conn.execute('PRAGMA busy_timeout=100')
+        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        conn.execute('BEGIN')
+        rows = conn.execute(
+            """SELECT workspace_id, COUNT(*) AS chunks,
+                      COUNT(DISTINCT source_path) AS files,
+                      SUM(corpus_state = 'live') AS live_chunks,
+                      SUM(corpus_state = 'sealed') AS sealed_chunks
+               FROM chunks WHERE memory_id IS NULL GROUP BY workspace_id
+               ORDER BY workspace_id""",
+        ).fetchall()
+        workspaces = [dict(row) for row in rows]
+        return {'generation': snapshot.generation, 'chunks': sum(row['chunks'] for row in workspaces),
+                'files': sum(row['files'] for row in workspaces), 'workspaces': workspaces}
+    finally:
+        conn.close()
+
+
+def read_inventory() -> dict:
+    reader = InventoryReader()
+    try:
+        return reader.sample()
+    finally:
+        reader.close()

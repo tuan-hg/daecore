@@ -92,14 +92,14 @@ def consent_state() -> dict[str, dict[str, Any]]:
         raw = path.read_text(encoding='utf-8')
     except FileNotFoundError:
         return {}
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise NativeConsentError(
             f'native-memory consent is unreadable at {path}: '
             f'{type(exc).__name__}: {exc}'
         ) from exc
     try:
         data = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise NativeConsentError(
             f'native-memory consent is unreadable at {path}: {exc}'
         ) from exc
@@ -202,7 +202,7 @@ def _validate_consent_entry(entry: object, *, subject: str) -> str:
             f'native-memory consent {subject} requires enabled=true or false'
         )
     enabled = entry['enabled']
-    if lifecycle not in _CONSENT_LIFECYCLES:
+    if not isinstance(lifecycle, str) or lifecycle not in _CONSENT_LIFECYCLES:
         raise NativeConsentError(
             f'native-memory consent {subject} has an invalid lifecycle'
         )

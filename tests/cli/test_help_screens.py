@@ -39,7 +39,7 @@ class TestBareInvocations:
 
     @pytest.mark.parametrize(('group', 'members'), [
         ('store', ('backup', 'restore', 'export', 'import')),
-        ('reports', ('stats', 'sources', 'memory', 'audit')),
+        ('reports', ('stats', 'memory', 'audit')),
     ])
     def test_bare_group_renders_member_screen_exit_2(self, group, members):
         result = _run_cli(group)
@@ -139,7 +139,7 @@ class TestHelpScreens:
     def test_reports_help_lists_members(self):
         helped = _run_cli('reports', '--help')
         assert helped.returncode == 0
-        for member in ('stats', 'sources', 'memory', 'audit'):
+        for member in ('stats', 'memory', 'audit'):
             assert member in helped.stdout
 
     def test_designed_help_wraps_descriptions_to_terminal_width(self, monkeypatch):

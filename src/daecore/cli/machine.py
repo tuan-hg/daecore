@@ -34,6 +34,11 @@ from typing import Any, TypeVar
 _T = TypeVar('_T')
 
 
+def emit_document(payload: dict[str, Any], *, ndjson: bool = False) -> None:
+    """Emit one complete command-owned document, or one flushed watch line."""
+    print(json.dumps(payload, indent=None if ndjson else 2, sort_keys=True), flush=ndjson)
+
+
 def emit_success(payload: dict[str, Any], *, schema_version: int) -> None:
     """Print a contracted success envelope to stdout (the parseable stream).
 
@@ -42,7 +47,7 @@ def emit_success(payload: dict[str, Any], *, schema_version: int) -> None:
     them.
     """
     envelope = {**payload, 'schema_version': schema_version, 'ok': True}
-    print(json.dumps(envelope, indent=2, sort_keys=True))
+    emit_document(envelope)
 
 
 def emit_error(
@@ -56,7 +61,7 @@ def emit_error(
     typed fields (e.g. a ``code`` or offending value) ride as ``**fields``.
     """
     envelope = {**fields, 'schema_version': schema_version, 'ok': False, 'error': str(message)}
-    print(json.dumps(envelope, indent=2, sort_keys=True))
+    emit_document(envelope)
 
 
 def chrome(message: str) -> None:
@@ -98,7 +103,7 @@ CONTRACTED: frozenset[str] = frozenset({
     'memory tier',
     'status',
     'reports stats',
-    'reports sources',
+    'sources',
     'reports memory',
     'reports telemetry',
     'sync',

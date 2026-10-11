@@ -225,15 +225,15 @@ def _validate_sync_args(parser: argparse.ArgumentParser, args) -> None:
     source = getattr(args, 'source_ref', None)
     mode = getattr(args, 'sync_mode', 'manual')
     dry_run = bool(getattr(args, 'dry_run', False))
-    if action not in {None, 'status', 'connect', 'disconnect'}:
+    if action not in {None, 'connect', 'disconnect'}:
         parser.error(
-            f'unknown sync action {action!r}; use status, connect, or disconnect'
+            f'unknown sync action {action!r}; use connect or disconnect; inspect sources with `daecore sources`'
         )
     if mode in {'auto', 'off'} and action is not None:
         parser.error(f'sync --{mode} cannot be combined with {action}')
     if action in {'connect', 'disconnect'} and not source:
         parser.error(f'sync {action} requires exactly one SOURCE')
-    if action in {None, 'status'} and source:
+    if action is None and source:
         parser.error('SOURCE is valid only with sync connect or sync disconnect')
     if dry_run and action not in {'connect', 'disconnect'}:
         parser.error('--dry-run is valid only with sync connect or sync disconnect')

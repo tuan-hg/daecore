@@ -412,7 +412,7 @@ def _resolve_native(
         or len(discovery_matches) > 1
     ):
         raise SourceConsentError(
-            f'source_ref {source_ref!r} is ambiguous; run `daecore sync status` '
+            f'source_ref {source_ref!r} is ambiguous; run `daecore sources` '
             'to inspect the invalid source identities'
         )
     match_consent = consent_matches[0] if consent_matches else None

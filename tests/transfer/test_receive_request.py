@@ -361,7 +361,7 @@ def test_only_protocol_fact_refusals_cross_the_wire_verbatim() -> None:
     local = TransferRefusal(
         'destination_not_empty',
         'this installation already holds native memory sources: claude:workspace@a1b2',
-        repair='daecore sync status',
+        repair='daecore sources',
     )
     public = _wire_refusal(local)
     assert public.code == 'destination_not_empty'

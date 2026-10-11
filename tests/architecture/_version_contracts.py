@@ -267,7 +267,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/cli/test_status_doctor_json_contract.py', rows={
-            'src/daecore/status.py:STATUS_SCHEMA_VERSION': 'cli.status-result',
+            'src/daecore/status/snapshot.py:STATUS_SCHEMA_VERSION': 'cli.status-result',
         },
     ),
     **_group(
@@ -472,8 +472,8 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'retrieval.response',
             'src/daecore/reports/snapshots.py:STATS_REPORT_SCHEMA_VERSION':
                 'reports.stats',
-            'src/daecore/reports/snapshots.py:SOURCES_REPORT_SCHEMA_VERSION':
-                'reports.sources',
+            'src/daecore/status/sources.py:SOURCES_SCHEMA_VERSION':
+                'sources',
             'src/daecore/reports/snapshots.py:MEMORY_REPORT_SCHEMA_VERSION':
                 'reports.memory',
             'src/daecore/reports/snapshots.py:TELEMETRY_REPORT_SCHEMA_VERSION':

@@ -10,17 +10,14 @@ def test_reports_requires_an_explicit_leaf() -> None:
         build_parser().parse_args(['reports'])
 
 
-def test_reports_public_surface_is_stats_sources_memory_and_audit() -> None:
+def test_reports_retains_stats_memory_and_audit_until_their_retirement() -> None:
     parser = build_parser()
     assert parser.parse_args(['reports', 'stats', '--all']).reports_cmd == 'stats'
-    assert parser.parse_args([
-        'reports', 'sources', '--workspace', 'alpha', '--json',
-    ]).reports_cmd == 'sources'
     assert parser.parse_args(['reports', 'memory', '--json']).reports_cmd == 'memory'
     assert parser.parse_args(['reports', 'audit']).reports_cmd == 'audit'
 
 
-@pytest.mark.parametrize('leaf', ['ingestion', 'inspect', 'explain'])
+@pytest.mark.parametrize('leaf', ['ingestion', 'inspect', 'explain', 'sources'])
 def test_retired_report_spelling_is_unparseable(leaf: str) -> None:
     with pytest.raises(SystemExit):
         build_parser().parse_args(['reports', leaf])
