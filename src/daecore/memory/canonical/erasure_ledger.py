@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hmac
 import re
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -39,7 +40,7 @@ from daecore.time_utils import parse_time
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryRecord
 
-ERASURE_LEDGER_SCHEMA_VERSION = 3
+ERASURE_LEDGER_SCHEMA_VERSION = 4
 ERASURE_LEDGER_FILENAME = 'erasure.enc'
 ERASURE_GENERATION_FLOOR_META_KEY = 'erasure_generation_floor'
 ERASURE_REQUEST_ID_PATTERN = re.compile(r'fg_[0-9a-f]{32}')
@@ -75,10 +76,16 @@ CREATE TABLE erasure_requests (
         AND substr(request_id, 4) NOT GLOB '*[^0-9a-f]*'
     ),
     scope_kind                TEXT NOT NULL CHECK (
-        scope_kind IN ('record', 'workspace', 'all')
+        scope_kind IN ('record', 'workspace', 'filter', 'all')
     ),
     scope_label               TEXT,
     record_count              INTEGER NOT NULL CHECK (record_count > 0),
+    direct_match_count        INTEGER NOT NULL CHECK (
+        direct_match_count > 0 AND direct_match_count <= record_count
+    ),
+    shared_origin_count       INTEGER CHECK (
+        shared_origin_count IS NULL OR (shared_origin_count >= 0 AND shared_origin_count <= record_count)
+    ),
     quarantined_count         INTEGER NOT NULL CHECK (quarantined_count >= 0),
     unattributable_held_count INTEGER NOT NULL CHECK (
         unattributable_held_count >= 0
@@ -201,6 +208,8 @@ class ErasureRequest:
     scope_kind: str
     scope_label: str | None
     record_count: int
+    direct_match_count: int
+    shared_origin_count: int | None
     quarantined_count: int
     unattributable_held_count: int
     status: str
@@ -218,10 +227,16 @@ class ErasureRequest:
             return {'kind': 'all'}
         if self.scope_kind == 'record':
             return {'kind': 'record', 'reference': str(self.scope_label)}
+        if self.scope_kind == 'filter':
+            return {'kind': 'filter', 'state': str(self.scope_label)}
         return {
             'kind': 'workspace',
             'workspace_label': str(self.scope_label),
         }
+
+    @property
+    def historical_count(self) -> int:
+        return self.record_count - self.direct_match_count
 
 
 @dataclass(frozen=True)
@@ -332,6 +347,7 @@ class ErasureAuthority:
         key_config: Any | None = None,
         create: bool = False,
         read_only: bool = False,
+        deadline: float | None = None,
     ) -> ErasureAuthority:
         if create and read_only:
             raise ValueError('a read-only erasure authority cannot be created')
@@ -385,6 +401,9 @@ class ErasureAuthority:
             if provision:
                 cls._provision(conn)
             elif read_only:
+                if deadline is not None:
+                    conn.execute('PRAGMA busy_timeout=100')
+                    conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
                 with read_snapshot(conn):
                     cls._validate(conn)
         except BaseException as exc:
@@ -732,6 +751,37 @@ class ErasureAuthority:
             )
         )
 
+    def require_available(self, targets: Iterable[ErasureTarget]) -> None:
+        """Refuse a second request for any exact incarnation already pending or executing."""
+        if self._conn is None:
+            return
+        ordered = tuple(targets)
+        for offset in range(0, len(ordered), 400):
+            batch = ordered[offset:offset + 400]
+            overlapping = self._conn.execute(
+                'SELECT item.record_id, existing.request_id '
+                'FROM erasure_request_items AS item '
+                'JOIN erasure_requests AS existing '
+                'ON existing.request_id = item.request_id '
+                "WHERE existing.status IN ('pending', 'executing') "
+                'AND ('
+                + ' OR '.join(
+                    '(item.record_id = ? AND item.incarnation_id = ?)'
+                    for _target in batch
+                )
+                + ') LIMIT 1',
+                tuple(
+                    value
+                    for target in batch
+                    for value in (target.record_id, target.incarnation_id)
+                ),
+            ).fetchone()
+            if overlapping is not None:
+                raise ErasureAuthorityError(
+                    f'forget request {overlapping[1]} already owns the '
+                    f'approved target {overlapping[0]}'
+                )
+
     def create_request(
         self,
         request: ErasureRequest,
@@ -755,37 +805,13 @@ class ErasureAuthority:
                 raise ErasureRequestCollisionError(
                     f'forget request id collision: {request.request_id}'
                 )
-            for offset in range(0, len(ordered), 400):
-                batch = ordered[offset:offset + 400]
-                overlapping = self._conn.execute(
-                    'SELECT item.record_id, existing.request_id '
-                    'FROM erasure_request_items AS item '
-                    'JOIN erasure_requests AS existing '
-                    'ON existing.request_id = item.request_id '
-                    "WHERE existing.status IN ('pending', 'executing') "
-                    'AND ('
-                    + ' OR '.join(
-                        '(item.record_id = ? AND item.incarnation_id = ?)'
-                        for _target in batch
-                    )
-                    + ') LIMIT 1',
-                    tuple(
-                        value
-                        for target in batch
-                        for value in (target.record_id, target.incarnation_id)
-                    ),
-                ).fetchone()
-                if overlapping is not None:
-                    raise ErasureAuthorityError(
-                        f'forget request {overlapping[1]} already owns the '
-                        f'approved target {overlapping[0]}'
-                    )
+            self.require_available(ordered)
             self._conn.execute(
                 'INSERT INTO erasure_requests('
-                'request_id, scope_kind, scope_label, record_count, '
+                'request_id, scope_kind, scope_label, record_count, direct_match_count, shared_origin_count, '
                 'quarantined_count, unattributable_held_count, status, '
                 'created_at, execute_after, started_at, completed_at, undone_at, '
-                'generation, last_error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                'generation, last_error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 _request_row(request),
             )
             self._conn.executemany(
@@ -1148,17 +1174,23 @@ def _validate_request_id(request_id: str) -> None:
 
 def _validate_request(request: ErasureRequest) -> None:
     _validate_request_id(request.request_id)
-    if request.scope_kind not in {'record', 'workspace', 'all'}:
+    if request.scope_kind not in {'record', 'workspace', 'filter', 'all'}:
         raise ErasureAuthorityError('forget request has an unknown scope')
     if request.scope_kind == 'all':
         if request.scope_label is not None:
             raise ErasureAuthorityError('all-memory scope cannot carry a label')
     elif not isinstance(request.scope_label, str) or not request.scope_label:
         raise ErasureAuthorityError('forget request scope label is missing')
+    if request.scope_kind == 'filter' and request.scope_label not in {'current', 'retired', 'all'}:
+        raise ErasureAuthorityError('filtered forget request has an unknown revision state')
     if request.status not in _REQUEST_STATUSES:
         raise ErasureAuthorityError('forget request has an unknown status')
     if request.record_count <= 0:
         raise ErasureAuthorityError('forget request must contain at least one record')
+    if not 0 < request.direct_match_count <= request.record_count:
+        raise ErasureAuthorityError('forget direct count does not fit its targets')
+    if request.shared_origin_count is not None and not 0 <= request.shared_origin_count <= request.record_count:
+        raise ErasureAuthorityError('forget shared count does not fit its targets')
     if request.execute_after - request.created_at != FORGET_DELAY:
         raise ErasureAuthorityError(
             'forget request does not carry the fixed 24-hour delay'
@@ -1205,6 +1237,8 @@ def _request_from_row(row: Any) -> ErasureRequest:
         scope_kind=str(row['scope_kind']),
         scope_label=(None if row['scope_label'] is None else str(row['scope_label'])),
         record_count=int(row['record_count']),
+        direct_match_count=int(row['direct_match_count']),
+        shared_origin_count=(None if row['shared_origin_count'] is None else int(row['shared_origin_count'])),
         quarantined_count=int(row['quarantined_count']),
         unattributable_held_count=int(row['unattributable_held_count']),
         status=str(row['status']),
@@ -1235,6 +1269,8 @@ def _request_row(request: ErasureRequest) -> tuple[Any, ...]:
         request.scope_kind,
         request.scope_label,
         request.record_count,
+        request.direct_match_count,
+        request.shared_origin_count,
         request.quarantined_count,
         request.unattributable_held_count,
         request.status,

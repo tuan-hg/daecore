@@ -247,7 +247,7 @@ def _ordered_leaf_argv(argv: list[str]) -> list[str] | None:
     ``forget`` and ``sync`` each carry two optional positionals. Argparse
     otherwise treats a flag between them as the end of the positional run.
     Move flags after the positionals without adding, dropping, or rewriting
-    tokens; ``--workspace`` keeps its value attached. Other commands return
+    tokens; value-taking flags keep their values attached. Other commands return
     None so parse_args keeps reading sys.argv untouched.
     """
     if not argv or argv[0] not in {'forget', 'sync'}:
@@ -256,7 +256,7 @@ def _ordered_leaf_argv(argv: list[str]) -> list[str] | None:
     flags: list[str] = []
     tokens = iter(argv[1:])
     for token in tokens:
-        if token == '--workspace':
+        if token in {'--workspace', '--filter'}:
             flags.append(token)
             value = next(tokens, None)
             if value is not None:
@@ -329,6 +329,8 @@ def _dispatch() -> int:
         descriptor is not None
         and descriptor.idempotency is Idempotency.READ_ONLY
     )
+    skip_housekeeping = (getattr(args, '_skip_autonomous_housekeeping', False)
+                         or (observation_only and getattr(args, 'dry_run', False)))
     on_wait = None
     if operation_type == 'daecore.cli.doctor.deep':
         from daecore.cli.commands.doctor import waiting_notice
@@ -356,16 +358,12 @@ def _dispatch() -> int:
         # inspection commands must remain genuinely read-only while the kill
         # switch is set or unreadable, not merely skip the larger autonomous
         # sweep below.
-        if not getattr(
-            args, '_skip_autonomous_housekeeping', False,
-        ) and not getattr(args, '_daecore_lifecycle_fenced', False):
+        if not skip_housekeeping and not getattr(args, '_daecore_lifecycle_fenced', False):
             _maybe_release_notice(args)
         # Fenced dispatch suppresses drift capture even for exempt operations.
         # Permanent erasure converges at daemon boot or a content boundary,
         # never as a side effect of an unrelated CLI command.
-        if not getattr(
-            args, '_skip_autonomous_housekeeping', False,
-        ) and not getattr(args, '_daecore_lifecycle_fenced', False):
+        if not skip_housekeeping and not getattr(args, '_daecore_lifecycle_fenced', False):
             _maybe_capture_drift(args)
         handler = handlers._build_command_handlers()[args.cmd]
         result = handler(args)

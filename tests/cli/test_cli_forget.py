@@ -12,12 +12,8 @@ import pytest
 from daecore import exit_codes
 from daecore.cli.commands import forget as forget_commands
 from daecore.cli.commands.forget import FORGET_RESULT_SCHEMA_VERSION, cmd_forget
-from daecore.memory.forget import (
-    FORGET_DELAY,
-    find_request,
-    list_requests,
-    required_confirmation_phrase,
-)
+from daecore.memory.erasure_selection import required_confirmation_phrase
+from daecore.memory.forget import FORGET_DELAY, find_request, list_requests
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import imp_ref
 
@@ -66,6 +62,8 @@ def _args(**overrides):
         'target': None,
         'request': None,
         'workspace': None,
+        'filter': None,
+        'dry_run': False,
         'all': False,
         'yes': False,
         'json': False,
@@ -179,7 +177,7 @@ def test_forget_result_schema_version_is_pinned():
     # Version-contract literal pin (cli.forget-result): bumping the constant
     # must force a deliberate edit here, with the compatibility story told in
     # tests/architecture/_version_contracts.py.
-    assert FORGET_RESULT_SCHEMA_VERSION == 1
+    assert FORGET_RESULT_SCHEMA_VERSION == 2
 
 
 def test_piped_stdin_cannot_satisfy_the_typed_confirmation(
@@ -263,6 +261,59 @@ def test_scope_shape_usage_errors(cli, capsys):
     # Scope flags on the read/undo actions.
     assert cmd_forget(_args(target='status', workspace='x')) == exit_codes.USAGE
     assert cmd_forget(_args(target='undo')) == exit_codes.USAGE
+    assert list_requests(cli.config) == []
+
+
+@pytest.mark.parametrize('from_file', [False, True])
+def test_filter_preview_reports_exact_impact_without_approval(cli, tmp_path, capsys, from_file, monkeypatch):
+    from daecore.cli import entry
+    from daecore.memory.canonical.erasure_ledger import erasure_ledger_path
+
+    record = _remember(cli.store, 'specific preview text')
+    _remember(cli.store, 'unrelated content')
+    value = json.dumps({'contains': 'specific'})
+    if from_file:
+        path = tmp_path / 'filter.json'
+        path.write_text(value, encoding='utf-8')
+        value = '@'+str(path)
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'forget', '--filter', value, '--dry-run', '--json'])
+    with pytest.raises(SystemExit) as exc:
+        entry.main()
+    assert exc.value.code == exit_codes.OK
+    payload = _stdout_json(capsys)
+    assert payload['ok'] and payload['action'] == 'preview'
+    assert payload['record_ids'] == [record.id]
+    assert (payload['direct_match_count'], payload['historical_count'], payload['record_count']) == (1, 0, 1)
+    assert payload['delay_hours'] == 24 and 'permanent' in payload['warning'].lower()
+    assert not erasure_ledger_path(cli.config.memory_root.parent).exists()
+    assert cli.store.get(record.id) is not None
+
+
+@pytest.mark.parametrize('extra', [dict(filter='{}'), dict(filter='{"state":"all","state":"current"}'),
+                                  dict(filter='@missing-filter.json'), dict(filter='[]')])
+def test_filter_input_errors_are_machine_readable_and_leave_no_request(cli, capsys, extra):
+    _remember(cli.store, 'not approved')
+    assert cmd_forget(_args(dry_run=True, json=True, **extra)) == exit_codes.FAILED
+    assert not _stdout_json(capsys)['ok']
+    assert list_requests(cli.config) == []
+
+
+def test_oversized_filter_file_is_refused_before_store_selection(cli, tmp_path, capsys, monkeypatch):
+    from daecore.memory.erasure_selection import FILTER_INPUT_MAX_BYTES
+
+    path = tmp_path / 'oversized.json'
+    path.write_bytes(b' ' * (FILTER_INPUT_MAX_BYTES + 1))
+    monkeypatch.setattr(forget_commands, 'plan_forget', lambda *_a, **_k: pytest.fail('oversized filter reached selection'))
+    assert cmd_forget(_args(filter='@'+str(path), dry_run=True, json=True)) == exit_codes.FAILED
+    assert '64 KiB' in _stdout_json(capsys)['error']
+    assert list_requests(cli.config) == []
+
+
+@pytest.mark.parametrize('extra', [dict(target='status', dry_run=True), dict(target='undo', filter='{"state":"all"}'),
+                                  dict(filter='{"state":"all"}', all=True), dict(all=True, dry_run=True, yes=True)])
+def test_preview_flags_cannot_approve_or_change_another_action(cli, capsys, extra):
+    assert cmd_forget(_args(json=True, **extra)) == exit_codes.USAGE
+    assert not _stdout_json(capsys)['ok']
     assert list_requests(cli.config) == []
 
 

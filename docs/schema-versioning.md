@@ -104,16 +104,16 @@ so it never touches the ledger: schema 2 is the sole current contract, and the
 ledger's bytes are identical through a transfer's success, refusal, rollback,
 and crash recovery.
 
-Erasure-ledger schema 3 seals two marker kinds in one checked table: an
+Erasure-ledger schema 4 retains two marker kinds in one checked table: an
 exact-incarnation marker that refuses restoring the stored row, and an
 identity-only marker that refuses re-deriving the memory automatically from a
 surviving native mirror. The row records which duty each opaque HMAC serves,
 and separate sealed high-water counts plus the retained request prove that an
-identity marker cannot stand in for a missing incarnation marker. Schema 2 is
-an unsupported pre-release state: candidate validation refuses it before
+identity marker cannot stand in for a missing incarnation marker. Schemas 2 and 3 are
+unsupported pre-release states: candidate validation refuses them before
 activation and leaves it unchanged. No converter or predecessor reader ships.
-The supported local cut began without an erasure ledger, so schema 3 is created
-only by the current writer.
+The earlier installed cut began without an erasure ledger. That observation does
+not qualify a later promotion; each candidate must inspect the current authority.
 
 Memory converted by a continuity transfer carries one bounded description of
 where its wording came from, stamped `CONTINUITY_PROVENANCE_SCHEMA`. It is an
@@ -201,3 +201,9 @@ unrelated.
 `daecore doctor` and the ordinary open paths compare the stored stamps and
 structural inventories with the current owners above. A mismatch is a refusal
 or an explicit rebuild action, never an implicit compatibility rewrite.
+
+Erasure-ledger schema 4 adds an explicit filtered request scope and direct/shared
+impact counts; historical count is derived from total minus direct matches. Filter
+text is never persisted. Current source refuses predecessor ledgers without changing
+them and has no converter. Promotion must establish an absent ledger or schema 4;
+source verification does not establish an installed ledger's format.

@@ -365,7 +365,8 @@ def _refuse_scheduled_erasure(config: Any) -> None:
     a scheduled or executing request refuses the transfer until it has run
     or been undone.
     """
-    from daecore.memory.forget import ForgetError, unresolved_forget_requests
+    from daecore.memory.erasure_selection import ForgetError
+    from daecore.memory.forget import unresolved_forget_requests
 
     try:
         unresolved = unresolved_forget_requests(config)
@@ -386,7 +387,8 @@ def _refuse_scheduled_erasure(config: Any) -> None:
 
 def _refuse_unapplied_erasure(config: Any, store: Any) -> None:
     """Sealed markers the store has not applied yet would travel as live rows."""
-    from daecore.memory.forget import ForgetError, erasure_convergence_required
+    from daecore.memory.erasure_selection import ForgetError
+    from daecore.memory.forget import erasure_convergence_required
 
     try:
         owed = erasure_convergence_required(config, store=store)

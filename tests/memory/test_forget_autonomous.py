@@ -6,12 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.forget import (
-    find_request,
-    maybe_sweep_due,
-    plan_forget,
-    schedule_forget,
-)
+from daecore.memory.forget import find_request, maybe_sweep_due, plan_forget, schedule_forget
 from daecore.memory.store import MemoryStore
 
 pytestmark = pytest.mark.usefixtures('frozen_forget_clock', 'forget_executor_authority')

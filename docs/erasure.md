@@ -1,0 +1,57 @@
+# Deliberate memory erasure
+
+`daecore forget` is for an intentional request to erase saved memory. For ordinary
+corrections, agents use the MCP supersession tools, which preserve history. Erasure
+is a CLI operation and is not advertised in normal agent guidance.
+
+**Permanent erasure includes the selected memories and all their older revisions.**
+Daecore waits 24 hours; undo remains available until execution begins. Once erasure
+starts, Daecore cannot restore those memories. Newer replacements are excluded.
+Copies managed outside Daecore are unaffected.
+
+Preview first:
+
+```text
+daecore forget MEM_REF --dry-run
+daecore forget --workspace Atlas --dry-run
+daecore forget --filter '{"created_by":{"client":"cursor"}}' --dry-run
+daecore forget --filter '@filters.json' --dry-run --json
+daecore forget --all --dry-run
+```
+
+Choose exactly one selector. A filter uses the applicable `fetch_stats` JSON fields:
+`origin_workspace`, `recorded_from`, `recorded_to`, `created_by`, `contributed_by`,
+`contains`, `match`, `state`, `lifecycle`, `tier`, `facet`, `strict` and `scored`.
+The default revision state is `current`; choose `retired` or `all` explicitly.
+The workspace and all-memory shortcuts include retained history. Link filters and
+source-owned imported memories or file passages are excluded. JSON must be one
+non-empty object within 64 KiB, with a memory predicate and no duplicate or unknown fields. An input file holds criteria,
+not approval.
+
+Workspace selection matches every recorded origin, including later corroboration.
+After workspace removal, use its full stable origin ID from retained memory metadata.
+No stale workspace registration is kept. The preview discloses memories attributed
+to more than one workspace because erasure removes them everywhere.
+
+The preview separates direct matches, additional older revisions and the total.
+It reports held records and any unknown attribution. A filter that cannot determine
+membership refuses a complete plan; an exact reference or `--all` can still select
+unreadable owned identities. Unfinished scans and unavailable state are errors,
+never smaller successful plans.
+
+Run the same command without `--dry-run` to review its current impact and type the
+confirmation phrase. Explicitly authorized unattended use requires `--yes`; JSON
+never implies approval. Scheduling seals exact IDs and incarnations. It does not
+add new filter matches or newer replacements during the wait.
+
+```text
+daecore forget status
+daecore forget status REQUEST_ID
+daecore forget undo REQUEST_ID
+```
+
+The receipt gives the earliest execution time and the undo command. Execution can
+start later if Daecore is unavailable. Undo works only while the request remains
+pending; after execution starts, retries finish the same sealed set. Daecore's
+restore, import, replay and rebuild paths cannot revive erased incarnations.
+Deliberately remembering the same words later creates a new incarnation.

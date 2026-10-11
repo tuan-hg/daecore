@@ -81,6 +81,20 @@ def resolve_record_reference(
     )
 
 
+def resolve_erasure_reference(connection: Any, reference: object) -> str:
+    """Resolve owned identity for erasure, including held and unpublished rows."""
+    operation = 'permanent erasure'
+    parsed = require_kind(reference, EvidenceKind.MEMORY, operation=operation)
+    if parsed.is_canonical:
+        return parsed.text
+    return resolve(
+        parsed.text,
+        _candidates(connection, 'records', 'id', parsed.text,
+                    selection=('SELECT id FROM records', ())),
+        operation=operation,
+    )
+
+
 def resolve_correction_reference(store: Any, reference: object, *, operation: str) -> str:
     """Return the one canonical correction id ``reference`` names.
 
@@ -150,6 +164,7 @@ def resolve_evidence_reference(
 
 __all__ = [
     "resolve_correction_reference",
+    "resolve_erasure_reference",
     "resolve_evidence_reference",
     "resolve_record_reference",
 ]

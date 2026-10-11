@@ -26,6 +26,8 @@ def seal_erasure(
         scope_kind='all',
         scope_label=None,
         record_count=len(ordered),
+        direct_match_count=len(ordered),
+        shared_origin_count=0,
         quarantined_count=0,
         unattributable_held_count=0,
         status='pending',

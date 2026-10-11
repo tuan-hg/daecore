@@ -7,9 +7,9 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.canonical.erasure_ledger import ErasureAuthority, erasure_ledger_path
+from daecore.memory.erasure_selection import ForgetError
 from daecore.memory.forget import (
     FORGET_DELAY,
-    ForgetError,
     execute_due_forgets,
     find_request,
     forget_watermark,

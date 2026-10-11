@@ -1443,9 +1443,9 @@ class SqlcipherBackend:
             conn.rollback()
             raise
 
-    def erasure_generation_floor(self) -> int:
+    def erasure_generation_floor(self, *, connection=None) -> int:
         """The monotone completed-erasure floor this store proves existed."""
-        row = self._connection().execute(
+        row = (connection if connection is not None else self._connection()).execute(
             'SELECT value FROM daecore_meta WHERE key = ?',
             (ERASURE_GENERATION_FLOOR_META_KEY,),
         ).fetchone()

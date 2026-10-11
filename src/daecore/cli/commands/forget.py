@@ -16,6 +16,7 @@ shortens the wait; ``--json`` never implies approval, so scheduling with
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
@@ -24,10 +25,14 @@ from daecore.evidence_identity import (
     EvidenceIdentityError,
     abbreviate_many,
 )
-from daecore.memory.forget import (
-    FORGET_DELAY,
+from daecore.memory.erasure_selection import (
+    FILTER_INPUT_MAX_BYTES,
     ForgetError,
     ForgetPlan,
+    decode_filter,
+)
+from daecore.memory.forget import (
+    FORGET_DELAY,
     ForgetRequest,
     find_request,
     list_requests,
@@ -37,7 +42,7 @@ from daecore.memory.forget import (
 )
 from daecore.time_utils import format_time
 
-FORGET_RESULT_SCHEMA_VERSION = 1
+FORGET_RESULT_SCHEMA_VERSION = 2
 """Stable machine-output schema for every `forget` action's --json result."""
 
 _PERMANENCE_DISCLOSURE = (
@@ -82,6 +87,8 @@ def _scope_label(scope: dict) -> str:
         return (
             f'workspace {scope.get("workspace_label") or scope.get("workspace_id")}'
         )
+    if kind == 'filter':
+        return f'filtered owned memory · {scope["state"]} revisions'
     return 'ALL owned memory'
 
 
@@ -91,6 +98,7 @@ def _request_payload(request: ForgetRequest) -> dict:
         'status': request.status,
         'scope': dict(request.scope),
         'record_count': request.record_count,
+        **_impact_counts(request),
         'created_at': format_time(request.created_at),
         'execute_after': format_time(request.execute_after),
         'undone_at': (
@@ -100,6 +108,16 @@ def _request_payload(request: ForgetRequest) -> dict:
             format_time(request.completed_at) if request.completed_at else None
         ),
         'last_error': request.last_error,
+    }
+
+
+def _impact_counts(impact: ForgetPlan | ForgetRequest) -> dict:
+    return {
+        'direct_match_count': impact.direct_match_count,
+        'historical_count': impact.historical_count,
+        'shared_origin_count': impact.shared_origin_count,
+        'quarantined_count': impact.quarantined_count,
+        'unattributable_held_count': impact.unattributable_held_count,
     }
 
 
@@ -117,6 +135,13 @@ def _render_impact(plan: ForgetPlan) -> None:
         detail=f'{count} {noun} · {_scope_label(plan.scope)}',
         stream=sys.stdout,
     )
+    term.step('info', f'{plan.direct_match_count} direct matches · {plan.historical_count} older revisions',
+              detail='newer replacements are excluded', stream=sys.stdout)
+    if plan.shared_origin_count is None:
+        term.step('warn', 'Shared workspace attribution is unknown for unreadable records', stream=sys.stdout)
+    elif plan.shared_origin_count:
+        term.step('warn', f'{plan.shared_origin_count} records belong to more than one workspace',
+                  detail='erasure removes them from every workspace', stream=sys.stdout)
     sample = abbreviate_many(plan.record_ids[:5])
     if sample:
         remainder = count - len(sample)
@@ -159,6 +184,7 @@ def _render_impact(plan: ForgetPlan) -> None:
         persistent=True,
         stream=sys.stdout,
     )
+    term.step('info', 'For corrections, supersede the memory instead.', stream=sys.stdout)
 
 
 def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool) -> None:
@@ -173,13 +199,13 @@ def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool) -> None:
         [
             ('request_id', request.request_id),
             ('records', str(request.record_count)),
-            ('erases_after', format_time(request.execute_after)),
+            ('earliest_execution', format_time(request.execute_after)),
         ],
         stream=sys.stdout,
     )
     term.step(
         'info',
-        'undo before the deadline',
+        'Undo until execution begins',
         detail=f'daecore forget undo {request.request_id}',
         persistent=True,
         stream=sys.stdout,
@@ -196,15 +222,17 @@ def _schedule(args) -> int:
             json_mode=json_mode,
         )
     selectors = sum(
-        1 for chosen in (reference, args.workspace, args.all) if chosen
+        1 for chosen in (reference, args.workspace, args.all, args.filter) if chosen is not None and chosen is not False
     )
     if selectors != 1:
         return _usage_error(
             'choose exactly one erasure scope: a mem_ reference, '
-            '--workspace WORKSPACE, or --all',
+            '--workspace WORKSPACE, --filter JSON|@FILE, or --all',
             json_mode=json_mode,
         )
-    if json_mode and not args.yes:
+    if args.dry_run and args.yes:
+        return _usage_error('--dry-run cannot approve erasure; omit --yes', json_mode=json_mode)
+    if json_mode and not args.yes and not args.dry_run:
         machine.emit_error(
             'scheduling erasure with --json requires --yes: machine output '
             'never implies approval, so nothing was scheduled',
@@ -214,19 +242,44 @@ def _schedule(args) -> int:
         return exit_codes.FAILED
     config = load_config()
     try:
+        raw_filter = None
+        if args.filter is not None:
+            if args.filter.startswith('@'):
+                with Path(args.filter[1:]).open('rb') as stream:
+                    raw = stream.read(FILTER_INPUT_MAX_BYTES + 1)
+                if len(raw) > FILTER_INPUT_MAX_BYTES:
+                    raise ForgetError('filter JSON must fit within 64 KiB')
+                text = raw.decode('utf-8')
+            else:
+                text = args.filter
+            raw_filter = decode_filter(text)
         plan = plan_forget(
             config,
             reference=reference,
             workspace=args.workspace,
             all_records=bool(args.all),
+            filters=raw_filter,
         )
-    except (ForgetError, EvidenceIdentityError, OSError) as exc:
+    except (ForgetError, EvidenceIdentityError, OSError, UnicodeError) as exc:
         return _render_failure(
             'erasure planning failed', exc,
             fix='daecore forget --help', json_mode=json_mode,
         )
     if not json_mode:
         _render_impact(plan)
+    if args.dry_run:
+        if json_mode:
+            machine.emit_success({
+                'action': 'preview', 'scope': dict(plan.scope), 'record_count': plan.record_count,
+                **_impact_counts(plan), 'record_ids': list(plan.record_ids),
+                'delay_hours': int(FORGET_DELAY.total_seconds() // 3600),
+                'warning': ('Permanent erasure of the selected memories and all their older revisions. '
+                            'Undo until execution begins; Daecore cannot restore them afterward. '
+                            'For corrections, supersede the memory instead.'),
+            }, schema_version=FORGET_RESULT_SCHEMA_VERSION)
+        else:
+            term.summary('Preview only; nothing scheduled.', stream=sys.stdout)
+        return exit_codes.OK
     if not args.yes:
         try:
             # No injected reader: the shared prompt refuses on a
@@ -276,7 +329,7 @@ def _schedule(args) -> int:
 
 def _reject_schedule_flags(args, action: str) -> int | None:
     json_mode = bool(args.json)
-    if args.workspace or args.all:
+    if args.workspace or args.all or args.filter is not None or args.dry_run:
         return _usage_error(
             f'`forget {action}` takes no scope flags; '
             'they belong to scheduling',

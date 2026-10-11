@@ -96,7 +96,7 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     # status is a pure journal read, and undo cancels a pending request.
     # Due execution never runs under these types; it is the registered
     # `due-forget-sweep` background operation.
-    "forget": ("schedule", "status", "undo"),
+    "forget": ("schedule", "status", "undo", "preview"),
 }
 
 
@@ -478,6 +478,14 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # delay. Status is encrypted request observation and stays available
     # while maintenance is fenced.
     "forget": {
+        "preview": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+            ),
+            "safe": True,
+            "idempotency": Idempotency.READ_ONLY,
+        },
         "schedule": {
             "claims": _claims(
                 (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -1273,6 +1281,8 @@ def operation_type_for_cli(args: Any) -> str:
             return f"{base}.status"
         if target == "undo":
             return f"{base}.undo"
+        if bool(getattr(args, "dry_run", False)):
+            return f"{base}.preview"
         return f"{base}.schedule"
     if base == "daecore.cli.uninstall":
         if bool(getattr(args, "dry_run", False)):

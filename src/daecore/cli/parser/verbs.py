@@ -428,12 +428,14 @@ def _wire_memory_root_verbs(sub):
         description=(
             'Schedule permanent erasure of Daecore-owned memory: one exact '
             'mem_ reference (with its superseded revision history), every '
-            'owned memory attributed to one workspace, or --all. Every '
+            'owned memory attributed to one workspace, a --filter, or --all. '
+            'Selected memories include all older revisions, never newer replacements. Every '
             'request waits a fixed 24 hours and can be undone until '
             'execution begins; once executed, Daecore prevents its own '
             'restore, import, replay, and rebuild paths from reviving the '
             'erased memory, and no recovery command exists. Imported and '
-            'corpus evidence are source-owned and are refused here.'
+            'corpus evidence are source-owned and are refused here. '
+            'For corrections, supersede the memory instead. Copies outside Daecore are unaffected.'
         ),
     )
     # `status` and `undo` are reserved action words on the same leaf; the
@@ -458,7 +460,7 @@ def _wire_memory_root_verbs(sub):
         '--workspace',
         help=(
             'erase every owned memory attributed to this workspace '
-            '(name or NAME@SUFFIX)'
+            '(name, NAME@SUFFIX, or a retained origin ID after removal)'
         ),
     )
     forget_p.add_argument(
@@ -466,6 +468,11 @@ def _wire_memory_root_verbs(sub):
         action='store_true',
         help='erase the complete owned-memory population',
     )
+    forget_p.add_argument(
+        '--filter', metavar='JSON|@FILE',
+        help='select owned memory with fetch_stats filters; current revisions by default, no link filters',
+    )
+    forget_p.add_argument('--dry-run', action='store_true', help='preview the exact impact without scheduling erasure')
     forget_p.add_argument(
         '--yes',
         action='store_true',

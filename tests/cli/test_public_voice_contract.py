@@ -4,7 +4,7 @@ import ast
 import re
 from pathlib import Path
 
-from daecore.memory.forget import required_confirmation_phrase
+from daecore.memory.erasure_selection import required_confirmation_phrase
 
 _FIRST_PERSON = re.compile(
     r'\b(?:I|we|our|us|me|my)\b|\bthe maintainer\b',

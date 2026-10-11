@@ -7,17 +7,16 @@ module owns domain planning and canonical-store application only.
 """
 from __future__ import annotations
 
-import json
 import secrets
 import threading
+import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from daecore.evidence_identity import EvidenceKind
 from daecore.memory.canonical.erasure_ledger import (
     ERASURE_LEDGER_FILENAME,
     FORGET_DELAY,
@@ -25,16 +24,14 @@ from daecore.memory.canonical.erasure_ledger import (
     ErasureAuthorityError,
     ErasureRequest,
     ErasureRequestCollisionError,
-    ErasureTarget,
     daecore_home_for,
     erasure_admission,
     erasure_ledger_path,
 )
-from daecore.memory.records.schema import origin_workspaces
+from daecore.memory.erasure_selection import ForgetError, ForgetPlan
 from daecore.storage.database import DB_ERRORS
 
 if TYPE_CHECKING:
-    from daecore.memory.records.schema import MemoryRecord
     from daecore.memory.store import MemoryStore
 
 _watermark_lock = threading.Lock()
@@ -42,10 +39,6 @@ _watermark_cache: dict[
     str,
     tuple[tuple[tuple[int, int, int], ...], datetime | None, bool],
 ] = {}
-
-
-class ForgetError(RuntimeError):
-    """A forget request cannot be planned, scheduled, or converged safely."""
 
 
 class ForgetSweepPartialError(ForgetError):
@@ -61,34 +54,6 @@ class ForgetSweepPartialError(ForgetError):
         super().__init__(message)
         self.results = results
         self.cause = cause
-
-
-@dataclass(frozen=True)
-class ForgetPlan:
-    scope: dict[str, Any]
-    record_ids: tuple[str, ...]
-    incarnation_ids: tuple[str, ...]
-    confirmation_phrase: str
-    quarantined_count: int = 0
-    unattributable_held_count: int = 0
-
-    def __post_init__(self) -> None:
-        if len(self.record_ids) != len(self.incarnation_ids):
-            raise ValueError('forget plan identities and incarnations differ')
-        if len(set(self.record_ids)) != len(self.record_ids):
-            raise ValueError('forget plan contains duplicate record identities')
-
-    @property
-    def record_count(self) -> int:
-        return len(self.record_ids)
-
-    @property
-    def targets(self) -> tuple[ErasureTarget, ...]:
-        return tuple(
-            ErasureTarget(record_id, incarnation_id)
-            for record_id, incarnation_id
-            in zip(self.record_ids, self.incarnation_ids, strict=True)
-        )
 
 
 ForgetRequest = ErasureRequest
@@ -178,188 +143,48 @@ def _record_request_error(authority, request_id: str, exc: Exception) -> None:
         pass
 
 
-def _resolve_workspace_selector(token: str) -> tuple[str, str]:
-    from daecore.workspace.registry import load_registry
-    from daecore.workspace.scope import (
-        WorkspaceSelectorError,
-        display_label,
-        resolve_selector,
+def plan_forget(config, *, reference=None, workspace=None, all_records=False, filters=None,
+                now: datetime | None = None, timeout_seconds: float = 5.0) -> ForgetPlan:
+    """Freeze one exact snapshot; planning never creates or converges canonical state."""
+    from daecore.evidence_identity import EvidenceKind, require_kind
+    from daecore.memory.canonical.erasure_ledger import (
+        ErasureAuthority,
+        ErasureAuthorityError,
+        daecore_home_for,
     )
-
-    try:
-        registry = load_registry()
-    except ValueError as exc:
-        raise ForgetError(f'workspace registry is not loadable: {exc}') from exc
-    try:
-        entry = resolve_selector(registry, token)
-    except WorkspaceSelectorError as exc:
-        raise ForgetError(str(exc)) from exc
-    return entry.workspace_id, display_label(entry, registry)
-
-
-def _is_owned_memory(record: MemoryRecord) -> bool:
-    return str(record.id).startswith(EvidenceKind.MEMORY.prefix)
-
-
-def _held_workspace_ids(raw_payload: str) -> frozenset[str | None] | None:
-    """Read attribution from a held payload without accepting it as a record."""
-
-    try:
-        payload = json.loads(raw_payload)
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    workspace_id = payload.get('workspace_id')
-    if workspace_id is not None and not isinstance(workspace_id, str):
-        return None
-    metadata = payload.get('metadata') or {}
-    if not isinstance(metadata, dict):
-        return None
-    corroboration = metadata.get('corroboration_origins') or []
-    if not isinstance(corroboration, list) or any(
-        not isinstance(value, str) for value in corroboration
-    ):
-        return None
-    return frozenset({workspace_id, *corroboration})
-
-
-def _chain_with_predecessors(store: MemoryStore, head_id: str) -> tuple[str, ...]:
-    memory_prefix = EvidenceKind.MEMORY.prefix
-    ordered: list[str] = []
-    seen: set[str] = set()
-    frontier = [head_id]
-    while frontier:
-        current = frontier.pop()
-        if current in seen:
-            continue
-        seen.add(current)
-        ordered.append(current)
-        frontier.extend(
-            predecessor_id
-            for predecessor_id in store.backend.predecessor_ids_of(current)
-            if predecessor_id.startswith(memory_prefix)
-            and predecessor_id not in seen
-        )
-    return tuple(ordered)
-
-
-def required_confirmation_phrase(
-    record_count: int,
-    *,
-    all_records: bool = False,
-) -> str:
-    noun = 'memory' if record_count == 1 else 'memories'
-    if all_records:
-        return (
-            f'I understand Daecore will permanently erase ALL {record_count} '
-            'of my memories and cannot restore them'
-        )
-    return (
-        f'I understand Daecore will permanently erase {record_count} {noun} '
-        'and cannot restore them'
+    from daecore.memory.erasure_selection import capture_forget_plan
+    from daecore.memory.store import (
+        EcsRequiredButUnavailableError,
+        MemoryStore,
+        MemoryStoreIntegrityError,
+        StoreNotProvisionedError,
     )
+    from daecore.storage.database import DB_ERRORS
 
-
-def plan_forget(
-    config,
-    *,
-    reference: str | None = None,
-    workspace: str | None = None,
-    all_records: bool = False,
-) -> ForgetPlan:
-    chosen = [value for value in (reference, workspace, all_records) if value]
-    if len(chosen) != 1:
-        raise ForgetError(
-            'choose exactly one erasure scope: a mem_ reference, '
-            '--workspace WORKSPACE, or --all'
-        )
-    store = _open_store(config)
-    try:
-        return _plan_forget_with_store(
-            store, reference=reference, workspace=workspace,
-        )
-    finally:
-        store.close()
-
-
-def _plan_forget_with_store(
-    store: MemoryStore,
-    *,
-    reference: str | None,
-    workspace: str | None,
-) -> ForgetPlan:
-    memory_prefix = EvidenceKind.MEMORY.prefix
-    held_ids = {
-        held for held in store.backend.held_record_ids()
-        if held.startswith(memory_prefix)
-    }
-    quarantined_count = 0
-    unattributable_held_count = 0
+    if sum((reference is not None, workspace is not None, bool(all_records), filters is not None)) != 1:
+        raise ForgetError('choose exactly one erasure scope: a mem_ reference, --workspace, --filter, or --all')
     if reference is not None:
-        from daecore.memory.reference import resolve_record_reference
-
-        record_id = resolve_record_reference(
-            store,
-            reference,
-            expected=EvidenceKind.MEMORY,
-            operation='permanent erasure',
-        )
-        if not store.backend.record_exists(record_id):
-            raise ForgetError(f'no owned memory matches {record_id}')
-        record_ids = _chain_with_predecessors(store, record_id)
-        quarantined_count = sum(rid in held_ids for rid in record_ids)
-        scope: dict[str, Any] = {'kind': 'record', 'reference': record_id}
-    elif workspace is not None:
-        workspace_id, label = _resolve_workspace_selector(workspace)
-        matched = [
-            record for record in store.list_records(include_inactive=True)
-            if _is_owned_memory(record)
-            and workspace_id in origin_workspaces(record)
-        ]
-        matched.sort(key=lambda item: (item.created_at, item.id))
-        record_ids_list = [record.id for record in matched]
-        for held_id, _incarnation_id, raw_payload in (
-            store.backend.held_record_erasure_rows()
-        ):
-            workspace_ids = _held_workspace_ids(raw_payload)
-            if workspace_ids is None:
-                unattributable_held_count += 1
-            elif workspace_id in workspace_ids:
-                record_ids_list.append(held_id)
-                quarantined_count += 1
-        record_ids = tuple(record_ids_list)
-        scope = {
-            'kind': 'workspace',
-            'workspace_id': workspace_id,
-            'workspace_label': label,
-        }
-    else:
-        record_ids = tuple(
-            record_id
-            for record_id, _incarnation_id
-            in store.backend.record_erasure_target_rows()
-            if record_id.startswith(memory_prefix)
-        )
-        quarantined_count = sum(rid in held_ids for rid in record_ids)
-        scope = {'kind': 'all'}
-    if not record_ids:
-        raise ForgetError('no owned memory matches the requested scope')
-    incarnations = store.backend.record_incarnations(record_ids)
-    if set(incarnations) != set(record_ids):
-        raise ForgetError(
-            'memory changed while the erasure impact was being resolved; retry'
-        )
-    return ForgetPlan(
-        scope=scope,
-        record_ids=record_ids,
-        incarnation_ids=tuple(incarnations[rid] for rid in record_ids),
-        confirmation_phrase=required_confirmation_phrase(
-            len(record_ids), all_records=scope['kind'] == 'all',
-        ),
-        quarantined_count=quarantined_count,
-        unattributable_held_count=unattributable_held_count,
-    )
+        require_kind(reference, EvidenceKind.MEMORY, operation='permanent erasure')
+    at = now or datetime.now(UTC)
+    deadline = time.monotonic() + timeout_seconds
+    try:
+        with closing(MemoryStore(config, create=False, recovery_ro=True)) as store:
+            with store.backend.metadata_snapshot(timeout_seconds=max(0, deadline-time.monotonic())) as connection:
+                plan = capture_forget_plan(connection, reference=reference, workspace=workspace, filters=filters,
+                                at=at, deadline=deadline)
+                floor = store.backend.erasure_generation_floor(connection=connection)
+            with ErasureAuthority.open(daecore_home_for(config), key_config=config,
+                                       read_only=True, deadline=deadline) as authority:
+                if authority.generation() != floor:
+                    raise ForgetError('erasure state needs recovery before a complete impact can be approved')
+                authority.require_available(plan.targets)
+            if time.monotonic() >= deadline:
+                raise ForgetError('erasure selection exceeded its time budget; no complete plan was produced')
+            return plan
+    except StoreNotProvisionedError as exc:
+        raise ForgetError('no owned memory store exists; nothing can be selected') from exc
+    except (*DB_ERRORS, ValueError, ErasureAuthorityError, EcsRequiredButUnavailableError, MemoryStoreIntegrityError) as exc:
+        raise ForgetError(f'erasure selection could not be completed: {exc}') from exc
 
 
 def _request_scope(plan: ForgetPlan) -> tuple[str, str | None]:
@@ -370,6 +195,8 @@ def _request_scope(plan: ForgetPlan) -> tuple[str, str | None]:
         return kind, str(
             plan.scope.get('workspace_label') or plan.scope['workspace_id']
         )
+    if kind == 'filter':
+        return kind, str(plan.scope['state'])
     if kind == 'all':
         return kind, None
     raise ForgetError(f'forget plan has unknown scope {kind!r}')
@@ -402,6 +229,8 @@ def schedule_forget(
                         scope_kind=scope_kind,
                         scope_label=scope_label,
                         record_count=plan.record_count,
+                        direct_match_count=plan.direct_match_count,
+                        shared_origin_count=plan.shared_origin_count,
                         quarantined_count=plan.quarantined_count,
                         unattributable_held_count=(
                             plan.unattributable_held_count
@@ -693,11 +522,10 @@ def ensure_erasure_ready(
 
 
 __all__ = [
+    'plan_forget',
     'ERASURE_LEDGER_FILENAME',
     'FORGET_DELAY',
-    'ForgetError',
     'ForgetExecutionResult',
-    'ForgetPlan',
     'ForgetRequest',
     'ForgetSweepPartialError',
     'due_forget_mutation_unit',
@@ -708,9 +536,7 @@ __all__ = [
     'forget_watermark',
     'list_requests',
     'maybe_sweep_due',
-    'plan_forget',
     'reconcile_erasure_publication',
-    'required_confirmation_phrase',
     'schedule_forget',
     'undo_forget',
 ]

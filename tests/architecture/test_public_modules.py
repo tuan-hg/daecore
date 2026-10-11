@@ -160,6 +160,7 @@ PUBLIC_MODULES = {
         'daecore.memory.correction',
         'daecore.memory.deferred_classification',
         'daecore.memory.engine',
+        'daecore.memory.erasure_selection',
         'daecore.memory.evidence_inspection',
         'daecore.memory.facet_restamp',
         'daecore.memory.filtering',

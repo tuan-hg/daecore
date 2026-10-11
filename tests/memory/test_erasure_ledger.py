@@ -56,7 +56,7 @@ def _mark(home, *targets: ErasureTarget) -> int:
 
 
 def test_absent_ledger_is_empty_only_at_generation_zero(tmp_path):
-    assert ERASURE_LEDGER_SCHEMA_VERSION == 3
+    assert ERASURE_LEDGER_SCHEMA_VERSION == 4
     home = tmp_path / 'home'
     home.mkdir()
     snapshot = erasure_admission(home, generation_floor=0, master_key=_MASTER)
@@ -70,7 +70,7 @@ def test_open_checks_one_snapshot_while_another_connection_undoes(tmp_path, monk
     from daecore.storage import database
 
     with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as writer:
-        request = ErasureRequest('fg_' + '1' * 32, 'all', None, 1, 0, 0, 'pending', _NOW, _NOW + timedelta(hours=24))
+        request = ErasureRequest('fg_' + '1' * 32, 'all', None, 1, 1, 0, 0, 0, 'pending', _NOW, _NOW + timedelta(hours=24))
         writer.create_request(request, [_target('concurrent undo', '2')])
         fired = []
         open_database = database.open_encrypted_db
@@ -290,6 +290,8 @@ def test_active_requests_cannot_claim_the_same_incarnation(tmp_path):
             scope_kind='record',
             scope_label=target.record_id,
             record_count=1,
+            direct_match_count=1,
+            shared_origin_count=0,
             quarantined_count=0,
             unattributable_held_count=0,
             status='pending',
@@ -315,6 +317,8 @@ def test_changed_deadline_is_rejected_when_the_ledger_reopens(tmp_path):
         scope_kind='record',
         scope_label=target.record_id,
         record_count=1,
+            direct_match_count=1,
+            shared_origin_count=0,
         quarantined_count=0,
         unattributable_held_count=0,
         status='pending',

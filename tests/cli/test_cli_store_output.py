@@ -23,7 +23,9 @@ def _isolate_daemon_endpoint(monkeypatch):
 def _forget_args(**overrides):
     base = {
         'cmd': 'forget', 'target': None, 'request': None,
-        'workspace': None, 'all': False, 'yes': False, 'json': False,
+        'workspace': None,
+        'filter': None,
+        'dry_run': False, 'all': False, 'yes': False, 'json': False,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -31,14 +33,14 @@ def _forget_args(**overrides):
 
 def test_forget_exact_phrase_is_collected_by_term_prompt(monkeypatch):
     from daecore.cli.commands import forget as forget_commands
-    from daecore.memory.forget import ForgetPlan, required_confirmation_phrase
+    from daecore.memory.erasure_selection import ForgetPlan, required_confirmation_phrase
 
     phrase = required_confirmation_phrase(2)
     plan = ForgetPlan(
         scope={'kind': 'workspace', 'workspace_id': 'repo'},
         record_ids=(mem_ref('1'), mem_ref('2')),
         incarnation_ids=('1' * 64, '2' * 64),
-        confirmation_phrase=phrase,
+        confirmation_phrase=phrase, direct_match_count=2, shared_origin_count=0,
     )
     calls: list[tuple[str, str]] = []
     monkeypatch.setattr(forget_commands, 'load_config', lambda: SimpleNamespace())
@@ -57,14 +59,14 @@ def test_forget_exact_phrase_is_collected_by_term_prompt(monkeypatch):
 
 def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
     from daecore.cli.commands import forget as forget_commands
-    from daecore.memory.forget import ForgetPlan, required_confirmation_phrase
+    from daecore.memory.erasure_selection import ForgetPlan, required_confirmation_phrase
 
     phrase = required_confirmation_phrase(1)
     plan = ForgetPlan(
         scope={'kind': 'workspace', 'workspace_id': 'repo'},
         record_ids=(mem_ref('1'),),
         incarnation_ids=('1' * 64,),
-        confirmation_phrase=phrase,
+        confirmation_phrase=phrase, direct_match_count=1, shared_origin_count=0,
     )
     scheduled: list[object] = []
     monkeypatch.setattr(forget_commands, 'load_config', lambda: SimpleNamespace())

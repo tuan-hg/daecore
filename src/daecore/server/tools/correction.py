@@ -140,8 +140,7 @@ def supersede_memory(
     A new replacement starts with only the `citations` given, none inherited;
     if existing memory is reused, its own citations remain too.
     Nothing is erased: the target stays retained for inspection
-    and history, and only the user's terminal `daecore forget` removes
-    content. Every correction is audited with a correction id.
+    and history. Every correction is audited with a correction id.
 
     Returns `outcome` `retired` or `replaced`, `correction_id` (the id
     `revert_correction` needs to undo it), `retired` (the target) and, when
