@@ -51,25 +51,6 @@
           "daecore.parsers.builtin"
         ]
       ]
-    },
-    "term": {
-      "owner": "terminal output",
-      "reason": "Current terminal helpers call the terminal entry point.",
-      "remove_when": "Remove when the terminal public interface owns those helpers directly.",
-      "groups": [
-        [
-          "daecore.term",
-          "daecore.term._brand",
-          "daecore.term._console",
-          "daecore.term._errors",
-          "daecore.term._prompt",
-          "daecore.term.lifecycle",
-          "daecore.term.live_region",
-          "daecore.term.progress",
-          "daecore.term.prompts",
-          "daecore.term.rendering"
-        ]
-      ]
     }
   },
   "deferred_pairs": {
@@ -339,6 +320,11 @@
       "owner": "storage public interface",
       "reason": "This is the approved public interface of one deep module.",
       "remove_when": "Remove if this package ceases to be a published deep-module interface."
+    },
+    "daecore.term": {
+      "owner": "terminal public interface",
+      "reason": "The shared rendering facade exposes feature-owned implementations to CLI and domain callers.",
+      "remove_when": "Remove if this package ceases to be the published terminal interface."
     }
   }
 }

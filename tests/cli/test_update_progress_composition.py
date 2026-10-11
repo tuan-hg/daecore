@@ -145,9 +145,9 @@ def test_streaming_child_suspends_the_outer_update_row() -> None:
 def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
     from types import SimpleNamespace
 
-    from daecore import term
     from daecore.daemon import update as owner
     from daecore.daemon import update_transaction
+    from daecore.term import live_region
     from daecore.term.live_region import _active_lifecycle_rail
 
     output = _InteractiveStream()
@@ -171,7 +171,7 @@ def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
     monkeypatch.setattr(update, '_cmd_update', check)
     assert update.cmd_update(SimpleNamespace()) == 0
     assert _active_lifecycle_rail(output) is None
-    assert not term._LIVE_STREAMS
+    assert not live_region._LIVE_STREAMS
     lock.release.assert_called_once()
 
 

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from daecore import term
-from daecore.term import _ANSI_RE, _SPIN_UNICODE, Progress, _bar, _fmt_eta_coarse
+from daecore.term import _ANSI_RE, Progress, _bar, _fmt_eta_coarse, live_region
 
 
 class _Stream(io.StringIO):
@@ -177,7 +177,7 @@ class TtyTests(unittest.TestCase):
             during = out.getvalue()
             p.close()
         self.assertEqual(during, before)
-        self.assertFalse({g for g in _SPIN_UNICODE if g in during})
+        self.assertFalse({g for g in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" if g in during})
         # The live region must be fully released after close().
         self.assertIsNone(p._rich)
 
@@ -221,26 +221,26 @@ class LiveLogBridgeTests(unittest.TestCase):
         self._root = logging.getLogger()
         self._saved_handlers = self._root.handlers[:]
         self._root.handlers[:] = []  # simulate the CLI: nothing configured
-        term._LIVE_STREAMS.clear()
-        term._LIVE_RENDERERS.clear()
-        term._detach_log_bridge()
+        live_region._LIVE_STREAMS.clear()
+        live_region._LIVE_RENDERERS.clear()
+        live_region._detach_log_bridge()
 
     def tearDown(self):
-        term._detach_log_bridge()
-        term._LIVE_STREAMS.clear()
-        term._LIVE_RENDERERS.clear()
+        live_region._detach_log_bridge()
+        live_region._LIVE_STREAMS.clear()
+        live_region._LIVE_RENDERERS.clear()
         self._root.handlers[:] = self._saved_handlers
 
     def test_bridge_attaches_on_first_live_region_and_detaches_on_last(self):
         a, b = _Utf8Tty(), _Utf8Tty()
-        self.assertTrue(term._acquire_live(a))
-        self.assertIsNotNone(term._LOG_BRIDGE)
-        self.assertIn(term._LOG_BRIDGE, self._root.handlers)
-        self.assertTrue(term._acquire_live(b))
-        term._release_live(a)
-        self.assertIsNotNone(term._LOG_BRIDGE)  # b's region is still live
-        term._release_live(b)
-        self.assertIsNone(term._LOG_BRIDGE)
+        self.assertTrue(live_region._acquire_live(a))
+        self.assertIsNotNone(live_region._LOG_BRIDGE)
+        self.assertIn(live_region._LOG_BRIDGE, self._root.handlers)
+        self.assertTrue(live_region._acquire_live(b))
+        live_region._release_live(a)
+        self.assertIsNotNone(live_region._LOG_BRIDGE)  # b's region is still live
+        live_region._release_live(b)
+        self.assertIsNone(live_region._LOG_BRIDGE)
         self.assertEqual(self._root.handlers, [])
 
     def test_configured_logging_stack_keeps_ownership(self):
@@ -248,10 +248,10 @@ class LiveLogBridgeTests(unittest.TestCase):
         self._root.addHandler(sentinel)
         stream = _Utf8Tty()
         try:
-            term._acquire_live(stream)
-            self.assertIsNone(term._LOG_BRIDGE)
+            live_region._acquire_live(stream)
+            self.assertIsNone(live_region._LOG_BRIDGE)
         finally:
-            term._release_live(stream)
+            live_region._release_live(stream)
             self._root.removeHandler(sentinel)
 
     def test_warning_prints_through_the_live_console_not_raw_stderr(self):
@@ -263,24 +263,24 @@ class LiveLogBridgeTests(unittest.TestCase):
                 printed.append(message)
 
         with mock.patch('sys.stderr', captured):
-            term._acquire_live(captured)
-            term._LIVE_RENDERERS[id(captured)] = SimpleNamespace(console=_FakeConsole())
+            live_region._acquire_live(captured)
+            live_region._LIVE_RENDERERS[id(captured)] = SimpleNamespace(console=_FakeConsole())
             try:
                 logging.getLogger('daecore.parsers.auto').warning(
                     'shape-detection ABSTAIN for %s', 'x.md')
             finally:
-                term._release_live(captured)
+                live_region._release_live(captured)
         self.assertEqual(printed, ['shape-detection ABSTAIN for x.md'])
         self.assertEqual(captured.getvalue(), '')  # nothing hit the raw stream
 
     def test_fallback_matches_lastresort_when_no_console_is_live(self):
         captured = _Stream(tty=True)
         with mock.patch('sys.stderr', captured):
-            term._acquire_live(captured)  # live slot held, console unavailable
+            live_region._acquire_live(captured)  # live slot held, console unavailable
             try:
                 logging.getLogger('daecore.parsers.auto').warning('plain warning')
             finally:
-                term._release_live(captured)
+                live_region._release_live(captured)
         self.assertEqual(captured.getvalue(), 'plain warning\n')
 
     def test_info_records_stay_dropped_like_lastresort(self):
@@ -289,11 +289,11 @@ class LiveLogBridgeTests(unittest.TestCase):
         lg.setLevel(logging.INFO)
         try:
             with mock.patch('sys.stderr', captured):
-                term._acquire_live(captured)
+                live_region._acquire_live(captured)
                 try:
                     lg.info('below the warning gate')
                 finally:
-                    term._release_live(captured)
+                    live_region._release_live(captured)
         finally:
             lg.setLevel(logging.NOTSET)
         self.assertEqual(captured.getvalue(), '')
@@ -311,13 +311,13 @@ class LiveLogBridgeTests(unittest.TestCase):
                     # one hosting the live bar, so Rich scrolls the message
                     # above the row instead of a raw write landing on it.
                     self.assertIs(
-                        term._LIVE_RENDERERS.get(id(out)), p._rich[0])
+                        live_region._LIVE_RENDERERS.get(id(out)), p._rich[0])
                     logging.getLogger('daecore.parsers.auto').warning(
                         'shape-detection ABSTAIN for r.md')
                 finally:
                     p.close()
         self.assertIn('shape-detection ABSTAIN for r.md', out.getvalue())
-        self.assertIsNone(term._LOG_BRIDGE)  # released with the region
+        self.assertIsNone(live_region._LOG_BRIDGE)  # released with the region
 
     def test_update_child_bar_keeps_parser_warnings_out_of_the_live_row(self):
         out = _Utf8Tty()
@@ -424,8 +424,8 @@ class LiveLogBridgeTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'child failed'):
                         with term.suspend_live_output(stream=out):
                             raise ValueError('child failed')
-        self.assertIsNone(term._LOG_BRIDGE)
-        self.assertNotIn(id(out), term._LIVE_RENDERERS)
+        self.assertIsNone(live_region._LOG_BRIDGE)
+        self.assertNotIn(id(out), live_region._LIVE_RENDERERS)
 
     def test_terminal_aliases_share_output_but_pipes_keep_their_diagnostics(self):
         from tests.term.shape import terminal_screen
@@ -441,7 +441,7 @@ class LiveLogBridgeTests(unittest.TestCase):
                         term.emit_line('diagnostic', stream=errors)
                         self._tagged()
                         if tty:
-                            self.assertFalse(term._acquire_live(errors))
+                            self.assertFalse(live_region._acquire_live(errors))
                             self.assertIn('diagnostic', terminal_screen(out.getvalue()))
                         else:
                             self.assertEqual(errors.getvalue(), 'diagnostic\nshape-detection ABSTAIN for x.md\n')
@@ -469,13 +469,13 @@ class LiveLogBridgeTests(unittest.TestCase):
                 printed.append(message)
 
         with mock.patch('sys.stderr', captured):
-            term._acquire_live(captured)
-            term._LIVE_RENDERERS[id(captured)] = SimpleNamespace(console=_FakeConsole())
+            live_region._acquire_live(captured)
+            live_region._LIVE_RENDERERS[id(captured)] = SimpleNamespace(console=_FakeConsole())
             try:
                 for _ in range(3):
                     self._tagged()
             finally:
-                term._release_live(captured)
+                live_region._release_live(captured)
         self.assertEqual(printed, [])  # no per-file line rode the console
         self.assertEqual(
             captured.getvalue(),
@@ -494,26 +494,26 @@ class LiveLogBridgeTests(unittest.TestCase):
                 printed.append(message)
 
         with mock.patch('sys.stderr', captured):
-            term._acquire_live(captured)
-            term._LIVE_RENDERERS[id(captured)] = SimpleNamespace(console=_FakeConsole())
+            live_region._acquire_live(captured)
+            live_region._LIVE_RENDERERS[id(captured)] = SimpleNamespace(console=_FakeConsole())
             try:
                 self._tagged()
                 logging.getLogger('daecore.other').warning('plain warning')
             finally:
-                term._release_live(captured)
+                live_region._release_live(captured)
         self.assertEqual(printed, ['plain warning'])
         self.assertIn('shape-detection non-confident files: 1', captured.getvalue())
 
     def test_summary_counts_reset_between_live_windows(self):
         captured = _Stream(tty=True)
         with mock.patch('sys.stderr', captured):
-            term._acquire_live(captured)
+            live_region._acquire_live(captured)
             self._tagged()
             self._tagged()
-            term._release_live(captured)
-            term._acquire_live(captured)
+            live_region._release_live(captured)
+            live_region._acquire_live(captured)
             self._tagged()
-            term._release_live(captured)
+            live_region._release_live(captured)
         text = captured.getvalue()
         self.assertIn('shape-detection non-confident files: 2', text)
         self.assertIn('shape-detection non-confident files: 1', text)

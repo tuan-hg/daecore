@@ -14,6 +14,7 @@ from daecore.term.capabilities import (
     _resolve,
     glyph,
     style,
+    term_width,
     use_color,
     use_unicode,
 )
@@ -33,7 +34,6 @@ from daecore.term.rendering import (
     _flush_terminal,
     _fmt_secs,
     _row_width,
-    _term_width,
     _truncate,
     _visible_len,
     _wrap_text,
@@ -117,7 +117,7 @@ def _start_state_line(stream, *, prefix: str = '', label: str = ''):
 
     from ._console import console_for
 
-    live_width = max(1, _term_width(stream) - 1)
+    live_width = max(1, term_width(stream) - 1)
     # Spinner + gaps + clock + loading dots; a rail adds its own prefix/gap.
     label_width = max(1, live_width - 3 - 7 - 3 - (len(prefix) + 1 if prefix else 0))
 
@@ -273,11 +273,11 @@ class LifecycleRail:
         body = label
         if detail:
             body += f' {glyph("—", self._s)} {detail}'
-        return _truncate(body, max(1, _term_width(self._s) - _LIVE_ROW_CHROME))
+        return _truncate(body, max(1, term_width(self._s) - _LIVE_ROW_CHROME))
 
     def _active_line(self) -> str:
         body = self._display_text()
-        width = max(12, _term_width(self._s))
+        width = max(12, term_width(self._s))
         return _truncate(body, width)
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
@@ -348,7 +348,7 @@ class LifecycleRail:
                 self._s.write(prefix + '\n')
             else:
                 separator = f' {glyph("—", self._s)} '
-                available = max(12, _term_width(self._s) - _visible_len(prefix + separator))
+                available = max(12, term_width(self._s) - _visible_len(prefix + separator))
                 chunks = _wrap_text(str(detail), available)
                 self._s.write(prefix + separator + chunks[0] + '\n')
                 connector = style(glyph('│', self._s), 'dim', stream=self._s)
@@ -566,7 +566,7 @@ class ChildFlow:
             return
         label, detail = state
         description = label + (f' {glyph("—", self._s)} {detail}' if detail else '')
-        description = _truncate(description, max(1, _term_width(self._s) - _LIVE_ROW_CHROME))
+        description = _truncate(description, max(1, term_width(self._s) - _LIVE_ROW_CHROME))
         if self._rich is None:
             if not self._owns_live:
                 if not _acquire_live(self._s):

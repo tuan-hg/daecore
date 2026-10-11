@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import sys
 
-from . import fix_hint, glyph, step, style
+from .capabilities import glyph, style
+from .rendering import fix_hint, step
 
 
 def _err_stream(stream):

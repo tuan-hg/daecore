@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sys
 
-from . import style, use_unicode
+from .capabilities import style, use_unicode
 
 
 def _version() -> str:

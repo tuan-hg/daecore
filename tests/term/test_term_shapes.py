@@ -10,6 +10,7 @@ import io
 import os
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,6 +21,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore import term  # noqa: E402
+from daecore.term import live_region  # noqa: E402
 
 from .shape import assert_clean, shape, strip_ansi, terminal_screen  # noqa: E402
 from .streams import ColorTTY, Plain  # noqa: E402
@@ -234,14 +236,14 @@ class StepShapeTests(unittest.TestCase):
         # A line that exactly fills the terminal can trigger an implicit
         # auto-wrap and cost a phantom blank row.
         s = Plain()
-        with mock.patch.object(term, 'term_width', lambda stream=None: 60):
+        with mock.patch.dict(os.environ, {'COLUMNS': '60'}):
             term.section('Index & retrieval', stream=s)
         line = strip_ansi(s.getvalue()).strip('\n')
         self.assertLess(len(line), 60, repr(line))
 
     def test_section_band_drops_the_rule_rather_than_wrapping_when_narrow(self):
         s = Plain()
-        with mock.patch.object(term, 'term_width', lambda stream=None: 24):
+        with mock.patch.dict(os.environ, {'COLUMNS': '24'}):
             term.section('Index & retrieval', stream=s)
         line = strip_ansi(s.getvalue()).strip('\n')
         self.assertNotIn('-', line)
@@ -359,7 +361,7 @@ class SingleLineLiveTests(unittest.TestCase):
         joined = '\n'.join(shape(s.getvalue()))
         self.assertNotIn('fetched latest version', joined)  # no per-state record
         self.assertNotIn('installed runtime', joined)
-        self.assertNotIn(id(s), term._LIVE_STREAMS)         # region released
+        self.assertNotIn(id(s), live_region._LIVE_STREAMS)         # region released
 
     def test_quiet_tty_failure_clears_the_line_then_expands(self):
         with self._color_env():
@@ -372,7 +374,7 @@ class SingleLineLiveTests(unittest.TestCase):
         self.assertIn('FAIL install runtime — pip exited 1', joined)
         self.assertIn('│ ERROR: boom', joined)
         self.assertIn('fix: daecore update --verbose', joined)
-        self.assertNotIn(id(s), term._LIVE_STREAMS)
+        self.assertNotIn(id(s), live_region._LIVE_STREAMS)
 
     def test_verbose_tty_settles_each_state(self):
         with self._color_env():
@@ -383,7 +385,7 @@ class SingleLineLiveTests(unittest.TestCase):
         joined = '\n'.join(shape(s.getvalue()))
         self.assertIn('a-settled', joined)
         self.assertIn('a-detail-line', joined)
-        self.assertNotIn(id(s), term._LIVE_STREAMS)
+        self.assertNotIn(id(s), live_region._LIVE_STREAMS)
 
     def test_phase_under_active_progress_degrades_never_steals(self):
         with self._color_env():
@@ -395,10 +397,10 @@ class SingleLineLiveTests(unittest.TestCase):
                 with term.phases(stream=s) as ph:
                     with ph.phase('inner-state'):
                         self.assertIsNone(ph._live)  # degraded, not stolen
-                self.assertIn(id(s), term._LIVE_STREAMS)  # outer still owns it
+                self.assertIn(id(s), live_region._LIVE_STREAMS)  # outer still owns it
             finally:
                 outer.close()
-        self.assertNotIn(id(s), term._LIVE_STREAMS)
+        self.assertNotIn(id(s), live_region._LIVE_STREAMS)
         # The degraded phase still announced itself on the plain tier.
         self.assertIn('inner-state …', '\n'.join(shape(s.getvalue())))
 
@@ -483,7 +485,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
 
     def test_captured_lifecycle_is_compact_and_buffers_approval(self):
         s = Plain()
-        with mock.patch.object(term.time, 'monotonic', return_value=100.0):
+        with mock.patch.object(time, 'monotonic', return_value=100.0):
             with term.lifecycle('daecore update', stream=s) as flow:
                 flow.stage('resolved', 'Resolve update plan')
                 flow.stage('approval', 'Approval', detail='--yes')
@@ -533,7 +535,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
 
     def test_explicit_receipt_persists_while_routine_info_remains_transient(self):
         s = Plain()
-        with mock.patch.object(term.time, 'monotonic', return_value=100.0):
+        with mock.patch.object(time, 'monotonic', return_value=100.0):
             with term.lifecycle('daecore install', stream=s) as flow:
                 flow.stage('apply', 'Apply install plan')
                 term.step('info', 'routine event', stream=s)
@@ -553,7 +555,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
 
     def test_refused_approval_never_becomes_an_approval_receipt(self):
         s = Plain()
-        with mock.patch.object(term.time, 'monotonic', return_value=100.0):
+        with mock.patch.object(time, 'monotonic', return_value=100.0):
             with term.lifecycle('daecore uninstall', stream=s) as flow:
                 flow.stage('preflight', 'Validate uninstall plan')
                 flow.stage('approval', 'Destructive intent', detail='interactive')
@@ -595,7 +597,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
 
     def test_nested_progress_borrows_row_and_suppresses_milestones(self):
         s = Plain()
-        with mock.patch.object(term.time, 'monotonic', return_value=100.0):
+        with mock.patch.object(time, 'monotonic', return_value=100.0):
             with term.lifecycle('daecore refresh', stream=s) as flow:
                 flow.stage('apply', 'Build index')
                 with term.Progress('Embedding files', 10, stream=s) as progress:

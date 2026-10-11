@@ -44,7 +44,7 @@ class LiveRowWidthTests(unittest.TestCase):
 
     def test_clipped_labels_keep_their_truncation_marker_before_loading_dots(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
-             mock.patch.object(term, 'term_width', return_value=45):
+             mock.patch.dict(os.environ, {'COLUMNS': '45'}):
             stream = ColorTTY()
             with term.ChildFlow(stream=stream) as flow:
                 flow.stage('apply', LABEL, detail=DETAIL)
@@ -54,7 +54,7 @@ class LiveRowWidthTests(unittest.TestCase):
 
     def test_spinner_frames_do_not_repeat_terminal_size_probes(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
-             mock.patch.object(term, 'term_width', return_value=60) as width:
+             mock.patch('daecore.term.lifecycle.term_width', return_value=60) as width:
             with term.task(LABEL, stream=ColorTTY()) as task:
                 progress, task_id = task._rich
                 column = next(column for column in progress.columns if type(column).__name__ == '_Desc')
@@ -86,7 +86,7 @@ class LiveRowWidthTests(unittest.TestCase):
         for width in (24, 60, 91):
             with self.subTest(width=width):
                 stream = ColorTTY()
-                with mock.patch.object(term, 'term_width', return_value=width), mock.patch.object(
+                with mock.patch.dict(os.environ, {'COLUMNS': str(width)}), mock.patch.object(
                     _console, 'term_width', return_value=width,
                 ), mock.patch.dict(
                     os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''},
@@ -107,7 +107,7 @@ class LiveRowWidthTests(unittest.TestCase):
 
     def _render(self, width: int) -> list[str]:
         s = ColorTTY()
-        with mock.patch.object(term, 'term_width', return_value=width):
+        with mock.patch.dict(os.environ, {'COLUMNS': str(width)}):
             with term.lifecycle('update', stream=s) as rail:
                 rail.stage('apply', LABEL, detail=DETAIL)
         return terminal_screen(s.getvalue())
@@ -124,7 +124,7 @@ class LiveRowWidthTests(unittest.TestCase):
         chrome = 1 + 1 + 1 + 1 + 1 + len(term._fmt_secs(12 * 60 + 34)) + 1
         for width in (24, 25, 60, 80, 91, 100, 120):
             with self.subTest(width=width):
-                with mock.patch.object(term, 'term_width', return_value=width):
+                with mock.patch.dict(os.environ, {'COLUMNS': str(width)}):
                     rail = term.lifecycle('update', stream=ColorTTY())
                     rail._active = ('apply', LABEL, DETAIL)
                     body = rail._display_text()

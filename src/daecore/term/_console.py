@@ -12,7 +12,7 @@ and hook stdout free of the import tax (pinned by test).
 """
 from __future__ import annotations
 
-from . import term_width, use_color, use_unicode
+from .capabilities import term_width, use_color, use_unicode
 
 
 def console_for(stream, *, width: int | None = None):

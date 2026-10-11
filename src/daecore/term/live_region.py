@@ -1,11 +1,7 @@
 """Live-region ownership: one animated row per stream, plus the log bridge.
 
-The registries here are the package's mutable singletons. Each is owned by
-this module and mutated only in place (`add`/`discard`/item set/`pop`), so
-the facade's re-exported bindings never go stale. The one REBOUND singleton
-— the live-log bridge — is deliberately homed in the package dict instead
-(``term._LOG_BRIDGE``): attach/detach rebind it through the package
-attribute so facade readers always observe the current instance.
+This module owns the live registries and the log bridge. The public facade
+only exposes rendering operations.
 """
 from __future__ import annotations
 
@@ -143,6 +139,9 @@ class _LiveLogBridge(logging.Handler):
         self._aggregate_hints.clear()
 
 
+_LOG_BRIDGE: _LiveLogBridge | None = None
+
+
 def _attach_log_bridge() -> None:
     """Own lastResort's records while a live region animates.
 
@@ -150,25 +149,22 @@ def _attach_log_bridge() -> None:
     where lastResort would fire. An application-configured logging stack
     keeps full ownership of its records and is never double-printed.
     """
-    # The bridge binding lives in the package dict (`term._LOG_BRIDGE`) and is
-    # rebound through it so facade readers always see the current instance.
-    from daecore import term as _pkg
-
+    global _LOG_BRIDGE
     root = logging.getLogger()
-    if _pkg._LOG_BRIDGE is not None or root.handlers:
+    if _LOG_BRIDGE is not None or root.handlers:
         return
     bridge = _LiveLogBridge(level=logging.WARNING)
     root.addHandler(bridge)
-    _pkg._LOG_BRIDGE = bridge
+    _LOG_BRIDGE = bridge
 
 
 def _detach_log_bridge() -> None:
-    from daecore import term as _pkg
+    global _LOG_BRIDGE
 
-    if _pkg._LOG_BRIDGE is not None:
-        _pkg._LOG_BRIDGE.flush_summaries()
-        logging.getLogger().removeHandler(_pkg._LOG_BRIDGE)
-        _pkg._LOG_BRIDGE = None
+    if _LOG_BRIDGE is not None:
+        _LOG_BRIDGE.flush_summaries()
+        logging.getLogger().removeHandler(_LOG_BRIDGE)
+        _LOG_BRIDGE = None
 
 
 def _acquire_live(stream) -> bool:

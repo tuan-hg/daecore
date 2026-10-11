@@ -312,20 +312,17 @@
   "_is_hard_excluded"
  ],
  "daecore.term": [
-  "_LiveLogBridge",
-  "_acquire_live",
   "_bar",
   "_console",
-  "_detach_log_bridge",
   "_fmt_eta_coarse",
   "_fmt_secs",
-  "_release_live",
   "_truncate"
  ],
  "daecore.term.live_region": [
+  "_acquire_live",
   "_active_lifecycle_rail",
-  "_attach_log_bridge",
-  "_detach_log_bridge"
+  "_detach_log_bridge",
+  "_release_live"
  ],
  "daecore.transfer.receiver": [
   "_bind",

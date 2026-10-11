@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import sys
+import time
 
 import pytest
 
@@ -151,7 +152,7 @@ class TestLifecycleRail:
 
     def test_ascii_tty_has_safe_connected_fallback(self, monkeypatch):
         monkeypatch.setenv("NO_COLOR", "1")
-        monkeypatch.setattr(term.time, "monotonic", lambda: 100.0)
+        monkeypatch.setattr(time, "monotonic", lambda: 100.0)
         out = self._AsciiTTY()
 
         with term.lifecycle("uninstall", stream=out) as flow:
@@ -166,7 +167,7 @@ class TestLifecycleRail:
         text.encode("ascii")
 
     def test_pipe_is_append_only_and_chrome_light(self, monkeypatch):
-        monkeypatch.setattr(term.time, "monotonic", lambda: 100.0)
+        monkeypatch.setattr(time, "monotonic", lambda: 100.0)
         out = io.StringIO()
 
         with term.lifecycle("install", stream=out) as flow:
@@ -193,7 +194,7 @@ class TestLifecycleRail:
                 if self.flushes > 1:
                     raise OSError(22, "Invalid argument")
 
-        monkeypatch.setattr(term.time, "monotonic", lambda: 100.0)
+        monkeypatch.setattr(time, "monotonic", lambda: 100.0)
         out = FinalFlushFails()
 
         with monkeypatch.context() as context:
@@ -227,7 +228,7 @@ class TestLifecycleRail:
 
     def test_context_without_finish_closes_as_interrupted(self, monkeypatch):
         monkeypatch.setenv("NO_COLOR", "1")
-        monkeypatch.setattr(term.time, "monotonic", lambda: 100.0)
+        monkeypatch.setattr(time, "monotonic", lambda: 100.0)
         out = self._TTY()
 
         with term.lifecycle("install", stream=out):
@@ -237,7 +238,7 @@ class TestLifecycleRail:
 
     def test_keyboard_interrupt_closes_as_interrupted(self, monkeypatch):
         monkeypatch.setenv("NO_COLOR", "1")
-        monkeypatch.setattr(term.time, "monotonic", lambda: 100.0)
+        monkeypatch.setattr(time, "monotonic", lambda: 100.0)
         out = self._TTY()
 
         with pytest.raises(KeyboardInterrupt):
@@ -274,7 +275,7 @@ class TestLifecycleRail:
     def test_terminal_verdict_reports_deterministic_elapsed_time(self, monkeypatch):
         monkeypatch.setenv("NO_COLOR", "1")
         ticks = iter((100.0, 102.5))
-        monkeypatch.setattr(term.time, "monotonic", lambda: next(ticks))
+        monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
         out = self._TTY()
 
         with term.lifecycle("install", stream=out) as flow:
@@ -331,6 +332,8 @@ class TestLifecycleRail:
 
         stdout = SharedTTY()
         stderr = SharedTTY()
+        monkeypatch.setattr(sys, 'stdout', stdout)
+        monkeypatch.setattr(sys, 'stderr', stderr)
 
         with term.lifecycle('setup', stream=stdout) as flow:
             flow.stage('approval', 'Approval')
@@ -363,6 +366,8 @@ class TestLifecycleRail:
 
         stdout = SharedTTY()
         stderr = SharedTTY()
+        monkeypatch.setattr(sys, 'stdout', stdout)
+        monkeypatch.setattr(sys, 'stderr', stderr)
 
         def answer(value):
             def read():

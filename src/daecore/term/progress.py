@@ -4,17 +4,13 @@ Each widget renders on a capable TTY as a transient Rich region and degrades
 to static announce/settle lines on captured or legacy streams. Region
 ownership comes from :mod:`daecore.term.live_region`; settled result lines
 render through ``step``.
-
-``step`` and ``term_width`` are resolved through the package attribute at
-call time — tests patch ``term.step`` / ``term.term_width`` and the patched
-callable must intercept the result lines and row geometry produced here.
 """
 from __future__ import annotations
 
 import sys
 import time
 
-from daecore.term.capabilities import _resolve, glyph, style, use_color, use_unicode
+from daecore.term.capabilities import _resolve, glyph, style, term_width, use_color, use_unicode
 from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
 from daecore.term.live_region import (
     _acquire_live,
@@ -28,20 +24,10 @@ from daecore.term.rendering import (
     _emit_text,
     _fmt_eta_coarse,
     _fmt_secs,
-    _term_width,
     _truncate,
     fix_hint,
+    step,
 )
-
-_SPIN_UNICODE = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-_SPIN_ASCII = '|/-\\'
-
-
-def _step(*args, **kwargs) -> None:
-    """``step`` through the package attribute — patched in tests."""
-    from daecore import term as _pkg
-
-    _pkg.step(*args, **kwargs)
 
 
 class _Task:
@@ -98,7 +84,7 @@ class _Task:
             self._rail = None
             rail._end_activity()
             if status != 'ok' and not interrupted:
-                _step(
+                step(
                     status,
                     self.label,
                     detail=detail,
@@ -116,7 +102,7 @@ class _Task:
                 _release_live(self._s)
                 self._rich = None
         try:
-            _step('skip' if interrupted else status, self.label, detail=(
+            step('skip' if interrupted else status, self.label, detail=(
                       detail or 'cancelled' if interrupted else detail
                   ),
                   elapsed=(elapsed if status != 'skip' else None), stream=self._s)
@@ -244,7 +230,7 @@ class _Phase:
         if self._failed is not None:
             o._clear_live()  # nothing may render beneath an active live row
             reason, tail, fix = self._failed
-            _step('fail', self.label, detail=(reason or None), elapsed=elapsed, stream=s)
+            step('fail', self.label, detail=(reason or None), elapsed=elapsed, stream=s)
             bar = glyph('│', s)
             for t in tail:
                 _emit_text(s, '    ' + style(f'{bar} {t}', 'dim', stream=s) + '\n')
@@ -256,7 +242,7 @@ class _Phase:
             # Quiet single-line mode: the shared row simply morphs to the
             # next state; the terminal verdict carries the total.
             return False
-        _step('ok', self._settled, elapsed=elapsed, stream=s)
+        step('ok', self._settled, elapsed=elapsed, stream=s)
         if o._verbose:
             for d in self._details:
                 _emit_text(s, '    ' + style(d, 'dim', stream=s) + '\n')
@@ -505,7 +491,7 @@ class Progress:
         # never wraps on a narrow terminal — a wrapped bar reads as broken. Floor
         # at 6 cells so it stays a recognizable bar; never widen past the request.
         self.width = max(
-            6, min(width, _term_width(self.stream) - (len(self.label) + 20)))
+            6, min(width, term_width(self.stream) - (len(self.label) + 20)))
         self.milestone_pct = max(1, int(milestone_pct))
         self.min_interval = min_interval
         self.eta_min_elapsed = max(0.0, float(eta_min_elapsed))
@@ -693,7 +679,7 @@ class Progress:
         room — a missing note beats a broken-looking bar."""
         if not self._note:
             return line
-        avail = _term_width(self.stream) - len(_ANSI_RE.sub('', line)) - 2
+        avail = term_width(self.stream) - len(_ANSI_RE.sub('', line)) - 2
         if avail < 4:
             return line
         return line + '  ' + style(_truncate(self._note, avail), 'yellow', stream=self.stream)
@@ -865,7 +851,7 @@ class Progress:
                 rail._reclaim_live_region()
                 self._borrowed_live = False
             if status != 'ok' and not interrupted:
-                _step(
+                step(
                     status,
                     self.label.strip(),
                     detail=('failed' if status == 'fail' else None),
@@ -878,7 +864,7 @@ class Progress:
                 if not self._color_tty and self._last_line_len:
                     self.stream.write('\r' + (' ' * self._last_line_len) + '\r')
                     self.stream.flush()
-                _step('skip' if interrupted else status, self.label.strip(),
+                step('skip' if interrupted else status, self.label.strip(),
                       detail=(
                           'cancelled' if interrupted
                           else 'failed' if status == 'fail'

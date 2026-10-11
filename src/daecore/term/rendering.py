@@ -4,10 +4,6 @@ The flat-minimal register — hierarchy from weight and dimming, quiet success,
 anomalies carry glyphs. Everything here settles immediately; live rows belong
 to :mod:`daecore.term.lifecycle` and :mod:`daecore.term.progress`, which this
 module cooperates with through the live-region accessors.
-
-Calls to ``term_width`` from this module resolve through the package
-attribute at call time: tests patch ``term.term_width`` and the patched
-verdict must flow into row geometry here.
 """
 from __future__ import annotations
 
@@ -21,7 +17,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from daecore.term.capabilities import _resolve, glyph, style, use_unicode
+from daecore.term.capabilities import _resolve, glyph, style, term_width, use_unicode
 from daecore.term.live_region import (
     _active_lifecycle_rail,
     _resume_lifecycle_rail,
@@ -56,18 +52,11 @@ def command_timing():
         _COMMAND_T0.reset(token)
 
 
-def _term_width(stream=None) -> int:
-    """``term_width`` through the package attribute — patched in tests."""
-    from daecore import term as _pkg
-
-    return _pkg.term_width(stream)
-
-
 def _row_width(stream) -> int:
     # ``term_width`` already applies the 24-column safety floor.  Do not
     # silently widen a genuinely narrow terminal: right-aligned metadata must
     # stay inside the operator's viewport.
-    return min(_term_width(stream), _DESIGN_WIDTH)
+    return min(term_width(stream), _DESIGN_WIDTH)
 
 
 def _visible_len(text: str) -> int:
@@ -333,7 +322,7 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
     # Geometry: margin + mark + ' ' + padded label + '  ' before the detail.
     value_col = label_w + len(margin) + 4
     cont_indent = ' ' * value_col
-    tw = _term_width(s)
+    tw = term_width(s)
     # Below this much room for the detail, the aligned two-column layout would
     # crush it into a few-char ribbon (long labels eat the width on a narrow
     # terminal). Fall back to a stacked layout so it stays readable at ANY width.
@@ -434,7 +423,7 @@ def panel(
         for r in rows
     ]
     label_w = max((len(k) for k, _, _ in norm), default=0)
-    tw = _term_width(s)
+    tw = term_width(s)
     t = _truncate(str(title), max(8, tw - 1), ell)
     out = ['', style(t, *title_styles, stream=s)]
     for k, v, vstyles in norm:

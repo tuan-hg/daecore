@@ -114,7 +114,7 @@ class TermWidthTests(unittest.TestCase):
 
     def test_default_when_unknown(self):
         with mock.patch.dict(os.environ, {}, clear=True), \
-             mock.patch.object(term.os, 'get_terminal_size', side_effect=OSError):
+             mock.patch.object(os, 'get_terminal_size', side_effect=OSError):
             self.assertEqual(term.term_width(_Plain(), default=77), 77)
 
 

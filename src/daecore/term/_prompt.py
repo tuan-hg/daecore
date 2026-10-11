@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import sys
 
-from . import glyph, style, suspend_live_output
+from .capabilities import glyph, style
+from .lifecycle import suspend_live_output
 
 
 def _out(stream):
