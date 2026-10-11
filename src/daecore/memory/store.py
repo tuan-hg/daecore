@@ -27,6 +27,7 @@ from daecore.memory.engine import (
     _PRODUCER_HISTORY_CAP,
     Engine,
 )
+from daecore.memory.inventory import empty_counts as empty_inventory_counts
 from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.records.remember import RememberWriteResult
 from daecore.memory.records.schema import (
@@ -64,6 +65,7 @@ else:
 
 __all__ = [
     'MemoryStore',
+    'empty_inventory_counts',
     'MemoryStoreIntegrityError',
     'MemoryStoreLockTimeout',
     'MemoryStoreWriteError',

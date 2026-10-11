@@ -813,6 +813,34 @@ class SqlcipherBackend:
             finally:
                 conn.rollback()
 
+    def inventory_counts(self, *, consent, now, timeout_seconds: float = 2.0) -> dict:
+        """Observe populations with bounded SQL work and no writable open.
+
+        Integrity admission is shared only by this owner and physical file.
+        Each refresh has a fresh read transaction; replacement requires a new
+        proof. The deadline also covers cold schema/row admission. It cannot
+        bound a filesystem or key-provider call outside SQLite.
+        """
+        import time
+
+        from daecore.memory import inventory
+        from daecore.memory.canonical.admission import file_identity
+
+        identity = file_identity(self.store_path)
+        conn = open_encrypted_db(self.store_path, self._key, mode='recovery-ro')
+        deadline = time.monotonic() + timeout_seconds
+        try:
+            conn.execute('PRAGMA busy_timeout=100')
+            conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            conn.execute('BEGIN')
+            self._admission.verify(conn, identity)
+            result = inventory.counts(conn, consent=consent, now=now)
+            if file_identity(self.store_path) != identity:
+                raise MemoryStoreIntegrityError('memory store changed during observation')
+            return result
+        finally:
+            conn.close()
+
     def read_records_exact(self) -> dict[str, MemoryRecord]:
         """Return every stored record or refuse an incomplete read.
 
