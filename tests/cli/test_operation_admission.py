@@ -5,6 +5,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -137,7 +138,9 @@ def test_dispatch_admits_before_preambles_and_handler(
         assert operation_type == "daecore.cli.version"
         assert initiator is Initiator.CLI
         order.append("admit")
-        yield object()
+        context = SimpleNamespace(cli_exit_code=None)
+        yield context
+        assert context.cli_exit_code == 0
 
     monkeypatch.setattr(sys, "argv", ["daecore", "version"])
     monkeypatch.setattr("daecore.operations.runtime.operation_scope", _scope)
@@ -169,7 +172,9 @@ def test_delegated_dispatch_is_admitted_before_its_handler(
         assert operation_type == "daecore.cli.setup"
         assert initiator is Initiator.CLI
         order.append("admit")
-        yield object()
+        context = SimpleNamespace(cli_exit_code=None)
+        yield context
+        assert context.cli_exit_code == 0
 
     monkeypatch.setattr(sys, "argv", ["daecore", "setup"])
     monkeypatch.setattr("daecore.operations.runtime.operation_scope", _scope)

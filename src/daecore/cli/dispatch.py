@@ -286,9 +286,11 @@ def _dispatch() -> int:
         )
         if refusal is not None:
             return refusal
-        with operation_scope(operation_type, initiator=Initiator.CLI):
+        with operation_scope(operation_type, initiator=Initiator.CLI) as context:
             _maybe_release_notice(delegated_args)
-            return handlers._build_command_handlers()[command](delegated_args)
+            result = handlers._build_command_handlers()[command](delegated_args)
+            context.cli_exit_code = result
+            return result
     parser = parser_builder.build_parser()
     bare_rc = _designed_bare_screens(parser, sys.argv[1:])
     if bare_rc is not None:
@@ -349,7 +351,7 @@ def _dispatch() -> int:
             not observation_only and not removes_telemetry_home
         ),
         trace_failures=not observation_only and not removes_telemetry_home,
-    ):
+    ) as context:
         # Claiming the daily release notice rewrites update state. Exempt
         # inspection commands must remain genuinely read-only while the kill
         # switch is set or unreadable, not merely skip the larger autonomous
@@ -366,7 +368,9 @@ def _dispatch() -> int:
         ) and not getattr(args, '_daecore_lifecycle_fenced', False):
             _maybe_capture_drift(args)
         handler = handlers._build_command_handlers()[args.cmd]
-        return handler(args)
+        result = handler(args)
+        context.cli_exit_code = result
+        return result
 
 
 def _resolve_dispatch_residency(args, operation_type: str) -> str:

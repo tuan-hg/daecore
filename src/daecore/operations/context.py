@@ -36,6 +36,7 @@ class OperationContext:
     started_monotonic: float = field(default_factory=time.monotonic)
     _preparing_checkpoint: bool = field(default=False, init=False, repr=False)
     deadline_monotonic: float | None = None
+    cli_exit_code: int | None = None
     _capability: object = field(default_factory=object, repr=False)
     _nonce: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
     _lease: OperationAdmissionLease | None = field(default=None, repr=False)

@@ -320,7 +320,7 @@ _DAEMON_EVENTS = {
         'operation_correlation_id': STR,
         'operation_initiator': STR,
         'operation_posture': STR,
-    }),
+    }, {'owner_pid': INT, 'owner_start_identity': NULLABLE_STR}),
     'operation.completed': _schema({
         'operation_type': STR,
         'operation_correlation_id': STR,
@@ -328,7 +328,7 @@ _DAEMON_EVENTS = {
         'operation_posture': STR,
         'duration_ms': NUMBER,
         'outcome': STR,
-    }),
+    }, {'exit_code': INT}),
     'operation.failed': _schema({
         'operation_type': STR,
         'operation_correlation_id': STR,
@@ -336,7 +336,7 @@ _DAEMON_EVENTS = {
         'operation_posture': STR,
         'duration_ms': NUMBER,
         'error_type': STR,
-    }),
+    }, {'exit_code': INT}),
     'operation.refused': _schema({
         'operation_type': STR,
         'operation_initiator': STR,

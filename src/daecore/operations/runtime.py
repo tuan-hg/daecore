@@ -67,28 +67,43 @@ def _activate_scope(
             raise RuntimeError("operation correlation id is already active")
         _active_operations[context.correlation_id] = active
     try:
-        with activate_operation_context(context), read_posture.observation_read(context.read_only):
-            if trace_routine_lifecycle:
-                emit_operation_event("operation.started", context)
-            try:
-                yield context
-            except BaseException as exc:
-                duration_ms = round((time.monotonic() - context.started_monotonic) * 1000, 1)
-                if trace_routine_lifecycle and isinstance(exc, SystemExit) and exc.code in {None, 0}:
-                    emit_operation_event("operation.completed", context, duration_ms=duration_ms, outcome="help")
-                elif trace_failures and (not isinstance(exc, SystemExit) or exc.code not in {None, 0}):
-                    emit_operation_event("operation.failed", context, level="error", duration_ms=duration_ms,
-                                         error_type=type(exc).__name__)
-                raise
-            else:
+        try:
+            with activate_operation_context(context), read_posture.observation_read(context.read_only):
                 if trace_routine_lifecycle:
-                    emit_operation_event("operation.completed", context,
-                                         duration_ms=round((time.monotonic() - context.started_monotonic) * 1000, 1),
-                                         outcome="completed")
+                    emit_operation_event("operation.started", context)
+                yield context
+        finally:
+            # Cleanup can change the command's result. Never publish success
+            # before the admitted lifetime, including lease release, finishes.
+            context.close()
+    except BaseException as exc:
+        duration_ms = round((time.monotonic() - context.started_monotonic) * 1000, 1)
+        successful_exit = isinstance(exc, SystemExit) and (exc.code is None or exc.code == 0)
+        if trace_routine_lifecycle and successful_exit:
+            emit_operation_event("operation.completed", context, duration_ms=duration_ms, outcome="help")
+        elif trace_failures and not successful_exit:
+            from daecore import exit_codes
+
+            if isinstance(exc, KeyboardInterrupt):
+                code = exit_codes.INTERRUPTED
+            elif isinstance(exc, SystemExit) and type(exc.code) is int:
+                code = exc.code
+            else:
+                code = exit_codes.FAILED
+            emit_operation_event("operation.failed", context, level="error", duration_ms=duration_ms,
+                                 error_type=type(exc).__name__,
+                                 **({'exit_code': code} if context.initiator is Initiator.CLI else {}))
+        raise
+    else:
+        if trace_routine_lifecycle:
+            emit_operation_event("operation.completed", context,
+                                 duration_ms=round((time.monotonic() - context.started_monotonic) * 1000, 1),
+                                 outcome="completed",
+                                 **({'exit_code': context.cli_exit_code}
+                                    if context.cli_exit_code is not None else {}))
     finally:
         with _active_lock:
             _active_operations.pop(context.correlation_id, None)
-        context.close()
 
 
 @contextmanager

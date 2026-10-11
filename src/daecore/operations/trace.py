@@ -21,10 +21,19 @@ def emit_operation_event(
         "error_type",
         "refusal_code",
         "outcome",
+        "exit_code",
     }
     safe_fields = {key: value for key, value in fields.items() if key in allowed}
     try:
         from daecore.observability.event_log import append_daemon_event
+
+        if kind == 'operation.started' and context.initiator is Initiator.CLI:
+            import os
+
+            from daecore.lifecycle_gate import process_start_identity
+
+            safe_fields['owner_pid'] = os.getpid()
+            safe_fields['owner_start_identity'] = process_start_identity(os.getpid())
 
         append_daemon_event(
             kind,
