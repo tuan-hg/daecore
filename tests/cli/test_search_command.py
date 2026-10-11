@@ -248,3 +248,141 @@ def test_search_prints_the_selected_passage_without_a_second_length_cap(monkeypa
     output = capsys.readouterr().out
     assert full in output
     assert 'confidence unavailable' in output
+
+
+@pytest.mark.parametrize('status,probability', [('confident', .93), ('low_confidence_best_available', .31),
+                                             ('ranking_degraded', None)])
+def test_cards_distinguish_estimates_from_unavailable_ranking(monkeypatch, capsys, status, probability):
+    from dataclasses import replace
+
+    def execute(request):
+        response = _search_response(request)
+        body = 'Quoted evidence: owned_memory and 0.93 stay verbatim.'
+        item = {**response.items[0], 'usefulness_probability': probability,
+                'selection_confident': status == 'confident',
+                'excerpt': body, 'original_length': len(body)}
+        selection = {**response.selection, 'status': status, 'estimated_precision': probability,
+                     'calibration_id': 'b' * 64 if probability is not None else None}
+        return replace(response, items=(item,), selection=selection)
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args()) == 0
+    text = capsys.readouterr().out
+    assert '1. mem_' in text and 'saved memory' in text
+    assert 'Quoted evidence: owned_memory and 0.93 stay verbatim.' in text
+    if probability is None:
+        assert 'usefulness estimate unavailable' in text and '%' not in text
+    else:
+        assert f'estimated usefulness {probability:.0%}' in text
+    assert ('▲ 1 result' if status != 'confident' else '✓ 1 result') in text
+
+
+def test_card_bodies_wrap_completely_and_pipes_ignore_width(monkeypatch):
+    import io
+    import sys
+    from dataclasses import replace
+
+    from rich.cells import cell_len
+
+    from daecore.evidence_identity import abbreviate
+
+    class Stream(io.StringIO):
+        encoding = 'utf-8'
+        def __init__(self, tty):
+            super().__init__()
+            self.tty = tty
+        def isatty(self):
+            return self.tty
+
+    body = 'Quoted: 東京資料 and e\u0301vidence. ' * 12
+    pending_reference = 'imp_' + 'b' * 64
+    def execute(request):
+        response = _search_response(request)
+        return replace(response, items=({**response.items[0], 'excerpt': body, 'original_length': len(body)},),
+                       pending=({'reference': pending_reference, 'excerpt': 'Pending content.'},))
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    monkeypatch.setenv('NO_COLOR', '1')
+    for tty in (False, True):
+        for width in (24, 40, 80):
+            stream = Stream(tty)
+            monkeypatch.setattr(sys, 'stdout', stream)
+            monkeypatch.setenv('COLUMNS', str(width))
+            assert cmd_search(_args()) == 0
+            text = stream.getvalue()
+            assert ''.join(body.split()) in ''.join(text.split())
+            reference_line = f"  1. {abbreviate('mem_' + 'a' * 64)}"
+            assert reference_line in text.splitlines()  # Copyable, including at 24 columns.
+            pending_line = f'    {pending_reference}'
+            assert pending_line in text.splitlines()
+            assert 'Saved memory awaiting' not in text
+            if tty:
+                assert max(cell_len(line) for line in text.splitlines()
+                           if line not in (reference_line, pending_line)) <= width
+            else:
+                assert body in text
+
+
+def test_wrapped_quote_keeps_indentation_and_spaces_and_inspection_command(monkeypatch, capsys):
+    import sys
+    from dataclasses import replace
+
+    from daecore.evidence_identity import abbreviate
+
+    body = '    child(argument_one,  argument_two, argument_three)\n        nested_body()'
+    def execute(request):
+        response = _search_response(request)
+        return replace(response, items=({**response.items[0], 'excerpt': body,
+                       'original_length': len(body) + 20, 'truncated': True},))
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
+    monkeypatch.setenv('COLUMNS', '24')
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert cmd_search(_args()) == 0
+    rows = capsys.readouterr().out.splitlines()
+    first = next(i for i, row in enumerate(rows) if row.lstrip().startswith('child('))
+    nested = next(i for i, row in enumerate(rows) if row.lstrip().startswith('nested'))
+    excerpt_note = next(i for i, row in enumerate(rows) if row.lstrip().startswith('Excerpt from'))
+    assert all(row.startswith('        ') for row in rows[first:nested])
+    assert ''.join(row[8:] for row in rows[first:nested]) == body.splitlines()[0][4:]
+    assert all(row.startswith('            ') for row in rows[nested:excerpt_note])
+    assert ''.join(row[12:] for row in rows[nested:excerpt_note]) == body.splitlines()[1][8:]
+    assert f"    daecore search --inspect {abbreviate('mem_' + 'a' * 64)}" in rows
+
+
+@pytest.mark.parametrize('source_indent', [20, 2000])
+def test_deeply_indented_evidence_does_not_expand_into_one_row_per_character(monkeypatch, capsys, source_indent):
+    import sys
+    from dataclasses import replace
+
+    body = ' ' * source_indent + 'x' * 2000
+    def execute(request):
+        response = _search_response(request)
+        return replace(response, items=({**response.items[0], 'excerpt': body, 'original_length': len(body)},))
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
+    monkeypatch.setenv('COLUMNS', '24')
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert cmd_search(_args()) == 0
+    output = capsys.readouterr().out
+    assert '    ' + body in output.splitlines()
+    assert len(output) < len(body) + 1000
+
+
+def test_pending_unranked_memory_and_notices_precede_the_closing_count(monkeypatch, capsys):
+    from dataclasses import replace
+
+    def execute(request):
+        response = _search_response(request)
+        return replace(response, items=(), pending=({'reference': 'mem_'+'b'*64,
+                       'excerpt': 'Saved but not searchable yet.'},),
+                       selection={'policy': 'relevance-threshold', 'status': 'no_candidates',
+                                  'depth': 0, 'calibration_id': None, 'estimated_precision': None},
+                       channels={name: {**state, 'delivered': 0} for name, state in response.channels.items()},
+                       notices=({'code': 'projection_pending', 'message': 'Indexing is still pending.'},))
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args()) == 0
+    captured = capsys.readouterr()
+    assert 'projection_pending' not in captured.err
+    assert 'Indexing is still pending.' in captured.err
+    assert captured.out.index('Saved but not searchable yet.') < captured.out.index('0 results')
+    assert '▲ 0 results · 1 awaiting indexing' in captured.out

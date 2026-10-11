@@ -19,8 +19,9 @@ def _usage(message: str, *, machine_mode: bool, mode: str) -> int:
             code='invalid_request',
         ).to_payload())
         return exit_codes.USAGE
-    term.step('fail', 'invalid search usage', detail=message, stream=sys.stderr)
-    term.fix_hint('daecore search --help', stream=sys.stderr)
+    from daecore.term.verb_help import render_usage_error
+
+    render_usage_error('daecore search', message)
     return exit_codes.USAGE
 
 
@@ -73,51 +74,51 @@ def _render_search(response, *, verbose: bool) -> None:
 
     items = list(response.items)
     status = (response.selection or {}).get('status')
-    if status == 'low_confidence_best_available':
-        term.step('warn', 'low confidence: showing the best available matches', stream=sys.stdout)
-    elif items and status != 'confident':
-        term.step('warn', 'confidence unavailable: showing best-available matches', stream=sys.stdout)
+    dot = term.glyph('·', sys.stdout)
     if not items:
-        term.step('info', 'no relevant evidence found', stream=sys.stdout)
+        term.report([('info', 'No ranked matches' if response.pending else 'No relevant evidence found', '')], stream=sys.stdout)
     else:
         labels = abbreviate_many([str(item['reference']) for item in items])
         for item, label in zip(items, labels, strict=True):
-            kind = str(item.get('kind') or 'evidence').replace('_', ' ')
+            kind = {'owned_memory': 'saved memory', 'imported_memory': 'agent memory',
+                    'corpus': 'file passage'}[item['kind']]
             probability = item.get('usefulness_probability')
-            if probability is not None:
-                kind += f' · usefulness probability {probability:.2f}'
-            term.step(
-                'info',
-                f"{int(item['rank'])}. {label}",
-                detail=kind,
-                stream=sys.stdout,
-            )
+            estimate = (f'estimated usefulness {probability:.0%}' if probability is not None
+                        else 'usefulness estimate unavailable')
+            term.block('', stream=sys.stdout)
+            # Keep operands on one emitted line; terminals may soft-wrap them.
+            term.block('  ' + term.style(f"{int(item['rank'])}.", 'cyan', 'bold') + f' {label}', stream=sys.stdout)
+            term.paragraph(term.style(f'{kind} {dot} {estimate}', 'dim'), indent=4, stream=sys.stdout)
             location = item.get('source_path')
             section = item.get('section_path')
             if location:
                 term.block(
-                    '    ' + str(location)
-                    + (f' · {section}' if section else ''),
+                    '    ' + str(location) + (f' {dot} {section}' if section else ''),
                     stream=sys.stdout,
                 )
-            term.block(
-                '    ' + (item.get('excerpt') or ''),
+            term.paragraph(
+                item.get('excerpt') or '', indent=4, preserve_whitespace=True,
                 stream=sys.stdout,
             )
             if item.get('truncated'):
-                term.block(
-                    f"    Shortened at a word boundary from {item['original_length']} characters. "
-                    f"Read the full passage with daecore search --inspect {item['reference']}",
+                term.paragraph(
+                    f"Excerpt from {item['original_length']:,} characters. Read the full passage:", indent=4,
                     stream=sys.stdout,
                 )
+                term.block(f'    daecore search --inspect {label}', stream=sys.stdout)
     for pending in response.pending:
-        term.step('info', 'pending projection · unranked memory', stream=sys.stdout)
-        term.block(f"    {pending['reference']}\n    {pending['excerpt']}", stream=sys.stdout)
+        term.block('', stream=sys.stdout)
+        term.paragraph('Memory awaiting indexing (unranked)', indent=2, stream=sys.stdout)
+        term.block(f"    {pending['reference']}", stream=sys.stdout)
+        term.paragraph(pending['excerpt'], indent=4, preserve_whitespace=True, stream=sys.stdout)
+    if status == 'low_confidence_best_available':
+        term.report([('warn', 'low confidence: showing the best available matches', '')], stream=sys.stdout)
+    elif items and status != 'confident':
+        term.report([('warn', 'confidence unavailable: showing best-available matches', '')], stream=sys.stdout)
     for notice in response.notices:
-        term.step(
-            'warn',
-            str(notice.get('code') or 'search degraded').replace('_', ' '),
-            detail=str(notice.get('message') or notice.get('reason') or ''),
+        term.report([
+            ('warn', str(notice.get('message') or notice.get('reason') or 'Search is operating with limited information'),
+             str(notice.get('code')) if verbose else '')],
             stream=sys.stderr,
         )
     if verbose:
@@ -135,7 +136,11 @@ def _render_search(response, *, verbose: bool) -> None:
             ],
             stream=sys.stdout,
         )
-    term.summary(f'{len(items)} result(s)', stream=sys.stdout)
+    summary = f"{len(items):,} result{'' if len(items) == 1 else 's'}"
+    if response.pending:
+        summary += f' {dot} {len(response.pending):,} awaiting indexing'
+    attention = bool(response.notices or response.pending or (items and status != 'confident'))
+    term.summary(summary, ok=None if attention else True, stream=sys.stdout)
 
 
 def _render_inspection(response) -> None:
@@ -183,7 +188,7 @@ def cmd_search(args):
     elif not response.ok:
         term.step(
             'fail',
-            str(response.code or 'search failed').replace('_', ' '),
+            'search failed',
             detail=response.error,
             stream=sys.stderr,
         )
