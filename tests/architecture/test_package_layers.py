@@ -73,7 +73,7 @@ LAYERS = {
         'update_transaction': ('daecore.daemon.update_transaction',),
         'flows': (
             'daecore.daemon.activation', 'daecore.daemon.automatic_recovery',
-            'daecore.daemon.refresh',
+            'daecore.daemon.relocation', 'daecore.daemon.refresh',
         ),
         'retrieval_client': ('daecore.daemon.retrieval_client',),
         'services': (

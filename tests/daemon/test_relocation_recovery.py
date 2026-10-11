@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.cli.commands.relocate import (
+from daecore.daemon.relocation import (
     _relocation_identity_config,
     _write_retired_marker,
 )
@@ -21,6 +21,9 @@ from daecore.operations.recovery_contracts import (
     OperationRecoveryError,
     OperationRecoveryRequest,
 )
+
+pytestmark = pytest.mark.usefixtures("isolated_home_profiles")
+
 
 _JOURNAL_ID = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
@@ -426,6 +429,35 @@ class HomeRelocationRecoveryTests:
         with pytest.raises(OperationRecoveryError, match="conflicts"):
             ADAPTER.apply(config, plan, operation_context=context)
 
+    def test_retry_keeps_live_process_files_and_the_sealed_predecessors(
+        self, relocate_authority, interrupted_move,
+    ) -> None:
+        config, source, backup, _target = interrupted_move
+        names = ('daemon.lock', 'daemon_events.jsonl', 'daemon_events.jsonl.1')
+        for name in names:
+            (backup / name).write_bytes(b'before relocation')
+            (source / name).write_bytes(b'current recovery')
+        (backup / 'daemon_events.jsonl.2').write_bytes(b'older diagnostics')
+        plan = ADAPTER.inspect(config, _request())
+
+        ADAPTER.apply(config, plan, operation_context=current_operation_context())
+
+        for name in names:
+            assert (source / name).read_bytes() == b'current recovery'
+            assert (backup / name).read_bytes() == b'before relocation'
+        assert (source / 'daemon_events.jsonl.2').read_bytes() == b'older diagnostics'
+
+    def test_retry_refuses_a_directory_disguised_as_the_process_lock(
+        self, relocate_authority, interrupted_move,
+    ) -> None:
+        config, _source, backup, _target = interrupted_move
+        (backup / 'daemon.lock').mkdir()
+        (backup / 'daemon.lock' / 'payload').write_bytes(b'must not be silently discarded')
+        plan = ADAPTER.inspect(config, _request())
+
+        with pytest.raises(OperationRecoveryError, match='process lock'):
+            ADAPTER.apply(config, plan, operation_context=current_operation_context())
+
     def test_snapshot_digest_binds_empty_directories(
         self,
         relocate_authority: None,
@@ -576,6 +608,43 @@ class HomeRelocationRecoveryTests:
                 journal_kind="home-relocation-v1",
                 journal_id=_JOURNAL_ID,
             )
+
+    @pytest.mark.parametrize('evidence', ['valid', 'corrupt', 'other-home', 'ambiguous'])
+    def test_preserved_locator_is_bound_before_rebinding_the_process_home(
+        self, interrupted_move, monkeypatch, evidence,
+    ) -> None:
+        from daecore.daemon.relocation_state import payload_tree_sha256, publish_final_receipt
+
+        _config, source, _backup, target = interrupted_move
+        publish_final_receipt(
+            target, source=source, target=target, journal_id=_JOURNAL_ID,
+            payload_sha256=payload_tree_sha256(target), set_env=False,
+        )
+        preserved = target.with_name(f'.{target.name}.daecore-relocate-preserved-{_JOURNAL_ID}-target')
+        target.rename(preserved)
+        if evidence == 'corrupt':
+            (preserved / 'relocation.json').write_bytes(b'not a receipt')
+        elif evidence == 'other-home':
+            publish_final_receipt(
+                preserved, source=source, target=target.with_name('unrelated'),
+                journal_id=_JOURNAL_ID, payload_sha256=payload_tree_sha256(preserved), set_env=False,
+            )
+        elif evidence == 'ambiguous':
+            target.mkdir()
+            publish_final_receipt(
+                target, source=source.with_name('another-source'), target=target,
+                journal_id=_JOURNAL_ID, payload_sha256=payload_tree_sha256(target), set_env=False,
+            )
+        monkeypatch.setenv('DAECORE_HOME', str(target))
+
+        if evidence == 'valid':
+            assert ADAPTER.recovery_config(_JOURNAL_ID).repo_root == source
+            assert os.environ['DAECORE_HOME'] == str(source)
+            assert not target.exists()
+        else:
+            with pytest.raises(OperationRecoveryError):
+                ADAPTER.recovery_config(_JOURNAL_ID)
+            assert os.environ['DAECORE_HOME'] == str(target)
 
     def test_apply_refuses_a_backup_changed_after_adjudication(
         self,

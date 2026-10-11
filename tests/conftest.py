@@ -81,8 +81,7 @@ def _fence_home_activation(monkeypatch):
     replaced with a loud failure rather than a no-op, so a test that means to
     exercise activation must say so by patching it deliberately.
     """
-    from daecore.cli.commands import relocate as relocate_commands
-    from daecore.cli.commands.relocate import activation, move
+    from daecore import home_activation
 
     def _refuse(*_args, **_kwargs):
         raise AssertionError(
@@ -90,17 +89,24 @@ def _fence_home_activation(monkeypatch):
             'apply_activation/restore_activation in the test that needs it.'
         )
 
-    monkeypatch.setattr(activation, 'apply_activation', _refuse)
-    monkeypatch.setattr(activation, 'restore_activation', _refuse)
-    # Every module that binds the writer at import time needs its own
-    # rebinding: patching the owning module does not reach a name another
-    # module already copied. ``move`` is the only live caller; the package
-    # re-exports both names, so a future test reaching them through the
-    # package must hit the fence too.
-    monkeypatch.setattr(move, 'apply_activation', _refuse)
-    monkeypatch.setattr(move, 'restore_activation', _refuse)
-    monkeypatch.setattr(relocate_commands, 'apply_activation', _refuse)
-    monkeypatch.setattr(relocate_commands, 'restore_activation', _refuse)
+    monkeypatch.setattr(home_activation, 'apply_activation', _refuse)
+    monkeypatch.setattr(home_activation, 'restore_activation', _refuse)
+
+
+@pytest.fixture
+def isolated_home_profiles(tmp_path, monkeypatch):
+    """Run real home-activation planning against temporary shell profiles."""
+    from types import SimpleNamespace
+
+    from daecore import home_activation
+
+    profile_home = tmp_path / 'profiles'
+    profile_home.mkdir()
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: profile_home))
+    monkeypatch.setattr(home_activation, 'os', SimpleNamespace(
+        name='posix', access=os.access, W_OK=os.W_OK,
+    ))
+    return profile_home
 
 
 @pytest.fixture(autouse=True)

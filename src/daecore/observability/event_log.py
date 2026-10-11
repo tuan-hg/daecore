@@ -33,7 +33,7 @@ from daecore.relay_support.diagnostics import stderr_note
 
 # Log file names rooted under DAECORE_HOME.
 _MCP_EVENTS = "mcp_events.jsonl"
-_DAEMON_EVENTS = "daemon_events.jsonl"
+DAEMON_EVENTS_FILENAME = "daemon_events.jsonl"
 _REINDEX_EVENTS = "reindex_events.jsonl"
 
 _LEVEL_RANK: dict[str, int] = {
@@ -121,7 +121,7 @@ def append_mcp_event(kind: str, level: str, *, action_hint: str | None = None, *
 
 def append_daemon_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> bool:
     """Convenience wrapper that targets ``daemon_events.jsonl``."""
-    return append_event(_daecore_home() / _DAEMON_EVENTS, kind, level, action_hint=action_hint, **fields)
+    return append_event(_daecore_home() / DAEMON_EVENTS_FILENAME, kind, level, action_hint=action_hint, **fields)
 
 
 def append_reindex_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> bool:
@@ -203,7 +203,7 @@ __all__ = [
     "recent_model_evidence",
     "sends_model_evidence",
     "_MCP_EVENTS",
-    "_DAEMON_EVENTS",
+    "DAEMON_EVENTS_FILENAME",
     "_REINDEX_EVENTS",
     "_daecore_home",
 ]

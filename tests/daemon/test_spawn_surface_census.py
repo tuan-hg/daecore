@@ -97,7 +97,7 @@ def _assert_guard_precedes_action(
 def test_process_spawn_site_census_is_exact() -> None:
     """A new process-creation site must be classified before it can ship."""
     assert _qualified_popen_sites() == {
-        'src/daecore/cli/commands/relocate/move.py::restart_daemon',
+        'src/daecore/daemon/relocation.py::restart_daemon',
         f'{RELAY_STARTUP}::tracked_daemon_popen',
     }
 
@@ -134,7 +134,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         f'{RELAY_STARTUP}::spawn_daemon_process',
     }
     _assert_guard_precedes_action(
-        'src/daecore/cli/commands/relocate/move.py',
+        'src/daecore/daemon/relocation.py',
         'restart_daemon',
         'daemon_spawn_refusal()',
         'subprocess.Popen',

@@ -116,6 +116,26 @@ def inspect_operation_recovery(
     return plan
 
 
+def operation_requires_journal_recovery(
+    request: OperationRecoveryRequest, *, selected_identity_sha256: str | None,
+    recovery_started_fenced: bool, journal_recovery_started: bool,
+) -> bool:
+    """Let an owner veto identity shortcuts when it has uncaptured side effects.
+
+    Store/index identity already covers the ordinary snapshot and publication
+    owners. Relocation also changes external home settings; those must converge
+    through its journal after cutover, even when the home bytes already match.
+    """
+    if (request.operation_type, request.journal_kind) not in _ADAPTER_SPECS:
+        return False
+    requires = getattr(_adapter_for(request), 'requires_journal_recovery', None)
+    return requires is not None and requires(
+        request, selected_identity_sha256=selected_identity_sha256,
+        recovery_started_fenced=recovery_started_fenced,
+        journal_recovery_started=journal_recovery_started,
+    )
+
+
 def recovery_work_releaser(operation_type: str, journal_kind: str):
     """Resolve a registered owner's cleanup without inventing recovery authority."""
     spec = _ADAPTER_SPECS.get((operation_type, journal_kind))
@@ -203,6 +223,7 @@ __all__ = [
     "finalize_operation_recovery",
     "inspect_operation_recovery",
     "operation_recovery_config",
+    "operation_requires_journal_recovery",
     "recovery_work_releaser",
     "verify_operation_recovery",
 ]

@@ -549,7 +549,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         kind='machine-output', compatibility='additive-only',
         disposition='current',
         test_owner='tests/cli/test_cli_store_output.py', rows={
-            'src/daecore/cli/commands/relocate/move.py:RELOCATE_SCHEMA_VERSION':
+            'src/daecore/daemon/relocation.py:RELOCATE_SCHEMA_VERSION':
                 'storage-custody.relocate-result',
         },
     ),
@@ -767,12 +767,14 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 2,
     }),
     **_literal_group(disposition='backup-custody', rows={
+        'src/daecore/home_activation.py:reader:version=1': 1,
+        'src/daecore/home_activation.py:writer:version=1': 1,
         'src/daecore/storage/janitor.py:reader:schema=1': 1,
         'src/daecore/backup/checkpoint/inspection.py:reader:version=1': 1,
         'src/daecore/backup/checkpoint/restore.py:writer:schema_version=1': 2,
         'src/daecore/backup/checkpoint/verify.py:reader:version=1': 1,
         'src/daecore/backup/core.py:writer:schema_version=1': 1,
-        'src/daecore/cli/commands/relocate/move.py:writer:schema_version=1': 3,
+        'src/daecore/daemon/relocation.py:writer:schema_version=1': 3,
         'src/daecore/daemon/relocation_recovery.py:reader:schema_version=1': 3,
         'src/daecore/daemon/relocation_recovery.py:writer:schema_version=1': 1,
         'src/daecore/daemon/relocation_state.py:reader:schema_version=1': 2,

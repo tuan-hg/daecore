@@ -358,7 +358,10 @@ def test_entry_stops_daemon_holds_lock_then_captures_frozen_identity(
             handle.defer_to_recovery()
 
     assert events[-1] == "lock-exit"
-    assert read_maintenance_manifest().phase is MaintenancePhase.RECOVERY_REQUIRED
+    assert read_maintenance_manifest().phase is MaintenancePhase.FENCED
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    assert read_maintenance_status().recovery_required is True
     assert read_lifecycle_decision().active is False
 
 
@@ -453,8 +456,9 @@ def test_retained_entry_failure_reopens_only_after_acknowledgement(
     assert not read_lifecycle_decision().active
 
 
-def test_stopped_predecessor_keeps_lock_handoff_owed_until_rollback_can_acquire_it(
-    isolated_control, tmp_path, monkeypatch, serving_daemon,
+@pytest.mark.parametrize('finish', ['rollback', 'defer'])
+def test_retained_daemon_releases_readers_and_keeps_owed_lock_handoff(
+    isolated_control, tmp_path, monkeypatch, serving_daemon, finish,
 ):
     import urllib.request
 
@@ -467,10 +471,12 @@ def test_stopped_predecessor_keeps_lock_handoff_owed_until_rollback_can_acquire_
     monkeypatch.setattr(identity, 'frozen_read_sources', lambda _config: {
         'index_generation': 7, 'config_signature': _identity().config_index_signature})
     response = urllib.request.urlopen
+    window_actions = []
 
     def window_response(request, *, timeout):
         if request.full_url.endswith(protocol.UPDATE_WINDOW_ROUTE):
             payload = json.loads(request.data)
+            window_actions.append(payload['action'])
             body = io.BytesIO(json.dumps({**payload, 'state': 'open' if payload['action'] == 'open' else 'closed',
                 'snapshot_sha256': installation_identity_sha256(_identity()),
                 'frozen_at': _identity().captured_at, 'forget_at': None}).encode())
@@ -489,6 +495,18 @@ def test_stopped_predecessor_keeps_lock_handoff_owed_until_rollback_can_acquire_
             update_read_measurement=(timings, result))
         try:
             assert serving_daemon.terminated == []
+            if finish == 'defer':
+                handle.defer_to_recovery()
+                from daecore.daemon.maintenance.status import read_maintenance_status
+
+                assert window_actions == ['open', 'close']
+                assert serving_daemon.terminated == [101]
+                assert handle.manifest.phase is MaintenancePhase.FENCED
+                assert read_maintenance_status().recovery_required is True
+                assert not read_lifecycle_decision().active
+                with daemon_locks.acquire_exclusive(home() / 'daemon.lock'):
+                    pass
+                return
             with daemon_locks.acquire_exclusive(home() / 'daemon.lock'):
                 with pytest.raises(daemon_locks.LockHeldError):
                     handle.close_read_window()

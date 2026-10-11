@@ -622,6 +622,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
                 (Authority.RUNTIME, Effect.MUTATE),
                 (Authority.HOST_INTEGRATION, Effect.MUTATE),
                 (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
+                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
                 (Authority.CONTROL_PLANE, Effect.MUTATE),
             ),
         ),

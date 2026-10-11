@@ -673,11 +673,11 @@ def test_relocate_restart_refuses_before_process_spawn(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore.cli.commands import relocate as relocate_commands
+    from daecore.daemon import relocation
 
-    monkeypatch.setattr(relocate_commands.subprocess, 'Popen', _popen_must_not_run)
+    monkeypatch.setattr(relocation.subprocess, 'Popen', _popen_must_not_run)
 
-    assert relocate_commands.restart_daemon(tmp_path / 'target') is False
+    assert relocation.restart_daemon(tmp_path / 'target') is False
     _assert_refusal(capsys.readouterr().err)
 
 

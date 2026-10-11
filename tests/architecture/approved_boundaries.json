@@ -1,16 +1,5 @@
 {
   "module_loops": {
-    "cli": {
-      "owner": "command interfaces",
-      "reason": "Command packages still expose their current entry points.",
-      "remove_when": "Remove each group when its command interface is split and callers use the published owners.",
-      "groups": [
-        [
-          "daecore.cli.commands.relocate",
-          "daecore.cli.commands.relocate.move"
-        ]
-      ]
-    },
     "memory": {
       "owner": "memory erasure convergence",
       "reason": "Store exposure requires convergence of pending memory erasures.",
@@ -320,11 +309,6 @@
       "owner": "terminal public interface",
       "reason": "The shared rendering facade exposes feature-owned implementations to CLI and domain callers.",
       "remove_when": "Remove if this package ceases to be the published terminal interface."
-    },
-    "daecore.cli.commands.relocate": {
-      "owner": "cli.relocate_commands module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
     }
   }
 }

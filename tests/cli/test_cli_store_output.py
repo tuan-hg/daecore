@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import daecore.cli.commands.relocate as relocate_command
 from daecore import exit_codes
 from tests._helpers.evidence_ids import mem_ref
 
@@ -98,7 +99,7 @@ def _relocate_args(tmp_path, **overrides):
 
 def _patch_relocate_seams(monkeypatch, tmp_path, payload):
     """Pin the two routed seams the JSON path calls, and the resolved home."""
-    from daecore.cli.commands import relocate as relocate_commands
+    from daecore.daemon import relocation
 
     plan = SimpleNamespace(
         allowed=True,
@@ -114,35 +115,33 @@ def _patch_relocate_seams(monkeypatch, tmp_path, payload):
         to_dict=lambda: payload,
     )
     monkeypatch.setattr(
-        relocate_commands.move, "daecore_home", lambda: tmp_path / "source"
+        relocate_command, "daecore_home", lambda: tmp_path / "source"
     )
-    monkeypatch.setattr(relocate_commands, "plan_relocate_home", lambda *_a, **_k: plan)
-    monkeypatch.setattr(relocate_commands, "relocate_home", lambda *_a, **_k: result)
+    monkeypatch.setattr(relocation, "plan_relocate_home", lambda *_a, **_k: plan)
+    monkeypatch.setattr(relocation, "move_home_payload", lambda *_a, **_k: result)
     return result
 
 
 def test_relocate_json_payload_uses_data_emitter(monkeypatch, tmp_path):
     from daecore.cli import data
-    from daecore.cli.commands import relocate as relocate_commands
 
     payload = {"schema_version": 1, "ok": True, "moved": False, "dry_run": True}
     _patch_relocate_seams(monkeypatch, tmp_path, payload)
     emitted: list[dict[str, object]] = []
     monkeypatch.setattr(data, "emit_json", lambda value, **_kwargs: emitted.append(value))
 
-    rc = relocate_commands.cmd_relocate_home(_relocate_args(tmp_path))
+    rc = relocate_command.cmd_relocate_home(_relocate_args(tmp_path))
 
     assert rc == exit_codes.OK
     assert emitted == [payload]
 
 
 def test_relocate_json_payload_is_pipe_clean(monkeypatch, tmp_path, capsys):
-    from daecore.cli.commands import relocate as relocate_commands
 
     payload = {"schema_version": 1, "ok": True, "moved": False, "dry_run": True}
     _patch_relocate_seams(monkeypatch, tmp_path, payload)
 
-    rc = relocate_commands.cmd_relocate_home(_relocate_args(tmp_path))
+    rc = relocate_command.cmd_relocate_home(_relocate_args(tmp_path))
 
     captured = capsys.readouterr()
     assert rc == exit_codes.OK
@@ -156,19 +155,19 @@ def test_relocate_json_refuses_a_live_move_without_an_approval(
     monkeypatch, tmp_path, capsys
 ):
     """--json cannot carry an approval, so a live move must refuse, not proceed."""
-    from daecore.cli.commands import relocate as relocate_commands
+    from daecore.daemon import relocation
 
     moved: list[bool] = []
     monkeypatch.setattr(
-        relocate_commands.move, "daecore_home", lambda: tmp_path / "source"
+        relocate_command, "daecore_home", lambda: tmp_path / "source"
     )
     monkeypatch.setattr(
-        relocate_commands,
-        "_relocate_home_fenced",
+        relocation,
+        "relocate_home",
         lambda *_a, **_k: moved.append(True),
     )
 
-    rc = relocate_commands.cmd_relocate_home(
+    rc = relocate_command.cmd_relocate_home(
         _relocate_args(tmp_path, dry_run=False, yes=False)
     )
 

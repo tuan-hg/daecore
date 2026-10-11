@@ -19,6 +19,7 @@ POSIX
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import shlex
@@ -58,10 +59,84 @@ class ActivationPlan:
     targets: tuple[str, ...]
     detail: str
     preimages: tuple[ActivationPreimage, ...] = field(default=(), repr=False)
+    predecessor_kind: int | None = None
 
     @property
     def blocked(self) -> bool:
         return not (self.supported and self.writable)
+
+
+def activation_plan_payload(plan: ActivationPlan) -> dict:
+    """Capture the exact original settings in the relocation's existing backup."""
+    if plan.blocked:
+        raise ActivationError('a blocked activation plan cannot authorize recovery')
+    return {
+        'version': 1,
+        'platform': os.name,
+        'predecessor': plan.predecessor,
+        'predecessor_kind': plan.predecessor_kind,
+        'intended': plan.intended,
+        'profiles': [
+            {
+                'path': str(item.path), 'existed': item.existed,
+                'sha256': item.sha256,
+                'body': base64.b64encode(item.body).decode('ascii'),
+            }
+            for item in plan.preimages
+        ],
+    }
+
+
+def activation_plan_from_payload(value: object, *, target: Path) -> ActivationPlan:
+    """Read captured settings, confined to this user's actual activation paths."""
+    fields = {'version', 'platform', 'predecessor', 'predecessor_kind', 'intended', 'profiles'}
+    if (
+        not isinstance(value, dict) or set(value) != fields
+        or type(value['version']) is not int or value['version'] != 1
+        or value['platform'] != os.name or value['intended'] != str(target)
+        or not (value['predecessor'] is None or isinstance(value['predecessor'], str))
+        or not isinstance(value['profiles'], list)
+    ):
+        raise ActivationError('relocation activation evidence is invalid or belongs to another target')
+    if os.name == 'nt':
+        import winreg
+
+        kind = value['predecessor_kind']
+        valid_kind = (
+            kind is None if value['predecessor'] is None
+            else type(kind) is int and kind in {winreg.REG_SZ, winreg.REG_EXPAND_SZ}
+        )
+        if value['profiles'] or not valid_kind:
+            raise ActivationError('Windows activation evidence is invalid')
+        targets = ('HKCU\\Environment',)
+        preimages = ()
+    else:
+        targets = tuple(str(Path.home() / name) for name in _POSIX_PROFILES)
+        if value['predecessor_kind'] is not None or len(value['profiles']) != len(targets):
+            raise ActivationError('shell-profile activation evidence is incomplete')
+        captured = []
+        for item, path in zip(value['profiles'], targets, strict=True):
+            if (
+                not isinstance(item, dict) or set(item) != {'path', 'existed', 'sha256', 'body'}
+                or item['path'] != path or type(item['existed']) is not bool
+                or not isinstance(item['body'], str)
+            ):
+                raise ActivationError('shell-profile activation evidence names an unowned path')
+            try:
+                body = base64.b64decode(item['body'], validate=True)
+                body.decode('utf-8')
+            except (ValueError, UnicodeError) as exc:
+                raise ActivationError('shell-profile activation preimage is invalid') from exc
+            expected = hashlib.sha256(body).hexdigest() if item['existed'] else None
+            if item['sha256'] != expected or (not item['existed'] and body):
+                raise ActivationError('shell-profile activation preimage does not match its digest')
+            captured.append(ActivationPreimage(Path(path), item['existed'], expected, body))
+        preimages = tuple(captured)
+    return ActivationPlan(
+        True, True, value['predecessor'], str(target), targets,
+        'restore the relocation-owned original settings', preimages,
+        predecessor_kind=value['predecessor_kind'],
+    )
 
 
 def _windows_key():
@@ -123,28 +198,29 @@ def _read_posix_activation(profile_home: Path) -> str | None:
     return next(iter(values), None)
 
 
+def _read_windows_activation() -> tuple[str | None, int | None]:
+    import winreg  # type: ignore
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, 'Environment', 0, winreg.KEY_READ,
+        ) as key:
+            value, kind = winreg.QueryValueEx(key, ENV_VAR)
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        raise ActivationError(
+            f'cannot read the persistent {ENV_VAR} setting ({exc})'
+        ) from exc
+    if not isinstance(value, str) or kind not in {winreg.REG_SZ, winreg.REG_EXPAND_SZ}:
+        raise ActivationError(f'the persistent {ENV_VAR} setting is not a string value')
+    return value, kind
+
+
 def read_activation() -> str | None:
-    """The value future processes would resolve, or None when none is set.
-
-    This reads the durable authority, never this process's inherited
-    environment: an exported variable in the current shell says nothing about
-    what the next one will see.
-    """
+    """Read the durable home authority, not this process's inherited value."""
     if os.name == 'nt':
-        import winreg  # type: ignore
-
-        try:
-            with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER, 'Environment', 0, winreg.KEY_READ,
-            ) as key:
-                value, _kind = winreg.QueryValueEx(key, ENV_VAR)
-        except FileNotFoundError:
-            return None
-        except OSError as exc:
-            raise ActivationError(
-                f'cannot read the persistent {ENV_VAR} setting ({exc})'
-            ) from exc
-        return str(value) if value else None
+        return _read_windows_activation()[0]
 
     return _read_posix_activation(Path.home())
 
@@ -152,8 +228,12 @@ def read_activation() -> str | None:
 def plan_activation(target: Path) -> ActivationPlan:
     """Preflight the persistent authority without changing anything."""
     intended = str(target)
+    predecessor_kind = None
     try:
-        predecessor = read_activation()
+        if os.name == 'nt':
+            predecessor, predecessor_kind = _read_windows_activation()
+        else:
+            predecessor = read_activation()
     except ActivationError as exc:
         return ActivationPlan(
             supported=True, writable=False, predecessor=None,
@@ -177,6 +257,7 @@ def plan_activation(target: Path) -> ActivationPlan:
         return ActivationPlan(
             True, True, predecessor, intended, ('HKCU\\Environment',),
             f'set {ENV_VAR} in the per-user environment block',
+            predecessor_kind=predecessor_kind,
         )
 
     writable: list[str] = []
@@ -276,12 +357,22 @@ def _preimage_matches(preimage: ActivationPreimage) -> bool:
 
 def _restore_posix_preimages(
     preimages: tuple[ActivationPreimage, ...],
+    *,
+    intended: str,
 ) -> None:
     from daecore._atomic_file import atomic_write_bytes
 
     failures: list[str] = []
     for preimage in preimages:
         try:
+            if _preimage_matches(preimage):
+                continue
+            expected = _rewrite_posix_block(
+                preimage.body.decode('utf-8'), intended,
+            ).encode('utf-8')
+            if preimage.path.is_symlink() or preimage.path.read_bytes() != expected:
+                failures.append(f'{preimage.path} (changed since activation)')
+                continue
             if preimage.existed:
                 if not atomic_write_bytes(preimage.path, preimage.body):
                     failures.append(str(preimage.path))
@@ -311,22 +402,25 @@ def _apply_posix_activation(plan: ActivationPlan) -> None:
         _rewrite_posix_block(item.body.decode('utf-8'), plan.intended).encode('utf-8')
         for item in plan.preimages
     )
-    written: list[ActivationPreimage] = []
-    for preimage, body in zip(plan.preimages, postimages, strict=True):
-        if atomic_write_bytes(preimage.path, body):
-            written.append(preimage)
-            continue
+    attempted: list[ActivationPreimage] = []
+    try:
+        for preimage, body in zip(plan.preimages, postimages, strict=True):
+            if not _preimage_matches(preimage):
+                raise ActivationError('a shell profile changed after the relocation plan was approved')
+            # A write can finish before interruption reaches its caller.
+            # Restoration checks the actual postimage, including this attempt.
+            attempted.append(preimage)
+            if not atomic_write_bytes(preimage.path, body):
+                raise ActivationError(f'cannot update shell profile {preimage.path}')
+    except BaseException as exc:
         try:
-            _restore_posix_preimages(tuple(written))
+            _restore_posix_preimages(tuple(attempted), intended=plan.intended)
         except ActivationError as rollback_exc:
-            raise ActivationError(
-                f'cannot update shell profile {preimage.path}; rollback also '
-                f'failed ({rollback_exc})'
-            ) from rollback_exc
-        raise ActivationError(
-            f'cannot update shell profile {preimage.path}; earlier profiles '
-            'were restored exactly'
-        )
+            exc.add_note(f'activation rollback also failed: {rollback_exc}')
+            raise exc from rollback_exc
+        if isinstance(exc, ActivationError):
+            raise ActivationError(f'{exc}; earlier profiles were restored exactly') from exc
+        raise
 
 
 def apply_activation(plan: ActivationPlan) -> None:
@@ -337,8 +431,13 @@ def apply_activation(plan: ActivationPlan) -> None:
     """
     if plan.blocked:
         raise ActivationError(plan.detail)
-    current = read_activation()
-    if current != plan.predecessor:
+    if os.name == 'nt':
+        current, kind = _read_windows_activation()
+        unchanged = (current, kind) == (plan.predecessor, plan.predecessor_kind)
+    else:
+        current = read_activation()
+        unchanged = current == plan.predecessor
+    if not unchanged:
         raise ActivationError(
             f'the persistent {ENV_VAR} setting changed after the plan was '
             f'approved (expected {plan.predecessor!r}, found {current!r})'
@@ -361,15 +460,15 @@ def apply_activation(plan: ActivationPlan) -> None:
 
 
 def restore_activation(plan: ActivationPlan) -> None:
-    """Put the persistent authority back to the plan's predecessor value.
-
-    Used when a POSIX activation reached some shell profiles but not all: the
-    ones that took the new home are put back, so a refused activation leaves
-    every profile agreeing rather than half the shells pointed somewhere new.
-    """
+    """Restore the captured predecessor only where our published value remains."""
     if os.name == 'nt':
         import winreg  # type: ignore
 
+        current = _read_windows_activation()
+        if current == (plan.predecessor, plan.predecessor_kind):
+            return
+        if current != (plan.intended, winreg.REG_SZ):
+            raise ActivationError(f'the persistent {ENV_VAR} setting changed since activation')
         try:
             with _windows_key() as key:
                 if plan.predecessor is None:
@@ -379,7 +478,7 @@ def restore_activation(plan: ActivationPlan) -> None:
                         pass
                 else:
                     winreg.SetValueEx(
-                        key, ENV_VAR, 0, winreg.REG_SZ, plan.predecessor,
+                        key, ENV_VAR, 0, plan.predecessor_kind, plan.predecessor,
                     )
         except OSError as exc:
             raise ActivationError(
@@ -388,7 +487,7 @@ def restore_activation(plan: ActivationPlan) -> None:
         _broadcast_environment_change()
         return
 
-    _restore_posix_preimages(plan.preimages)
+    _restore_posix_preimages(plan.preimages, intended=plan.intended)
 
 
 def _broadcast_environment_change() -> None:
@@ -413,6 +512,8 @@ __all__ = [
     'ActivationPlan',
     'ActivationPreimage',
     'apply_activation',
+    'activation_plan_payload',
+    'activation_plan_from_payload',
     'plan_activation',
     'read_activation',
     'restore_activation',

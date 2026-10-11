@@ -93,6 +93,7 @@ ALLOWED: dict[str, set[str]] = {
         "config",
         "daemon",
         "doctor",
+        "home_activation",
         "memory",
         "package_build",
         "package_install",
@@ -118,6 +119,7 @@ ALLOWED: dict[str, set[str]] = {
         "_atomic_file",
         "assurance",
         "config",  # Serving resolves the installation authority before boot.
+        "home_activation",  # Relocation binds persistent settings to its fence.
         "memory",  # The classifier transition executes memory's owed-transition plan.
         "observability",
         "operations",

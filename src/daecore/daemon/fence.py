@@ -654,12 +654,13 @@ class OfflineMaintenanceFence:
         and manifest remain armed.  This narrow escape hatch is required on
         Windows because an open ``daemon.lock`` handle prevents moving the
         directory that contains it.  Callers must already be at the durable
-        cutover boundary and hold configuration-replacement authority.
+        cutover or adjudicated rollback boundary and hold configuration-replacement
+        authority.
         """
         self._assert_held()
-        if self.manifest.phase is not MaintenancePhase.CUTOVER:
+        if self.manifest.phase not in {MaintenancePhase.CUTOVER, MaintenancePhase.ROLLBACK}:
             raise MaintenanceFenceError(
-                "the home-local daemon lock can be released only at cutover"
+                "the home-local daemon lock can be released only at cutover or rollback"
             )
         from daecore.operations.contract import Authority, Effect
 
@@ -805,7 +806,11 @@ class OfflineMaintenanceFence:
             return
         self._assert_held()
         try:
-            if self.manifest.phase is not MaintenancePhase.RECOVERY_REQUIRED:
+            if self.manifest.phase is MaintenancePhase.FENCED:
+                # Preserve the positive proof that cutover never began. The
+                # released lifecycle lease still makes this a recovery barrier.
+                self.close_read_window()
+            elif self.manifest.phase is not MaintenancePhase.RECOVERY_REQUIRED:
                 self._transition(MaintenancePhase.RECOVERY_REQUIRED)
         finally:
             self._release_controls()
@@ -875,7 +880,9 @@ def _mark_entry_recovery(
     lease: LifecycleLease,
     manifest: MaintenanceManifest | None,
 ) -> None:
-    if manifest is None or manifest.phase is MaintenancePhase.RECOVERY_REQUIRED:
+    if manifest is None or manifest.phase in {
+        MaintenancePhase.FENCED, MaintenancePhase.RECOVERY_REQUIRED,
+    }:
         return
     try:
         transition_maintenance_manifest(

@@ -35,22 +35,6 @@
  "daecore.cli.commands.memory.verbs": [
   "_memory_store"
  ],
- "daecore.cli.commands.relocate": [
-  "_relocate_home_fenced",
-  "_relocation_identity_config",
-  "_same_filesystem",
-  "_write_retired_marker"
- ],
- "daecore.cli.commands.relocate.activation": [
-  "_apply_posix_activation",
-  "_owned_block_value",
-  "_rewrite_posix_block"
- ],
- "daecore.cli.commands.relocate.move": [
-  "_read_daemon_pid",
-  "_send_force_kill",
-  "_send_terminate"
- ],
  "daecore.cli.commands.retrieval.refresh": [
   "_artifact_hygiene_enabled",
   "_cmd_refresh",
@@ -115,6 +99,11 @@
  "daecore.daemon.refresh_recovery": [
   "_verified_served_generation"
  ],
+ "daecore.daemon.relocation": [
+  "_relocation_identity_config",
+  "_same_filesystem",
+  "_write_retired_marker"
+ ],
  "daecore.daemon.serve": [
   "_check_singleton",
   "_daemon_listener_owned",
@@ -148,6 +137,11 @@
   "_state",
   "_verify_candidate",
   "_write"
+ ],
+ "daecore.home_activation": [
+  "_apply_posix_activation",
+  "_owned_block_value",
+  "_rewrite_posix_block"
  ],
  "daecore.ignore_policy": [
   "_glob_matches"

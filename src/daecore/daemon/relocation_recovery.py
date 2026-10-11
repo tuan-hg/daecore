@@ -379,16 +379,30 @@ def _restore_backup_if_absent(backup: Path, source: Path) -> None:
 
     The fence barred writers between the identity freeze and the backup
     copy. A path present on both sides must therefore still match exactly;
-    silently retaining anything else would reopen a state not represented by
-    the sealed backup. The retired marker names the BACKUP as inert and must
-    not travel into the restored live home.
+    silently retaining different payload would reopen an unproved state. The
+    retired marker must not travel into the live home. Recovery itself owns
+    the current daemon lock and appends/rotates its diagnostic log; preserve
+    those live process files. Their old bytes remain in the sealed backup.
     """
+    from daecore.observability.event_log import DAEMON_EVENTS_FILENAME
+    from daecore.observability.rotate import rotated_log_paths
+
+    current_diagnostics = set(rotated_log_paths(source / DAEMON_EVENTS_FILENAME))
     for path in sorted(backup.rglob("*")):
         relative = path.relative_to(backup)
-        if relative.parts[0] == "daecore.retired.json":
+        if relative == Path("daecore.retired.json"):
             continue
         destination = source / relative
         destination_present = os.path.lexists(destination)
+        if relative == Path("daemon.lock"):
+            # The current recovery owner acquired and released daemon.lock;
+            # its process identity must never be restored from the backup.
+            if (
+                path.is_symlink() or not path.is_file()
+                or (destination_present and (destination.is_symlink() or not destination.is_file()))
+            ):
+                raise RuntimeError("relocation recovery process lock is not a regular file")
+            continue
         if path.is_symlink():
             target = os.readlink(path)
             if destination_present:
@@ -417,7 +431,10 @@ def _restore_backup_if_absent(backup: Path, source: Path) -> None:
             if (
                 destination.is_symlink()
                 or not destination.is_file()
-                or not filecmp.cmp(path, destination, shallow=False)
+                or (
+                    destination not in current_diagnostics
+                    and not filecmp.cmp(path, destination, shallow=False)
+                )
             ):
                 raise RuntimeError(
                     f"relocation recovery path conflicts with the sealed backup: {relative}"
@@ -473,6 +490,32 @@ class _HomeRelocationRecoveryAdapter:
         )
 
     @staticmethod
+    def requires_journal_recovery(
+        request, *, selected_identity_sha256: str | None,
+        recovery_started_fenced: bool, journal_recovery_started: bool,
+    ) -> bool:
+        # Before cutover, no home/profile mutation was authorized. Later, a
+        # matching data identity cannot prove external activation or cleanup.
+        if request.manifest_phase == 'fenced':
+            return False
+        # A pre-cutover cancellation can die while verifying/reopening the
+        # unchanged source. Relocation's identity binds its home paths, so a
+        # forward move always selects a different identity. A rollback can
+        # select the source too, but its persisted journal adoption rules out
+        # this shortcut until external settings and residue have converged.
+        # Adoption itself can die before selecting the unchanged source;
+        # its sealed prior FENCED phase preserves that cancellation proof.
+        cancelled = (
+            request.manifest_phase in {'verifying', 'reopening', 'recovery_required'}
+            and (
+                selected_identity_sha256 == request.frozen_identity_sha256
+                or (selected_identity_sha256 is None and recovery_started_fenced)
+            )
+            and not journal_recovery_started
+        )
+        return not cancelled
+
+    @staticmethod
     def recovery_config(journal_id: str):
         """Reconstruct the source-home identity without CLI-layer help."""
         from daecore.operations.recovery_contracts import OperationRecoveryError
@@ -480,14 +523,33 @@ class _HomeRelocationRecoveryAdapter:
 
         current = daecore_home()
         candidates = [current]
+        records = []
+        preserved_locator = False
         try:
-            receipt = read_final_receipt(current)
-            marker = read_relocation_marker(current)
+            # Rollback may already have preserved the destination under its
+            # deterministic journal-owned name. Its sealed receipt still
+            # locates the source, even after the original path has vanished.
+            for location in (
+                current,
+                _relocation_preserved_path(current, journal_id, 'target'),
+                _relocation_preserved_path(current, journal_id, 'staging'),
+            ):
+                if location != current and location.is_symlink():
+                    continue
+                for record in (read_final_receipt(location), read_relocation_marker(location)):
+                    if record is None or record.journal_id != journal_id:
+                        continue
+                    if not (
+                        relocation_paths_equal(record.target, current)
+                        or (location == current and relocation_paths_equal(record.source, current))
+                    ):
+                        raise OperationRecoveryError('relocation recovery locator belongs to another home')
+                    records.append(record)
+                    preserved_locator = preserved_locator or location != current
         except RelocationStateError as exc:
             raise OperationRecoveryError(
                 "relocation recovery identity evidence is invalid"
             ) from exc
-        records = tuple(record for record in (receipt, marker) if record is not None)
         sources = {
             normalize_relocation_path(Path(record.source))
             for record in records
@@ -507,6 +569,11 @@ class _HomeRelocationRecoveryAdapter:
             current,
         )
         root = normalize_relocation_path(root)
+        if preserved_locator and root != current:
+            # The destination has already been retired by an earlier rollback.
+            # Bind before admission/event writers or a local daemon lock can
+            # recreate it. The durable maintenance barrier still bars content.
+            os.environ['DAECORE_HOME'] = str(root)
         return SimpleNamespace(
             repo_root=root,
             memory_root=root / "memory",
@@ -590,7 +657,6 @@ class _HomeRelocationRecoveryAdapter:
         operation_context,
         recovery_fence=None,
     ) -> None:
-        del recovery_fence
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
         from daecore.operations.recovery_contracts import OperationRecoveryError
@@ -623,6 +689,21 @@ class _HomeRelocationRecoveryAdapter:
                 raise OperationRecoveryError(
                     "the relocation recovery evidence changed after adjudication"
                 )
+            from daecore import home_activation
+
+            marker = json.loads((backup / 'daecore.retired.json').read_text(encoding='utf-8'))
+            activation = (
+                home_activation.activation_plan_from_payload(marker['activation'], target=target)
+                if 'activation' in marker else None
+            )
+            if activation is None and home_activation.read_activation() == str(target):
+                raise OperationRecoveryError('relocation backup lacks the original home activation evidence')
+            if recovery_fence is not None:
+                # Recovery can start from the activated destination. Its local
+                # daemon.lock prevents moving that directory on Windows, just
+                # as it does during forward relocation. External admission and
+                # the durable recovery barrier still exclude every new writer.
+                recovery_fence.release_home_local_daemon_lock()
             if target_state.preserve:
                 if target_state.path is None:
                     raise OperationRecoveryError("relocation target evidence is incomplete")
@@ -648,6 +729,10 @@ class _HomeRelocationRecoveryAdapter:
                     state="residual",
                     payload_sha256=target_state.payload_sha256,
                 )
+            if recovery_fence is not None:
+                # Any later rollback failure emits events too. Rebind as soon
+                # as the target is retired, before locks or profile writes.
+                os.environ['DAECORE_HOME'] = str(source)
             source.mkdir(parents=True, exist_ok=True)
             from daecore.memory.canonical.access_lock import store_access
 
@@ -658,6 +743,9 @@ class _HomeRelocationRecoveryAdapter:
                     target=target,
                     journal_id=plan.request.journal_id,
                 )
+            if activation is not None:
+                operation_context.require(Authority.HOST_INTEGRATION, Effect.MUTATE)
+                home_activation.restore_activation(activation)
         except (OperationAuthorityError, OSError, RuntimeError) as exc:
             raise OperationRecoveryError(
                 f"home relocation rollback could not be applied: {exc}"
@@ -670,7 +758,9 @@ class _HomeRelocationRecoveryAdapter:
         from daecore.operations.recovery_contracts import OperationRecoveryError
 
         try:
-            operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
+            # The restored source has already passed identity verification.
+            # Only sealed, inert destination residue may be discarded here.
+            operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
             backup = cls._bound_backup(config, plan.request)
             source = Path(config.repo_root)
             artifact_sha256, target_state = _relocation_recovery_artifact(

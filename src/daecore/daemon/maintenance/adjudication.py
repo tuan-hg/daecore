@@ -24,7 +24,10 @@ from daecore.daemon.maintenance.verification import (
     operation_evidence_sha256,
 )
 from daecore.operations.contract import Posture
-from daecore.operations.recovery import inspect_operation_recovery
+from daecore.operations.recovery import (
+    inspect_operation_recovery,
+    operation_requires_journal_recovery,
+)
 from daecore.operations.recovery_contracts import (
     OperationRecoveryError,
     OperationRecoveryPlan,
@@ -223,8 +226,23 @@ def adjudicate_maintenance_recovery(
     _validate_policy_binding(manifest)
     current = capture_installation_identity(config)
     current_sha256 = installation_identity_sha256(current)
-    if manifest.selected_identity is not None:
-        selected_sha256 = installation_identity_sha256(manifest.selected_identity)
+    request = operation_recovery_request(manifest)
+    selected_sha256 = (
+        installation_identity_sha256(manifest.selected_identity)
+        if manifest.selected_identity is not None else None
+    )
+    requires_journal = operation_requires_journal_recovery(
+        request, selected_identity_sha256=selected_sha256,
+        recovery_started_fenced=any(
+            adoption.prior_phase is MaintenancePhase.FENCED
+            for adoption in manifest.recovery_lineage
+        ),
+        journal_recovery_started=any(
+            adoption.resume_phase in {MaintenancePhase.CUTOVER, MaintenancePhase.ROLLBACK}
+            for adoption in manifest.recovery_lineage
+        ),
+    )
+    if manifest.selected_identity is not None and not requires_journal:
         if current_sha256 == selected_sha256:
             return _identity_decision(
                 intent=intent,
@@ -238,10 +256,10 @@ def adjudicate_maintenance_recovery(
     try:
         plan = inspect_operation_recovery(
             config,
-            operation_recovery_request(manifest),
+            request,
         )
     except OperationRecoveryError as exc:
-        if current_sha256 == frozen_sha256:
+        if current_sha256 == frozen_sha256 and not requires_journal:
             return _identity_decision(
                 intent=intent,
                 manifest=manifest,

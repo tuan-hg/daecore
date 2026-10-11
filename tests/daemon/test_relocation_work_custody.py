@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.cli.commands import relocate as relocate_commands
+import daecore.storage.database as database
+from daecore.daemon import relocation
 from daecore.storage.database import FsSafetyVerdict
 from daecore.work import WorkArea
+
+pytestmark = pytest.mark.usefixtures("isolated_home_profiles")
 
 
 @pytest.fixture
 def safe_local_target(monkeypatch):
     monkeypatch.setattr(
-        relocate_commands, 'probe_path_safety',
+        database, 'probe_path_safety',
         lambda path: FsSafetyVerdict('safe', 'ok', 'local', path, False),
     )
 
@@ -33,12 +36,12 @@ def test_relocation_refuses_unfinished_or_unknown_work_without_changing_it(
             payload = group.payload
             payload.write_bytes(b'preserve')
     before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
-    plan = relocate_commands.plan_relocate_home(source, target)
+    plan = relocation.plan_relocate_home(source, target)
     assert not plan.allowed
     assert 'work' in plan.reason
     assert 'automatic cleanup' in plan.action_hint
-    result = relocate_commands.relocate_home(
-        source, target, stop_daemon_fn=lambda _: pytest.fail('refusal must precede shutdown'),
+    result = relocation.move_home_payload(
+        relocation.plan_relocate_home(source, target),
     )
     assert not result.moved
     assert {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()} == before
@@ -46,17 +49,24 @@ def test_relocation_refuses_unfinished_or_unknown_work_without_changing_it(
     assert not target.exists()
 
 
-def test_relocation_rechecks_work_after_shutdown_before_creating_a_backup(tmp_path, safe_local_target):
+def test_relocation_rechecks_work_after_planning_before_creating_a_backup(
+    tmp_path, monkeypatch, safe_local_target,
+):
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
-    assert relocate_commands.plan_relocate_home(source, target).allowed
+    approved = relocation.plan_relocate_home(source, target)
+    assert approved.allowed
 
-    def new_dependency(_source):
+    real_plan = relocation.plan_relocate_home
+
+    def new_dependency(source, target):
+        plan = real_plan(source, target)
         with WorkArea(source).allocate('receive', state='resumable', reason='new dependency') as group:
             group.payload.write_bytes(b'keep')
-        return False
+        return plan
 
-    result = relocate_commands.relocate_home(source, target, stop_daemon_fn=new_dependency)
+    monkeypatch.setattr(relocation, 'plan_relocate_home', new_dependency)
+    result = relocation.move_home_payload(approved)
     assert not result.moved
     assert 'work' in result.detail
     assert source.exists() and not target.exists()
@@ -71,9 +81,9 @@ def test_empty_work_bookkeeping_survives_a_home_move(tmp_path, monkeypatch, safe
     with area.allocate('snapshot', reason='completed export') as group:
         group.payload.write_bytes(b'disposable')
     assert WorkArea(source).publication_areas() == ()
-    monkeypatch.setattr(relocate_commands, '_same_filesystem', lambda *_: not copy)
-    result = relocate_commands.relocate_home(
-        source, target, stop_daemon_fn=lambda _: False, restart_daemon_fn=lambda _: False,
+    monkeypatch.setattr(relocation, '_same_filesystem', lambda *_: not copy)
+    result = relocation.move_home_payload(
+        relocation.plan_relocate_home(source, target),
     )
     assert result.moved, result.detail
     moved = WorkArea(target)
