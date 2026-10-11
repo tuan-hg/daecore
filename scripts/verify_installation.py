@@ -665,19 +665,12 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     # Before intake: what Doctor says about a home that has been created but
     # holds no index yet. The provisioned reading is taken further down, once
     # there is something for it to diagnose.
-    doctor = drive.run('doctor', timeout=1200)
-    drive.step(
-        'doctor_before_intake',
-        doctor,
-        required=False,
-        proof='doctor completed against a home with no index',
-    )
-    deep = drive.run('doctor', '--deep', timeout=2400)
+    doctor = drive.run('doctor', timeout=2400)
     drive.step(
         'doctor_deep_before_intake',
-        deep,
+        doctor,
         required=False,
-        proof='deep diagnostics completed against a home with no index',
+        proof='full diagnostics completed against a home with no index',
     )
 
     if not _exercise_update_provenance(drive):
@@ -770,21 +763,12 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
         drive, args, index_published=index_published,
     )
     if index_published and daemon_ready:
-        # Doctor's health evidence is produced by the running daemon. Asking
-        # before startup only proves that a correctly published index has no
-        # live health record yet, then mislabels that expected ordering as a
-        # product failure.
-        drive.step(
-            'doctor',
-            drive.run('doctor', timeout=1200),
-            required=False,
-            proof='doctor passed against a live provisioned installation',
-        )
+        # Check the live provisioned installation after its daemon lifecycle succeeds.
         drive.step(
             'doctor_deep',
-            drive.run('doctor', '--deep', timeout=2400),
+            drive.run('doctor', timeout=2400),
             required=False,
-            proof='deep diagnostics passed against a live provisioned installation',
+            proof='full diagnostics passed against a live provisioned installation',
         )
     else:
         drive.receipt.open_claim(
@@ -793,8 +777,7 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
             reason=(
                 'no index was published; see index_build_and_recall'
                 if not index_published
-                else 'the daemon did not become ready, so no live health '
-                     'record was available; see daemon_lifecycle'
+                else 'the daemon did not become ready; see daemon_lifecycle'
             ),
         )
     if operations_unfenced:

@@ -393,7 +393,7 @@ def _resolve_native(
         ):
             raise SourceConsentError(
                 f'source {row.consent_key!r} has conflicting persisted identities; '
-                'run `daecore doctor --deep` before changing its consent'
+                'run `daecore doctor` before changing its consent'
             )
     consent_matches: list[dict[str, Any]] = []
     for key, entry in consent.items():

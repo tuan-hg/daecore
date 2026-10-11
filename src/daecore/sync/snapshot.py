@@ -305,7 +305,7 @@ def _collect_records(
                         'different source identities or references'
                     ),
                 },
-                repair='daecore doctor --deep',
+                repair='daecore doctor',
             )
         records.append(record)
     known_source_ids = {record.source_id for record in records}

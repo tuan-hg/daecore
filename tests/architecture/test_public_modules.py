@@ -286,18 +286,15 @@ TEST_IMPORTERS = ('tests/', 'eval/')
 # Internal module -> the implementation tests that may reach it, each with the hardware or failure it fakes.
 # Nothing else reaches these modules, and a test that no longer does leaves the list.
 FAULT_TEST_INTERNALS = {
-    'daecore.daemon.assurance_provider': {
-        'tests/doctor/test_standard_doctor_session.py': 'a daemon that is not listening after a failed cleanup task',
+    'daecore.inference.assurance_provider': {
+        'tests/inference/test_placement_policy.py':
+            'model inventory and accelerated proof assembly with unavailable hardware',
     },
     'daecore.daemon.maintenance.adjudication': {
         'tests/daemon/test_maintenance_manifest.py':
             "a dead coordinator's barrier, with the installation identity recovery captures faked",
         'tests/daemon/test_maintenance_recovery.py':
             'installation identities and operation-recovery evidence that disagree with the crashed fence',
-    },
-    'daecore.inference.assurance_provider': {
-        'tests/inference/test_placement_policy.py':
-            'unloaded providers, whole-graph CPU fallback, and malformed outputs or session profiles',
     },
     'daecore.inference.batch_geometry': {
         'tests/inference/test_batch_geometry.py':

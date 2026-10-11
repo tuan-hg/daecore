@@ -1,4 +1,4 @@
-"""Durable observation and campaign receipts for Deep Doctor."""
+"""Durable observation and campaign receipts for Doctor."""
 from __future__ import annotations
 
 import uuid
@@ -16,7 +16,7 @@ from daecore.assurance.providers import (
     ObservationVerdict,
     ProviderResult,
 )
-from daecore.doctor.deep.contracts import DeepScanResult, ScanCompleteness, ScanTerminal
+from daecore.doctor.contracts import ScanCompleteness, ScanResult, ScanTerminal
 
 _TERMINAL_EVENT = {
     ScanCompleteness.COMPLETE: AssuranceEventType.DEEP_COMPLETED,
@@ -30,7 +30,7 @@ def _correlation_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4()}"
 
 
-class DeepReceiptStore:
+class ReceiptStore:
     """Seal accepted proof without re-running providers or admitting repair."""
 
     def __init__(
@@ -54,7 +54,7 @@ class DeepReceiptStore:
 
     def begin(self, scan_id: str, catalog_digest: str) -> LedgerHead:
         if self._scan_id is not None:
-            raise RuntimeError("Deep receipt store already has an active campaign")
+            raise RuntimeError("Doctor receipt store already has an active campaign")
         self._ledger.verify_integrity()
         self._ledger.append(
             AssuranceEventType.DEEP_STARTED,
@@ -87,7 +87,7 @@ class DeepReceiptStore:
     def seal_deferred(self, events: Iterable[DeferredAssuranceEvent]) -> None:
         for event in events:
             if not isinstance(event, DeferredAssuranceEvent):
-                raise TypeError("Deep deferred evidence uses an unsupported event")
+                raise TypeError("Doctor deferred evidence uses an unsupported event")
             self._ledger.append(
                 event.event_type,
                 dict(event.payload),
@@ -120,12 +120,12 @@ class DeepReceiptStore:
 
     def seal_terminal(
         self,
-        scan: DeepScanResult,
+        scan: ScanResult,
         *,
         reason_code: str | None = None,
     ) -> None:
         if self._scan_id != scan.scan_id:
-            raise ValueError("Deep terminal receipt does not match the active campaign")
+            raise ValueError("Doctor terminal receipt does not match the active campaign")
         passed = sum(
             record.verdict is ObservationVerdict.PASS
             for record in scan.providers
@@ -167,4 +167,16 @@ class DeepReceiptStore:
         )
         self._scan_id = None
 
-__all__ = ["DeepReceiptStore"]
+    def diagnostics(self, proof, catalog) -> dict[str, object]:
+        """Bounded verified context, without a second integrity scan or log browser."""
+        from daecore.assurance.reporting import build_monitoring_report
+
+        report = build_monitoring_report(self._ledger, proof, catalog=catalog)
+        sections = ('findings', 'repairs', 'breaches')
+        return {
+            'integrity': report['integrity'],
+            **{name: report[name][:20] for name in sections},
+            'truncated': any(len(report[name]) > 20 for name in sections),
+        }
+
+__all__ = ["ReceiptStore"]

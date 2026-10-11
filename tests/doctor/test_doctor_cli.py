@@ -5,25 +5,15 @@ import argparse
 import pytest
 
 
-@pytest.mark.parametrize(
-    ("flags", "operation_type"),
-    [
-        ((), "daecore.cli.doctor.standard"),
-        (("--deep",), "daecore.cli.doctor.deep"),
-    ],
-)
-def test_doctor_operation_type_has_one_standard_and_one_deep_contract(
-    flags,
-    operation_type,
-) -> None:
+def test_doctor_keeps_the_existing_full_campaign_operation_identity():
     from daecore.cli.parser.builder import build_parser
     from daecore.operations.registry import operation_type_for_cli
 
-    args = build_parser().parse_args(["doctor", *flags])
-    assert operation_type_for_cli(args) == operation_type
+    args = build_parser().parse_args(['doctor'])
+    assert operation_type_for_cli(args) == 'daecore.cli.doctor.deep'
 
 
-@pytest.mark.parametrize("flag", ["--fix", "--no-repair", "--yes", "--dry-run"])
+@pytest.mark.parametrize("flag", ["--deep", "--all", "--fix", "--no-repair", "--yes", "--dry-run"])
 def test_retired_doctor_repair_flags_are_unparseable(flag) -> None:
     from daecore.cli.parser.builder import build_parser
 
@@ -32,44 +22,41 @@ def test_retired_doctor_repair_flags_are_unparseable(flag) -> None:
     assert raised.value.code == 2
 
 
-def test_deep_command_routes_machine_output_without_repair_controls(monkeypatch) -> None:
+def test_command_routes_machine_output_without_repair_controls(monkeypatch) -> None:
     from daecore import exit_codes
     from daecore.cli.commands.doctor import cmd_doctor
-    from daecore.doctor.standard.contracts import DoctorVerdict
-
-    class Result:
-        verdict = DoctorVerdict.FAILED
-        completed = True
+    from daecore.doctor.contracts import DoctorVerdict
+    from tests._helpers.doctor import doctor_result
 
     calls = []
     monkeypatch.setattr(
-        "daecore.doctor.deep.run_deep_doctor",
-        lambda **kwargs: calls.append(kwargs) or Result(),
+        "daecore.doctor.session.run_doctor",
+        lambda **kwargs: calls.append(kwargs) or doctor_result(DoctorVerdict.FAILED),
     )
     monkeypatch.setattr(
-        "daecore.doctor.deep.render_json",
+        "daecore.doctor.render.render_json",
         lambda result, **_kwargs: calls.append(("json", result)),
     )
-    args = argparse.Namespace(json=True, verbose=False, deep=True)
+    args = argparse.Namespace(json=True, verbose=False)
 
     assert cmd_doctor(args) == exit_codes.FAILED
     assert calls[0] == {"config_override": None, "show_progress": False}
     assert calls[1][0] == "json"
 
 
-def test_deep_failure_reports_real_elapsed_time(monkeypatch, capsys) -> None:
+def test_failure_reports_real_elapsed_time(monkeypatch, capsys) -> None:
     from daecore import exit_codes
     from daecore.cli.commands.doctor import cmd_doctor
 
     monkeypatch.setattr(
-        "daecore.doctor.deep.run_deep_doctor",
+        "daecore.doctor.session.run_doctor",
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("proof failed")),
     )
     monkeypatch.setattr(
         'daecore.cli.commands.doctor.time.monotonic',
         iter((10.0, 10.375)).__next__,
     )
-    args = argparse.Namespace(json=True, verbose=False, deep=True)
+    args = argparse.Namespace(json=True, verbose=False)
 
     assert cmd_doctor(args) == exit_codes.FAILED
     assert '"duration_ms": 375' in capsys.readouterr().out

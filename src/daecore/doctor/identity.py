@@ -1,4 +1,4 @@
-"""Content-free identity pin for one Deep observation subject."""
+"""Content-free identity pin for one Doctor observation subject."""
 from __future__ import annotations
 
 import hashlib
@@ -59,7 +59,7 @@ def _file_identity(path: Path, *, content: bool = False) -> dict[str, object]:
     return value
 
 
-class DeepSubjectIdentity:
+class SubjectIdentity:
     """Pin authorities whose change would mix two system revisions."""
 
     def __init__(
@@ -67,13 +67,13 @@ class DeepSubjectIdentity:
         home: Path | str,
         *,
         catalog_digest: str,
-        master_key: bytes,
+        master_key: bytes | None,
         key_backend: str,
         index_base: Path | str,
     ) -> None:
         self._home = Path(home)
         self._catalog_digest = catalog_digest
-        self._key_identity = hmac.new(
+        self._key_identity = None if master_key is None else hmac.new(
             bytes(master_key),
             b"daecore.deep.subject-key.v1",
             hashlib.sha256,
@@ -168,4 +168,4 @@ class DeepSubjectIdentity:
         return hashlib.sha256(encoded).hexdigest()
 
 
-__all__ = ["DeepSubjectIdentity"]
+__all__ = ["SubjectIdentity"]

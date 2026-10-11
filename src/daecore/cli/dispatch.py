@@ -319,7 +319,6 @@ def _dispatch() -> int:
     operation_type = _resolve_dispatch_residency(args, operation_type)
     from daecore.operations.contract import Idempotency
     from daecore.operations.registry import (
-        DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC,
         descriptor_for,
     )
 
@@ -328,15 +327,23 @@ def _dispatch() -> int:
         descriptor is not None
         and descriptor.idempotency is Idempotency.READ_ONLY
     )
+    on_wait = None
+    if operation_type == 'daecore.cli.doctor.deep':
+        from daecore.cli.commands.doctor import waiting_notice
+
+        on_wait = waiting_notice()
+    elif not observation_only:
+        from daecore import term
+
+        def on_wait():
+            term.step('info', 'Waiting for active Daecore work to finish',
+                      detail='Ctrl-C cancels only this command.', stream=sys.stderr)
+
     removes_telemetry_home = operation_type == 'daecore.cli.uninstall.system'
     with operation_scope(
         operation_type,
         initiator=Initiator.CLI,
-        timeout_sec=(
-            DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC
-            if operation_type == "daecore.cli.doctor.deep"
-            else None
-        ),
+        on_wait=on_wait,
         trace_expected_refusals=not observation_only,
         trace_routine_lifecycle=(
             not observation_only and not removes_telemetry_home

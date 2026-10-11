@@ -38,6 +38,7 @@ def _doctor_areas() -> list[dict[str, object]]:
             "verdict": "pass",
             "checks": [{
                 "id": f"health.{index}",
+                "available": True,
                 "verdict": "pass",
                 "reason_code": None,
                 "evidence_digest": f"{index + 1:064x}",
@@ -49,7 +50,7 @@ def _doctor_areas() -> list[dict[str, object]]:
 
 def _deep_doctor_payload(*, verdict: str = "pass") -> dict[str, object]:
     return {
-        "schema_version": 4,
+        "schema_version": 5,
         "command": "doctor",
         "tier": "deep",
         "completed": True,
@@ -84,7 +85,6 @@ def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> 
     assert "baseline_workspace_absorbed" in profiles.resolve("update").scenarios
     assert "baseline_index_ready" in profiles.resolve("update").scenarios
     assert "candidate_deep_doctor" in profiles.resolve("update").scenarios
-    assert "candidate_doctor_evidence_current" in profiles.resolve("update").scenarios
     assert profiles.resolve("release").use_model_blob_cache is False
     assert profiles.resolve("release").allow_weak_encryption is False
     # Quick is model-free: it proves the cold launcher and the credential-free
@@ -102,45 +102,13 @@ def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> 
         profiles.resolve("receipt-label-that-runs-whatever")
 
 
-def test_update_doctor_readback_rejects_stale_evidence_after_deep() -> None:
-    areas = _doctor_areas()
-    areas[0]["verdict"] = "failed"
-    areas[0]["checks"][0].update({
-        "verdict": "failed",
-        "reason_code": "evidence_stale",
-    })
-
-    class Drive:
-        def run(self, *_args, **_kwargs):
-            return runner.Outcome(
-                command=("daecore", "doctor", "--json"),
-                returncode=1,
-                stdout=json.dumps({
-                    "schema_version": 4,
-                    "command": "doctor",
-                    "tier": "standard",
-                    "completed": True,
-                    "verdict": "failed",
-                    "areas": areas,
-                }),
-                stderr="",
-                duration_ms=1.0,
-                accept=(0, 1),
-            )
-
-    _outcome, current, evidence = scenarios._standard_doctor_has_current_evidence(
-        Drive(), expected_evidence={"health.0": f"{1:064x}"},
-    )
-
-    assert current is False
-    assert evidence["missing_or_stale_checks"] == ["health.0"]
 
 
 def test_update_deep_doctor_rejects_a_complete_but_failed_campaign() -> None:
     class Drive:
         def run(self, *_args, **_kwargs):
             return runner.Outcome(
-                command=("daecore", "doctor", "--deep", "--json"),
+                command=("daecore", "doctor", "--json"),
                 returncode=1,
                 stdout=json.dumps(_deep_doctor_payload(verdict="failed")),
                 stderr="",
@@ -163,7 +131,7 @@ def test_update_deep_doctor_rejects_an_empty_complete_campaign() -> None:
     class Drive:
         def run(self, *_args, **_kwargs):
             return runner.Outcome(
-                command=("daecore", "doctor", "--deep", "--json"),
+                command=("daecore", "doctor", "--json"),
                 returncode=0,
                 stdout=json.dumps(payload),
                 stderr="",
@@ -195,7 +163,7 @@ def test_update_deep_doctor_accepts_complete_attention_evidence() -> None:
     class Drive:
         def run(self, *_args, **_kwargs):
             return runner.Outcome(
-                command=("daecore", "doctor", "--deep", "--json"),
+                command=("daecore", "doctor", "--json"),
                 returncode=0,
                 stdout=json.dumps(payload),
                 stderr="",
@@ -225,7 +193,7 @@ def test_update_deep_doctor_rejects_unapproved_attention() -> None:
     class Drive:
         def run(self, *_args, **_kwargs):
             return runner.Outcome(
-                command=("daecore", "doctor", "--deep", "--json"),
+                command=("daecore", "doctor", "--json"),
                 returncode=0,
                 stdout=json.dumps(payload),
                 stderr="",
@@ -239,73 +207,8 @@ def test_update_deep_doctor_rejects_unapproved_attention() -> None:
     assert complete is False
 
 
-def test_update_standard_doctor_accepts_current_attention_evidence() -> None:
-    areas = _doctor_areas()
-    areas[0]["verdict"] = "attention"
-    areas[0]["checks"][0].update({
-        "id": "models.acceleration.health",
-        "verdict": "attention",
-        "reason_code": "acceleration_not_active",
-    })
-
-    class Drive:
-        def run(self, *_args, **_kwargs):
-            return runner.Outcome(
-                command=("daecore", "doctor", "--json"),
-                returncode=0,
-                stdout=json.dumps({
-                    "schema_version": 4,
-                    "command": "doctor",
-                    "tier": "standard",
-                    "completed": True,
-                    "verdict": "attention",
-                    "evidence_persisted": False,
-                    "areas": areas,
-                }),
-                stderr="",
-                duration_ms=1.0,
-            )
-
-    _outcome, current, evidence = scenarios._standard_doctor_has_current_evidence(
-        Drive(), expected_evidence={"models.acceleration.health": f"{1:064x}"},
-    )
-
-    assert current is True
-    assert evidence["attention_checks"] == ["models.acceleration.health"]
 
 
-def test_update_standard_doctor_rejects_a_current_real_fault() -> None:
-    areas = _doctor_areas()
-    areas[0]["verdict"] = "failed"
-    areas[0]["checks"][0].update({
-        "verdict": "failed",
-        "reason_code": "runtime_pointer_invalid",
-    })
-
-    class Drive:
-        def run(self, *_args, **_kwargs):
-            return runner.Outcome(
-                command=("daecore", "doctor", "--json"),
-                returncode=1,
-                stdout=json.dumps({
-                    "schema_version": 4,
-                    "command": "doctor",
-                    "tier": "standard",
-                    "completed": True,
-                    "verdict": "failed",
-                    "areas": areas,
-                }),
-                stderr="",
-                duration_ms=1.0,
-                accept=(0, 1),
-            )
-
-    _outcome, current, evidence = scenarios._standard_doctor_has_current_evidence(
-        Drive(), expected_evidence={"health.0": f"{1:064x}"},
-    )
-
-    assert current is False
-    assert evidence["deep_evidence_matches"] == 1
 
 
 def test_daemon_readiness_polls_status_until_recall_is_ready(monkeypatch) -> None:
@@ -1304,17 +1207,8 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
                     "ok": True,
                     "items": [{"channel": "memory", "excerpt": "promotaris"}],
                 })
-            elif args == ("doctor", "--deep", "--json"):
-                output = json.dumps(_deep_doctor_payload())
             elif args == ("doctor", "--json"):
-                output = json.dumps({
-                    "schema_version": 4,
-                    "command": "doctor",
-                    "tier": "standard",
-                    "completed": True,
-                    "verdict": "pass",
-                    "areas": _doctor_areas(),
-                })
+                output = json.dumps(_deep_doctor_payload())
             else:
                 output = ""
             return runner.Outcome(
@@ -1500,10 +1394,9 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
     assert continuity["data"]["daemon_matches_candidate"] is True
     # The first request after the update runs the host's relay command.
     assert servers == [host[0]]
-    assert [name for name, _fields in rows[-3:]] == [
+    assert [name for name, _fields in rows[-2:]] == [
         "post_update_memory_readback",
         "candidate_deep_doctor",
-        "candidate_doctor_evidence_current",
     ]
 
 
@@ -1749,7 +1642,7 @@ class _QuickDrive:
                     predecessors_of=lambda _id: [],
                 )),
             }),
-            ("doctor", "--deep", "--json"): json.dumps(_deep_doctor_payload()),
+            ("doctor", "--json"): json.dumps(_deep_doctor_payload()),
         }
         assert args in outputs
         accepted = _kwargs.get("accept", (0,))

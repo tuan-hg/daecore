@@ -8,48 +8,19 @@ import daecore.cli.commands.doctor as doctor_command
 from daecore import exit_codes
 
 
-def test_command_failure_emits_an_uncompleted_schema_four_report(
-    monkeypatch,
-    capsys,
-) -> None:
-    def fail(**_kwargs):
-        raise RuntimeError("assurance unavailable")
-
+def test_deep_failure_keeps_the_schema_five_scan_shape(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
-        'daecore.cli.commands.doctor.run_standard_doctor',
-        fail,
-    )
-    code = doctor_command.cmd_doctor(
-        Namespace(
-            json=True,
-            verbose=False,
-            deep=False,
-            project_root=None,
-        )
-    )
-    payload = json.loads(capsys.readouterr().out)
-
-    assert code == exit_codes.FAILED
-    assert payload["schema_version"] == 4
-    assert payload["completed"] is False
-    assert payload["evidence_persisted"] is False
-    assert payload["areas"] == []
-    assert payload["error"] == "assurance unavailable"
-
-
-def test_deep_failure_keeps_the_schema_four_scan_shape(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(
-        "daecore.doctor.deep.run_deep_doctor",
+        "daecore.doctor.session.run_doctor",
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("proof failed")),
     )
 
     code = doctor_command.cmd_doctor(
-        Namespace(json=True, verbose=False, deep=True, project_root=None)
+        Namespace(json=True, verbose=False, project_root=None)
     )
     payload = json.loads(capsys.readouterr().out)
 
     assert code == exit_codes.FAILED
-    assert payload["schema_version"] == 4
+    assert payload["schema_version"] == 5
     assert payload["tier"] == "deep"
     assert payload["completed"] is False
     assert payload["scan"] == {

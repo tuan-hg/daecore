@@ -142,7 +142,7 @@ you want to drive them individually:
 ```bash
 daecore setup         # 1. Connect the user-scoped agent hosts.
 daecore absorb        # 2. Register and index this workspace.
-daecore doctor        # 3. Findings-first health check; exits 1 on an issue.
+daecore doctor        # 3. Full health check; exits 1 if failed or incomplete.
 daecore sync status   # 4. Confirm automatic corpus/native sync is active.
 
 daecore search "how to handle webhook signatures"

@@ -90,10 +90,11 @@ def install_commands(monkeypatch):
     """
     from mcp import types
 
-    from daecore.doctor.standard.contracts import DoctorVerdict
+    from daecore.doctor.contracts import DoctorVerdict
     from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
     from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
     from daecore.setup.install.types import InstallCommands
+    from tests._helpers.doctor import doctor_result
 
     calls = []
     state = {
@@ -110,9 +111,8 @@ def install_commands(monkeypatch):
             },
         ),
         "tools": tuple(sorted(PUBLIC_MCP_TOOL_NAMES)),
-        "deep": SimpleNamespace(
-            completed=True, evidence_persisted=True, verdict=DoctorVerdict.PASS
-        ),
+        "result": doctor_result(),
+        "rendered": [],
         "reconciliations": (),
     }
 
@@ -126,14 +126,15 @@ def install_commands(monkeypatch):
 
         return run
 
-    def deep(**kwargs):
-        calls.append(("deep", None, kwargs))
-        return state["deep"]
+    def campaign(**kwargs):
+        calls.append(("doctor", None, kwargs))
+        return doctor_result(DoctorVerdict.FAILED) if state['doctor'] else state['result']
 
     state["commands"] = InstallCommands(
-        prepare_models=command("models"), refresh=command("refresh"), doctor=command("doctor"),
+        prepare_models=command("models"), refresh=command("refresh"),
     )
-    monkeypatch.setattr("daecore.doctor.deep.run_deep_doctor", deep)
+    monkeypatch.setattr("daecore.doctor.session.run_doctor", campaign)
+    monkeypatch.setattr('daecore.doctor.render.render_human', lambda result, **_kw: state['rendered'].append(result))
     monkeypatch.setattr(
         "daecore.inference.accelerator.verify_runtime_provider", lambda *_a: (True, "CPU")
     )

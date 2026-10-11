@@ -29,7 +29,10 @@ def _proof_row(proof: IntegrityProof) -> dict[str, Any]:
 
 
 def _require_proof(proof: IntegrityProof, level: IntegrityProofLevel) -> None:
-    if not isinstance(proof, IntegrityProof) or proof.level is not level:
+    accepted = {level}
+    if level is IntegrityProofLevel.CONSISTENCY:
+        accepted.add(IntegrityProofLevel.FULL)
+    if not isinstance(proof, IntegrityProof) or proof.level not in accepted:
         raise TypeError(f"the report requires one {level.value} integrity proof")
     if not proof.ok:
         raise LedgerIntegrityError(

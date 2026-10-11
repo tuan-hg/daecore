@@ -1,4 +1,4 @@
-"""Public diagnosis-only routing for standard and Deep Doctor."""
+"""Public interface for the complete Doctor campaign."""
 from __future__ import annotations
 
 import sys
@@ -6,19 +6,16 @@ import time
 
 from daecore import exit_codes, term
 from daecore.cli import data
-from daecore.doctor.standard.contracts import (
+from daecore.doctor.contracts import (
     DOCTOR_JSON_SCHEMA_VERSION,
     DoctorVerdict,
 )
-from daecore.doctor.standard.render import render_connected, render_human, render_json
-from daecore.doctor.standard.session import run_standard_doctor
 
 
 def _emit_failed_json(
     exc: Exception,
     *,
     duration_ms: int,
-    tier: str = "standard",
     reason_code: str | None = None,
     owner: str | None = None,
     action: str | None = None,
@@ -26,7 +23,7 @@ def _emit_failed_json(
     payload = {
         "schema_version": DOCTOR_JSON_SCHEMA_VERSION,
         "command": "doctor",
-        "tier": tier,
+        "tier": "deep",
         "completed": False,
         "verdict": "failed",
         "evidence_persisted": False,
@@ -40,37 +37,32 @@ def _emit_failed_json(
             "owner": owner,
             "action": action,
         }
-    if tier == "deep":
-        # Admission and outer-boundary failures happen before a campaign can
-        # mint a scan identity. Keep the schema-4 Deep shape stable while
-        # representing that missing identity honestly instead of fabricating
-        # a sealed DeepDoctorResult.
-        payload["scan"] = {
-            "scan_id": None,
-            "completeness": "interrupted",
-            "baseline_digest": None,
-            "seal_digest": None,
-            "providers": [],
-            "started_at": None,
-            "ended_at": None,
-        }
+    # No scan identity exists before admission or assembly succeeds.
+    payload["scan"] = {
+        "scan_id": None,
+        "completeness": "interrupted",
+        "baseline_digest": None,
+        "seal_digest": None,
+        "providers": [],
+        "started_at": None,
+        "ended_at": None,
+    }
     data.emit_json(payload, stream=sys.stdout)
 
 
-def render_deep_admission_refusal(args, refusal) -> int:
-    """Render a busy Deep campaign as a typed immediate result."""
+def render_admission_refusal(args, refusal) -> int:
+    """Render a diagnostic blocker that cannot resolve by waiting."""
     owner = refusal.blocked_by or "operation control"
     if bool(getattr(args, "json", False)):
         _emit_failed_json(
             RuntimeError(refusal.reason),
             duration_ms=0,
-            tier="deep",
             reason_code=refusal.code,
             owner=owner,
             action=refusal.recovery_action,
         )
     else:
-        term.header("Daecore Doctor --deep", stream=sys.stdout)
+        term.header("Daecore Doctor", stream=sys.stdout)
         term.step(
             "warn",
             "complete diagnosis is unavailable",
@@ -84,95 +76,53 @@ def render_deep_admission_refusal(args, refusal) -> int:
                 detail=refusal.recovery_action,
                 stream=sys.stdout,
             )
-        term.summary("Deep Doctor did not wait", ok=None, stream=sys.stdout)
+        term.summary("Diagnosis incomplete", ok=None, stream=sys.stdout)
     return exit_codes.FAILED
 
 
-def cmd_doctor(args, *, config_override=None, connected: bool = False) -> int:
-    """Run the fixed nine-area standard Doctor or one complete campaign."""
-    deep = bool(getattr(args, "deep", False))
+def cmd_doctor(args, *, config_override=None) -> int:
+    """Run all applicable checks and render their one completed result."""
+    from daecore.doctor.contracts import ScanCompleteness
+    from daecore.doctor.render import render_human, render_json
+    from daecore.doctor.session import run_doctor
 
-    if deep:
-        from daecore.doctor.deep import render_human as render_deep_human
-        from daecore.doctor.deep import render_json as render_deep_json
-        from daecore.doctor.deep import run_deep_doctor
-
-        started = time.monotonic()
-        try:
-            result = run_deep_doctor(
-                config_override=config_override,
-                show_progress=not bool(getattr(args, "json", False)),
-            )
-        except Exception as exc:  # noqa: BLE001 - preserve one valid CLI boundary
-            duration_ms = round((time.monotonic() - started) * 1000)
-            if bool(getattr(args, "json", False)):
-                _emit_failed_json(exc, duration_ms=duration_ms, tier="deep")
-            else:
-                term.header("Daecore Doctor --deep", stream=sys.stdout)
-                term.step("fail", "diagnosis did not complete", detail=str(exc), stream=sys.stdout)
-            return exit_codes.FAILED
-        if bool(getattr(args, "json", False)):
-            render_deep_json(result, stream=sys.stdout)
-        else:
-            render_deep_human(
-                result,
-                verbose=bool(getattr(args, "verbose", False)),
-                stream=sys.stdout,
-            )
-        return (
-            exit_codes.FAILED
-            if result.verdict is DoctorVerdict.FAILED or not result.completed
-            else exit_codes.OK
-        )
-
+    machine = bool(getattr(args, 'json', False))
     started = time.monotonic()
     try:
-        result = run_standard_doctor(
-            config_override=config_override,
-            workspace_root=getattr(args, "project_root", None),
-        )
-    except Exception as exc:  # noqa: BLE001 - preserve one valid CLI result boundary
+        result = run_doctor(config_override=config_override, show_progress=not machine)
+    except Exception as exc:  # noqa: BLE001 - one truthful CLI result boundary
         duration_ms = round((time.monotonic() - started) * 1000)
-        if bool(getattr(args, "json", False)):
+        if machine:
             _emit_failed_json(exc, duration_ms=duration_ms)
-        elif connected:
-            term.step(
-                "fail",
-                "doctor",
-                detail=str(exc),
-                stream=sys.stdout,
-            )
         else:
-            term.header("Daecore Doctor", stream=sys.stdout)
-            term.step(
-                "fail",
-                "diagnosis did not complete",
-                detail=str(exc),
-                stream=sys.stdout,
-            )
-            term.summary(
-                "Doctor could not produce a complete result",
-                elapsed=term._fmt_secs(duration_ms / 1000),
-                ok=False,
-                stream=sys.stdout,
-            )
+            term.header('Daecore Doctor', stream=sys.stdout)
+            term.step('fail', 'diagnosis did not complete', detail=str(exc), stream=sys.stdout)
         return exit_codes.FAILED
-
-    if bool(getattr(args, "json", False)):
+    if machine:
         render_json(result, stream=sys.stdout)
-    elif connected:
-        render_connected(result, stream=sys.stdout)
     else:
-        render_human(
-            result,
-            verbose=bool(getattr(args, "verbose", False)),
-            stream=sys.stdout,
-        )
-    return (
-        exit_codes.FAILED
-        if result.verdict is DoctorVerdict.FAILED or not result.completed
-        else exit_codes.OK
-    )
+        render_human(result, verbose=bool(getattr(args, 'verbose', False)), stream=sys.stdout)
+    if (result.scan.completeness is ScanCompleteness.INTERRUPTED and result.blocker
+            and result.blocker['reason_code'] == 'operator_interrupted'):
+        return exit_codes.INTERRUPTED
+    return exit_codes.FAILED if result.verdict is DoctorVerdict.FAILED or not result.completed else exit_codes.OK
 
 
-__all__ = ["cmd_doctor", "render_deep_admission_refusal"]
+def waiting_notice():
+    """Report a changed live blocker once; keep JSON stdout free of progress."""
+    previous = None
+
+    def report():
+        nonlocal previous
+        from daecore.daemon.maintenance.status import read_maintenance_status
+
+        status = read_maintenance_status()
+        owner = status.operation if status.active else 'active Daecore work'
+        if owner != previous:
+            previous = owner
+            term.step('info', f'Waiting for {owner}', detail='Ctrl-C stops only Doctor', stream=sys.stderr)
+
+    return report
+
+
+__all__ = ['cmd_doctor', 'render_admission_refusal', 'waiting_notice']

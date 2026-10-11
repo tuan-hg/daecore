@@ -52,8 +52,7 @@ def _load_registry(monkeypatch, path, *, spelling=None, identity=None):
     ('store relocate', {}, 'daecore.cli.store.relocate.apply'),
     ('memory reclassify', {'dry_run': True}, 'daecore.cli.memory.reclassify.preview'),
     ('memory reclassify', {}, 'daecore.cli.memory.reclassify.apply'),
-    ('doctor', {}, 'daecore.cli.doctor.standard'),
-    ('doctor', {'deep': True}, 'daecore.cli.doctor.deep'),
+    ('doctor', {}, 'daecore.cli.doctor.deep'),
     ('uninstall', {'dry_run': True}, 'daecore.cli.uninstall.preview'),
     ('uninstall', {}, 'daecore.cli.uninstall.system'),
     ('sync', {}, 'daecore.cli.sync.manual'),
@@ -84,8 +83,8 @@ def test_renamed_route_keeps_identity_modes_and_authority(monkeypatch, path, fla
 
 @pytest.mark.parametrize('identity', [
     'daecore.cli.store.restore',
-    'daecore.cli.doctor',  # Shared mode base, even without a final-ID collision.
-    'daecore.cli.doctor.standard',
+    # Its expanded preview/apply IDs do not collide: exercise the base guard.
+    pytest.param('daecore.cli.store.relocate', id='shared-mode-base'),
     'daecore.cli.refresh.offline',
     'daecore.mcp.health',
     'daecore.background.daemon_scheduler',

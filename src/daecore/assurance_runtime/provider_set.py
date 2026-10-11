@@ -1,9 +1,9 @@
-"""One production provider set shared by Doctor, Deep, and monitoring."""
+"""One production provider set shared by full Doctor and periodic monitoring."""
 from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -22,12 +22,13 @@ class AssuranceProviderSet:
     observations: ProviderRegistry
     deep: ProviderRegistry
     integrity: Any
+    unavailable: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
 class AssuranceRuntimeContext:
     config: Any | None
-    workspace_count: int
+    workspace_count: int | None
 
 
 def load_assurance_runtime_context(
@@ -47,7 +48,7 @@ def load_assurance_runtime_context(
 
         workspaces = load_registry().enabled_workspaces()
     except (OSError, TypeError, ValueError):
-        return AssuranceRuntimeContext(config, 0)
+        return AssuranceRuntimeContext(config, None)
     return AssuranceRuntimeContext(config, len(workspaces))
 
 
@@ -136,14 +137,14 @@ def build_assurance_provider_set(
     home: Path | str,
     config: Any,
     master: Any,
-    meta_store: Any,
     ledger: Any,
     catalog: Any,
     checkpoint_engine: Any,
     integrity_owner: Any,
-    workspace_count: int,
+    workspace_count: int | None,
     scratch_root: Path | str | None = None,
     master_supplier: Callable[[], Any] | None = None,
+    authority_unavailable: str = 'assurance_record_unavailable',
 ) -> AssuranceProviderSet:
     """Construct exact registries and refuse catalog/provider drift."""
     from daecore.assurance.control_provider import MonitoringRepairProvider
@@ -173,155 +174,89 @@ def build_assurance_provider_set(
     )
 
     resolved_home = Path(home)
-    master_key = bytes(master.key)
-    providers = (
-        RuntimeConfigurationProvider(resolved_home),
-        ModelInferenceProvider(config),
-        AccelerationProvider(),
-        StorageEncryptionProvider(
-            resolved_home,
-            master_supplier=(
-                master_supplier
-                if master_supplier is not None
-                else lambda: master
-            ),
-        ),
-        StorageIntegrityProvider(
-            resolved_home,
-            config=config,
-        ),
-        MemoryLifecycleProvider(resolved_home, master_key),
-        RetrievalProvider(
-            config,
-            master_key,
-            workspace_count=workspace_count,
-        ),
-        BackgroundServicesProvider(resolved_home),
-        McpContinuityProvider(resolved_home),
-        MonitoringRepairProvider(integrity_owner),
-        EventSchemaProvider(resolved_home),
-        HostIntegrationsProvider(),
-        RecoveryCheckpointProvider(ledger),
-    )
-    observations = ProviderRegistry(providers)
-    expected = set(catalog.provider_ids)
-    if set(observations.ids()) != expected:
-        raise RuntimeError(
-            "production assurance providers differ from the compiled catalog"
-        )
+    master_key = bytes(master.key) if master is not None else None
+    providers = []
+    adapters = []
+    unavailable = {}
 
-    by_id = {provider.provider_id: provider for provider in providers}
-    adapters = (
-        DeepProviderAdapter(
-            by_id["runtime.configuration.provider"],
-            estimate=lambda _health: _path_estimate(
-                "daecore.runtime-assurance-subject.v1",
-                (
-                    resolved_home / "daecore.toml",
-                    resolved_home / "runtime" / "current",
-                ),
-                hash_small_files=True,
-            ),
-            action="Checking runtime configuration . . .",
-        ),
-        DeepProviderAdapter(
-            by_id["models.inference.provider"],
-            estimate=by_id["models.inference.provider"].deep_estimate,
-            action="Checking model artifacts . . .",
-            observe=by_id["models.inference.provider"].observe_deep,
-        ),
-        DeepProviderAdapter(
-            by_id["models.acceleration.provider"],
-            estimate=by_id["models.acceleration.provider"].deep_estimate,
-            action="Checking acceleration providers . . .",
-            observe=by_id["models.acceleration.provider"].observe_deep,
-        ),
-        DeepProviderAdapter(
-            by_id["storage.encryption.provider"],
-            estimate=lambda _health: _path_estimate(
-                "daecore.encryption-assurance-subject.v2",
-                (
-                    resolved_home / "meta.enc",
-                    resolved_home / "meta.enc-wal",
-                ),
-                normalize_empty_sqlite_wals=True,
-            ),
-            action="Checking encryption authority . . .",
-        ),
-        DeepProviderAdapter(
-            by_id["storage.integrity-signals.provider"],
-            estimate=lambda _health: _path_estimate(
-                "daecore.storage-assurance-subject.v2",
-                _storage_assurance_paths(resolved_home, config),
-                normalize_empty_sqlite_wals=True,
-            ),
-            action="Checking encrypted stores . . .",
-            observe=by_id["storage.integrity-signals.provider"].observe_deep,
-        ),
-        DeepProviderAdapter(
-            by_id["memory.lifecycle.provider"],
-            estimate=by_id["memory.lifecycle.provider"].deep_estimate,
-            action="Checking memory lifecycle . . .",
-            observe=by_id["memory.lifecycle.provider"].observe_deep,
-        ),
-        DeepProviderAdapter(
-            by_id["index.retrieval.provider"],
-            estimate=by_id["index.retrieval.provider"].deep_estimate,
-            action="Checking retrieval generation . . .",
-            observe=by_id["index.retrieval.provider"].observe_deep,
-        ),
-        DeepProviderAdapter(
-            by_id["background.services.provider"],
-            estimate=lambda _health: _path_estimate(
-                "daecore.service-assurance-subject.v1",
-                (
-                    resolved_home / "daemon.pid",
-                    resolved_home / "runtime" / "current",
-                    resolved_home / "scheduler_state.json",
-                    resolved_home / "watcher-state.json",
-                ),
-                hash_small_files=True,
-            ),
-            action="Checking background services . . .",
-            observe=by_id["background.services.provider"].observe_deep,
-        ),
-        DeepProviderAdapter(
-            by_id["background.mcp-continuity.provider"],
-            estimate=lambda _health: _path_estimate(
-                "daecore.transport-assurance-subject.v1",
-                tuple(sorted(resolved_home.glob("mcp_events.jsonl*"))),
-            ),
-            action="Checking transport continuity . . .",
-        ),
-        DeepProviderAdapter(
-            by_id["monitoring.repair.provider"],
+    def add(provider, *, estimate, action, observe=None):
+        providers.append(provider)
+        adapters.append(DeepProviderAdapter(
+            provider, estimate=estimate, action=action, observe=observe,
+        ))
+
+    def add_deep(provider, action):
+        add(provider, estimate=provider.deep_estimate, action=action,
+            observe=provider.observe_deep)
+
+    add(RuntimeConfigurationProvider(resolved_home),
+        estimate=lambda _health: _path_estimate(
+            "daecore.runtime-assurance-subject.v1",
+            (resolved_home / "daecore.toml", resolved_home / "runtime" / "current"),
+            hash_small_files=True),
+        action="Checking runtime configuration . . .")
+    if config is not None:
+        add_deep(ModelInferenceProvider(config), "Checking model artifacts . . .")
+    else:
+        unavailable[ModelInferenceProvider.provider_id] = 'configuration_authority_unreadable'
+    add_deep(AccelerationProvider(), "Checking acceleration providers . . .")
+    add(StorageEncryptionProvider(resolved_home, master_supplier=(
+            master_supplier if master_supplier is not None else lambda: master)),
+        estimate=lambda _health: _path_estimate(
+            "daecore.encryption-assurance-subject.v2",
+            (resolved_home / "meta.enc", resolved_home / "meta.enc-wal"),
+            normalize_empty_sqlite_wals=True),
+        action="Checking encryption authority . . .")
+    storage = StorageIntegrityProvider(resolved_home, config=config)
+    add(storage, estimate=lambda _health: _path_estimate(
+            "daecore.storage-assurance-subject.v2",
+            _storage_assurance_paths(resolved_home, config), normalize_empty_sqlite_wals=True),
+        action="Checking encrypted stores . . .", observe=storage.observe_deep)
+    if master_key is not None:
+        add_deep(MemoryLifecycleProvider(resolved_home, master_key), "Checking memory lifecycle . . .")
+    else:
+        unavailable[MemoryLifecycleProvider.provider_id] = authority_unavailable
+    if master_key is not None and config is not None:
+        add_deep(RetrievalProvider(config, master_key, workspace_count=workspace_count),
+                 "Checking retrieval generation . . .")
+    else:
+        unavailable[RetrievalProvider.provider_id] = (
+            authority_unavailable if master_key is None else 'configuration_authority_unreadable')
+    background = BackgroundServicesProvider(resolved_home)
+    add(background, estimate=lambda _health: _path_estimate(
+            "daecore.service-assurance-subject.v1",
+            (resolved_home / "daemon.pid", resolved_home / "runtime" / "current",
+             resolved_home / "scheduler_state.json", resolved_home / "watcher-state.json"),
+            hash_small_files=True),
+        action="Checking background services . . .", observe=background.observe_deep)
+    add(McpContinuityProvider(resolved_home), estimate=lambda _health: _path_estimate(
+            "daecore.transport-assurance-subject.v1",
+            tuple(sorted(resolved_home.glob("mcp_events.jsonl*")))),
+        action="Checking transport continuity . . .")
+    if ledger is not None and integrity_owner is not None:
+        add(MonitoringRepairProvider(integrity_owner),
             estimate=lambda _health: _ledger_estimate(ledger, catalog.digest),
-            action="Checking assurance integrity . . .",
-        ),
-        EventSchemaDeepProvider(
-            by_id["observability.event-schema.provider"],
-            resolved_home,
-        ),
-        DeepProviderAdapter(
-            by_id["host.integrations.provider"],
-            estimate=by_id["host.integrations.provider"].deep_estimate,
-            action="Checking host integrations . . .",
-        ),
-        RecoverySemanticProvider(
-            ledger,
-            checkpoint_engine,
-            master_key=master_key,
-            scratch_root=scratch_root,
-        ),
-    )
+            action="Checking assurance integrity . . .")
+    else:
+        unavailable[MonitoringRepairProvider.provider_id] = authority_unavailable
+    events = EventSchemaProvider(resolved_home)
+    providers.append(events)
+    adapters.append(EventSchemaDeepProvider(events, resolved_home))
+    host = HostIntegrationsProvider()
+    add(host, estimate=host.deep_estimate, action="Checking host integrations . . .")
+    if ledger is not None and checkpoint_engine is not None and master_key is not None:
+        providers.append(RecoveryCheckpointProvider(ledger))
+        adapters.append(RecoverySemanticProvider(
+            ledger, checkpoint_engine, master_key=master_key, scratch_root=scratch_root))
+    else:
+        unavailable[RecoveryCheckpointProvider.provider_id] = authority_unavailable
+
+    observations = ProviderRegistry(providers)
     deep = ProviderRegistry(adapters)
-    if set(deep.ids()) != expected:
-        raise RuntimeError("Deep assurance providers differ from the compiled catalog")
-    return AssuranceProviderSet(
-        observations=observations,
-        deep=deep,
-        integrity=integrity_owner,
-    )
+    expected = set(catalog.provider_ids)
+    if any(set(registry.ids()) | set(unavailable) != expected for registry in (observations, deep)):
+        raise RuntimeError("production assurance providers differ from the compiled catalog")
+    return AssuranceProviderSet(observations, deep, integrity_owner, unavailable)
 
 
 __all__ = [

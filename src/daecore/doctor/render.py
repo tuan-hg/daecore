@@ -1,15 +1,17 @@
-"""Shared semantic hierarchy for standard and Deep Doctor output."""
+"""Plain-language details and check counts for full Doctor output."""
 
 from __future__ import annotations
 
+import json
+import sys
 from collections.abc import Iterable, Mapping
 
 from daecore import term
-from daecore.doctor.standard.contracts import (
-    INSTALLATION_DISABLED,
+from daecore.doctor.contracts import (
     AreaPresentation,
     AreaResult,
     CheckResult,
+    DoctorResult,
     DoctorVerdict,
 )
 
@@ -23,7 +25,6 @@ _PRESENTATION = {
     AreaPresentation.FAILED: ("✗", "FAILED", ("red", "bold")),
     AreaPresentation.NOT_APPLICABLE: ("–", "N/A", ("dim",)),
     AreaPresentation.UNVERIFIED: ("▲", "UNVERIFIED", ("yellow", "bold")),
-    AreaPresentation.PAUSED: ("–", "PAUSED", ("dim",)),
 }
 
 _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
@@ -119,31 +120,6 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
 }
 
 
-def area_line(area: AreaResult, *, stream) -> str:
-    """Render one area with a semantic label and an aligned verdict."""
-    raw_mark, label, verdict_styles = _PRESENTATION[area.presentation]
-    raw_status = f"{term.glyph(raw_mark, stream)} {label}"
-    row_width = min(term.term_width(stream), 80)
-    status_width = term._visible_len(raw_status)
-    minimum_leader_width = 3
-    name_width = max(
-        1,
-        row_width - status_width - minimum_leader_width - 2,
-    )
-    visible_name = term._truncate(area.name, name_width, " . . .")
-    leader_width = max(
-        minimum_leader_width,
-        row_width - len(visible_name) - status_width - 2,
-    )
-    left = (
-        term.style(visible_name, "bold", stream=stream)
-        + " "
-        + term.style("." * leader_width, "dim", stream=stream)
-    )
-    right = term.style(raw_status, *verdict_styles, stream=stream)
-    return f"{left} {right}"
-
-
 _REASON_MESSAGES = {
     "acceleration_declined": (
         "The operator explicitly selected the CPU profile; acceleration is "
@@ -167,19 +143,6 @@ _REASON_MESSAGES = {
     "continuity_evidence_unavailable": "Tool-transport continuity could not be verified.",
     "continuity_shadow_pending": "A recent tool-transport handoff is still awaiting confirmation.",
     "deep_scan_busy": "Another complete diagnostic scan is already running.",
-    "evidence_changed": "The index changed; verification is pending.",
-    "evidence_recheck_overdue": "The index changed, but its verification is overdue.",
-    "evidence_subject_unavailable": "The active index could not be identified; its previous result no longer applies.",
-    "evidence_missing": (
-        "No current health proof has been recorded. This does not mean this component is broken."
-    ),
-    "evidence_stale": (
-        "The last health proof is too old to confirm current health. "
-        "This does not mean this component is broken."
-    ),
-    "evidence_stale_grace": (
-        "The last health proof is getting old, but remains within its accepted window."
-    ),
     "event_schema_drift": "Some event records do not match the current schema.",
     "event_schema_integrity_failed": "Retained event history could not be verified.",
     "event_schema_patch_required": "Event records need a registered schema repair.",
@@ -192,10 +155,6 @@ _REASON_MESSAGES = {
     ),
     "host_plan_failed": "The managed host-file plan could not be resolved safely.",
     "insufficient_scratch_space": "There is not enough temporary space for the complete scan.",
-    "installation_disabled": (
-        "Daecore is disabled on this machine, so no current health proof is being "
-        "recorded. This does not mean this component is broken."
-    ),
     "invalid_intent": "A saved feature-intent record is invalid.",
     "memory_consistency_failed": "Stored memory links reference data that no longer exists.",
     "memory_not_initialized": "The generated-memory store has not been created yet.",
@@ -288,6 +247,7 @@ _REASON_MESSAGES = {
     "storage_probe_degraded": "Encrypted-storage inspection returned incomplete evidence.",
     "store_locked": "The encrypted assurance record could not be opened.",
     "subject_identity_changed": "The inspected state changed before the scan could seal.",
+    "subject_identity_unverified": "The inspected state could not be rechecked; these results are unavailable.",
 }
 
 
@@ -322,7 +282,6 @@ def check_lines(
     *,
     width: int,
     verbose: bool,
-    include_findings: bool = False,
     stream,
 ) -> list[str]:
     """Render one nested proof with a left-edge status anchor."""
@@ -337,33 +296,16 @@ def check_lines(
         *verdict_styles,
         stream=stream,
     )
-    name = term.style(check.name, "dim", stream=stream)
-    prefix = f"  {mark} {name}"
-    lines = [prefix]
+    message = check.message or message_for_reason(check.reason_code)
+    label = check.name if check.verdict is DoctorVerdict.PASS else f'{check.name}: {message}'
+    wrapped = term._wrap_text(label, max(1, width - 6))
+    lines = [f'    {mark} {wrapped[0]}', *('      ' + line for line in wrapped[1:])]
     if check.verdict is not DoctorVerdict.PASS:
-        message = check.message or message_for_reason(check.reason_code)
-        plain_prefix_width = 4 + len(check.name) + 3
-        wrapped = term._wrap_text(message, max(12, width - plain_prefix_width))
-        separator = term.style(term.glyph("—", stream), "dim", stream=stream)
-        message_styles = ("dim",) if check.verdict is DoctorVerdict.NOT_APPLICABLE else ()
-        lines[0] += f" {separator} {term.style(wrapped[0], *message_styles, stream=stream)}"
-        continuation = " " * plain_prefix_width
-        lines.extend(
-            continuation + term.style(line, *message_styles, stream=stream) for line in wrapped[1:]
-        )
         count_detail = detail_for_counts(check.reason_code, check.counts)
         if count_detail:
             lines.extend(
                 "    " + term.style(line, "dim", stream=stream)
                 for line in term._wrap_text(count_detail, max(12, width - 4))
-            )
-        if check.observed_at and check.reason_code in {
-            "evidence_stale",
-            "evidence_stale_grace",
-        }:
-            lines.append(
-                "    "
-                + term.style(f"Last checked: {check.observed_at}", "dim", stream=stream)
             )
         if check.action:
             lines.extend(
@@ -373,6 +315,8 @@ def check_lines(
                     max(12, width - 4),
                 )
             )
+    for detail in check.details:
+        lines.extend('      ' + line for line in term._wrap_text(detail, max(1, width - 6)))
     if verbose:
         evidence: list[str] = []
         if check.observed_at:
@@ -380,22 +324,9 @@ def check_lines(
         if check.evidence_digest:
             evidence.append(f"evidence {check.evidence_digest[:12]}")
         if evidence:
-            lines.append("    " + term.style("; ".join(evidence), "dim", stream=stream))
-    if include_findings:
-        lines.extend(
-            "    " + term.style(f"finding: {finding.state.replace('_', ' ')}", "dim", stream=stream)
-            for finding in check.findings
-        )
+            lines.extend("    " + term.style(line, "dim", stream=stream)
+                         for line in term._wrap_text("; ".join(evidence), max(1, width - 4)))
     return lines
-
-
-def installation_paused(areas: Iterable[AreaResult]) -> bool:
-    """True when Doctor explained at least one check by the disable sentinel."""
-    return any(
-        check.reason_code == INSTALLATION_DISABLED
-        for area in areas
-        for check in area.checks
-    )
 
 
 def summary_status(
@@ -413,42 +344,95 @@ def summary_status(
 
 
 def tally(areas: Iterable[AreaResult]) -> str:
-    members = tuple(areas)
-    unproven = sum(area.presentation is AreaPresentation.UNVERIFIED for area in members)
-    failed = sum(area.presentation is AreaPresentation.FAILED for area in members)
-    attention = sum(area.presentation is AreaPresentation.ATTENTION for area in members)
-    paused = sum(area.presentation is AreaPresentation.PAUSED for area in members)
-    not_applicable = sum(area.presentation is AreaPresentation.NOT_APPLICABLE for area in members)
-    parts: list[str] = []
-    if failed:
-        parts.append(f"{failed} {'component' if failed == 1 else 'components'} failed")
-    if unproven:
-        parts.append(
-            f"{unproven} "
-            f"{'component could' if unproven == 1 else 'components could'} not be proven current"
-        )
-    if attention:
-        parts.append(
-            f"{attention} {'component needs' if attention == 1 else 'components need'} attention"
-        )
-    if paused:
-        parts.append(
-            f"{paused} {'component' if paused == 1 else 'components'} paused while Daecore is disabled"
-        )
-    if not_applicable:
-        parts.append(
-            f"{not_applicable} "
-            f"{'component' if not_applicable == 1 else 'components'} not applicable"
-        )
-    return " · ".join(parts) if parts else f"All {len(members)} components passed"
+    checks = tuple(check for area in areas for check in area.checks)
+    passed = sum(check.verdict is DoctorVerdict.PASS for check in checks)
+    unavailable = sum(check.evidence_gap for check in checks)
+    failed = sum(check.verdict is DoctorVerdict.FAILED and not check.evidence_gap for check in checks)
+    attention = sum(check.verdict is DoctorVerdict.ATTENTION for check in checks)
+    inapplicable = sum(check.verdict is DoctorVerdict.NOT_APPLICABLE for check in checks)
+    parts = [f'{passed} passed'] if passed else []
+    for count, label in ((failed, 'failed'), (unavailable, 'unavailable'),
+                         (attention, 'need attention'), (inapplicable, 'not applicable')):
+        if count:
+            parts.append(f'{count} {label}')
+    return ' · '.join(parts)
 
 
-__all__ = [
-    "area_line",
-    "check_lines",
-    "detail_for_counts",
-    "installation_paused",
-    "message_for_reason",
-    "summary_status",
-    "tally",
-]
+def progress_factory(stream=None):
+    """Return a total-aware factory for Doctor's one scoped live row."""
+    output = stream or sys.stderr
+
+    def create(total: int):
+        return term.Progress(
+            "Diagnosing . . .",
+            total,
+            stream=output,
+            gradient=("#3B82F6", "#22D3EE"),
+        )
+
+    return create
+
+
+def render_human(result: DoctorResult, *, verbose: bool = False, stream=None) -> None:
+    output = stream or sys.stdout
+    width = term.term_width(output)
+    term.header("Daecore Doctor", stream=output)
+    labels = {
+        AreaPresentation.PASS: ('ok', ''),
+        AreaPresentation.ATTENTION: ('warn', 'needs attention'),
+        AreaPresentation.FAILED: ('fail', 'failed'),
+        AreaPresentation.UNVERIFIED: ('warn', 'unavailable'),
+        AreaPresentation.NOT_APPLICABLE: ('skip', 'not applicable'),
+    }
+    for area in result.areas:
+        status, detail = labels[area.presentation]
+        term.report([(status, area.name, detail)], stream=output)
+        for check in area.checks:
+            if not verbose and check.verdict in {DoctorVerdict.PASS, DoctorVerdict.NOT_APPLICABLE}:
+                continue
+            lines = check_lines(check, width=width, verbose=verbose,
+                                stream=output)
+            if lines:
+                term.block('\n'.join(lines), stream=output)
+    if verbose and result.diagnostics:
+        for name in ('findings', 'repairs', 'breaches'):
+            for item in result.diagnostics.get(name, ()):
+                text = ' · '.join(str(item[key]) for key in ('name', 'recipe', 'issue_key', 'state', 'reason_code')
+                                   if item.get(key) is not None)
+                term.step('info', name.rstrip('s'), detail=text, stream=output)
+        if result.diagnostics.get('truncated'):
+            term.step('info', 'Diagnostic context is limited to 20 entries per section', stream=output)
+    if result.blocker is not None:
+        term.panel(
+            "blocked evidence",
+            [
+                ("owner", str(result.blocker["owner"])),
+                (
+                    "action",
+                    str(result.blocker.get("action") or "No safe automatic action."),
+                ),
+            ],
+            stream=output,
+        )
+    parts = [tally(result.areas)]
+    if result.scan.completeness.value != 'complete':
+        parts.append(f"diagnosis {result.scan.completeness.value}")
+    if not result.evidence_persisted:
+        parts.append('evidence not saved')
+    status = "fail" if result.blocker else summary_status(
+        result.areas, result.verdict, completed=result.completed,
+    )
+    term.summary(
+        " · ".join(parts),
+        elapsed=term._fmt_secs(result.duration_ms / 1000),
+        ok={"warn": None, "ok": True, "fail": False}[status],
+        stream=output,
+    )
+
+
+def render_json(result: DoctorResult, *, stream=None) -> None:
+    print(json.dumps(result.as_dict(), indent=2), file=stream or sys.stdout)
+
+
+__all__ = ['check_lines', 'detail_for_counts', 'message_for_reason', 'summary_status',
+           'tally', 'progress_factory', 'render_human', 'render_json']

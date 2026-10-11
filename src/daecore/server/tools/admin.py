@@ -137,7 +137,7 @@ def health(ctx: Context | None = None) -> HealthPacket:
     is null.
 
     `fetch_stats` counts the memory and source population; the operator's
-    `daecore doctor --deep` checks integrity.
+    `daecore doctor` checks integrity.
     """
 
     from daecore.observability.rolling import FAULTS, health_windows
@@ -159,7 +159,7 @@ def health(ctx: Context | None = None) -> HealthPacket:
         memory_state, memory_counts = memory.posture, memory.counts
         if memory.error:
             notices.append({**tool_notice('memory_store_unavailable', reason=memory.error),
-                            'action': 'Run daecore doctor --deep.'})
+                            'action': 'Run daecore doctor.'})
         try:
             profile = profiles.read_index_profile(config.index_path)
             index_state = ('building' if get_context().index_build_in_progress()
@@ -175,7 +175,7 @@ def health(ctx: Context | None = None) -> HealthPacket:
                                 'action': 'Run daecore refresh.'})
         except Exception as exc:  # noqa: BLE001 - index failure must not hide memory readiness
             notices.append({**tool_notice('corpus_index_unavailable', reason=f'{type(exc).__name__}: {exc}'),
-                            'action': 'Run daecore doctor --deep.'})
+                            'action': 'Run daecore doctor.'})
 
     disk_counts = {'free_bytes': None, 'total_bytes': None}
     if profile is not None:
@@ -194,7 +194,7 @@ def health(ctx: Context | None = None) -> HealthPacket:
         memory_search['oldest_pending_seconds'] = memory_counts.get('oldest_pending_seconds')
     if failed:
         notices.append({'code': 'projection_failed', 'message': 'Some saved memory changes exhausted search-publication retries.',
-                        'action': 'Run daecore doctor --deep.'})
+                        'action': 'Run daecore doctor.'})
     if memory_counts.get('held_records'):
         memory_search['held_records'] = memory_counts['held_records']
         notices.append(tool_notice('memory_record_unreadable'))

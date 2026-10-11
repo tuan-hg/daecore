@@ -317,52 +317,31 @@ def test_every_full_proof_failure_has_operator_guidance(reason_code) -> None:
 
     action = action_for_reason(reason_code)
     assert action is not None
-    assert "daecore" in action.lower() or "restore" in action.lower()
+    if reason_code == 'event_semantics_unverified':
+        # Full Doctor already ran. Its next action must resolve the missing
+        # resource rather than send the operator back through the same scan.
+        assert 'reported prerequisite' in action
+        assert 'daecore doctor' not in action
+    else:
+        assert "daecore" in action.lower() or "restore" in action.lower()
 
 
-def test_standard_projection_link_rejects_a_tampered_monitor_row(tmp_path) -> None:
-    from datetime import UTC, datetime
-
+def test_consistency_proof_rejects_a_tampered_monitor_row(tmp_path) -> None:
     from daecore.assurance.events import AssuranceEventType
-    from daecore.assurance.ledger import LedgerIntegrityError
-    from daecore.assurance.monitoring import HealthSnapshot
-    from daecore.assurance.providers import ObservationVerdict
 
-    store, ledger, _owner, _master_key = _seed(tmp_path)
+    store, ledger, owner, _master_key = _seed(tmp_path)
     try:
-        event = ledger.append(
-            AssuranceEventType.OBSERVATION_RECORDED,
-            {
-                "health_id": "integrity-test.health",
-                "provider_id": "integrity-test.provider",
-                "verdict": "fail",
-                "evidence_digest": "a" * 64,
-                "reason_code": "integrity_failed",
-            },
-            correlation_id="standard-link-test",
-        )
+        ledger.append(AssuranceEventType.OBSERVATION_RECORDED, {
+            "health_id": "integrity-test.health", "provider_id": "integrity-test.provider",
+            "verdict": "fail", "evidence_digest": "a" * 64, "reason_code": "integrity_failed",
+        }, correlation_id="projection-link-test")
+        assert owner.prove_consistency().ok
         store._connection().execute(
-            "UPDATE assurance_monitor_state SET verdict='pass' "
-            "WHERE health_id='integrity-test.health'"
-        )
+            "UPDATE assurance_monitor_state SET verdict='pass' WHERE health_id='integrity-test.health'")
         store._connection().commit()
-        snapshot = HealthSnapshot(
-            health_id="integrity-test.health",
-            provider_id="integrity-test.provider",
-            scope_ref="global",
-            verdict=ObservationVerdict.PASS,
-            evidence_digest="a" * 64,
-            reason_code="integrity_failed",
-            observed_at=datetime.fromisoformat(event.timestamp.replace("Z", "+00:00")).astimezone(UTC),
-            evaluated_at=datetime.fromisoformat(event.timestamp.replace("Z", "+00:00")).astimezone(UTC),
-            event_sequence=event.sequence,
-        )
-
-        with pytest.raises(LedgerIntegrityError, match="not linked"):
-            ledger.verify_standard_projection_links(
-                snapshots=(snapshot,),
-                findings=(),
-            )
+        result = owner.prove_consistency()
+        assert not result.ok
+        assert result.reason_code == 'assurance_projection_failed'
     finally:
         store.close()
 

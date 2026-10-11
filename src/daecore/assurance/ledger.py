@@ -6,7 +6,6 @@ import json
 import threading
 import uuid
 from collections.abc import Callable
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -1395,79 +1394,6 @@ class AssuranceLedger:
             "last_event_sequence": sequence,
             "payload": _canonical_json(payload),
         }
-
-    @contextmanager
-    def standard_projection_snapshot(self):
-        """Pin bounded Doctor rows and their sources across collection and verification."""
-        with self._lock, read_snapshot(self._connection()):
-            yield
-
-    def verify_standard_projection_links(
-        self,
-        *,
-        snapshots: tuple[Any, ...],
-        findings: tuple[dict[str, Any], ...],
-    ) -> None:
-        """Verify the bounded projection rows Standard Doctor actually renders."""
-        with self._lock, read_snapshot(self._connection()) as conn:
-            head = self._require_current_tip(conn)
-            self._verify_heartbeat_journal_conn(conn, ledger_head=head)
-            for snapshot in snapshots:
-                if int(snapshot.event_sequence) <= 0:
-                    continue
-                row_obj = conn.execute(
-                    "SELECT * FROM assurance_monitor_state "
-                    "WHERE health_id=? AND scope_ref=?",
-                    (snapshot.health_id, snapshot.scope_ref),
-                ).fetchone()
-                if row_obj is None:
-                    raise LedgerIntegrityError("assurance observation projection is missing")
-                row = _row_dict(row_obj)
-                expected = self._expected_monitor_projection(conn, row)
-                if any(row[key] != value for key, value in expected.items()):
-                    raise LedgerIntegrityError(
-                        "assurance observation projection is not linked to its source"
-                    )
-                if (
-                    int(row["last_event_sequence"]) != snapshot.event_sequence
-                    or str(row["provider_id"]) != snapshot.provider_id
-                    or str(row["verdict"]) != snapshot.verdict.value
-                    or str(row["evidence_digest"]) != snapshot.evidence_digest
-                    or str(row["observed_at"]) != format_time(snapshot.observed_at)
-                    or str(row["evaluated_at"]) != format_time(snapshot.evaluated_at)
-                ):
-                    raise LedgerIntegrityError(
-                        "assurance observation changed during Standard Doctor"
-                    )
-            for row in findings:
-                source_row = conn.execute(
-                    "SELECT * FROM assurance_ledger WHERE sequence=?",
-                    (int(row["last_event_sequence"]),),
-                ).fetchone()
-                if source_row is None:
-                    raise LedgerIntegrityError("assurance finding source is missing")
-                event = _event_from_row(source_row)
-                if event.event_type not in {
-                    AssuranceEventType.FINDING_OPENED,
-                    AssuranceEventType.FINDING_CHANGED,
-                }:
-                    raise LedgerIntegrityError("assurance finding source is invalid")
-                payload = event.payload
-                expected = {
-                    "issue_key": payload["issue_key"],
-                    "scope_ref": event.scope_ref,
-                    "occurrence_id": payload["occurrence_id"],
-                    "health_id": payload["health_id"],
-                    "state": payload["state"],
-                    "updated_at": event.timestamp,
-                    "evidence_digest": payload.get("evidence_digest"),
-                    "last_event_sequence": event.sequence,
-                    "payload": _canonical_json(payload),
-                }
-                if any(row[key] != value for key, value in expected.items()):
-                    raise LedgerIntegrityError(
-                        "assurance finding projection is not linked to its source"
-                    )
 
     def _read_one(self, query: str, parameters: tuple[Any, ...]) -> dict[str, Any] | None:
         with self._lock:

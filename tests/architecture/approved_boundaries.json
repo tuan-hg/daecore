@@ -267,25 +267,16 @@
           "daecore.cli.entry"
         ],
         "_fmt_secs": [
-          "daecore.cli.commands.doctor",
           "daecore.cli.commands.models",
           "daecore.cli.commands.retrieval.refresh",
           "daecore.cli.commands.update",
-          "daecore.doctor.deep.render",
-          "daecore.doctor.standard.render"
+          "daecore.doctor.render"
         ],
         "_reset_interrupt_receipt": [
           "daecore.cli.entry"
         ],
-        "_truncate": [
-          "daecore.doctor.rendering"
-        ],
-        "_visible_len": [
-          "daecore.doctor.rendering"
-        ],
         "_wrap_text": [
-          "daecore.doctor.rendering",
-          "daecore.doctor.standard.render"
+          "daecore.doctor.render"
         ]
       }
     }

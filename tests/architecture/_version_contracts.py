@@ -507,7 +507,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
             'MAINTENANCE_MANIFEST_SCHEMA_VERSION': 'daemon.maintenance-manifest',
             'src/daecore/daemon/scheduler.py:SCHEDULER_STATE_VERSION':
                 'daemon.scheduler-state',
-            'src/daecore/doctor/standard/contracts.py:DOCTOR_JSON_SCHEMA_VERSION':
+            'src/daecore/doctor/contracts.py:DOCTOR_JSON_SCHEMA_VERSION':
                 'doctor.report',
             'src/daecore/health_readiness.py:HEALTH_READINESS_SCHEMA':
                 'daemon.health-readiness',
@@ -749,7 +749,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='unreadable'": 1,
         'src/daecore/daemon/maintenance/manifest.py:reader:descriptor_schema_version=0': 1,
         'src/daecore/daemon/maintenance/verification.py:writer:schema_version=1': 1,
-        "src/daecore/doctor/deep/runner.py:default:provider_version='1'": 1,
+        "src/daecore/doctor/runner.py:default:provider_version='1'": 1,
         'src/daecore/inference/assurance.py:constructor:declaration_version=1': 2,
         "src/daecore/inference/assurance_provider.py:default:provider_version='1'": 2,
         'src/daecore/memory/assurance.py:constructor:declaration_version=1': 1,

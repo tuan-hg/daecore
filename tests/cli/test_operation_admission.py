@@ -190,7 +190,7 @@ def test_deep_dispatch_waits_briefly_for_active_work_to_finish(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _isolate_operation_control(tmp_path, monkeypatch)
-    monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--deep"])
+    monkeypatch.setattr(sys, "argv", ["daecore", "doctor"])
     _stub_doctor_handler(monkeypatch)
 
     with _active_work_for(0.1):
@@ -199,26 +199,19 @@ def test_deep_dispatch_waits_briefly_for_active_work_to_finish(
     assert capsys.readouterr().out == ""
 
 
-def test_deep_dispatch_refuses_when_work_outlives_its_bounded_wait(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_doctor_wait_can_be_cancelled_without_stopping_the_writer(tmp_path, monkeypatch):
     _isolate_operation_control(tmp_path, monkeypatch)
-    monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--deep", "--json"])
-    monkeypatch.setattr(
-        registry,
-        "DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC",
-        0.01,
-    )
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'doctor', '--json'])
     _stub_doctor_handler(monkeypatch)
 
+    def interrupt():
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr('daecore.cli.commands.doctor.waiting_notice', lambda: interrupt)
     with _active_work_for(0.1):
-        with pytest.raises(Exception) as raised:
+        with pytest.raises(KeyboardInterrupt):
             cli_dispatch._dispatch()
-
-    from daecore.operations.errors import OperationRefusedError
-
-    assert isinstance(raised.value, OperationRefusedError)
-    assert raised.value.refusal.code == "operation.admission_busy"
-    assert capsys.readouterr().out == ""
+        assert acquire_operation_admission_lease(exclusive=True) is None
+    lease = acquire_operation_admission_lease(exclusive=True)
+    assert lease is not None
+    lease.release()

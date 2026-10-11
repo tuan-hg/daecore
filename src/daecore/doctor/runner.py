@@ -1,4 +1,4 @@
-"""One-pass Deep campaign orchestration over feature-owned providers."""
+"""One-pass Doctor campaign orchestration over feature-owned providers."""
 from __future__ import annotations
 
 import hashlib
@@ -18,24 +18,22 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
-from daecore.doctor.deep.contracts import (
-    DeepDoctorResult,
-    DeepProviderRecord,
-    DeepScanResult,
-    ScanCompleteness,
-    ScanTerminal,
-)
-from daecore.doctor.guidance import action_for_reason
-from daecore.doctor.standard.contracts import (
+from daecore.doctor.contracts import (
     CheckResult,
+    DoctorResult,
     DoctorVerdict,
+    ProviderRecord,
+    ScanCompleteness,
+    ScanResult,
+    ScanTerminal,
     doctor_verdict,
 )
-from daecore.doctor.standard.engine import assemble_standard_result
+from daecore.doctor.guidance import action_for_reason
+from daecore.doctor.results import summarize_checks
 from daecore.time_utils import format_time, utc_now
 
 
-def _scan_digest(records: tuple[DeepProviderRecord, ...]) -> str:
+def _scan_digest(records: tuple[ProviderRecord, ...]) -> str:
     encoded = json.dumps(
         [record.as_dict() for record in records],
         sort_keys=True,
@@ -44,8 +42,8 @@ def _scan_digest(records: tuple[DeepProviderRecord, ...]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _failed_record(health, *, terminal: ScanTerminal, reason_code: str) -> DeepProviderRecord:
-    return DeepProviderRecord(
+def _failed_record(health, *, terminal: ScanTerminal, reason_code: str) -> ProviderRecord:
+    return ProviderRecord(
         health_id=health.health_id,
         provider_id=health.provider_id,
         provider_version=None,
@@ -60,7 +58,7 @@ def _failed_record(health, *, terminal: ScanTerminal, reason_code: str) -> DeepP
     )
 
 
-class DeepCampaignRunner:
+class CampaignRunner:
     """Estimate, observe, validate, and seal one immutable campaign."""
 
     def __init__(
@@ -75,6 +73,8 @@ class DeepCampaignRunner:
         monotonic=time.monotonic,
         scan_id_factory=lambda: f"DS-{uuid.uuid4()}",
         scratch_capacity: Callable[[], int] | None = None,
+        unavailable: dict[str, str] | None = None,
+        blocker: dict[str, str | None] | None = None,
     ) -> None:
         self.catalog = catalog
         self.providers = providers
@@ -85,6 +85,8 @@ class DeepCampaignRunner:
         self.monotonic = monotonic
         self.scan_id_factory = scan_id_factory
         self.scratch_capacity = scratch_capacity
+        self.unavailable = unavailable or {}
+        self.blocker = blocker
 
     def _ordered_health(self):
         return self.catalog.ordered_health_contracts
@@ -92,7 +94,7 @@ class DeepCampaignRunner:
     def _now(self) -> datetime:
         value = self.clock()
         if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("Deep campaign clock must be timezone-aware")
+            raise ValueError("Doctor campaign clock must be timezone-aware")
         return value
 
     def _intent_result(self, health, now: datetime) -> ProviderResult | None:
@@ -115,13 +117,13 @@ class DeepCampaignRunner:
         )
 
     @staticmethod
-    def _record_for_result(health, plan, result: ProviderResult) -> DeepProviderRecord:
+    def _record_for_result(health, plan, result: ProviderResult) -> ProviderRecord:
         terminal = (
             ScanTerminal.NOT_APPLICABLE
             if result.verdict is ObservationVerdict.NOT_APPLICABLE
             else ScanTerminal.OBSERVED
         )
-        return DeepProviderRecord(
+        return ProviderRecord(
             health_id=health.health_id,
             provider_id=health.provider_id,
             provider_version=plan.provider_version,
@@ -134,6 +136,7 @@ class DeepCampaignRunner:
             evidence_digest=result.evidence_digest,
             reason_code=result.reason_code,
             counts=result.counts,
+            details=result.details,
         )
 
     @staticmethod
@@ -163,6 +166,8 @@ class DeepCampaignRunner:
             evidence_digest=evidence_digest,
             observed_at=observed_at,
             counts={} if result is None else result.counts,
+            available=record.terminal in {ScanTerminal.OBSERVED, ScanTerminal.NOT_APPLICABLE},
+            details=record.details,
         )
 
     def _result(
@@ -171,36 +176,34 @@ class DeepCampaignRunner:
         scan_id: str,
         completeness: ScanCompleteness,
         baseline: str,
-        records: tuple[DeepProviderRecord, ...],
+        records: tuple[ProviderRecord, ...],
         results: dict[str, ProviderResult],
         started_at: datetime,
         ended_at: datetime,
         started_monotonic: float,
         evidence_persisted: bool,
-    ) -> DeepDoctorResult:
+        blocker: dict[str, str | None] | None = None,
+        diagnostics: dict[str, object] | None = None,
+    ) -> DoctorResult:
+        by_health = {record.health_id: record for record in records}
         checks = tuple(
             self._check_for_record(
                 health,
-                next(record for record in records if record.health_id == health.health_id),
+                by_health[health.health_id],
                 results.get(health.health_id),
                 fallback_observed_at=ended_at,
             )
             for health in self._ordered_health()
         )
-        standard = assemble_standard_result(
-            checks,
-            completed=True,
-            evidence_persisted=evidence_persisted,
-            duration_ms=max(0, round((self.monotonic() - started_monotonic) * 1000)),
-        )
+        summary = summarize_checks(checks)
         valid_terminal = completeness in {
             ScanCompleteness.COMPLETE,
             ScanCompleteness.PARTIAL,
         }
-        verdict = standard.verdict
-        if completeness is not ScanCompleteness.COMPLETE:
+        verdict = summary.verdict
+        if completeness is not ScanCompleteness.COMPLETE or blocker:
             verdict = DoctorVerdict.FAILED
-        scan = DeepScanResult(
+        scan = ScanResult(
             scan_id=scan_id,
             completeness=completeness,
             baseline_digest=baseline,
@@ -209,13 +212,15 @@ class DeepCampaignRunner:
             started_at=started_at,
             ended_at=ended_at,
         )
-        return DeepDoctorResult(
+        return DoctorResult(
             completed=valid_terminal,
             verdict=verdict,
             evidence_persisted=evidence_persisted,
-            areas=standard.areas,
-            duration_ms=standard.duration_ms,
+            areas=summary.areas,
+            duration_ms=max(0, round((self.monotonic() - started_monotonic) * 1000)),
             scan=scan,
+            blocker=blocker,
+            diagnostics=diagnostics,
         )
 
     def _interrupted_result(
@@ -224,13 +229,15 @@ class DeepCampaignRunner:
         scan_id: str,
         baseline: str,
         ordered,
-        records: dict[str, DeepProviderRecord],
+        records: dict[str, ProviderRecord],
         plans: dict[str, Any],
         started_at: datetime,
         ended_at: datetime,
         started_monotonic: float,
         reason_code: str,
-    ) -> DeepDoctorResult:
+        results: dict[str, ProviderResult],
+        invalidate: bool = False,
+    ) -> DoctorResult:
         interrupted_records = []
         for proof in ordered:
             existing = records.get(proof.health_id)
@@ -249,7 +256,7 @@ class DeepCampaignRunner:
                         work_unit=plan.work_unit,
                         identity_digest=plan.identity_digest,
                     )
-            else:
+            elif invalidate:
                 existing = replace(
                     existing,
                     terminal=ScanTerminal.INTERRUPTED,
@@ -257,10 +264,11 @@ class DeepCampaignRunner:
                     evidence_digest=None,
                     reason_code=reason_code,
                     counts={},
+                    details=(),
                 )
             interrupted_records.append(existing)
         records_tuple = tuple(interrupted_records)
-        scan = DeepScanResult(
+        scan = ScanResult(
             scan_id=scan_id,
             completeness=ScanCompleteness.INTERRUPTED,
             baseline_digest=baseline,
@@ -270,7 +278,8 @@ class DeepCampaignRunner:
             ended_at=ended_at,
         )
         try:
-            self.store.seal_terminal(scan, reason_code=reason_code)
+            if self.store is not None:
+                self.store.seal_terminal(scan, reason_code=reason_code)
         except Exception:  # noqa: BLE001 - the returned result stays explicitly unsealed
             # The returned machine contract remains explicitly unsealed. A
             # second persistence failure must not be reshaped as completion.
@@ -280,29 +289,42 @@ class DeepCampaignRunner:
             completeness=ScanCompleteness.INTERRUPTED,
             baseline=baseline,
             records=records_tuple,
-            results={},
+            results={} if invalidate else results,
             started_at=started_at,
             ended_at=ended_at,
             started_monotonic=started_monotonic,
             evidence_persisted=False,
+            blocker={
+                'reason_code': reason_code,
+                'owner': 'Doctor evidence',
+                'action': action_for_reason(reason_code),
+            },
         )
 
     def run(
         self,
         *,
         progress_factory: Any | None = None,
-    ) -> DeepDoctorResult:
+    ) -> DoctorResult:
         started_monotonic = self.monotonic()
         started_at = self._now()
         scan_id = self.scan_id_factory()
-        watermark = self.store.begin(scan_id, self.catalog.digest)
+        watermark = None
+        blocker = self.blocker
+        if self.store is not None:
+            try:
+                watermark = self.store.begin(scan_id, self.catalog.digest)
+            except Exception:  # noqa: BLE001 - continue independent observations, without publication
+                blocker = {'reason_code': 'proof_persistence_failed', 'owner': 'assurance authority',
+                           'action': action_for_reason('proof_persistence_failed')}
         baseline = self.identity.capture()
         ordered = self._ordered_health()
         plans: dict[str, Any] = {}
-        records: dict[str, DeepProviderRecord] = {}
+        records: dict[str, ProviderRecord] = {}
         results: dict[str, ProviderResult] = {}
         providers: dict[str, Any] = {}
         terminal_sealed = False
+        observations_validated = False
         ended_at: datetime | None = None
         try:
             for health in ordered:
@@ -325,7 +347,7 @@ class DeepCampaignRunner:
                     records[health.health_id] = _failed_record(
                         health,
                         terminal=ScanTerminal.MISSING,
-                        reason_code="provider_missing",
+                        reason_code=self.unavailable.get(health.provider_id, 'provider_missing'),
                     )
                     continue
                 providers[health.health_id] = provider
@@ -352,7 +374,9 @@ class DeepCampaignRunner:
                         or available < 0
                     ):
                         raise ValueError("scratch capacity must be non-negative")
-                    required = sum(plan.scratch_bytes for plan in plans.values())
+                    # Providers run sequentially and release scratch before the
+                    # next provider, so the peak is the maximum, not the sum.
+                    required = max((plan.scratch_bytes for plan in plans.values()), default=0)
                     if required > available:
                         scratch_failure = "insufficient_scratch_space"
                 except Exception:  # noqa: BLE001 - a failed preflight is recorded on every planned provider
@@ -360,7 +384,9 @@ class DeepCampaignRunner:
             if scratch_failure is not None:
                 for health in ordered:
                     plan = plans.get(health.health_id)
-                    if plan is None or health.health_id in records:
+                    if plan is None or health.health_id in records or not plan.scratch_bytes:
+                        continue
+                    if scratch_failure == 'insufficient_scratch_space' and plan.scratch_bytes <= available:
                         continue
                     records[health.health_id] = replace(
                         _failed_record(
@@ -449,21 +475,19 @@ class DeepCampaignRunner:
                     results[health.health_id] = result
 
             ended_at = self._now()
-            identity_changed = self.identity.capture() != baseline
-            if not identity_changed:
-                for health_id, plan in plans.items():
-                    provider = providers[health_id]
-                    health = self.catalog.health_contracts[health_id]
-                    try:
-                        current = provider.identity_digest(health)
-                    except Exception:  # noqa: BLE001 - an unreadable identity counts as changed
-                        identity_changed = True
-                        break
-                    if current != plan.identity_digest:
-                        identity_changed = True
-                        break
-            if not self.store.ledger_unchanged(watermark):
+            identity_reason = "subject_identity_changed"
+            try:
+                identity_changed = self.identity.capture() != baseline
+                if not identity_changed:
+                    identity_changed = any(
+                        providers[health_id].identity_digest(self.catalog.health_contracts[health_id])
+                        != plan.identity_digest for health_id, plan in plans.items()
+                    )
+                if watermark is not None and not self.store.ledger_unchanged(watermark):
+                    identity_changed = True
+            except Exception:  # noqa: BLE001 - unreadable identity cannot validate the observations
                 identity_changed = True
+                identity_reason = "subject_identity_unverified"
 
             ordered_records = tuple(records[proof.health_id] for proof in ordered)
             if identity_changed:
@@ -473,12 +497,13 @@ class DeepCampaignRunner:
                         terminal=ScanTerminal.INVALIDATED,
                         verdict=None,
                         evidence_digest=None,
-                        reason_code="subject_identity_changed",
+                        reason_code=identity_reason,
                         counts={},
+                        details=(),
                     )
                     for record in ordered_records
                 )
-                scan = DeepScanResult(
+                scan = ScanResult(
                     scan_id=scan_id,
                     completeness=ScanCompleteness.INVALIDATED,
                     baseline_digest=baseline,
@@ -487,7 +512,10 @@ class DeepCampaignRunner:
                     started_at=started_at,
                     ended_at=ended_at,
                 )
-                self.store.seal_terminal(scan, reason_code="subject_identity_changed")
+                records = {record.health_id: record for record in invalidated}
+                results.clear()
+                if watermark is not None:
+                    self.store.seal_terminal(scan, reason_code=identity_reason)
                 terminal_sealed = True
                 return self._result(
                     scan_id=scan_id,
@@ -499,6 +527,16 @@ class DeepCampaignRunner:
                     ended_at=ended_at,
                     started_monotonic=started_monotonic,
                     evidence_persisted=False,
+                )
+
+            observations_validated = True
+            if self.store is None or watermark is None:
+                return self._result(
+                    scan_id=scan_id, completeness=ScanCompleteness.PARTIAL,
+                    baseline=baseline, records=ordered_records, results=results,
+                    started_at=started_at, ended_at=ended_at,
+                    started_monotonic=started_monotonic, evidence_persisted=False,
+                    blocker=blocker,
                 )
 
             deferred_events = []
@@ -526,6 +564,7 @@ class DeepCampaignRunner:
                     ended_at=ended_at,
                     started_monotonic=started_monotonic,
                     reason_code="proof_checkpoint_failed",
+                    results=results,
                 )
             event_semantics = results.get("observability.event-schema.health")
             if event_semantics is None:
@@ -539,9 +578,23 @@ class DeepCampaignRunner:
                     ended_at=ended_at,
                     started_monotonic=started_monotonic,
                     reason_code="event_semantics_unverified",
+                    results=results,
                 )
             integrity_proof = self.store.verify_integrity(event_semantics)
             if not integrity_proof.ok:
+                # The final integrity proof supersedes the bounded monitor
+                # observation. It does not erase independent package, model,
+                # host or store observations that actually completed.
+                health = self.catalog.health_contracts['monitoring.repair.health']
+                plan = plans.get(health.health_id)
+                if plan is not None:
+                    failed_integrity = ProviderResult(
+                        ObservationVerdict.FAIL, integrity_proof.evidence_digest,
+                        reason_code=integrity_proof.reason_code, counts=integrity_proof.counts,
+                        observed_at=ended_at,
+                    )
+                    results[health.health_id] = failed_integrity
+                    records[health.health_id] = self._record_for_result(health, plan, failed_integrity)
                 return self._interrupted_result(
                     scan_id=scan_id,
                     baseline=baseline,
@@ -552,6 +605,7 @@ class DeepCampaignRunner:
                     ended_at=ended_at,
                     started_monotonic=started_monotonic,
                     reason_code=integrity_proof.reason_code,
+                    results=results,
                 )
 
             completeness = (
@@ -567,7 +621,7 @@ class DeepCampaignRunner:
                 )
                 else ScanCompleteness.COMPLETE
             )
-            provisional = DeepScanResult(
+            provisional = ScanResult(
                 scan_id=scan_id,
                 completeness=completeness,
                 baseline_digest=baseline,
@@ -576,6 +630,7 @@ class DeepCampaignRunner:
                 started_at=started_at,
                 ended_at=ended_at,
             )
+            diagnostics = self.store.diagnostics(integrity_proof, self.catalog)
             self.store.seal_terminal(provisional)
             terminal_sealed = True
             return self._result(
@@ -588,6 +643,7 @@ class DeepCampaignRunner:
                 ended_at=ended_at,
                 started_monotonic=started_monotonic,
                 evidence_persisted=True,
+                diagnostics=diagnostics,
             )
         except KeyboardInterrupt:
             if terminal_sealed:
@@ -607,6 +663,8 @@ class DeepCampaignRunner:
                 ended_at=ended_at,
                 started_monotonic=started_monotonic,
                 reason_code="operator_interrupted",
+                results=results,
+                invalidate=True,
             )
         except Exception:
             if terminal_sealed:
@@ -625,8 +683,10 @@ class DeepCampaignRunner:
                 started_at=started_at,
                 ended_at=ended_at,
                 started_monotonic=started_monotonic,
-                reason_code="proof_persistence_failed",
+                reason_code="proof_persistence_failed" if observations_validated else "subject_identity_unverified",
+                results=results,
+                invalidate=not observations_validated,
             )
 
 
-__all__ = ["DeepCampaignRunner"]
+__all__ = ["CampaignRunner"]

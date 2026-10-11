@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -191,21 +191,21 @@ class EventSchemaProvider:
                 "event_schema_probe_crashed",
                 {"probe_crashes": 1},
             )
-        if counts["integrity_failures"]:
-            return self._result(
-                ObservationVerdict.FAIL,
-                "event_schema_integrity_failed",
-                counts,
-            )
-        if counts["persistent_unknown_names"]:
-            return self._result(
-                ObservationVerdict.FAIL,
-                "event_schema_patch_required",
-                counts,
-            )
-        if counts["issues"]:
-            return self._result(ObservationVerdict.WARN, "event_schema_drift", counts)
-        return self._result(ObservationVerdict.PASS, "event_schema_verified", counts)
+        if counts['integrity_failures']:
+            verdict, reason = ObservationVerdict.FAIL, 'event_schema_integrity_failed'
+        elif counts['persistent_unknown_names']:
+            verdict, reason = ObservationVerdict.FAIL, 'event_schema_patch_required'
+        elif counts['issues']:
+            verdict, reason = ObservationVerdict.WARN, 'event_schema_drift'
+        else:
+            verdict, reason = ObservationVerdict.PASS, 'event_schema_verified'
+        # Schema-owned names and positions are useful; raw event values and
+        # exception messages may contain query text and never enter Doctor.
+        details = tuple(
+            f"{_value(issue, 'log_name')}: line {_value(issue, 'line')}, {_value(issue, 'code')}"[:512]
+            for issue in _value(report, 'issues')[:20]
+        )
+        return replace(self._result(verdict, reason, counts), details=details)
 
     def _classify(self, report: Any) -> dict[str, int]:
         issues = _value(report, "issues")

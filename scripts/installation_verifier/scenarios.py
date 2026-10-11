@@ -27,7 +27,7 @@ _DOCTOR_AREA_NAMES = (
     "Host integrations",
     "Recovery",
 )
-_DOCTOR_SCHEMA_VERSION = 4
+_DOCTOR_SCHEMA_VERSION = 5
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _LOWER_HEX_32 = re.compile(r"[0-9a-f]{32}")
 _UPDATE_PROBE = Path(__file__).with_name('update_probe.py')
@@ -343,6 +343,7 @@ def _doctor_checks(
             if (
                 not isinstance(check, dict)
                 or not str(check.get("id") or "").strip()
+                or check.get("available") is not True
                 or check.get("verdict") not in {
                     "pass", "attention", "failed", "not_applicable",
                 }
@@ -392,7 +393,7 @@ def _deep_doctor_readback(
 ) -> tuple[runner.Outcome, bool, dict[str, object]]:
     """Run and parse one complete installed Deep Doctor campaign."""
     outcome = drive.run(
-        "doctor", "--deep", "--json", timeout=2400, accept=(0, 1),
+        "doctor", "--json", timeout=2400, accept=(0, 1),
     )
     try:
         payload = json.loads(outcome.stdout)
@@ -490,74 +491,6 @@ def _deep_doctor_readback(
             str(check["id"])
             for check in checks or ()
             if check.get("verdict") == "failed"
-        ),
-    }
-
-
-def _standard_doctor_has_current_evidence(
-    drive: runner.Runner,
-    *,
-    expected_evidence: dict[str, str],
-) -> tuple[runner.Outcome, bool, dict[str, object]]:
-    """Prove the bounded Doctor view did not fall back to missing or old proof."""
-    outcome = drive.run("doctor", "--json", timeout=120, accept=(0, 1))
-    try:
-        payload = json.loads(outcome.stdout)
-    except (TypeError, ValueError):
-        payload = None
-    areas = payload.get("areas") if isinstance(payload, dict) else None
-    checks = _doctor_checks(payload, tier="standard")
-    checks_by_id = {
-        str(check["id"]): check
-        for check in checks or ()
-    }
-    stale = sorted({
-        str(check.get("id") or "unknown")
-        for check in checks or ()
-        if check.get("reason_code") in {"evidence_missing", "evidence_stale"}
-    })
-    failed = sorted({
-        str(check.get("id") or "unknown")
-        for check in checks or ()
-        if check.get("verdict") == "failed"
-    })
-    current = bool(
-        bool(expected_evidence)
-        and outcome.ok
-        and isinstance(payload, dict)
-        and payload.get("completed") is True
-        and payload.get("verdict") in {"pass", "attention"}
-        and checks is not None
-        and all(
-            check.get("verdict") in {
-                "pass", "attention", "not_applicable",
-            }
-            for check in checks
-        )
-        and _supported_update_attention(checks)
-        and not stale
-        and all(
-            health_id in checks_by_id
-            and checks_by_id[health_id].get("evidence_digest") == evidence_digest
-            for health_id, evidence_digest in expected_evidence.items()
-        )
-    )
-    return outcome, current, {
-        **outcome.receipt_evidence(operation="doctor"),
-        "completed": payload.get("completed") if isinstance(payload, dict) else None,
-        "area_count": len(areas) if isinstance(areas, list) else None,
-        "verdict": payload.get("verdict") if isinstance(payload, dict) else None,
-        "missing_or_stale_checks": stale,
-        "failed_checks": failed,
-        "attention_checks": sorted(
-            str(check["id"])
-            for check in checks or ()
-            if check.get("verdict") == "attention"
-        ),
-        "deep_evidence_matches": sum(
-            health_id in checks_by_id
-            and checks_by_id[health_id].get("evidence_digest") == evidence_digest
-            for health_id, evidence_digest in expected_evidence.items()
         ),
     }
 
@@ -2278,30 +2211,7 @@ def exercise_update(
         duration_ms=deep.duration_ms,
     )
 
-    standard, evidence_current, standard_evidence = (
-        _standard_doctor_has_current_evidence(
-            drive,
-            expected_evidence=dict(deep_evidence["provider_evidence"]),
-        )
-    )
-    if not evidence_current:
-        drive.retain_for_diagnosis(standard)
-    drive.record(
-        "candidate_doctor_evidence_current",
-        status=STATUS_PASSED if evidence_current else STATUS_FAILED,
-        detail=(
-            "ordinary Doctor reads current candidate evidence"
-            if evidence_current
-            else "ordinary Doctor did not prove current evidence without a failed check"
-        ),
-        data=standard_evidence,
-        duration_ms=standard.duration_ms,
-    )
-    return bool(
-        memory_ok
-        and deep_completed
-        and evidence_current
-    )
+    return bool(memory_ok and deep_completed)
 
 
 __all__ = [

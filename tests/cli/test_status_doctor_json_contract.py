@@ -7,12 +7,8 @@ import json
 from argparse import Namespace
 from unittest import mock
 
-import daecore.cli.commands.doctor as doctor_command
 import daecore.cli.commands.status as status_command
 from daecore import exit_codes, term
-from daecore.assurance.contracts import AssuranceArea
-from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
-from daecore.doctor.standard.engine import assemble_standard_result
 from daecore.status import (
     DaemonStatus,
     IndexStatus,
@@ -203,55 +199,3 @@ def test_status_human_view_names_failed_recall_readiness(capsys) -> None:
     assert code == exit_codes.OK
     assert "unavailable" in output
     assert "warming" not in output
-
-
-def _doctor_args(**overrides):
-    values = {
-        "json": True,
-        "deep": False,
-        "verbose": False,
-        "project_root": None,
-    }
-    values.update(overrides)
-    return Namespace(**values)
-
-
-def _doctor_result(*, failed: bool):
-    checks = tuple(
-        CheckResult(
-            check_id=f"contract.health.{index}",
-            name="Contract proof",
-            area=area,
-            verdict=(
-                DoctorVerdict.FAILED
-                if failed and index == 1
-                else DoctorVerdict.PASS
-            ),
-            reason_code="provider_invalid" if failed and index == 1 else None,
-        )
-        for index, area in enumerate(AssuranceArea)
-    )
-    return assemble_standard_result(
-        checks,
-        completed=True,
-        evidence_persisted=False,
-        duration_ms=7,
-    )
-
-
-def test_doctor_json_uses_schema_four_and_health_exit_code() -> None:
-    with mock.patch(
-        'daecore.cli.commands.doctor.run_standard_doctor',
-        return_value=_doctor_result(failed=True),
-    ):
-        code, payload = _run_json(doctor_command.cmd_doctor, _doctor_args())
-
-    assert code == exit_codes.FAILED
-    assert payload["schema_version"] == 4
-    assert payload["command"] == "doctor"
-    assert payload["tier"] == "standard"
-    assert payload["completed"] is True
-    assert payload["verdict"] == "failed"
-    assert payload["evidence_persisted"] is False
-    assert len(payload["areas"]) == 9
-    assert "ok" not in payload

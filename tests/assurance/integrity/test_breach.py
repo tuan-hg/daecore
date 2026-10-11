@@ -180,7 +180,7 @@ def test_active_breach_refuses_recall_with_public_repair_command(tmp_path: Path)
     from daecore.assurance.integrity.breach import BreachRefusedError
 
     watcher, _ = _seed_breach(tmp_path)
-    with pytest.raises(BreachRefusedError, match=r"daecore doctor --deep"):
+    with pytest.raises(BreachRefusedError, match=r"daecore doctor"):
         watcher.assert_recall_allowed()
 
 

@@ -163,10 +163,10 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
             from argparse import Namespace
 
             from daecore.cli.commands.doctor import (
-                render_deep_admission_refusal,
+                render_admission_refusal,
             )
 
-            render_deep_admission_refusal(
+            render_admission_refusal(
                 Namespace(json="--json" in sys.argv[1:]),
                 exc.refusal,
             )

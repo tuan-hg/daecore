@@ -121,7 +121,7 @@ def test_release_key_storage_requires_a_readable_strong_backend(
     assert len(weak.retained) == 1
 
 
-def test_provisioned_doctor_runs_after_the_daemon_is_ready(
+def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readiness(
     tmp_path, monkeypatch, verify_installation,
 ) -> None:
     events = []
@@ -166,8 +166,8 @@ def test_provisioned_doctor_runs_after_the_daemon_is_ready(
                 }), '', 1.0)
             return runner.Outcome(args, 0, 'zarvintel', '', 1.0)
 
-        def step(self, *_args, **_kwargs):
-            return None
+        def step(self, name, *_args, **_kwargs):
+            events.append(('step', name))
 
         def record(self, *_args, **_kwargs):
             return None
@@ -214,12 +214,16 @@ def test_provisioned_doctor_runs_after_the_daemon_is_ready(
     # The lifecycle lane learns whether an index was published so it can
     # decide what the cold recall may bank.
     daemon_index = events.index(('daemon_lifecycle', True))
-    later_doctor_runs = [
+    doctor_runs = [
         index for index, event in enumerate(events)
         if event[0] == 'run' and event[1][:1] == ('doctor',)
-        and index > daemon_index
     ]
-    assert len(later_doctor_runs) == 2
+    assert len(doctor_runs) == 2
+    intake_index = events.index(('run', ('absorb', '--yes')))
+    assert doctor_runs[0] < intake_index < daemon_index < doctor_runs[1]
+    assert [event[1] for event in events if event[0] == 'step' and event[1].startswith('doctor')] == [
+        'doctor_deep_before_intake', 'doctor_deep',
+    ]
 
 
 def test_an_unchanged_tree_is_measured_as_a_cache_aware_rebuild(

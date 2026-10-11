@@ -76,7 +76,6 @@ _PROFILES = {
             "candidate_update_noop",
             "post_update_memory_readback",
             "candidate_deep_doctor",
-            "candidate_doctor_evidence_current",
             "no_daemon_left_listening",
         ),
         use_model_blob_cache=True,

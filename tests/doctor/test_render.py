@@ -13,20 +13,8 @@ class _Tty(io.StringIO):
         return True
 
 
-def test_activity_label_keeps_spaced_dots_at_every_width(monkeypatch) -> None:
-    from daecore.doctor.deep.render import activity_label
-
-    stream = _Tty()
-    monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 80)
-    assert activity_label(stream) == "Diagnosing . . ."
-
-    monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 44)
-    assert activity_label(stream) == "Diagnosing . . ."
-    assert "…" not in activity_label(stream)
-
-
-def test_deep_progress_scopes_the_exact_blue_to_cyan_gradient(monkeypatch) -> None:
-    from daecore.doctor.deep.render import deep_progress_factory
+def test_progress_scopes_the_exact_blue_to_cyan_gradient(monkeypatch) -> None:
+    from daecore.doctor.render import progress_factory
 
     stream = _Tty()
     captured = {}
@@ -38,7 +26,7 @@ def test_deep_progress_scopes_the_exact_blue_to_cyan_gradient(monkeypatch) -> No
     monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 80)
     monkeypatch.setattr("daecore.term.Progress", Progress)
 
-    deep_progress_factory(stream)(17)
+    progress_factory(stream)(17)
 
     assert captured["label"] == "Diagnosing . . ."
     assert captured["total"] == 17
@@ -46,19 +34,17 @@ def test_deep_progress_scopes_the_exact_blue_to_cyan_gradient(monkeypatch) -> No
     assert captured["stream"] is stream
 
 
-def test_deep_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
+def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
     from daecore.assurance.contracts import AssuranceArea
-    from daecore.doctor.deep.contracts import (
-        DeepDoctorResult,
-        DeepScanResult,
-        ScanCompleteness,
-    )
-    from daecore.doctor.deep.render import render_human
-    from daecore.doctor.standard.contracts import (
+    from daecore.doctor.contracts import (
         AreaResult,
         CheckResult,
+        DoctorResult,
         DoctorVerdict,
+        ScanCompleteness,
+        ScanResult,
     )
+    from daecore.doctor.render import render_human
 
     checks = tuple(
         CheckResult(
@@ -76,13 +62,13 @@ def test_deep_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> 
         for index, area in enumerate(AssuranceArea)
     )
     now = datetime(2026, 8, 14, tzinfo=UTC)
-    result = DeepDoctorResult(
+    result = DoctorResult(
         completed=True,
         verdict=DoctorVerdict.FAILED,
         evidence_persisted=True,
         areas=areas,
         duration_ms=1000,
-        scan=DeepScanResult(
+        scan=ScanResult(
             scan_id="DS-test",
             completeness=ScanCompleteness.PARTIAL,
             baseline_digest="a" * 64,
@@ -100,43 +86,46 @@ def test_deep_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> 
     render_human(result, stream=stream)
 
     rendered = stream.getvalue()
-    assert rendered.startswith(
-        "\n\x1b[1mDeep diagnosis\x1b[0m\n\n\x1b[1mRuntime & configuration\x1b[0m"
-    )
-    assert "Daecore Doctor" not in rendered
-    assert "\x1b[2m..." in rendered
-    assert "\x1b[2mRuntime configuration\x1b[0m" in rendered
+    assert rendered.startswith("\n\x1b[1mDaecore Doctor\x1b[0m\n")
+    assert 'Runtime & configuration' in rendered and 'Runtime configuration:' in rendered
+    assert '....' not in rendered and 'FAILED' not in rendered
+    assert 'Proof 1' not in rendered  # passing checks expand only in verbose
     assert "\x1b[32m✓\x1b[0m" in rendered
     assert "The health proof returned invalid evidence." in rendered
-    assert "✗ FAILED" in rendered
+    assert '1 failed' in rendered
 
 
 @pytest.mark.parametrize("blocked", [False, True])
 def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
     from daecore.assurance.contracts import AssuranceArea
-    from daecore.doctor.deep.contracts import DeepDoctorResult, DeepScanResult, ScanCompleteness
-    from daecore.doctor.deep.render import render_human
-    from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
-    from daecore.doctor.standard.engine import assemble_standard_result
+    from daecore.doctor.contracts import (
+        CheckResult,
+        DoctorResult,
+        DoctorVerdict,
+        ScanCompleteness,
+        ScanResult,
+    )
+    from daecore.doctor.render import render_human
+    from daecore.doctor.results import summarize_checks
 
     checks = tuple(
         CheckResult(f"proof.{index}", "Proof", area, DoctorVerdict.FAILED,
-                    reason_code="evidence_missing")
+                    reason_code="provider_missing", available=False)
         for index, area in enumerate(AssuranceArea)
     )
-    standard = assemble_standard_result(checks, completed=True, evidence_persisted=False, duration_ms=1)
+    summary = summarize_checks(checks)
     now = datetime(2026, 9, 13, tzinfo=UTC)
-    result = DeepDoctorResult(
-        completed=blocked, verdict=standard.verdict, evidence_persisted=False,
-        areas=standard.areas, duration_ms=1,
-        scan=DeepScanResult("DS-stopped", ScanCompleteness.PARTIAL if blocked else ScanCompleteness.INTERRUPTED,
+    result = DoctorResult(
+        completed=blocked, verdict=summary.verdict, evidence_persisted=False,
+        areas=summary.areas, duration_ms=1,
+        scan=ScanResult("DS-stopped", ScanCompleteness.PARTIAL if blocked else ScanCompleteness.INTERRUPTED,
                             "a" * 64, None, (), now, now),
         blocker={"reason_code": "proof_persistence_failed", "owner": "storage", "action": "Restore access."}
         if blocked else None,
     )
     output = _Tty()
     render_human(result, stream=output)
-    assert "UNVERIFIED" in output.getvalue()
+    assert "unavailable" in output.getvalue()
     assert "✗" in output.getvalue().splitlines()[-1]
     if blocked:
         assert "Restore access." in output.getvalue()

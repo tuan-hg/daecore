@@ -294,16 +294,7 @@ def _wire_versioning_verbs(sub):
     doctor_p.add_argument(
         '--verbose',
         action='store_true',
-        help='Show bounded evidence details for findings that need attention.',
-    )
-    doctor_p.add_argument(
-        '--deep',
-        action='store_true',
-        help=(
-            'Run one complete installation-wide diagnostic campaign. '
-            'Deep may use bounded scratch space and records durable evidence; '
-            'it never waits for or repairs another operation.'
-        ),
+        help='Show every check and its evidence',
     )
     doctor_p.set_defaults(_skip_autonomous_housekeeping=True)
 

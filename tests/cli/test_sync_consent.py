@@ -612,7 +612,7 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
     discovery_path().write_text(json.dumps(payload), encoding='utf-8')
     native = next(record for record in snapshot_records() if record.kind == 'native')
     assert native.lifecycle == LIFECYCLE_INVALID
-    assert native.repair == 'daecore doctor --deep'
+    assert native.repair == 'daecore doctor'
     with pytest.raises(SourceConsentError, match='conflicting persisted identities'):
         plan_connect(old_ref)
     with pytest.raises(NativeDiscoveryError, match='conflicting persisted identities'):

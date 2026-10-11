@@ -383,7 +383,6 @@ def start_assurance_monitor(
             config=runtime_context.config,
             master=_DaemonMaster(),
             master_supplier=_current_master,
-            meta_store=meta_store,
             ledger=ledger,
             catalog=catalog,
             checkpoint_engine=checkpoint_engine,

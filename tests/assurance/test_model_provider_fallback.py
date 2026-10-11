@@ -12,7 +12,7 @@ def _health(provider_id: str):
 
 
 def test_unsupported_registered_reranker_is_typed_degradation() -> None:
-    from daecore.doctor.rendering import message_for_reason
+    from daecore.doctor.render import message_for_reason
     from daecore.inference.assurance_provider import (
         ModelExecutionReport,
         ModelInferenceProvider,

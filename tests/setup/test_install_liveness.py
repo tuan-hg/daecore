@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -179,9 +178,9 @@ def test_orphan_marker_is_released_only_after_verified_readiness_and_successful_
 
         def doctor(*_a, **_kw):
             assert write_orphaned_manifest(version="changed", record_count=2)[0]
-            return 0
+            return install_commands['result']
 
-        commands = replace(commands, doctor=doctor)
+        monkeypatch.setattr('daecore.doctor.session.run_doctor', doctor)
     _, result = apply_install_plan(
         skip=frozenset({"doctor"}) if fault == "skip" else frozenset(), commands=commands,
     )

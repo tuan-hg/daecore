@@ -9,15 +9,15 @@ A quick lookup for common errors. If your problem isn't here, run
 daecore doctor
 ```
 
-Shows the latest recorded health checks across nine components, with details
-and next steps for anything needing attention. It does not rebuild the index
-or rerun expensive checks. Use `daecore doctor --deep` for a complete live check.
+Runs the full diagnostic checks and shows nine areas, expanding problems and
+next steps. Use `--verbose` for individual checks and evidence, or `--json` for
+a machine-readable result. Doctor does not repair or rebuild anything.
 
-Immediately after an index rebuild, Doctor may show **verification pending**
-while the background monitor checks the new generation. This replaces the old
-generation's result; it is not a reason to rebuild again. Run Doctor again after
-the check. If verification becomes overdue, inspect `daecore status` or run the
-Deep check. A failure found in the new generation still appears as a failure.
+Doctor waits for active conflicting work; Ctrl-C cancels only Doctor. Search,
+recall and inspection stay available while it checks. Missing keys or unreadable
+resources leave dependent checks unavailable while independent checks finish.
+A failed or incomplete diagnosis exits 1, attention alone exits 0, and
+cancellation exits 130. A large installation can take longer to verify.
 
 ## Install / setup
 
@@ -546,7 +546,7 @@ Status takes one bounded snapshot. It reads the daemon pid/heartbeat and at
 most one short local `/health` response, plus bounded workspace, sync, model,
 index, and maintenance owners. It never starts the daemon, tails logs, waits
 for another operation, or changes state. Use `daecore doctor` for explanation
-and `daecore doctor --deep` for complete evidence.
+and `daecore doctor` for complete evidence.
 
 ## Installation maintenance
 

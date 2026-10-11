@@ -6,7 +6,7 @@ import pytest
 
 
 def test_work_plan_requires_measured_work_and_safe_action_copy() -> None:
-    from daecore.doctor.deep.contracts import DeepWorkPlan
+    from daecore.assurance.deep import DeepWorkPlan
 
     plan = DeepWorkPlan(
         provider_id="runtime.configuration.provider",
@@ -51,19 +51,17 @@ def test_work_plan_requires_measured_work_and_safe_action_copy() -> None:
         )
 
 
-def test_deep_machine_contract_is_content_free_and_keeps_scan_truth_separate() -> None:
+def test_machine_contract_is_content_free_and_keeps_scan_truth_separate() -> None:
     from daecore.assurance.contracts import AssuranceArea
-    from daecore.doctor.deep.contracts import (
-        DeepDoctorResult,
-        DeepProviderRecord,
-        DeepScanResult,
-        ScanCompleteness,
-        ScanTerminal,
-    )
-    from daecore.doctor.standard.contracts import (
+    from daecore.doctor.contracts import (
         AreaResult,
         CheckResult,
+        DoctorResult,
         DoctorVerdict,
+        ProviderRecord,
+        ScanCompleteness,
+        ScanResult,
+        ScanTerminal,
     )
 
     checks = tuple(
@@ -79,7 +77,7 @@ def test_deep_machine_contract_is_content_free_and_keeps_scan_truth_separate() -
         AreaResult(area.value, DoctorVerdict.PASS, (checks[index],))
         for index, area in enumerate(AssuranceArea)
     )
-    record = DeepProviderRecord(
+    record = ProviderRecord(
         health_id=checks[0].check_id,
         provider_id="test.provider",
         provider_version="1",
@@ -92,7 +90,7 @@ def test_deep_machine_contract_is_content_free_and_keeps_scan_truth_separate() -
         evidence_digest="b" * 64,
         counts={"faults": 1, "records": 7},
     )
-    scan = DeepScanResult(
+    scan = ScanResult(
         scan_id="DS-test",
         completeness=ScanCompleteness.COMPLETE,
         baseline_digest="c" * 64,
@@ -101,7 +99,7 @@ def test_deep_machine_contract_is_content_free_and_keeps_scan_truth_separate() -
         started_at=datetime(2026, 8, 14, tzinfo=UTC),
         ended_at=datetime(2026, 8, 14, 0, 0, 1, tzinfo=UTC),
     )
-    result = DeepDoctorResult(
+    result = DoctorResult(
         completed=True,
         verdict=DoctorVerdict.PASS,
         evidence_persisted=True,
@@ -111,7 +109,7 @@ def test_deep_machine_contract_is_content_free_and_keeps_scan_truth_separate() -
     )
 
     payload = result.as_dict()
-    assert payload["schema_version"] == 4
+    assert payload["schema_version"] == 5
     assert payload["tier"] == "deep"
     assert payload["scan"]["completeness"] == "complete"
     assert payload["scan"]["providers"][0]["work"] == {

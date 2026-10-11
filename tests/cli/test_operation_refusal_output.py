@@ -79,12 +79,12 @@ def test_busy_deep_doctor_returns_the_typed_immediate_result(
     captured = capsys.readouterr()
     assert captured.err == ""
     assert "complete diagnosis is unavailable" in captured.out
-    assert "Deep Doctor did not wait" in captured.out
+    assert "Diagnosis incomplete" in captured.out
     assert "another active Daecore operation" in captured.out
     assert "five minutes" not in captured.out
 
 
-def test_busy_deep_doctor_json_keeps_the_schema_four_scan_shape(
+def test_busy_deep_doctor_json_keeps_the_schema_five_scan_shape(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -101,7 +101,7 @@ def test_busy_deep_doctor_json_keeps_the_schema_four_scan_shape(
         reason="another Daecore operation is active",
     )
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--deep", "--json"])
+    monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--json"])
     monkeypatch.setattr(
         cli_dispatch,
         "_dispatch",
@@ -115,7 +115,7 @@ def test_busy_deep_doctor_json_keeps_the_schema_four_scan_shape(
     payload = json.loads(captured.out)
     assert raised.value.code == 1
     assert captured.err == ""
-    assert payload["schema_version"] == 4
+    assert payload["schema_version"] == 5
     assert payload["tier"] == "deep"
     assert payload["completed"] is False
     assert payload["blocker"] == {

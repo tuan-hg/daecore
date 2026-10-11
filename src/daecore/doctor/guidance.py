@@ -3,26 +3,23 @@
 from __future__ import annotations
 
 _REASON_ACTIONS = {
-    "evidence_changed": "Wait for the background check, then run `daecore doctor` again.",
-    "evidence_recheck_overdue": "Run `daecore status` to check monitoring, or `daecore doctor --deep` to verify now.",
-    "evidence_subject_unavailable": "Run `daecore doctor --deep` to inspect the active index.",
     "background_tasks_failed": "Run `daecore status` for failed tasks and their planned retries.",
     "acceleration_not_active": "Run `daecore update --accelerator auto`.",
     "assurance_integrity_failed": (
-        "Run `daecore doctor --deep`; if integrity is not proven, restore a "
+        "Preserve the affected state and restore a "
         "trusted checkpoint with `daecore store restore CHECKPOINT`."
     ),
     "assurance_projection_failed": (
-        "Run `daecore doctor --deep`; if the projection still cannot be proven, "
+        "Preserve the affected state and "
         "restore a trusted checkpoint with `daecore store restore CHECKPOINT`."
     ),
     "assurance_record_unavailable": (
-        "Run `daecore doctor --deep` from the account that owns the Daecore "
+        "Restore read access from the account that owns the Daecore "
         "home; if the encrypted record remains unreadable, restore a trusted "
         "checkpoint with `daecore store restore CHECKPOINT`."
     ),
     "breach_active": (
-        "Run `daecore doctor --deep`; if integrity is not proven, restore a "
+        "Preserve the affected state and restore a "
         "trusted checkpoint with `daecore store restore CHECKPOINT`."
     ),
     "classifier_model_unavailable": "Run `daecore models prepare`.",
@@ -34,20 +31,20 @@ _REASON_ACTIONS = {
     "configuration_authority_unreadable": "Run `daecore setup --check`.",
     "continuity_evidence_invalid": "Reconnect the MCP client.",
     "continuity_evidence_unavailable": "Run `daecore restart`, then reconnect the MCP client.",
-    "deep_scan_busy": "Retry `daecore doctor --deep` after the active scan finishes.",
-    "event_schema_drift": "Run `daecore doctor --deep` for the exact affected logs.",
+    "deep_scan_busy": "Retry `daecore doctor` after the active scan finishes.",
+    "event_schema_drift": "Review the event-schema details and update Daecore if the writer is outdated.",
     "event_schema_integrity_failed": (
         "Preserve the reported event logs and restore them from a trusted backup."
     ),
     "event_semantics_unverified": (
-        "Retry `daecore doctor --deep`; if a provider remains unavailable, "
+        "If a provider remains unavailable, "
         "resolve its reported prerequisite before trusting the audit."
     ),
-    "event_schema_patch_required": "Update Daecore, then run `daecore doctor --deep`.",
+    "event_schema_patch_required": "Update Daecore, then run `daecore doctor`.",
     "host_integration_drift": "Run `daecore setup`.",
     "host_model_evidence_missing": "Check that the host is current and that its Daecore connection is the relay.",
     "host_plan_failed": "Run `daecore setup --check`.",
-    "memory_consistency_failed": "Run `daecore doctor --deep` before changing memory state.",
+    "memory_consistency_failed": "Preserve the affected memory store and restore a verified backup if repair is needed.",
     "memory_projection_pending": "Run `daecore sync`.",
     "model_functional_probe_failed": "Run `daecore models prepare`.",
     "profile_activation_unfinished": "Run `daecore update --accelerator auto`.",
@@ -55,17 +52,17 @@ _REASON_ACTIONS = {
     "profile_state_invalid": "Run `daecore update --accelerator auto`.",
     "profile_suspect_degraded": "Run `daecore update --accelerator auto`.",
     "plaintext_residue_detected": (
-        "Stop Daecore, review the paths named by `daecore doctor --deep`, "
+        "Stop Daecore, inspect retired plaintext artifacts in the Daecore home, "
         "and remove only confirmed retired plaintext build residue."
     ),
     "plaintext_residue_unverified": (
-        "Run `daecore doctor --deep` from an account that can read the named "
+        "Restore read access to the affected storage "
         "paths; do not delete unverified files."
     ),
     "recovery_checkpoint_attempt_failed": "Run `daecore store backup`.",
     "recovery_checkpoint_missing": "Run `daecore store backup`.",
     "recovery_checkpoint_restore_failed": "Create a new checkpoint with `daecore store backup`.",
-    "repair_execution_active": "Retry `daecore doctor --deep` after the active operation finishes.",
+    "repair_execution_active": "Retry `daecore doctor` after the active operation finishes.",
     "required_model_missing": "Run `daecore models prepare`.",
     "reranker_provider_unavailable": "Run `daecore update --accelerator auto`.",
     "retrieval_generation_inconsistent": "Run `daecore refresh --all`.",
@@ -98,16 +95,16 @@ _REASON_ACTIONS = {
     "service_runtime_stale": "Run `daecore restart`.",
     "service_unresponsive": "Run `daecore restart`.",
     "storage_breach_detected": (
-        "Run `daecore doctor --deep`; if integrity is not proven, restore a "
+        "Preserve the affected state and restore a "
         "trusted checkpoint with `daecore store restore CHECKPOINT`."
     ),
     "storage_integrity_failed": (
-        "Run `daecore doctor --deep`; if integrity is not proven, restore a "
+        "Preserve the affected state and restore a "
         "trusted checkpoint with `daecore store restore CHECKPOINT`."
     ),
     "checkpoint_boundary_invalid": (
-        "Run `daecore doctor --deep` to create and verify a current signed "
-        "boundary; if that fails, restore a trusted checkpoint with "
+        "Preserve the Daecore home: the scan could not verify its signed "
+        "boundary. Restore a trusted checkpoint with "
         "`daecore store restore CHECKPOINT`."
     ),
     "checkpoint_chain_invalid": (
@@ -126,9 +123,13 @@ _REASON_ACTIONS = {
         "Preserve the Daecore home for investigation, then restore a trusted "
         "checkpoint with `daecore store restore CHECKPOINT`."
     ),
-    "installation_disabled": (
-        "Run `daecore enable` to resume health monitoring, then `daecore doctor`."
-    ),
+    "subject_identity_unverified": "Restore access to the reported state, then repeat the diagnosis.",
+    "store_locked": "Restore access to this installation's recorded encryption key; do not create a replacement key.",
+    'workspace_registry_unavailable': 'Restore read access to the workspace registry before relying on workspace coverage.',
+    'insufficient_scratch_space': 'Free temporary disk space, then repeat the diagnosis.',
+    'scratch_preflight_failed': 'Restore access to temporary storage, then repeat the diagnosis.',
+    'proof_persistence_failed': 'Restore write access to the assurance record; the observations have not been saved.',
+    'proof_checkpoint_failed': 'Restore access to assurance checkpoints; the observations have not been sealed.',
 }
 
 
@@ -140,16 +141,13 @@ def action_for_reason(reason_code: str | None) -> str | None:
     if action is not None:
         return action
     if reason_code in {
-        "evidence_missing",
-        "evidence_stale",
-        "evidence_stale_grace",
         "provider_crashed",
         "provider_invalid",
         "provider_missing",
         "provider_planning_failed",
         "provider_timed_out",
     }:
-        return "Run `daecore doctor --deep` for current evidence."
+        return "Resolve the reported prerequisite or provider failure, then repeat the diagnosis."
     return None
 
 

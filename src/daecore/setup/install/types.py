@@ -29,7 +29,6 @@ class InstallCommands:
 
     prepare_models: Callable[..., Any]
     refresh: Callable[..., Any]
-    doctor: Callable[..., Any]
 
 
 @dataclass(frozen=True)

@@ -113,7 +113,7 @@ def test_http_retrieval_refuses_an_active_integrity_breach(monkeypatch, registry
     assert executed == [], 'the HTTP content path bypassed the integrity gate'
     assert status == 503
     assert payload['code'] == 'breach_active'
-    assert 'doctor --deep' in payload['error']
+    assert 'doctor' in payload['error']
 
 
 @pytest.mark.parametrize('mode', ['search', 'inspect'])

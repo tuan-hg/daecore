@@ -371,7 +371,7 @@ class RetrievalProvider:
         config: Any,
         master_key: bytes,
         *,
-        workspace_count: int,
+        workspace_count: int | None,
         inspector: Callable[[], RetrievalInspection] | None = None,
         deep_inspector: Callable[[], RetrievalInspection] | None = None,
         clock=utc_now,
@@ -424,8 +424,9 @@ class RetrievalProvider:
     def _result_for(self, inspection: RetrievalInspection) -> ProviderResult:
         counts: dict[str, int] = {
             "consistency_faults": inspection.consistency_faults,
-            "workspaces": self._workspace_count,
         }
+        if self._workspace_count is not None:
+            counts['workspaces'] = self._workspace_count
         optional_counts = {
             "chunks": inspection.chunk_count,
             "config_hash_faults": inspection.config_hash_faults,
@@ -447,6 +448,8 @@ class RetrievalProvider:
         if inspection.generation is not None:
             counts["generation"] = inspection.generation
         if not inspection.present:
+            if self._workspace_count is None:
+                return self._result(ObservationVerdict.FAIL, 'workspace_registry_unavailable', counts)
             verdict = (
                 ObservationVerdict.FAIL
                 if self._workspace_count

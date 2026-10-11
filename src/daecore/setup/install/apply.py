@@ -538,54 +538,23 @@ def _apply_doctor_install_plan(
     if stale:
         term.step('fail', 'runtime config is stale', detail=stale, stream=sys.stderr)
         return 1
-    from daecore.doctor.deep import run_deep_doctor
-    from daecore.doctor.standard.contracts import DoctorVerdict
+    from daecore.doctor.contracts import DoctorVerdict
+    from daecore.doctor.render import render_human
+    from daecore.doctor.session import run_doctor
     from daecore.operations.contract import Initiator
-    from daecore.operations.registry import DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC
     from daecore.operations.runtime import operation_scope, yield_operation_admission
 
-    doctor_args = argparse.Namespace(
-        json=False,
-        config=None,
-        project_root=opts.project_root,
-    )
     config = planning._runtime_config_after_intake(runtime_config)
-    # Install owns a live shared admission lease. Deep Doctor needs the
-    # registered exclusive observation posture so the assurance monitor cannot
-    # change its evidence subject midway through the campaign.
+    # Yield install's writer permission while Doctor observes the full subject.
     with yield_operation_admission():
-        with operation_scope(
-            'daecore.cli.doctor.deep',
-            initiator=Initiator.CLI,
-            timeout_sec=DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC,
-        ):
-            deep = run_deep_doctor(
-                config_override=config,
-                show_progress=False,
-            )
-    if (
-        not deep.completed
-        or not deep.evidence_persisted
-        or deep.verdict is DoctorVerdict.FAILED
-    ):
-        term.step(
-            'fail',
-            'doctor evidence did not complete',
-            detail=(
-                'run `daecore doctor --deep` after resolving the reported '
-                'blocker'
-            ),
-            stream=sys.stdout,
-        )
-        return 1
-    return _safe_call(
-        lambda args: opts.commands.doctor(
-            args,
-            config_override=config,
-            connected=True,
-        ),
-        doctor_args,
-    )
+        with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI,
+                             on_wait=lambda: term.step('info', 'Waiting for active Daecore work to finish',
+                                                       detail='Ctrl-C cancels only this command.', stream=sys.stderr)):
+            result = run_doctor(config_override=config, show_progress=False)
+    render_human(result, stream=sys.stdout)
+    if result.blocker and result.blocker.get('reason_code') == 'operator_interrupted':
+        raise KeyboardInterrupt
+    return int(not result.completed or not result.evidence_persisted or result.verdict is DoctorVerdict.FAILED)
 
 
 def _safe_call(fn, ns) -> int:

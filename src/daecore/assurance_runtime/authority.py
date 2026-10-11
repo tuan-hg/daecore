@@ -14,7 +14,7 @@ from daecore.assurance.access import (
 )
 
 
-def _resolve_master(*, home: Path, config: Any | None = None):
+def resolve_assurance_master(*, home: Path, config: Any | None = None):
     from daecore.security.key_material import resolve_master
 
     return resolve_master(config=config, home=home)
@@ -25,7 +25,7 @@ def open_assurance_authority(
     *,
     home_dir: Path | str | None = None,
     config_override: Any | None = None,
-    key_resolver=_resolve_master,
+    key_resolver=resolve_assurance_master,
     store_opener=None,
     read_only: bool = True,
 ) -> Iterator[AssuranceAuthority]:
@@ -94,4 +94,4 @@ def open_assurance_authority(
         store.close()
 
 
-__all__ = ["open_assurance_authority"]
+__all__ = ["open_assurance_authority", "resolve_assurance_master"]

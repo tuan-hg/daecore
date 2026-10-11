@@ -16,7 +16,7 @@ issue requesting a private reporting channel. Do not include exploit details
 or sensitive evidence in that issue.
 
 For an audit-chain break, stop the affected Daecore processes until the event
-is understood. Run `daecore doctor --deep` to identify the failed integrity
+is understood. Run `daecore doctor` to identify the failed integrity
 proof. If integrity cannot be proven, restore a trusted checkpoint with
 `daecore store restore`; do not accept a new trust baseline merely because the
 failure can be acknowledged.

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 
 def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) -> None:
     from daecore.assurance_runtime.builtin import build_builtin_catalog
@@ -14,7 +16,6 @@ def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) 
         home=tmp_path,
         config=SimpleNamespace(index_path=tmp_path / "index.db"),
         master=SimpleNamespace(key=b"k" * 32),
-        meta_store=SimpleNamespace(),
         ledger=SimpleNamespace(),
         catalog=catalog,
         checkpoint_engine=SimpleNamespace(),
@@ -45,7 +46,6 @@ def test_storage_provider_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
         home=home,
         config=SimpleNamespace(index_path=home / "index.db"),
         master=SimpleNamespace(key=b"k" * 32),
-        meta_store=SimpleNamespace(),
         ledger=SimpleNamespace(),
         catalog=catalog,
         checkpoint_engine=SimpleNamespace(),
@@ -93,7 +93,7 @@ def test_encryption_subject_is_stable_across_a_real_read_only_open(tmp_path):
     catalog = build_builtin_catalog()
     providers = build_assurance_provider_set(
         home=tmp_path, config=SimpleNamespace(index_path=tmp_path / 'index.db'),
-        master=SimpleNamespace(key=b'k' * 32), meta_store=SimpleNamespace(),
+        master=SimpleNamespace(key=b'k' * 32),
         ledger=SimpleNamespace(), catalog=catalog, checkpoint_engine=SimpleNamespace(),
         integrity_owner=SimpleNamespace(), workspace_count=0,
     )
@@ -134,7 +134,7 @@ def test_runtime_context_uses_registered_workspaces_independent_of_cwd(
     assert context.workspace_count == 1
 
 
-def test_runtime_context_uses_configured_root_when_registry_is_unreadable(
+def test_runtime_context_keeps_unknown_workspace_count_when_registry_is_unreadable(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -148,4 +148,20 @@ def test_runtime_context_uses_configured_root_when_registry_is_unreadable(
 
     context = load_assurance_runtime_context(SimpleNamespace(repo_root=configured))
 
-    assert context.workspace_count == 0
+    assert context.workspace_count is None
+
+
+@pytest.mark.parametrize(('count', 'verdict', 'reason'), [
+    (None, 'fail', 'workspace_registry_unavailable'),
+    (0, 'not_applicable', 'retrieval_not_initialized'),
+    (1, 'fail', 'retrieval_generation_missing'),
+])
+def test_missing_retrieval_distinguishes_unknown_and_empty_workspace_scope(count, verdict, reason):
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.retrieval.assurance_provider import RetrievalInspection, RetrievalProvider
+
+    provider = RetrievalProvider(SimpleNamespace(), b'k' * 32, workspace_count=count,
+                                 deep_inspector=lambda: RetrievalInspection(present=False))
+    result = provider.observe_deep(build_builtin_catalog().health_contracts['index.retrieval.health'], None)
+    assert result.verdict.value == verdict and result.reason_code == reason
+    assert ('workspaces' in result.counts) == (count is not None)

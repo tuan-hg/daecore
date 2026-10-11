@@ -44,12 +44,6 @@ def _op(prefix: str, name: str) -> str:
 # only through the residency rewrite at the dispatch seam.
 REFRESH_OPERATION_TYPE = "daecore.cli.refresh"
 REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
-# A daemon-backed command can return just before its server-side operation
-# releases the shared lease. Deep Doctor waits for one ordinary watcher batch,
-# but not for a genuinely long-running operation, before refusing.
-DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC = 5.0
-
-
 # Spellings may change; these identities are retained by journals and recovery.
 _CLI_OPERATION_BASES: Mapping[str, str] = {
     "store prune": "daecore.cli.store.prune",
@@ -79,7 +73,7 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
     "restart": "daecore.cli.restart",
     "enable": "daecore.cli.enable",
     "status": "daecore.cli.status",
-    "doctor": "daecore.cli.doctor",
+    "doctor": "daecore.cli.doctor.deep",
     "serve": "daecore.cli.serve",
     "_drift-plan": "daecore.cli._drift_plan",
     "search": "daecore.cli.search",
@@ -92,7 +86,6 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
 _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "store relocate": ("preview", "apply"),
     "memory reclassify": ("preview", "apply"),
-    "doctor": ("standard", "deep"),
     "uninstall": ("preview", "system"),
     "sync": (
         "manual", "auto", "off", "status",
@@ -584,30 +577,17 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         ),
     },
     "doctor": {
-        "standard": {
-            "claims": _claims(
-                (Authority.CONFIGURATION, Effect.OBSERVE),
-                (Authority.CANONICAL_STORE, Effect.OBSERVE),
-                (Authority.INDEX_GENERATION, Effect.OBSERVE),
-                (Authority.RUNTIME, Effect.OBSERVE),
-                (Authority.HOST_INTEGRATION, Effect.OBSERVE),
-            ),
-            "safe": True,
-            "idempotency": Idempotency.READ_ONLY,
-        },
-        "deep": {
-            "claims": _claims(
-                (Authority.CONFIGURATION, Effect.OBSERVE),
-                (Authority.CANONICAL_STORE, Effect.MUTATE),
-                (Authority.INDEX_GENERATION, Effect.OBSERVE),
-                (Authority.RECOVERY_ARTIFACT, Effect.OBSERVE),
-                (Authority.RUNTIME, Effect.OBSERVE),
-                (Authority.KEY_MATERIAL, Effect.OBSERVE),
-                (Authority.HOST_INTEGRATION, Effect.OBSERVE),
-            ),
-            "posture": Posture.RESTRICTED_READ,
-            "resource": "heavy-io",
-        },
+        "claims": _claims(
+            (Authority.CONFIGURATION, Effect.OBSERVE),
+            (Authority.CANONICAL_STORE, Effect.MUTATE),
+            (Authority.INDEX_GENERATION, Effect.OBSERVE),
+            (Authority.RECOVERY_ARTIFACT, Effect.OBSERVE),
+            (Authority.RUNTIME, Effect.OBSERVE),
+            (Authority.KEY_MATERIAL, Effect.OBSERVE),
+            (Authority.HOST_INTEGRATION, Effect.OBSERVE),
+        ),
+        "posture": Posture.RESTRICTED_READ,
+        "resource": "heavy-io",
     },
     # Offline fenced operations.
     "store restore": _offline_spec("store restore", resource="model-heavy"),
@@ -1043,14 +1023,12 @@ _READ_PERMITTED = _permits(
     (Authority.INDEX_GENERATION, Effect.OBSERVE),
 )
 _KILL_SWITCH_PERMITTED = _permits((Authority.CONTROL_PLANE, Effect.MUTATE))
-_DOCTOR_STANDARD_PERMITTED = _permits(
+_DOCTOR_PERMITTED = _permits(
     (Authority.CONFIGURATION, Effect.OBSERVE),
     (Authority.CANONICAL_STORE, Effect.OBSERVE),
     (Authority.INDEX_GENERATION, Effect.OBSERVE),
     (Authority.RUNTIME, Effect.OBSERVE),
     (Authority.HOST_INTEGRATION, Effect.OBSERVE),
-)
-_DOCTOR_DEEP_PERMITTED = _DOCTOR_STANDARD_PERMITTED | _permits(
     (Authority.CANONICAL_STORE, Effect.MUTATE),
     (Authority.RECOVERY_ARTIFACT, Effect.OBSERVE),
     (Authority.KEY_MATERIAL, Effect.OBSERVE),
@@ -1144,10 +1122,7 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
                 (Authority.RUNTIME, Effect.REPLACE),
             ),
         ),
-        "daecore.cli.doctor.standard": WhileDisabledRule(
-            _DOCTOR_STANDARD_PERMITTED,
-        ),
-        "daecore.cli.doctor.deep": WhileDisabledRule(_DOCTOR_DEEP_PERMITTED),
+        "daecore.cli.doctor.deep": WhileDisabledRule(_DOCTOR_PERMITTED),
         # Runtime replacement is the safe way out when the installed code can
         # no longer open already-upgraded data. Model preparation is part of
         # that replacement and cannot start the daemon or read user content.
@@ -1309,10 +1284,6 @@ def operation_type_for_cli(args: Any) -> str:
         if target == "undo":
             return f"{base}.undo"
         return f"{base}.schedule"
-    if base == "daecore.cli.doctor":
-        if bool(getattr(args, "deep", False)):
-            return f"{base}.deep"
-        return f"{base}.standard"
     if base == "daecore.cli.uninstall":
         if bool(getattr(args, "dry_run", False)):
             return f"{base}.preview"
@@ -1323,7 +1294,6 @@ def operation_type_for_cli(args: Any) -> str:
 __all__ = [
     "BACKGROUND_ENTRYPOINT_OPERATION_TYPES",
     "CLI_ENTRYPOINT_OPERATION_TYPES",
-    "DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC",
     "HTTP_ENTRYPOINT_OPERATION_TYPES",
     "INTERNAL_OPERATION_TYPES",
     "MCP_ENTRYPOINT_OPERATION_TYPES",

@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 
 def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
@@ -29,7 +31,7 @@ class _Provider:
         self.scratch_bytes = scratch_bytes
 
     def plan(self, health):
-        from daecore.doctor.deep.contracts import DeepWorkPlan
+        from daecore.assurance.deep import DeepWorkPlan
 
         self.calls.append(("plan", health.health_id))
         return DeepWorkPlan(
@@ -120,6 +122,9 @@ class _Store:
     def seal_terminal(self, scan, *, reason_code=None):
         self.actions.append(("terminal", scan.completeness.value, reason_code))
 
+    def diagnostics(self, _proof, _catalog):
+        return {'findings': [], 'repairs': [], 'breaches': [], 'truncated': False}
+
 class _Identity:
     def __init__(self, *values):
         self.values = iter(values or ("a" * 64, "a" * 64))
@@ -140,7 +145,7 @@ def _runner(
 ):
     from daecore.assurance.providers import ProviderRegistry
     from daecore.assurance_runtime.builtin import build_builtin_catalog
-    from daecore.doctor.deep.runner import DeepCampaignRunner
+    from daecore.doctor.runner import CampaignRunner
 
     catalog = build_builtin_catalog()
     calls = []
@@ -157,7 +162,7 @@ def _runner(
         if provider_id not in missing
     )
     return (
-        DeepCampaignRunner(
+        CampaignRunner(
             catalog,
             ProviderRegistry(providers),
             store or _Store(),
@@ -352,12 +357,13 @@ def test_insufficient_scratch_fails_before_any_provider_runs() -> None:
     assert result.scan.completeness.value == "interrupted"
     assert result.evidence_persisted is False
     assert not [item for item in calls if item[0] == "observe"]
-    # No provider ran, so the final aggregate proof correctly reports the
-    # stronger terminal cause: event semantics were never established.
+    # Each check retains its own prerequisite; the campaign blocker explains
+    # why none of those observations could be sealed.
     assert all(
-        record.reason_code == "event_semantics_unverified"
+        record.reason_code == "insufficient_scratch_space"
         for record in result.scan.providers
     )
+    assert result.blocker['reason_code'] == 'event_semantics_unverified'
     assert len(result.scan.providers) == len(catalog.health_contracts)
     assert not any(action[0] == "repair" for action in runner.store.actions)
     assert runner.store.actions[-1] == (
@@ -379,6 +385,8 @@ def test_receipt_write_failure_returns_interrupted_unsealed_result() -> None:
     assert result.scan.completeness.value == "interrupted"
     assert result.completed is False
     assert result.evidence_persisted is False
+    assert all(record.verdict is not None for record in result.scan.providers)
+    assert result.blocker['reason_code'] == 'proof_persistence_failed'
     assert not any(action[0] == "repair" for action in runner.store.actions)
     assert runner.store.actions[-1] == (
         "terminal",
@@ -387,8 +395,22 @@ def test_receipt_write_failure_returns_interrupted_unsealed_result() -> None:
     )
 
 
+def test_scratch_shortage_does_not_skip_independent_checks() -> None:
+    runner, catalog, calls = _runner(scratch_capacity=lambda: 0)
+    recovery_id = 'recovery.checkpoints.provider'
+    runner.providers.require(recovery_id).scratch_bytes = 1
+
+    result = runner.run()
+
+    expected = {h.health_id for h in catalog.health_contracts.values() if h.provider_id != recovery_id}
+    assert {health_id for action, health_id in calls if action == 'observe'} == expected
+    assert result.scan.completeness.value == 'partial'
+    assert result.verdict.value == 'failed'
+    assert next(r for r in result.scan.providers if r.provider_id == recovery_id).reason_code == 'insufficient_scratch_space'
+
+
 def test_campaign_proof_set_is_exactly_the_registered_health_catalog() -> None:
-    # Deep completeness derives from the real provider set: there is no
+    # Doctor completeness derives from the real provider set: there is no
     # synthetic proof injected beside the catalog to force a red result.
     runner, catalog, _calls = _runner()
 
@@ -401,3 +423,75 @@ def test_campaign_proof_set_is_exactly_the_registered_health_catalog() -> None:
     assert all(
         record.terminal.value != "missing" for record in result.scan.providers
     )
+
+
+def test_failed_final_integrity_proof_keeps_independent_observations():
+    from daecore.assurance.integrity.proof import (
+        IntegrityProof,
+        IntegrityProofLevel,
+        IntegrityProofVerdict,
+    )
+
+    class FailedIntegrity(_Store):
+        def verify_integrity(self, _events):
+            return IntegrityProof(IntegrityProofLevel.FULL, IntegrityProofVerdict.FAIL, 'checkpoint_signature_invalid')
+
+    runner, _catalog, _calls = _runner(store=FailedIntegrity())
+    result = runner.run()
+    checks = {check.check_id: check for area in result.areas for check in area.checks}
+    assert result.verdict.value == 'failed' and not result.evidence_persisted
+    assert result.scan.seal_digest is None
+    assert checks['monitoring.repair.health'].reason_code == 'checkpoint_signature_invalid'
+    assert checks['monitoring.repair.health'].verdict.value == 'failed'
+    assert checks['runtime.configuration.health'].verdict.value == 'pass'
+    assert checks['models.inference.health'].verdict.value == 'pass'
+
+
+@pytest.mark.parametrize('boundary', ['subject', 'provider', 'ledger', 'invalidation_receipt'])
+def test_unverifiable_observations_never_survive_as_passes(boundary, monkeypatch):
+    runner, _catalog, _calls = _runner()
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError('identity cannot be read')
+
+    if boundary == 'subject':
+        calls = 0
+        def capture():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                unavailable()
+            return 'a' * 64
+        monkeypatch.setattr(runner.identity, 'capture', capture)
+    elif boundary == 'provider':
+        monkeypatch.setattr(runner.providers.require('models.inference.provider'), 'identity_digest', unavailable)
+    elif boundary == 'ledger':
+        monkeypatch.setattr(runner.store, 'ledger_unchanged', unavailable)
+    else:
+        runner.identity = _Identity('a' * 64, 'b' * 64)
+        monkeypatch.setattr(runner.store, 'seal_terminal', unavailable)
+    result = runner.run()
+    assert result.verdict.value == 'failed'
+    assert not result.evidence_persisted and result.scan.seal_digest is None
+    assert all(not check.available and check.evidence_digest is None
+               for area in result.areas for check in area.checks)
+    assert not any(action[0] == 'observation' for action in runner.store.actions)
+    recovered, _, _ = _runner()
+    assert recovered.run().evidence_persisted
+
+
+@pytest.mark.parametrize('boundary', ['begin', 'anchor', 'seal_terminal', 'diagnostics'])
+def test_publication_failure_keeps_valid_observations_and_next_campaign_recovers(boundary, monkeypatch):
+    runner, _catalog, calls = _runner()
+    def unavailable(*_args, **_kwargs):
+        raise OSError('evidence storage unavailable')
+    monkeypatch.setattr(runner.store, boundary, unavailable)
+    result = runner.run()
+    assert result.verdict.value == 'failed' and not result.evidence_persisted
+    assert result.scan.seal_digest is None and result.blocker is not None
+    assert len([call for call in calls if call[0] == 'observe']) == 13
+    assert all(check.available and check.verdict.value == 'pass'
+               for area in result.areas for check in area.checks)
+    monkeypatch.undo()
+    recovered, _, _ = _runner(store=runner.store)
+    assert recovered.run().evidence_persisted

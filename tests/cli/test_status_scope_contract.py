@@ -329,7 +329,7 @@ def test_status_dispatch_creates_no_product_state(
     assert "daemon_events.jsonl" not in capsys.readouterr().out
 
 
-def test_standard_doctor_dispatch_creates_no_product_state(
+def test_full_doctor_dispatch_does_not_provision_missing_authorities(
     tmp_path,
     monkeypatch,
     capsys,
@@ -341,5 +341,14 @@ def test_standard_doctor_dispatch_creates_no_product_state(
 
     assert cli_dispatch._dispatch() == 1
 
-    assert _tree_digest(home) == ()
-    assert "daemon_events.jsonl" not in capsys.readouterr().out
+    import json
+
+    # Full Doctor records operation custody, unlike the retired cached report.
+    # Missing configuration, keys and encrypted authorities stay missing.
+    assert {name for name, _digest in _tree_digest(home)} == {'.daemon_events.jsonl.lock', 'daemon_events.jsonl'}
+    events = [json.loads(line) for line in (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert [event['kind'] for event in events] == ['operation.started', 'operation.completed']
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['verdict'] == 'failed'
+    assert payload['evidence_persisted'] is False
+    assert payload['blocker']['reason_code'] == 'authority_absent'

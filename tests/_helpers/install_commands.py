@@ -12,4 +12,4 @@ def unreachable_install_commands() -> InstallCommands:
     def refuse(*_args, **_kwargs):
         pytest.fail('install ran a command step this test never expects')
 
-    return InstallCommands(prepare_models=refuse, refresh=refuse, doctor=refuse)
+    return InstallCommands(prepare_models=refuse, refresh=refuse)

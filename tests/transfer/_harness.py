@@ -1117,7 +1117,6 @@ class TransferHomes:
             home=self.destination,
             config=SimpleNamespace(index_path=self.destination / 'index.db'),
             master=SimpleNamespace(key=self.destination_master()),
-            meta_store=SimpleNamespace(),
             ledger=SimpleNamespace(),
             catalog=catalog,
             checkpoint_engine=SimpleNamespace(),

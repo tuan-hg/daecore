@@ -166,12 +166,12 @@ def test_registered_workspace_commands_receive_the_same_frozen_configuration(
     observed = {
         name: (args, kwargs)
         for name, args, kwargs in install_commands["calls"]
-        if name in {"models", "refresh", "deep", "doctor"}
+        if name in {"models", "refresh", "doctor"}
     }
-    assert set(observed) == {"models", "refresh", "deep", "doctor"}
+    assert set(observed) == {"models", "refresh", "doctor"}
     assert all(kwargs["config_override"] is frozen for _args, kwargs in observed.values())
-    assert observed["doctor"][0].project_root == corpus
-    assert observed["doctor"][0].json is False
+    assert observed['doctor'][0] is None
+    assert install_commands['rendered'] == [install_commands['result']]
     refresh_args = observed["refresh"][0]
     assert refresh_args.workspace_root == corpus
     assert (
@@ -221,7 +221,7 @@ def test_first_intake_changes_only_the_derived_registry_signature_for_doctor(
     assert result.exit_code == 0
     frozen = plan.runtime_config.config
     for name, _args, kwargs in install_commands["calls"]:
-        if name not in {"deep", "doctor"}:
+        if name != "doctor":
             continue
         observed = kwargs["config_override"]
         assert observed.registry_signature != frozen.registry_signature
@@ -233,26 +233,26 @@ def test_first_intake_changes_only_the_derived_registry_signature_for_doctor(
 
 
 @pytest.mark.parametrize("failed_part", ["completion", "persistence", "verdict"])
-def test_incomplete_deep_evidence_prevents_standard_doctor_success(
+def test_incomplete_doctor_evidence_prevents_install_success(
     apply_install_plan, install_commands, failed_part
 ):
-    from daecore.doctor.standard.contracts import DoctorVerdict
+    from daecore.doctor.contracts import DoctorVerdict, ScanCompleteness
+    from tests._helpers.doctor import doctor_result
 
-    deep = install_commands["deep"]
-    if failed_part == "completion":
-        deep.completed = False
-        deep.evidence_persisted = False
-    elif failed_part == "persistence":
-        deep.evidence_persisted = False
-    else:
-        deep.verdict = DoctorVerdict.FAILED
+    options = {
+        'completion': {'completeness': ScanCompleteness.INTERRUPTED, 'evidence_persisted': False},
+        'persistence': {'evidence_persisted': False},
+        'verdict': {'verdict': DoctorVerdict.FAILED},
+    }
+    install_commands['result'] = doctor_result(**options[failed_part])
     _, result = apply_install_plan()
     assert result.exit_code == 1
-    assert result.readiness.status == "failed"
-    assert "doctor" not in [call[0] for call in install_commands["calls"]]
+    assert result.readiness.status == 'failed'
+    assert [call[0] for call in install_commands['calls']].count('doctor') == 1
+    assert install_commands['rendered'] == [install_commands['result']]
 
 
-def test_deep_doctor_owns_exclusive_admission_and_install_resumes_afterward(
+def test_doctor_owns_write_exclusion_and_install_resumes_afterward(
     apply_install_plan, install_commands, monkeypatch
 ):
     from daecore.operations.context import current_operation_context
@@ -265,16 +265,17 @@ def test_deep_doctor_owns_exclusive_admission_and_install_resumes_afterward(
         assert context is not None
         observed.append((context.descriptor.operation_type, context.effective_posture))
 
-    def deep(**_kwargs):
+    def campaign(**_kwargs):
         capture()
-        return install_commands["deep"]
+        return install_commands["result"]
 
-    def doctor(*_args, **_kwargs):
+    def rendered(result, **_kwargs):
+        assert result is install_commands['result']
         capture()
-        return 0
 
-    monkeypatch.setattr("daecore.doctor.deep.run_deep_doctor", deep)
-    _, result = apply_install_plan(commands=replace(install_commands["commands"], doctor=doctor))
+    monkeypatch.setattr("daecore.doctor.session.run_doctor", campaign)
+    monkeypatch.setattr('daecore.doctor.render.render_human', rendered)
+    _, result = apply_install_plan()
     assert result.exit_code == 0
     assert observed == [
         ("daecore.cli.doctor.deep", Posture.RESTRICTED_READ),
@@ -295,7 +296,6 @@ def test_success_runs_public_verification_in_order_and_accounts_for_every_node(
         "initialize",
         "tools",
         "health",
-        "deep",
         "doctor",
     ]
     assert result.readiness.status == "ready"

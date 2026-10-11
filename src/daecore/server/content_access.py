@@ -214,7 +214,7 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
                 code=MCP_TOOL_CONFIG_ERROR_CODE,
                 message=(
                     f'{tool_name}: recall refused — integrity breach active. '
-                    'Run `daecore doctor --deep` to review it. '
+                    'Run `daecore doctor` to review it. '
                     f'Detail: {exc.state.detail!r}'
                 ),
                 data={

@@ -267,7 +267,7 @@ def test_runtime_provider_reports_missing_committed_pointer(tmp_path, monkeypatc
     catalog = build_builtin_catalog()
     providers = build_assurance_provider_set(
         home=tmp_path, config=SimpleNamespace(index_path=tmp_path / 'index.db'),
-        master=SimpleNamespace(key=b'k' * 32), meta_store=SimpleNamespace(),
+        master=SimpleNamespace(key=b'k' * 32),
         ledger=SimpleNamespace(), catalog=catalog, checkpoint_engine=SimpleNamespace(),
         integrity_owner=SimpleNamespace(), workspace_count=0,
     )

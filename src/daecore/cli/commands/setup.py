@@ -38,14 +38,13 @@ def cmd_setup(args):
 
 def cmd_install(args):
     """Delegate to `daecore.setup.install` — one-shot bootstrap of the whole flow."""
-    from daecore.cli.commands.doctor import cmd_doctor
     from daecore.cli.commands.models import cmd_models_prepare
     from daecore.cli.commands.retrieval.refresh import cmd_refresh
     from daecore.setup.install import main as install_main
     from daecore.setup.install.types import InstallCommands
 
     commands = InstallCommands(
-        prepare_models=cmd_models_prepare, refresh=cmd_refresh, doctor=cmd_doctor,
+        prepare_models=cmd_models_prepare, refresh=cmd_refresh,
     )
     return install_main(_delegated_argv('install', args), commands=commands)
 

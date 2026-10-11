@@ -6,10 +6,10 @@ from types import SimpleNamespace
 
 
 def test_absent_authority_is_partial_unsealed_and_non_provisioning(tmp_path) -> None:
-    from daecore.doctor.deep.session import run_deep_doctor
+    from daecore.doctor.session import run_doctor
 
     home = tmp_path / "absent-home"
-    result = run_deep_doctor(
+    result = run_doctor(
         home_dir=home,
         config_override=SimpleNamespace(
             repo_root=tmp_path,
@@ -24,10 +24,10 @@ def test_absent_authority_is_partial_unsealed_and_non_provisioning(tmp_path) -> 
     assert result.verdict.value == "failed"
     assert not home.exists()
     assert result.scan.providers
-    assert all(
-        record.reason_code == "authority_absent"
-        for record in result.scan.providers
-    )
+    records = {record.provider_id: record for record in result.scan.providers}
+    assert records['monitoring.repair.provider'].reason_code == 'authority_absent'
+    assert records['runtime.configuration.provider'].terminal.value == 'observed'
+    assert records['observability.event-schema.provider'].terminal.value == 'observed'
 
 
 def test_session_holds_and_releases_one_campaign_lease(
@@ -35,7 +35,7 @@ def test_session_holds_and_releases_one_campaign_lease(
     monkeypatch,
 ) -> None:
     from daecore.assurance.providers import ProviderRegistry
-    from daecore.doctor.deep import session
+    from daecore.doctor import session
 
     actions = []
 
@@ -69,7 +69,7 @@ def test_session_holds_and_releases_one_campaign_lease(
 
         def run(self, **_kwargs):
             actions.append(("receipt", "sealed"))
-            return "deep-result"
+            return "doctor-result"
 
     monkeypatch.setattr(session, "open_assurance_authority", authority)
     monkeypatch.setattr(
@@ -83,16 +83,17 @@ def test_session_holds_and_releases_one_campaign_lease(
             observations=ProviderRegistry(),
             deep=ProviderRegistry(),
             integrity=object(),
+            unavailable={},
         ),
     )
-    monkeypatch.setattr(session, "DeepCampaignRunner", Runner)
+    monkeypatch.setattr(session, "CampaignRunner", Runner)
     monkeypatch.setattr(
         session,
         "load_validated_intent_registry",
         lambda *_args: None,
     )
 
-    result = session.run_deep_doctor(
+    result = session.run_doctor(
         home_dir=tmp_path,
         config_override=SimpleNamespace(
             repo_root=tmp_path,
@@ -101,7 +102,7 @@ def test_session_holds_and_releases_one_campaign_lease(
         show_progress=False,
     )
 
-    assert result == "deep-result"
+    assert result == "doctor-result"
     assert actions == [
         ("acquire", "doctor-deep.lock"),
         ("receipt", "sealed"),
@@ -113,7 +114,7 @@ def test_active_campaign_returns_typed_interrupted_result_without_waiting(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.doctor.deep import session
+    from daecore.doctor import session
 
     def acquire(_path):
         return None
@@ -132,7 +133,7 @@ def test_active_campaign_returns_typed_interrupted_result_without_waiting(
         acquire,
     )
 
-    result = session.run_deep_doctor(
+    result = session.run_doctor(
         home_dir=tmp_path,
         config_override=SimpleNamespace(
             repo_root=tmp_path,
@@ -146,8 +147,8 @@ def test_active_campaign_returns_typed_interrupted_result_without_waiting(
     assert result.evidence_persisted is False
     assert result.blocker == {
         "reason_code": "deep_scan_busy",
-        "owner": "Deep Doctor campaign",
+        "owner": "Doctor campaign",
         "action": (
-            "Run `daecore doctor --deep` again after the active campaign finishes."
+            "Wait for the active Doctor campaign to finish."
         ),
     }

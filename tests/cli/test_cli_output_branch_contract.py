@@ -10,58 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-import daecore.cli.commands.doctor as doctor_command
 import daecore.cli.commands.lifecycle as lifecycle_commands
 import daecore.daemon.disable as daemon_control
 from daecore import exit_codes
-
-
-def _doctor_args(**overrides):
-    values = {
-        "json": False,
-        "project_root": None,
-        "deep": False,
-        "verbose": False,
-    }
-    values.update(overrides)
-    return SimpleNamespace(**values)
-
-
-def test_doctor_human_report_is_flat_and_closes_with_timed_verdict(
-    monkeypatch, capsys,
-):
-    from daecore.assurance.contracts import AssuranceArea
-    from daecore.doctor.standard.contracts import (
-        AreaResult,
-        DoctorResult,
-        DoctorVerdict,
-    )
-
-    result = DoctorResult(
-        completed=True,
-        verdict=DoctorVerdict.PASS,
-        evidence_persisted=True,
-        areas=tuple(
-            AreaResult(area.value, DoctorVerdict.PASS, ())
-            for area in AssuranceArea
-        ),
-        duration_ms=0,
-    )
-    monkeypatch.setattr(
-        'daecore.cli.commands.doctor.run_standard_doctor',
-        lambda **_kwargs: result,
-    )
-
-    code = doctor_command.cmd_doctor(_doctor_args())
-
-    rendered = capsys.readouterr().out
-    assert code == exit_codes.OK
-    assert "Daecore Doctor" not in rendered
-    assert "Runtime & configuration " in rendered
-    assert "..." in rendered
-    assert "lifecycle:" not in rendered
-    assert "All 9 components passed" in rendered
-    assert "0.0s" in rendered
 
 
 @pytest.mark.parametrize("verb", ["disable"])
