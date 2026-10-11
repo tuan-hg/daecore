@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.inference import accelerator, hardware
+from daecore.inference import accelerator, hardware, probe
 
 
 def test_runtime_mode_uses_realized_provider_and_prefers_cuda():
@@ -104,8 +104,8 @@ def test_provider_verifier_checks_version_and_disables_cpu_fallback():
     completed = SimpleNamespace(returncode=0, stdout="", stderr="")
 
     with mock.patch.object(
-        accelerator.subprocess,
-        "run",
+        probe,
+        "run_python_probe",
         return_value=completed,
     ) as run:
         assert accelerator.verify_runtime_provider(
@@ -113,7 +113,7 @@ def test_provider_verifier_checks_version_and_disables_cpu_fallback():
             python_executable="C:/candidate/python.exe",
         ) == (True, "")
 
-    script = run.call_args.args[0][2]
+    script = run.call_args.args[0]
     assert "onnxruntime-ep-webgpu" in script
     assert "1.24.4" in script
     assert "session.disable_cpu_ep_fallback" in script
@@ -140,9 +140,9 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
     import daecore.inference as inference
 
     plan = accelerator.runtime_install_plan(mode)
-    with mock.patch.object(accelerator.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+    with mock.patch.object(probe, 'run_python_probe', return_value=SimpleNamespace(returncode=0)) as run:
         assert accelerator.verify_runtime_provider(plan)[0]
-    script = run.call_args.args[0][2]
+    script = run.call_args.args[0]
     config = []
     options = SimpleNamespace(add_session_config_entry=lambda *entry: config.append(entry))
     session = SimpleNamespace(get_providers=lambda: [plan.provider],

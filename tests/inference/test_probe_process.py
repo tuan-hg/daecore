@@ -1,0 +1,164 @@
+"""Native diagnostics own the real child until it exits, including cancellation."""
+import subprocess
+import sys
+import time
+
+import pytest
+
+from daecore.inference import probe
+from daecore.inference.placement import placement_failure
+
+
+def test_probe_runs_in_the_selected_python_environment():
+    result = probe.run_python_probe('import sys; print(sys.prefix)')
+    assert result.returncode == 0
+    assert result.stdout.strip().casefold() == sys.prefix.casefold()
+
+
+@pytest.mark.parametrize('cancel', [False, True], ids=['timeout', 'interrupt'])
+def test_probe_reaps_the_native_child_before_releasing_its_files(monkeypatch, tmp_path, cancel):
+    pidfile = tmp_path / 'owner.pid'
+    marker = tmp_path / 'owned-file'
+    script = ('import os, sys, time\nfrom pathlib import Path\n'
+              'held = open(sys.argv[2], "wb")\n'
+              'Path(sys.argv[1]).write_text(str(os.getpid()))\n'
+              'time.sleep(60)\n')
+    processes = []
+    start = subprocess.Popen
+
+    def record(*args, **kwargs):
+        child = start(*args, **kwargs)
+        processes.append(child)
+        if cancel and len(processes) == 1:
+            wait = child.wait
+            first = True
+
+            def interrupted(*, timeout):
+                nonlocal first
+                if first:
+                    first = False
+                    until = time.monotonic() + 5
+                    while not pidfile.exists() and time.monotonic() < until:
+                        time.sleep(.01)
+                    assert pidfile.exists(), 'real child never reached the held-file boundary'
+                    raise KeyboardInterrupt
+                return wait(timeout=timeout)
+
+            child.wait = interrupted
+        return child
+
+    monkeypatch.setattr(probe.subprocess, 'Popen', record)
+    monkeypatch.setattr(probe, 'PROBE_TIMEOUT_SECONDS', 2)
+    with pytest.raises(KeyboardInterrupt if cancel else subprocess.TimeoutExpired):
+        probe.run_python_probe(script, arguments=(str(pidfile), str(marker)))
+    assert int(pidfile.read_text()) == processes[0].pid
+    assert processes[0].poll() is not None
+    marker.unlink()  # Windows would refuse this while the actual interpreter owns it.
+    assert probe.run_python_probe('print("recovered")').stdout.strip() == 'recovered'
+
+
+def test_cpu_model_probe_executes_a_real_graph(tmp_path):
+    import onnx
+    from onnx import TensorProto, helper
+
+    graph = helper.make_graph([helper.make_node('Identity', ['x'], ['y'])], 'probe',
+                             [helper.make_tensor_value_info('x', TensorProto.FLOAT, [1, 2])],
+                             [helper.make_tensor_value_info('y', TensorProto.FLOAT, [1, 2])])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 17)], ir_version=9)
+    path = tmp_path / 'model.onnx'
+    onnx.save(model, path)
+    assert placement_failure(path, ['CPUExecutionProvider']) is None
+    path.write_bytes(b'not a model')
+    failure = placement_failure(path, ['CPUExecutionProvider'])
+    assert failure is not None and 'could not run' in failure
+    assert str(tmp_path) not in failure
+
+
+@pytest.mark.parametrize('cleanup', ['transient', 'denied', 'interrupted'])
+def test_failed_termination_keeps_child_and_admission_owned_until_exit(tmp_path, monkeypatch, cleanup):
+    import threading
+
+    from daecore.operations.contract import Initiator
+    from daecore.operations.lease import acquire_operation_admission_lease
+    from daecore.operations.runtime import operation_scope
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    pidfile, release, held = (tmp_path / name for name in ('owner.pid', 'release', 'held'))
+    script = ('import os, sys, time\nfrom pathlib import Path\n'
+              'held = open(sys.argv[3], "wb")\n'
+              'Path(sys.argv[1]).write_text(str(os.getpid()))\n'
+              'while not Path(sys.argv[2]).exists(): time.sleep(.01)\n')
+    start = subprocess.Popen
+    children, failures = [], []
+    cleanup_started = threading.Event()
+
+    def record(*args, **kwargs):
+        child = start(*args, **kwargs)
+        children.append(child)
+        kill, wait = child.kill, child.wait
+        attempts = 0
+        first_wait = True
+        interruptions_left = 2 if cleanup == 'interrupted' else 0
+
+        def fail_termination():
+            nonlocal attempts
+            attempts += 1
+            cleanup_started.set()
+            if cleanup == 'denied' or attempts == 1:
+                raise OSError('injected OS termination refusal')
+            kill()
+
+        def controlled_wait(*, timeout):
+            nonlocal first_wait, interruptions_left
+            if first_wait:
+                first_wait = False
+                until = time.monotonic() + 5
+                while not pidfile.exists() and time.monotonic() < until:
+                    time.sleep(.01)
+                assert pidfile.exists()
+                raise subprocess.TimeoutExpired(child.args, timeout)
+            if interruptions_left:
+                interruptions_left -= 1
+                raise KeyboardInterrupt
+            return wait(timeout=timeout)
+
+        child.kill, child.wait = fail_termination, controlled_wait
+        return child
+
+    monkeypatch.setattr(probe.subprocess, 'Popen', record)
+
+    def run():
+        try:
+            with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI):
+                probe.run_python_probe(script, arguments=(str(pidfile), str(release), str(held)))
+        except BaseException as exc:  # noqa: BLE001 - assert worker failure, including Ctrl-C, on the test thread
+            failures.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        assert cleanup_started.wait(5)
+        if cleanup == 'denied':
+            assert thread.is_alive() and not failures
+            assert children[0].poll() is None
+            assert acquire_operation_admission_lease(exclusive=False) is None
+        release.touch()
+        thread.join(5)
+        assert not thread.is_alive()
+        assert children[0].poll() is not None
+        assert len(failures) == 1
+        assert isinstance(failures[0], KeyboardInterrupt if cleanup == 'interrupted' else subprocess.TimeoutExpired)
+        held.unlink()
+        recovered = acquire_operation_admission_lease(exclusive=True)
+        assert recovered is not None
+        recovered.release()
+    finally:
+        release.touch()
+        # Test cleanup uses the real OS owner, even if an assertion fails.
+        for child in children:
+            if child.poll() is None:
+                start.kill(child)
+            start.wait(child, timeout=5)
+        thread.join(5)
+    monkeypatch.setattr(probe.subprocess, 'Popen', start)
+    assert probe.run_python_probe('print("recovered")').stdout.strip() == 'recovered'

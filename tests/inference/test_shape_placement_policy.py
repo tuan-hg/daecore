@@ -1,7 +1,7 @@
 """Every CPU node an accelerator borrows must move only tiny shape values."""
 import pytest
 
-from daecore.inference.assurance_provider import placement_failure
+from daecore.inference.placement import inspect_placement as placement_failure
 from tests._helpers.placement import fake_ort
 
 ACCELERATED = ['WebGpuExecutionProvider', 'CUDAExecutionProvider']

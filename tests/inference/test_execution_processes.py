@@ -57,16 +57,26 @@ def processes(tmp_path):
 def wait_until(predicate, *, seconds=10):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if predicate():
-            return
+        result = predicate()
+        if result:
+            return result
         time.sleep(.005)
     pytest.fail('subprocess did not reach the required boundary')
 
 
+def read_marker(path):
+    # Windows can expose an atomically published name before read access is
+    # available. Readiness needs its contents, within the same bounded wait.
+    def readable():
+        try:
+            return path.read_text()
+        except (FileNotFoundError, PermissionError):
+            return None
+    return wait_until(readable)
+
+
 def entered(root, label):
-    path = root / f'{label}.entered'
-    wait_until(path.exists)
-    return json.loads(path.read_text())
+    return json.loads(read_marker(root / f'{label}.entered'))
 
 
 def queued(root, label, count=1):
@@ -82,7 +92,7 @@ def release(root, label):
 
 def owner(root, label):
     # The Windows venv launcher can be the Popen PID's parent wrapper.
-    return psutil.Process(json.loads((root / f'{label}.owner').read_text())['pid'])
+    return psutil.Process(json.loads(read_marker(root / f'{label}.owner'))['pid'])
 
 
 @pytest.mark.parametrize('second_mode', ['worker', 'cpu'])
@@ -94,7 +104,7 @@ def test_worker_excludes_another_worker_and_local_cpu(processes, second_mode):
     queued(root, 'second')
     release(root, 'first')
     second_native = entered(root, 'second')
-    assert second_native['at'] >= int((root / 'first.finished').read_text())
+    assert second_native['at'] >= int(read_marker(root / 'first.finished'))
     assert second_native['pid'] != first_native['pid']
     release(root, 'second')
     assert first.wait(timeout=10) == second.wait(timeout=10) == 0
@@ -134,7 +144,7 @@ def test_parent_death_cannot_release_a_childs_native_lease(processes):
     launch('next', mode='cpu')
     queued(root, 'next')
     release(root, 'orphan')
-    assert entered(root, 'next')['at'] >= int((root / 'orphan.finished').read_text())
+    assert entered(root, 'next')['at'] >= int(read_marker(root / 'orphan.finished'))
     release(root, 'next')
 
 
@@ -146,7 +156,7 @@ def test_caller_timeout_preserves_native_exclusion(processes):
     launch('next', mode='cpu')
     queued(root, 'next')
     release(root, 'detached')
-    assert entered(root, 'next')['at'] >= int((root / 'detached.finished').read_text())
+    assert entered(root, 'next')['at'] >= int(read_marker(root / 'detached.finished'))
     release(root, 'next')
 
 
@@ -162,7 +172,7 @@ def test_interactive_registration_precedes_dispatch_into_the_same_worker(process
     entered(root, 'shared-interactive')
     assert not (root / 'shared-background.entered').exists()
     release(root, 'shared-interactive')
-    assert entered(root, 'shared-background')['at'] >= int((root / 'shared-interactive.finished').read_text())
+    assert entered(root, 'shared-background')['at'] >= int(read_marker(root / 'shared-interactive.finished'))
     release(root, 'shared-background')
     assert both.wait(timeout=10) == 0
 

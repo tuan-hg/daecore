@@ -176,8 +176,9 @@ def test_managed_classifier_bundle_gets_the_functional_probe(
     # change: the managed bundle's staged graph gets the same functional
     # probe, and a probe failure must surface.
     import onnx
-    import onnxruntime as ort
     from onnx import TensorProto, helper
+
+    from daecore.inference import placement
 
     staged = tmp_path / 'managed-classifier'
     staged.mkdir()
@@ -192,17 +193,16 @@ def test_managed_classifier_bundle_gets_the_functional_probe(
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)], ir_version=8),
               str(staged / 'model.onnx'))
     probed: list[tuple[Path, tuple[str, ...]]] = []
-    session = ort.InferenceSession
+    functional_probe = placement.placement_failure
 
-    def recorded_session(path, *args, **kwargs):
-        providers = kwargs.get('providers') or ()
+    def recorded_probe(path, providers, **kwargs):
         probed.append((Path(path), tuple(entry if isinstance(entry, str) else entry[0] for entry in providers)))
-        return session(path, *args, **kwargs)
+        return functional_probe(path, providers, **kwargs)
 
     monkeypatch.setattr(
         'daecore.inference.roles.classifier_artifacts.stage_classifier_bundle', lambda: staged,
     )
-    monkeypatch.setattr(ort, 'InferenceSession', recorded_session)
+    monkeypatch.setattr(placement, 'placement_failure', recorded_probe)
     with pytest.raises(
         RuntimeError,
         match='classifier functional probe: the graph produced empty',

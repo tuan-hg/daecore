@@ -10,11 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference import assurance_provider
+from daecore.inference import assurance_provider, placement
 from daecore.inference.assurance_provider import (
     accelerator_label,
-    placement_failure,
 )
+from daecore.inference.placement import inspect_placement as placement_failure
 from tests._helpers.placement import _FakeSession, fake_ort
 
 VULKAN = 'WebGpuExecutionProvider'
@@ -42,7 +42,7 @@ def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch
 
     monkeypatch.setattr(execution.MODEL_SCHEDULER, 'hold', refused)
     with pytest.raises(AcceleratorError) as caught:
-        assurance_provider.placement_failure(tmp_path / 'model.onnx', [CUDA])
+        placement_failure(tmp_path / 'model.onnx', [CUDA])
     assert caught.value.code == 'gpu_queue_timeout'
 
 
@@ -76,7 +76,7 @@ def test_cpu_placement_proof_owns_the_native_lease_through_disposal(tmp_path, mo
 
     monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(InferenceSession=Session))
     monkeypatch.setattr('daecore.inference.providers.session_arguments', lambda *args, **kwargs: {})
-    assert assurance_provider.placement_failure(tmp_path / 'model.onnx', [CPU]) is None
+    assert placement_failure(tmp_path / 'model.onnx', [CPU]) is None
     assert observed == [(stage, os.getpid()) for stage in ('construction', 'run', 'disposal')]
     assert MODEL_SCHEDULER.snapshot()['active'] is None
 
@@ -106,7 +106,7 @@ def test_deep_inspection_selects_the_serving_graph_from_a_shared_bundle(
     inventory = SimpleNamespace(reranker_applicable=True, classifier_ready=False)
 
     probed = []
-    monkeypatch.setattr(assurance_provider, 'placement_failure',
+    monkeypatch.setattr(placement, 'placement_failure',
                         lambda path, providers: probed.append((path, providers)))
     first = assurance_provider.inspect_model_execution(config, inventory)
     assert probed == [(tmp_path / filename, (provider, CPU))]
@@ -291,7 +291,7 @@ def test_deep_inspection_carries_each_failing_role_with_its_reason(
                              reranker_model=RERANKER_MODEL_ID)
     inventory = SimpleNamespace(reranker_applicable=True, classifier_ready=True)
     monkeypatch.setattr(
-        assurance_provider, 'placement_failure',
+        placement, 'placement_failure',
         lambda path, providers: (
             'Softmax ran on CPU over model tensors'
             if path == reranker else None
@@ -341,7 +341,7 @@ def _serve(monkeypatch, required: str | None, *, cpu_allowance=True, failure=Non
         lambda: [required or CPU, CPU],
     )
     monkeypatch.setattr(
-        'daecore.inference.assurance_provider.placement_failure',
+        'daecore.inference.placement.placement_failure',
         _placement_failure,
     )
     return probes

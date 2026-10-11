@@ -139,13 +139,10 @@ def prepare_embedder(model_id: str) -> None:
         specific_path,
         expected_dim=spec.dim,
     )
-    from daecore.inference.assurance_provider import (
-        _placement_profiled_provider,
-        accelerator_label,
-        placement_failure,
-    )
+    from daecore.inference.assurance_provider import accelerator_label
+    from daecore.inference.placement import placement_failure, profiled_provider
 
-    accelerated = _placement_profiled_provider(corpus_providers)
+    accelerated = profiled_provider(corpus_providers)
     if accelerated is not None:
         reason = placement_failure(
             Path(specific_path) / spec.onnx_file, corpus_providers,
@@ -182,10 +179,8 @@ def prepare_reranker(model_id: str) -> None:
         providers=rerank_providers(),
     )
     _probe_reranker(instance)
-    from daecore.inference.assurance_provider import (
-        accelerator_label,
-        placement_failure,
-    )
+    from daecore.inference.assurance_provider import accelerator_label
+    from daecore.inference.placement import placement_failure
 
     # Prove the chain the realization declares: its accelerated provider,
     # plus CPU only when it allows the shape/control borrowing ONNX Runtime
@@ -216,7 +211,7 @@ def prepare_classifier() -> None:
     floor). Raises on staging or probe failure; the CALLER decides whether
     that is a failure or the documented deterministic-stamping degradation —
     this function never swallows the evidence."""
-    from daecore.inference.assurance_provider import placement_failure
+    from daecore.inference.placement import placement_failure
     from daecore.inference.providers import bulk_classifier_providers
     from daecore.inference.roles.classifier_artifacts import (
         filter_classifier_providers,

@@ -131,6 +131,8 @@ PUBLIC_MODULES = {
         'daecore.inference.roles.embedding',
         'daecore.inference.roles.lora_reranker',
         'daecore.inference.sequence_budget',
+        'daecore.inference.placement',
+        'daecore.inference.probe',
         'daecore.inference.sessions',
         'daecore.inference.sessions.accelerator_worker',
         'daecore.inference.sessions.locked_session',
@@ -294,12 +296,8 @@ FAULT_TEST_INTERNALS = {
             'installation identities and operation-recovery evidence that disagree with the crashed fence',
     },
     'daecore.inference.assurance_provider': {
-        'tests/inference/test_execution_profile_preparation.py':
-            'accelerated corpus routes beside CPU query and write proofs, on a machine without that hardware',
         'tests/inference/test_placement_policy.py':
             'unloaded providers, whole-graph CPU fallback, and malformed outputs or session profiles',
-        'tests/inference/test_shape_placement_policy.py':
-            'session traces with oversized, floating-point or material CPU work under an accelerated lead',
     },
     'daecore.inference.batch_geometry': {
         'tests/inference/test_batch_geometry.py':

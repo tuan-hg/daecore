@@ -99,6 +99,9 @@ def test_process_spawn_site_census_is_exact() -> None:
     assert _qualified_popen_sites() == {
         'src/daecore/daemon/relocation.py::restart_daemon',
         f'{RELAY_STARTUP}::tracked_daemon_popen',
+        # Synchronous native probes retain admission until confirmed child
+        # exit; tests/inference/test_probe_process.py covers their OS lifetime.
+        'src/daecore/inference/probe.py::run_python_probe',
     }
 
 

@@ -39,6 +39,17 @@ def normalize_counts(
     return MappingProxyType(dict(sorted(normalized.items())))
 
 
+def normalize_details(details) -> tuple[str, ...]:
+    """Freeze bounded, content-free facts before they reach receipts or a terminal."""
+    if not isinstance(details, tuple | list) or len(details) > 20 or any(
+        not isinstance(detail, str) or not detail or len(detail) > 512
+        or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in detail)
+        for detail in details
+    ):
+        raise ValueError('provider details must be bounded, single-line diagnostic facts')
+    return tuple(details)
+
+
 class ObservationVerdict(str, Enum):
     PASS = "pass"
     WARN = "warn"
@@ -78,8 +89,10 @@ class ProviderResult:
     scope_ref: str = "global"
     observed_at: datetime | None = None
     deferred_events: tuple[DeferredAssuranceEvent, ...] = ()
+    details: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "details", normalize_details(self.details))
         if not _SHA256.fullmatch(self.evidence_digest):
             raise ValueError("provider evidence_digest must be a lowercase SHA-256 digest")
         if self.reason_code is not None:

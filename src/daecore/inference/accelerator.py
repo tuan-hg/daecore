@@ -384,14 +384,9 @@ def verify_runtime_provider(
         "    memory.released()",
     ))
     try:
-        verified = subprocess.run(
-            [python_executable or sys.executable, "-c", script],
-            capture_output=True,
-            text=True,
-            timeout=120.0,
-            check=False,
-            **no_window_kwargs(),
-        )
+        from daecore.inference.probe import run_python_probe
+
+        verified = run_python_probe(script, python=python_executable)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, str(exc)
     if verified.returncode == 0:

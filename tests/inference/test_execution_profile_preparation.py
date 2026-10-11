@@ -21,7 +21,7 @@ def test_accelerated_classifier_also_probes_the_cpu_write_path(
         lambda: ['WebGpuExecutionProvider', 'CPUExecutionProvider'],
     )
     monkeypatch.setattr(
-        'daecore.inference.assurance_provider.placement_failure',
+        'daecore.inference.placement.placement_failure',
         lambda path, providers=None: probed.append(tuple(providers or ())),
     )
 
@@ -95,7 +95,7 @@ def test_prepare_embedder_probes_both_contract_realizations(
     )
     probed = []
     monkeypatch.setattr(
-        'daecore.inference.assurance_provider.placement_failure',
+        'daecore.inference.placement.placement_failure',
         lambda path, providers=None: probed.append(tuple(providers or ())),
     )
     prepare_mod.prepare_embedder('release/embedder')
