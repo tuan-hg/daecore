@@ -95,9 +95,23 @@ def _flush_terminal(stream) -> None:
 
 
 def _align_right(left: str, right_part: str, stream) -> str:
-    """``left`` + spaces + ``right_part`` pinned at the row edge (≥2-space gap)."""
-    gap = _row_width(stream) - _visible_len(left) - _visible_len(right_part)
-    return f'{left}{" " * max(2, gap)}{right_part}'
+    """Keep complete text and metadata inside a terminal; preserve piped rows."""
+    width = _row_width(stream)
+    gap = width - _visible_len(left) - _visible_len(right_part)
+    try:
+        is_tty = bool(stream.isatty())
+    except Exception:  # noqa: BLE001 - unknown streams retain full captured rows
+        is_tty = False
+    if gap >= 2 or not is_tty:
+        return f'{left}{" " * max(2, gap)}{right_part}'
+    rows = _wrap_text(left, width)
+    gap = width - _visible_len(rows[-1]) - _visible_len(right_part)
+    if gap >= 2:
+        rows[-1] += ' ' * gap + right_part
+    else:
+        rows.extend(' ' * max(0, width - _visible_len(row)) + row
+                    for row in _wrap_text(right_part, width))
+    return '\n'.join(rows)
 
 
 def _emit_text(stream, text: str) -> None:
@@ -288,8 +302,10 @@ def _wrap_text(text: str, width: int) -> list[str]:
                 lines.append(cur)
             chunk: list[str] = []
             cells = 0
-            for char in word:
-                size = _cell_width(char)
+            # SGR sequences occupy no cells and must never be split. The
+            # style stays active across inserted line breaks until its reset.
+            for char in re.findall(r'\x1b\[[0-9;]*m|.', word, flags=re.DOTALL):
+                size = 0 if _ANSI_RE.fullmatch(char) else _cell_width(char)
                 if chunk and size and cells + size > width:
                     lines.append(''.join(chunk))
                     chunk = []

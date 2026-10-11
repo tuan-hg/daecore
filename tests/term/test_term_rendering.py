@@ -212,6 +212,51 @@ class PanelTests(unittest.TestCase):
             self.assertLessEqual(len(line), 30, f'line overflows 30 cols: {line!r}')
 
 
+@pytest.mark.parametrize('width', [24, 44, 80])
+@pytest.mark.parametrize('renderer', ['header', 'step', 'summary'])
+def test_durable_rows_wrap_complete_styled_text_and_elapsed(monkeypatch, width, renderer):
+    from rich.cells import cell_len
+
+    monkeypatch.setenv('COLUMNS', str(width))
+    monkeypatch.setenv('FORCE_COLOR', '1')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    text = '12 passed · 1 unavailable · diagnosis partial 界' + '界e\u0301' * 30
+    stream = _ColorTTY()
+    if renderer == 'header':
+        term.header(text, subtitle='10.0s', stream=stream)
+    elif renderer == 'step':
+        term.step('warn', term.style(text, 'yellow', stream=stream), elapsed='10.0s', stream=stream)
+    else:
+        term.summary(text, elapsed='10.0s', ok=None, stream=stream)
+    output = stream.getvalue()
+    plain = term._ANSI_RE.sub('', output)
+    assert '\x1b' not in plain  # no escape sequence was split across rows
+    assert all(cell_len(line) <= width for line in plain.splitlines())
+    assert ''.join(text.split()) in ''.join(plain.split())
+    assert '10.0s' in plain
+
+
+def test_piped_summary_remains_a_complete_single_row_at_narrow_width(monkeypatch):
+    monkeypatch.setenv('COLUMNS', '24')
+    monkeypatch.setenv('NO_COLOR', '1')
+    stream = _Plain()
+    text = '12 passed · 1 unavailable · diagnosis partial'
+    term.summary(text, elapsed='10.0s', stream=stream)
+    assert stream.getvalue().splitlines() == ['', f'* {text}  10.0s']
+
+
+@pytest.mark.parametrize('suffix', ['', 'x' * 30])
+def test_wrapped_diagnostic_fields_preserve_embedded_line_breaks(monkeypatch, suffix):
+    monkeypatch.setenv('COLUMNS', '24')
+    monkeypatch.setenv('NO_COLOR', '1')
+    stream = _ColorTTY()
+    term.panel('Update state', [('rollback', 'first\nsecond-' + suffix)], stream=stream)
+    output = stream.getvalue()
+    assert 'first\nsecond-' in output
+    assert 'firstsecond' not in output
+    assert output.count('x') == len(suffix)
+
+
 class ProgressWidthTests(unittest.TestCase):
     def test_bar_width_fits_narrow_terminal(self):
         with mock.patch.dict(os.environ, {'COLUMNS': '40'}, clear=False):
