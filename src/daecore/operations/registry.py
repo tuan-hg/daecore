@@ -42,7 +42,7 @@ def _op(prefix: str, name: str) -> str:
 # exclusive maintenance fence. The live type stays canonical for the CLI entry
 # point (`operation_type_for_cli` returns it); the offline type is reachable
 # only through the residency rewrite at the dispatch seam.
-REFRESH_OPERATION_TYPE = _op("cli", "refresh")
+REFRESH_OPERATION_TYPE = "daecore.cli.refresh"
 REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
 # A daemon-backed command can return just before its server-side operation
 # releases the shared lease. Deep Doctor waits for one ordinary watcher batch,
@@ -50,20 +50,44 @@ REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
 DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC = 5.0
 
 
-_CLI_PATHS = (
-    "store prune", "store export", "store import",
-    "store backup", "store restore",
-    "store relocate",
-    "reports stats", "reports sources", "reports memory",
-    "reports audit", "reports monitoring", "reports telemetry",
-    "models prepare",
-    "sync", "refresh", "absorb", "unregister", "forget",
-    "setup", "install", "uninstall", "disable", "version", "update",
-    "restart", "enable", "status", "doctor", "serve", "_drift-plan",
-    "search", "remember",
-    "memory tier",
-    "memory reclassify", "memory revert-correction",
-)
+# Spellings may change; these identities are retained by journals and recovery.
+_CLI_OPERATION_BASES: Mapping[str, str] = {
+    "store prune": "daecore.cli.store.prune",
+    "store export": "daecore.cli.store.export",
+    "store import": "daecore.cli.store.import",
+    "store backup": "daecore.cli.store.backup",
+    "store restore": "daecore.cli.store.restore",
+    "store relocate": "daecore.cli.store.relocate",
+    "reports stats": "daecore.cli.reports.stats",
+    "reports sources": "daecore.cli.reports.sources",
+    "reports memory": "daecore.cli.reports.memory",
+    "reports audit": "daecore.cli.reports.audit",
+    "reports monitoring": "daecore.cli.reports.monitoring",
+    "reports telemetry": "daecore.cli.reports.telemetry",
+    "models prepare": "daecore.cli.models.prepare",
+    "sync": "daecore.cli.sync",
+    "refresh": REFRESH_OPERATION_TYPE,
+    "absorb": "daecore.cli.absorb",
+    "unregister": "daecore.cli.unregister",
+    "forget": "daecore.cli.forget",
+    "setup": "daecore.cli.setup",
+    "install": "daecore.cli.install",
+    "uninstall": "daecore.cli.uninstall",
+    "disable": "daecore.cli.disable",
+    "version": "daecore.cli.version",
+    "update": "daecore.cli.update",
+    "restart": "daecore.cli.restart",
+    "enable": "daecore.cli.enable",
+    "status": "daecore.cli.status",
+    "doctor": "daecore.cli.doctor",
+    "serve": "daecore.cli.serve",
+    "_drift-plan": "daecore.cli._drift_plan",
+    "search": "daecore.cli.search",
+    "remember": "daecore.cli.remember",
+    "memory tier": "daecore.cli.memory.tier",
+    "memory reclassify": "daecore.cli.memory.reclassify",
+    "memory revert-correction": "daecore.cli.memory.revert_correction",
+}
 
 _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "store relocate": ("preview", "apply"),
@@ -84,20 +108,20 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
 
 
 def _cli_types(path: str) -> tuple[str, ...]:
-    base = _op("cli", path)
+    base = _CLI_OPERATION_BASES[path]
     suffixes = _DYNAMIC_SUFFIXES.get(path)
     if suffixes is not None:
         return tuple(f"{base}.{suffix}" for suffix in suffixes)
     # `refresh` carries an extra offline sibling for automatic resource
     # escalation. The live type stays first so `operation_type_for_cli`
     # (which returns `known[0]`) and every existing caller keep resolving it.
-    if path == "refresh":
+    if base == REFRESH_OPERATION_TYPE:
         return (base, REFRESH_OFFLINE_OPERATION_TYPE)
     return (base,)
 
 
 CLI_ENTRYPOINT_OPERATION_TYPES: Mapping[str, tuple[str, ...]] = {
-    path: _cli_types(path) for path in _CLI_PATHS
+    path: _cli_types(path) for path in _CLI_OPERATION_BASES
 }
 
 MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
@@ -291,13 +315,15 @@ def _checked_cli_authority(
     # every registered CLI path needs its own table entry, and a path with
     # dynamic variants must name each variant explicitly so a new suffix
     # cannot silently adopt an existing grant.
-    if set(table) != set(_CLI_PATHS):
-        missing = set(_CLI_PATHS) - set(table)
-        extra = set(table) - set(_CLI_PATHS)
+    if set(table) != set(_CLI_OPERATION_BASES):
+        missing = set(_CLI_OPERATION_BASES) - set(table)
+        extra = set(table) - set(_CLI_OPERATION_BASES)
         raise RuntimeError(
             "CLI authority table must cover exactly the registered CLI paths"
             f" (missing: {sorted(missing)}, unregistered: {sorted(extra)})"
         )
+    if len(set(_CLI_OPERATION_BASES.values())) != len(_CLI_OPERATION_BASES):
+        raise RuntimeError("CLI paths must have distinct operation identities")
     for path, entry in table.items():
         suffixes = _DYNAMIC_SUFFIXES.get(path)
         if suffixes is None:
@@ -671,7 +697,7 @@ def _cli_descriptor(path: str, operation_type: str) -> OperationDescriptor:
         )
     spec = _CLI_AUTHORITY[path]
     if "claims" not in spec:
-        base = _op("cli", path)
+        base = _CLI_OPERATION_BASES[path]
         prefix = f"{base}."
         if not operation_type.startswith(prefix):
             raise RuntimeError(
@@ -682,6 +708,21 @@ def _cli_descriptor(path: str, operation_type: str) -> OperationDescriptor:
 
 
 def _build_registry() -> dict[str, OperationDescriptor]:
+    # Check final identities before dictionary insertion can replace another
+    # entrypoint's authority, including generated variants and other surfaces.
+    operation_types = [
+        operation_type
+        for variants in CLI_ENTRYPOINT_OPERATION_TYPES.values()
+        for operation_type in variants
+    ] + [
+        *MCP_ENTRYPOINT_OPERATION_TYPES.values(),
+        *BACKGROUND_ENTRYPOINT_OPERATION_TYPES.values(),
+        *HTTP_ENTRYPOINT_OPERATION_TYPES.values(),
+        *INTERNAL_OPERATION_TYPES.values(),
+        *REPAIR_OPERATION_TYPES.values(),
+    ]
+    if len(set(operation_types)) != len(operation_types):
+        raise RuntimeError("Entrypoints must have distinct operation identities")
     descriptors: dict[str, OperationDescriptor] = {}
     for path, operation_types in CLI_ENTRYPOINT_OPERATION_TYPES.items():
         for operation_type in operation_types:
@@ -1248,10 +1289,10 @@ def operation_type_for_cli(args: Any) -> str:
     known = CLI_ENTRYPOINT_OPERATION_TYPES.get(path)
     if known is None:
         return _op("cli", f"unknown {path or 'missing'}")
-    base = _op("cli", path)
-    if path == "store relocate":
+    base = _CLI_OPERATION_BASES[path]
+    if base in {"daecore.cli.store.relocate", "daecore.cli.memory.reclassify"}:
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
-    if path == "sync":
+    if base == "daecore.cli.sync":
         action = getattr(args, "sync_action", None)
         if action == "status":
             return f"{base}.{action}"
@@ -1260,20 +1301,18 @@ def operation_type_for_cli(args: Any) -> str:
             return f"{base}.{action}.{suffix}"
         mode = str(getattr(args, "sync_mode", "manual") or "manual")
         return f"{base}.{mode}"
-    if path == "forget":
+    if base == "daecore.cli.forget":
         target = getattr(args, "target", None)
         if target == "status":
             return f"{base}.status"
         if target == "undo":
             return f"{base}.undo"
         return f"{base}.schedule"
-    if path == "memory reclassify":
-        return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
-    if path == "doctor":
+    if base == "daecore.cli.doctor":
         if bool(getattr(args, "deep", False)):
             return f"{base}.deep"
         return f"{base}.standard"
-    if path == "uninstall":
+    if base == "daecore.cli.uninstall":
         if bool(getattr(args, "dry_run", False)):
             return f"{base}.preview"
         return f"{base}.system"

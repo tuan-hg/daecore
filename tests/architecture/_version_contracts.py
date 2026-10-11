@@ -834,6 +834,9 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
 
 
 NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
+    "src/daecore/operations/registry.py:writer:version='daecore.cli.version'": LiteralExclusion(
+        1, 'command spelling mapped to an operation identity, not a format version',
+    ),
     'src/daecore/workspace/registry.py:default:availability_revision=0': LiteralExclusion(
         1, 'mutable workspace observation counter, not a format version',
     ),
