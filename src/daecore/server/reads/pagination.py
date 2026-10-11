@@ -7,10 +7,9 @@ import hmac
 import json
 import re
 import secrets
-from datetime import UTC, date, datetime, time
 
 from daecore.server.reads.dating import UNDATED_POSITIONS
-from daecore.time_utils import sortable_time
+from daecore.time_utils import sortable_time, utc_date_bound
 
 _KEY = secrets.token_bytes(32)
 
@@ -47,15 +46,10 @@ def access_binding(policy) -> list:
 
 
 def date_bound(value: str | None, *, upper=False) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or re.fullmatch(r'\d{4}-\d{2}-\d{2}', value) is None:
-        raise PageError('invalid_request', 'date bounds must use YYYY-MM-DD')
     try:
-        parsed = date.fromisoformat(value)
+        return utc_date_bound(value, upper=upper)
     except ValueError as exc:
-        raise PageError('invalid_request', 'date bounds must be valid calendar dates') from exc
-    return sortable_time(datetime.combine(parsed, time.max if upper else time.min, UTC).isoformat())
+        raise PageError('invalid_request', str(exc)) from exc
 
 
 def encode_cursor(request, state, after, *, kind: str, now: str | None = None) -> str:

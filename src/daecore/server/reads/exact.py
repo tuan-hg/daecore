@@ -4,10 +4,9 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, fields, replace
-from types import MappingProxyType
 from typing import Any, Literal, NotRequired, TypedDict
 
 from daecore import read_posture
@@ -16,17 +15,18 @@ from daecore.memory.canonical.query_projection import (
     records_phrase_query,
     records_word_query,
 )
-from daecore.memory.records.authoring import model_key, model_key_sql
-from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
-from daecore.retrieval.presentation import evidence_roles
-from daecore.retrieval.text_match import (
-    CompiledQuery,
-    MatchSpan,
-    QueryError,
-    QueryLimits,
-    TextMatcher,
-    compile_query,
+from daecore.memory.filtering import (
+    EVENT_TYPE_ACTION,
+    FACETS,
+    Filters,
+    plain_filter,
+    scored_sql,
+    strong_facet_sql,
 )
+from daecore.memory.records.authoring import model_key
+from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
+from daecore.memory.records.schema import workspace_origins
+from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.dating import (
     RECORDED,
@@ -38,31 +38,20 @@ from daecore.server.reads.dating import (
 from daecore.server.reads.pagination import (
     PageError,
     access_binding,
-    date_bound,
     decode_cursor,
     digest,
     encode_cursor,
 )
+from daecore.storage.index.text_match import (
+    CompiledQuery,
+    MatchSpan,
+    TextMatcher,
+)
 from daecore.time_utils import sortable_time
 
-CONTAINS_MAX_CHARS = 200
 STATS_PROGRESS_OPS = 1_000
-ID_PREFIXES = ('mem_', 'imp_', 'corp_')
-STATES = ('current', 'retired', 'all')
 ORDERS = ('recorded_desc', 'recorded_asc')
-FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure', 'observation')
-LIFECYCLES = ('active', 'dormant')
-TIERS = ('short', 'long')
 # Contribution actions name the retained event types they stand for.
-ACTIONS: dict[str, tuple[str, ...]] = {
-    'created': ('created',),
-    'reaffirmed': ('reaffirmed',),
-    'reinforced': ('reinforced',),
-    'annotated': ('annotated', 'annotation_edited', 'annotation_withdrawn'),
-    'superseded': ('superseded',),
-    'reverted': ('correction_reverted',),
-    'cited': ('citations_changed',),
-}
 GROUP_DIMENSIONS = (
     'record_type', 'creator_client', 'creator_model', 'contributor_client',
     'contributor_model', 'contributor_action', 'source_provider', 'facet',
@@ -70,257 +59,7 @@ GROUP_DIMENSIONS = (
 )
 GROUP_DIMENSIONS_MAX = 2
 _CONTRIBUTOR_DIMENSIONS = frozenset({'contributor_client', 'contributor_model', 'contributor_action'})
-_FILTER_KEYS = frozenset({
-    'id_prefix', 'state', 'created_by', 'contributed_by', 'source_provider',
-    'recorded_from', 'recorded_to', 'facet', 'strict', 'scored', 'lifecycle', 'tier', 'origin_workspace',
-    'contains', 'match', 'links', 'archived',
-})
-_ATTRIBUTION_KEYS = frozenset({'client', 'model'})
-_CONTRIBUTION_KEYS = _ATTRIBUTION_KEYS | {'action', 'from', 'to'}
-_EVENT_TYPE_ACTION = {
-    event_type: action for action, event_types in ACTIONS.items() for event_type in event_types
-}
 _INAPPLICABLE = 'inapplicable'
-
-
-@dataclass(frozen=True)
-class Filters:
-    """One compiled, closed filter set. Absent predicates are unrestricted."""
-
-    id_prefixes: tuple[str, ...] = ID_PREFIXES
-    state: str = 'current'
-    # Attribution predicates keep only the keys the caller supplied; a
-    # supplied null matches unknown attribution explicitly.
-    created_by: dict[str, Any] | None = None
-    contributed_by: dict[str, Any] | None = None
-    source_provider: str | None = None
-    recorded_from: str | None = None
-    recorded_to: str | None = None
-    facet: str | None = None
-    # The cut a facet filter selects with: the pinned classifier's contract
-    # thresholds over each record's stored posteriors (strict), or the
-    # stored recall-leaning labels every record carries (loose).
-    strict: bool = True
-    # Whether the classifier this installation currently runs scored the
-    # record: it stamped the row with both artifact identities and every
-    # facet posterior, the precondition of the strict cut. Absent is
-    # unrestricted; false lists what ``fetch_stats`` counts as unscored.
-    scored: bool | None = None
-    lifecycle: str | None = None
-    tier: str | None = None
-    origin_workspace: str | None = None
-    query: CompiledQuery | None = None
-    # The compiled links filter (see browse_links.compile_links): memory whose
-    # citations, written links or corrections match, or with ``absent`` none.
-    links: dict[str, Any] | None = None
-    # Passages of archived (sealed) documents join the source lane, and the
-    # statistics' written links resolve against archived documents too.
-    # Ordinary reads leave them out.
-    archived: bool = False
-    public: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self):
-        for name in ('created_by', 'contributed_by', 'links', 'public'):
-            value = getattr(self, name)
-            if value is not None:
-                object.__setattr__(self, name, _freeze(value))
-
-    @property
-    def wants_memory(self) -> bool:
-        return any(prefix in self.id_prefixes for prefix in ('mem_', 'imp_'))
-
-    @property
-    def wants_corpus(self) -> bool:
-        return 'corp_' in self.id_prefixes and self.memory_only_filter is None
-
-    @property
-    def lanes(self) -> tuple[str, ...]:
-        """The id prefixes this population selects.
-
-        A filter no corpus occurrence could carry leaves that lane out of the
-        question entirely, so naming it would claim source passages were
-        considered. A lane that was asked for but could not be opened stays
-        named here and is explained by its own notice instead.
-        """
-        if self.wants_corpus or 'corp_' not in self.id_prefixes:
-            return self.id_prefixes
-        return tuple(prefix for prefix in self.id_prefixes if prefix != 'corp_')
-
-    @property
-    def memory_only_filter(self) -> str | None:
-        """The first supplied filter no corpus occurrence could ever match.
-
-        Occurrences are always current and carry no creator, contributor,
-        lifecycle or tier, so a predicate on those leaves that lane out.
-        """
-        for name, excludes in (
-            ('state: retired', self.state == 'retired'),
-            ('created_by', self.created_by is not None),
-            ('contributed_by', self.contributed_by is not None),
-            ('lifecycle', self.lifecycle is not None),
-            ('tier', self.tier is not None),
-            ('links', self.links is not None),
-        ):
-            if excludes:
-                return name
-        return None
-
-
-
-def _text(value: Any, name: str, *, limit: int = 200) -> str:
-    if not isinstance(value, str) or not value.strip() or len(value) > limit:
-        raise PageError('invalid_filter', f'{name} must be non-empty text of at most {limit} characters')
-    return value.strip()
-
-
-def _attribution(raw: Any, name: str, allowed: frozenset[str]) -> dict[str, Any]:
-    if not isinstance(raw, dict) or not raw:
-        raise PageError('invalid_filter', f'{name} must be an object with at least one predicate field')
-    unknown = set(raw) - allowed
-    if unknown:
-        raise PageError('invalid_filter', f'{name} carries unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
-    out: dict[str, Any] = {}
-    for key in ('client', 'model'):
-        if key in raw:
-            out[key] = None if raw[key] is None else _text(raw[key], f'{name}.{key}')
-    if 'action' in raw:
-        action = raw['action']
-        if not isinstance(action, str) or action not in ACTIONS:
-            raise PageError('invalid_filter', f'{name}.action must be one of ' + ', '.join(ACTIONS))
-        out['action'] = action
-    for key, upper in (('from', False), ('to', True)):
-        if key in raw:
-            try:
-                bound = date_bound(raw[key], upper=upper)
-            except ValueError as exc:
-                raise PageError('invalid_filter', f'{name}.{key}: {exc}') from exc
-            if bound is None:
-                raise PageError('invalid_filter', f'{name}.{key} must be a date')
-            out[key] = bound
-    if out.get('from') and out.get('to') and out['from'] > out['to']:
-        raise PageError('invalid_filter', f'{name}.from must not be after {name}.to')
-    return out
-
-
-def compile_filters(raw: Any, *, resolve_workspace) -> Filters:
-    """Validate the closed public filter shape; ``resolve_workspace`` maps a public name."""
-    if raw is None:
-        return Filters()
-    if not isinstance(raw, dict):
-        raise PageError('invalid_filter', 'filters must be an object')
-    unknown = set(raw) - _FILTER_KEYS
-    if unknown:
-        raise PageError('invalid_filter', 'filters carry unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
-    values: dict[str, Any] = {}
-    public: dict[str, Any] = {}
-    if 'id_prefix' in raw:
-        prefixes = raw['id_prefix']
-        if (
-            not isinstance(prefixes, list) or not prefixes
-            or any(prefix not in ID_PREFIXES for prefix in prefixes)
-            or len(set(prefixes)) != len(prefixes)
-        ):
-            raise PageError('invalid_filter', 'id_prefix must be a nonempty subset of mem_, imp_, corp_')
-        values['id_prefixes'] = tuple(prefix for prefix in ID_PREFIXES if prefix in prefixes)
-        public['id_prefix'] = list(values['id_prefixes'])
-    if 'state' in raw:
-        if raw['state'] not in STATES:
-            raise PageError('invalid_filter', 'state must be current, retired, or all')
-        values['state'] = raw['state']
-        public['state'] = raw['state']
-    if 'created_by' in raw:
-        values['created_by'] = _attribution(raw['created_by'], 'created_by', _ATTRIBUTION_KEYS)
-        public['created_by'] = dict(values['created_by'])
-    if 'contributed_by' in raw:
-        values['contributed_by'] = _attribution(raw['contributed_by'], 'contributed_by', _CONTRIBUTION_KEYS)
-        public['contributed_by'] = dict(values['contributed_by'])
-    if 'source_provider' in raw:
-        values['source_provider'] = _text(raw['source_provider'], 'source_provider')
-        public['source_provider'] = values['source_provider']
-    for key, upper in (('recorded_from', False), ('recorded_to', True)):
-        if key in raw:
-            try:
-                bound = date_bound(raw[key], upper=upper)
-            except ValueError as exc:
-                raise PageError('invalid_filter', f'{key}: {exc}') from exc
-            if bound is None:
-                raise PageError('invalid_filter', f'{key} must be a date')
-            values[key] = bound
-            public[key] = raw[key]
-    if values.get('recorded_from') and values.get('recorded_to') and values['recorded_from'] > values['recorded_to']:
-        raise PageError('invalid_filter', 'recorded_from must not be after recorded_to')
-    if 'facet' in raw:
-        if raw['facet'] not in FACETS:
-            raise PageError('invalid_filter', 'facet must be one of ' + ', '.join(FACETS))
-        values['facet'] = raw['facet']
-        public['facet'] = raw['facet']
-    if 'strict' in raw:
-        if not isinstance(raw['strict'], bool):
-            raise PageError('invalid_filter', 'strict must be true or false')
-        values['strict'] = raw['strict']
-        public['strict'] = raw['strict']
-    if 'scored' in raw:
-        if not isinstance(raw['scored'], bool):
-            raise PageError('invalid_filter', 'scored must be true or false')
-        values['scored'] = raw['scored']
-        public['scored'] = raw['scored']
-    if values.get('scored') is False and 'facet' in values and values.get('strict', True):
-        raise PageError(
-            'invalid_filter',
-            'scored: false cannot combine with a facet under the strict cut, which only scored records '
-            'can match; use strict: false to match unscored records by their stored labels',
-        )
-    if 'lifecycle' in raw:
-        if raw['lifecycle'] not in LIFECYCLES:
-            raise PageError('invalid_filter', 'lifecycle must be active or dormant')
-        values['lifecycle'] = raw['lifecycle']
-        public['lifecycle'] = raw['lifecycle']
-    if 'tier' in raw:
-        if raw['tier'] not in TIERS:
-            raise PageError('invalid_filter', 'tier must be short or long')
-        values['tier'] = raw['tier']
-        public['tier'] = raw['tier']
-    if 'origin_workspace' in raw:
-        name = _text(raw['origin_workspace'], 'origin_workspace')
-        values['origin_workspace'] = resolve_workspace(name)
-        public['origin_workspace'] = name
-    if 'match' in raw and 'contains' not in raw:
-        raise PageError('invalid_filter', 'match requires contains')
-    if 'contains' in raw:
-        text = _text(raw['contains'], 'contains', limit=CONTAINS_MAX_CHARS)
-        try:
-            values['query'] = compile_query(text, mode=raw.get('match', 'all'),
-                                            limits=QueryLimits(CONTAINS_MAX_CHARS))
-        except QueryError as exc:
-            raise PageError('invalid_filter', str(exc)) from exc
-        public.update(contains=text, match=values['query'].mode)
-    if 'links' in raw:
-        from daecore.server.reads.browse_links import compile_links
-
-        try:
-            values['links'] = compile_links(raw['links'])
-        except ValueError as exc:
-            raise PageError('invalid_filter', f'links: {exc}') from exc
-        public['links'] = dict(values['links'])
-    if 'archived' in raw:
-        if not isinstance(raw['archived'], bool):
-            raise PageError('invalid_filter', 'archived must be true or false')
-        values['archived'] = raw['archived']
-        public['archived'] = raw['archived']
-    compiled = Filters(public=public, **values)
-    if not compiled.wants_memory and not compiled.wants_corpus:
-        raise PageError(
-            'invalid_filter',
-            f'id_prefix corp_ alone cannot combine with {compiled.memory_only_filter}, which only '
-            'memory carries; drop that filter or include mem_ and imp_',
-        )
-    if compiled.archived and not compiled.wants_corpus:
-        raise PageError(
-            'invalid_filter',
-            f'archived applies only to source passages, which {compiled.memory_only_filter or "id_prefix"} '
-            'leaves out',
-        )
-    return compiled
 
 
 def compile_group_by(raw: Any) -> tuple[str, ...]:
@@ -337,22 +76,6 @@ def compile_group_by(raw: Any) -> tuple[str, ...]:
     if len(raw) > GROUP_DIMENSIONS_MAX:
         raise PageError('group_cardinality', f'group_by accepts at most {GROUP_DIMENSIONS_MAX} dimensions')
     return tuple(raw)
-
-
-def _freeze(value):
-    if isinstance(value, Mapping):
-        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
-    if isinstance(value, list | tuple):
-        return tuple(_freeze(item) for item in value)
-    return value
-
-
-def _plain(value):
-    if isinstance(value, Mapping):
-        return {key: _plain(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [_plain(item) for item in value]
-    return value
 
 
 @dataclass(frozen=True)
@@ -466,7 +189,7 @@ class ExactPrefix:
     def population(self) -> dict:
         filters = self.request.population
         return {'state': filters.state, 'id_prefix': list(filters.lanes),
-                'workspaces': list(self.workspace_ids), 'filters': _plain(filters.public)}
+                'workspaces': list(self.workspace_ids), 'filters': plain_filter(filters.public)}
 
 
 @dataclass(frozen=True)
@@ -629,7 +352,7 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
     from daecore.storage.index.payloads import hydrate_text_rows
 
     filters = request.population
-    predicates = {item.name: _plain(getattr(filters, item.name)) for item in fields(filters)
+    predicates = {item.name: plain_filter(getattr(filters, item.name)) for item in fields(filters)
                   if item.name not in ('public', 'query')}
     predicates['query'] = [filters.query.text, filters.query.mode] if filters.query else None
     binding = digest([request.preset, predicates, request.order, selection.workspace_ids])
@@ -726,65 +449,6 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
 # --------------------------------------------------------------------------
 
 
-def _attribution_sql(alias: str, predicate: dict[str, Any]) -> tuple[list[str], list[Any]]:
-    clauses: list[str] = []
-    params: list[Any] = []
-    for key in ('client', 'model'):
-        if key not in predicate:
-            continue
-        expression = f"json_extract({alias}.payload, '$.metadata.{key}')"
-        if predicate[key] is None:
-            clauses.append(f'{expression} IS NULL')
-        elif key == 'model':
-            # One model declared in several spellings is one model.
-            clauses.append(f'{model_key_sql(expression)} = ?')
-            params.append(model_key(predicate[key]))
-        else:
-            clauses.append(f'{expression} = ?')
-            params.append(predicate[key])
-    return clauses, params
-
-
-def _scored_sql(*, version_expr: str, tau_expr: str, posterior_expr, posterior_type_expr) -> tuple[str, list[Any]]:
-    """SQL for a row the current classifier scored: it stamped the row with
-    both artifact identities and every facet's posterior, so the rule
-    ``strong_facets`` applies. Never null, so its negation selects exactly
-    the rows it excludes.
-    """
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    # json_type preserves the distinction between numbers and JSON booleans,
-    # which json_extract alone loses. The inclusive range excludes nonfinite
-    # values; COALESCE makes missing scores false even under NOT.
-    qualified = ' AND '.join(
-        f"({posterior_type_expr(role)} IN ('integer', 'real') AND {posterior_expr(role)} BETWEEN 0 AND 1)"
-        for role in CLASSIFIER_BUNDLE.contract_tau
-    )
-    return (
-        f"COALESCE(({version_expr} = ? AND typeof({tau_expr}) = 'text' AND {tau_expr} <> '' AND {qualified}), 0)",
-        [CLASSIFIER_BUNDLE.classifier_version],
-    )
-
-
-def _strong_facet_sql(
-    facet: str, *, version_expr: str, tau_expr: str, posterior_expr, posterior_type_expr,
-) -> tuple[str, list[Any]]:
-    """SQL for the contract cut of one facet over a scored row.
-
-    ``observation`` is a scored row that clears no facet.
-    ``posterior_expr(role)`` renders one stored posterior.
-    """
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    thresholds = CLASSIFIER_BUNDLE.contract_tau
-    scored, params = _scored_sql(version_expr=version_expr, tau_expr=tau_expr, posterior_expr=posterior_expr,
-                                 posterior_type_expr=posterior_type_expr)
-    if facet == 'observation':
-        clears = ' OR '.join(f'{posterior_expr(role)} >= ?' for role in thresholds)
-        return f'({scored} AND NOT ({clears}))', [*params, *thresholds.values()]
-    return f'({scored} AND {posterior_expr(facet)} >= ?)', [*params, thresholds[facet]]
-
-
 def _corpus_chunk_sql(render) -> tuple[str, list[Any]]:
     """Apply one strict-cut renderer to the chunk stamp behind a corpus occurrence."""
     inner, params = render(
@@ -797,97 +461,18 @@ def _corpus_chunk_sql(render) -> tuple[str, list[Any]]:
 
 
 def _corpus_facet_sql(facet: str) -> tuple[str, list[Any]]:
-    return _corpus_chunk_sql(lambda **kwargs: _strong_facet_sql(facet, **kwargs))
+    return _corpus_chunk_sql(lambda **kwargs: strong_facet_sql(facet, **kwargs))
 
 
 def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
                       database: str = 'main', link_scopes=(), link_roots=None) -> tuple[str, list[Any]]:
+    from daecore.memory.filtering import memory_filter_sql
     from daecore.memory.policy import canonical_selection_sql
 
     eligibility, eligible_params = canonical_selection_sql(consent, database=database)
-    clauses = [f'({eligibility})']
-    params: list[Any] = list(eligible_params)
-    # The compact query projection mirrors origin and retirement, so these
-    # filters read no record rows; only the page's records are read whole.
-    prefixes = [prefix for prefix in filters.id_prefixes if prefix != 'corp_']
-    origins = {'mem_': 'authored', 'imp_': 'imported'}
-    clauses.append('r.origin IN (' + ','.join('?' for _ in prefixes) + ')')
-    params.extend(origins[prefix] for prefix in prefixes)
-    if filters.state == 'current':
-        clauses.append('r.invalid_at IS NULL AND r.superseded_by IS NULL')
-    elif filters.state == 'retired':
-        clauses.append('NOT (r.invalid_at IS NULL AND r.superseded_by IS NULL)')
-    if filters.recorded_from is not None:
-        clauses.append(f'{_RECORDED_KEY} >= ?')
-        params.append(filters.recorded_from)
-    if filters.recorded_to is not None:
-        clauses.append(f'{_RECORDED_KEY} <= ?')
-        params.append(filters.recorded_to)
-    stamp = {
-        'version_expr': "json_extract(rec.payload, '$.classifier_version')",
-        'tau_expr': "json_extract(rec.payload, '$.tau_version')",
-        'posterior_expr': lambda role: f"json_extract(rec.payload, '$.facet_posteriors.{role}')",
-        'posterior_type_expr': lambda role: f"json_type(rec.payload, '$.facet_posteriors.{role}')",
-    }
-    if filters.facet is not None and filters.strict:
-        strong, strong_params = _strong_facet_sql(filters.facet, **stamp)
-        clauses.append(strong)
-        params.extend(strong_params)
-    elif filters.facet is not None:
-        clauses.append('EXISTS (SELECT 1 FROM json_each(rec.content_types) ct WHERE ct.value = ?)')
-        params.append(filters.facet)
-    if filters.scored is not None:
-        scored, scored_params = _scored_sql(**stamp)
-        clauses.append(scored if filters.scored else f'NOT {scored}')
-        params.extend(scored_params)
-    if filters.source_provider is not None:
-        clauses.append("json_extract(rec.payload, '$.metadata._daecore_source_kind') = ?")
-        params.append(filters.source_provider)
-    if filters.origin_workspace is not None:
-        clauses.append("json_extract(rec.payload, '$.workspace_id') = ?")
-        params.append(filters.origin_workspace)
-    if filters.lifecycle is not None:
-        # Attention is derived from the stored deadline; mirrored records have
-        # none and are inapplicable rather than active or dormant. Deadlines
-        # are stored times, so they compare through the same fixed-precision
-        # key as the read instant.
-        dormant_key = padded_time_sql('rec.dormant_at')
-        clauses.append("rec.origin = 'authored' AND rec.dormant_at IS NOT NULL")
-        clauses.append(f'{dormant_key} > ?' if filters.lifecycle == 'active' else f'{dormant_key} <= ?')
-        params.append(now_text)
-    if filters.tier is not None:
-        # Tier is derived the way the lifecycle engine derives it: pinned
-        # long, or an automatic long period still running at the instant of
-        # the read; mirrored records have no tier and are inapplicable.
-        clauses.append("rec.origin = 'authored' AND rec.tier_mode IS NOT NULL")
-        long_now = ("(rec.tier_mode = 'pinned_long' OR (rec.auto_long_until IS NOT NULL AND "
-                    f"{padded_time_sql('rec.auto_long_until')} > ?))")
-        clauses.append(long_now if filters.tier == 'long' else 'NOT ' + long_now)
-        params.append(now_text)
-    if filters.created_by is not None:
-        inner, inner_params = _attribution_sql('e', filters.created_by)
-        clauses.append(
-            f"EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id AND e.event_type = 'created'"
-            + ''.join(' AND ' + clause for clause in inner) + ')'
-        )
-        params.extend(inner_params)
-    if filters.contributed_by is not None:
-        predicate = filters.contributed_by
-        inner, inner_params = _attribution_sql('e', predicate)
-        event_types = ACTIONS[predicate['action']] if 'action' in predicate else tuple(_EVENT_TYPE_ACTION)
-        inner.append('e.event_type IN (' + ','.join('?' for _ in event_types) + ')')
-        inner_params.extend(event_types)
-        if 'from' in predicate:
-            inner.append(f"{padded_time_sql('e.created_at')} >= ?")
-            inner_params.append(predicate['from'])
-        if 'to' in predicate:
-            inner.append(f"{padded_time_sql('e.created_at')} <= ?")
-            inner_params.append(predicate['to'])
-        clauses.append(
-            f'EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id'
-            + ''.join(' AND ' + clause for clause in inner) + ')'
-        )
-        params.extend(inner_params)
+    selected, params = memory_filter_sql(filters, now_text=now_text, database=database)
+    clauses = [f'({eligibility})', selected]
+    params = [*eligible_params, *params]
     if filters.links is not None:
         from daecore.server.reads.browse_links import links_sql
 
@@ -917,6 +502,7 @@ _MEMORY_COLUMNS = (
     f"rec.content_types, {padded_time_sql('rec.dormant_at')} AS dormant_at, rec.tier_mode, "
     f"{padded_time_sql('rec.auto_long_until')} AS auto_long_until, "
     "json_extract(rec.payload, '$.workspace_id') AS workspace_id, "
+    "json_extract(rec.payload, '$.metadata.corroboration_origins') AS corroboration_origins, "
     "json_extract(rec.payload, '$.metadata._daecore_source_kind') AS source_provider, "
     "json_extract(rec.payload, '$.classifier_version') AS classifier_version, "
     "json_extract(rec.payload, '$.tau_version') AS tau_version, "
@@ -1062,7 +648,7 @@ def _corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]
         clauses.append('EXISTS (SELECT 1 FROM json_each(c.content_types) ct WHERE ct.value = ?)')
         params.append(filters.facet)
     if filters.scored is not None:
-        scored, scored_params = _corpus_chunk_sql(_scored_sql)
+        scored, scored_params = _corpus_chunk_sql(scored_sql)
         clauses.append(scored if filters.scored else f'NOT {scored}')
         params.extend(scored_params)
     if filters.source_provider is not None:
@@ -1249,7 +835,8 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                         'tau_version': row['tau_version'],
                     }),
                     'lifecycle': lifecycle, 'tier': tier, 'source_provider': row['source_provider'],
-                    'workspace_id': row['workspace_id'],
+                    'workspace_ids': workspace_origins(row['workspace_id'],
+                                                      json.loads(row['corroboration_origins'] or '[]')),
                     # The same predicate browse items and inspect derive from.
                     'stamped': has_complete_facet_stamp(
                         facets, posteriors, row['classifier_version'], row['tau_version'],
@@ -1273,7 +860,7 @@ def _contributions(reader, record_ids: set[str], *, budget_deadline: float, incl
     between chunks. Returns ``(contributions, complete, reason)``.
     """
     conn = reader._connection()
-    event_types = tuple(_EVENT_TYPE_ACTION) if include_contributors else ('created',)
+    event_types = tuple(EVENT_TYPE_ACTION) if include_contributors else ('created',)
     type_marks = ','.join('?' for _ in event_types)
     ordered = sorted(record_ids)
     out: dict[str, list[dict[str, Any]]] = {}
@@ -1293,7 +880,7 @@ def _contributions(reader, record_ids: set[str], *, budget_deadline: float, incl
                 if clock() >= budget_deadline:
                     return out, False, 'the aggregate exceeded its time budget'
                 out.setdefault(str(row['record_id']), []).append({
-                    'action': _EVENT_TYPE_ACTION[str(row['event_type'])],
+                    'action': EVENT_TYPE_ACTION[str(row['event_type'])],
                     'client': row['client'], 'model': row['model'],
                     'creator': str(row['event_type']) == 'created',
                 })
@@ -1327,7 +914,7 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
         strong, strong_params = _corpus_facet_sql(facet)
         counters.append(f'SUM(CASE WHEN {strong} THEN 1 ELSE 0 END)')
         counter_params.extend(strong_params)
-    scored, scored_params = _corpus_chunk_sql(_scored_sql)
+    scored, scored_params = _corpus_chunk_sql(scored_sql)
     counters.append(f'SUM(CASE WHEN {scored} THEN 1 ELSE 0 END)')
     counter_params.extend(scored_params)
     counts = conn.execute(
@@ -1468,7 +1055,7 @@ def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[
     if dimension == 'tier':
         return [fact['tier']]
     if dimension == 'origin_workspace':
-        return [fact['workspace_id']]
+        return list(fact['workspace_ids'])
     if dimension in ('creator_client', 'creator_model'):
         creators = [item for item in contributions if item['creator']]
         if not creators:
@@ -1514,7 +1101,7 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
         for contributor_value in sorted(contributor_values, key=str):
             _combine(buckets, plain_values, contributor_value, plain_dims, contributor_dims, dimensions, fact['id'],
                      max_groups=max_groups)
-    overlapping = bool(contributor_dims) or 'facet' in dimensions or 'strict_facet' in dimensions
+    overlapping = bool(contributor_dims) or bool({'facet', 'strict_facet', 'origin_workspace'} & set(dimensions))
     merged: dict[str, dict[str, Any]] = {}
     for bucket in [
         {'key': dict(zip(dimensions, key, strict=True)), 'records': len(ids)}
@@ -1570,7 +1157,7 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
         joins.append('JOIN chunks ch ON ch.id=c.id')
         labels = []
         for facet in FACETS:
-            strong, strong_params = _strong_facet_sql(
+            strong, strong_params = strong_facet_sql(
                 facet, version_expr='ch.classifier_version', tau_expr='ch.tau_version',
                 posterior_expr=lambda role: f"json_extract(ch.facet_posteriors, '$.{role}')",
                 posterior_type_expr=lambda role: f"json_type(ch.facet_posteriors, '$.{role}')",
@@ -1753,7 +1340,7 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
             snapshot.recheck()
         result: dict[str, Any] = {
             'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
-                           'workspaces': list(selection.workspace_ids), 'filters': _plain(filters.public)},
+                           'workspaces': list(selection.workspace_ids), 'filters': plain_filter(filters.public)},
             'unit': 'records',
             'snapshot': {'memory_revision': snapshot.memory_revision, 'index_revision': snapshot.index_revision},
             'complete': complete,

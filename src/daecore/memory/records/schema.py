@@ -110,9 +110,12 @@ def origin_workspaces(record) -> frozenset:
     origins = (getattr(record, 'metadata', None) or {}).get(
         'corroboration_origins'
     ) or []
-    return frozenset(
-        {record.workspace_id, *(o for o in origins if isinstance(o, str))}
-    )
+    return workspace_origins(record.workspace_id, origins)
+
+
+def workspace_origins(workspace_id, corroboration_origins) -> frozenset:
+    """The same origin set for records and metadata-only read projections."""
+    return frozenset({workspace_id, *(o for o in corroboration_origins or () if isinstance(o, str))})
 
 
 def validate_memory_content(

@@ -69,7 +69,7 @@ def test_inspection_reads_only_payload_scores_without_mutation(field):
 @pytest.mark.parametrize('lane', ['mem_', 'corp_'])
 def test_browse_public_read_carries_stored_roles_in_both_lanes(native_text_searcher, tmp_path, lane):
     from daecore.memory.canonical.backend import SqlcipherBackend
-    from daecore.server.reads.exact import compile_filters
+    from daecore.memory.filtering import compile_filters
     from daecore.server.scoping import CorpusWorkspaceSelection
     from tests._helpers.records import commit_test_records, make_record
     from tests.retrieval.test_unique_text_ranking import _put

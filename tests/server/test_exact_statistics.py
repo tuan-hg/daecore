@@ -1,9 +1,10 @@
 """Aggregates count the same confirmed bodies as complete exact-search walks."""
 import pytest
 
+from daecore.memory.filtering import compile_filters
 from daecore.memory.records.contracts import correction_revision_identity
 from daecore.server.reads.browse import browse_request
-from daecore.server.reads.exact import StatsLimits, compile_filters, fetch_stats, read_exact_page
+from daecore.server.reads.exact import StatsLimits, fetch_stats, read_exact_page
 from daecore.server.reads.timeline import timeline_request
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.server.test_exact_search import add_passage
@@ -11,6 +12,26 @@ from tests.server.test_exact_search import add_passage
 pytest_plugins = ('tests.server.test_exact_search',)
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+@pytest.mark.parametrize('primary', ['original-workspace', None])
+@pytest.mark.parametrize('view', ['matches', 'groups'])
+def test_workspace_filters_and_groups_include_corroborated_origins(exact_population, primary, view):
+    _, backend, deps = exact_population
+    record = make_record('shared knowledge', workspace_id=primary,
+                         metadata={'corroboration_origins': ['later-workspace', 'later-workspace']})
+    commit_test_records(backend, [record])
+    raw = {'id_prefix': ['mem_']}
+    if view == 'matches':
+        raw['origin_workspace'] = 'later-workspace'
+    filters = compile_filters(raw, resolve_workspace=lambda value: value)
+    page = read_exact_page(browse_request(filters), **deps)
+    report = fetch_stats(filters, **deps, group_by=('origin_workspace',))
+    assert report['complete'] and report['totals']['owned'] == 1
+    assert [item.id for item in page.matches] == [record.id]
+    assert report['groups']['overlapping'] is True
+    assert {(bucket['key']['origin_workspace'], bucket['records'])
+            for bucket in report['groups']['buckets']} == {(primary, 1), ('later-workspace', 1)}
 
 
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])

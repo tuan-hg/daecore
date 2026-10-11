@@ -6,8 +6,8 @@ import re
 
 import pytest
 
-from daecore.retrieval.text_match import QueryLimits, TextMatcher, compile_query
 from daecore.server.recall_handoff import recall_next
+from daecore.storage.index.text_match import QueryLimits, TextMatcher, compile_query
 
 _LINE = re.compile(r"No confident match\. browse\(filters=(\{.*?\})(?:, workspaces=(.+))?\) searches each "
                    r"record's text for these words; an empty result is not proof\.")

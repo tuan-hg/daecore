@@ -8,7 +8,7 @@ control-plane records without importing this package.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 
 from daecore.relay_support.protocol import parse_time
 
@@ -25,6 +25,19 @@ def utc_now() -> datetime:
 
 def format_time(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace('+00:00', 'Z')
+
+
+def utc_date_bound(value: str | None, *, upper: bool = False) -> str | None:
+    """An inclusive UTC day boundary shared by filters and chronological reads."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or re.fullmatch(r'\d{4}-\d{2}-\d{2}', value) is None:
+        raise ValueError('date bounds must use YYYY-MM-DD')
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError('date bounds must be valid calendar dates') from exc
+    return sortable_time(datetime.combine(parsed, time.max if upper else time.min, UTC).isoformat())
 
 
 def utc_instant(value: str | None) -> str | None:
@@ -79,4 +92,4 @@ def sortable_time(value: str | None) -> str | None:
         return None
 
 
-__all__ = ['format_time', 'leading_instant', 'parse_time', 'sortable_time', 'utc_instant', 'utc_now']
+__all__ = ['format_time', 'leading_instant', 'parse_time', 'sortable_time', 'utc_date_bound', 'utc_instant', 'utc_now']

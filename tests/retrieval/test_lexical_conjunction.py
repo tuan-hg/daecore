@@ -2,8 +2,8 @@
 import pytest
 
 from daecore.retrieval import lexical
-from daecore.retrieval.text_match import QueryError, QueryLimits, compile_query
 from daecore.storage import native
+from daecore.storage.index.text_match import QueryError, QueryLimits, compile_query
 from tests.retrieval.test_unique_text_ranking import _put
 
 

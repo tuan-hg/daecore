@@ -29,7 +29,7 @@ _LANES = {'memory': ['mem_', 'imp_'], 'corpus': ['corp_']}
 
 
 def _terms(query: str) -> list[str]:
-    from daecore.retrieval.text_match import TextMatcher, identifier_terms
+    from daecore.storage.index.text_match import TextMatcher, identifier_terms
 
     # A path names where something lives, which a record's own text rarely spells.
     text = ' '.join(token for token in query.split() if '/' not in token and '\\' not in token)
@@ -55,7 +55,7 @@ def _terms(query: str) -> list[str]:
 
 
 def _contains(terms: list[str]) -> str | None:
-    from daecore.retrieval.text_match import QueryError, QueryLimits, compile_query
+    from daecore.storage.index.text_match import QueryError, QueryLimits, compile_query
 
     chosen: list[str] = []
     for term in terms:

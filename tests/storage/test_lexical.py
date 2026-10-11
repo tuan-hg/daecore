@@ -176,7 +176,7 @@ def test_query_words_remain_literal_and_bounded(native_text_searcher):
 
 def test_query_terms_are_normalized_and_deduplicated_before_the_limit(catalog):
     from daecore.retrieval.lexical import MAX_TERMS, matching, ranking_policy
-    from daecore.retrieval.text_match import QueryLimits, compile_query
+    from daecore.storage.index.text_match import QueryLimits, compile_query
 
     conn, _, _ = catalog
     _put(conn, 1, 'the distinct cafe a b')

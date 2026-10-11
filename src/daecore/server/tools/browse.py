@@ -56,11 +56,25 @@ def _read_context(workspaces, ctx):
         return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
 
     def resolve_workspace(name: str) -> str:
+        from daecore.memory.filtering import resolve_origin_workspace, retained_origin_exists
+
+        def retained_origin(workspace_id):
+            store = get_context().memory_store(prepare=False)
+            if store is None:
+                raise PageError('metadata_unavailable', 'retained workspace provenance could not be read')
+            with store.backend.metadata_snapshot() as connection:
+                return retained_origin_exists(connection, workspace_id)
+
+        registry = load_registry_or_none()
+        if registry is None:
+            raise PageError('metadata_unavailable', 'the workspace registry could not be read')
         try:
-            resolved = resolve_workspace_selection([name], cwd=cwd)
+            workspace_id, _label = resolve_origin_workspace(registry, name, retained_origin=retained_origin)
+        except PageError:
+            raise
         except ValueError as exc:
             raise PageError('invalid_filter', f'origin_workspace: {exc}') from exc
-        return resolved.workspace_ids[0]
+        return workspace_id
 
     return selection, policy_snapshot, resolve_workspace
 
@@ -161,8 +175,9 @@ def browse(
     population holds, use `fetch_stats` with `group_by`. Read-only: no lifecycle
     credit.
     """
+    from daecore.memory.filtering import FilterError, compile_filters
     from daecore.server.reads.browse import browse_projection, browse_request
-    from daecore.server.reads.exact import compile_filters, read_exact_page
+    from daecore.server.reads.exact import read_exact_page
     from daecore.server.reads.pagination import PageError
     from daecore.server.reply_views import IncludeError, validate_include
 
@@ -185,7 +200,7 @@ def browse(
             request, searcher=searcher, memory_backend=store.backend if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
         )
-    except PageError as exc:
+    except (PageError, FilterError) as exc:
         return failed(exc.code, str(exc))
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         if not read_posture.active():
@@ -248,7 +263,8 @@ def fetch_stats(
     count only with `archived`; `health` counts them per workspace. Read-only: no
     lifecycle credit.
     """
-    from daecore.server.reads.exact import compile_filters, compile_group_by
+    from daecore.memory.filtering import FilterError, compile_filters
+    from daecore.server.reads.exact import compile_group_by
     from daecore.server.reads.exact import fetch_stats as _fetch_stats
     from daecore.server.reads.pagination import PageError
     from daecore.server.reply_views import IncludeError, validate_include
@@ -272,7 +288,7 @@ def fetch_stats(
             compiled, searcher=searcher, memory_backend=store.backend if store else None,
             selection=selection, policy_snapshot=policy_snapshot, group_by=dimensions,
         )
-    except PageError as exc:
+    except (PageError, FilterError) as exc:
         return failed(exc.code, str(exc))
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         if not read_posture.active():

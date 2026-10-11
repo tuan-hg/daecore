@@ -425,7 +425,7 @@ def test_phrase_batches_share_one_posting_intersection(timeline, monkeypatch):
                                   '中文字符 日本語', 'cafe\u0301 re\u0301sume\u0301', 'Straße İstanbul',
                                   'İstanbul', 're\u0301sume\u0301'])
 def test_source_and_memory_word_matching_agree(timeline, text, mode):
-    from daecore.retrieval.text_match import TextMatcher
+    from daecore.storage.index.text_match import TextMatcher
 
     searcher, backend, policy, _ = timeline
     conn = backend._connection()

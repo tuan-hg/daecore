@@ -5,7 +5,8 @@ from itertools import combinations, product
 import pytest
 
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-from daecore.server.reads.exact import compile_filters, fetch_stats
+from daecore.memory.filtering import compile_filters
+from daecore.server.reads.exact import fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests.server.test_exact_search import read_browse

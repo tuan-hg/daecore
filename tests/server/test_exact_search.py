@@ -7,14 +7,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.filtering import FilterError, compile_filters
 from daecore.server.reads.browse import browse_projection, browse_request
-from daecore.server.reads.exact import (
-    PageLimits,
-    compile_filters,
-    continuation_for,
-    fetch_stats,
-    read_exact_page,
-)
+from daecore.server.reads.exact import PageLimits, continuation_for, fetch_stats, read_exact_page
 from daecore.server.reads.pagination import PageError
 from daecore.server.reads.timeline import timeline_projection, timeline_request
 from daecore.server.scoping import CorpusWorkspaceSelection
@@ -211,7 +206,7 @@ def test_timeline_centers_its_bounded_text_on_the_match(exact_population):
     {'archived': True, 'id_prefix': ['mem_', 'imp_']}, {'archived': True, 'lifecycle': 'active'},
 ])
 def test_invalid_filters_are_refused_before_reads(raw):
-    with pytest.raises(PageError) as error:
+    with pytest.raises(FilterError) as error:
         compile_filters(raw, resolve_workspace=lambda x: x)
     assert error.value.code == 'invalid_filter'
 
@@ -298,7 +293,7 @@ def test_presets_bind_their_own_revision_and_not_the_fitted_length(exact_populat
 
 
 def test_access_recheck_compares_to_the_original_binding(exact_population, monkeypatch):
-    from daecore.retrieval.text_match import TextMatcher
+    from daecore.storage.index.text_match import TextMatcher
 
     _, backend, deps = exact_population
     commit_test_records(backend, [make_record('anchor item')])

@@ -813,8 +813,9 @@ class SqlcipherBackend:
             finally:
                 conn.rollback()
 
-    def inventory_counts(self, *, consent, now, timeout_seconds: float = 2.0) -> dict:
-        """Observe populations with bounded SQL work and no writable open.
+    @contextmanager
+    def metadata_snapshot(self, *, timeout_seconds: float = 2.0):
+        """Admit one bounded read transaction without running store maintenance.
 
         Integrity admission is shared only by this owner and physical file.
         Each refresh has a fresh read transaction; replacement requires a new
@@ -823,7 +824,6 @@ class SqlcipherBackend:
         """
         import time
 
-        from daecore.memory import inventory
         from daecore.memory.canonical.admission import file_identity
 
         identity = file_identity(self.store_path)
@@ -834,12 +834,17 @@ class SqlcipherBackend:
             conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             conn.execute('BEGIN')
             self._admission.verify(conn, identity)
-            result = inventory.counts(conn, consent=consent, now=now)
+            yield conn
             if file_identity(self.store_path) != identity:
                 raise MemoryStoreIntegrityError('memory store changed during observation')
-            return result
         finally:
             conn.close()
+
+    def inventory_counts(self, *, consent, now, timeout_seconds: float = 2.0) -> dict:
+        from daecore.memory import inventory
+
+        with self.metadata_snapshot(timeout_seconds=timeout_seconds) as connection:
+            return inventory.counts(connection, consent=consent, now=now)
 
     def read_records_exact(self) -> dict[str, MemoryRecord]:
         """Return every stored record or refuse an incomplete read.

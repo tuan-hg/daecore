@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-from daecore.retrieval.text_match import QueryError, QueryLimits, compile_query, excerpt
-from daecore.server.reads.exact import ExactPrefix, ExactRequest, Filters, continuation_for
+from daecore.memory.filtering import Filters
+from daecore.server.reads.exact import ExactPrefix, ExactRequest, continuation_for
 from daecore.server.reads.pagination import PageError, date_bound
+from daecore.storage.index.text_match import QueryError, QueryLimits, compile_query, excerpt
 
 
 class TimelineReadPage(TypedDict):

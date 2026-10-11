@@ -7,8 +7,9 @@ import pytest
 
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.filtering import compile_filters
 from daecore.retrieval.presentation import strong_facets
-from daecore.server.reads.exact import compile_filters, fetch_stats
+from daecore.server.reads.exact import fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.records import commit_test_records, make_record
 from tests.retrieval.test_unique_text_ranking import _put

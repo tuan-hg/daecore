@@ -19,61 +19,12 @@ from collections.abc import Collection, Mapping, Sequence
 from contextlib import closing
 from typing import Any
 
-LINK_TYPES = ('cites', 'links_to', 'replaced_by', 'any')
-LINK_DIRECTIONS = ('out', 'in', 'both')
-CITATION_STATUSES = ('current', 'modified', 'stale', 'unresolved')
-_LINK_KEYS = frozenset({'type', 'direction', 'status', 'moved', 'absent'})
+from daecore.memory.filtering import CITATION_STATUSES
+
 _CHUNK = 500
 _DEADLINE_EVERY = 256
 # A citation that binds an owned memory's revision rather than a locator.
 _CITES_MEMORY = "json_type(c.value, '$.target_binding.incarnation_id') IS NOT NULL"
-
-
-def compile_links(raw: Any) -> dict[str, Any]:
-    """The closed links filter with its defaults; ValueError names what is wrong.
-
-    ``type`` (default any) and ``direction`` (default out) select the links; a
-    record matches when it has one, or with ``absent`` when it has none.
-    ``status`` and ``moved`` describe a citation the memory makes itself.
-    """
-    if not isinstance(raw, dict):
-        raise ValueError('links must be an object')
-    unknown = set(raw) - _LINK_KEYS
-    if unknown:
-        raise ValueError('unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
-    kind, direction = raw.get('type', 'any'), raw.get('direction', 'out')
-    if kind not in LINK_TYPES:
-        raise ValueError('type must be one of ' + ', '.join(LINK_TYPES))
-    if direction not in LINK_DIRECTIONS:
-        raise ValueError('direction must be one of ' + ', '.join(LINK_DIRECTIONS))
-    status, moved, absent = raw.get('status'), raw.get('moved'), raw.get('absent', False)
-    if status is not None and status not in CITATION_STATUSES:
-        raise ValueError('status must be one of ' + ', '.join(CITATION_STATUSES))
-    if moved is not None and moved is not True:
-        raise ValueError('moved must be true')
-    if not isinstance(absent, bool):
-        raise ValueError('absent must be true or false')
-    if (status is not None or moved) and (kind != 'cites' or direction != 'out'):
-        raise ValueError(
-            'status and moved describe a citation a memory makes: use type cites with direction out; '
-            'a written link has no status until it is read, and inspect or explore_link show why one '
-            'does not resolve',
-        )
-    if (status is not None or moved) and absent:
-        raise ValueError('absent takes no status or moved')
-    if status == 'unresolved' and moved:
-        raise ValueError('an unresolved citation has no location to have moved to')
-    if kind == 'links_to' and direction == 'in':
-        raise ValueError('written links land on files and headings, never on memories; '
-                         'explore_link follows the links into a file')
-    compiled: dict[str, Any] = {'type': kind, 'direction': direction}
-    if status is not None:
-        compiled['status'] = status
-    if moved:
-        compiled['moved'] = True
-    if absent:
-        compiled['absent'] = True
-    return compiled
 
 
 def _any_citation(payload: str, condition: str) -> str:
@@ -340,12 +291,9 @@ def written_link_counts(
 
 __all__ = [
     'CITATION_STATUSES',
-    'LINK_DIRECTIONS',
-    'LINK_TYPES',
     'LinkCountDeadline',
     'citation_counts',
     'cited_memories',
-    'compile_links',
     'links_sql',
     'written_link_counts',
 ]

@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from daecore.retrieval.text_match import (
+from daecore.storage.index.text_match import (
     QueryError,
     QueryLimits,
     TextMatcher,

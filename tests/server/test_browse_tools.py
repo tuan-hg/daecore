@@ -82,6 +82,44 @@ def _ids(packet) -> set[str]:
     return {item['id'] for item in packet['items']}
 
 
+@pytest.mark.parametrize('name', ['browse', 'fetch_stats'])
+def test_origin_filter_resolves_a_removed_id_from_retained_memory(population, name):
+    from daecore.workspace.identity import mint_workspace_id
+    from daecore.workspace.registry import load_registry
+
+    retired = mint_workspace_id(set())
+    missing = mint_workspace_id({retired})
+    record = population.store.remember('retained from a removed workspace', workspace_id=None).record
+    population.store.remember(record.content, workspace_id=retired)
+    before = load_registry()
+    assert before.get(retired) is None
+    tool = population.tools[name]
+    packet = _call(tool, filters={'id_prefix': ['mem_'], 'origin_workspace': retired}, workspaces='all')
+    assert packet['ok'], packet
+    if name == 'browse':
+        assert _ids(packet) == {shown(record.id)}
+    else:
+        assert packet['totals']['owned'] == 1
+    absent = _call(tool, filters={'id_prefix': ['mem_'], 'origin_workspace': missing}, workspaces='all')
+    assert absent['code'] == 'invalid_filter'
+    assert load_registry() == before
+
+
+@pytest.mark.parametrize('name', ['browse', 'fetch_stats'])
+def test_registered_corpus_origin_does_not_require_the_memory_store(population, monkeypatch, name):
+    from daecore.workspace.registry import load_registry
+
+    entry = load_registry().workspaces[0]
+
+    def unavailable(*args, **kwargs):
+        raise AssertionError('a registered corpus origin must not open the memory store')
+
+    monkeypatch.setattr(serving_context(), 'memory_store', unavailable)
+    packet = _call(population.tools[name],
+                   filters={'id_prefix': ['corp_'], 'origin_workspace': entry.display_name}, workspaces='all')
+    assert packet['ok'], packet
+
+
 def test_browse_lists_the_exact_current_population_with_attribution(population):
     browse = population.tools['browse']
     packet = _call(browse, workspaces='all')
