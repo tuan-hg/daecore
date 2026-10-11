@@ -69,9 +69,9 @@ def _args(tmp_path: Path, monkeypatch):
 
 
 def _config(args):
-    from daecore.cli.common import _load_config
+    from daecore.config import load_config
 
-    return _load_config(args)
+    return load_config()
 
 
 def _seed_unstamped(

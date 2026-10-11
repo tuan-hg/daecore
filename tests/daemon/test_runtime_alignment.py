@@ -11,8 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 import daecore
+import daecore.cli.commands.serve as serve_command
+import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes
-from daecore.cli.commands import daemon as daemon_commands
 from daecore.daemon import identity, process_control, spawn_guard, uninstall_transaction
 from daecore.relay_support import identity as relay_identity
 from daecore.relay_support import startup
@@ -50,7 +51,7 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
     monkeypatch.setattr(daecore, '__file__', str(package / '__init__.py'))
     monkeypatch.setattr(spawn_guard, 'hand_off_serve_to_current', lambda *_a, **_kw: pytest.fail('selected fallback handed off'))
     started = []
-    monkeypatch.setattr(daemon_commands, '_cmd_serve_with_lifecycle_lease', lambda *_a, **_kw: started.append(selected) or 0)
+    monkeypatch.setattr(daemon_serve, '_serve_with_lifecycle_lease', lambda *_a, **_kw: started.append(selected) or 0)
     monkeypatch.setattr(startup, '_windows_process_in_job', lambda: False)
 
     dispatch = startup.tracked_daemon_popen
@@ -61,7 +62,7 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
         process = dispatch(command, **kwargs)
         with monkeypatch.context() as child:
             child.setenv(startup.SPAWN_OUTCOME_ENV, kwargs['env'][startup.SPAWN_OUTCOME_ENV])
-            assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.OK
+            assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.OK
         return process
 
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: None))
@@ -93,12 +94,12 @@ def test_refused_selection_cannot_enter_serve(admitted_home, monkeypatch, capsys
     (home / 'runtime').mkdir()
     (home / 'runtime/current').write_text('', encoding='utf-8')
     monkeypatch.setenv('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', override)
-    monkeypatch.setattr(daemon_commands, '_cmd_serve_with_lifecycle_lease', lambda *_a, **_kw: pytest.fail('refused runtime started'))
+    monkeypatch.setattr(daemon_serve, '_serve_with_lifecycle_lease', lambda *_a, **_kw: pytest.fail('refused runtime started'))
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: pytest.fail('refused runtime spawned'))
     with pytest.raises(relay_identity.DaemonRuntimeError, match='No intact managed runtime'):
         process_control.daemon_interpreter()
     assert capture_spawn_commands() == []
-    assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+    assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert 'reinstall' in capsys.readouterr().err
     assert process_control.serving_version() is None
 

@@ -614,21 +614,22 @@ def test_direct_serve_refuses_durable_intent_after_owner_exit(
 ) -> None:
     from argparse import Namespace
 
+    import daecore.cli.commands.serve as serve_command
+    import daecore.daemon.serve as daemon_serve
     from daecore import exit_codes
-    from daecore.cli.commands import daemon as daemon_commands
 
     lease = _maintenance_lease("classifier promotion")
     begin_maintenance_intent(lease=lease)
     lease.release()
     monkeypatch.setattr(
-        daemon_commands,
-        "_cmd_serve_with_lifecycle_lease",
+        daemon_serve,
+        '_serve_with_lifecycle_lease',
         lambda *_args, **_kwargs: pytest.fail(
             "durable intent must refuse direct daemon startup"
         ),
     )
 
-    rc = daemon_commands.cmd_serve(
+    rc = serve_command.cmd_serve(
         Namespace(
             host="127.0.0.1",
             port=7424,

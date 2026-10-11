@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli.commands.daemon.lifecycle import cmd_enable
+from daecore.cli.commands.lifecycle import cmd_enable
 from daecore.cli.commands.restart import cmd_restart
 from daecore.daemon import fence, retrieval_client, spawn_guard
 from daecore.daemon import process_control as control

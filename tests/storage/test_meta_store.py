@@ -61,8 +61,7 @@ class MetaStoreTests:
         the invariant against an accidental future refactor that
         unifies the two derivations.
         """
-        from daecore.cli.commands.daemon import derive_project_key
-        from daecore.security.key_material import derive_meta_key
+        from daecore.security.key_material import derive_meta_key, derive_project_key
         meta_key = derive_meta_key(self._master)
         # Project id 'meta-store' is deliberately chosen to maximize
         # collision risk in case a future refactor reused the salt.
@@ -256,7 +255,7 @@ class MetaStoreTests:
         """
         # Open + populate with the legitimate meta key.
         from daecore.assurance.events import AssuranceEventType
-        from daecore.cli.commands.daemon import derive_project_key
+        from daecore.security.key_material import derive_project_key
         from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
         from daecore.storage.meta_store import (
             META_STORE_FILENAME,

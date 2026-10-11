@@ -119,7 +119,7 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool) -> None:
 
 def cmd_remember(args) -> int:
     """Keep one durable fact from direct text or redirected standard input."""
-    from daecore.cli.common import _load_config
+    from daecore.config import load_config
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
     from daecore.memory.store import (
         MemoryStore,
@@ -160,7 +160,7 @@ def cmd_remember(args) -> int:
 
     def _write() -> RememberWriteResult:
         scope = current_process_scope()
-        store = MemoryStore(_load_config(args))
+        store = MemoryStore(load_config())
         try:
             result = store.remember(
                 content,

@@ -15,6 +15,12 @@ from pathlib import Path
 
 import pytest
 
+import daecore.cli.commands.serve as serve_command
+import daecore.config as configuration
+import daecore.daemon.serve as daemon_serve
+import daecore.daemon.services as daemon_services
+import daecore.security.key_material as key_material
+import daecore.storage.database as database
 from tests._helpers.runtime_targets import make_runtime_target
 
 
@@ -27,19 +33,68 @@ def _make_args(tmp_path: Path) -> Namespace:
     )
 
 
-def _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod):
+def _neutralise_cmd_serve_side_effects(monkeypatch, srv_mod):
     """Patch out singleton check, heartbeat, and run_http."""
-    monkeypatch.setattr(cli_daemon, '_check_singleton', lambda *_a, **_k: None)
-    monkeypatch.setattr(cli_daemon, '_start_heartbeat', lambda *_a, **_k: None)
+    monkeypatch.setattr(daemon_serve, '_check_singleton', lambda *_a, **_k: None)
+    monkeypatch.setattr(daemon_serve, '_start_heartbeat', lambda *_a, **_k: None)
     # The assurance monitor is a daemon thread that outlives cmd_serve's return
     # when run_http is stubbed, so it would keep touching this test's stale home.
     # Leaked threads then fire inside LATER tests' mock windows — the
     # test_server_guards Path.replace flake in full-suite order. Never start it.
-    monkeypatch.setattr(cli_daemon, '_start_assurance_monitor_loop', lambda *_a, **_k: None)
+    monkeypatch.setattr(daemon_services, 'start_assurance_monitor', lambda *_a, **_k: None)
     monkeypatch.setattr(srv_mod, 'run_http', lambda host, port, *, listener_failed: None)
 
 
 class CmdServeLockWiringTests:
+
+    @pytest.mark.parametrize('failure', ['watcher', 'publisher'])
+    def test_startup_failure_stops_workers_it_already_started(self, tmp_path, monkeypatch, failure):
+        from daecore.daemon import serve
+        from daecore.server import transport
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setattr(serve, '_check_singleton', lambda *_: None)
+        monkeypatch.setattr(transport, 'run_http', lambda **_: pytest.fail('startup failed'))
+        stops = []
+        workers = []
+        real_thread = threading.Thread
+        real_heartbeat = serve._start_heartbeat
+
+        def heartbeat(path, *, stop_event):
+            stops.append(stop_event)
+            return real_heartbeat(path, stop_event=stop_event)
+
+        def thread(*args, **kwargs):
+            name = kwargs.get('name')
+            failed_name = (
+                'daecore-lifecycle-watcher' if failure == 'watcher'
+                else 'daecore-pidfile-writer'
+            )
+            if name == failed_name:
+                raise RuntimeError(f'{failure} unavailable')
+            worker = real_thread(*args, **kwargs)
+            if name in {'daecore-heartbeat', 'daecore-lifecycle-watcher'}:
+                workers.append(worker)
+            return worker
+
+        monkeypatch.setattr(serve, '_start_heartbeat', heartbeat)
+        monkeypatch.setattr(threading, 'Thread', thread)
+        try:
+            with pytest.raises(RuntimeError, match=f'{failure} unavailable'):
+                serve_command.cmd_serve(_make_args(tmp_path))
+            assert len(workers) == (1 if failure == 'watcher' else 2)
+            assert len(stops) == 1 and stops[0].is_set()
+            for worker in workers:
+                worker.join(timeout=2)
+                assert not worker.is_alive()
+        finally:
+            from daecore.server.lifecycle import close_serving
+
+            for stop in stops:
+                stop.set()
+            close_serving()
+            for worker in workers:
+                worker.join(timeout=2)
 
     def test_cmd_serve_fails_closed_when_authority_cannot_load(
         self, monkeypatch, tmp_path, capsys,
@@ -47,7 +102,6 @@ class CmdServeLockWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore import exit_codes
-        from daecore.cli.commands import daemon as cli_daemon
         from daecore.inference.model import assets
         from daecore.server import transport as srv_mod
 
@@ -58,15 +112,15 @@ class CmdServeLockWiringTests:
         def invalid_config():
             raise ValueError('invalid configuration authority')
 
-        monkeypatch.setattr(cli_daemon, '_load_daemon_boot_state', invalid_config)
+        monkeypatch.setattr(configuration, 'resolve_daemon_authority', invalid_config)
         monkeypatch.setattr(
-            cli_daemon,
+            key_material,
             'bootstrap_master',
             lambda _config: pytest.fail('startup must stop before key access'),
         )
-        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
+        _neutralise_cmd_serve_side_effects(monkeypatch, srv_mod)
 
-        rc = cli_daemon.cmd_serve(_make_args(tmp_path))
+        rc = serve_command.cmd_serve(_make_args(tmp_path))
 
         assert rc == exit_codes.FAILED
         assert model_posture == ['read-only']
@@ -80,7 +134,6 @@ class CmdServeLockWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore import exit_codes
-        from daecore.cli.commands import daemon as cli_daemon
         from daecore.config import load_authority_document, write_runtime_config_stamp
         from daecore.server import transport as srv_mod
         from daecore.workspace.registry import WorkspaceEntry, register_workspace
@@ -100,13 +153,13 @@ class CmdServeLockWiringTests:
         from daecore.security.key_material import MasterKey, ProviderId
 
         monkeypatch.setattr(
-            cli_daemon,
+            key_material,
             'bootstrap_master',
             lambda **_kwargs: MasterKey(b'k' * 32, ProviderId.OS_KEYCHAIN),
         )
-        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
+        _neutralise_cmd_serve_side_effects(monkeypatch, srv_mod)
 
-        rc = cli_daemon.cmd_serve(_make_args(tmp_path))
+        rc = serve_command.cmd_serve(_make_args(tmp_path))
 
         assert rc == exit_codes.FAILED
         rendered = capsys.readouterr().err
@@ -118,7 +171,6 @@ class CmdServeLockWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore import daemon_lock as _lock_mod
-        from daecore.cli.commands import daemon as cli_daemon
         from daecore.server import transport as srv_mod
 
         acquired_paths: list[Path] = []
@@ -129,9 +181,9 @@ class CmdServeLockWiringTests:
             yield None
 
         monkeypatch.setattr(_lock_mod, 'acquire_exclusive', tracking_acquire)
-        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
+        _neutralise_cmd_serve_side_effects(monkeypatch, srv_mod)
 
-        rc = cli_daemon.cmd_serve(_make_args(tmp_path))
+        rc = serve_command.cmd_serve(_make_args(tmp_path))
 
         assert rc is None, f"expected normal exit, got rc={rc}"
         assert len(acquired_paths) == 1, (
@@ -149,7 +201,6 @@ class CmdServeLockWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore import daemon_lock as _lock_mod
-        from daecore.cli.commands import daemon as cli_daemon
         from daecore.server import transport as srv_mod
 
         @contextlib.contextmanager
@@ -158,9 +209,9 @@ class CmdServeLockWiringTests:
             yield  # pragma: no cover
 
         monkeypatch.setattr(_lock_mod, 'acquire_exclusive', held_acquire)
-        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
+        _neutralise_cmd_serve_side_effects(monkeypatch, srv_mod)
 
-        rc = cli_daemon.cmd_serve(_make_args(tmp_path))
+        rc = serve_command.cmd_serve(_make_args(tmp_path))
 
         # Exit code 0 — same singleton-hit semantics as _check_singleton's
         # pidfile-confirmed daemon path, so the launcher's wait-for-pidfile
@@ -177,13 +228,11 @@ class CmdServeLockWiringTests:
         """The installation home is guarded before stores can open."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        from daecore.cli.commands import daemon as cli_daemon
         from daecore.server import transport as srv_mod
-        from daecore.storage import database
 
         config = types.SimpleNamespace(memory_root=tmp_path / 'memory', daemon=types.SimpleNamespace(keep_running=False))
         monkeypatch.setattr(
-            cli_daemon, '_load_daemon_boot_state', lambda: (config, None),
+            configuration, 'resolve_daemon_authority', lambda: (config, None),
         )
         guarded: list[Path] = []
 
@@ -194,16 +243,16 @@ class CmdServeLockWiringTests:
             )
 
         monkeypatch.setattr(database, 'ensure_active_store_fs', guard)
-        monkeypatch.setattr(cli_daemon, 'read_virtualization_ack', lambda: None)
+        monkeypatch.setattr(database, 'read_virtualization_ack', lambda: None)
         monkeypatch.setattr(
-            cli_daemon,
+            key_material,
             'bootstrap_master',
             lambda _config: pytest.fail('key bootstrap must run after filesystem guards'),
         )
-        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
+        _neutralise_cmd_serve_side_effects(monkeypatch, srv_mod)
 
         with pytest.raises(SystemExit) as exc_info:
-            cli_daemon.cmd_serve(_make_args(tmp_path))
+            serve_command.cmd_serve(_make_args(tmp_path))
 
         assert exc_info.value.code == 2
         assert guarded == [tmp_path]
@@ -220,12 +269,11 @@ class LockContractIntegrationTests:
     """
 
     def test_lost_listener_defers_exit_until_an_admitted_request_finishes(self, monkeypatch, tmp_path):
-        from daecore.cli.commands import daemon as cli_daemon
         from daecore.daemon import drain
         from daecore.server import transport as srv_mod
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
+        _neutralise_cmd_serve_side_effects(monkeypatch, srv_mod)
         controller = drain.DrainController(force_close_timeout_sec=.01)
         monkeypatch.setattr(drain, 'get_controller', lambda: controller)
         deferred, exited = threading.Event(), threading.Event()
@@ -257,7 +305,7 @@ class LockContractIntegrationTests:
         monkeypatch.setattr('os._exit', exit_process)
         monkeypatch.setattr(srv_mod, 'run_http', lose_listener)
 
-        assert cli_daemon.cmd_serve(_make_args(tmp_path)) is None
+        assert serve_command.cmd_serve(_make_args(tmp_path)) is None
         assert exit_codes == [0]
         assert controller.state is drain.DrainState.DRAINED
 
@@ -278,7 +326,6 @@ class LockContractIntegrationTests:
         fake_target = make_runtime_target(tmp_path, 'daecore-test')
         (tmp_path / 'runtime' / 'current').write_text(str(fake_target) + '\n')
 
-        from daecore.cli.commands import daemon as cli_daemon
         from daecore.daemon import runtime
         from daecore.server import transport as srv_mod
 
@@ -291,11 +338,11 @@ class LockContractIntegrationTests:
             # Main thread releases this once it has observed state.
             release_signal.wait(timeout=5.0)
 
-        monkeypatch.setattr(cli_daemon, '_check_singleton', lambda *_a, **_k: None)
-        monkeypatch.setattr(cli_daemon, '_start_heartbeat', lambda *_a, **_k: None)
+        monkeypatch.setattr(daemon_serve, '_check_singleton', lambda *_a, **_k: None)
+        monkeypatch.setattr(daemon_serve, '_start_heartbeat', lambda *_a, **_k: None)
         # See _neutralise_cmd_serve_side_effects: the assurance monitor thread
         # must never start, or it leaks past this test into later mock windows.
-        monkeypatch.setattr(cli_daemon, '_start_assurance_monitor_loop', lambda *_a, **_k: None)
+        monkeypatch.setattr(daemon_services, 'start_assurance_monitor', lambda *_a, **_k: None)
         monkeypatch.setattr(srv_mod, 'run_http', blocking_run_http)
         # IMPORTANT: do NOT monkeypatch acquire_exclusive — the real OS-level
         # lock is what runtime.health() probes. A regression that wraps with
@@ -304,7 +351,7 @@ class LockContractIntegrationTests:
         result_box: list = []
 
         def runner():
-            result_box.append(cli_daemon.cmd_serve(_make_args(tmp_path)))
+            result_box.append(serve_command.cmd_serve(_make_args(tmp_path)))
 
         t = threading.Thread(target=runner, daemon=True)
         t.start()
@@ -340,12 +387,12 @@ class LockContractIntegrationTests:
         """
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        from daecore.cli.commands import daemon as cli_daemon
+        import daecore.cli.commands.serve as serve_command
         from daecore.daemon_lock import acquire_exclusive
         from daecore.paths import home
         from daecore.server import transport as srv_mod
 
-        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
+        _neutralise_cmd_serve_side_effects(monkeypatch, srv_mod)
         # Force the non-localhost SystemExit branch by passing a non-loopback host.
         args = Namespace(
             host='0.0.0.0',
@@ -355,7 +402,7 @@ class LockContractIntegrationTests:
         )
 
         with pytest.raises(SystemExit) as exc:
-            cli_daemon.cmd_serve(args)
+            serve_command.cmd_serve(args)
         assert exc.value.code == 2
 
         # Lock must be released — re-acquire immediately in the same process.

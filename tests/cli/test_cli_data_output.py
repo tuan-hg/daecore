@@ -44,7 +44,7 @@ def _cross_process_publish_worker(destination, payload, start, collision, result
     start.wait(timeout=10)
     try:
         worker_data.write_text_atomic(destination, payload)
-    except BaseException as exc:  # noqa: BLE001 untriaged - process result must preserve failure type
+    except BaseException as exc:  # noqa: BLE001 - process result must preserve failure type
         results.put(("error", type(exc).__name__, str(exc)))
     else:
         results.put(("ok", payload[0], len(payload)))
@@ -56,7 +56,7 @@ def _cross_process_exclusive_worker(destination, payload, start, results):
     start.wait(timeout=10)
     try:
         worker_data.write_text_atomic(destination, payload, overwrite=False)
-    except BaseException as exc:  # noqa: BLE001 untriaged - process result must preserve failure type
+    except BaseException as exc:  # noqa: BLE001 - process result must preserve failure type
         results.put(("error", type(exc).__name__, str(exc)))
     else:
         results.put(("ok", payload[0], len(payload)))

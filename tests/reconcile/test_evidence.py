@@ -5,12 +5,10 @@ the classifier split-brain rule, subject eligibility, and the read-only
 store probe contract."""
 from __future__ import annotations
 
-from argparse import Namespace
-
 import pytest
 
 from daecore import reconcile as rc
-from daecore.cli.common import _load_config
+from daecore.config import load_config
 from daecore.reconcile import plan_reconciliations
 
 _EMPTY_INDEX_FINGERPRINTS = dict.fromkeys((
@@ -27,7 +25,7 @@ def _isolate_home(tmp_path, monkeypatch):
 
 # --- stored fingerprints: real I/O against an isolated index + store ---------
 
-def _fp_args(tmp_path, monkeypatch):
+def _prepare_home(tmp_path, monkeypatch):
     from tests._authority_fixtures import write_authority
 
     home = tmp_path / 'home'
@@ -52,7 +50,6 @@ def _fp_args(tmp_path, monkeypatch):
     monkeypatch.setattr(keystore, 'resolve_master', lambda *_a, **_k: pinned)
     monkeypatch.setattr(keystore, 'bootstrap_master', lambda *_a, **_k: pinned)
     index_key.clear_index_key_cache()
-    return Namespace()
 
 
 def _seed_store_meta(config, key, value):
@@ -93,8 +90,8 @@ def _seed_store_record(config):
 
 
 def test_stored_fingerprints_no_index_yields_none_fingerprints(tmp_path, monkeypatch):
-    args = _fp_args(tmp_path, monkeypatch)
-    fp = rc.stored_fingerprints_for(_load_config(args))
+    _prepare_home(tmp_path, monkeypatch)
+    fp = rc.stored_fingerprints_for(load_config())
     assert fp == _EMPTY_INDEX_FINGERPRINTS
     assert not (tmp_path / 'mem').exists()
     assert not (tmp_path / 'index.db').exists()
@@ -108,7 +105,7 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
     from daecore import paths
     from daecore.storage.database import StoreFsUnsafeError
 
-    args = _fp_args(tmp_path, monkeypatch)
+    _prepare_home(tmp_path, monkeypatch)
     monkeypatch.setattr(paths, 'store_presence', lambda _config: ('present', None))
     opens = []
 
@@ -118,7 +115,7 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
 
     monkeypatch.setattr(memory_store, 'MemoryStore', refuse)
 
-    fingerprints = rc.stored_fingerprints_for(_load_config(args))
+    fingerprints = rc.stored_fingerprints_for(load_config())
 
     assert fingerprints == _EMPTY_INDEX_FINGERPRINTS
     assert opens == [True]
@@ -127,8 +124,8 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
 def test_old_index_plans_its_schema_rebuild_before_current_population_queries(tmp_path, monkeypatch):
     from daecore.storage.index import chunk_projection, connections, metadata, schema
 
-    args = _fp_args(tmp_path, monkeypatch)
-    config = _load_config(args)
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
     conn = connections.open_db(config.index_path)
     try:
         chunk_projection.init_schema(conn)
@@ -143,8 +140,8 @@ def test_old_index_plans_its_schema_rebuild_before_current_population_queries(tm
 
 def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeypatch):
     from daecore.storage.index import chunk_projection, connections, metadata, schema
-    args = _fp_args(tmp_path, monkeypatch)
-    config = _load_config(args)
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
     conn = connections.open_db(config.index_path)
     try:
         chunk_projection.init_schema(conn)
@@ -156,7 +153,7 @@ def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeyp
         conn.close()
     _seed_store_meta(config, 'classifier_version', 'clf-v1')
 
-    fp = rc.stored_fingerprints_for(_load_config(args))
+    fp = rc.stored_fingerprints_for(load_config())
     assert fp == {
         **_EMPTY_INDEX_FINGERPRINTS,
         'schema_version': str(schema.SCHEMA_VERSION),
@@ -170,8 +167,8 @@ def test_stored_fingerprints_split_brain_forces_mismatch(tmp_path, monkeypatch):
     between the two anchor writes) -- must read as a mismatch, never as
     "current", so the classifier rule re-fires and both sides converge."""
     from daecore.storage.index import chunk_projection, connections, metadata
-    args = _fp_args(tmp_path, monkeypatch)
-    config = _load_config(args)
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
     conn = connections.open_db(config.index_path)
     try:
         chunk_projection.init_schema(conn)
@@ -181,7 +178,7 @@ def test_stored_fingerprints_split_brain_forces_mismatch(tmp_path, monkeypatch):
         conn.close()
     _seed_store_meta(config, 'classifier_version', 'clf-v0')
 
-    fp = rc.stored_fingerprints_for(_load_config(args))
+    fp = rc.stored_fingerprints_for(load_config())
     assert fp['classifier_version'] is None
 
 
@@ -194,12 +191,12 @@ def test_stored_fingerprints_no_index_trusts_store_classifier_anchor(tmp_path, m
     Once a reclassify has written the store anchor, the fingerprint must read
     THAT value (not None), so a no-change update plans zero classifier
     reconciles."""
-    args = _fp_args(tmp_path, monkeypatch)
-    config = _load_config(args)
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
     assert not config.index_path.exists()  # memory-only: no corpus index
     _seed_store_meta(config, 'classifier_version', 'clf-v1')
 
-    fp = rc.stored_fingerprints_for(_load_config(args))
+    fp = rc.stored_fingerprints_for(load_config())
     # Trusts the store anchor rather than collapsing to None (the pre-fix bug).
     assert fp['classifier_version'] == 'clf-v1'
     # schema/embedder stay None (no index to read them from) -- those self-heal
@@ -215,15 +212,15 @@ def test_eligible_rules_empty_home_plans_nothing(tmp_path, monkeypatch):
     """A never-installed home (no index, no store) is eligible for NO rules:
     there is nothing to converge, so a fresh system must not read as drifted
     (the pre-fix behavior planned refresh + reclassify on an empty home)."""
-    args = _fp_args(tmp_path, monkeypatch)
-    config = _load_config(args)
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
     assert rc.eligible_rules(config) == ()
 
 
 def test_eligible_rules_index_only_excludes_classifier(tmp_path, monkeypatch):
     from daecore.storage.index import chunk_projection, connections
-    args = _fp_args(tmp_path, monkeypatch)
-    config = _load_config(args)
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
     conn = connections.open_db(config.index_path)
     try:
         chunk_projection.init_schema(conn)
@@ -235,8 +232,8 @@ def test_eligible_rules_index_only_excludes_classifier(tmp_path, monkeypatch):
 
 
 def test_eligible_rules_store_only_excludes_index_rules(tmp_path, monkeypatch):
-    args = _fp_args(tmp_path, monkeypatch)
-    config = _load_config(args)
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
     _seed_store_record(config)
     _seed_store_meta(config, 'classifier_version', 'clf-v1')
     names = [r.name for r in rc.eligible_rules(config)]
@@ -249,8 +246,8 @@ def test_eligible_rules_empty_store_excludes_classifier(tmp_path, monkeypatch):
     A database file with zero records has nothing to restamp, so its missing
     classifier anchor is not operator migration work.
     """
-    args = _fp_args(tmp_path, monkeypatch)
-    config = _load_config(args)
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
     _seed_store_meta(config, 'some_other_key', 'present')
 
     assert rc.eligible_rules(config) == ()
@@ -260,8 +257,8 @@ def test_eligible_rules_split_brain_failsafe_still_fires(tmp_path, monkeypatch):
     """Eligibility must not weaken the None-anchor fail-safe: when the subject
     EXISTS but its anchor is missing/mismatched, the rule still plans."""
     from daecore.storage.index import chunk_projection, connections
-    args = _fp_args(tmp_path, monkeypatch)
-    config = _load_config(args)
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
     conn = connections.open_db(config.index_path)
     try:
         chunk_projection.init_schema(conn)
@@ -269,7 +266,7 @@ def test_eligible_rules_split_brain_failsafe_still_fires(tmp_path, monkeypatch):
     finally:
         conn.close()
     rules = rc.eligible_rules(config)
-    stored = rc.stored_fingerprints_for(_load_config(args))
+    stored = rc.stored_fingerprints_for(load_config())
     package = rc.package_fingerprints(rules)
     plan = plan_reconciliations(stored, package, rules=rules)
     # init_schema stamps schema_version (matches the package), but the
@@ -322,8 +319,8 @@ def test_path_probes_never_open_the_store(tmp_path, monkeypatch):
     """The CLI drift pass and the convergence short-circuit run on every boot,
     so they may ask what exists on disk but must not unseal the store to do it.
     """
-    args = _fp_args(tmp_path, monkeypatch)
-    config = _load_config(args)
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
     _seed_store_meta(config, 'some_other_key', 'present')
 
     from daecore.memory import store as store_module

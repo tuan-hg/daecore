@@ -36,8 +36,8 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     the background — a successful run means verified, servable bytes on
     disk, never a warm daemon.
     """
-    import daecore.cli.commands.retrieval as _pkg
     from daecore import term
+    from daecore.config import load_config
     from daecore.inference.model_preparation import (
         PREPARE_DEGRADED,
         PREPARE_FAILED,
@@ -46,7 +46,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     from daecore.inference.model_progress import model_preparation_observer
     from daecore.storage.index import model_policy
 
-    config = config_override if config_override is not None else _pkg._load_config(args)
+    config = config_override if config_override is not None else load_config()
     embedder = config.embedder_model
     reranker = config.reranker_model
     # The same release-identity check `make_embedder` / `make_reranker`

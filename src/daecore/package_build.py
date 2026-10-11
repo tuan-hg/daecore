@@ -68,6 +68,37 @@ def digest_inputs(files: list[Path], *, root: Path, seed: bytes = b'') -> str:
     return digest.hexdigest()
 
 
+def source_tree_hash(install_spec: str) -> str | None:
+    """Stable content hash of a LOCAL source tree, or None for a published spec.
+
+    Fingerprints EVERY file the wheel ships from ``src/`` — not just ``*.py``.
+    The Hatch wheel sets ``packages = ["src/daecore"]``, so it carries package
+    data (setup templates, ``canonical_source_paths.json``, admission model
+    data, ...) alongside the modules. Hashing only ``*.py`` would let a
+    template- or asset-only fix share a fingerprint with the
+    installed build, so the no-op fast path would wrongly skip shipping it. Build
+    noise (``__pycache__``/``*.pyc``/``.DS_Store``) is excluded so the hash is
+    deterministic. Native source and package metadata inputs are included; the
+    native compiler's target directory is not. Each file's repo-relative path
+    is hashed too, so a rename alone changes it.
+
+    A published install carries no inspectable tree → None → never short-circuits.
+    """
+    if not os.path.isdir(install_spec):
+        return None
+    root = Path(install_spec)
+    src = root / 'src'
+    if not src.is_dir():
+        return None
+    native = root / 'native'
+    files = [*build_inputs(src), *build_inputs(native, output=native / 'target')]
+    files.extend(
+        root / name for name in ('pyproject.toml', 'README.md', 'LICENSE', 'NOTICE')
+        if (root / name).is_file()
+    )
+    return digest_inputs(files, root=root)
+
+
 @dataclass(frozen=True)
 class CompiledCore:
     """The compiled core an update installs.

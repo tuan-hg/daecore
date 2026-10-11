@@ -4,9 +4,9 @@ from __future__ import annotations
 import json
 from argparse import Namespace
 
+import daecore.cli.commands.doctor as doctor_command
 from daecore import exit_codes
 from daecore.assurance.contracts import AssuranceArea
-from daecore.cli.commands import daemon as daemon_commands
 from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
 from daecore.doctor.standard.engine import assemble_standard_result
 
@@ -40,11 +40,11 @@ def _result(*, verdict: DoctorVerdict = DoctorVerdict.PASS):
 
 def test_doctor_json_emits_schema_four_without_legacy_ok(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
-        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
+        'daecore.cli.commands.doctor.run_standard_doctor',
         lambda **_kwargs: _result(),
     )
 
-    code = daemon_commands.cmd_doctor(_args())
+    code = doctor_command.cmd_doctor(_args())
     payload = json.loads(capsys.readouterr().out)
 
     assert code == exit_codes.OK
@@ -58,11 +58,11 @@ def test_doctor_json_emits_schema_four_without_legacy_ok(monkeypatch, capsys) ->
 
 def test_failed_health_is_a_complete_report_with_nonzero_exit(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
-        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
+        'daecore.cli.commands.doctor.run_standard_doctor',
         lambda **_kwargs: _result(verdict=DoctorVerdict.FAILED),
     )
 
-    code = daemon_commands.cmd_doctor(_args())
+    code = doctor_command.cmd_doctor(_args())
     payload = json.loads(capsys.readouterr().out)
 
     assert code == exit_codes.FAILED
@@ -72,11 +72,11 @@ def test_failed_health_is_a_complete_report_with_nonzero_exit(monkeypatch, capsy
 
 def test_attention_only_keeps_the_public_exit_zero(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
-        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
+        'daecore.cli.commands.doctor.run_standard_doctor',
         lambda **_kwargs: _result(verdict=DoctorVerdict.ATTENTION),
     )
 
-    code = daemon_commands.cmd_doctor(_args(json=False))
+    code = doctor_command.cmd_doctor(_args(json=False))
 
     assert code == exit_codes.OK
     rendered = capsys.readouterr().out
@@ -105,11 +105,11 @@ def test_stale_evidence_is_explained_as_old_proof_not_a_detected_fault(
         checks, completed=True, evidence_persisted=True, duration_ms=17,
     )
     monkeypatch.setattr(
-        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
+        'daecore.cli.commands.doctor.run_standard_doctor',
         lambda **_kwargs: result,
     )
 
-    code = daemon_commands.cmd_doctor(_args(json=False))
+    code = doctor_command.cmd_doctor(_args(json=False))
     rendered = capsys.readouterr().out
 
     assert code == exit_codes.FAILED
@@ -120,7 +120,7 @@ def test_stale_evidence_is_explained_as_old_proof_not_a_detected_fault(
     assert "1 component could not be proven current" in rendered
     assert "1 component failed" not in rendered
 
-    code = daemon_commands.cmd_doctor(_args(json=False, verbose=True))
+    code = doctor_command.cmd_doctor(_args(json=False, verbose=True))
     detailed = capsys.readouterr().out
     assert code == exit_codes.FAILED
     assert "does not mean this component is broken" in detailed
@@ -147,11 +147,11 @@ def test_a_disabled_installation_is_named_and_keeps_the_public_exit_zero(
         checks, completed=True, evidence_persisted=True, duration_ms=17,
     )
     monkeypatch.setattr(
-        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
+        'daecore.cli.commands.doctor.run_standard_doctor',
         lambda **_kwargs: result,
     )
 
-    code = daemon_commands.cmd_doctor(_args(json=False))
+    code = doctor_command.cmd_doctor(_args(json=False))
     rendered = capsys.readouterr().out
 
     assert code == exit_codes.OK
@@ -161,10 +161,10 @@ def test_a_disabled_installation_is_named_and_keeps_the_public_exit_zero(
     assert "does not mean this component is broken" in rendered
 
     monkeypatch.setattr(
-        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
+        'daecore.cli.commands.doctor.run_standard_doctor',
         lambda **_kwargs: result,
     )
-    code = daemon_commands.cmd_doctor(_args())
+    code = doctor_command.cmd_doctor(_args())
     payload = json.loads(capsys.readouterr().out)
     assert code == exit_codes.OK
     assert payload["verdict"] == "not_applicable"
@@ -201,11 +201,11 @@ def test_a_paused_check_inside_a_proven_component_stays_visible(
         checks, completed=True, evidence_persisted=True, duration_ms=17,
     )
     monkeypatch.setattr(
-        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
+        'daecore.cli.commands.doctor.run_standard_doctor',
         lambda **_kwargs: result,
     )
 
-    code = daemon_commands.cmd_doctor(_args(json=False))
+    code = doctor_command.cmd_doctor(_args(json=False))
     rendered = capsys.readouterr().out
 
     assert code == exit_codes.OK
@@ -214,10 +214,10 @@ def test_a_paused_check_inside_a_proven_component_stays_visible(
     assert "1 component paused while Daecore is disabled" in rendered
 
     monkeypatch.setattr(
-        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
+        'daecore.cli.commands.doctor.run_standard_doctor',
         lambda **_kwargs: result,
     )
-    code = daemon_commands.cmd_doctor(_args())
+    code = doctor_command.cmd_doctor(_args())
     payload = json.loads(capsys.readouterr().out)
     assert code == exit_codes.OK
     assert payload["verdict"] == "not_applicable"

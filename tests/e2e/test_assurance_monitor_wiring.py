@@ -12,7 +12,7 @@ def test_daemon_monitor_persists_provider_truth_to_encrypted_authority(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.cli.commands.daemon import _start_assurance_monitor_loop
+    from daecore.daemon.services import start_assurance_monitor as _start_assurance_monitor_loop
     from daecore.storage.meta_store import open_meta_store
 
     master_key = b"d" * 32

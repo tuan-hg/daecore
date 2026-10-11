@@ -26,7 +26,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -470,6 +470,78 @@ class InstallOutcome:
     reused_existing: bool = False
 
 
+def _path_present(path: Path) -> bool:
+    """Include dangling links, and never treat an unreadable path as absent."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _staging_identity(path: Path) -> Path:
+    """Resolve an existing prefix strictly, retaining only proven missing suffixes."""
+    missing = []
+    while not _path_present(path):
+        if path.parent == path:
+            raise FileNotFoundError(path)
+        missing.append(path.name)
+        path = path.parent
+    return path.resolve(strict=True).joinpath(*reversed(missing))
+
+
+def _staging_current(runtime_root: Path) -> Path | None:
+    from daecore.daemon import runtime
+
+    current = runtime.pointer_target(runtime_root)
+    if current is None and _path_present(runtime_root / 'current'):
+        raise OSError('current pointer cannot be read; runtime staging stopped')
+    return _staging_identity(current) if current is not None else None
+
+
+def resolve_candidate_target(
+    runtime_root: Path,
+    target_version: str,
+    *,
+    current_runtime: Path | None,
+    protected: Iterable[Path],
+) -> tuple[str, list[tuple[str, str, str]]]:
+    """Reclaim an abandoned build, or choose a free, unprotected sibling.
+
+    Resolve every protected identity before deleting anything. Missing active
+    and pending targets still own their names. An unreadable identity stops
+    staging because a spelling difference does not prove distinct storage.
+    """
+    reserved = {_staging_identity(path) for path in protected}
+    if current_runtime is not None:
+        reserved.add(_staging_identity(current_runtime))
+    current = _staging_current(runtime_root)
+    if current is not None:
+        reserved.add(current)
+    notes: list[tuple[str, str, str]] = []
+    target_dir = runtime_root / f'daecore-{target_version}'
+    if _staging_identity(target_dir) not in reserved:
+        if not _path_present(target_dir):
+            return target_version, notes
+        if remove_runtime_tree(target_dir):
+            notes.append((
+                'info', 'runtime staging',
+                f'removed the abandoned candidate {target_dir.name}',
+            ))
+            return target_version, notes
+        notes.append((
+            'warn', 'runtime staging',
+            f'{target_dir.name} could not be removed; staging beside it',
+        ))
+    ordinal = 1
+    while True:
+        version = f'{target_version}.r{ordinal}'
+        candidate = runtime_root / f'daecore-{version}'
+        if _staging_identity(candidate) not in reserved and not _path_present(candidate):
+            return version, notes
+        ordinal += 1
+
+
 @measure_update_phases('candidate_build')
 def install_side_by_side(
     *,
@@ -509,17 +581,20 @@ def install_side_by_side(
     is removed and rebuilt. ``validate`` runs for both fresh and reused
     candidates; a validation failure removes only a freshly built dir.
     """
-    from daecore.daemon import runtime as _runtime
-
     root = runtime_root if runtime_root is not None else default_runtime_root()
     target_dir = root / f'daecore-{target_version}'
-    current_now = _runtime.pointer_target(root)
+    try:
+        current_now = _staging_current(root)
+        is_current = current_now is not None and current_now == _staging_identity(target_dir)
+        present = _path_present(target_dir)
+    except (OSError, RuntimeError) as exc:
+        return InstallOutcome(status='error', detail=f'runtime staging stopped: {exc}')
 
-    if target_dir.exists() and _runtime_is_complete(target_dir):
+    if present and _runtime_is_complete(target_dir):
         validation_error = _validation_error(target_dir, validate)
         if validation_error is not None:
             return validation_error
-        if current_now is not None and _same_path(current_now, target_dir):
+        if is_current:
             return InstallOutcome(
                 status='noop',
                 target_dir=target_dir,
@@ -532,9 +607,15 @@ def install_side_by_side(
             reused_existing=True,
         )
 
-    # Absent, or an INCOMPLETE dir from an interrupted install: (re)build.
-    if target_dir.exists():
-        remove_runtime_tree(target_dir)
+    if is_current:
+        return InstallOutcome(
+            status='error', detail=f'cannot rebuild an incomplete active runtime: {target_dir}',
+        )
+    # A partial abandoned candidate is reusable only after complete removal.
+    if present and not remove_runtime_tree(target_dir):
+        return InstallOutcome(
+            status='error', detail=f'incomplete candidate could not be removed: {target_dir}',
+        )
     root.mkdir(parents=True, exist_ok=True)
 
     create_fn = create_venv if create_venv is not None else _default_create_venv
@@ -715,15 +796,6 @@ def _runtime_is_complete(venv_dir: Path) -> bool:
     return (scripts / f'daecore{suffix}').exists() and (scripts / f'python{suffix}').exists()
 
 
-def _same_path(a: Path, b: Path) -> bool:
-    """Path equality tolerant of symlinks / case / redundant separators —
-    resolve both, falling back to a literal compare if resolution fails."""
-    try:
-        return a.resolve() == b.resolve()
-    except OSError:
-        return a == b
-
-
 def update_in_progress() -> bool:
     """Whether a live explicit updater currently owns ``update.lock``."""
     from daecore.paths import home
@@ -782,10 +854,17 @@ def remove_runtime_tree(path: Path) -> bool:
     that fails on a long path otherwise leaves exactly those files behind as
     residue that the next attempt trips over.
     """
-    if not path.exists():
-        return True
     import shutil as _shutil
     import stat as _stat
+
+    try:
+        if not _path_present(path):
+            return True
+        if path.is_symlink():
+            path.unlink()
+            return not _path_present(path)
+    except OSError:
+        return False
 
     def _writable_retry(func, failed, _exc):
         try:
@@ -798,18 +877,29 @@ def remove_runtime_tree(path: Path) -> bool:
         _shutil.rmtree(path, onexc=_writable_retry)
     except OSError:
         pass
-    if not path.exists():
-        return True
+    try:
+        if not _path_present(path):
+            return True
+    except OSError:
+        return False
     if os.name == 'nt' and not str(path).startswith('\\\\?\\'):
         extended = Path('\\\\?\\' + os.path.abspath(str(path)))
         try:
             _shutil.rmtree(extended, onexc=_writable_retry)
         except OSError:
             pass
-    return not path.exists()
+    try:
+        return not _path_present(path)
+    except OSError:
+        return False
 
 
 __all__ = [
+    'ConfigUnavailableError',
+    'ServedEmbeddingIdentity',
+    'embedding_transition_required',
+    'index_embedding_identity',
+    'profile_record_needs_rewrite',
     'CHANGELOG_URL',
     'DEFAULT_POLL_INTERVAL_SEC',
     'InstallOutcome',
@@ -826,9 +916,145 @@ __all__ = [
     'poll_pypi_latest',
     'refresh_release_notice',
     'remove_runtime_tree',
+    'resolve_candidate_target',
     'start_release_notice_refresh',
     'update_in_progress',
     'validate_runtime_candidate',
     'validate_runtime_state_compatibility',
     'version_is_newer',
 ]
+
+
+class ConfigUnavailableError(RuntimeError):
+    """Configuration could not load — a hard stop, not compat uncertainty.
+
+    Candidate convergence needs this same configuration. An unreadable index
+    can require a fenced rebuild, but invalid configuration must be repaired
+    before the updater can plan that work.
+    """
+
+
+@dataclass(frozen=True)
+class ServedEmbeddingIdentity:
+    contract: str
+    corpus_provider: str
+    corpus_realization: str
+    query_realization: str
+    generation: int | None
+
+
+_UNREADABLE_EMBEDDING_IDENTITY = ServedEmbeddingIdentity(
+    contract='unreadable',
+    corpus_provider='unreadable',
+    corpus_realization='unreadable',
+    query_realization='unreadable',
+    generation=None,
+)
+
+
+def embedding_transition_required(
+    served: ServedEmbeddingIdentity | None,
+    target_profile,
+) -> bool:
+    """Whether activating ``target_profile`` first owes new corpus vectors."""
+    if served is None:
+        return False
+    from daecore.inference.profile import ModelRole
+
+    target_corpus = target_profile.placement(ModelRole.CORPUS_EMBEDDING)
+    target_query = target_profile.placement(ModelRole.QUERY_EMBEDDING)
+    return (
+        served.generation is None
+        or served.contract != target_profile.embedding_compatibility.contract_id
+        or served.corpus_provider != target_corpus.provider
+        or served.corpus_realization != target_corpus.realization
+        or served.query_realization != target_query.realization
+    )
+
+
+def _runtime_targets_match(recorded: object, current: Path | None) -> bool:
+    if recorded is None or current is None:
+        return recorded is None and current is None
+    try:
+        return Path(str(recorded)).resolve() == Path(current).resolve()
+    except OSError:
+        return False
+
+
+def profile_record_needs_rewrite(
+    record,
+    *,
+    target_profile,
+    requested_mode: str,
+    requested_source: str,
+    current_runtime: Path | None,
+    runtime_version: str,
+    runtime_distribution: str,
+    profile_suspect: bool,
+) -> bool:
+    """Whether verified runtime reality differs from the persisted authority."""
+    if record is None:
+        return True
+    runtime = record.active_runtime
+    return bool(
+        record.active_profile != target_profile.profile_id
+        or record.requested_mode != requested_mode
+        or record.requested_source != requested_source
+        or runtime.get('onnx_runtime_version') != runtime_version
+        or runtime.get('distribution') != runtime_distribution
+        or not _runtime_targets_match(runtime.get('runtime_target'), current_runtime)
+        or record.verification.get('result') != 'pass'
+        or record.acceleration_unfinished is not None
+        or profile_suspect
+    )
+
+
+def index_embedding_identity() -> ServedEmbeddingIdentity | None:
+    """The complete execution identity of the served index.
+
+    ``None`` means no index exists. A present generation must carry every
+    execution field; missing or unreadable metadata returns one explicit
+    unreadable identity so the caller requires candidate-owned convergence.
+    This never treats incomplete stamps as a compatible no-op.
+    """
+    from daecore.config import load_config
+
+    try:
+        config = load_config()
+    except Exception as exc:  # noqa: BLE001 - the caller names the fault
+        raise ConfigUnavailableError(
+            f'{type(exc).__name__}: {exc}'
+        ) from exc
+    try:
+        from daecore.storage.index import connections, metadata
+        from daecore.storage.index.generations import index_exists
+
+        if not index_exists(config.index_path):
+            return None
+        from daecore.storage.index.pointer import read_pointer
+
+        pointer = read_pointer(config.index_path)
+        conn = connections.open_db_readonly(config.index_path, allow_wal=True)
+        try:
+            values = {
+                key: metadata.get_meta(conn, key)
+                for key in (
+                    'embed_compat_contract',
+                    'corpus_embed_provider',
+                    'corpus_embed_realization',
+                    'query_embed_realization',
+                )
+            }
+        finally:
+            conn.close()
+        if any(value is None for value in values.values()):
+            return _UNREADABLE_EMBEDDING_IDENTITY
+        return ServedEmbeddingIdentity(
+            contract=str(values['embed_compat_contract']),
+            corpus_provider=str(values['corpus_embed_provider']),
+            corpus_realization=str(values['corpus_embed_realization']),
+            query_realization=str(values['query_embed_realization']),
+            generation=pointer.generation if pointer is not None else None,
+        )
+    except Exception:  # noqa: BLE001 - uncertainty must not skip the gate
+        return _UNREADABLE_EMBEDDING_IDENTITY

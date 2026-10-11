@@ -40,7 +40,7 @@ def test_forget_exact_phrase_is_collected_by_term_prompt(monkeypatch):
         confirmation_phrase=phrase,
     )
     calls: list[tuple[str, str]] = []
-    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(forget_commands, 'load_config', lambda: SimpleNamespace())
     monkeypatch.setattr(forget_commands, 'plan_forget', lambda *_a, **_k: plan)
     monkeypatch.setattr(
         forget_commands.term,
@@ -66,7 +66,7 @@ def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
         confirmation_phrase=phrase,
     )
     scheduled: list[object] = []
-    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(forget_commands, 'load_config', lambda: SimpleNamespace())
     monkeypatch.setattr(forget_commands, 'plan_forget', lambda *_a, **_k: plan)
     monkeypatch.setattr(
         forget_commands,

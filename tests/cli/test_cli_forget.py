@@ -51,7 +51,7 @@ def cli(monkeypatch, tmp_path):
         repo_root=tmp_path / 'project',
         memory_root=tmp_path / 'daecore_home' / 'memory',
     )
-    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: config)
+    monkeypatch.setattr(forget_commands, 'load_config', lambda: config)
     store = MemoryStore(config)
     return SimpleNamespace(config=config, store=store)
 

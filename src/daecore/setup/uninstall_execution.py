@@ -1,6 +1,6 @@
 """Apply approved uninstall intent and verify committed recovery quietly.
 
-The caller owns approval and transaction leases. This executor owns mutation
+The caller owns approval. This executor owns transaction leases, mutation
 ordering, frozen preimages, and the data-before-keys destruction boundary.
 """
 from __future__ import annotations
@@ -41,6 +41,7 @@ class UninstallNotice:
 class UninstallResult:
     success: bool
     detail: str
+    refusal: dict | None = None
 
 
 def execute_uninstall(
@@ -655,3 +656,246 @@ def recover_committed_uninstall(record, checkpoint):
     if residual:
         return 1, 'uninstall postcondition failed: non-bundle home residue remains'
     return 0, 'uninstalled bundle postconditions verified'
+
+
+def run_approved_uninstall(
+    apply_plan: ApprovedUninstallPlan,
+    transaction_intent: dict,
+    *,
+    home_safety,
+    bundle_proof=None,
+    on_notice: Callable[[UninstallNotice], None] | None = None,
+) -> UninstallResult:
+    """Own exclusion, revalidation, durable commitment and final verification.
+
+    Approval belongs to the caller. All leases live outside the removable home
+    and remain held through execution's final notices and verification. A
+    committed journal remains authoritative if execution is interrupted.
+    """
+    from contextlib import ExitStack
+
+    from daecore import exit_codes
+    from daecore.relay_support.protocol import maintenance_refusal
+    from daecore.setup.uninstall import revalidate_home_safety, validate_uninstall_plan
+
+    if apply_plan.dry_run:
+        raise ValueError('a preview cannot start an uninstall transaction')
+    items = apply_plan.items
+    purge = apply_plan.purge
+    system_home = apply_plan.system_home
+    frozen_key_plan = apply_plan.frozen_key_plan
+    frozen_system_home_safety = home_safety
+    frozen_bundle_proof = bundle_proof
+    refusal_payload = None
+    result_detail = 'uninstall did not reach final verification'
+
+    def notify(level, label, *, detail='', error_stream=False, persistent=False):
+        if on_notice is not None:
+            on_notice(UninstallNotice(level, label, detail, error_stream, persistent))
+
+    from daecore.daemon.uninstall_transaction import (
+        begin_uninstall_transaction,
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+        fail_uninstall_transaction,
+        mark_uninstall_step,
+        verify_host_postimages,
+        verify_store_terminal_states,
+    )
+    from daecore.lifecycle_gate import (
+        LifecycleGateError,
+        LifecycleMode,
+        acquire_host_config_lease,
+        acquire_lifecycle_lease,
+    )
+
+    operation = 'purge' if purge else 'uninstall'
+    with ExitStack() as resources:
+        lifecycle_lease = None
+        host_lease = None
+        try:
+            lifecycle_attempt = acquire_lifecycle_lease(
+                LifecycleMode.MAINTENANCE,
+                operation=operation,
+            )
+            lifecycle_lease = lifecycle_attempt.lease
+            if lifecycle_lease is None:
+                refusal_payload = maintenance_refusal(**lifecycle_attempt.decision.as_dict())
+                result_detail = 'another lifecycle operation owns the control plane'
+                return UninstallResult(False, result_detail, refusal=refusal_payload)
+            resources.callback(lifecycle_lease.release)
+            host_attempt = acquire_host_config_lease(operation=operation)
+            host_lease = host_attempt.lease
+            if host_lease is not None:
+                resources.callback(host_lease.release)
+        except (LifecycleGateError, OSError) as exc:
+            refusal_payload = maintenance_refusal(
+                operation=operation,
+                reason=f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
+            )
+            result_detail = 'maintenance exclusion could not be acquired'
+            return UninstallResult(False, result_detail, refusal=refusal_payload)
+        if host_lease is None:
+            refusal_payload = {
+                'kind': 'daecore.lifecycle.host-config', **host_attempt.decision.as_dict(),
+            }
+            result_detail = 'another host writer owns the control plane'
+            return UninstallResult(False, result_detail, refusal=refusal_payload)
+        transaction = None
+        operation_context = None
+        held_admission_lease = None
+        bound_admission = False
+        try:
+            # Full-system removal is an OFFLINE operation: hold the exclusive
+            # admission lease across the destructive window so no new store,
+            # index, or host operation is admitted while the home is being
+            # taken apart. Live holders finish first (the acquire waits for
+            # them); afterwards ordinary admissions refuse with a retryable
+            # after-maintenance decision until this process completes or the
+            # journal-led recovery converges. Under CLI dispatch the admitted
+            # `uninstall.system` context is offline-postured and the lease is
+            # bound to it; a direct handler call without that context still
+            # gets the identical cross-process exclusion.
+            from daecore.operations.context import current_operation_context
+            from daecore.operations.contract import Posture as _Posture
+            from daecore.operations.lease import (
+                acquire_operation_admission_lease,
+            )
+
+            operation_context = current_operation_context()
+            held_admission_lease = acquire_operation_admission_lease(
+                exclusive=True,
+                timeout_sec=30.0,
+            )
+            if held_admission_lease is None:
+                result_detail = 'active installation operations did not release admission for uninstall'
+                return UninstallResult(False, result_detail)
+            if (
+                operation_context is not None
+                and operation_context.descriptor.minimum_posture
+                is _Posture.OFFLINE
+            ):
+                try:
+                    operation_context.bind_admission_lease(
+                        held_admission_lease,
+                    )
+                except BaseException:
+                    held_admission_lease.release()
+                    held_admission_lease = None
+                    raise
+                held_admission_lease = None
+                bound_admission = True
+            # The leases close the last plan/apply race. Revalidate once more
+            # under authority, then durably publish prepared -> committed before
+            # the daemon stop or first host write.
+            locked_stale = validate_uninstall_plan(items)
+            if locked_stale:
+                detail = '; '.join(
+                    f'{failure.item.target_path}: {failure.detail}'
+                    for failure in locked_stale
+                )
+                notify('fail', 'approved uninstall plan is stale', detail=detail, error_stream=True)
+                return UninstallResult(False, result_detail)
+            locked_home_refusals = []
+            for label, proof in (('system home', frozen_system_home_safety),):
+                if proof is None:
+                    continue
+                refusal = revalidate_home_safety(proof)
+                if refusal is not None:
+                    locked_home_refusals.append(f'{label}: {refusal}')
+            if locked_home_refusals:
+                notify('fail', 'approved uninstall home is stale', detail='; '.join(locked_home_refusals), error_stream=True)
+                result_detail = 'approved home identity changed; nothing was removed'
+                return UninstallResult(False, result_detail)
+            if frozen_key_plan is not None:
+                from daecore.security.key_material import revalidate_key_deletion_plan
+
+                key_refusal = revalidate_key_deletion_plan(
+                    frozen_key_plan, home=system_home,
+                )
+                if key_refusal is not None:
+                    notify('fail', 'approved key plan is stale', detail=f'{key_refusal}; nothing was removed', error_stream=True)
+                    result_detail = 'approved key material changed; nothing was removed'
+                    return UninstallResult(False, result_detail)
+            if frozen_bundle_proof is not None:
+                from daecore.setup.uninstall import prove_bundle_adoptable
+
+                try:
+                    locked_bundle_proof = prove_bundle_adoptable(system_home)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    notify('fail', 'memory bundle changed before uninstall', detail=f'{exc}; nothing was removed', error_stream=True)
+                    result_detail = 'the approved memory bundle is no longer adoptable'
+                    return UninstallResult(False, result_detail)
+                if locked_bundle_proof != frozen_bundle_proof:
+                    notify('fail', 'approved memory bundle is stale', detail='the store changed after approval; nothing was removed', error_stream=True)
+                    result_detail = 'approved memory bundle changed; nothing was removed'
+                    return UninstallResult(False, result_detail)
+            transaction = begin_uninstall_transaction(transaction_intent)
+            transaction = commit_uninstall_transaction(transaction)
+            if bound_admission:
+                # The durably committed journal is this operation's cutover
+                # boundary: authoritative destruction is now sanctioned.
+                operation_context._set_offline_phase('cutover')
+
+            def checkpoint(step: str) -> None:
+                assert transaction is not None
+                mark_uninstall_step(transaction.transaction_id, step)
+
+            applied = execute_uninstall(
+                apply_plan, checkpoint=checkpoint, on_notice=on_notice,
+            )
+            apply_rc = exit_codes.OK if applied.success else exit_codes.FAILED
+            if apply_rc == 0:
+                hosts_ok, hosts_detail = verify_host_postimages(transaction_intent)
+                if not hosts_ok:
+                    apply_rc = exit_codes.FAILED
+                    notify('fail', 'host postcondition', detail=hosts_detail, error_stream=True)
+            if apply_rc == 0 and purge:
+                stores_ok, stores_detail = verify_store_terminal_states(transaction_intent)
+                if not stores_ok:
+                    apply_rc = exit_codes.FAILED
+                    notify('fail', 'store postcondition', detail=stores_detail, error_stream=True)
+            if apply_rc == 0:
+                disposition = 'purged' if purge else 'uninstalled'
+                complete_uninstall_transaction(
+                    transaction.transaction_id,
+                    disposition=disposition,
+                )
+            else:
+                fail_uninstall_transaction(
+                    transaction.transaction_id,
+                    reason='uninstall apply or final verification failed',
+                )
+            result_detail = (
+                'Daecore home and memory removed' if purge and apply_rc == 0
+                else 'installation removed; recoverable memory bundle retained'
+                if apply_rc == 0 else 'post-uninstall checks found remaining state'
+            )
+            return UninstallResult(apply_rc == exit_codes.OK, result_detail)
+        except Exception as exc:  # noqa: BLE001 - journal keeps post-commit state recoverable
+            if transaction is not None:
+                try:
+                    from daecore.daemon.uninstall_transaction import (
+                        read_uninstall_transaction,
+                    )
+
+                    current_transaction = read_uninstall_transaction()
+                    if (
+                        current_transaction is not None
+                        and current_transaction.transaction_id == transaction.transaction_id
+                        and current_transaction.phase != 'prepared'
+                    ):
+                        fail_uninstall_transaction(
+                            transaction.transaction_id,
+                            reason=f'{type(exc).__name__}: {exc}',
+                        )
+                except Exception:  # noqa: BLE001 - retain the primary failure
+                    pass
+            notify('fail', 'uninstall transaction',
+                   detail=f'{type(exc).__name__}: {exc}', error_stream=True)
+            return UninstallResult(False, 'uninstall did not complete; rerun to recover')
+        finally:
+            if bound_admission:
+                operation_context.release_admission_lease()
+            elif held_admission_lease is not None:
+                held_admission_lease.release()

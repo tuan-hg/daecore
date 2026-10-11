@@ -24,140 +24,11 @@ from __future__ import annotations
 
 import hashlib
 import sys
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from daecore import exit_codes
-
-
-@dataclass(frozen=True)
-class AbsorbPlan:
-    """Immutable workspace-registration and indexing action plan."""
-
-    entry: Any
-    target_index: Path
-    is_update: bool
-    source_count: int
-    document_count: int
-    workspace_config: Any
-    resolved_files: tuple[Path, ...]
-    source_preimages: tuple[tuple[Path, str], ...]
-    config_path: Path
-    config_exists: bool
-    config_hash: str | None
-    ignore_path: Path | None
-    ignore_hash: str | None
-    registry: Any
-
-
-def _close_config_snapshot(config: Any) -> None:
-    """Release an authoritative discovery snapshot when intake stops early."""
-    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
-    if snapshot_store is not None:
-        snapshot_store.close()
-
-
-def _workspace_has_published_manifest(entry: Any) -> bool:
-    """Return whether a registered workspace has a published corpus.
-
-    A missing or unreadable publication is deliberately treated as unfinished:
-    repeating ``absorb`` must retry the build instead of reporting a false
-    success. The index build remains the authority that explains any real
-    failure once the operator approves that retry.
-    """
-    if entry is None:
-        return False
-    try:
-        from daecore.config import load_config
-        from daecore.retrieval.workspace_resolution import (
-            workspace_manifest_envelope,
-        )
-
-        config = load_config()
-        return (
-            workspace_manifest_envelope(entry.workspace_id, config.index_path)
-            is not None
-        )
-    except Exception:  # noqa: BLE001 - uncertainty must resume, never skip, repair
-        return False
-
-
-def _validate_absorb_plan(plan: AbsorbPlan) -> str | None:
-    """Revalidate the identity, registry, config, and exact source file set."""
-    from daecore.retrieval.build.discovery import collect_source_files
-    from daecore.workspace.registry import load_registry
-    from daecore.workspace.scope import workspace_at_root
-
-    # Identity is never re-derived: it was minted for this root (new intake) or
-    # read from the registry (repeat intake). What must still hold is that the
-    # root's ownership has not changed under the plan.
-    owner = workspace_at_root(plan.registry, plan.entry.root_path)
-    if plan.is_update:
-        if owner is None or owner.workspace_id != plan.entry.workspace_id:
-            return 'workspace registration for this root changed after absorb plan resolution'
-    elif owner is not None:
-        return 'this root was registered by another operation after absorb plan resolution'
-    try:
-        payload = plan.config_path.read_bytes()
-    except FileNotFoundError:
-        payload = None
-    except OSError as exc:
-        return f'could not validate workspace config: {exc}'
-    if (payload is not None) != plan.config_exists:
-        return 'workspace configuration existence changed after absorb plan resolution'
-    actual_hash = hashlib.sha256(payload).hexdigest() if payload is not None else None
-    if actual_hash != plan.config_hash:
-        return 'workspace configuration changed after absorb plan resolution'
-    if plan.ignore_path is not None:
-        try:
-            ignore_payload = plan.ignore_path.read_bytes()
-        except FileNotFoundError:
-            ignore_payload = None
-        except OSError as exc:
-            return f'could not validate workspace ignore input: {exc}'
-        ignore_hash = (
-            hashlib.sha256(ignore_payload).hexdigest()
-            if ignore_payload is not None
-            else None
-        )
-        if ignore_hash != plan.ignore_hash:
-            return 'workspace ignore input changed after absorb plan resolution'
-    try:
-        current_files = tuple(sorted(collect_source_files(plan.workspace_config)))
-    except Exception as exc:  # noqa: BLE001 - source preflight fails closed
-        return f'could not revalidate resolved source files: {exc}'
-    if current_files != plan.resolved_files:
-        return 'resolved source file set changed after absorb plan resolution'
-    for path, expected_hash in plan.source_preimages:
-        try:
-            actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError as exc:
-            return f'could not revalidate source file {path}: {exc}'
-        if actual_hash != expected_hash:
-            return f'source file content changed after absorb plan resolution: {path}'
-    try:
-        if load_registry() != plan.registry:
-            return 'workspace registry changed after absorb plan resolution'
-    except (OSError, ValueError) as exc:
-        return f'could not revalidate workspace registry: {exc}'
-    return None
-
-
-def _reattach_corpus_builder():
-    """Rebuild one workspace's corpus and publish it through the index authority."""
-
-    def build(workspace_id: str) -> dict:
-        from daecore.config import load_config
-        from daecore.retrieval.rebuild import rebuild_index
-        from daecore.workspace.registry import load_registry
-
-        return rebuild_index(
-            load_config(), load_registry(), workspace_id=workspace_id,
-        )
-
-    return build
+from daecore.workspace import intake
 
 
 def _cmd_reattach(args, *, flow) -> int:
@@ -307,7 +178,7 @@ def _cmd_reattach(args, *, flow) -> int:
     flow.stage('apply', 'Moving workspace', detail=plan.new_root)
     try:
         with term.suspend_live_output(stream=sys.stderr):
-            stats = run_reattach(plan, build_corpus=_reattach_corpus_builder())
+            stats = run_reattach(plan, build_corpus=intake.rebuild_registered_workspace)
     except ReattachRefused as exc:
         term.step(
             'fail', 'reattachment refused', detail=str(exc), stream=sys.stderr,
@@ -557,7 +428,7 @@ def _cmd_absorb(args, *, flow) -> int:
             detail='workspace intake is blocked until the workspace is enabled',
         )
         return exit_codes.DISABLED
-    if is_update and _workspace_has_published_manifest(registered):
+    if is_update and intake.workspace_has_published_manifest(registered):
         from daecore.workspace.scope import display_label
 
         label = display_label(registered, existing)
@@ -625,409 +496,404 @@ def _cmd_absorb(args, *, flow) -> int:
     n_sources = 0
     resolved_files: tuple[Path, ...] = ()
     source_mode = 'authority' if is_update else 'autodetect'
-    cfg = None
-    with term.task('Resolving sources', stream=sys.stderr) as t:
-        from daecore.retrieval import workspace_resolution
-        from daecore.retrieval.build.discovery import collect_source_files
+    from contextlib import ExitStack
 
-        try:
-            with term.suspend_live_output(stream=sys.stderr):
-                from daecore.config import load_authority, load_config
+    with ExitStack() as resources:
+        cfg = None
+        with term.task('Resolving sources', stream=sys.stderr) as t:
+            from daecore.retrieval import workspace_resolution
+            from daecore.retrieval.build.discovery import collect_source_files
 
-                root_config = load_config()
-                if is_update:
-                    cfg = workspace_resolution.resolve_workspace_config(
-                        registered,
-                        embedder_model=root_config.embedder_model,
-                        embed_for_admission=True,
-                        scope_label=root.name,
-                    )
-                else:
-                    from daecore.workspace.intake import prospective_workspace_policy
+            try:
+                with term.suspend_live_output(stream=sys.stderr):
+                    from daecore.config import load_authority, load_config
 
-                    intake_policy = prospective_workspace_policy(
-                        load_authority('ordinary'),
-                        ident.workspace_id,
-                        (),
-                        None,
-                        ignore_patterns=ignore_input,
-                    )
-                    cfg = workspace_resolution.autodetect_workspace_config(
-                        root,
-                        embedder_model=root_config.embedder_model,
-                        embed_for_admission=True,
-                        scope_label=root.name,
-                        ignore_rules=intake_policy.ignore_rules,
+                    root_config = load_config()
+                    if is_update:
+                        cfg = workspace_resolution.resolve_workspace_config(
+                            registered,
+                            embedder_model=root_config.embedder_model,
+                            embed_for_admission=True,
+                            scope_label=root.name,
+                        )
+                    else:
+                        from daecore.workspace.intake import prospective_workspace_policy
+
+                        intake_policy = prospective_workspace_policy(
+                            load_authority('ordinary'),
+                            ident.workspace_id,
+                            (),
+                            None,
+                            ignore_patterns=ignore_input,
+                        )
+                        cfg = workspace_resolution.autodetect_workspace_config(
+                            root,
+                            embedder_model=root_config.embedder_model,
+                            embed_for_admission=True,
+                            scope_label=root.name,
+                            ignore_rules=intake_policy.ignore_rules,
+                            policy_hash=intake_policy.policy_hash,
+                        )
+                if cfg is None:
+                    raise RuntimeError('workspace source resolution returned no config')
+                if cfg.discovery_content_snapshot_store is not None:
+                    resources.callback(cfg.discovery_content_snapshot_store.close)
+                import dataclasses as _dataclasses
+
+                cfg = (
+                    _dataclasses.replace(cfg, index_path=root_config.index_path)
+                    if is_update
+                    else _dataclasses.replace(
+                        cfg,
+                        ignore_patterns=intake_policy.ignore_patterns,
                         policy_hash=intake_policy.policy_hash,
                     )
-            if cfg is None:
-                raise RuntimeError('workspace source resolution returned no config')
-            import dataclasses as _dataclasses
-
-            cfg = (
-                _dataclasses.replace(cfg, index_path=root_config.index_path)
-                if is_update
-                else _dataclasses.replace(
-                    cfg,
-                    ignore_patterns=intake_policy.ignore_patterns,
-                    policy_hash=intake_policy.policy_hash,
                 )
-            )
-            report = cfg.admission_report
-            indexable = bool(report is not None and report.admitted)
-            if indexable:
-                resolved_files = tuple(sorted(collect_source_files(cfg)))
-                n_sources = len(cfg.sources)
-                indexable = n_sources > 0 and bool(resolved_files)
-            else:
-                resolved_files = ()
-                n_sources = 0
-        except Exception as e:  # noqa: BLE001 untriaged
-            _close_config_snapshot(cfg)
-            t.stop('fail', detail='autodetect failed')
-            term.step(
-                'fail', 'workspace autodetect failed',
-                detail=f'{root}: {e}', stream=sys.stderr,
-            )
-            term.fix_hint(f'daecore absorb "{root}"', stream=sys.stderr)
-            return exit_codes.FAILED
-        n_docs = len(resolved_files)
-        if not indexable:
-            if is_update:
-                _close_config_snapshot(cfg)
-                term.summary(
-                    f'{registered.display_name} is already registered; '
-                    'there is still nothing to index',
+                report = cfg.admission_report
+                indexable = bool(report is not None and report.admitted)
+                if indexable:
+                    resolved_files = tuple(sorted(collect_source_files(cfg)))
+                    n_sources = len(cfg.sources)
+                    indexable = n_sources > 0 and bool(resolved_files)
+                else:
+                    resolved_files = ()
+                    n_sources = 0
+            except Exception as e:  # noqa: BLE001 - failed discovery cannot become intake authority
+                t.stop('fail', detail='autodetect failed')
+                term.step(
+                    'fail', 'workspace autodetect failed',
+                    detail=f'{root}: {e}', stream=sys.stderr,
+                )
+                term.fix_hint(f'daecore absorb "{root}"', stream=sys.stderr)
+                return exit_codes.FAILED
+            n_docs = len(resolved_files)
+            if not indexable:
+                if is_update:
+                    term.summary(
+                        f'{registered.display_name} is already registered; '
+                        'there is still nothing to index',
+                        stream=sys.stdout,
+                    )
+                    flow.finish('complete', detail='repeat absorb is a no-op')
+                    return exit_codes.OK
+                term.step(
+                    'info',
+                    'nothing to index yet',
+                    detail=f'{root} will be registered; sync will pick up files later',
                     stream=sys.stdout,
                 )
-                flow.finish('complete', detail='repeat absorb is a no-op')
-                return exit_codes.OK
+            try:
+                source_preimages = tuple(
+                    (path, hashlib.sha256(path.read_bytes()).hexdigest())
+                    for path in resolved_files
+                )
+            except OSError as e:
+                t.stop('fail', detail='source snapshot failed')
+                term.step(
+                    'fail', 'workspace source is unreadable',
+                    detail=f'{type(e).__name__}: {e}', stream=sys.stderr,
+                )
+                return exit_codes.FAILED
+            t.stop(detail=f'{n_sources} source(s) ({source_mode}) · {n_docs} docs')
+
+        target_index = Path(cfg.index_path)
+
+        provenance_label = ident.provenance.describe() or 'no git provenance'
+        from daecore.workspace.filesystem import root_identity
+
+        plan = intake.WorkspaceIntakePlan(
+            entry=(
+                registered
+                if registered is not None
+                else WorkspaceEntry(
+                    workspace_id=ident.workspace_id,
+                    display_name=ident.display_name,
+                    root_path=str(root),
+                    git_remote=ident.git_remote,
+                    added_at=datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                    root_identity=root_identity(root),
+                )
+            ),
+            target_index=target_index,
+            is_update=is_update,
+            source_count=n_sources,
+            document_count=n_docs,
+            workspace_config=cfg,
+            resolved_files=resolved_files,
+            source_preimages=source_preimages,
+            config_path=config_path,
+            config_exists=config_exists,
+            config_hash=config_hash,
+            ignore_path=ignore_path,
+            ignore_hash=ignore_hash,
+            registry=existing,
+        )
+        flow.stage(
+            'resolved',
+            'Resolved workspace intake',
+            detail=f'{plan.source_count} sources; {plan.document_count} docs; '
+                   f'{"update" if plan.is_update else "new registration"}',
+        )
+
+        term.panel(
+            'context',
+            [
+                ('workspace', ident.display_name),
+                ('root', str(root)),
+                ('provenance', provenance_label),
+                (
+                    'configuration',
+                    str(plan.config_path) if plan.config_exists else 'convention discovery',
+                ),
+                ('sources', f'{plan.source_count} ({source_mode})'),
+                ('docs', str(plan.document_count)),
+                ('target index', str(plan.target_index)),
+            ],
+            stream=sys.stderr,
+        )
+
+        name_collisions = [
+            w for w in existing.workspaces
+            if w.display_name == ident.display_name
+            and w.workspace_id != ident.workspace_id
+        ]
+        if name_collisions:
+            from daecore.workspace.identity import qualified_name
+
             term.step(
                 'info',
-                'nothing to index yet',
-                detail=f'{root} will be registered; sync will pick up files later',
-                stream=sys.stdout,
+                'another workspace shares this name',
+                detail=(
+                    'name it as '
+                    f'{qualified_name(ident.display_name, ident.workspace_id)} '
+                    'where a command needs one exactly'
+                ),
+                stream=sys.stderr,
             )
-        try:
-            source_preimages = tuple(
-                (path, hashlib.sha256(path.read_bytes()).hexdigest())
-                for path in resolved_files
-            )
-        except OSError as e:
-            _close_config_snapshot(cfg)
-            t.stop('fail', detail='source snapshot failed')
+
+        from daecore.approval import approve_binary
+
+        prompt = (
+            f"Rebuild the corpus for '{plan.entry.display_name}'?"
+            if plan.is_update
+            else f"Register '{plan.entry.display_name}'"
+            + (' and build its corpus?' if indexable else '?')
+        )
+        flow.stage(
+            'approval',
+            'Approval',
+            detail='--yes' if bool(getattr(args, 'yes', False)) else 'interactive confirmation',
+        )
+        decision = approve_binary(
+            prompt=prompt,
+            assume_yes=bool(getattr(args, 'yes', False)),
+            dry_run=False,
+            stream=sys.stderr,
+        )
+        if not decision.approved:
             term.step(
-                'fail', 'workspace source is unreadable',
-                detail=f'{type(e).__name__}: {e}', stream=sys.stderr,
+                'skip', 'workspace intake not approved',
+                detail=decision.detail or None, stream=sys.stderr,
+            )
+            if decision.status.value == 'refused':
+                term.fix_hint('daecore absorb <path> --yes', stream=sys.stderr)
+            flow.finish(
+                'failed' if decision.status.value == 'refused' else 'interrupted',
+                detail='workspace intake was not approved',
             )
             return exit_codes.FAILED
-        t.stop(detail=f'{n_sources} source(s) ({source_mode}) · {n_docs} docs')
-
-    target_index = Path(cfg.index_path)
-
-    provenance_label = ident.provenance.describe() or 'no git provenance'
-    from daecore.workspace.filesystem import root_identity
-
-    plan = AbsorbPlan(
-        entry=(
-            registered
-            if registered is not None
-            else WorkspaceEntry(
-                workspace_id=ident.workspace_id,
-                display_name=ident.display_name,
-                root_path=str(root),
-                git_remote=ident.git_remote,
-                added_at=datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
-                root_identity=root_identity(root),
-            )
-        ),
-        target_index=target_index,
-        is_update=is_update,
-        source_count=n_sources,
-        document_count=n_docs,
-        workspace_config=cfg,
-        resolved_files=resolved_files,
-        source_preimages=source_preimages,
-        config_path=config_path,
-        config_exists=config_exists,
-        config_hash=config_hash,
-        ignore_path=ignore_path,
-        ignore_hash=ignore_hash,
-        registry=existing,
-    )
-    flow.stage(
-        'resolved',
-        'Resolved workspace intake',
-        detail=f'{plan.source_count} sources; {plan.document_count} docs; '
-               f'{"update" if plan.is_update else "new registration"}',
-    )
-
-    term.panel(
-        'context',
-        [
-            ('workspace', ident.display_name),
-            ('root', str(root)),
-            ('provenance', provenance_label),
-            (
-                'configuration',
-                str(plan.config_path) if plan.config_exists else 'convention discovery',
+        flow.approval_granted(
+            detail=(
+                '--yes approval recorded'
+                if bool(getattr(args, 'yes', False))
+                else 'interactive approval granted'
             ),
-            ('sources', f'{plan.source_count} ({source_mode})'),
-            ('docs', str(plan.document_count)),
-            ('target index', str(plan.target_index)),
-        ],
-        stream=sys.stderr,
-    )
+        )
 
-    name_collisions = [
-        w for w in existing.workspaces
-        if w.display_name == ident.display_name
-        and w.workspace_id != ident.workspace_id
-    ]
-    if name_collisions:
-        from daecore.workspace.identity import qualified_name
+        stale = intake.validate_intake_plan(plan)
+        if stale:
+            term.step(
+                'fail',
+                'approved absorb plan is stale',
+                detail=f'{stale}; nothing was registered or indexed',
+                stream=sys.stderr,
+            )
+            flow.finish(
+                'failed',
+                detail='approved workspace intake no longer matches disk; nothing changed',
+            )
+            return exit_codes.FAILED
+
+        entry = plan.entry
+        if plan.is_update:
+            registry = plan.registry
+            flow.stage('apply', 'Rebuilding workspace corpus', detail=entry.display_name)
+            term.step(
+                'ok',
+                'workspace already registered',
+                detail=f'{display_label(entry, registry)} ({ident.root_path})',
+                stream=sys.stderr,
+            )
+        else:
+            flow.stage('apply', 'Registering workspace', detail=entry.display_name)
+            try:
+                # One recoverable unit: the stanza append and the registry entry
+                # land together or not at all (journaled; recovery converges any
+                # crash between the two writes).
+                from daecore.workspace.intake import perform_workspace_intake
+
+                registry = perform_workspace_intake(
+                    entry,
+                    declared_config=plan.workspace_config,
+                    expected_registry=plan.registry,
+                    ignore_patterns=ignore_input,
+                    expected_policy_hash=plan.workspace_config.policy_hash,
+                )
+            except (OSError, ValueError, TimeoutError) as exc:
+                term.step(
+                    'fail', 'workspace registration failed', detail=str(exc), stream=sys.stderr,
+                )
+                flow.finish('failed', detail='workspace intake could not be persisted')
+                return exit_codes.FAILED
+            term.step(
+                'ok',
+                'registered workspace',
+                detail=(
+                    f'{display_label(entry, registry)} '
+                    f'({ident.root_path})'
+                ),
+                stream=sys.stderr,
+            )
+        if not indexable:
+            flow.finish(
+                'ready',
+                detail='workspace registered; nothing to index yet',
+            )
+            return exit_codes.OK
+
+        from daecore.inference.residency import ResidencyEscalationRequired
+        from daecore.retrieval.rebuild import rebuild_index
+        flow.stage('verify', 'Building and verifying index', detail=entry.display_name)
+        term.step(
+            'info',
+            'indexing workspace',
+            detail=entry.display_name,
+            stream=sys.stderr,
+        )
+        try:
+            # Registration changes the canonical registry signature. Reload the
+            # root config after the transaction so the published generation is
+            # stamped with the post-intake membership, never the plan's preimage.
+            from daecore.config import load_config
+
+            root_config = load_config()
+            # The indexer still owns legacy direct stderr diagnostics. Clear the
+            # active lifecycle row around that foreign output so progress can
+            # never concatenate onto the rail's live verification stage.
+            with term.suspend_live_output(stream=sys.stderr):
+                stats = rebuild_index(
+                    root_config,
+                    registry,
+                    workspace_id=ident.workspace_id,
+                    workspace_config_overrides={ident.workspace_id: plan.workspace_config},
+                    workspace_source_preimages={ident.workspace_id: plan.source_preimages},
+                )
+        except ResidencyEscalationRequired as exc:
+            # This hardware cannot host a live full index build, so the build core
+            # withheld it BEFORE loading any model. Absorb has already registered
+            # the workspace (its durable intake intent), and that stays done; only
+            # the index build was withheld. `daecore refresh` re-resolves residency
+            # and runs the build under maintenance, which stops the daemon and
+            # re-probes — so it is a real remedy even for a host-memory refusal.
+            # str(exc) is the decision's neutral one-sentence reason (no raw
+            # hardware telemetry, no private paths), safe to show verbatim.
+            term.step(
+                'fail', 'index build requires exclusive maintenance',
+                detail=str(exc), stream=sys.stderr,
+            )
+            term.step(
+                'warn', 'workspace registration retained',
+                detail=f'{entry.display_name}; the index build did not run on this '
+                       'hardware and completes under maintenance',
+                stream=sys.stderr,
+            )
+            term.fix_hint('daecore refresh', stream=sys.stderr)
+            flow.finish(
+                'partial' if not plan.is_update else 'failed',
+                detail='workspace registered; index build deferred to offline maintenance',
+            )
+            return exit_codes.PARTIAL if not plan.is_update else exit_codes.FAILED
+        except Exception as e:  # noqa: BLE001 — registry intent persists; index is retryable
+            # The workspace is registered (the operator's deliberate intake intent),
+            # but the index build failed — typically transient (embedder OOM, model
+            # download stall, Ctrl-C) on a valid root. The registry is the
+            # durable record of intent and indexing is retryable, so DON'T roll back
+            # the entry; a plain `daecore refresh` rebuilds it. Surface the failure
+            # honestly so the earlier "registered workspace" step doesn't read as a
+            # full success followed by an unhandled traceback.
+            term.step(
+                'fail', 'indexing failed',
+                detail=f'{type(e).__name__}: {e}', stream=sys.stderr,
+            )
+            term.step(
+                'warn', 'workspace registration retained',
+                detail=f'{entry.display_name}; the index build can be retried',
+                stream=sys.stderr,
+            )
+            term.fix_hint('daecore refresh', stream=sys.stderr)
+            flow.finish(
+                'partial' if not plan.is_update else 'failed',
+                detail='workspace registered; corpus projection remains unavailable',
+            )
+            return exit_codes.PARTIAL if not plan.is_update else exit_codes.FAILED
+        publication_incomplete = stats.get('publication_incomplete')
+        if publication_incomplete:
+            term.step(
+                'warn',
+                'publication did not complete',
+                detail=(
+                    f'{publication_incomplete}; the workspace remains registered '
+                    'and a global refresh completes publication'
+                ),
+                stream=sys.stderr,
+            )
+            term.fix_hint('daecore refresh', stream=sys.stderr)
+            flow.finish(
+                'partial',
+                detail='workspace registered; index publication remains incomplete',
+            )
+            return exit_codes.PARTIAL
+        if stats.get('unavailable_workspaces'):
+            term.step('warn', 'index published; some workspace corpus remains unavailable',
+                      detail='; '.join(f'{key}: {value}' for key, value in stats['unavailable_workspaces'].items()),
+                      stream=sys.stderr)
+            term.fix_hint('daecore status', stream=sys.stderr)
+            flow.finish('partial', detail='workspace registered; corpus availability requires attention')
+            return exit_codes.PARTIAL
+        n_ws = stats.get('workspaces', 1)
+        if stats.get('scoped'):
+            detail = (
+                f"{stats['chunk_count']} chunks in workspace "
+                f"'{entry.display_name}' -> {target_index}"
+            )
+        else:
+            detail = (
+                f"{stats['chunk_count']} chunks across {n_ws} workspace(s) -> {target_index}"
+            )
+        term.step('ok', 'index updated', detail=detail, stream=sys.stderr)
+        from daecore.workspace.scope import display_label
 
         term.step(
             'info',
-            'another workspace shares this name',
+            'ingestion evidence',
             detail=(
-                'name it as '
-                f'{qualified_name(ident.display_name, ident.workspace_id)} '
-                'where a command needs one exactly'
+                'daecore reports sources --workspace '
+                f'{display_label(entry, load_registry())}'
             ),
             stream=sys.stderr,
         )
-
-    from daecore.approval import approve_binary
-
-    prompt = (
-        f"Rebuild the corpus for '{plan.entry.display_name}'?"
-        if plan.is_update
-        else f"Register '{plan.entry.display_name}'"
-        + (' and build its corpus?' if indexable else '?')
-    )
-    flow.stage(
-        'approval',
-        'Approval',
-        detail='--yes' if bool(getattr(args, 'yes', False)) else 'interactive confirmation',
-    )
-    decision = approve_binary(
-        prompt=prompt,
-        assume_yes=bool(getattr(args, 'yes', False)),
-        dry_run=False,
-        stream=sys.stderr,
-    )
-    if not decision.approved:
-        _close_config_snapshot(plan.workspace_config)
-        term.step(
-            'skip', 'workspace intake not approved',
-            detail=decision.detail or None, stream=sys.stderr,
-        )
-        if decision.status.value == 'refused':
-            term.fix_hint('daecore absorb <path> --yes', stream=sys.stderr)
-        flow.finish(
-            'failed' if decision.status.value == 'refused' else 'interrupted',
-            detail='workspace intake was not approved',
-        )
-        return exit_codes.FAILED
-    flow.approval_granted(
-        detail=(
-            '--yes approval recorded'
-            if bool(getattr(args, 'yes', False))
-            else 'interactive approval granted'
-        ),
-    )
-
-    stale = _validate_absorb_plan(plan)
-    if stale:
-        _close_config_snapshot(plan.workspace_config)
-        term.step(
-            'fail',
-            'approved absorb plan is stale',
-            detail=f'{stale}; nothing was registered or indexed',
-            stream=sys.stderr,
-        )
-        flow.finish(
-            'failed',
-            detail='approved workspace intake no longer matches disk; nothing changed',
-        )
-        return exit_codes.FAILED
-
-    entry = plan.entry
-    if plan.is_update:
-        registry = plan.registry
-        flow.stage('apply', 'Rebuilding workspace corpus', detail=entry.display_name)
-        term.step(
-            'ok',
-            'workspace already registered',
-            detail=f'{display_label(entry, registry)} ({ident.root_path})',
-            stream=sys.stderr,
-        )
-    else:
-        flow.stage('apply', 'Registering workspace', detail=entry.display_name)
-        try:
-            # One recoverable unit: the stanza append and the registry entry
-            # land together or not at all (journaled; recovery converges any
-            # crash between the two writes).
-            from daecore.workspace.intake import perform_workspace_intake
-
-            registry = perform_workspace_intake(
-                entry,
-                declared_config=plan.workspace_config,
-                expected_registry=plan.registry,
-                ignore_patterns=ignore_input,
-                expected_policy_hash=plan.workspace_config.policy_hash,
-            )
-        except (OSError, ValueError, TimeoutError) as exc:
-            _close_config_snapshot(plan.workspace_config)
-            term.step(
-                'fail', 'workspace registration failed', detail=str(exc), stream=sys.stderr,
-            )
-            flow.finish('failed', detail='workspace intake could not be persisted')
-            return exit_codes.FAILED
-        term.step(
-            'ok',
-            'registered workspace',
-            detail=(
-                f'{display_label(entry, registry)} '
-                f'({ident.root_path})'
-            ),
-            stream=sys.stderr,
-        )
-    if not indexable:
-        _close_config_snapshot(plan.workspace_config)
-        flow.finish(
-            'ready',
-            detail='workspace registered; nothing to index yet',
-        )
+        flow.finish('ready', detail=detail)
         return exit_codes.OK
-
-    from daecore.inference.residency import ResidencyEscalationRequired
-    from daecore.retrieval.rebuild import rebuild_index
-    flow.stage('verify', 'Building and verifying index', detail=entry.display_name)
-    term.step(
-        'info',
-        'indexing workspace',
-        detail=entry.display_name,
-        stream=sys.stderr,
-    )
-    try:
-        # Registration changes the canonical registry signature. Reload the
-        # root config after the transaction so the published generation is
-        # stamped with the post-intake membership, never the plan's preimage.
-        from daecore.config import load_config
-
-        root_config = load_config()
-        # The indexer still owns legacy direct stderr diagnostics. Clear the
-        # active lifecycle row around that foreign output so progress can
-        # never concatenate onto the rail's live verification stage.
-        with term.suspend_live_output(stream=sys.stderr):
-            stats = rebuild_index(
-                root_config,
-                registry,
-                workspace_id=ident.workspace_id,
-                workspace_config_overrides={ident.workspace_id: plan.workspace_config},
-                workspace_source_preimages={ident.workspace_id: plan.source_preimages},
-            )
-    except ResidencyEscalationRequired as exc:
-        # This hardware cannot host a live full index build, so the build core
-        # withheld it BEFORE loading any model. Absorb has already registered
-        # the workspace (its durable intake intent), and that stays done; only
-        # the index build was withheld. `daecore refresh` re-resolves residency
-        # and runs the build under maintenance, which stops the daemon and
-        # re-probes — so it is a real remedy even for a host-memory refusal.
-        # str(exc) is the decision's neutral one-sentence reason (no raw
-        # hardware telemetry, no private paths), safe to show verbatim.
-        _close_config_snapshot(plan.workspace_config)
-        term.step(
-            'fail', 'index build requires exclusive maintenance',
-            detail=str(exc), stream=sys.stderr,
-        )
-        term.step(
-            'warn', 'workspace registration retained',
-            detail=f'{entry.display_name}; the index build did not run on this '
-                   'hardware and completes under maintenance',
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore refresh', stream=sys.stderr)
-        flow.finish(
-            'partial' if not plan.is_update else 'failed',
-            detail='workspace registered; index build deferred to offline maintenance',
-        )
-        return exit_codes.PARTIAL if not plan.is_update else exit_codes.FAILED
-    except Exception as e:  # noqa: BLE001 — registry intent persists; index is retryable
-        _close_config_snapshot(plan.workspace_config)
-        # The workspace is registered (the operator's deliberate intake intent),
-        # but the index build failed — typically transient (embedder OOM, model
-        # download stall, Ctrl-C) on a valid root. The registry is the
-        # durable record of intent and indexing is retryable, so DON'T roll back
-        # the entry; a plain `daecore refresh` rebuilds it. Surface the failure
-        # honestly so the earlier "registered workspace" step doesn't read as a
-        # full success followed by an unhandled traceback.
-        term.step(
-            'fail', 'indexing failed',
-            detail=f'{type(e).__name__}: {e}', stream=sys.stderr,
-        )
-        term.step(
-            'warn', 'workspace registration retained',
-            detail=f'{entry.display_name}; the index build can be retried',
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore refresh', stream=sys.stderr)
-        flow.finish(
-            'partial' if not plan.is_update else 'failed',
-            detail='workspace registered; corpus projection remains unavailable',
-        )
-        return exit_codes.PARTIAL if not plan.is_update else exit_codes.FAILED
-    _close_config_snapshot(plan.workspace_config)
-    publication_incomplete = stats.get('publication_incomplete')
-    if publication_incomplete:
-        term.step(
-            'warn',
-            'publication did not complete',
-            detail=(
-                f'{publication_incomplete}; the workspace remains registered '
-                'and a global refresh completes publication'
-            ),
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore refresh', stream=sys.stderr)
-        flow.finish(
-            'partial',
-            detail='workspace registered; index publication remains incomplete',
-        )
-        return exit_codes.PARTIAL
-    if stats.get('unavailable_workspaces'):
-        term.step('warn', 'index published; some workspace corpus remains unavailable',
-                  detail='; '.join(f'{key}: {value}' for key, value in stats['unavailable_workspaces'].items()),
-                  stream=sys.stderr)
-        term.fix_hint('daecore status', stream=sys.stderr)
-        flow.finish('partial', detail='workspace registered; corpus availability requires attention')
-        return exit_codes.PARTIAL
-    n_ws = stats.get('workspaces', 1)
-    if stats.get('scoped'):
-        detail = (
-            f"{stats['chunk_count']} chunks in workspace "
-            f"'{entry.display_name}' -> {target_index}"
-        )
-    else:
-        detail = (
-            f"{stats['chunk_count']} chunks across {n_ws} workspace(s) -> {target_index}"
-        )
-    term.step('ok', 'index updated', detail=detail, stream=sys.stderr)
-    from daecore.workspace.scope import display_label
-
-    term.step(
-        'info',
-        'ingestion evidence',
-        detail=(
-            'daecore reports sources --workspace '
-            f'{display_label(entry, load_registry())}'
-        ),
-        stream=sys.stderr,
-    )
-    flow.finish('ready', detail=detail)
-    return exit_codes.OK
 
 
 __all__ = ['cmd_absorb']

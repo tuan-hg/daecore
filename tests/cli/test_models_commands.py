@@ -29,7 +29,7 @@ def _prepare_patches(stack, plan=None):
     from daecore.inference.model_preparation import PreparePlan
 
     stack.enter_context(patch(
-        'daecore.cli.commands.retrieval._load_config', return_value=_CONFIG,
+        'daecore.config.load_config', return_value=_CONFIG,
     ))
     stack.enter_context(patch('daecore.storage.index.model_policy.check_model_allowed'))
     stack.enter_context(patch(
@@ -145,7 +145,7 @@ def test_release_model_mismatch_refuses_before_any_work(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
         stack.enter_context(patch(
-            'daecore.cli.commands.retrieval._load_config', return_value=_CONFIG,
+            'daecore.config.load_config', return_value=_CONFIG,
         ))
         stack.enter_context(patch(
             'daecore.storage.index.model_policy.check_model_allowed',

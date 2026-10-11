@@ -8,17 +8,11 @@ from daecore.cli import data, machine
 from daecore.status import STATUS_SCHEMA_VERSION, build_status_snapshot
 
 
-def _daecore_version() -> str:
-    from daecore import __version__
-
-    return __version__
-
-
 def cmd_version(args):
     """Print the active Daecore version."""
-    import daecore.cli.commands.daemon as _pkg
+    from daecore import __version__
 
-    data.emit(f"daecore {_pkg._daecore_version()}", flush=True)
+    data.emit(f"daecore {__version__}", flush=True)
     return exit_codes.OK
 
 
@@ -184,4 +178,4 @@ def cmd_status(args) -> int:
     return exit_codes.OK
 
 
-__all__ = ["_daecore_version", "cmd_status", "cmd_version"]
+__all__ = ["cmd_status", "cmd_version"]

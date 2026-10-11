@@ -35,7 +35,7 @@ def _restore_args(tmp_path, **overrides):
 def _engine_stub(monkeypatch, config=None, **members):
     """Pin the engine and config seams both commands resolve through."""
     resolved = SimpleNamespace() if config is None else config
-    monkeypatch.setattr(backup_commands, "_load_config", lambda _args: resolved)
+    monkeypatch.setattr(backup_commands, "load_config", lambda: resolved)
     members.setdefault(
         'plan_explicit_restore',
         lambda _config, path: SimpleNamespace(path=Path(path)),

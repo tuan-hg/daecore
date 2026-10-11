@@ -19,12 +19,11 @@ def test_singleton_refuses_tcp_only_listener_even_when_pidfile_matches(
     monkeypatch, tmp_path, capsys,
 ):
     """A live socket is not daemon identity without the Daecore health PID."""
-    from daecore.cli.commands.daemon.serve import _check_singleton
+    from daecore.daemon.serve import _check_singleton
 
     srv, port = _bind_free_port()
     try:
         pidfile = tmp_path / "daemon.pid"
-        monkeypatch.setattr("daecore.cli.commands.daemon.sys", sys)
 
         import os
         alive_pid = os.getpid()
@@ -49,7 +48,7 @@ def test_singleton_refuses_tcp_only_listener_even_when_pidfile_matches(
 
 def test_singleton_clears_stale_pidfile(tmp_path):
     """When pidfile references a dead PID, return None (continue with clean start)."""
-    from daecore.cli.commands.daemon.serve import _check_singleton
+    from daecore.daemon.serve import _check_singleton
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(json.dumps({
@@ -71,7 +70,7 @@ def test_singleton_refuses_on_env_mismatch(tmp_path, capsys):
     """When pidfile references a different interpreter, return 2."""
     import os
 
-    from daecore.cli.commands.daemon.serve import _check_singleton
+    from daecore.daemon.serve import _check_singleton
 
     alive_pid = os.getpid()
     fake_python = tmp_path / "other-env" / "python.exe"
@@ -105,7 +104,7 @@ def test_singleton_treats_a_pre_schema_pidfile_as_no_record(tmp_path):
     """
     import os
 
-    from daecore.cli.commands.daemon.serve import _check_singleton
+    from daecore.daemon.serve import _check_singleton
 
     srv, port = _bind_free_port()
     try:

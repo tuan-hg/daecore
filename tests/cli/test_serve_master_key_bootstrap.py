@@ -23,13 +23,13 @@ def _config():
 
 
 def test_startup_reports_both_metadata_recoveries(monkeypatch, capsys):
-    from daecore.cli.commands.daemon.serve import cmd_serve
+    from daecore.cli.commands.serve import cmd_serve
 
     monkeypatch.setattr('daecore.workspace.config_transaction.recover_config_transaction',
                         lambda: types.SimpleNamespace(status='completed', detail='intake restored'))
     monkeypatch.setattr('daecore.workspace.reattach.recover_reattach',
                         lambda: types.SimpleNamespace(status='pending', detail='corpus catch-up needed'))
-    monkeypatch.setattr('daecore.cli.commands.daemon._check_singleton', lambda *_args: 0)
+    monkeypatch.setattr('daecore.daemon.serve._check_singleton', lambda *_args: 0)
     assert cmd_serve(types.SimpleNamespace(host='127.0.0.1', port=0, pidfile=None)) == 0
     output = capsys.readouterr().err
     assert 'configuration transaction recovery: completed' in output
@@ -43,7 +43,7 @@ class ServeKeyMaterialTests:
         # Every test uses its own directory so DAECORE_HOME is isolated
         # from the operator's live ~/.daecore.
         self._tmp = tmp_path
-        monkeypatch.setattr('daecore.paths.home', lambda: tmp_path)
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         # This file pins the STRICT keystore posture (weak machine-derived
         # tier refused); the suite exports the opt-out globally, so drop it.
         monkeypatch.delenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', raising=False)
@@ -85,7 +85,10 @@ class ServeKeyMaterialTests:
         monkeypatch,
         published,
     ) -> None:
-        from daecore.cli.commands import daemon as daemon_commands
+        import daecore.config as configuration
+        import daecore.daemon.serve as daemon_serve
+        import daecore.daemon.services as daemon_services
+        import daecore.security.key_material as key_material
         from daecore.relay_support import startup
         from daecore.security import lock_state
         from daecore.security.key_material import KeyMaterialUnavailableError
@@ -138,39 +141,39 @@ class ServeKeyMaterialTests:
         lock_state.clear_locked()
         try:
             with mock.patch.object(
-                daemon_commands, '_check_singleton', return_value=None,
+                daemon_serve, '_check_singleton', return_value=None,
             ), mock.patch.object(
-                daemon_commands, '_load_daemon_boot_state',
+                configuration, 'resolve_daemon_authority',
                 return_value=(config, None),
             ), mock.patch(
                 'daecore.config.write_runtime_config_stamp',
                 return_value=True,
             ), mock.patch.object(
-                daemon_commands, '_ensure_daemon_store_filesystems', return_value=None,
+                daemon_serve, '_ensure_daemon_store_filesystems', return_value=None,
             ), mock.patch.object(
-                daemon_commands, 'bootstrap_master', side_effect=missing,
+                key_material, 'bootstrap_master', side_effect=missing,
             ), mock.patch(
                 'daecore.daemon_lock.acquire_exclusive',
                 side_effect=lambda _path: nullcontext(),
             ), mock.patch.object(
-                daemon_commands, '_start_heartbeat', return_value=None,
+                daemon_serve, '_start_heartbeat', return_value=None,
             ), mock.patch.object(
-                daemon_commands, '_start_scheduler',
+                daemon_services, 'start_scheduler',
             ) as scheduler, mock.patch.object(
-                daemon_commands, '_start_assurance_monitor_loop',
+                daemon_services, 'start_assurance_monitor',
             ) as assurance_monitor, mock.patch.object(
-                daemon_commands, '_start_convergence_executor',
+                daemon_services, 'start_drift_monitor',
             ) as convergence, mock.patch(
                 'threading.Thread', side_effect=make_thread,
             ), mock.patch(
-                'daecore.cli.commands.daemon.serve._daemon_listener_owned',
+                'daecore.daemon.serve._daemon_listener_owned',
                 return_value=True,
             ), mock.patch(
                 'daecore.server.transport.run_http', side_effect=run_service,
             ) as run_http:
-                rc = startup.report_spawn_failure(daemon_commands._cmd_serve_with_lifecycle_lease)(
-                    args,
-                    startup_lease=lease,
+                rc = startup.report_spawn_failure(daemon_serve._serve_with_lifecycle_lease)(
+                    host=args.host, port=args.port, pidfile=args.pidfile,
+                    allow_remote=args.allow_remote, startup_lease=lease,
                 )
 
             assert rc is None

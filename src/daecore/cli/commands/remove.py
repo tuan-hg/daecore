@@ -60,7 +60,7 @@ def cmd_unregister(args) -> int:
                 else:
                     term.step('skip', 'workspace removal not approved', detail=detail, stream=sys.stderr)
                 return exit_codes.FAILED
-    except Exception as exc:  # noqa: BLE001 untriaged - CLI boundary: report failure without losing a durable retry intent.
+    except Exception as exc:  # noqa: BLE001 - report failure without losing durable retry intent
         try:
             current = load_registry().get(entry.workspace_id) if entry is not None else None
             pending = current is not None and current.availability == 'removing'

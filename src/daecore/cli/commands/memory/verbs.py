@@ -72,7 +72,7 @@ def cmd_memory_tier(args):
         return exit_codes.FAILED
 
     def _change_tier():
-        store = _memory_store(args)
+        store = _memory_store()
         try:
             record = store.set_tier_mode(reference, resolved)
         except BaseException:
@@ -174,7 +174,7 @@ def cmd_correction_revert(args):
 
     try:
         result = revert_correction(
-            _memory_store(args),
+            _memory_store(),
             args.correction_id,
             runtime='operator',
             reason=args.reason,

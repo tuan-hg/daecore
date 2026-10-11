@@ -18,7 +18,7 @@ def _replay_scheduler_if_due(scheduler) -> list[str]:
         return scheduler.replay_overdue() if admitted else []
 
 
-def _start_scheduler(
+def start_scheduler(
     *,
     config=None,
     stop_event=None,
@@ -47,7 +47,7 @@ def _start_scheduler(
     import threading as _threading
     import time as _time
 
-    import daecore.cli.commands.daemon as _pkg
+    from daecore.config import load_daemon_config
     from daecore.daemon.quiescence import background_mutation_unit
     from daecore.daemon.scheduler import Scheduler, default_state_path
     from daecore.daemon.update import (
@@ -59,7 +59,7 @@ def _start_scheduler(
     if config is None:
         # Singleton-daemon scheduler: policy comes from the global daemon
         # config, never from the launch cwd's daecore.toml.
-        config = _pkg._load_daemon_config()
+        config = load_daemon_config()
 
     _release_checks_enabled = passive_update_checks_enabled()
     _maint = getattr(config, 'maintenance', None)
@@ -113,7 +113,7 @@ def _start_scheduler(
         )
 
         def _prune_task():
-            from daecore.cli.common import artifact_cleanup_owners
+            from daecore.artifact_cleanup import artifact_cleanup_owners
             from daecore.inference.model.cache import collect_model_cache
             from daecore.memory.canonical.access_lock import store_access
             from daecore.paths import home
@@ -203,8 +203,7 @@ def _start_scheduler(
     return scheduler
 
 
-def _start_convergence_executor(
-    args,
+def start_drift_monitor(
     config,
     *,
     initial_delay_sec: float = 8.0,
@@ -217,7 +216,7 @@ def _start_convergence_executor(
     visible on a slow cadence while the daemon runs; execution belongs to
     `daecore update` and the exact owner commands findings name. ALWAYS
     started — drift visibility is a core lifecycle guarantee, so it must not
-    sit behind ``_start_scheduler``'s enablement gate. Each pass is pure
+    sit behind ``start_scheduler``'s enablement gate. Each pass is pure
     reads plus one diagnostic event; the thread dies with the process
     (see `daecore.daemon.convergence`).
     """
@@ -248,7 +247,7 @@ def _start_convergence_executor(
                 with background_mutation_unit("package-convergence") as admitted:
                     if admitted:
                         result = run_convergence_pass(
-                            args, config=config, previous_pending=last_pending,
+                            config=config, previous_pending=last_pending,
                         )
                         if result.pending and result.pending != last_pending:
                             _log.info(
@@ -291,7 +290,7 @@ class _ManagedCheckpointSchedule:
     failure_base: float
     failure_cap: float
     _next_attempt: float = 0.0
-    _failure_count: int = 0
+    _failure_delay: float = 0.0
 
     def __post_init__(self) -> None:
         if self.normal_interval <= 0 or self.failure_base <= 0:
@@ -303,19 +302,18 @@ class _ManagedCheckpointSchedule:
         return now >= self._next_attempt
 
     def record_success(self, now: float) -> None:
-        self._failure_count = 0
+        self._failure_delay = 0.0
         self._next_attempt = now + self.normal_interval
 
     def record_failure(self, now: float) -> None:
-        self._failure_count += 1
-        delay = min(
-            self.failure_base * (2 ** (self._failure_count - 1)),
+        self._failure_delay = min(
+            max(self.failure_base, self._failure_delay * 2),
             self.failure_cap,
         )
-        self._next_attempt = now + delay
+        self._next_attempt = now + self._failure_delay
 
 
-def _start_assurance_monitor_loop(
+def start_assurance_monitor(
     *,
     home,
     master_key,
@@ -349,154 +347,158 @@ def _start_assurance_monitor_loop(
     resolved_home = Path(home)
     log = logging.getLogger(__name__)
     meta_store = open_meta_store(resolved_home, master_key)
-    ledger = meta_store.assurance_ledger()
-    catalog = build_builtin_catalog()
-    runtime_context = load_assurance_runtime_context(config)
-    repair_registry = build_builtin_repair_registry()
-    repair_engine = RepairEngine(ledger, repair_registry)
-    checkpoint_engine = CanonicalCheckpointEngine(resolved_home, master_key)
+    try:
+        ledger = meta_store.assurance_ledger()
+        catalog = build_builtin_catalog()
+        runtime_context = load_assurance_runtime_context(config)
+        repair_registry = build_builtin_repair_registry()
+        repair_engine = RepairEngine(ledger, repair_registry)
+        checkpoint_engine = CanonicalCheckpointEngine(resolved_home, master_key)
 
-    class _DaemonMaster:
-        """The master the daemon already resolved and published under."""
+        class _DaemonMaster:
+            """The master the daemon already resolved and published under."""
 
-        key = bytes(master_key)
+            key = bytes(master_key)
 
-    def _current_master():
-        import hmac
+        def _current_master():
+            import hmac
 
-        from daecore.security.key_material import resolve_master
+            from daecore.security.key_material import resolve_master
 
-        current = resolve_master(config=config, home=resolved_home)
-        if not hmac.compare_digest(bytes(current.key), bytes(master_key)):
-            raise RuntimeError("the active key no longer matches encrypted authority")
-        return current
+            current = resolve_master(config=config, home=resolved_home)
+            if not hmac.compare_digest(bytes(current.key), bytes(master_key)):
+                raise RuntimeError("the active key no longer matches encrypted authority")
+            return current
 
-    from daecore.assurance.integrity.proof import AssuranceIntegrityOwner
+        from daecore.assurance.integrity.proof import AssuranceIntegrityOwner
 
-    integrity_owner = AssuranceIntegrityOwner(
-        home=resolved_home,
-        ledger=ledger,
-        meta_store=meta_store,
-        master_key=bytes(master_key),
-    )
-    provider_set = build_assurance_provider_set(
-        home=resolved_home,
-        config=runtime_context.config,
-        master=_DaemonMaster(),
-        master_supplier=_current_master,
-        meta_store=meta_store,
-        ledger=ledger,
-        catalog=catalog,
-        checkpoint_engine=checkpoint_engine,
-        integrity_owner=integrity_owner,
-        workspace_count=runtime_context.workspace_count,
-    )
-    monitor = AssuranceMonitor(
-        catalog,
-        provider_set.observations,
-        ledger,
-        intents=load_validated_intent_registry(
-            resolved_home,
-            catalog.capabilities.values(),
-        ),
-        repair_engine=repair_engine,
-        integrity_owner=integrity_owner,
-    )
-    checkpoint_schedule = _ManagedCheckpointSchedule(
-        normal_interval=_MANAGED_CHECKPOINT_POLL_SECONDS,
-        failure_base=_MANAGED_CHECKPOINT_FAILURE_BASE_SECONDS,
-        failure_cap=_MANAGED_CHECKPOINT_FAILURE_CAP_SECONDS,
-    )
+        integrity_owner = AssuranceIntegrityOwner(
+            home=resolved_home,
+            ledger=ledger,
+            meta_store=meta_store,
+            master_key=bytes(master_key),
+        )
+        provider_set = build_assurance_provider_set(
+            home=resolved_home,
+            config=runtime_context.config,
+            master=_DaemonMaster(),
+            master_supplier=_current_master,
+            meta_store=meta_store,
+            ledger=ledger,
+            catalog=catalog,
+            checkpoint_engine=checkpoint_engine,
+            integrity_owner=integrity_owner,
+            workspace_count=runtime_context.workspace_count,
+        )
+        monitor = AssuranceMonitor(
+            catalog,
+            provider_set.observations,
+            ledger,
+            intents=load_validated_intent_registry(
+                resolved_home,
+                catalog.capabilities.values(),
+            ),
+            repair_engine=repair_engine,
+            integrity_owner=integrity_owner,
+        )
+        checkpoint_schedule = _ManagedCheckpointSchedule(
+            normal_interval=_MANAGED_CHECKPOINT_POLL_SECONDS,
+            failure_base=_MANAGED_CHECKPOINT_FAILURE_BASE_SECONDS,
+            failure_cap=_MANAGED_CHECKPOINT_FAILURE_CAP_SECONDS,
+        )
 
-    def _loop() -> None:
-        from daecore.daemon.quiescence import background_mutation_unit
+        def _loop() -> None:
+            from daecore.daemon.quiescence import background_mutation_unit
 
-        initial_pass = True
-        try:
-            while stop_event is None or not stop_event.is_set():
-                with background_mutation_unit(
-                    ASSURANCE_MONITOR_UNIT,
-                    trace_routine_lifecycle=False,
-                ) as admitted:
-                    if admitted:
-                        checkpoint_changed = False
-                        checkpoint_due = checkpoint_schedule.due(time.monotonic())
-                        if checkpoint_due:
-                            checkpoint_now = time.monotonic()
-                            idle = False
-                            try:
-                                from daecore.daemon.quiescence import (
-                                    get_quiescence_controller,
-                                )
-
-                                active = (
-                                    get_quiescence_controller().snapshot().active_units
-                                )
-                                idle = active == ((ASSURANCE_MONITOR_UNIT, 1),)
-                                if idle:
-                                    checkpoint_changed = (
-                                        checkpoint_engine.maybe_create_managed(
-                                            changed=True,
-                                            idle=True,
-                                        )
-                                        is not None
-                                    )
-                            except Exception as exc:  # noqa: BLE001 untriaged
-                                checkpoint_changed = bool(
-                                    getattr(exc, "failure_recorded", False)
-                                )
-                                checkpoint_schedule.record_failure(checkpoint_now)
-                                log.warning(
-                                    "managed checkpoint pass failed: %s: %s",
-                                    type(exc).__name__,
-                                    exc,
-                                )
-                            else:
-                                # A busy daemon did not attempt checkpoint work.
-                                # Keep the pass due so the first later idle poll
-                                # can act without reopening stores while busy.
-                                if idle:
-                                    checkpoint_schedule.record_success(checkpoint_now)
-                            if idle:
+            initial_pass = True
+            try:
+                while stop_event is None or not stop_event.is_set():
+                    with background_mutation_unit(
+                        ASSURANCE_MONITOR_UNIT,
+                        trace_routine_lifecycle=False,
+                    ) as admitted:
+                        if admitted:
+                            checkpoint_changed = False
+                            checkpoint_due = checkpoint_schedule.due(time.monotonic())
+                            if checkpoint_due:
+                                checkpoint_now = time.monotonic()
+                                idle = False
                                 try:
-                                    reap_stale_checkpoint_scratch()
-                                except Exception as exc:  # noqa: BLE001 untriaged
+                                    from daecore.daemon.quiescence import (
+                                        get_quiescence_controller,
+                                    )
+
+                                    active = (
+                                        get_quiescence_controller().snapshot().active_units
+                                    )
+                                    idle = active == ((ASSURANCE_MONITOR_UNIT, 1),)
+                                    if idle:
+                                        checkpoint_changed = (
+                                            checkpoint_engine.maybe_create_managed(
+                                                changed=True,
+                                                idle=True,
+                                            )
+                                            is not None
+                                        )
+                                except Exception as exc:  # noqa: BLE001 - checkpoint failure records backoff and retries
+                                    checkpoint_changed = bool(
+                                        getattr(exc, "failure_recorded", False)
+                                    )
+                                    checkpoint_schedule.record_failure(checkpoint_now)
                                     log.warning(
-                                        "checkpoint scratch janitor failed: %s: %s",
+                                        "managed checkpoint pass failed: %s: %s",
                                         type(exc).__name__,
                                         exc,
                                     )
-                        if checkpoint_changed:
-                            monitor.record_event("canonical.changed")
-                        try:
-                            monitor.reconcile_all_freshness()
-                            # Seed every missing/stale proof before startup can
-                            # claim readiness. Later cadence boundaries are
-                            # spread across ticks so model, store, and host
-                            # probes do not form a periodic CPU burst.
-                            monitor.run_due(
-                                max_checks=None if initial_pass else 1,
-                            )
-                            initial_pass = False
-                            repair_engine.run_queued()
-                        except Exception as exc:  # noqa: BLE001 untriaged
-                            log.warning(
-                                "assurance monitor pass failed: %s: %s",
-                                type(exc).__name__,
-                                exc,
-                            )
-                if stop_event is not None:
-                    if stop_event.wait(poll_seconds):
-                        return
-                else:
-                    time.sleep(poll_seconds)
-        finally:
-            meta_store.close()
+                                else:
+                                    # A busy daemon did not attempt checkpoint work.
+                                    # Keep the pass due so the first later idle poll
+                                    # can act without reopening stores while busy.
+                                    if idle:
+                                        checkpoint_schedule.record_success(checkpoint_now)
+                                if idle:
+                                    try:
+                                        reap_stale_checkpoint_scratch()
+                                    except Exception as exc:  # noqa: BLE001 - scratch cleanup must not invalidate a completed checkpoint
+                                        log.warning(
+                                            "checkpoint scratch janitor failed: %s: %s",
+                                            type(exc).__name__,
+                                            exc,
+                                        )
+                            if checkpoint_changed:
+                                monitor.record_event("canonical.changed")
+                            try:
+                                monitor.reconcile_all_freshness()
+                                # Seed every missing/stale proof before startup can
+                                # claim readiness. Later cadence boundaries are
+                                # spread across ticks so model, store, and host
+                                # probes do not form a periodic CPU burst.
+                                monitor.run_due(
+                                    max_checks=None if initial_pass else 1,
+                                )
+                                initial_pass = False
+                                repair_engine.run_queued()
+                            except Exception as exc:  # noqa: BLE001 - monitor failures retry on the next poll
+                                log.warning(
+                                    "assurance monitor pass failed: %s: %s",
+                                    type(exc).__name__,
+                                    exc,
+                                )
+                    if stop_event is not None:
+                        if stop_event.wait(poll_seconds):
+                            return
+                    else:
+                        time.sleep(poll_seconds)
+            finally:
+                meta_store.close()
 
-    thread = threading.Thread(
-        target=_loop,
-        name="daecore-assurance-monitor",
-        daemon=True,
-    )
-    thread.start()
-    return monitor
+        thread = threading.Thread(
+            target=_loop,
+            name="daecore-assurance-monitor",
+            daemon=True,
+        )
+        thread.start()
+        return monitor
+    except BaseException:  # close startup ownership before propagating failure or cancellation
+        meta_store.close()
+        raise

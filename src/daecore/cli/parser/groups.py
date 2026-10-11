@@ -139,7 +139,7 @@ def _wire_store(store_sub):
         ),
     )
     relocate_p.set_defaults(
-        store_func=lazy('commands.relocate.move', 'cmd_relocate_home'),
+        store_func=lazy('commands.relocate', 'cmd_relocate_home'),
     )
 
 

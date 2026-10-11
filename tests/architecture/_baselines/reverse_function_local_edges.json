@@ -1,6 +1,10 @@
 {
  "daemon->backup": [
+  "daemon/services.py",
   "daemon/update_transaction.py"
+ ],
+ "daemon->server": [
+  "daemon/serve.py"
  ],
  "inference->daemon": [
   "inference/model/cache.py"
@@ -22,5 +26,8 @@
  ],
  "operations->transfer": [
   "operations/recovery.py"
+ ],
+ "workspace->retrieval": [
+  "workspace/intake.py"
  ]
 }

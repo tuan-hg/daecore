@@ -7,9 +7,10 @@ import json
 from argparse import Namespace
 from unittest import mock
 
+import daecore.cli.commands.doctor as doctor_command
+import daecore.cli.commands.status as status_command
 from daecore import exit_codes, term
 from daecore.assurance.contracts import AssuranceArea
-from daecore.cli.commands import daemon as dc
 from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
 from daecore.doctor.standard.engine import assemble_standard_result
 from daecore.status import (
@@ -86,10 +87,10 @@ def _status_snapshot() -> SystemStatusSnapshot:
 def test_status_json_is_one_schema_eight_snapshot() -> None:
     snapshot = _status_snapshot()
     with mock.patch(
-        "daecore.cli.commands.daemon.status.build_status_snapshot",
+        'daecore.cli.commands.status.build_status_snapshot',
         return_value=snapshot,
     ):
-        code, payload = _run_json(dc.cmd_status, _status_args())
+        code, payload = _run_json(status_command.cmd_status, _status_args())
 
     assert code == exit_codes.OK
     expected = json.loads(json.dumps(snapshot.as_dict()))
@@ -110,10 +111,10 @@ def test_status_json_is_one_schema_eight_snapshot() -> None:
 
 def test_status_json_failure_stays_one_parseable_object() -> None:
     with mock.patch(
-        "daecore.cli.commands.daemon.status.build_status_snapshot",
+        'daecore.cli.commands.status.build_status_snapshot',
         side_effect=RuntimeError("workspace registry unreadable"),
     ):
-        code, payload = _run_json(dc.cmd_status, _status_args())
+        code, payload = _run_json(status_command.cmd_status, _status_args())
 
     assert code == exit_codes.FAILED
     assert payload == {
@@ -125,14 +126,14 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
 
 def test_status_human_view_uses_the_same_snapshot(capsys) -> None:
     with mock.patch(
-        "daecore.cli.commands.daemon.status.build_status_snapshot",
+        'daecore.cli.commands.status.build_status_snapshot',
         return_value=_status_snapshot(),
     ), mock.patch.object(
         term,
         "summary",
         wraps=term.summary,
     ) as summary:
-        code = dc.cmd_status(_status_args(json=False))
+        code = status_command.cmd_status(_status_args(json=False))
 
     output = capsys.readouterr().out
     assert code == exit_codes.OK
@@ -163,14 +164,14 @@ def test_status_human_view_does_not_call_an_unreadable_sentinel_enabled(
         degradation=("user_disable_state_unreadable",),
     )
     with mock.patch(
-        "daecore.cli.commands.daemon.status.build_status_snapshot",
+        'daecore.cli.commands.status.build_status_snapshot',
         return_value=snapshot,
     ), mock.patch.object(
         term,
         "summary",
         wraps=term.summary,
     ) as summary:
-        code = dc.cmd_status(_status_args(json=False))
+        code = status_command.cmd_status(_status_args(json=False))
 
     output = capsys.readouterr().out
     assert code == exit_codes.OK
@@ -193,10 +194,10 @@ def test_status_human_view_names_failed_recall_readiness(capsys) -> None:
         ),
     )
     with mock.patch(
-        "daecore.cli.commands.daemon.status.build_status_snapshot",
+        'daecore.cli.commands.status.build_status_snapshot',
         return_value=snapshot,
     ):
-        code = dc.cmd_status(_status_args(json=False))
+        code = status_command.cmd_status(_status_args(json=False))
 
     output = capsys.readouterr().out
     assert code == exit_codes.OK
@@ -240,10 +241,10 @@ def _doctor_result(*, failed: bool):
 
 def test_doctor_json_uses_schema_four_and_health_exit_code() -> None:
     with mock.patch(
-        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
+        'daecore.cli.commands.doctor.run_standard_doctor',
         return_value=_doctor_result(failed=True),
     ):
-        code, payload = _run_json(dc.cmd_doctor, _doctor_args())
+        code, payload = _run_json(doctor_command.cmd_doctor, _doctor_args())
 
     assert code == exit_codes.FAILED
     assert payload["schema_version"] == 4

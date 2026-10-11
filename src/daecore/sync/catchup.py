@@ -1,9 +1,7 @@
-"""CLI orchestration for independent corpus and native catch-up lanes."""
+"""Independent corpus and native catch-up lanes, with no consent changes."""
 from __future__ import annotations
 
-import argparse
-import contextlib
-import sys
+from collections.abc import Callable
 from typing import Any
 
 from daecore import exit_codes
@@ -11,19 +9,19 @@ from daecore.sync.discovery import persist_native_discovery
 from daecore.sync.result import LaneResult
 
 
-def catch_up_all(args: argparse.Namespace) -> list[LaneResult]:
+def catch_up_all(*, refresh: Callable[[Any | None], int]) -> list[LaneResult]:
     """Attempt every enabled workspace and every consented native source.
 
     Lanes are independent: one failure does not skip the rest. Consent is
     never granted here.
     """
     lanes: list[LaneResult] = []
-    lanes.extend(_catch_up_workspaces(args))
+    lanes.extend(_catch_up_workspaces(refresh))
     lanes.extend(_catch_up_native())
     return lanes
 
 
-def _catch_up_workspaces(args: argparse.Namespace) -> list[LaneResult]:
+def _catch_up_workspaces(refresh: Callable[[Any | None], int]) -> list[LaneResult]:
     from daecore.config import hard_refresh_required, load_config
     from daecore.workspace.registry import load_registry
 
@@ -51,7 +49,7 @@ def _catch_up_workspaces(args: argparse.Namespace) -> list[LaneResult]:
                 detail='a hard configuration change requires an explicit refresh',
                 repair='daecore refresh --all',
             )]
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - report failure without skipping native lanes
         return [LaneResult(
             lane_id='configuration',
             family='corpus',
@@ -66,7 +64,10 @@ def _catch_up_workspaces(args: argparse.Namespace) -> list[LaneResult]:
     outcome: int | Exception = exit_codes.OK
     if behind:
         # One workspace refreshes alone; several share one cache-aware global build.
-        outcome = _refresh(args, behind[0] if len(behind) == 1 else None)
+        try:
+            outcome = refresh(behind[0] if len(behind) == 1 else None)
+        except Exception as exc:  # noqa: BLE001 - native lanes still run after corpus failure
+            outcome = exc
     lanes: list[LaneResult] = []
     for entry in entries:
         result = outcome if entry in behind else exit_codes.OK
@@ -124,27 +125,6 @@ def _workspaces_behind(config: Any, entries: list[Any]) -> set[str]:
     return behind
 
 
-def _refresh(args: argparse.Namespace, entry: Any | None) -> int | Exception:
-    """Refresh one workspace, or every workspace when ``entry`` is None."""
-    from daecore.cli.commands.retrieval.refresh import cmd_refresh
-
-    child = argparse.Namespace(**dict(vars(args)))
-    child.rebuild_global = entry is None
-    child.cold = False
-    child._skip_daemon_restart = True
-    child._workspace_id = None if entry is None else entry.workspace_id
-    try:
-        if bool(getattr(args, 'json', False)):
-            # ``sync --json`` owns stdout's single machine envelope.
-            # Refresh is an internal child whose human progress remains
-            # useful, but it must stay on stderr in that mode.
-            with contextlib.redirect_stdout(sys.stderr):
-                return cmd_refresh(child)
-        return cmd_refresh(child)
-    except Exception as exc:  # noqa: BLE001 - the native lanes still run
-        return exc
-
-
 def _catch_up_native() -> list[LaneResult]:
     from daecore.config import load_config
     from daecore.memory.native_import import (
@@ -177,7 +157,7 @@ def _catch_up_native() -> list[LaneResult]:
             state=consent,
             include_all_consent=True,
         )
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - discovery is one independently failing lane
         return [LaneResult(
             lane_id='native-discovery',
             family='native',
@@ -205,8 +185,8 @@ def _catch_up_native() -> list[LaneResult]:
         return lanes
     try:
         config = load_config()
-    except Exception as exc:  # noqa: BLE001 untriaged
-        return [LaneResult(
+    except Exception as exc:  # noqa: BLE001 - retain discovered lanes when import cannot start
+        return lanes + [LaneResult(
             lane_id='native-config',
             family='native',
             source_ref=None,
@@ -251,6 +231,3 @@ def _catch_up_native() -> list[LaneResult]:
             warnings=tuple(f'skipped {item}' for item in getattr(report, 'skipped', ()) or ()),
         ))
     return lanes
-
-
-__all__ = ['catch_up_all']

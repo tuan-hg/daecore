@@ -341,8 +341,8 @@ def _wire_daemon_verbs(sub):
     serve_p.add_argument(
         '--allow-remote', action='store_true',
         help=(
-            'Allow --host outside localhost; unsafe — daemon has no auth/CSRF '
-            'and exposes the full memory store + write surface. Use only on '
+            'Allow --host outside localhost; unsafe on untrusted networks — '
+            'Daecore uses local-user trust and unencrypted HTTP. Use only on '
             'trusted dev networks for cross-machine experimentation.'
         ),
     )

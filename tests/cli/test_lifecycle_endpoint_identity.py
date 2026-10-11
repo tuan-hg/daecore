@@ -1,6 +1,7 @@
 """Lifecycle safety when a bound daemon endpoint has no owned identity."""
+import daecore.cli.commands.lifecycle as lifecycle_commands
+import daecore.daemon.disable as daemon_control
 from daecore import exit_codes
-from daecore.cli.commands import daemon as daemon_commands
 from tests.cli.test_lifecycle_daemon_toggle import (
     _args,
     _daemon_result,
@@ -20,8 +21,8 @@ def test_disable_reports_partial_when_endpoint_is_unowned(
         lambda **_kwargs: [_sentinel_result(tmp_path, status='created')],
     )
     monkeypatch.setattr(
-        daemon_commands,
-        '_stop_daemon_for_lifecycle',
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: _daemon_result(
             'unowned',
             'a process on 127.0.0.1:7424 does not identify as Daecore and '
@@ -30,7 +31,7 @@ def test_disable_reports_partial_when_endpoint_is_unowned(
         raising=False,
     )
 
-    code = daemon_commands.cmd_disable(_args(tmp_path))
+    code = lifecycle_commands.cmd_disable(_args(tmp_path))
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.DRIFT
@@ -52,8 +53,8 @@ def test_repeat_disable_remains_partial_for_an_unowned_endpoint(
         lambda **_kwargs: [_sentinel_result(tmp_path, status='noop')],
     )
     monkeypatch.setattr(
-        daemon_commands,
-        '_stop_daemon_for_lifecycle',
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: _daemon_result(
             'unowned',
             'a process on 127.0.0.1:7424 does not identify as Daecore and '
@@ -62,7 +63,7 @@ def test_repeat_disable_remains_partial_for_an_unowned_endpoint(
         raising=False,
     )
 
-    code = daemon_commands.cmd_disable(_args(tmp_path))
+    code = lifecycle_commands.cmd_disable(_args(tmp_path))
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.DRIFT

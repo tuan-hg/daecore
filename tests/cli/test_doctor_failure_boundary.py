@@ -4,8 +4,8 @@ from __future__ import annotations
 import json
 from argparse import Namespace
 
+import daecore.cli.commands.doctor as doctor_command
 from daecore import exit_codes
-from daecore.cli.commands import daemon as daemon_commands
 
 
 def test_command_failure_emits_an_uncompleted_schema_four_report(
@@ -16,10 +16,10 @@ def test_command_failure_emits_an_uncompleted_schema_four_report(
         raise RuntimeError("assurance unavailable")
 
     monkeypatch.setattr(
-        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
+        'daecore.cli.commands.doctor.run_standard_doctor',
         fail,
     )
-    code = daemon_commands.cmd_doctor(
+    code = doctor_command.cmd_doctor(
         Namespace(
             json=True,
             verbose=False,
@@ -43,7 +43,7 @@ def test_deep_failure_keeps_the_schema_four_scan_shape(monkeypatch, capsys) -> N
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("proof failed")),
     )
 
-    code = daemon_commands.cmd_doctor(
+    code = doctor_command.cmd_doctor(
         Namespace(json=True, verbose=False, deep=True, project_root=None)
     )
     payload = json.loads(capsys.readouterr().out)

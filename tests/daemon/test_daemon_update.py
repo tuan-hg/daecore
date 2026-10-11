@@ -468,6 +468,38 @@ class RemoveRuntimeTreeTests:
     def test_missing_directory_counts_as_removed(self, tmp_path):
         assert remove_runtime_tree(tmp_path / 'absent') is True
 
+    @pytest.mark.parametrize('present', [False, True])
+    def test_removing_a_link_never_removes_its_target(self, tmp_path, present):
+        target = tmp_path / 'target'
+        if present:
+            target.mkdir()
+            (target / 'keep').write_bytes(b'owned elsewhere')
+        link = tmp_path / 'candidate'
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f'directory symlinks unavailable: {exc}')
+
+        assert remove_runtime_tree(link) is True
+        assert not link.is_symlink()
+        assert target.exists() is present
+        if present:
+            assert (target / 'keep').read_bytes() == b'owned elsewhere'
+
+    def test_unreadable_path_does_not_count_as_removed(self, tmp_path, monkeypatch):
+        target = tmp_path / 'candidate'
+        target.mkdir()
+        path_type = type(target)
+        lstat = path_type.lstat
+
+        def unreadable(path, *args, **kwargs):
+            if path == target:
+                raise PermissionError('path unreadable')
+            return lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(path_type, 'lstat', unreadable)
+        assert remove_runtime_tree(target) is False
+
 
 class InstallPrimitiveTests:
     """The install primitive stages a candidate; it never moves the pointer.
@@ -488,6 +520,147 @@ class InstallPrimitiveTests:
         scripts.mkdir(parents=True, exist_ok=True)
         (scripts / f'daecore{suffix}').write_text('', encoding='utf-8')
         (scripts / f'python{suffix}').write_text('', encoding='utf-8')
+
+    @pytest.mark.parametrize('present', [False, True])
+    def test_incomplete_active_target_is_never_rebuilt(self, tmp_path, present):
+        root = tmp_path / 'runtime'
+        root.mkdir()
+        target = root / 'daecore-0.2.0'
+        if present:
+            target.mkdir()
+            (target / 'sentinel').write_bytes(b'active')
+        pointer = root / 'current'
+        pointer.write_text(str(target), encoding='utf-8')
+        created = []
+        installed = []
+
+        outcome = install_side_by_side(
+            target_version='0.2.0', runtime_root=root,
+            create_venv=created.append, pip_install=lambda *args: installed.append(args),
+        )
+
+        assert outcome.status == 'error'
+        assert 'active runtime' in outcome.detail
+        assert created == installed == []
+        assert pointer.read_text(encoding='utf-8') == str(target)
+        assert target.exists() is present
+        if present:
+            assert (target / 'sentinel').read_bytes() == b'active'
+
+    def test_incomplete_target_cleanup_failure_stops_before_build(self, tmp_path, monkeypatch):
+        target = tmp_path / 'daecore-0.2.0'
+        target.mkdir()
+        sentinel = target / 'leftover'
+        sentinel.write_bytes(b'keep')
+        monkeypatch.setattr(update, 'remove_runtime_tree', lambda path: False)
+        created = []
+        installed = []
+
+        outcome = install_side_by_side(
+            target_version='0.2.0', runtime_root=tmp_path,
+            create_venv=created.append, pip_install=lambda *args: installed.append(args),
+        )
+
+        assert outcome.status == 'error'
+        assert 'could not be removed' in outcome.detail
+        assert created == installed == []
+        assert sentinel.read_bytes() == b'keep'
+
+    def test_unresolved_active_identity_stops_before_cleanup(self, tmp_path, monkeypatch):
+        target = tmp_path / 'daecore-0.2.0'
+        target.mkdir()
+        sentinel = target / 'leftover'
+        sentinel.write_bytes(b'keep')
+        active = tmp_path / 'active-alias'
+        active.mkdir()
+        (tmp_path / 'current').write_text(str(active), encoding='utf-8')
+        path_type = type(active)
+        resolve = path_type.resolve
+
+        def unreadable(path, *args, **kwargs):
+            if path == active:
+                raise OSError('identity unavailable')
+            return resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(path_type, 'resolve', unreadable)
+        created = []
+        outcome = install_side_by_side(
+            target_version='0.2.0', runtime_root=tmp_path,
+            create_venv=created.append, pip_install=lambda *_: None,
+        )
+
+        assert outcome.status == 'error'
+        assert 'identity unavailable' in outcome.detail
+        assert created == []
+        assert sentinel.read_bytes() == b'keep'
+
+    @pytest.mark.skipif(os.name != 'nt', reason='Windows native path-resolution error handling')
+    @pytest.mark.parametrize('seam', ['candidate-current', 'candidate-pending', 'install'])
+    def test_native_access_denial_never_authorizes_candidate_deletion(self, tmp_path, monkeypatch, seam):
+        import ntpath
+
+        target = tmp_path / 'daecore-0.2.0'
+        target.mkdir()
+        sentinel = target / 'leftover'
+        sentinel.write_bytes(b'keep')
+        active = tmp_path / 'active-alias'
+        active.mkdir()
+        if seam != 'candidate-pending':
+            (tmp_path / 'current').write_text(str(active), encoding='utf-8')
+        native_resolve = ntpath._getfinalpathname
+        readlink = ntpath._readlink_deep
+
+        def denied(path):
+            if ntpath.normcase(path) == ntpath.normcase(str(active)):
+                failure = PermissionError('native identity access denied')
+                failure.winerror = 5
+                raise failure
+            return native_resolve(path)
+
+        def denied_link(path):
+            if ntpath.normcase(path) == ntpath.normcase(str(active)):
+                return denied(path)
+            return readlink(path)
+
+        monkeypatch.setattr(ntpath, '_getfinalpathname', denied)
+        monkeypatch.setattr(ntpath, '_readlink_deep', denied_link)
+        created = []
+        if seam == 'install':
+            outcome = install_side_by_side(
+                target_version='0.2.0', runtime_root=tmp_path,
+                create_venv=created.append, pip_install=lambda *_: None,
+            )
+            assert outcome.status == 'error'
+            assert 'native identity access denied' in outcome.detail
+        else:
+            with pytest.raises(PermissionError, match='native identity access denied'):
+                update.resolve_candidate_target(
+                    tmp_path, '0.2.0', current_runtime=None,
+                    protected=[active] if seam == 'candidate-pending' else [],
+                )
+        assert created == []
+        assert sentinel.read_bytes() == b'keep'
+
+    @pytest.mark.parametrize('content', ['', 'relative-target', '\ufffd'])
+    def test_unreadable_current_pointer_cannot_authorize_cleanup(self, tmp_path, content):
+        target = tmp_path / 'daecore-0.2.0'
+        target.mkdir()
+        sentinel = target / 'leftover'
+        sentinel.write_bytes(b'keep')
+        pointer = tmp_path / 'current'
+        pointer.write_text(content, encoding='utf-8')
+        created = []
+
+        outcome = install_side_by_side(
+            target_version='0.2.0', runtime_root=tmp_path,
+            create_venv=created.append, pip_install=lambda *_: None,
+        )
+
+        assert outcome.status == 'error'
+        assert 'current pointer' in outcome.detail
+        assert created == []
+        assert sentinel.read_bytes() == b'keep'
+        assert pointer.read_text(encoding='utf-8') == content
 
     def test_side_by_side_install_does_not_touch_running_venv(self, tmp_path):
         runtime_root = tmp_path / 'runtime'

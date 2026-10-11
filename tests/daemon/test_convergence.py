@@ -25,7 +25,6 @@ from daecore.reconcile import RECONCILE_RULES, ReconcileRule
 
 pytestmark = pytest.mark.usefixtures("control_plane_authority")
 
-_ARGS = argparse.Namespace(config=None)
 _RULES_BY_NAME = {r.name: r for r in RECONCILE_RULES}
 
 
@@ -44,7 +43,7 @@ def _write_drift(rules, *, axes_probed=("schema_version", "embedder_model", "cla
 
 
 def _plan(*names):
-    return lambda _config, _args: tuple(_RULES_BY_NAME[name] for name in names)
+    return lambda _config: tuple(_RULES_BY_NAME[name] for name in names)
 
 
 def _events():
@@ -59,7 +58,7 @@ def _events():
 
 
 def test_clean_when_no_drift(home):
-    res = cv.run_convergence_pass(_ARGS, plan_drift=_plan("schema"))
+    res = cv.run_convergence_pass(plan_drift=_plan("schema"))
     assert res.status == "clean"  # no snapshot ⇒ gate closed, no store unseal
     assert res.pending == ()
 
@@ -68,7 +67,7 @@ def test_uninstalled_configuration_inspection_does_not_create_a_home(home, monke
     target = home / 'uninstalled'
     monkeypatch.setenv('DAECORE_HOME', str(target))
 
-    assert cv.run_convergence_pass(_ARGS).status == 'clean'
+    assert cv.run_convergence_pass().status == 'clean'
     assert not target.exists()
 
 
@@ -78,7 +77,7 @@ def test_existing_state_without_configuration_is_not_reported_clean(home):
     witness = home / 'index.db'
     witness.write_bytes(b'existing index witness')
     with pytest.raises(AuthorityMissingError):
-        cv.run_convergence_pass(_ARGS)
+        cv.run_convergence_pass()
     assert witness.read_bytes() == b'existing index witness'
     assert not (home / 'daecore.toml').exists()
 
@@ -98,7 +97,7 @@ def test_missing_snapshot_with_eligible_artifacts_replans_not_clean(home, monkey
         lambda _config, _rules=None: (_RULES_BY_NAME['classifier'],),  # artifacts present
     )
     res = cv.run_convergence_pass(
-        _ARGS, config=argparse.Namespace(),
+        config=argparse.Namespace(),
         plan_drift=_plan('classifier'),
         update_in_flight=lambda: False,
     )
@@ -114,7 +113,7 @@ def test_missing_snapshot_no_artifacts_stays_clean(home, monkeypatch):
 
     monkeypatch.setattr(reconcile_mod, 'subjects_on_disk', lambda _config: frozenset())
     res = cv.run_convergence_pass(
-        _ARGS, config=argparse.Namespace(),
+        config=argparse.Namespace(),
         plan_drift=_plan('classifier'),
         update_in_flight=lambda: False,
     )
@@ -164,8 +163,7 @@ def test_defers_to_in_flight_update(home):
     _write_drift(["schema"])
     plans = []
     res = cv.run_convergence_pass(
-        _ARGS,
-        plan_drift=lambda _c, _a: plans.append('planned') or (),
+        plan_drift=lambda _c: plans.append('planned') or (),
         update_in_flight=lambda: True,
     )
     assert res.status == "deferred"
@@ -177,7 +175,7 @@ def test_defers_to_in_flight_update(home):
 def test_pending_plan_surfaces_operator_only_event(home):
     _write_drift(["schema"])
     res = cv.run_convergence_pass(
-        _ARGS, config=argparse.Namespace(),
+        config=argparse.Namespace(),
         plan_drift=_plan("schema", "classifier"),
         update_in_flight=lambda: False,
     )
@@ -194,13 +192,13 @@ def test_unchanged_pending_plan_is_returned_but_not_re_recorded(home):
     # event per tick, while a CHANGED plan records again.
     _write_drift(["schema"])
     first = cv.run_convergence_pass(
-        _ARGS, config=argparse.Namespace(),
+        config=argparse.Namespace(),
         plan_drift=_plan("schema"),
         update_in_flight=lambda: False,
     )
     assert first.status == "pending"
     repeat = cv.run_convergence_pass(
-        _ARGS, config=argparse.Namespace(),
+        config=argparse.Namespace(),
         plan_drift=_plan("schema"),
         update_in_flight=lambda: False,
         previous_pending=first.pending,
@@ -209,7 +207,7 @@ def test_unchanged_pending_plan_is_returned_but_not_re_recorded(home):
     deferred = [e for e in _events() if e["kind"] == "reconcile.deferred"]
     assert len(deferred) == 1  # the repeat added nothing
     changed = cv.run_convergence_pass(
-        _ARGS, config=argparse.Namespace(),
+        config=argparse.Namespace(),
         plan_drift=_plan("schema", "classifier"),
         update_in_flight=lambda: False,
         previous_pending=repeat.pending,
@@ -226,8 +224,8 @@ def test_converged_rule_drops_out_of_the_live_plan(home):
     # reported for it.
     _write_drift(["schema"])
     res = cv.run_convergence_pass(
-        _ARGS, config=argparse.Namespace(),
-        plan_drift=lambda _c, _a: (),
+        config=argparse.Namespace(),
+        plan_drift=lambda _c: (),
         update_in_flight=lambda: False,
     )
     assert res.status == "clean"
@@ -240,7 +238,7 @@ def test_index_only_snapshot_does_not_mask_classifier_drift(home):
     # to the live re-plan.
     _write_drift((), axes_probed=("schema_version", "embedder_model"))
     res = cv.run_convergence_pass(
-        _ARGS, config=argparse.Namespace(),
+        config=argparse.Namespace(),
         plan_drift=_plan("classifier"),
         update_in_flight=lambda: False,
     )
@@ -252,8 +250,7 @@ def test_full_snapshot_with_no_drift_stays_the_cheap_gate(home):
     _write_drift(())
     plans = []
     res = cv.run_convergence_pass(
-        _ARGS,
-        plan_drift=lambda _c, _a: plans.append('planned') or (),
+        plan_drift=lambda _c: plans.append('planned') or (),
         update_in_flight=lambda: False,
     )
     assert res.status == "clean"
@@ -269,7 +266,7 @@ def test_pass_owns_no_execution_or_retry_state(home):
     assert 'failures_path' not in params
     _write_drift(["schema"])
     cv.run_convergence_pass(
-        _ARGS, config=argparse.Namespace(),
+        config=argparse.Namespace(),
         plan_drift=_plan("schema"),
         update_in_flight=lambda: False,
     )

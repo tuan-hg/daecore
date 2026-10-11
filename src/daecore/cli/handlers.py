@@ -41,15 +41,15 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'setup': LazyHandler('commands.setup', 'cmd_setup'),
         'install': LazyHandler('commands.setup', 'cmd_install'),
         'uninstall': LazyHandler('commands.setup', 'cmd_uninstall'),
-        'enable': LazyHandler('commands.daemon.lifecycle', 'cmd_enable'),
-        'disable': LazyHandler('commands.daemon.lifecycle', 'cmd_disable'),
+        'enable': LazyHandler('commands.lifecycle', 'cmd_enable'),
+        'disable': LazyHandler('commands.lifecycle', 'cmd_disable'),
         # Versioning, update & daemon
-        'version': LazyHandler('commands.daemon.status', 'cmd_version'),
+        'version': LazyHandler('commands.status', 'cmd_version'),
         'update': LazyHandler('commands.update', 'cmd_update'),
         'restart': LazyHandler('commands.restart', 'cmd_restart'),
         # Diagnostics
-        'status': LazyHandler('commands.daemon.status', 'cmd_status'),
-        'doctor': LazyHandler('commands.daemon.doctor', 'cmd_doctor'),
+        'status': LazyHandler('commands.status', 'cmd_status'),
+        'doctor': LazyHandler('commands.doctor', 'cmd_doctor'),
         # Noun groups
         'memory': _dispatch_group,
         'store': _dispatch_group,
@@ -58,7 +58,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         # Host-internal, never advertised.
         '_drift-plan': LazyHandler('commands.drift', 'cmd_drift_plan'),
         # Hidden (DEV_ONLY)
-        'serve': LazyHandler('commands.daemon.serve', 'cmd_serve'),
+        'serve': LazyHandler('commands.serve', 'cmd_serve'),
     }
 
 

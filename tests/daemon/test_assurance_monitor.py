@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+
+
+def test_assurance_monitor_default_poll_avoids_one_hertz_idle_work() -> None:
+    from daecore.daemon.services import ASSURANCE_MONITOR_POLL_SECONDS
+
+    assert ASSURANCE_MONITOR_POLL_SECONDS == 5.0
+
+
+def test_managed_checkpoint_schedule_rate_limits_and_backs_off() -> None:
+    from daecore.daemon.services import _ManagedCheckpointSchedule
+
+    schedule = _ManagedCheckpointSchedule(
+        normal_interval=60.0,
+        failure_base=30.0,
+        failure_cap=120.0,
+    )
+    assert schedule.due(0.0)
+
+    schedule.record_success(0.0)
+    assert not schedule.due(59.9)
+    assert schedule.due(60.0)
+
+    schedule.record_failure(60.0)
+    assert not schedule.due(89.9)
+    assert schedule.due(90.0)
+    schedule.record_failure(90.0)
+    assert not schedule.due(149.9)
+    assert schedule.due(150.0)
+    schedule.record_failure(150.0)
+    assert not schedule.due(269.9)
+    assert schedule.due(270.0)
+
+    schedule.record_success(270.0)
+    assert not schedule.due(329.9)
+    assert schedule.due(330.0)
+
+    # A persistent fault must remain capped, without exponent overflow. A
+    # later success must restore both the normal cadence and first retry.
+    now = 330.0
+    for attempt in range(2000):
+        delay = (30.0, 60.0)[attempt] if attempt < 2 else 120.0
+        schedule.record_failure(now)
+        assert not schedule.due(now + delay - 0.1)
+        assert schedule.due(now + delay)
+        now += delay
+    schedule.record_success(now)
+    assert not schedule.due(now + 59.9)
+    assert schedule.due(now + 60.0)
+    schedule.record_failure(now + 60.0)
+    assert not schedule.due(now + 89.9)
+    assert schedule.due(now + 90.0)
+
+
+@pytest.mark.parametrize('failure', ['catalog', 'thread'])
+def test_monitor_startup_failure_closes_its_real_store(tmp_path, monkeypatch, failure):
+    from daecore.daemon.services import start_assurance_monitor as _start_assurance_monitor_loop
+    from daecore.storage import meta_store
+
+    opened = []
+    closed = []
+    real_open = meta_store.open_meta_store
+
+    def open_owned(*args, **kwargs):
+        store = real_open(*args, **kwargs)
+        opened.append(store)
+        close = store.close
+
+        def close_owned():
+            close()
+            closed.append(store)
+
+        monkeypatch.setattr(store, 'close', close_owned)
+        return store
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(f'{failure} failed')
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(meta_store, 'open_meta_store', open_owned)
+    if failure == 'catalog':
+        monkeypatch.setattr('daecore.assurance_runtime.builtin.build_builtin_catalog', fail)
+    else:
+        monkeypatch.setattr(threading.Thread, 'start', fail)
+    with pytest.raises(RuntimeError, match=f'{failure} failed'):
+        _start_assurance_monitor_loop(home=tmp_path, master_key=b'd' * 32)
+    assert len(opened) == 1
+    assert closed == opened
+
+
+def test_monitor_loop_without_master_key_is_inert(tmp_path) -> None:
+    from daecore.daemon.services import start_assurance_monitor as _start_assurance_monitor_loop
+
+    assert _start_assurance_monitor_loop(home=tmp_path, master_key=None) is None
+    assert not any(tmp_path.iterdir())
+
+
+def test_monitor_loop_creates_first_managed_checkpoint_for_governed_state(
+    tmp_path,
+    monkeypatch,
+    canonical_store_authority,
+) -> None:
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.daemon.services import start_assurance_monitor as _start_assurance_monitor_loop
+    from daecore.storage import meta_store
+    from daecore.storage.meta_store import open_meta_store
+
+    del canonical_store_authority
+    master_key = b"d" * 32
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    store = open_meta_store(tmp_path, master_key)
+    store.assurance_ledger().append(
+        AssuranceEventType.DECISION_COMMITTED,
+        {"decision_kind": "fixture", "outcome": "accepted"},
+        correlation_id="managed-checkpoint-fixture",
+    )
+    store.close()
+
+    stop = threading.Event()
+    closed = threading.Event()
+    watched = []
+    real_close = meta_store.MetaStore.close
+
+    def open_owned(*args, **kwargs):
+        owned = open_meta_store(*args, **kwargs)
+        watched.append(owned)
+        return owned
+
+    def close_owned(owned):
+        real_close(owned)
+        if watched and owned is watched[0]:
+            closed.set()
+
+    monkeypatch.setattr(meta_store, 'open_meta_store', open_owned)
+    monkeypatch.setattr(meta_store.MetaStore, 'close', close_owned)
+    monitor = _start_assurance_monitor_loop(
+        home=tmp_path,
+        master_key=master_key,
+        stop_event=stop,
+        poll_seconds=0.01,
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        inventory = ()
+        recovery = monitor.snapshot("recovery.checkpoints.health")
+        while time.monotonic() < deadline:
+            inventory = CanonicalCheckpointEngine(
+                tmp_path, master_key
+            ).managed_inventory()
+            recovery = monitor.snapshot("recovery.checkpoints.health")
+            if inventory and recovery.verdict.value == "pass":
+                break
+            time.sleep(0.02)
+        assert len(inventory) == 1
+        assert recovery.verdict.value == "pass", recovery.reason_code
+        assert recovery.reason_code == "recovery_checkpoint_fresh"
+    finally:
+        stop.set()
+        assert closed.wait(5), 'the monitor retained its metadata store after stopping'

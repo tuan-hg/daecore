@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 from types import SimpleNamespace
 
-from daecore.cli.commands import daemon as daemon_commands
+import daecore.daemon.services as daemon_services
 
 
 def _config(*, artifact_prune_enabled: bool = True) -> SimpleNamespace:
@@ -19,7 +19,7 @@ def _stop_scheduler(monkeypatch, tmp_path, *, config=None):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     stop = threading.Event()
-    scheduler = daemon_commands._start_scheduler(
+    scheduler = daemon_services.start_scheduler(
         config=config or _config(),
         stop_event=stop,
         wake_sec=9999.0,
@@ -69,7 +69,7 @@ def test_release_refresh_starts_without_artifact_cleanup(monkeypatch, tmp_path) 
         lambda: calls.append(True),
     )
 
-    scheduler = daemon_commands._start_scheduler(
+    scheduler = daemon_services.start_scheduler(
         config=_config(artifact_prune_enabled=False),
         stop_event=stop,
         wake_sec=9999.0,

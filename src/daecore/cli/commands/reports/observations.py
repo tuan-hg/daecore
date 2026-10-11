@@ -65,9 +65,9 @@ def cmd_stats(args) -> int:
     """Report installation corpus totals and the selected workspace details."""
     machine_mode = bool(getattr(args, 'json', False))
     try:
-        from daecore.cli.common import _load_config
+        from daecore.config import load_config
 
-        config = _load_config(args)
+        config = load_config()
         registry, entries, scope = _workspace_selection(args, allow_all=True)
         payload = build_stats_snapshot(
             config.index_path,
@@ -116,10 +116,10 @@ def cmd_sources(args) -> int:
     """Report one workspace's stored source admission decisions."""
     machine_mode = bool(getattr(args, 'json', False))
     try:
-        from daecore.cli.common import _load_config
+        from daecore.config import load_config
         from daecore.workspace.scope import display_label
 
-        config = _load_config(args)
+        config = load_config()
         registry, entries, _scope = _workspace_selection(args, allow_all=False)
         entry = entries[0]
         payload = build_sources_snapshot(
@@ -192,9 +192,9 @@ def cmd_memory(args) -> int:
     from daecore.storage.database import StoreFsUnsafeError
 
     try:
-        from daecore.cli.common import _load_config
+        from daecore.config import load_config
 
-        config = _load_config(args)
+        config = load_config()
         store = None
         try:
             store = MemoryStore(config, create=False, recovery_ro=True)

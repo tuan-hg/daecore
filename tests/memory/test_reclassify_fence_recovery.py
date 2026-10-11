@@ -61,7 +61,7 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
         captured['fence'] = fence
         return fence
 
-    monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: config)
+    monkeypatch.setattr('daecore.config.load_config', lambda: config)
     monkeypatch.setattr('daecore.memory.store.MemoryStore', lambda _config, **_kwargs: store)
     monkeypatch.setattr(
         memory,

@@ -15,9 +15,10 @@ from unittest import mock
 
 import pytest
 
-from daecore.cli import core_wheels
+from daecore import package_build
 from daecore.cli.commands import update as up
 from daecore.daemon import activation, runtime, switching, update, update_state
+from daecore.daemon import update as daemon_update
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 _REFRESH_ACTION = up._ReconcileAction('schema', ('refresh', '--all'))
@@ -119,8 +120,8 @@ class CmdUpdateFlowTests:
         base.update(kw)
         return Namespace(**base)
 
-    def _run_full(self, *, remaining_rules=(), post_remaining_rules=(), workspace=True,
-                  registry_label=None, runtime_mode='cpu', no_restart=False,
+    def _run_full(self, *, remaining_rules=(), post_remaining_rules=(),
+                  runtime_mode='cpu', no_restart=False,
                   runtime_mode_error=None,
                   provider_results=((True, ''), (True, '')), run_override=None,
                   accelerator=None, skip_models=False,
@@ -131,9 +132,8 @@ class CmdUpdateFlowTests:
                   maintenance_payload='__default__'):
         """Drive the adapter with its transaction owner mocked wholesale.
 
-        `run_override` can replace one child-command result. `workspace`
-        writes daecore.toml; `registry_label` supplies the global registry's
-        label, including the zero-config absorbed-workspace case.
+        `run_override` can replace one child-command result. The command runs
+        outside any registered workspace or repository-local configuration.
         """
         calls: list[list[str]] = []
         requests: list[activation.UpdateActivationRequest] = []
@@ -161,8 +161,6 @@ class CmdUpdateFlowTests:
             committed_targets: list[Path] = []
             if occupied_target_name is not None:
                 (runtime_root / occupied_target_name).mkdir(parents=True)
-            if workspace:
-                (ws / 'daecore.toml').write_text('', encoding='utf-8')
 
             def _record(cmd, **_kw):
                 calls.append(cmd)
@@ -270,9 +268,6 @@ class CmdUpdateFlowTests:
                     up, '_remaining_reconcile_rules', side_effect=probe_values,
                 ))
                 patches.enter_context(mock.patch.object(
-                    up, '_cwd_workspace_label', return_value=registry_label,
-                ))
-                patches.enter_context(mock.patch.object(
                     up.Path, 'cwd', return_value=ws,
                 ))
                 patches.enter_context(mock.patch.object(
@@ -283,16 +278,16 @@ class CmdUpdateFlowTests:
                     side_effect=_transition,
                 ))
                 if served_compat_contract != '__active__':
-                    if served_compat_contract is up._UNREADABLE_EMBEDDING_IDENTITY:
-                        served = up._UNREADABLE_EMBEDDING_IDENTITY
+                    if served_compat_contract is daemon_update._UNREADABLE_EMBEDDING_IDENTITY:
+                        served = daemon_update._UNREADABLE_EMBEDDING_IDENTITY
                     else:
-                        served = None if served_compat_contract is None else up._ServedEmbeddingIdentity(
+                        served = None if served_compat_contract is None else daemon_update.ServedEmbeddingIdentity(
                             str(served_compat_contract), 'CPUExecutionProvider', 'int8-cpu', 'int8-cpu', 7,
                         )
                     effect = {'side_effect': served_compat_contract} if isinstance(
                         served_compat_contract, BaseException,
                     ) else {'return_value': served}
-                    patches.enter_context(mock.patch.object(up, '_index_embedding_identity', **effect))
+                    patches.enter_context(mock.patch.object(daemon_update, 'index_embedding_identity', **effect))
                 rc = up.cmd_update(self._args(
                     no_restart=no_restart,
                     accelerator=accelerator,
@@ -514,7 +509,7 @@ class CmdUpdateFlowTests:
     def _assert_core_publication(self, status, *, recorded, reused, published):
         work = Path('C:/fake/work/source-wheels-' + 'a' * 32)
         wheel = work / 'payload' / 'daecore_core-9.9.9-cp312-cp312-win_amd64.whl'
-        core = core_wheels.CompiledCore('f' * 64, wheel)
+        core = package_build.CompiledCore('f' * 64, wheel)
         built = ((str(work / 'payload' / 'daecore-9.9.9-py3-none-any.whl'), str(wheel)), '9.9.9', core)
         promoted = [None]
 
@@ -525,7 +520,7 @@ class CmdUpdateFlowTests:
             promoted[0] = Path(state.runtime_target)
             promoted[0].mkdir(parents=True, exist_ok=True)
             if recorded is not None:
-                core_wheels.record_core_identity(promoted[0], recorded)
+                package_build.record_core_identity(promoted[0], recorded)
             update_state.write_update_state(state)
             return _outcome(status, target_dir=promoted[0], reused_existing=reused)
 
@@ -541,7 +536,7 @@ class CmdUpdateFlowTests:
                  mock.patch('daecore.daemon.runtime.current_target', side_effect=lambda: promoted[0]), \
                  mock.patch('daecore.daemon.activation.run_update_transition', side_effect=transition), \
                  mock.patch.object(up, '_build_source_wheels', return_value=contextlib.nullcontext(built)), \
-                 mock.patch.object(core_wheels, 'store_core_wheel', return_value=None) as store, \
+                 mock.patch.object(package_build, 'store_core_wheel', return_value=None) as store, \
                  mock.patch('daecore.inference.hardware.detect_runtime_mode', return_value='cpu'), \
                  mock.patch.object(up, '_installed_version', return_value='9.9.9'), \
                  mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
@@ -766,7 +761,7 @@ class CmdUpdateFlowTests:
     def test_no_workspace_still_checks_installation_data(self):
         # Package-data currency belongs to the installation, not cwd. The
         # global probe runs even when update is launched from an unrelated dir.
-        rc, calls = self._run_full(workspace=False)
+        rc, calls = self._run_full()
         assert rc == 0
         assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
         assert len(self._requests) == 1
@@ -803,7 +798,7 @@ class CmdUpdateFlowTests:
             current_runtime_name='daecore-9.9.8+vulkan',
             provider_results=((True, 'provider execution probe'),),
             profile_record=False,
-            served_compat_contract=up._UNREADABLE_EMBEDDING_IDENTITY,
+            served_compat_contract=daemon_update._UNREADABLE_EMBEDDING_IDENTITY,
         )
         assert rc == 0
         assert self._transition_calls == 1

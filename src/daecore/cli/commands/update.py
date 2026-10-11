@@ -40,14 +40,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterable
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import term
+from daecore import package_build, term
 from daecore._atomic_file import atomic_copy_file
-from daecore.cli import core_wheels, data
+from daecore.cli import data
 from daecore.package_install import runtime_executable as _exe
 from daecore.relay_support.protocol import maintenance_refusal
 from daecore.subprocesses import console_handoff_kwargs, no_window_kwargs
@@ -131,8 +130,6 @@ class UpdatePlan:
     venv_root: Path
     install_spec: str
     current_version: str
-    workspace: Path | None = None          # always None; repo-local config is inert
-    workspace_label: str | None = None     # registered-workspace name (global registry; gates reconcile)
 
 
 def build_plan(args) -> UpdatePlan:
@@ -140,74 +137,11 @@ def build_plan(args) -> UpdatePlan:
     install_spec = resolve_source(getattr(args, 'source', None))
     from daecore import __version__
 
-    # Workspace PRESENCE is `workspace_label`: the global registry knows
-    # absorbed directories. Repository-local daecore.toml files are inert
-    # under the configuration authority, so no cwd override exists anymore.
     return UpdatePlan(
         venv_root=venv_root,
         install_spec=install_spec,
         current_version=__version__,
-        workspace=None,
-        workspace_label=_cwd_workspace_label(),
     )
-
-
-def _cwd_workspace_label() -> str | None:
-    """Display name of the cwd's REGISTERED workspace (global registry), or None if
-    this directory has not been absorbed. Independent of any local daecore.toml.
-
-    The reconcile gate keys on this value (``has_workspace``), so a probe failure
-    is no longer cosmetic: None reads as "not a workspace" and skips reconcile.
-    The clean not-registered case returns None through the explicit branch below;
-    the except covers only a genuinely broken probe (unreadable registry, identity
-    failure). It stays fail-soft — a registry hiccup must never block or fail the
-    update — but it says so on stderr instead of skipping silently.
-    """
-    try:
-        from daecore.workspace.registry import current_process_scope
-        scope = current_process_scope()
-        return scope.display_name if scope.resolved else None
-    except Exception as exc:  # noqa: BLE001 — fail-soft: a broken probe must never block the update
-        term.step(
-            'warn', f'workspace probe failed ({exc.__class__.__name__})',
-            detail=(
-                'treating cwd as not a workspace; data-migration detection will '
-                'be skipped. Run `daecore doctor` from a registered workspace'
-            ),
-            stream=sys.stderr,
-        )
-        return None
-
-
-def source_tree_hash(install_spec: str) -> str | None:
-    """Stable content hash of a LOCAL source tree, or None for a published spec.
-
-    Fingerprints EVERY file the wheel ships from ``src/`` — not just ``*.py``.
-    The Hatch wheel sets ``packages = ["src/daecore"]``, so it carries package
-    data (setup templates, ``canonical_source_paths.json``, admission model
-    data, ...) alongside the modules. Hashing only ``*.py`` would let a
-    template- or asset-only fix share a fingerprint with the
-    installed build, so the no-op fast path would wrongly skip shipping it. Build
-    noise (``__pycache__``/``*.pyc``/``.DS_Store``) is excluded so the hash is
-    deterministic. Native source and package metadata inputs are included; the
-    native compiler's target directory is not. Each file's repo-relative path
-    is hashed too, so a rename alone changes it.
-
-    A published install carries no inspectable tree → None → never short-circuits.
-    """
-    if not os.path.isdir(install_spec):
-        return None
-    root = Path(install_spec)
-    src = root / 'src'
-    if not src.is_dir():
-        return None
-    native = root / 'native'
-    files = [*core_wheels.build_inputs(src), *core_wheels.build_inputs(native, output=native / 'target')]
-    files.extend(
-        root / name for name in ('pyproject.toml', 'README.md', 'LICENSE', 'NOTICE')
-        if (root / name).is_file()
-    )
-    return core_wheels.digest_inputs(files, root=root)
 
 
 def _installed_version(venv_root: Path) -> str | None:
@@ -578,11 +512,11 @@ def _build_source_wheels(install_spec: str):
         if not (native / 'pyproject.toml').is_file():
             raise RuntimeError(f'compiled source is incomplete: {native / "pyproject.toml"} is missing')
         projects.insert(0, ('daecore-core', native, 'Building the compiled core'))
-        core_identity = core_wheels.native_core_identity(native)
+        core_identity = package_build.native_core_identity(native)
     with WorkArea(home()).allocate('source-wheels', reason='local package installation finished') as work:
         wheel_dir = work.payload
         wheel_dir.mkdir(mode=0o700)
-        cached = core_wheels.cached_core_wheel(core_identity) if core_identity else None
+        cached = package_build.cached_core_wheel(core_identity) if core_identity else None
         if cached is not None:
             # The copy is the reuse; a failed copy is an ordinary cache miss.
             with term.task('Reusing the compiled core', stream=sys.stdout) as progress:
@@ -617,7 +551,7 @@ def _build_source_wheels(install_spec: str):
             built = None if cached is not None else next(
                 path for path, item in zip(wheels, identities, strict=True) if item[0] == 'daecore-core'
             )
-            core = core_wheels.CompiledCore(core_identity, built)
+            core = package_build.CompiledCore(core_identity, built)
         yield tuple(str(path) for path in wheels), version, core
 
 
@@ -640,92 +574,8 @@ def _runtime_pip_install(artifacts: tuple[str, ...], *, core_identity: str | Non
             copies = tuple(str(shutil.copy2(artifact, Path(staging) / Path(artifact).name)) for artifact in artifacts)
             install_packages(python, copies, prefer_uv=True, compile=True)
         if core_identity is not None:
-            core_wheels.record_core_identity(venv_dir, core_identity)
+            package_build.record_core_identity(venv_dir, core_identity)
     return _install
-
-
-class _ConfigUnavailableError(RuntimeError):
-    """Configuration could not load — a hard stop, not compat uncertainty.
-
-    Candidate convergence needs this same configuration. An unreadable index
-    can require a fenced rebuild, but invalid configuration must be repaired
-    before the updater can plan that work.
-    """
-
-
-@dataclass(frozen=True)
-class _ServedEmbeddingIdentity:
-    contract: str
-    corpus_provider: str
-    corpus_realization: str
-    query_realization: str
-    generation: int | None
-
-
-_UNREADABLE_EMBEDDING_IDENTITY = _ServedEmbeddingIdentity(
-    contract='unreadable',
-    corpus_provider='unreadable',
-    corpus_realization='unreadable',
-    query_realization='unreadable',
-    generation=None,
-)
-
-
-def _embedding_transition_required(
-    served: _ServedEmbeddingIdentity | None,
-    target_profile,
-) -> bool:
-    """Whether activating ``target_profile`` first owes new corpus vectors."""
-    if served is None:
-        return False
-    from daecore.inference.profile import ModelRole
-
-    target_corpus = target_profile.placement(ModelRole.CORPUS_EMBEDDING)
-    target_query = target_profile.placement(ModelRole.QUERY_EMBEDDING)
-    return (
-        served.generation is None
-        or served.contract != target_profile.embedding_compatibility.contract_id
-        or served.corpus_provider != target_corpus.provider
-        or served.corpus_realization != target_corpus.realization
-        or served.query_realization != target_query.realization
-    )
-
-
-def _runtime_targets_match(recorded: object, current: Path | None) -> bool:
-    if recorded is None or current is None:
-        return recorded is None and current is None
-    try:
-        return Path(str(recorded)).resolve() == Path(current).resolve()
-    except OSError:
-        return False
-
-
-def _profile_record_needs_rewrite(
-    record,
-    *,
-    target_profile,
-    requested_mode: str,
-    requested_source: str,
-    current_runtime: Path | None,
-    runtime_version: str,
-    runtime_distribution: str,
-    profile_suspect: bool,
-) -> bool:
-    """Whether verified runtime reality differs from the persisted authority."""
-    if record is None:
-        return True
-    runtime = record.active_runtime
-    return bool(
-        record.active_profile != target_profile.profile_id
-        or record.requested_mode != requested_mode
-        or record.requested_source != requested_source
-        or runtime.get('onnx_runtime_version') != runtime_version
-        or runtime.get('distribution') != runtime_distribution
-        or not _runtime_targets_match(runtime.get('runtime_target'), current_runtime)
-        or record.verification.get('result') != 'pass'
-        or record.acceleration_unfinished is not None
-        or profile_suspect
-    )
 
 
 def _skip_models_refusal_reason(
@@ -744,57 +594,6 @@ def _skip_models_refusal_reason(
             'activation prerequisite'
         )
     return None
-
-
-def _index_embedding_identity() -> _ServedEmbeddingIdentity | None:
-    """The complete execution identity of the served index.
-
-    ``None`` means no index exists. A present generation must carry every
-    execution field; missing or unreadable metadata returns one explicit
-    unreadable identity so the caller requires candidate-owned convergence.
-    This never treats incomplete stamps as a compatible no-op.
-    """
-    from daecore.config import load_config
-
-    try:
-        config = load_config()
-    except Exception as exc:  # noqa: BLE001 - the caller names the fault
-        raise _ConfigUnavailableError(
-            f'{type(exc).__name__}: {exc}'
-        ) from exc
-    try:
-        from daecore.storage.index import connections, metadata
-        from daecore.storage.index.generations import index_exists
-
-        if not index_exists(config.index_path):
-            return None
-        from daecore.storage.index.pointer import read_pointer
-
-        pointer = read_pointer(config.index_path)
-        conn = connections.open_db_readonly(config.index_path, allow_wal=True)
-        try:
-            values = {
-                key: metadata.get_meta(conn, key)
-                for key in (
-                    'embed_compat_contract',
-                    'corpus_embed_provider',
-                    'corpus_embed_realization',
-                    'query_embed_realization',
-                )
-            }
-        finally:
-            conn.close()
-        if any(value is None for value in values.values()):
-            return _UNREADABLE_EMBEDDING_IDENTITY
-        return _ServedEmbeddingIdentity(
-            contract=str(values['embed_compat_contract']),
-            corpus_provider=str(values['corpus_embed_provider']),
-            corpus_realization=str(values['corpus_embed_realization']),
-            query_realization=str(values['query_embed_realization']),
-            generation=pointer.generation if pointer is not None else None,
-        )
-    except Exception:  # noqa: BLE001 - uncertainty must not skip the gate
-        return _UNREADABLE_EMBEDDING_IDENTITY
 
 
 def _human_version(version: str | None) -> str | None:
@@ -931,57 +730,6 @@ def _pending_update_target() -> Path | None:
     return Path(state.runtime_target)
 
 
-def _resolve_candidate_target(
-    runtime_root: Path,
-    target_version: str,
-    *,
-    current_runtime: Path | None,
-    protected: Iterable[Path],
-) -> tuple[str, list[tuple[str, str, str]]]:
-    """Name the flavored candidate directory for a provider switch or repair.
-
-    The plain name is used whenever its directory is free. A directory the
-    active pointer names (or dangles at) cannot be rebuilt in place, and a
-    candidate a pending transition still names must not be torn down under
-    it, so those take the shortest free ``.r<n>`` suffix. Anything else found
-    there is an abandoned attempt (an interrupted or failed install) and is
-    removed first, so the build lands under the plain name and the deepest
-    installed file stays inside the classic Windows path limit. Returns the
-    version string and ``(level, label, detail)`` notes for the operator.
-    """
-    from daecore.daemon import update
-
-    def _same(a: Path, b: Path) -> bool:
-        try:
-            return a.resolve(strict=False) == b.resolve(strict=False)
-        except OSError:
-            return a == b
-
-    notes: list[tuple[str, str, str]] = []
-    target_dir = runtime_root / f'daecore-{target_version}'
-    occupied = current_runtime is not None and _same(target_dir, current_runtime)
-    if not occupied and target_dir.exists():
-        if any(_same(target_dir, item) for item in protected):
-            occupied = True
-        elif update.remove_runtime_tree(target_dir):
-            notes.append((
-                'info', 'runtime staging',
-                f'removed the abandoned candidate {target_dir.name}',
-            ))
-        else:
-            occupied = True
-            notes.append((
-                'warn', 'runtime staging',
-                f'{target_dir.name} could not be removed; staging beside it',
-            ))
-    if not occupied:
-        return target_version, notes
-    ordinal = 1
-    while (runtime_root / f'daecore-{target_version}.r{ordinal}').exists():
-        ordinal += 1
-    return f'{target_version}.r{ordinal}', notes
-
-
 def cmd_update(args) -> int:
     """Run a managed update, using a lifecycle rail for mutating convergence."""
     from daecore import exit_codes
@@ -1093,7 +841,7 @@ def _cmd_update(
     pre_venv = current_rt if current_rt is not None else plan.venv_root
     daecore_exe_pre = str(_exe(pre_venv, 'daecore'))
 
-    reconcile_cwd = str(plan.workspace or Path.cwd())
+    reconcile_cwd = str(Path.cwd())
 
     def _stage(kind: str, label: str, detail: str | None = None) -> None:
         if flow is not None:
@@ -1106,7 +854,7 @@ def _cmd_update(
     # DAECORE_UPDATE_CHECK controls passive notices only. Local trees use their
     # exact packaged bytes for install currency and committed Git revision only
     # for passive awareness.
-    source_hash = source_tree_hash(plan.install_spec)
+    source_hash = package_build.source_tree_hash(plan.install_spec)
     accelerator = getattr(args, 'accelerator', None)
     pre_python = str(_exe(pre_venv, 'python'))
     from daecore.daemon import activation, switching
@@ -1162,7 +910,7 @@ def _cmd_update(
     accelerator_pending = not accelerator_satisfied
     # The record must exist and name the target profile; anything else is
     # state drift the candidate transaction converges under its own fence.
-    profile_state_pending = _profile_record_needs_rewrite(
+    profile_state_pending = update.profile_record_needs_rewrite(
         profile_record,
         target_profile=target_profile,
         requested_mode=requested_mode,
@@ -1177,8 +925,8 @@ def _cmd_update(
     # This is a read-only currency probe. The candidate's own planner repairs
     # missing execution stamps or changed embedding identity under its fence.
     try:
-        served_embedding = _index_embedding_identity()
-    except _ConfigUnavailableError as exc:
+        served_embedding = update.index_embedding_identity()
+    except update.ConfigUnavailableError as exc:
         term.step(
             'fail',
             'configuration could not be loaded',
@@ -1191,7 +939,7 @@ def _cmd_update(
             stream=sys.stderr,
         )
         return exit_codes.FAILED
-    embedding_execution_change = _embedding_transition_required(
+    embedding_execution_change = update.embedding_transition_required(
         served_embedding, target_profile,
     )
     skip_models_refusal = _skip_models_refusal_reason(
@@ -1439,7 +1187,7 @@ def _cmd_update(
         )
     try:
         built = build_resources.enter_context(_build_source_wheels(plan.install_spec))
-        if built is not None and source_tree_hash(plan.install_spec) != source_hash:
+        if built is not None and package_build.source_tree_hash(plan.install_spec) != source_hash:
             raise RuntimeError('source files changed during the build; retry from a stable checkout')
     except RuntimeError as e:
         term.step(
@@ -1447,7 +1195,7 @@ def _cmd_update(
             detail=f'{e}; the current version is unchanged', stream=sys.stderr,
         )
         return exit_codes.FAILED
-    core: core_wheels.CompiledCore | None = None
+    core: package_build.CompiledCore | None = None
     if built is not None:
         artifacts, base_version, core = built
         candidate_version = base_version
@@ -1488,12 +1236,16 @@ def _cmd_update(
             )
             if target is not None
         ]
-        target_version, naming_notes = _resolve_candidate_target(
-            runtime_root,
-            target_version,
-            current_runtime=current_rt,
-            protected=protected,
-        )
+        try:
+            target_version, naming_notes = update.resolve_candidate_target(
+                runtime_root,
+                target_version,
+                current_runtime=current_rt,
+                protected=protected,
+            )
+        except (OSError, RuntimeError) as exc:
+            term.step('fail', 'runtime staging stopped', detail=str(exc), stream=sys.stderr)
+            return exit_codes.FAILED
         for level, label, detail in naming_notes:
             term.step(level, label, detail=detail, stream=sys.stdout)
     display_target_version = _human_version(target_version) or target_version
@@ -1551,12 +1303,12 @@ def _cmd_update(
     if (
         core is not None and core.built is not None and outcome.target_dir is not None
         and outcome.status in ('committed', 'committed-incomplete')
-        and core_wheels.installed_core_identity(outcome.target_dir) == core.identity
+        and package_build.installed_core_identity(outcome.target_dir) == core.identity
     ):
         # Only now has a runtime carrying this core been validated and selected.
         # The runtime's own record says so, whether this run installed it, a
         # retry adopted it, or a recovered transition selected it.
-        failure = core_wheels.store_core_wheel(core.identity, core.built)
+        failure = package_build.store_core_wheel(core.identity, core.built)
         if failure is not None:
             term.step('warn', 'compiled core not kept for reuse', detail=failure, stream=sys.stdout)
 
@@ -1799,5 +1551,5 @@ def _cmd_update(
 
 
 __all__ = [
-    'UpdatePlan', 'build_plan', 'cmd_update', 'resolve_source', 'source_tree_hash',
+    'UpdatePlan', 'build_plan', 'cmd_update', 'resolve_source',
 ]

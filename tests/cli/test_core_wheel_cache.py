@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.cli import core_wheels
+from daecore import package_build
 from daecore.cli.commands import update as update
 from tests._helpers.fingerprint_tree import NATIVE_CORE_IDENTITY, write_fingerprint_tree
 
@@ -43,21 +43,21 @@ def _fake_builder(built: list[str]):
 
 def test_identity_tracks_native_inputs_and_ignores_compiler_output(tmp_path):
     native = _source_tree(tmp_path) / 'native'
-    identity = core_wheels.native_core_identity(native)
-    assert core_wheels.native_core_identity(native) == identity
+    identity = package_build.native_core_identity(native)
+    assert package_build.native_core_identity(native) == identity
     (native / 'target' / 'release').mkdir(parents=True)
     (native / 'target' / 'release' / 'core.dll').write_bytes(b'output')
-    assert core_wheels.native_core_identity(native) == identity, 'compiler output is not an input'
+    assert package_build.native_core_identity(native) == identity, 'compiler output is not an input'
     (native / 'src' / 'lib.rs').write_text('fn b() {}')
-    assert core_wheels.native_core_identity(native) != identity
+    assert package_build.native_core_identity(native) != identity
 
 
 def test_identity_of_fixed_inputs_is_pinned(tmp_path, monkeypatch):
     """Published entries are named by this digest; a walk or digest change must not rename them."""
     monkeypatch.setattr(sys.implementation, 'cache_tag', 'cpython-312')
-    monkeypatch.setattr(core_wheels.platform, 'machine', lambda: 'AMD64')
+    monkeypatch.setattr(package_build.platform, 'machine', lambda: 'AMD64')
     root = write_fingerprint_tree(tmp_path / 'tree')
-    assert core_wheels.native_core_identity(root / 'native') == NATIVE_CORE_IDENTITY
+    assert package_build.native_core_identity(root / 'native') == NATIVE_CORE_IDENTITY
 
 
 def test_first_build_publishes_the_core_and_the_next_build_reuses_it(tmp_path, monkeypatch, cache):
@@ -66,10 +66,10 @@ def test_first_build_publishes_the_core_and_the_next_build_reuses_it(tmp_path, m
     monkeypatch.setattr(update, '_run', _fake_builder(built))
 
     with update._build_source_wheels(str(source)) as (wheels, version, core):
-        assert core.identity == core_wheels.native_core_identity(source / 'native')
+        assert core.identity == package_build.native_core_identity(source / 'native')
         assert core.built is not None and core.built.name == 'daecore_core-0.1.0-py3-none-any.whl'
         assert not cache.exists(), 'a core is published only once a runtime built from it is selected'
-        assert core_wheels.store_core_wheel(core.identity, core.built) is None
+        assert package_build.store_core_wheel(core.identity, core.built) is None
     assert built == ['daecore_core', 'daecore']
     entry = cache / core.identity
     assert [path.name for path in entry.iterdir()] == ['daecore_core-0.1.0-py3-none-any.whl']
@@ -94,7 +94,7 @@ def test_a_failed_core_build_publishes_nothing(tmp_path, monkeypatch, cache):
 
 def test_an_ambiguous_cache_entry_is_rebuilt_and_left_alone(tmp_path, monkeypatch, cache):
     source = _source_tree(tmp_path)
-    identity = core_wheels.native_core_identity(source / 'native')
+    identity = package_build.native_core_identity(source / 'native')
     entry = cache / identity
     entry.mkdir(parents=True)
     for name in ('daecore_core-0.1.0-py3-none-any.whl', 'daecore_core-0.2.0-py3-none-any.whl'):
@@ -103,7 +103,7 @@ def test_an_ambiguous_cache_entry_is_rebuilt_and_left_alone(tmp_path, monkeypatc
     monkeypatch.setattr(update, '_run', _fake_builder(built))
     with update._build_source_wheels(str(source)) as (_wheels, _version, core):
         assert core.built is not None
-        assert core_wheels.store_core_wheel(core.identity, core.built) is None
+        assert package_build.store_core_wheel(core.identity, core.built) is None
     assert built == ['daecore_core', 'daecore']
     assert sorted(path.name for path in entry.iterdir()) == [
         'daecore_core-0.1.0-py3-none-any.whl', 'daecore_core-0.2.0-py3-none-any.whl',
@@ -112,7 +112,7 @@ def test_an_ambiguous_cache_entry_is_rebuilt_and_left_alone(tmp_path, monkeypatc
 
 def test_a_foreign_wheel_in_an_entry_is_not_reused(tmp_path, monkeypatch, cache):
     source = _source_tree(tmp_path)
-    entry = cache / core_wheels.native_core_identity(source / 'native')
+    entry = cache / package_build.native_core_identity(source / 'native')
     entry.mkdir(parents=True)
     (entry / 'something_else-0.1.0-py3-none-any.whl').write_bytes(b'?')
     built: list[str] = []
@@ -131,7 +131,7 @@ def test_a_copy_that_fails_rebuilds_instead(tmp_path, monkeypatch, cache):
     built: list[str] = []
     monkeypatch.setattr(update, '_run', _fake_builder(built))
     with update._build_source_wheels(str(source)) as (_wheels, _version, core):
-        core_wheels.store_core_wheel(core.identity, core.built)
+        package_build.store_core_wheel(core.identity, core.built)
     built.clear()
     monkeypatch.setattr(update, 'atomic_copy_file', lambda _source, _target: False)
     with update._build_source_wheels(str(source)) as (_wheels, _version, core):
@@ -143,10 +143,10 @@ def test_publication_keeps_only_the_newest_entries(tmp_path, cache):
     wheel = tmp_path / 'daecore_core-0.1.0-py3-none-any.whl'
     wheel.write_bytes(b'core')
     for age, identity in enumerate(('a' * 64, 'b' * 64, 'c' * 64)):
-        core_wheels.store_core_wheel(identity, wheel)
+        package_build.store_core_wheel(identity, wheel)
         stamp = 1_000_000 + age
         os.utime(cache / identity, (stamp, stamp))
-    core_wheels.store_core_wheel('d' * 64, wheel)
+    package_build.store_core_wheel('d' * 64, wheel)
     assert sorted(path.name for path in cache.iterdir()) == ['b' * 64, 'c' * 64, 'd' * 64]
     assert (cache / ('d' * 64) / wheel.name).read_bytes() == b'core'
 
@@ -155,7 +155,7 @@ def test_reuse_keeps_an_entry_from_being_pruned(tmp_path, monkeypatch, cache):
     source = _source_tree(tmp_path)
     monkeypatch.setattr(update, '_run', _fake_builder([]))
     with update._build_source_wheels(str(source)) as (_wheels, _version, core):
-        core_wheels.store_core_wheel(core.identity, core.built)
+        package_build.store_core_wheel(core.identity, core.built)
     old = 1_000_000
     os.utime(cache / core.identity, (old, old))
     with update._build_source_wheels(str(source)):
@@ -165,7 +165,7 @@ def test_reuse_keeps_an_entry_from_being_pruned(tmp_path, monkeypatch, cache):
     other = tmp_path / 'daecore_core-0.9.0-py3-none-any.whl'
     other.write_bytes(b'other')
     for age, identity in enumerate(('a' * 64, 'b' * 64, 'c' * 64)):
-        core_wheels.store_core_wheel(identity, other)
+        package_build.store_core_wheel(identity, other)
         os.utime(cache / identity, (old + 1 + age, old + 1 + age))
     names = sorted(path.name for path in cache.iterdir())
     assert core.identity in names and 'a' * 64 not in names, 'the entry used most recently outlives older publications'
@@ -178,7 +178,7 @@ def test_publication_never_touches_another_writer_s_staging(tmp_path, cache):
     other = cache / f'.{identity}.other'
     other.mkdir(parents=True)
     (other / 'in-progress.whl').write_bytes(b'partial')
-    assert core_wheels.store_core_wheel(identity, wheel) is None
+    assert package_build.store_core_wheel(identity, wheel) is None
     assert (other / 'in-progress.whl').read_bytes() == b'partial'
     assert sorted(path.name for path in cache.iterdir()) == [f'.{identity}.other', identity]
 
@@ -187,7 +187,7 @@ def test_the_janitor_removes_stale_staging_and_superseded_entries(tmp_path, cach
     wheel = tmp_path / 'daecore_core-0.1.0-py3-none-any.whl'
     wheel.write_bytes(b'core')
     for age, identity in enumerate(('a' * 64, 'b' * 64, 'c' * 64)):
-        core_wheels.store_core_wheel(identity, wheel)
+        package_build.store_core_wheel(identity, wheel)
         os.utime(cache / identity, (1_000_000 + age, 1_000_000 + age))
     published_elsewhere = cache / ('d' * 64)
     published_elsewhere.mkdir()
@@ -198,7 +198,7 @@ def test_the_janitor_removes_stale_staging_and_superseded_entries(tmp_path, cach
     (stale / wheel.name).write_bytes(b'core')
     os.utime(stale, (1_000_000, 1_000_000))
 
-    results = core_wheels.collect_core_wheels(cache.parent)
+    results = package_build.collect_core_wheels(cache.parent)
     assert sorted(path.name for path in cache.iterdir()) == ['.fresh.staging', 'b' * 64, 'c' * 64, 'd' * 64]
     assert {(result.path.name, result.status) for result in results} == {
         ('a' * 64, 'removed'), ('.stale.staging', 'removed'),
@@ -209,11 +209,11 @@ def test_the_janitor_removes_stale_staging_and_superseded_entries(tmp_path, cach
 def test_installed_identity_is_read_only_from_a_well_formed_record(tmp_path):
     runtime = tmp_path / 'runtime'
     runtime.mkdir()
-    assert core_wheels.installed_core_identity(runtime) is None
-    core_wheels.record_core_identity(runtime, 'f' * 64)
-    assert core_wheels.installed_core_identity(runtime) == 'f' * 64
+    assert package_build.installed_core_identity(runtime) is None
+    package_build.record_core_identity(runtime, 'f' * 64)
+    assert package_build.installed_core_identity(runtime) == 'f' * 64
     (runtime / 'core-identity.json').write_text('{"schema": 2, "core_identity": "x"}', encoding='utf-8')
-    assert core_wheels.installed_core_identity(runtime) is None
+    assert package_build.installed_core_identity(runtime) is None
 
 
 def test_a_store_that_cannot_publish_reports_why(tmp_path, cache):
@@ -221,7 +221,7 @@ def test_a_store_that_cannot_publish_reports_why(tmp_path, cache):
     wheel.write_bytes(b'core')
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_bytes(b'not a directory')
-    reason = core_wheels.store_core_wheel('e' * 64, wheel)
+    reason = package_build.store_core_wheel('e' * 64, wheel)
     assert reason is not None and str(cache) in reason
 
 

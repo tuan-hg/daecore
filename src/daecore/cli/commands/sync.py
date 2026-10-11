@@ -1,6 +1,7 @@
 """Operator surface for source catch-up, policy, and later consent."""
 from __future__ import annotations
 
+import argparse
 import sys
 from typing import Any
 
@@ -343,21 +344,21 @@ def _status_result() -> SyncResult:
 
 
 def _manual_result(args) -> SyncResult:
-    from daecore.cli.sync_catchup import catch_up_all
+    from daecore.sync.catchup import catch_up_all
 
-    lanes = catch_up_all(args)
+    lanes = catch_up_all(refresh=lambda entry: _refresh_for_sync(args, entry))
     return _lanes_to_result('manual', lanes, success='sources are current')
 
 
 def _auto_result(args) -> SyncResult:
-    from daecore.cli.sync_catchup import catch_up_all
     from daecore.daemon.sync_policy import (
         SyncPolicyError,
         replace_sync_policy,
         restore_sync_policy_preimage,
     )
+    from daecore.sync.catchup import catch_up_all
 
-    lanes = catch_up_all(args)
+    lanes = catch_up_all(refresh=lambda entry: _refresh_for_sync(args, entry))
     if any(not lane.ok for lane in lanes):
         result = _lanes_to_result('auto', lanes, success='')
         result.summary = (
@@ -767,3 +768,23 @@ def _restart(args) -> int:
 
 
 __all__ = ['cmd_sync']
+
+
+def _refresh_for_sync(args: argparse.Namespace, entry: Any | None) -> int:
+    """Refresh one workspace, or every workspace when ``entry`` is None."""
+    import contextlib
+
+    from daecore.cli.commands.retrieval.refresh import cmd_refresh
+
+    child = argparse.Namespace(**dict(vars(args)))
+    child.rebuild_global = entry is None
+    child.cold = False
+    child._skip_daemon_restart = True
+    child._workspace_id = None if entry is None else entry.workspace_id
+    if bool(getattr(args, 'json', False)):
+        # ``sync --json`` owns stdout's single machine envelope.
+        # Refresh is an internal child whose human progress remains
+        # useful, but it must stay on stderr in that mode.
+        with contextlib.redirect_stdout(sys.stderr):
+            return cmd_refresh(child)
+    return cmd_refresh(child)

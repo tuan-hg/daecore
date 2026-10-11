@@ -162,7 +162,7 @@ class RestartFlowTests:
     ):
         from types import SimpleNamespace
 
-        from daecore.cli.commands.daemon.lifecycle import cmd_enable
+        from daecore.cli.commands.lifecycle import cmd_enable
 
         with mock.patch(
             'daecore.enablement.enable',

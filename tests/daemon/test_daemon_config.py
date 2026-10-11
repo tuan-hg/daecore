@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.cli.commands.daemon import _effective_config_identity
-from daecore.cli.common import _load_daemon_config
-from daecore.cli.parser import build_parser
-from daecore.config import load_config
+from daecore.config import load_config, load_daemon_config
+from daecore.daemon.serve import _effective_config_identity
 from daecore.paths import home
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
@@ -32,7 +30,7 @@ class TestLoadDaemonConfig:
         # No absorbed workspaces (empty registry) -> daemon config still uses
         # the global ~/.daecore/index.db; is_global is always True.
         monkeypatch.chdir(tmp_path)  # empty cwd -> package default
-        daemon = _load_daemon_config()
+        daemon = load_daemon_config()
         plain = load_config()
         assert daemon.index_path == plain.index_path
         assert daemon.embedder_model == plain.embedder_model
@@ -40,13 +38,13 @@ class TestLoadDaemonConfig:
 
     def test_global_uses_the_authority_index(self, tmp_path, monkeypatch):
         _make_registry()
-        cfg = _load_daemon_config()
+        cfg = load_daemon_config()
         assert cfg.is_global is True
         assert cfg.index_path == home() / "index.db"
 
     def test_global_empty_index_keeps_requested_embedder(self, tmp_path):
         _make_registry()
-        cfg = _load_daemon_config()
+        cfg = load_daemon_config()
         assert cfg.embedder_model  # a real default, never None
 
 class TestGetConfigComposition:
@@ -74,16 +72,3 @@ class TestEffectiveConfigIdentity:
 
     def test_unprovisioned_installation_still_has_stable_home_identity(self):
         assert _effective_config_identity() == str(home() / 'daecore.toml')
-
-
-@pytest.mark.parametrize('port', ['0', '65536', '-1'])
-def test_serve_rejects_out_of_range_ports(port):
-    with pytest.raises(SystemExit) as exc:
-        build_parser().parse_args(['serve', '--port', port])
-    assert exc.value.code == 2
-
-
-@pytest.mark.parametrize('port', ['1', '7424', '65535'])
-def test_serve_accepts_publishable_ports(port):
-    args = build_parser().parse_args(['serve', '--port', port])
-    assert args.port == int(port)

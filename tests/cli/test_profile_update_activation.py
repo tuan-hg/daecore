@@ -14,12 +14,22 @@ from unittest import mock
 
 import pytest
 
-from daecore import exit_codes
+from daecore import exit_codes, package_build
 from daecore.cli.commands import update as up
 from daecore.daemon import activation, switching
 from daecore.daemon import update as daemon_update
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
+
+
+def test_model_preparation_cannot_be_skipped_during_profile_activation():
+    reason = up._skip_models_refusal_reason(
+        skip_models=True,
+        accelerator_pending=True,
+        profile_state_pending=False,
+        embedding_execution_change=False,
+    )
+    assert 'activation prerequisite' in reason
 
 
 class RenderedTransitionOutcomeTests:
@@ -52,9 +62,9 @@ class RenderedTransitionOutcomeTests:
             else {'return_value': served}
         )
         with mock.patch.object(up, 'build_plan', return_value=plan), \
-             mock.patch.object(up, 'source_tree_hash', return_value=None), \
+             mock.patch.object(package_build, 'source_tree_hash', return_value=None), \
              mock.patch.object(up, '_published_code_current', return_value=False), \
-             mock.patch.object(up, '_index_embedding_identity', **identity), \
+             mock.patch.object(daemon_update, 'index_embedding_identity', **identity), \
              mock.patch.object(up, '_build_source_wheels', return_value=contextlib.nullcontext(None)), \
              mock.patch.object(up, '_installed_version', return_value='9.9.8'), \
              mock.patch('daecore.daemon.runtime.current_target', return_value=None), \
@@ -130,7 +140,7 @@ class RenderedTransitionOutcomeTests:
     def test_unloadable_configuration_refuses_before_any_transition(self):
         result = self._render(
             switching.ActivationOutcome(status='committed', detail='unused'),
-            config_error=up._ConfigUnavailableError(
+            config_error=daemon_update.ConfigUnavailableError(
                 'AuthorityMissingError: daecore.toml is missing',
             ),
         )

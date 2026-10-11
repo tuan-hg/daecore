@@ -10,13 +10,6 @@ from daecore.retrieval import rebuild
 from daecore.retrieval.rebuild import RebuildPreflightState
 
 
-def _hard_refresh_required(config) -> bool:
-    """Package-patchable facade over the canonical served-geometry check."""
-    from daecore.config import hard_refresh_required
-
-    return hard_refresh_required(config)
-
-
 def _refuse_pending_profile_transition() -> int | None:
     """Refuse to rebuild while an update's profile transition is pending.
 
@@ -524,7 +517,7 @@ def _cmd_refresh(
     workspace_config_overrides=None,
     registry_override=None,
 ):
-    import daecore.cli.commands.retrieval as _pkg
+    from daecore import config as configuration
     from daecore import term
     cold = bool(getattr(args, 'cold', False))
     if cold and not bool(getattr(args, 'rebuild_global', False)):
@@ -545,7 +538,7 @@ def _cmd_refresh(
     else:
         config = getattr(args, '_daecore_resolved_config', None)
         if config is None:
-            config = _pkg._load_config(args)
+            config = configuration.load_config()
     pending_rc = _refuse_pending_profile_transition()
     if pending_rc is not None:
         return pending_rc
@@ -557,7 +550,7 @@ def _cmd_refresh(
     hard_pending = bool(
         not cold
         and not approved_scoped_inputs
-        and _pkg._hard_refresh_required(config)
+        and configuration.hard_refresh_required(config)
     )
     refresh_all = requested_all or hard_pending
     # `--all` is a maintenance op on the resolved (global) index used by
@@ -587,7 +580,7 @@ def _cmd_refresh(
                 )
                 return exit_codes.DISABLED
     else:
-        gate = _pkg._require_registered_workspace(args)
+        gate = _require_registered_workspace(args)
         if isinstance(gate, int):
             return gate
         scoped_entry = gate
@@ -944,8 +937,11 @@ def _complete_interrupted_publication(config, registry):
     outcome = complete_interrupted_publication(config, registry)
     if outcome is None or outcome.requires_rebuild:
         return None
-    if not outcome.complete:
-        note = str(outcome.reason or 'the sources did not settle')
+    return _render_publication_outcome(outcome.complete, outcome.summary)
+
+
+def _render_publication_outcome(complete, note):
+    if not complete:
         term.step(
             'fail',
             'interrupted publication not completed',
@@ -954,11 +950,6 @@ def _complete_interrupted_publication(config, registry):
         )
         term.fix_hint('daecore refresh --all', stream=sys.stderr)
         return exit_codes.DRIFT, note
-    note = (
-        f'reconciled in {outcome.rounds} round(s) '
-        f'({outcome.applied_created} created, {outcome.applied_changed} '
-        f'changed, {outcome.applied_deleted} deleted)'
-    )
     # A durable receipt, not a routine progress line: this is the only record an
     # operator gets that the previous refresh never finished publishing.
     term.step(
@@ -1014,23 +1005,8 @@ def _cmd_refresh_offline(
     evidence. ``domain_operation_scope`` reuses the admitted offline context and
     refuses to borrow any other, so the fence is never entered from a live scope.
     """
-    import uuid
+    from daecore.daemon.refresh import refresh_offline
 
-    import daecore.cli.commands.retrieval as _pkg
-    from daecore.daemon.fence import enter_offline_maintenance
-    from daecore.daemon.maintenance.records import MaintenancePhase
-    from daecore.daemon.refresh_recovery import (
-        RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND,
-    )
-    from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
-    from daecore.operations.runtime import domain_operation_scope
-    from daecore.storage.index.pointer import read_pointer
-
-    operation_type = REFRESH_OFFLINE_OPERATION_TYPE
-    journal_id = uuid.uuid4().hex
-    publication_recovery = None
-    recovery_was_entered = False
-    result = None
     term.step(
         'info',
         'maintenance',
@@ -1041,111 +1017,11 @@ def _cmd_refresh_offline(
         stream=sys.stdout,
     )
     try:
-        with domain_operation_scope(operation_type) as operation:
-            fence = enter_offline_maintenance(
-                config,
-                operation_context=operation,
-                operation_journal_kind=RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND,
-                operation_journal_id=journal_id,
-            )
-            with fence:
-                try:
-                    if attempt_publication_recovery:
-                        recovery_was_entered = True
-                        publication_recovery = _pkg._complete_interrupted_publication(
-                            config, registry_override,
-                        )
-                        if publication_recovery is None:
-                            recovery_was_entered = False
-                    if publication_recovery is None:
-                        result = rebuild.rebuild_in_maintenance(
-                            config,
-                            before_publish=fence.before_index_publication,
-                            cold=cold,
-                            registry_override=registry_override,
-                            workspace_config_overrides=workspace_config_overrides,
-                        )
-                except BaseException as exc:
-                    # A failure before cutover (or during rollback) reopens on
-                    # the frozen identity: the build kernel never tore the
-                    # serving pointer, so the prior generation is intact. A
-                    # failure AFTER cutover defers to adjudicated recovery
-                    # (fence __exit__), which the recovery adapter converges by
-                    # attesting the current durable index.
-                    if (
-                        recovery_was_entered
-                        and fence.manifest.phase is MaintenancePhase.FENCED
-                    ):
-                        # Publication recovery can mutate the already-served
-                        # generation without a pointer cutover. Verify the
-                        # selected current identity; claiming the frozen entry
-                        # identity here would be false after a partial apply.
-                        fence.verify_current_and_reopen(evidence={
-                            'schema_version': 1,
-                            'operation_type': operation_type,
-                            'journal_id': journal_id,
-                            'outcome': 'publication-recovery-failed',
-                            'error_type': type(exc).__name__,
-                        })
-                    elif fence.manifest.phase in {
-                        MaintenancePhase.FENCED,
-                        MaintenancePhase.ROLLBACK,
-                    }:
-                        fence.verify_frozen_and_reopen(evidence={
-                            'schema_version': 1,
-                            'operation_type': operation_type,
-                            'journal_id': journal_id,
-                            'outcome': (
-                                'preflight-refused'
-                                if fence.manifest.phase is MaintenancePhase.FENCED
-                                else 'rolled-back'
-                            ),
-                            'error_type': type(exc).__name__,
-                        })
-                    raise
-                if publication_recovery is not None:
-                    recovery_rc, recovery_note = publication_recovery
-                    try:
-                        pointer = read_pointer(config.index_path)
-                        generation = pointer.generation if pointer is not None else None
-                    except Exception:  # noqa: BLE001 - advisory evidence only
-                        generation = None
-                    fence.verify_current_and_reopen(evidence={
-                        'schema_version': 1,
-                        'operation_type': operation_type,
-                        'journal_id': journal_id,
-                        'outcome': (
-                            'publication-recovered'
-                            if recovery_rc == exit_codes.OK
-                            else 'publication-recovery-incomplete'
-                        ),
-                        'residency': decision.to_payload(),
-                        'generation': generation,
-                        'note': recovery_note,
-                    })
-                else:
-                    assert result is not None
-                    chunk_count = int(result.get('chunk_count', 0))
-                    memory_projection_degraded = bool(
-                        result.get('memory_projection_degraded')
-                    )
-                    publication_incomplete = result.get('publication_incomplete')
-                    try:
-                        pointer = read_pointer(config.index_path)
-                        generation = pointer.generation if pointer is not None else None
-                    except Exception:  # noqa: BLE001 - generation is advisory evidence only
-                        generation = None
-                    fence.verify_current_and_reopen(evidence={
-                        'schema_version': 1,
-                        'operation_type': operation_type,
-                        'journal_id': journal_id,
-                        'outcome': 'index-rebuilt',
-                        'mode': 'cold' if cold else 'full',
-                        'residency': decision.to_payload(),
-                        'generation': generation,
-                        'chunk_count': chunk_count,
-                        'publication_incomplete': publication_incomplete,
-                    })
+        refreshed = refresh_offline(
+            config, decision, cold=cold, registry_override=registry_override,
+            workspace_config_overrides=workspace_config_overrides,
+            attempt_publication_recovery=attempt_publication_recovery,
+        )
     except Exception as exc:  # noqa: BLE001 - the offline surface renders neutrally
         # Any offline failure renders a neutral refusal, mirroring the offline
         # migration surface: a fence that could not be entered/held (a
@@ -1170,8 +1046,10 @@ def _cmd_refresh_offline(
             floor.fix if floor else 'daecore refresh', stream=sys.stderr,
         )
         return exit_codes.FAILED
+    result = refreshed.build
+    publication_recovery = refreshed.publication
     if publication_recovery is not None:
-        recovery_rc, recovery_note = publication_recovery
+        recovery_rc, recovery_note = _render_publication_outcome(*publication_recovery)
         if recovery_rc == exit_codes.OK:
             from daecore.retrieval.resource_posture import clear_daemon_residency_skip
 
@@ -1187,6 +1065,9 @@ def _cmd_refresh_offline(
                 )
         return recovery_rc
     assert result is not None
+    chunk_count = int(result.get('chunk_count', 0))
+    memory_projection_degraded = bool(result.get('memory_projection_degraded'))
+    publication_incomplete = result.get('publication_incomplete')
     # The fence reopened cleanly, so the resource-heavy whole-index rebuild the
     # daemon deferred has now run under the exclusive path; clear the durable
     # residency-skip marker so doctor/status stop nagging. Any failure returned

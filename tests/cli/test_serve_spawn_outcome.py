@@ -9,8 +9,9 @@ from unittest.mock import Mock
 
 import pytest
 
+import daecore.cli.commands.serve as serve_command
+import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes, lifecycle_gate
-from daecore.cli.commands import daemon as daemon_commands
 from daecore.daemon import automatic_recovery, spawn_guard, uninstall_transaction
 from daecore.relay_support import identity, startup
 from tests._helpers.broken_stream import BrokenStream
@@ -34,7 +35,7 @@ def attempt(monkeypatch):
     monkeypatch.setattr(lifecycle_gate, 'acquire_lifecycle_lease', lambda *_a, **_k: SimpleNamespace(
         lease=SimpleNamespace(release=Mock()),
     ))
-    monkeypatch.setattr(daemon_commands, '_cmd_serve_with_lifecycle_lease', lambda *_a, **_k: pytest.fail('admission did not stop'))
+    monkeypatch.setattr(daemon_serve, '_serve_with_lifecycle_lease', lambda *_a, **_k: pytest.fail('admission did not stop'))
     try:
         yield result
     finally:
@@ -57,7 +58,7 @@ def test_uninstall_outcome_is_distinct_from_peer_startup(
                 'broken-pipe': BrokenStream(BrokenPipeError('broken stderr')),
                 'missing': None,
             }[stderr_state])
-        code = daemon_commands.cmd_serve(SimpleNamespace())
+        code = serve_command.cmd_serve(SimpleNamespace())
     assert code == (exit_codes.OK if uninstalled else exit_codes.FAILED)
     assert attempt.outcome() == ('uninstalled' if uninstalled else 'maintenance')
     captured = capsys.readouterr()
@@ -69,7 +70,7 @@ def test_uninstall_outcome_is_distinct_from_peer_startup(
 def test_durable_barrier_publishes_its_own_outcome(attempt, monkeypatch, barrier):
     owner = 'user_disabled_spawn_refusal' if barrier == 'disabled' else 'maintenance_artifact_spawn_refusal'
     monkeypatch.setattr(spawn_guard, owner, lambda: SimpleNamespace())
-    code = daemon_commands.cmd_serve(SimpleNamespace())
+    code = serve_command.cmd_serve(SimpleNamespace())
     assert code == (exit_codes.OK if barrier == 'disabled' else exit_codes.FAILED)
     assert attempt.outcome() == barrier
 
@@ -108,7 +109,7 @@ def test_successor_outcome_survives_predecessor_exit(
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: 1))
     monkeypatch.setattr(startup, 'tracked_daemon_popen', start_successor)
     monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda *_a: handed_off)
-    code = daemon_commands.cmd_serve(SimpleNamespace())
+    code = serve_command.cmd_serve(SimpleNamespace())
     assert code == (exit_codes.OK if handed_off else exit_codes.FAILED)
     assert attempt.outcome() == successor_outcome
     assert startup.SPAWN_OUTCOME_ENV not in os.environ
@@ -127,7 +128,7 @@ def test_handoff_without_a_successor_records_failure(attempt, monkeypatch, tmp_p
         raise OSError('creation failed')
 
     monkeypatch.setattr(subprocess, 'Popen', no_child)
-    assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+    assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert attempt.outcome() == 'failed'
 
 
@@ -135,7 +136,7 @@ def test_unconfirmed_handoff_keeps_waiting_for_successor(attempt, monkeypatch, t
     _handoff_target(monkeypatch, tmp_path)
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: None))
     monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda *_a: False)
-    assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+    assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert attempt.outcome() == 'handed-off'
     assert startup.spawn_wait_disposition(attempt) == 'wait'
 
@@ -144,7 +145,7 @@ def test_unconfirmed_handoff_keeps_waiting_for_successor(attempt, monkeypatch, t
 def test_live_lease_contention_is_a_wait_outcome(attempt, monkeypatch, mode):
     decision = lifecycle_gate.MaintenanceDecision(active=True, retryable=True, mode=mode)
     monkeypatch.setattr(lifecycle_gate, 'acquire_lifecycle_lease', lambda *_a, **_k: SimpleNamespace(lease=None, decision=decision))
-    code = daemon_commands.cmd_serve(SimpleNamespace())
+    code = serve_command.cmd_serve(SimpleNamespace())
     assert code == (exit_codes.OK if mode is lifecycle_gate.LifecycleMode.STARTUP else exit_codes.FAILED)
     assert attempt.outcome() == ('peer-startup' if mode is lifecycle_gate.LifecycleMode.STARTUP else 'lifecycle-busy')
 
@@ -152,7 +153,7 @@ def test_live_lease_contention_is_a_wait_outcome(attempt, monkeypatch, mode):
 def test_barrier_appearing_under_startup_lease_records_maintenance(attempt, monkeypatch):
     barriers = iter([None, SimpleNamespace()])
     monkeypatch.setattr(spawn_guard, 'maintenance_artifact_spawn_refusal', lambda: next(barriers))
-    assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+    assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert attempt.outcome() == 'maintenance'
 
 
@@ -170,10 +171,10 @@ def test_unclassified_early_failure_records_failed(attempt, monkeypatch, failure
     if failure == 'lease-error':
         monkeypatch.setattr(lifecycle_gate, 'acquire_lifecycle_lease', fail)
     else:
-        monkeypatch.setattr(daemon_commands, '_cmd_serve_with_lifecycle_lease', fail)
+        monkeypatch.setattr(daemon_serve, '_serve_with_lifecycle_lease', fail)
     if failure in {'exception', 'system-exit'}:
         with pytest.raises(RuntimeError if failure == 'exception' else SystemExit):
-            daemon_commands.cmd_serve(SimpleNamespace())
+            serve_command.cmd_serve(SimpleNamespace())
     else:
-        assert daemon_commands.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+        assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert attempt.outcome() == 'failed'

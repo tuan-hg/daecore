@@ -160,16 +160,14 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
 
 def _sync_refreshes() -> list[tuple[bool, str | None]]:
     """The refreshes one `daecore sync` catch-up asks for, without running them."""
-    import argparse
-
-    from daecore.cli import sync_catchup
+    from daecore.sync.catchup import catch_up_all
 
     refreshed = []
-    with mock.patch(
-        "daecore.cli.commands.retrieval.refresh.cmd_refresh",
-        side_effect=lambda child: refreshed.append((child.rebuild_global, child._workspace_id)) or 0,
-    ):
-        lanes = sync_catchup.catch_up_all(argparse.Namespace(json=False))
+    lanes = catch_up_all(
+        refresh=lambda entry: refreshed.append(
+            (entry is None, None if entry is None else entry.workspace_id),
+        ) or 0,
+    )
     assert all(lane.ok for lane in lanes if lane.family == "corpus")
     return refreshed
 

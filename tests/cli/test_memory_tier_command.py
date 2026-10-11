@@ -17,7 +17,7 @@ from tests._helpers.records import make_record
 def test_tier_refuses_an_abbreviation_before_opening_the_store(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
         'daecore.cli.commands.memory.verbs._memory_store',
-        lambda _args: (_ for _ in ()).throw(AssertionError('store opened')),
+        lambda: (_ for _ in ()).throw(AssertionError('store opened')),
     )
 
     code = cmd_memory_tier(
@@ -36,7 +36,7 @@ def test_tier_refuses_source_owned_references_before_opening_the_store(
 ) -> None:
     monkeypatch.setattr(
         'daecore.cli.commands.memory.verbs._memory_store',
-        lambda _args: (_ for _ in ()).throw(AssertionError('store opened')),
+        lambda: (_ for _ in ()).throw(AssertionError('store opened')),
     )
 
     code = cmd_memory_tier(
@@ -66,7 +66,7 @@ def test_tier_passes_the_exact_reference_and_emits_one_stable_result(
 
     monkeypatch.setattr(
         'daecore.cli.commands.memory.verbs._memory_store',
-        lambda _args: Store(),
+        lambda: Store(),
     )
 
     code = cmd_memory_tier(
@@ -92,7 +92,7 @@ def test_tier_store_open_failure_is_one_contracted_json_error(
     record = make_record('exact unavailable tier target')
     monkeypatch.setattr(
         'daecore.cli.commands.memory.verbs._memory_store',
-        lambda _args: (_ for _ in ()).throw(RuntimeError('store open failed')),
+        lambda: (_ for _ in ()).throw(RuntimeError('store open failed')),
     )
 
     code = cmd_memory_tier(
@@ -125,7 +125,7 @@ def test_tier_store_access_contention_is_a_typed_busy_failure(
 
     monkeypatch.setattr(
         'daecore.cli.commands.memory.verbs._memory_store',
-        lambda _args: Store(),
+        lambda: Store(),
     )
 
     code = cmd_memory_tier(
@@ -158,7 +158,7 @@ def test_tier_store_write_failure_stays_inside_the_typed_boundary(
 
     monkeypatch.setattr(
         'daecore.cli.commands.memory.verbs._memory_store',
-        lambda _args: Store(),
+        lambda: Store(),
     )
 
     code = cmd_memory_tier(
@@ -189,7 +189,7 @@ def test_tier_close_failure_after_commit_remains_a_typed_success(
 
     monkeypatch.setattr(
         'daecore.cli.commands.memory.verbs._memory_store',
-        lambda _args: Store(),
+        lambda: Store(),
     )
 
     code = cmd_memory_tier(

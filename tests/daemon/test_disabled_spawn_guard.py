@@ -4,8 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import daecore.cli.commands.serve as serve_command
+import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes
-from daecore.cli.commands import daemon as daemon_commands
 from daecore.daemon import spawn_guard
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,14 +73,14 @@ def test_direct_serve_exits_cleanly_before_startup_when_user_disabled(
     (home / "disabled").write_text("{}", encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setattr(
-        daemon_commands,
-        "_cmd_serve_with_lifecycle_lease",
+        daemon_serve,
+        '_serve_with_lifecycle_lease',
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("disabled serve must not enter daemon startup")
         ),
     )
 
-    code = daemon_commands.cmd_serve(SimpleNamespace())
+    code = serve_command.cmd_serve(SimpleNamespace())
 
     assert code == exit_codes.OK
     assert "disabled" in capsys.readouterr().err.lower()

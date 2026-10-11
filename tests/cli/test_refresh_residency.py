@@ -14,8 +14,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore import config as configuration
 from daecore import exit_codes
-from daecore.cli.commands import retrieval as retrieval
+from daecore.cli.commands.retrieval import refresh as retrieval
 from daecore.inference.residency import (
     BuildClass,
     ResidencyDecision,
@@ -163,14 +164,16 @@ def test_offline_branch_enters_fence_with_journal_kind_and_marks_cutover(
 def test_offline_branch_completes_interrupted_publication_inside_fence(
     _offline_seam, tmp_path, monkeypatch,
 ):
+    from daecore.retrieval.build.reconcile import PublicationOutcome
+
     seen = []
     registry = object()
     monkeypatch.setattr(
-        retrieval,
-        '_complete_interrupted_publication',
+        rebuild,
+        'complete_interrupted_publication',
         lambda config, supplied_registry: (
             seen.append((config, supplied_registry)),
-            (exit_codes.OK, 'reconciled in 1 round'),
+            PublicationOutcome(complete=True, rounds=1),
         )[1],
     )
     monkeypatch.setattr(
@@ -206,7 +209,7 @@ def test_offline_residency_routes_before_live_publication_recovery(
         'daecore.cli.commands.retrieval.refresh'
     )
     registry = _registry_stub()
-    monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
+    monkeypatch.setattr(configuration, 'load_config', lambda: config)
     monkeypatch.setattr(
         'daecore.workspace.registry.load_registry', lambda: registry,
     )
@@ -433,7 +436,7 @@ def test_live_build_residency_escalation_refuses_without_entering_a_fence(
     from daecore.daemon.maintenance.intent import read_maintenance_intent
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(retrieval, "_load_config", lambda _a: _config(tmp_path))
+    monkeypatch.setattr(configuration, "load_config", lambda: _config(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry",
@@ -590,7 +593,7 @@ def test_dispatch_prices_single_workspace_full_fallback(tmp_path, monkeypatch, s
     entry = WorkspaceEntry(workspace_id='ws-a', display_name='a', root_path=str(tmp_path))
     registry = SimpleNamespace(workspaces=(entry,), enabled_workspaces=lambda: (entry,))
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)
-    monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: config)
+    monkeypatch.setattr('daecore.config.load_config', lambda: config)
     monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _c: False)
     monkeypatch.setattr(global_build, 'resolve_rebuild_source', lambda _base: (config.index_path, False))
     monkeypatch.setattr('daecore.storage.index.generations.index_exists', lambda _path: serving)
@@ -630,7 +633,7 @@ def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkey
     ) for name in ('a', 'b'))
     registry = SimpleNamespace(workspaces=entries)
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)
-    monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: config)
+    monkeypatch.setattr('daecore.config.load_config', lambda: config)
     monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _c: False)
     plans = []
 
@@ -654,16 +657,15 @@ def test_dispatch_seam_leaves_ordinary_scoped_refresh_live_and_stashes_config(mo
     # Every refresh resolves authority before admission because a bare command
     # may implicitly promote to global cold. An ordinary scoped refresh still
     # keeps the live operation type, and execution must reuse that exact config.
-    import daecore.cli.common as cli_common
     import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
     from daecore.retrieval import resource_posture as rp
 
     config = object()
     monkeypatch.setattr(
-        cli_common,
-        "_load_config",
-        lambda _a: config,
+        configuration,
+        "load_config",
+        lambda: config,
     )
     monkeypatch.setattr(
         rp,
@@ -682,13 +684,12 @@ def test_dispatch_seam_leaves_ordinary_scoped_refresh_live_and_stashes_config(mo
 def test_dispatch_seam_passes_non_refresh_through_without_loading_config(monkeypatch):
     # A non-refresh operation is never escalated and never triggers a config load
     # at the seam. Killing mutation: probing/escalating unrelated commands.
-    import daecore.cli.common as cli_common
     import daecore.cli.dispatch as cli_dispatch
 
     monkeypatch.setattr(
-        cli_common,
-        "_load_config",
-        lambda _a: pytest.fail("non-refresh must not load config"),
+        configuration,
+        "load_config",
+        lambda: pytest.fail("non-refresh must not load config"),
     )
     args = SimpleNamespace(rebuild_global=True)
     assert cli_dispatch._resolve_dispatch_residency(args, "daecore.cli.status") == "daecore.cli.status"
@@ -699,7 +700,6 @@ def test_dispatch_seam_rewrites_build_shaped_refresh_and_stashes_decision(monkey
     # to the offline type and the decision is stashed for cmd_refresh to bind.
     # Killing mutation: not stashing (cmd_refresh would fall to the live path
     # under an offline admission) or not rewriting the type.
-    import daecore.cli.common as cli_common
     import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import (
         REFRESH_OFFLINE_OPERATION_TYPE,
@@ -709,7 +709,7 @@ def test_dispatch_seam_rewrites_build_shaped_refresh_and_stashes_decision(monkey
 
     decision = _offline_decision()
     config = object()
-    monkeypatch.setattr(cli_common, "_load_config", lambda _a: config)
+    monkeypatch.setattr(configuration, "load_config", lambda: config)
     monkeypatch.setattr(
         rp, "resolve_cli_residency",
         lambda op, args, config, **_kw: (REFRESH_OFFLINE_OPERATION_TYPE, decision),
@@ -726,7 +726,6 @@ def test_dispatch_seam_rewrites_implicit_hard_refresh(monkeypatch):
     # constrained host. Requiring an explicit --all here makes reruns loop,
     # because the handler discovers the implicit cold build only after live
     # admission.
-    import daecore.cli.common as cli_common
     import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import (
         REFRESH_OFFLINE_OPERATION_TYPE,
@@ -736,7 +735,7 @@ def test_dispatch_seam_rewrites_implicit_hard_refresh(monkeypatch):
 
     config = object()
     decision = _offline_decision()
-    monkeypatch.setattr(cli_common, "_load_config", lambda _a: config)
+    monkeypatch.setattr(configuration, "load_config", lambda: config)
     monkeypatch.setattr(
         rp,
         "resolve_cli_residency",
@@ -759,14 +758,13 @@ def test_dispatch_seam_falls_back_to_live_type_on_config_error(monkeypatch):
     # Fail-safe: a config-load hiccup must neither crash dispatch nor rewrite the
     # type — it falls back to the live type so cmd_refresh can surface the real
     # error/refusal. Killing mutation: an unguarded config load in dispatch.
-    import daecore.cli.common as cli_common
     import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
 
-    def _boom(_a):
+    def _boom():
         raise RuntimeError("no config resolves here")
 
-    monkeypatch.setattr(cli_common, "_load_config", _boom)
+    monkeypatch.setattr(configuration, "load_config", _boom)
     args = SimpleNamespace(rebuild_global=True)
     assert cli_dispatch._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
 
@@ -777,9 +775,9 @@ def test_refresh_execution_reuses_dispatch_resolved_config(monkeypatch):
     # chosen for the earlier revision.
     config = object()
     monkeypatch.setattr(
-        retrieval,
-        "_load_config",
-        lambda _args: pytest.fail("execution must reuse dispatch config"),
+        configuration,
+        "load_config",
+        lambda: pytest.fail("execution must reuse dispatch config"),
     )
     seen = []
 
@@ -789,7 +787,7 @@ def test_refresh_execution_reuses_dispatch_resolved_config(monkeypatch):
 
     # The first thing execution asks the config, and the earliest point that
     # can prove WHICH config object reached the handler.
-    monkeypatch.setattr(retrieval, "_hard_refresh_required", _observe)
+    monkeypatch.setattr(configuration, "hard_refresh_required", _observe)
     args = SimpleNamespace(
         cold=False,
         rebuild_global=False,
@@ -859,7 +857,7 @@ def _live_refresh_seam(cfg, tmp_path, monkeypatch):
     """Stub the live global-rebuild path down to its build core + skip-clear."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("DAECORE_ARTIFACT_PRUNE_DISABLED", "1")
-    monkeypatch.setattr(retrieval, "_load_config", lambda _a: cfg)
+    monkeypatch.setattr(configuration, "load_config", lambda: cfg)
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry",

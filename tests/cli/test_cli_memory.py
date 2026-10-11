@@ -57,7 +57,7 @@ def test_visible_revert_correction_command_restores_the_exact_target(
             target.id,
             reason='retire an incorrect statement',
         )
-        monkeypatch.setattr(verbs, '_memory_store', lambda _args: store)
+        monkeypatch.setattr(verbs, '_memory_store', lambda: store)
 
         code = verbs.cmd_correction_revert(types.SimpleNamespace(
             correction_id=correction['correction_id'],

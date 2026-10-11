@@ -16,45 +16,8 @@
   "_load_prototypes_cached",
   "_prototypes_raw_bytes"
  ],
- "daecore.cli.commands.daemon": [
-  "_check_singleton",
-  "_cmd_serve_with_lifecycle_lease",
-  "_daecore_version",
-  "_effective_config_identity",
-  "_ensure_daemon_store_filesystems",
-  "_load_daemon_boot_state",
-  "_replay_scheduler_if_due",
-  "_shutdown_daemon_if_lifecycle_fenced",
-  "_start_assurance_monitor_loop",
-  "_start_convergence_executor",
-  "_start_heartbeat",
-  "_start_scheduler",
-  "_stop_daemon_for_lifecycle"
- ],
- "daecore.cli.commands.daemon.key_cache": [
-  "_ProjectKeyCache"
- ],
- "daecore.cli.commands.daemon.serve": [
-  "_check_singleton",
-  "_cmd_serve_with_lifecycle_lease",
-  "_daemon_listener_owned",
-  "_drain_and_exit",
-  "_effective_config_identity",
-  "_launch_noncritical_daemon_services",
-  "_record_daemon_stopped",
-  "_start_heartbeat",
-  "_start_noncritical_daemon_services"
- ],
- "daecore.cli.commands.daemon.services": [
-  "_ManagedCheckpointSchedule",
-  "_start_scheduler"
- ],
- "daecore.cli.commands.forget": [
-  "_load_config"
- ],
  "daecore.cli.commands.memory.backup": [
   "_checkpoint_engine",
-  "_load_config",
   "_plan_restore",
   "_restore_plan_lines",
   "_run_backup",
@@ -67,7 +30,6 @@
  "daecore.cli.commands.memory.transfer": [
   "_finish",
   "_interactive_ready",
-  "_load_config",
   "_stream_is_console"
  ],
  "daecore.cli.commands.memory.verbs": [
@@ -89,17 +51,11 @@
   "_send_force_kill",
   "_send_terminate"
  ],
- "daecore.cli.commands.retrieval": [
+ "daecore.cli.commands.retrieval.refresh": [
+  "_artifact_hygiene_enabled",
   "_cmd_refresh",
   "_cmd_refresh_offline",
   "_complete_interrupted_publication",
-  "_hard_refresh_required",
-  "_load_config",
-  "_require_registered_workspace"
- ],
- "daecore.cli.commands.retrieval.refresh": [
-  "_artifact_hygiene_enabled",
-  "_cmd_refresh_offline",
   "_refuse_live_residency_escalation",
   "_render_refresh_build_receipt",
   "_render_refresh_preflight",
@@ -112,26 +68,19 @@
   "_restart"
  ],
  "daecore.cli.commands.update": [
-  "_ConfigUnavailableError",
   "_ReconcileAction",
-  "_ServedEmbeddingIdentity",
   "_assurance_intent_reconciliation_pending",
   "_build_source_wheels",
   "_cmd_update",
   "_code_current",
   "_converge_data_migrations",
-  "_cwd_workspace_label",
-  "_embedding_transition_required",
-  "_index_embedding_identity",
   "_installation_fenced_for_update",
   "_installed_version",
   "_is_pipx_venv",
   "_isolated_runtime_env",
-  "_profile_record_needs_rewrite",
   "_published_code_current",
   "_refresh_host_configs",
   "_remaining_reconcile_rules",
-  "_resolve_candidate_target",
   "_run",
   "_runtime_pip_install",
   "_skip_models_refusal_reason",
@@ -139,10 +88,6 @@
   "_unfinished_update_detail",
   "_update_receipt",
   "_venv_root"
- ],
- "daecore.cli.common": [
-  "_load_config",
-  "_load_daemon_config"
  ],
  "daecore.cli.data": [
   "_cross_process_publish_guard",
@@ -167,11 +112,25 @@
  "daecore.cli.parser.suggest": [
   "_SuggestiveParser"
  ],
- "daecore.cli.sync_catchup": [
-  "_catch_up_native"
- ],
  "daecore.daemon.refresh_recovery": [
   "_verified_served_generation"
+ ],
+ "daecore.daemon.serve": [
+  "_check_singleton",
+  "_daemon_listener_owned",
+  "_drain_and_exit",
+  "_effective_config_identity",
+  "_ensure_daemon_store_filesystems",
+  "_launch_noncritical_daemon_services",
+  "_record_daemon_stopped",
+  "_serve_with_lifecycle_lease",
+  "_shutdown_daemon_if_lifecycle_fenced",
+  "_start_heartbeat",
+  "_start_noncritical_daemon_services"
+ ],
+ "daecore.daemon.services": [
+  "_ManagedCheckpointSchedule",
+  "_replay_scheduler_if_due"
  ],
  "daecore.daemon.spawn_guard": [
   "_wait_for_successor_bind"
@@ -311,6 +270,9 @@
  ],
  "daecore.storage.janitor": [
   "_is_hard_excluded"
+ ],
+ "daecore.sync.catchup": [
+  "_catch_up_native"
  ],
  "daecore.term": [
   "_bar",

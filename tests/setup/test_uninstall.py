@@ -542,6 +542,37 @@ def test_cmd_uninstall_maintenance_contention_refuses_before_mutation(
     assert 'other-maintenance' in capsys.readouterr().err
 
 
+def test_interrupted_host_lease_acquisition_releases_uninstall_exclusion(
+    fake_home, monkeypatch,
+):
+    from daecore import lifecycle_gate
+
+    _seed_install(fake_home)
+    acquired = []
+    acquire = lifecycle_gate.acquire_lifecycle_lease
+
+    def record_lease(*args, **kwargs):
+        attempt = acquire(*args, **kwargs)
+        acquired.append(attempt.lease)
+        return attempt
+
+    def interrupt(**_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(lifecycle_gate, 'acquire_lifecycle_lease', record_lease)
+    monkeypatch.setattr(lifecycle_gate, 'acquire_host_config_lease', interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cmd_uninstall(_uninstall_args())
+        assert acquired and acquired[0] is not None
+        assert lifecycle_gate.read_lifecycle_decision().active is False
+        assert 'daecore' in json.loads(_targets(fake_home)['claude_mcp'].read_text())['mcpServers']
+    finally:
+        for lease in acquired:
+            if lease is not None:
+                lease.release()
+
+
 def test_cmd_uninstall_dry_run_never_stops_daemon(fake_home, monkeypatch):
     def _boom():
         raise AssertionError('dry-run must not stop the daemon')

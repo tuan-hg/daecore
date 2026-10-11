@@ -4,13 +4,16 @@ from __future__ import annotations
 import io
 import json
 import os
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
 
+import daecore.cli.commands.lifecycle as lifecycle_commands
+import daecore.daemon.disable as daemon_control
+import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes
-from daecore.cli.commands import daemon as daemon_commands
 from tests._helpers.broken_stream import full_stderr_pipe
 from tests.term.shape import terminal_screen
 
@@ -50,13 +53,13 @@ def test_disable_user_transition_stops_daemon(tmp_path, monkeypatch, capsys):
         lambda **_kwargs: [_sentinel_result(tmp_path, status="created")],
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: calls.append("stop") or _daemon_result("stopped"),
         raising=False,
     )
 
-    code = daemon_commands.cmd_disable(_args(tmp_path))
+    code = lifecycle_commands.cmd_disable(_args(tmp_path))
 
     assert code == exit_codes.OK
     assert calls == ["stop"]
@@ -74,13 +77,13 @@ def test_disable_user_noop_reconciles_daemon(tmp_path, monkeypatch):
         lambda **_kwargs: [_sentinel_result(tmp_path, status="noop")],
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: calls.append("stop") or _daemon_result("stopped"),
         raising=False,
     )
 
-    assert daemon_commands.cmd_disable(_args(tmp_path)) == exit_codes.OK
+    assert lifecycle_commands.cmd_disable(_args(tmp_path)) == exit_codes.OK
     assert calls == ["stop"]
 
 
@@ -103,13 +106,13 @@ def test_disable_user_noop_daemon_reconciliation_failure_fails_command(
         lambda **_kwargs: [_sentinel_result(tmp_path, status="noop")],
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: _daemon_result("error", "daemon remained reachable"),
         raising=False,
     )
 
-    code = daemon_commands.cmd_disable(_args(tmp_path))
+    code = lifecycle_commands.cmd_disable(_args(tmp_path))
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
@@ -130,13 +133,13 @@ def test_disable_project_transition_does_not_touch_singleton_daemon(
         ],
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: calls.append("stop") or _daemon_result("stopped"),
         raising=False,
     )
 
-    assert daemon_commands.cmd_disable(
+    assert lifecycle_commands.cmd_disable(
         _args(tmp_path, scope="project")
     ) == exit_codes.OK
     assert calls == []
@@ -154,13 +157,13 @@ def test_disable_project_noop_does_not_touch_daemon(tmp_path, monkeypatch):
         ],
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: calls.append("stop") or _daemon_result("stopped"),
         raising=False,
     )
 
-    assert daemon_commands.cmd_disable(
+    assert lifecycle_commands.cmd_disable(
         _args(tmp_path, scope="project")
     ) == exit_codes.OK
     assert calls == []
@@ -191,7 +194,7 @@ def test_enable_user_restarts_through_the_shared_restart_command(
         'daecore.cli.commands.restart.cmd_restart', restart,
     )
 
-    code = daemon_commands.cmd_enable(_args(tmp_path))
+    code = lifecycle_commands.cmd_enable(_args(tmp_path))
 
     assert code == exit_codes.OK
     assert calls == ["enable", "restart"]
@@ -245,7 +248,7 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
     stream = _ColorTTY()
     monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.delenv("NO_COLOR", raising=False)
-    monkeypatch.setattr(daemon_commands.sys, "stdout", stream)
+    monkeypatch.setattr(sys, "stdout", stream)
     monkeypatch.setattr(
         "daecore.enablement.is_disabled",
         lambda **_kwargs: sentinel_disabled,
@@ -275,12 +278,12 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
         monkeypatch.setattr('daecore.cli.commands.restart.cmd_restart', restart)
     else:
         monkeypatch.setattr(
-            daemon_commands,
-            "_stop_daemon_for_lifecycle",
+            daemon_control,
+            'stop_disabled_daemon',
             daemon_transition,
         )
 
-    handler = getattr(daemon_commands, f"cmd_{verb}")
+    handler = getattr(lifecycle_commands, f"cmd_{verb}")
     assert handler(_args(tmp_path)) == exit_codes.OK
 
     visible = terminal_screen(stream.getvalue())
@@ -303,7 +306,7 @@ def test_enable_restart_failure_reports_the_enabled_state(tmp_path, monkeypatch,
         lambda *_a, **_k: exit_codes.FAILED,
     )
 
-    assert daemon_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
+    assert lifecycle_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
     output = capsys.readouterr().out
     assert 'restart failed' in output
     assert 'disabled sentinel is absent' in output
@@ -320,7 +323,7 @@ def test_enable_does_not_restart_when_the_disabled_state_cannot_be_removed(tmp_p
         lambda *_a, **_k: pytest.fail('restart ran after sentinel removal failed'),
     )
 
-    assert daemon_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
+    assert lifecycle_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
 
 
 def test_enable_preserves_a_concurrent_disable_before_restart(
@@ -343,7 +346,7 @@ def test_enable_preserves_a_concurrent_disable_before_restart(
         "restart contacted a daemon after a concurrent disable",
     ))
 
-    assert daemon_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
+    assert lifecycle_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
     assert lifecycle.sentinel_state(scope="user") == "disabled"
     output = capsys.readouterr().out
     assert "startups are fenced" in output
@@ -364,7 +367,7 @@ def test_enable_checks_the_final_state_after_restart(tmp_path, monkeypatch, caps
 
     monkeypatch.setattr("daecore.cli.commands.restart.cmd_restart", restart)
 
-    assert daemon_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
+    assert lifecycle_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
     output = capsys.readouterr().out
     assert "daemon restarted and verified" not in output
     assert "startups are unfenced" not in output
@@ -380,7 +383,7 @@ def test_enable_project_transition_does_not_touch_singleton_daemon(
             _sentinel_result(tmp_path, status="removed", scope="project")
         ],
     )
-    assert daemon_commands.cmd_enable(
+    assert lifecycle_commands.cmd_enable(
         _args(tmp_path, scope="project")
     ) == exit_codes.OK
     assert calls == []
@@ -392,13 +395,13 @@ def test_daemon_transition_failure_makes_command_fail(tmp_path, monkeypatch, cap
         lambda **_kwargs: [_sentinel_result(tmp_path, status="created")],
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: _daemon_result("error", "daemon remained reachable"),
         raising=False,
     )
 
-    code = daemon_commands.cmd_disable(_args(tmp_path))
+    code = lifecycle_commands.cmd_disable(_args(tmp_path))
 
     assert code == exit_codes.FAILED
     assert "daemon remained reachable" in capsys.readouterr().out
@@ -438,7 +441,7 @@ def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
     monkeypatch.setattr(control, "wait_for_endpoint_down", lambda *_args: True)
     monkeypatch.setattr(control, "pidfile_path", lambda: tmp_path / "daemon.pid")
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "stopped"
     assert released == [True]
@@ -523,7 +526,7 @@ def test_stop_helper_accepts_a_down_port_when_terminate_was_unconfirmed(
     )
     calls = _stop_helper_seams(monkeypatch, tmp_path, terminate_ok=False)
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "stopped"
     assert "is down" in result.detail
@@ -534,12 +537,12 @@ def test_stop_helper_accepts_a_down_port_when_terminate_was_unconfirmed(
     # lost the race.
     (probe,) = calls["tcp_down"]
     assert probe == (
-        "127.0.0.1", 7424, daemon_commands._DEGRADED_TCP_DOWN_TIMEOUT_SEC,
+        "127.0.0.1", 7424, daemon_control._DEGRADED_TCP_DOWN_TIMEOUT_SEC,
     )
     # ...and the pidfile unlink is licensed by a confirmed process exit.
     (exit_probe,) = calls["process_down"]
     assert exit_probe == (
-        4242, daemon_commands._DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
+        4242, daemon_control._DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
     )
 
 
@@ -556,7 +559,7 @@ def test_stop_helper_keeps_pidfile_and_errors_when_the_process_never_exits(
         monkeypatch, tmp_path, terminate_ok=False, process_exit_ok=False,
     )
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "error"
     assert "4242" in result.detail and "did not exit" in result.detail
@@ -583,7 +586,7 @@ def test_stop_helper_refuses_before_drain_when_process_identity_changes(
     )
     monkeypatch.setattr(control, "process_alive", lambda _pid: True)
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "unowned"
     assert "same Daecore process" in result.detail
@@ -592,7 +595,7 @@ def test_stop_helper_refuses_before_drain_when_process_identity_changes(
     assert "drained" not in calls
     assert "terminated" not in calls
     assert calls["tcp_down"] == [
-        ("127.0.0.1", 7424, daemon_commands._IDENTITY_SETTLE_TIMEOUT_SEC),
+        ("127.0.0.1", 7424, daemon_control._IDENTITY_SETTLE_TIMEOUT_SEC),
     ]
     assert "process_down" not in calls
 
@@ -608,7 +611,7 @@ def test_stop_helper_never_signals_from_health_identity_alone(
         tcp_down_ok=False,
     )
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "unowned"
     assert "same Daecore process" in result.detail
@@ -625,7 +628,7 @@ def test_stop_helper_preserves_the_process_and_releases_the_lease_when_drain_is_
     pidfile.write_text('captured identity', encoding='utf-8')
     calls = _stop_helper_seams(monkeypatch, tmp_path, drain=drain)
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == status
     assert 'left running' in result.detail
@@ -674,12 +677,12 @@ def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
     monkeypatch.setattr(control, "owned_daemon_pid", _pid_before_drain)
     monkeypatch.setattr(control, "request_replacement", _drain)
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "error"
     assert "4242" in result.detail and "did not exit" in result.detail
     assert calls["process_down"] == [
-        (4242, daemon_commands._DEGRADED_PROCESS_EXIT_TIMEOUT_SEC)
+        (4242, daemon_control._DEGRADED_PROCESS_EXIT_TIMEOUT_SEC)
     ]
     # The drain removed the ordinary pidfile, so the controller must restore a
     # durable recovery identity instead of losing its only handle on the live
@@ -723,7 +726,7 @@ def test_running_daemon_observes_user_disable_and_exits_after_drain(
         raise RuntimeError("test exit")
 
     with pytest.raises(RuntimeError, match="test exit"):
-        daemon_commands._shutdown_daemon_if_lifecycle_fenced(
+        daemon_serve._shutdown_daemon_if_lifecycle_fenced(
             pidfile,
             exit_process=_exit,
         )
@@ -744,7 +747,7 @@ def test_lifecycle_shutdown_removes_pidfile_and_exits_with_a_full_stderr_pipe(tm
     exits = []
     with ThreadPoolExecutor(max_workers=1) as worker:
         with full_stderr_pipe(monkeypatch):
-            future = worker.submit(daemon_commands._shutdown_daemon_if_lifecycle_fenced, pidfile,
+            future = worker.submit(daemon_serve._shutdown_daemon_if_lifecycle_fenced, pidfile,
                                    exit_process=exits.append)
             assert future.result(timeout=1) is True
             assert not pidfile.exists()
@@ -756,7 +759,7 @@ def test_stop_helper_confirmed_terminate_skips_the_process_exit_poll(
 ):
     calls = _stop_helper_seams(monkeypatch, tmp_path)
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "stopped"
     assert "process_down" not in calls
@@ -780,7 +783,7 @@ def test_unreadable_lifecycle_note_does_not_interrupt_the_next_tick(
                 'missing': None,
             }[stderr_state])
         for _ in range(5):
-            assert daemon_commands._shutdown_daemon_if_lifecycle_fenced(
+            assert daemon_serve._shutdown_daemon_if_lifecycle_fenced(
                 tmp_path / 'daemon.pid',
                 exit_process=lambda _code: pytest.fail('an unreadable sentinel cannot exit'),
             ) is False
@@ -800,7 +803,7 @@ def test_stop_helper_errors_naming_both_facts_when_the_port_stays_bound(
         monkeypatch, tmp_path, terminate_ok=False, tcp_down_ok=False,
     )
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "error"
     assert "did not terminate" in result.detail
@@ -816,7 +819,7 @@ def test_stop_helper_confirmed_terminate_keeps_the_default_probe_budget(
     # path pays the longer wall-clock cost.
     calls = _stop_helper_seams(monkeypatch, tmp_path)
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "stopped"
     assert "tearing down" not in result.detail
@@ -840,7 +843,7 @@ def test_stop_helper_clears_a_stale_pidfile_when_the_daemon_is_absent(
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
     monkeypatch.setattr(control, "process_alive", lambda _pid: False)
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "absent"
     assert not pidfile.exists()
@@ -862,7 +865,7 @@ def test_stop_helper_leaves_a_pidfile_whose_process_still_runs(
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
     monkeypatch.setattr(control, "process_alive", lambda _pid: True)
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "absent"
     assert pidfile.exists()
@@ -883,7 +886,7 @@ def test_stop_helper_leaves_a_pre_schema_pidfile_untouched(tmp_path, monkeypatch
         lambda _pid: pytest.fail("a pre-schema pidfile must not name a process"),
     )
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "absent"
     assert pidfile.exists()
@@ -900,13 +903,13 @@ def test_disable_partial_failure_states_that_the_sentinel_already_holds(
         lambda **_kwargs: False,
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: _daemon_result("error", "daemon pid 34584 did not terminate"),
         raising=False,
     )
 
-    code = daemon_commands.cmd_disable(_args(tmp_path))
+    code = lifecycle_commands.cmd_disable(_args(tmp_path))
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
@@ -930,13 +933,13 @@ def test_disable_retry_partial_failure_also_states_the_sentinel_holds(
 
     disable(scope="user")
     monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: _daemon_result("error", "daemon remained reachable"),
         raising=False,
     )
 
-    code = daemon_commands.cmd_disable(_args(tmp_path))
+    code = lifecycle_commands.cmd_disable(_args(tmp_path))
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
@@ -960,13 +963,13 @@ def test_sentinel_failure_does_not_claim_the_state_holds(
         lambda **_kwargs: [_sentinel_result(tmp_path, status="error")],
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: _daemon_result("error", "daemon remained reachable"),
         raising=False,
     )
 
-    code = daemon_commands.cmd_disable(_args(tmp_path))
+    code = lifecycle_commands.cmd_disable(_args(tmp_path))
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED

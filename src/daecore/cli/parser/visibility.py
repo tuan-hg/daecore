@@ -167,7 +167,7 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         DiscoveryKind.FINDING,
         'Source-state, publication, and configuration findings print the '
         'exact repair command.',
-        owner='cli/sync_catchup.py',
+        owner='sync/catchup.py',
         evidence='daecore refresh',
     ),
     'restart': RecoveryDisclosure(

@@ -31,9 +31,9 @@ def test_artifact_janitor_failure_does_not_suppress_model_collection(
     )
     stop = threading.Event()
 
-    from daecore.cli.commands import daemon as daemon_commands
+    import daecore.daemon.services as daemon_services
 
-    scheduler = daemon_commands._start_scheduler(
+    scheduler = daemon_services.start_scheduler(
         config=_config(), stop_event=stop, wake_sec=9999,
     )
     stop.set()
@@ -61,9 +61,9 @@ def test_model_collection_failure_does_not_suppress_artifact_janitor(
     )
     stop = threading.Event()
 
-    from daecore.cli.commands import daemon as daemon_commands
+    import daecore.daemon.services as daemon_services
 
-    scheduler = daemon_commands._start_scheduler(
+    scheduler = daemon_services.start_scheduler(
         config=_config(), stop_event=stop, wake_sec=9999,
     )
     stop.set()
@@ -75,7 +75,7 @@ def test_model_collection_failure_does_not_suppress_artifact_janitor(
 
 @pytest.mark.parametrize('owner', ['artifact', 'model'])
 def test_returned_cleanup_errors_receive_the_same_short_retry(monkeypatch, tmp_path, owner):
-    from daecore.cli.commands import daemon as daemon_commands
+    import daecore.daemon.services as daemon_services
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
@@ -90,7 +90,7 @@ def test_returned_cleanup_errors_receive_the_same_short_retry(monkeypatch, tmp_p
         lambda: CacheCollectionReport(errors=('disk full',) if owner == 'model' else ()),
     )
     stop = threading.Event()
-    scheduler = daemon_commands._start_scheduler(config=_config(), stop_event=stop, wake_sec=9999)
+    scheduler = daemon_services.start_scheduler(config=_config(), stop_event=stop, wake_sec=9999)
     stop.set()
     until_retry = scheduler.last_run('artifact_prune') + 86400 - time.time()
     assert 290 < until_retry <= 300

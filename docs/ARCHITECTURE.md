@@ -237,6 +237,24 @@ test machine produces, each with that condition, and it only shrinks.
 
 ## Package layering
 
+Command modules own argument interpretation, approval, progress and result
+rendering. Reusable work has one feature owner: `daemon.serve` and
+`daemon.services` own process startup and background loops; `daemon.disable`
+owns identity-safe shutdown; `daemon.refresh` owns offline refresh transactions.
+`setup.uninstall_execution` holds uninstall exclusion through destructive work
+and final verification. `workspace.intake` validates captured intake plans, and
+`sync.catchup` decides independent source lanes while the command supplies refresh
+presentation. `package_build` owns source-wheel provenance for update and evaluation;
+`artifact_cleanup` composes the existing manual and scheduled cleanup owners.
+
+These boundaries deliberately move composition dependencies out of CLI. Serving
+imports configuration, key custody and filesystem safety; intake imports the workspace owner. Package
+builds use atomic publication. Serving enters the HTTP runtime at call time,
+scheduled services enter checkpoint/assurance cleanup, and workspace intake enters
+retrieval after registration. The exact reverse imports and deferred package loops
+are recorded in the architecture guards with their owners and removal conditions.
+No module-level cycle crosses a package. Daemon and retrieval command callback loops are removed.
+
 Disposable operation files share `work` ownership and reader leases. The storage
 janitor selects exact backup/index families and released work; it does not
 walk the home looking for temporary suffixes. Atomic file writes use the same
@@ -483,7 +501,9 @@ Placement rules:
   three proof depths and is the only component allowed to publish breach
   state. Only a trusted clean checkpoint restore may clear that state, after
   full proof confirms the restored ledger has no active breach projection. New
-  CLI verbs live in their own `cli/<name>_commands.py` module.
+  CLI adapters live in `cli/commands/`, with concise names such as `update.py`
+  and small packages for related handlers. Entry, dispatch and parser ownership
+  are separate; the remaining relocation command interface owns its existing callbacks.
 - A new module-level edge between packages is an **architecture change**:
   update the `ALLOWED` table and this section in the same commit,
   deliberately.
@@ -893,11 +913,11 @@ identity, verification and events), runtime custody, one deep module whose
 interface in its `__init__` owns the runtime pointer, the stable relay copy and
 the launcher seed, and the uninstall transaction. Then come the runtime switch
 steps the update shares, the update's candidate staging, status and the spawn
-guard; process control; the maintenance drivers above it (the fence, recovery,
+guard; process control and installation disable; the maintenance drivers above it (the fence, recovery,
 quiescence and the continuation adapter); the candidate's update transaction;
-the flows that start it, activation and automatic recovery; and the retrieval
-client, which starts the daemon on demand. The daemon's background services
-take the top layer together. Code outside daemon imports only the modules
+the flows that start it, activation and automatic recovery, alongside offline refresh; and the retrieval client, which starts the daemon
+on demand. The daemon's serving process and background services take the top
+layer together. Code outside daemon imports only the modules
 daemon publishes, and runtime custody only through its interface; a short list
 in `tests/architecture/test_public_modules.py` names the implementation tests
 that may reach a daemon internal, each with the failure it fakes.

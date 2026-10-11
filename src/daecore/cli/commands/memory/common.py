@@ -6,11 +6,11 @@ import sys
 from daecore import exit_codes, term
 
 
-def _memory_store(args, config=None):
-    from daecore.cli.common import _load_config
+def _memory_store():
+    from daecore.config import load_config
     from daecore.memory.store import MemoryStore
 
-    return MemoryStore(config if config is not None else _load_config(args))
+    return MemoryStore(load_config())
 
 
 def _lifecycle_label(record, *, now=None) -> str:

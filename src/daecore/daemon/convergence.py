@@ -42,21 +42,6 @@ class ConvergenceResult:
     reason: str = ""
 
 
-def _default_plan_drift(config, args):
-    """Live re-plan: the reconcile rules whose stored anchor ≠ the package.
-
-    Uses the shared eligible-by-subject, stored-vs-package planner so daemon
-    surfacing and the explicit owner commands agree on identical plans. Every
-    read is taken from the ONE resolved ``config`` the pass was handed (the
-    daemon-global config it serves), never re-resolved from ``args`` — so
-    eligibility and fingerprints assess the same index/store.
-    """
-    del args
-    from daecore.reconcile import plan_current
-
-    return plan_current(config)
-
-
 def _default_update_in_flight() -> bool:
     from daecore.daemon.update import update_in_progress
     return update_in_progress()
@@ -72,7 +57,6 @@ def _emit(kind: str, level: str, **fields) -> None:
 
 
 def run_convergence_pass(
-    args,
     *,
     config=None,
     plan_drift=None,
@@ -84,7 +68,7 @@ def run_convergence_pass(
 
     Every collaborator is an injection seam with a production default so the
     lifecycle (gate, update interplay, live re-plan) is testable without a
-    real index or daemon: ``plan_drift(config, args)`` returns the drifted
+    real index or daemon: ``plan_drift(config)`` returns the drifted
     rules still owed, and ``update_in_flight()`` gates the update interplay.
     ``previous_pending`` is the pending tuple the caller's last pass
     returned: an unchanged owed plan is still RETURNED but not re-recorded,
@@ -93,8 +77,9 @@ def run_convergence_pass(
     drift stands (the retired executor's backoff used to bound that noise).
     """
     from daecore.daemon.drift_state import read_snapshot
+    from daecore.reconcile import plan_current
 
-    _plan = plan_drift or _default_plan_drift
+    _plan = plan_drift or plan_current
     _update_fresh = update_in_flight or _default_update_in_flight
 
     # Cheap gate: the boot pass detected nothing ⇒ nothing owed, avoiding
@@ -143,7 +128,7 @@ def run_convergence_pass(
         from daecore.config import load_config
         config = load_config()
 
-    planned = tuple(_plan(config, args))
+    planned = tuple(_plan(config))
     if not planned:
         return ConvergenceResult(status="clean")
 

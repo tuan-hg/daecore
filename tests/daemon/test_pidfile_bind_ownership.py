@@ -4,7 +4,7 @@ from __future__ import annotations
 import http.client
 import json
 
-from daecore.cli.commands.daemon import serve
+from daecore.daemon import serve
 
 
 class _Response:

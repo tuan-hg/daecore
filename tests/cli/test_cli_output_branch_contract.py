@@ -10,8 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
+import daecore.cli.commands.doctor as doctor_command
+import daecore.cli.commands.lifecycle as lifecycle_commands
+import daecore.daemon.disable as daemon_control
 from daecore import exit_codes
-from daecore.cli.commands import daemon as daemon_commands
 
 
 def _doctor_args(**overrides):
@@ -46,11 +48,11 @@ def test_doctor_human_report_is_flat_and_closes_with_timed_verdict(
         duration_ms=0,
     )
     monkeypatch.setattr(
-        "daecore.cli.commands.daemon.doctor.run_standard_doctor",
+        'daecore.cli.commands.doctor.run_standard_doctor',
         lambda **_kwargs: result,
     )
 
-    code = daemon_commands.cmd_doctor(_doctor_args())
+    code = doctor_command.cmd_doctor(_doctor_args())
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.OK
@@ -82,11 +84,11 @@ def test_lifecycle_toggle_noop_is_one_flat_timed_verdict(
         "daecore.enablement.disable", lambda **_kwargs: [result]
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: SimpleNamespace(status="absent", detail="already down"),
     )
-    handler = daemon_commands.cmd_disable
+    handler = lifecycle_commands.cmd_disable
 
     code = handler(
         SimpleNamespace(
@@ -127,11 +129,11 @@ def test_lifecycle_toggle_noop_daemon_repair_is_still_flat(
         "daecore.enablement.disable", lambda **_kwargs: [result]
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
+        daemon_control,
+        'stop_disabled_daemon',
         lambda: SimpleNamespace(status="stopped", detail="was reachable; now down"),
     )
-    handler = daemon_commands.cmd_disable
+    handler = lifecycle_commands.cmd_disable
 
     code = handler(
         SimpleNamespace(

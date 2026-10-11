@@ -13,7 +13,6 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data
-from daecore.relay_support.protocol import maintenance_refusal
 from daecore.setup import uninstall_execution
 
 
@@ -39,7 +38,7 @@ def cmd_setup(args):
 
 def cmd_install(args):
     """Delegate to `daecore.setup.install` — one-shot bootstrap of the whole flow."""
-    from daecore.cli.commands.daemon.doctor import cmd_doctor
+    from daecore.cli.commands.doctor import cmd_doctor
     from daecore.cli.commands.models import cmd_models_prepare
     from daecore.cli.commands.retrieval.refresh import cmd_refresh
     from daecore.setup.install import main as install_main
@@ -178,7 +177,6 @@ def _cmd_uninstall(args, *, flow):
         freeze_home_safety,
         preflight_home_reduction,
         resolve_uninstall_plan,
-        revalidate_home_safety,
         validate_uninstall_plan,
     )
 
@@ -365,7 +363,7 @@ def _cmd_uninstall(args, *, flow):
             if frozen_key_plan is not None
             else home_identity(create=False, home=system_home)
         )
-    except Exception as exc:  # noqa: BLE001 untriaged
+    except Exception as exc:  # noqa: BLE001 - unknown custody cannot authorize destruction
         flow.stage('preflight', 'Checking home identity', detail='refused')
         term.step(
             'fail', 'home identity', detail=f'{exc}. Nothing was removed.',
@@ -514,295 +512,24 @@ def _cmd_uninstall(args, *, flow):
         )
         return apply_rc
 
-    from daecore.daemon.uninstall_transaction import (
-        begin_uninstall_transaction,
-        commit_uninstall_transaction,
-        complete_uninstall_transaction,
-        fail_uninstall_transaction,
-        mark_uninstall_step,
-        verify_host_postimages,
-        verify_store_terminal_states,
-    )
-    from daecore.lifecycle_gate import (
-        LifecycleGateError,
-        LifecycleMode,
-        acquire_host_config_lease,
-        acquire_lifecycle_lease,
-    )
-
-    operation = 'purge' if purge else 'uninstall'
     flow.stage(
-        'apply',
-        'Entering uninstall exclusion',
-        detail=(
-            'block daemon respawn and host writers through the destructive window'
-        ),
+        'apply', 'Entering uninstall exclusion',
+        detail='block daemon respawn and host writers through the destructive window',
     )
-    lifecycle_lease = None
-    host_lease = None
-    try:
-        lifecycle_attempt = acquire_lifecycle_lease(
-            LifecycleMode.MAINTENANCE,
-            operation=operation,
-        )
-        lifecycle_lease = lifecycle_attempt.lease
-        if lifecycle_lease is None:
-            with term.suspend_live_output(stream=sys.stderr):
-                data.emit(json.dumps(
-                    maintenance_refusal(**lifecycle_attempt.decision.as_dict()),
-                    sort_keys=True,
-                ), stream=sys.stderr)
-            flow.finish(
-                'failed',
-                detail='another lifecycle operation owns the control plane',
-            )
-            return exit_codes.FAILED
-        host_attempt = acquire_host_config_lease(operation=operation)
-        host_lease = host_attempt.lease
-    except (LifecycleGateError, OSError) as exc:
-        if lifecycle_lease is not None:
-            lifecycle_lease.release()
-            lifecycle_lease = None
+    result = uninstall_execution.run_approved_uninstall(
+        apply_plan, transaction_intent,
+        home_safety=frozen_system_home_safety,
+        bundle_proof=frozen_bundle_proof,
+        on_notice=_render_uninstall_notice,
+    )
+    if result.refusal is not None:
         with term.suspend_live_output(stream=sys.stderr):
-            data.emit(json.dumps(maintenance_refusal(
-                operation=operation,
-                reason=f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
-            ), sort_keys=True), stream=sys.stderr)
-        flow.finish('failed', detail='maintenance exclusion could not be acquired')
-        return exit_codes.FAILED
-    if host_lease is None:
-        if lifecycle_lease is not None:
-            lifecycle_lease.release()
-            lifecycle_lease = None
-        with term.suspend_live_output(stream=sys.stderr):
-            data.emit(json.dumps({
-                'kind': 'daecore.lifecycle.host-config',
-                **host_attempt.decision.as_dict(),
-            }, sort_keys=True), stream=sys.stderr)
-        flow.finish('failed', detail='another host writer owns the control plane')
-        return exit_codes.FAILED
-    transaction = None
-    operation_context = None
-    held_admission_lease = None
-    bound_admission = False
-    try:
-        # Full-system removal is an OFFLINE operation: hold the exclusive
-        # admission lease across the destructive window so no new store,
-        # index, or host operation is admitted while the home is being
-        # taken apart. Live holders finish first (the acquire waits for
-        # them); afterwards ordinary admissions refuse with a retryable
-        # after-maintenance decision until this process completes or the
-        # journal-led recovery converges. Under CLI dispatch the admitted
-        # `uninstall.system` context is offline-postured and the lease is
-        # bound to it; a direct handler call without that context still
-        # gets the identical cross-process exclusion.
-        from daecore.operations.context import current_operation_context
-        from daecore.operations.contract import Posture as _Posture
-        from daecore.operations.lease import (
-            acquire_operation_admission_lease,
-        )
-
-        operation_context = current_operation_context()
-        held_admission_lease = acquire_operation_admission_lease(
-            exclusive=True,
-            timeout_sec=30.0,
-        )
-        if held_admission_lease is None:
-            flow.finish(
-                'failed',
-                detail=(
-                    'active installation operations did not release '
-                    'admission for uninstall'
-                ),
-            )
-            return exit_codes.FAILED
-        if (
-            operation_context is not None
-            and operation_context.descriptor.minimum_posture
-            is _Posture.OFFLINE
-        ):
-            try:
-                operation_context.bind_admission_lease(
-                    held_admission_lease,
-                )
-            except Exception:
-                held_admission_lease.release()
-                held_admission_lease = None
-                raise
-            held_admission_lease = None
-            bound_admission = True
-        # The leases close the last plan/apply race. Revalidate once more
-        # under authority, then durably publish prepared -> committed before
-        # the daemon stop or first host write.
-        locked_stale = validate_uninstall_plan(items)
-        if locked_stale:
-            detail = '; '.join(
-                f'{failure.item.target_path}: {failure.detail}'
-                for failure in locked_stale
-            )
-            term.step(
-                'fail',
-                'approved uninstall plan is stale',
-                detail=detail,
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        locked_home_refusals = []
-        for label, proof in (('system home', frozen_system_home_safety),):
-            if proof is None:
-                continue
-            refusal = revalidate_home_safety(proof)
-            if refusal is not None:
-                locked_home_refusals.append(f'{label}: {refusal}')
-        if locked_home_refusals:
-            term.step(
-                'fail',
-                'approved uninstall home is stale',
-                detail='; '.join(locked_home_refusals),
-                stream=sys.stderr,
-            )
-            flow.finish(
-                'failed',
-                detail='approved home identity changed; nothing was removed',
-            )
-            return exit_codes.FAILED
-        if frozen_key_plan is not None:
-            from daecore.security.key_material import revalidate_key_deletion_plan
-
-            key_refusal = revalidate_key_deletion_plan(
-                frozen_key_plan, home=system_home,
-            )
-            if key_refusal is not None:
-                term.step(
-                    'fail',
-                    'approved key plan is stale',
-                    detail=f'{key_refusal}; nothing was removed',
-                    stream=sys.stderr,
-                )
-                flow.finish(
-                    'failed',
-                    detail='approved key material changed; nothing was removed',
-                )
-                return exit_codes.FAILED
-        if frozen_bundle_proof is not None:
-            from daecore.setup.uninstall import prove_bundle_adoptable
-
-            try:
-                locked_bundle_proof = prove_bundle_adoptable(system_home)
-            except (OSError, RuntimeError, ValueError) as exc:
-                term.step(
-                    'fail',
-                    'memory bundle changed before uninstall',
-                    detail=f'{exc}; nothing was removed',
-                    stream=sys.stderr,
-                )
-                flow.finish(
-                    'failed',
-                    detail='the approved memory bundle is no longer adoptable',
-                )
-                return exit_codes.FAILED
-            if locked_bundle_proof != frozen_bundle_proof:
-                term.step(
-                    'fail',
-                    'approved memory bundle is stale',
-                    detail='the store changed after approval; nothing was removed',
-                    stream=sys.stderr,
-                )
-                flow.finish(
-                    'failed',
-                    detail='approved memory bundle changed; nothing was removed',
-                )
-                return exit_codes.FAILED
-        transaction = begin_uninstall_transaction(transaction_intent)
-        transaction = commit_uninstall_transaction(transaction)
-        if bound_admission:
-            # The durably committed journal is this operation's cutover
-            # boundary: authoritative destruction is now sanctioned.
-            operation_context._set_offline_phase('cutover')
-
-        def checkpoint(step: str) -> None:
-            assert transaction is not None
-            mark_uninstall_step(transaction.transaction_id, step)
-
-        applied = uninstall_execution.execute_uninstall(
-            apply_plan, checkpoint=checkpoint, on_notice=_render_uninstall_notice,
-        )
-        apply_rc = exit_codes.OK if applied.success else exit_codes.FAILED
-        if apply_rc == 0:
-            hosts_ok, hosts_detail = verify_host_postimages(transaction_intent)
-            if not hosts_ok:
-                apply_rc = exit_codes.FAILED
-                term.step(
-                    'fail', 'host postcondition', detail=hosts_detail,
-                    stream=sys.stderr,
-                )
-        if apply_rc == 0 and purge:
-            stores_ok, stores_detail = verify_store_terminal_states(transaction_intent)
-            if not stores_ok:
-                apply_rc = exit_codes.FAILED
-                term.step(
-                    'fail', 'store postcondition', detail=stores_detail,
-                    stream=sys.stderr,
-                )
-        if apply_rc == 0:
-            disposition = 'purged' if purge else 'uninstalled'
-            complete_uninstall_transaction(
-                transaction.transaction_id,
-                disposition=disposition,
-            )
-        else:
-            fail_uninstall_transaction(
-                transaction.transaction_id,
-                reason='uninstall apply or final verification failed',
-            )
+            data.emit(json.dumps(result.refusal, sort_keys=True), stream=sys.stderr)
+    apply_rc = exit_codes.OK if result.success else exit_codes.FAILED
+    if result.success:
         flow.stage('verify', 'Verifying destructive final state', detail=f'exit={apply_rc}')
-        flow.finish(
-            'complete' if apply_rc == 0 else 'failed',
-            detail=(
-                'Daecore home and memory removed' if purge and apply_rc == 0
-                else 'installation removed; recoverable memory bundle retained'
-                if apply_rc == 0
-                else 'post-uninstall checks found remaining state'
-            ),
-        )
-        return apply_rc
-    except Exception as exc:  # noqa: BLE001 - journal keeps post-commit state recoverable
-        if transaction is not None:
-            try:
-                from daecore.daemon.uninstall_transaction import (
-                    read_uninstall_transaction,
-                )
-
-                current_transaction = read_uninstall_transaction()
-                if (
-                    current_transaction is not None
-                    and current_transaction.transaction_id == transaction.transaction_id
-                    and current_transaction.phase != 'prepared'
-                ):
-                    fail_uninstall_transaction(
-                        transaction.transaction_id,
-                        reason=f'{type(exc).__name__}: {exc}',
-                    )
-            except Exception:  # noqa: BLE001 - retain the primary failure
-                pass
-        term.step(
-            'fail', 'uninstall transaction',
-            detail=f'{type(exc).__name__}: {exc}',
-            stream=sys.stderr,
-        )
-        flow.finish('failed', detail='committed uninstall requires recovery')
-        return exit_codes.FAILED
-    finally:
-        if bound_admission:
-            operation_context.release_admission_lease()
-        elif held_admission_lease is not None:
-            held_admission_lease.release()
-        if host_lease is not None:
-            host_lease.release()
-        if lifecycle_lease is not None:
-            # This is deliberately outside the removable Daecore homes and
-            # remains held through final receipt/verification.
-            lifecycle_lease.release()
+    flow.finish('complete' if result.success else 'failed', detail=result.detail)
+    return apply_rc
 
 
 def _render_uninstall_notice(notice: uninstall_execution.UninstallNotice) -> None:

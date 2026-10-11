@@ -20,7 +20,7 @@ from daecore.backup.checkpoint.contracts import CheckpointError
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.backup.core import resolve_encrypted_master_key
 from daecore.cli import data
-from daecore.cli.common import _load_config
+from daecore.config import load_config
 from daecore.storage.encrypted_snapshot import BackupRestoreError
 
 BACKUP_SCHEMA_VERSION = 1
@@ -189,7 +189,7 @@ def _run_backup(config, destination: Path) -> BackupOutcome:
 
 
 def cmd_backup(args) -> int:
-    config = _load_config(args)
+    config = load_config()
     destination = Path(args.path)
     as_json = bool(getattr(args, 'json', False))
 
@@ -306,7 +306,7 @@ def _run_restore(config, engine, plan) -> RestoreOutcome:
 
 
 def cmd_restore(args) -> int:
-    config = _load_config(args)
+    config = load_config()
     checkpoint = Path(args.path)
     as_json = bool(getattr(args, 'json', False))
     assume_yes = bool(getattr(args, 'yes', False))

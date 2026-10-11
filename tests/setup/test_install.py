@@ -43,17 +43,19 @@ class CliParserTests:
         for step in ("models", "setup", "refresh", "doctor"):
             assert step in out
 
-    def test_help_documents_readiness_exit_classes(self, capsys):
+    @pytest.mark.parametrize('width', [40, 80, 100, 140])
+    def test_help_documents_readiness_exit_classes(self, capsys, monkeypatch, width):
         from daecore.setup.install import build_parser
 
+        monkeypatch.setenv('COLUMNS', str(width))
         with pytest.raises(SystemExit):
             build_parser().parse_args(["--help"])
 
-        out = capsys.readouterr().out
-        assert "ready or memory-ready" in out
-        assert "partial" in out
-        assert "partial exits 4" in out
-        assert "required-stage failure" in out
+        out = ' '.join(capsys.readouterr().out.split())
+        assert (
+            'ready or memory-ready exits 0; operator-selected partial exits 4; '
+            'required-stage failure exits 1; invalid usage exits 2.'
+        ) in out
 
     def test_repeated_skip_flags_aggregate(self):
         from daecore.setup.install import build_parser

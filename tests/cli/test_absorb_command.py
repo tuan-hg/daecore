@@ -42,6 +42,42 @@ def _absorb(root: Path, **kw) -> int:
         return cmd_absorb(args)
 
 
+@pytest.mark.parametrize('interrupted_at', ['approval', 'build'])
+def test_cancelled_intake_closes_captured_source_snapshot(
+    tmp_path, monkeypatch, interrupted_at,
+):
+    from daecore.retrieval import workspace_resolution
+
+    root = tmp_path / 'cancelled-intake'
+    _make_workspace(root, doc_name='guide.md', body='# Guide\n\nApproved source bytes.\n')
+    captured = []
+    resolve = workspace_resolution.autodetect_workspace_config
+
+    def capture(*args, **kwargs):
+        config = resolve(*args, **kwargs)
+        captured.append(config.discovery_content_snapshot_store)
+        return config
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(workspace_resolution, 'autodetect_workspace_config', capture)
+    monkeypatch.setattr(
+        'daecore.approval.approve_binary' if interrupted_at == 'approval'
+        else 'daecore.retrieval.rebuild.rebuild_index', interrupt,
+    )
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _absorb(root)
+        assert len(captured) == 1 and captured[0] is not None
+        assert captured[0].closed
+        assert len(load_registry().workspaces) == (interrupted_at == 'build')
+    finally:
+        for snapshot in captured:
+            if snapshot is not None:
+                snapshot.close()
+
+
 def test_absorb_recreated_root_adopts_it_through_catchup(tmp_path):
     from contextlib import closing
 

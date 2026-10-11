@@ -23,7 +23,7 @@ def cmd_reclassify(args) -> int:
     """Preview or resume one classifier obligation owned by memory."""
     from daecore import exit_codes, term
     from daecore.cli import machine
-    from daecore.cli.common import _load_config
+    from daecore.config import load_config
     from daecore.daemon.classifier_transition import (
         execute_classifier_transition,
         preview_classifier_transition,
@@ -37,7 +37,7 @@ def cmd_reclassify(args) -> int:
     dry_run = bool(getattr(args, 'dry_run', False))
     stream = sys.stderr if json_mode else sys.stdout
     try:
-        config = _load_config(args)
+        config = load_config()
         transition = owed_classifier_transition(config)
     except KeyboardInterrupt:
         message = 'classifier transition preflight was interrupted; nothing was changed'

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli.commands.daemon import serve
+from daecore.daemon import serve
 from daecore.server import boot as server_boot
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.boot import isolated_content_plane
@@ -114,7 +114,7 @@ def test_post_bind_service_construction_never_blocks_the_listener(monkeypatch):
 
     before = time.perf_counter()
     thread = serve._launch_noncritical_daemon_services(
-        args=object(), config=object(), master_key=b'key', stop_event=stop,
+        config=object(), master_key=b'key', stop_event=stop,
     )
     elapsed = time.perf_counter() - before
 
@@ -134,7 +134,7 @@ def test_post_bind_service_failures_do_not_skip_independent_services(
 ):
     import sys
 
-    from daecore.cli.commands import daemon as daemon_commands
+    import daecore.daemon.services as daemon_services
 
     calls = []
 
@@ -145,9 +145,9 @@ def test_post_bind_service_failures_do_not_skip_independent_services(
                 raise RuntimeError('service unavailable')
         return start
 
-    monkeypatch.setattr(daemon_commands, '_start_scheduler', service('scheduler'))
-    monkeypatch.setattr(daemon_commands, '_start_assurance_monitor_loop', service('assurance'))
-    monkeypatch.setattr(daemon_commands, '_start_convergence_executor', service('convergence'))
+    monkeypatch.setattr(daemon_services, 'start_scheduler', service('scheduler'))
+    monkeypatch.setattr(daemon_services, 'start_assurance_monitor', service('assurance'))
+    monkeypatch.setattr(daemon_services, 'start_drift_monitor', service('convergence'))
     monkeypatch.setattr(
         'daecore.assurance.access.resolve_assurance_home', lambda **_kw: tmp_path,
     )
@@ -159,7 +159,7 @@ def test_post_bind_service_failures_do_not_skip_independent_services(
                 'missing': None,
             }[stderr_state])
         serve._start_noncritical_daemon_services(
-            args=SimpleNamespace(), config=SimpleNamespace(), master_key=b'key',
+            config=SimpleNamespace(), master_key=b'key',
             stop_event=threading.Event(),
         )
     assert calls == ['scheduler', 'assurance', 'convergence']

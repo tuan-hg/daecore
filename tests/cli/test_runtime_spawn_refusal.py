@@ -9,7 +9,7 @@ import pytest
 
 from daecore import exit_codes
 from daecore.cli.commands import restart as restart_commands
-from daecore.cli.commands.daemon.lifecycle import cmd_enable
+from daecore.cli.commands.lifecycle import cmd_enable
 from daecore.daemon import process_control, spawn_guard
 from daecore.relay_support import identity, startup
 from daecore.scripts import mcp_launcher

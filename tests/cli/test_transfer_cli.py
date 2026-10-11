@@ -119,7 +119,7 @@ def test_a_non_interactive_terminal_is_refused_before_any_engine_call(monkeypatc
     from daecore.cli.commands.memory import transfer as transfer_commands
 
     monkeypatch.setattr(transfer_commands, '_interactive_ready', lambda _chrome: False)
-    monkeypatch.setattr(transfer_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(transfer_commands, 'load_config', lambda: SimpleNamespace())
     monkeypatch.setattr(transfer_commands, 'receive_continuity', lambda *a, **k: pytest.fail('engine called'))
     monkeypatch.setattr(transfer_commands, 'send_continuity', lambda *a, **k: pytest.fail('engine called'))
 
@@ -152,7 +152,7 @@ def test_redirected_human_output_is_not_treated_as_an_interactive_approval_chann
         return len(probes) == 1
 
     monkeypatch.setattr(transfer_commands, '_stream_is_console', _only_input_is_console)
-    monkeypatch.setattr(transfer_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(transfer_commands, 'load_config', lambda: SimpleNamespace())
     monkeypatch.setattr(
         transfer_commands,
         'send_continuity',
@@ -171,7 +171,7 @@ def test_redirected_human_output_is_not_treated_as_an_interactive_approval_chann
 def test_a_malformed_listen_address_is_a_usage_error(monkeypatch, capsys) -> None:
     from daecore.cli.commands.memory import transfer as transfer_commands
 
-    monkeypatch.setattr(transfer_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(transfer_commands, 'load_config', lambda: SimpleNamespace())
 
     rc = transfer_commands.cmd_import(_args(listen='host:99999', json=True))
 
@@ -204,7 +204,7 @@ def test_json_renders_the_typed_outcome_on_stdout_only(monkeypatch, capsys) -> N
         return outcome
 
     monkeypatch.setattr(transfer_commands, '_interactive_ready', lambda _chrome: True)
-    monkeypatch.setattr(transfer_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(transfer_commands, 'load_config', lambda: SimpleNamespace())
     monkeypatch.setattr(transfer_commands, 'receive_continuity', _receive)
 
     rc = transfer_commands.cmd_import(_args(listen='127.0.0.1:7700', json=True))
@@ -304,7 +304,7 @@ def test_a_refused_transfer_exits_failed_and_names_the_repair(monkeypatch, capsy
         recovery_command='daecore store import RECEIVE_FILE --listen HOST',
     )
     monkeypatch.setattr(transfer_commands, '_interactive_ready', lambda _chrome: True)
-    monkeypatch.setattr(transfer_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(transfer_commands, 'load_config', lambda: SimpleNamespace())
     monkeypatch.setattr(transfer_commands, 'send_continuity', lambda *a, **k: outcome)
 
     rc = transfer_commands.cmd_export(_args())
@@ -340,7 +340,7 @@ def test_recipient_approval_is_the_interactive_confirm_prompt(monkeypatch, capsy
         return TransferOutcome(ok=approved, role='source', detail='done' if approved else 'declined', refusal_code=None if approved else 'approval_declined')
 
     monkeypatch.setattr(transfer_commands, '_interactive_ready', lambda _chrome: True)
-    monkeypatch.setattr(transfer_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(transfer_commands, 'load_config', lambda: SimpleNamespace())
     monkeypatch.setattr(transfer_commands, 'send_continuity', _send)
     monkeypatch.setattr(
         'daecore.approval.term.confirm',

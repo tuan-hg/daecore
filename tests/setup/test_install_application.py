@@ -81,11 +81,10 @@ def test_old_timestamp_content_changes_invalidate_sync_and_install_noops(
     indexed_corpus, install_commands, after_approval, monkeypatch,
 ):
     import os
-    from argparse import Namespace
 
     from daecore.cli.commands.retrieval import refresh
-    from daecore.cli.sync_catchup import catch_up_all
     from daecore.memory import native_import
+    from daecore.sync.catchup import catch_up_all
 
     project, config = indexed_corpus
     refreshes = []
@@ -96,7 +95,7 @@ def test_old_timestamp_content_changes_invalidate_sync_and_install_noops(
         return 1
 
     monkeypatch.setattr(refresh, 'cmd_refresh', refused_refresh)
-    assert all(lane.ok for lane in catch_up_all(Namespace(json=False)))
+    assert all(lane.ok for lane in catch_up_all(refresh=refused_refresh))
     assert refreshes == []
     source = project / 'docs' / 'guide.md'
     stamp = source.stat()
@@ -113,10 +112,10 @@ def test_old_timestamp_content_changes_invalidate_sync_and_install_noops(
             assert plan.refresh.action == ('skip-current' if after_approval else 'refresh')
             if after_approval:
                 edit()
-            lanes = catch_up_all(Namespace(json=False))
+            lanes = catch_up_all(refresh=refused_refresh)
             assert any(lane.lane_id == 'ws-install' and not lane.ok for lane in lanes)
             assert len(refreshes) == 1
-            assert refreshes[0]._workspace_id == 'ws-install'
+            assert refreshes[0].workspace_id == 'ws-install'
             result = install.apply_install(plan, flow=flow)
         finally:
             plan.close()

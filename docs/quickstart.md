@@ -414,8 +414,9 @@ respawns it afterward. A direct-HTTP-only setup must start `daecore serve`
 itself (or use an external process manager) and set `keep_running = true`
 under `[daemon]` in the installation `daecore.toml`. Alternatively, keep at
 least one launcher-connected client on the host. Localhost-bind is enforced
-unless `--allow-remote` — Daecore has no auth/CSRF on the tool surface and
-exposes the full write surface.
+unless `--allow-remote`. Installation tickets authorize local-user access;
+they provide neither encrypted transport nor multi-user isolation. Use remote
+binding only on trusted development networks.
 
 `DAECORE_DAEMON_URL` is also connect-only. An explicit URL may name a remote
 daemon or reverse proxy that a local `daecore serve` process cannot recreate,

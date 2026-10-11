@@ -82,7 +82,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/cli/test_core_wheel_cache.py', rows={
-            'src/daecore/cli/core_wheels.py:CORE_IDENTITY_SCHEMA_VERSION': 'runtime.core-identity-record',
+            'src/daecore/package_build.py:CORE_IDENTITY_SCHEMA_VERSION': 'runtime.core-identity-record',
         },
     ),
     **_group(
@@ -805,7 +805,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/inference/profile/registry.py:constructor:revision='6ca39f135a487199694dee9a11a5be944bfe8348'": 1,
     }),
     **_literal_group(disposition='source-sync', rows={
-        'src/daecore/cli/commands/retrieval/refresh.py:writer:schema_version=1': 4,
+        'src/daecore/daemon/refresh.py:writer:schema_version=1': 4,
         'src/daecore/config/application.py:reader:schema_version=1': 1,
         'src/daecore/config/application.py:writer:schema_version=1': 2,
         'src/daecore/setup/plan_file.py:default:version=1': 1,

@@ -9,8 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import daecore.cli.commands.status as status_command
 from daecore import term
-from daecore.cli.commands import daemon as daemon_commands
 from daecore.cli.commands import drift as drift_commands
 from daecore.cli.commands import prune as prune_commands
 from daecore.storage.janitor import PrunePlan
@@ -32,10 +32,10 @@ class _Captured(io.StringIO):
 
 def _render_flat(stream: io.StringIO) -> str:
     with (
-        mock.patch.object(daemon_commands.sys, "stdout", stream),
-        mock.patch.object(daemon_commands, "_daecore_version", return_value="1.2.3"),
+        mock.patch.object(sys, "stdout", stream),
+        mock.patch('daecore.__version__', '1.2.3'),
     ):
-        assert daemon_commands.cmd_version(SimpleNamespace()) == 0
+        assert status_command.cmd_version(SimpleNamespace()) == 0
     return stream.getvalue()
 
 

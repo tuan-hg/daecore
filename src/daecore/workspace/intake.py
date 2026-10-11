@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 
@@ -284,3 +285,118 @@ def perform_workspace_intake(
         expected_registry=expected_registry,
         compose_authority=compose,
     )
+
+
+@dataclass(frozen=True)
+class WorkspaceIntakePlan:
+    """Immutable workspace-registration and indexing action plan."""
+
+    entry: Any
+    target_index: Path
+    is_update: bool
+    source_count: int
+    document_count: int
+    workspace_config: Any
+    resolved_files: tuple[Path, ...]
+    source_preimages: tuple[tuple[Path, str], ...]
+    config_path: Path
+    config_exists: bool
+    config_hash: str | None
+    ignore_path: Path | None
+    ignore_hash: str | None
+    registry: Any
+
+
+def workspace_has_published_manifest(entry: Any) -> bool:
+    """Return whether a registered workspace has a published corpus.
+
+    A missing or unreadable publication is deliberately treated as unfinished:
+    repeating ``absorb`` must retry the build instead of reporting a false
+    success. The index build remains the authority that explains any real
+    failure once the operator approves that retry.
+    """
+    if entry is None:
+        return False
+    try:
+        from daecore.config import load_config
+        from daecore.retrieval.workspace_resolution import (
+            workspace_manifest_envelope,
+        )
+
+        config = load_config()
+        return (
+            workspace_manifest_envelope(entry.workspace_id, config.index_path)
+            is not None
+        )
+    except Exception:  # noqa: BLE001 - uncertainty must resume, never skip, repair
+        return False
+
+
+def validate_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
+    """Revalidate the identity, registry, config, and exact source file set."""
+    from daecore.retrieval.build.discovery import collect_source_files
+    from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import workspace_at_root
+
+    # Identity is never re-derived: it was minted for this root (new intake) or
+    # read from the registry (repeat intake). What must still hold is that the
+    # root's ownership has not changed under the plan.
+    owner = workspace_at_root(plan.registry, plan.entry.root_path)
+    if plan.is_update:
+        if owner is None or owner.workspace_id != plan.entry.workspace_id:
+            return 'workspace registration for this root changed after absorb plan resolution'
+    elif owner is not None:
+        return 'this root was registered by another operation after absorb plan resolution'
+    try:
+        payload = plan.config_path.read_bytes()
+    except FileNotFoundError:
+        payload = None
+    except OSError as exc:
+        return f'could not validate workspace config: {exc}'
+    if (payload is not None) != plan.config_exists:
+        return 'workspace configuration existence changed after absorb plan resolution'
+    actual_hash = hashlib.sha256(payload).hexdigest() if payload is not None else None
+    if actual_hash != plan.config_hash:
+        return 'workspace configuration changed after absorb plan resolution'
+    if plan.ignore_path is not None:
+        try:
+            ignore_payload = plan.ignore_path.read_bytes()
+        except FileNotFoundError:
+            ignore_payload = None
+        except OSError as exc:
+            return f'could not validate workspace ignore input: {exc}'
+        ignore_hash = (
+            hashlib.sha256(ignore_payload).hexdigest()
+            if ignore_payload is not None
+            else None
+        )
+        if ignore_hash != plan.ignore_hash:
+            return 'workspace ignore input changed after absorb plan resolution'
+    try:
+        current_files = tuple(sorted(collect_source_files(plan.workspace_config)))
+    except Exception as exc:  # noqa: BLE001 - source preflight fails closed
+        return f'could not revalidate resolved source files: {exc}'
+    if current_files != plan.resolved_files:
+        return 'resolved source file set changed after absorb plan resolution'
+    for path, expected_hash in plan.source_preimages:
+        try:
+            actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as exc:
+            return f'could not revalidate source file {path}: {exc}'
+        if actual_hash != expected_hash:
+            return f'source file content changed after absorb plan resolution: {path}'
+    try:
+        if load_registry() != plan.registry:
+            return 'workspace registry changed after absorb plan resolution'
+    except (OSError, ValueError) as exc:
+        return f'could not revalidate workspace registry: {exc}'
+    return None
+
+
+def rebuild_registered_workspace(workspace_id: str) -> dict:
+    """Build a moved workspace against its newly registered root."""
+    from daecore.config import load_config
+    from daecore.retrieval.rebuild import rebuild_index
+    from daecore.workspace.registry import load_registry
+
+    return rebuild_index(load_config(), load_registry(), workspace_id=workspace_id)

@@ -5,13 +5,17 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import daecore
+from daecore import config as configuration
 from daecore import exit_codes, term
-from daecore.cli.commands.daemon.key_cache import _PROJECT_KEY_CACHE
+from daecore.daemon import services
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import maintenance_refusal
 from daecore.relay_support.startup import publish_spawn_outcome, report_spawn_failure
+from daecore.security import key_material
 from daecore.security.key_material import validate_master
+from daecore.storage.database import read_virtualization_ack
 
 
 def _daemon_note(label: str, *, detail=None) -> None:
@@ -21,17 +25,15 @@ def _daemon_note(label: str, *, detail=None) -> None:
 
 def _ensure_daemon_store_filesystems(_config) -> None:
     """Guard the installation home before daemon store use."""
-    import daecore.cli.commands.daemon as _pkg
     from daecore.paths import home
     from daecore.storage.database import ensure_active_store_fs
 
-    ack_present = _pkg.read_virtualization_ack() is not None
+    ack_present = read_virtualization_ack() is not None
     ensure_active_store_fs(home(), ack_present=ack_present)
 
 
 def _start_noncritical_daemon_services(
     *,
-    args,
     config,
     master_key,
     stop_event,
@@ -42,12 +44,11 @@ def _start_noncritical_daemon_services(
     state. They are useful background services, not prerequisites for health,
     attachment, or recall readiness, so none may delay the demand-start bind.
     """
-    import daecore.cli.commands.daemon as _pkg
 
     if stop_event.is_set():
         return
     try:
-        _pkg._start_scheduler(config=config, stop_event=stop_event)
+        services.start_scheduler(config=config, stop_event=stop_event)
     except Exception as exc:  # noqa: BLE001 — background tasks fail independently
         _daemon_note(
             'scheduler startup skipped', detail=str(exc),
@@ -58,7 +59,7 @@ def _start_noncritical_daemon_services(
     try:
         from daecore.assurance.access import resolve_assurance_home
 
-        _pkg._start_assurance_monitor_loop(
+        services.start_assurance_monitor(
             home=resolve_assurance_home(config_override=config),
             master_key=master_key,
             config=config,
@@ -73,8 +74,7 @@ def _start_noncritical_daemon_services(
     if stop_event.is_set():
         return
     try:
-        _pkg._start_convergence_executor(
-            args,
+        services.start_drift_monitor(
             config,
             stop_event=stop_event,
         )
@@ -100,12 +100,11 @@ def _launch_noncritical_daemon_services(**kwargs):
 
 
 @report_spawn_failure
-def cmd_serve(args):
+def run_daemon(*, host: str, port: int, pidfile: str | None, allow_remote: bool):
     """Acquire the external startup lease, then enter the daemon lifecycle."""
     import json
     import os
 
-    import daecore.cli.commands.daemon as _pkg
     from daecore.daemon.spawn_guard import (
         hand_off_serve_to_current,
         maintenance_artifact_spawn_refusal,
@@ -208,10 +207,10 @@ def cmd_serve(args):
         else:
             handed_off = hand_off_serve_to_current(
                 divergence,
-                host=getattr(args, 'host', '127.0.0.1'),
-                port=int(getattr(args, 'port', 7424)),
-                pidfile=getattr(args, 'pidfile', None),
-                allow_remote=bool(getattr(args, 'allow_remote', False)),
+                host=host,
+                port=port,
+                pidfile=pidfile,
+                allow_remote=allow_remote,
             )
         stderr_note(json.dumps({
             'kind': 'daecore.serve.outdated_runtime',
@@ -257,7 +256,10 @@ def cmd_serve(args):
             render_daemon_spawn_refusal(durable_maintenance, bounded=True)
             publish_spawn_outcome('maintenance')
             return exit_codes.FAILED
-        return _pkg._cmd_serve_with_lifecycle_lease(args, startup_lease=attempt.lease)
+        return _serve_with_lifecycle_lease(
+            host=host, port=port, pidfile=pidfile, allow_remote=allow_remote,
+            startup_lease=attempt.lease,
+        )
     finally:
         # The pidfile writer normally releases this immediately after
         # publication. This idempotent fallback covers every earlier return,
@@ -265,13 +267,13 @@ def cmd_serve(args):
         attempt.lease.release()
 
 
-def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
+def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_lease):
     """`daecore serve` — run the MCP server as a singleton HTTP daemon.
 
     Localhost-bind is enforced unless `--allow-remote` is explicit:
-    the daemon has no auth/CSRF and exposes the full write surface
-    (`remember`, conflict tools), so a non-loopback bind on an
-    untrusted network leaks durable agent memory.
+    installation tickets grant local-user access to the full write surface.
+    They do not provide encrypted transport or multi-user isolation, so
+    remote binding is limited to trusted development networks.
 
     Demand lifetime: the daemon lives while attachments or in-flight
     requests hold it and stops a fixed 30 seconds after the final
@@ -285,8 +287,6 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
     import os as _os
     import socket as _socket
     import time as _time
-
-    import daecore.cli.commands.daemon as _pkg
 
     # Arm the no-staging rule before any scheduler, convergence, assurance,
     # or transport thread can start. `common_boot` repeats this defensively
@@ -326,14 +326,11 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
         )
         return exit_codes.FAILED
 
-    host = args.host
-    port = args.port
-
-    pidfile = Path(args.pidfile).expanduser() if args.pidfile else _pkg._default_pidfile_path()
+    pidfile = Path(pidfile).expanduser() if pidfile else _default_pidfile_path()
 
     # Singleton guard — must run before the bind probe so that a pre-existing
     # daemon owning the port produces a clean exit rather than an OSError.
-    rc = _pkg._check_singleton(host, port, pidfile)
+    rc = _check_singleton(host, port, pidfile)
     if rc is not None:
         publish_spawn_outcome('peer-startup' if rc == exit_codes.OK else 'failed')
         return rc
@@ -365,14 +362,14 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 from daecore.config import pin_daemon_config
 
                 _daemon_cfg, _daemon_authority_doc = (
-                    _pkg._load_daemon_boot_state()
+                    configuration.resolve_daemon_authority()
                 )
                 pin_daemon_config(_daemon_cfg)
                 _daemon_config_pinned = True
                 # The daemon is a cross-workspace singleton; its lifetime
                 # policy comes from the installation authority alone.
                 keep_running = bool(_daemon_cfg.daemon.keep_running)
-            except Exception as exc:  # noqa: BLE001 untriaged
+            except Exception as exc:  # noqa: BLE001 - any configuration failure refuses daemon startup
                 _daemon_note(
                     'could not load the configuration authority',
                     detail=f'{type(exc).__name__}: {exc}',
@@ -380,7 +377,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 return exit_codes.FAILED
             from daecore.storage.database import StoreFsUnsafeError
             try:
-                _pkg._ensure_daemon_store_filesystems(_daemon_cfg)
+                _ensure_daemon_store_filesystems(_daemon_cfg)
             except StoreFsUnsafeError as exc:
                 _daemon_note(
                     'daemon store filesystem is unsafe', detail=str(exc),
@@ -424,7 +421,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             from daecore.security.key_material import KeyMaterialUnavailableError
             _lock_state.clear_locked()
             try:
-                _master_key = _pkg.bootstrap_master(config=_bootstrap_cfg).key
+                _master_key = key_material.bootstrap_master(config=_bootstrap_cfg).key
                 validate_master(_master_key, _bootstrap_cfg)
             except KeyMaterialUnavailableError as exc:
                 from daecore.security.key_material import (
@@ -448,10 +445,6 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                         'provider, then run `daecore doctor`'
                     ),
                 )
-            # In-process cache; per-project keys derive lazily on first
-            # access. A None master means locked diagnostic mode; content
-            # dispatch is refused before a backend can be selected.
-            _PROJECT_KEY_CACHE.set_master(_master_key)
             if not _lock_state.snapshot().locked:
                 from daecore.config import startup_refresh_required
                 from daecore.workspace.registry import load_registry
@@ -477,12 +470,12 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # clients can receive the explicit building response.
 
             if host not in ('127.0.0.1', 'localhost', '::1'):
-                if not getattr(args, 'allow_remote', False):
+                if not allow_remote:
                     _daemon_note(
                         'remote daemon bind refused',
                         detail=(
-                            f'{host} is outside localhost; the daemon has no auth or '
-                            'CSRF protection and exposes memory writes'
+                            f'{host} is outside localhost; the daemon uses '
+                            'local-user trust and unencrypted HTTP'
                         ),
                     )
                     stderr_note('    fix: daecore serve', bounded=True)
@@ -490,8 +483,8 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 _daemon_note(
                     'remote daemon bind',
                     detail=(
-                        f'{host}; Daecore is single-user and has no auth or CSRF '
-                        'protection'
+                        f'{host}; local-user tickets do not provide encrypted '
+                        'transport or multi-user isolation'
                     ),
                 )
 
@@ -560,197 +553,195 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             startup_cancel = _threading.Event()
             listener_failed = _threading.Event()
 
-            # Heartbeat thread — writes wall-clock timestamp every 60s so downstream
-            # tooling can compute offline duration without querying the daemon.
-            last_seen_path = _default_last_seen_path()
-            last_seen_path.parent.mkdir(parents=True, exist_ok=True)
-            _pkg._start_heartbeat(last_seen_path, stop_event=service_stop)
-            lifecycle_watcher_stop = _pkg._start_lifecycle_watcher(
-                pidfile,
-                baseline_doc=_daemon_authority_doc,
-                listener_failed=listener_failed,
-            )
-            # Pidfile is written inside a startup thread that polls until the port is
-            # actually bound. This ensures the launcher never reads a pidfile pointing
-            # at a daemon that hasn't finished booting — process control's
-            # `daemon_trusted` only succeeds after the port is live.
-            # `config` records the stable installation authority path — the
-            # singleton-attach key both this daemon and the launcher compare.
-            _config_path = _effective_config_identity()
-            _runtime_python = _os.environ.get('__PYVENV_LAUNCHER__') or sys.executable
-            # Publish the daemon's EFFECTIVE per-tool timeout (env > config >
-            # default) so the native-free relay can size its HTTP read timeout a
-            # buffer ABOVE it. The relay imports zero daecore and cannot read the
-            # config itself; without this field it falls back to env/default and
-            # a config-only timeout bump would make a long-but-alive tool trip
-            # the relay's unreachable path. Resolved via the SAME function the
-            # tool runtime uses, so the two can never diverge.
+            lifecycle_watcher_stop = None
             try:
-                from daecore.server.tool_runtime import resolve_tool_timeout_seconds
-                _tool_timeout = resolve_tool_timeout_seconds()
-            except Exception:  # noqa: BLE001 — pidfile must stay best-effort
-                _tool_timeout = None
-            from daecore.daemon.pidfile import running_record, write_pidfile
-            from daecore.relay_support.identity import process_start_token
-            pidfile_data = running_record(
-                pid=_os.getpid(),
-                host=host,
-                port=port,
-                started_at=_time.time(),
-                tool_timeout_sec=_tool_timeout,
-                version=_pkg._daecore_version(),
-                runtime_fingerprint=runtime_fingerprint(),
-                python_executable=_runtime_python,
-                config=_config_path,
-                attach_token=attach_token,
-                process_start_token=process_start_token(_os.getpid()),
-                process_executable=(
-                    sys.executable if _runtime_python != sys.executable else None
-                ),
-            )
-
-            def _write_pidfile_after_bind():
-                import time as _t
+                # Heartbeat thread — writes wall-clock timestamp every 60s so downstream
+                # tooling can compute offline duration without querying the daemon.
+                last_seen_path = _default_last_seen_path()
+                last_seen_path.parent.mkdir(parents=True, exist_ok=True)
+                _start_heartbeat(last_seen_path, stop_event=service_stop)
+                lifecycle_watcher_stop = _start_lifecycle_watcher(
+                    pidfile,
+                    baseline_doc=_daemon_authority_doc,
+                    listener_failed=listener_failed,
+                )
+                # Pidfile is written inside a startup thread that polls until the port is
+                # actually bound. This ensures the launcher never reads a pidfile pointing
+                # at a daemon that hasn't finished booting — process control's
+                # `daemon_trusted` only succeeds after the port is live.
+                # `config` records the stable installation authority path — the
+                # singleton-attach key both this daemon and the launcher compare.
+                _config_path = _effective_config_identity()
+                _runtime_python = _os.environ.get('__PYVENV_LAUNCHER__') or sys.executable
+                # Publish the daemon's EFFECTIVE per-tool timeout (env > config >
+                # default) so the native-free relay can size its HTTP read timeout a
+                # buffer ABOVE it. The relay imports zero daecore and cannot read the
+                # config itself; without this field it falls back to env/default and
+                # a config-only timeout bump would make a long-but-alive tool trip
+                # the relay's unreachable path. Resolved via the SAME function the
+                # tool runtime uses, so the two can never diverge.
                 try:
-                    deadline = _t.monotonic() + 30.0
-                    owned_listener = False
-                    published = False
-                    while (
-                        _t.monotonic() < deadline
-                        and not startup_cancel.is_set()
-                    ):
-                        if _daemon_listener_owned(
-                            host, port, expected_pid=_os.getpid(),
-                        ):
-                            owned_listener = True
-                            break
-                        startup_cancel.wait(0.1)
-                    if startup_cancel.is_set():
-                        return
-                    if owned_listener:
-                        try:
-                            # Atomic publication — a launcher reading the pidfile
-                            # mid-write must never see a partial JSON document.
-                            write_pidfile(pidfile, pidfile_data)
-                        except OSError as e:
-                            _daemon_note(
-                                f'cannot write pidfile {pidfile}', detail=str(e),
-                            )
-                        else:
-                            published = True
-                            # Startup is confirmed. This private channel must
-                            # not follow background children or be written by
-                            # the entrypoint's failure fallback at shutdown.
-                            _os.environ.pop('DAECORE_SPAWN_OUTCOME', None)
-                            # A drain requested before publication (an early
-                            # /admin/replace or maintenance quiesce) must not
-                            # be erased by this later 'running' write.
-                            try:
-                                from daecore.daemon.drain import get_controller
-                                from daecore.daemon.pidfile import (
-                                    STATE_DRAINING,
-                                    transition_state,
-                                )
-                                if not get_controller().is_accepting_requests():
-                                    transition_state(
-                                        pidfile, STATE_DRAINING, pid=_os.getpid(),
-                                    )
-                            except Exception:  # noqa: BLE001 — advisory state only
-                                pass
-                    else:
-                        # This process never proved ownership of the live
-                        # health endpoint within the bind window. Publishing a
-                        # pidfile from a bare TCP-open port could attach this
-                        # identity to an unrelated service, so skip it —
-                        # but the shutdown driver below is still armed: with no
-                        # pidfile, nothing can ever attach, so the final-detach
-                        # grace ends this process instead of leaving an
-                        # unreachable daemon holding the port and the daemon
-                        # lock forever.
-                        _daemon_note(
-                            f'{host}:{port} was not live within 30s',
-                            detail='skipping pidfile write',
-                        )
-                    # Begin lifetime accounting and arm the final-detach
-                    # shutdown driver in EVERY outcome — publication failure
-                    # included — so a daemon that cannot be attached always
-                    # retains its exit path. This must happen before any
-                    # noncritical thread launch: resource exhaustion in
-                    # housekeeping cannot strand an unowned listener.
-                    # Demand-lifetime telemetry: one content-free record per
-                    # service start, carrying the runtime identity so the
-                    # event can be attributed to the process now serving.
-                    try:
-                        from daecore.observability.event_log import append_daemon_event
+                    from daecore.server.tool_runtime import resolve_tool_timeout_seconds
+                    _tool_timeout = resolve_tool_timeout_seconds()
+                except Exception:  # noqa: BLE001 — pidfile must stay best-effort
+                    _tool_timeout = None
+                from daecore.daemon.pidfile import running_record, write_pidfile
+                from daecore.relay_support.identity import process_start_token
+                pidfile_data = running_record(
+                    pid=_os.getpid(),
+                    host=host,
+                    port=port,
+                    started_at=_time.time(),
+                    tool_timeout_sec=_tool_timeout,
+                    version=daecore.__version__,
+                    runtime_fingerprint=runtime_fingerprint(),
+                    python_executable=_runtime_python,
+                    config=_config_path,
+                    attach_token=attach_token,
+                    process_start_token=process_start_token(_os.getpid()),
+                    process_executable=(
+                        sys.executable if _runtime_python != sys.executable else None
+                    ),
+                )
 
-                        append_daemon_event(
-                            'lifecycle.demand_started', 'info',
-                            pid=_os.getpid(),
-                            version=str(_pkg._daecore_version()),
-                            runtime_fingerprint=str(runtime_fingerprint()),
-                            keep_running=bool(keep_running),
-                            published=bool(published),
-                        )
-                    except Exception:  # noqa: BLE001 - telemetry never blocks startup
-                        pass
+                def _write_pidfile_after_bind():
+                    import time as _t
                     try:
-                        attachments.install_shutdown(
-                            lambda reason: _pkg._drain_and_exit(
-                                pidfile, reason=reason,
+                        deadline = _t.monotonic() + 30.0
+                        owned_listener = False
+                        published = False
+                        while (
+                            _t.monotonic() < deadline
+                            and not startup_cancel.is_set()
+                        ):
+                            if _daemon_listener_owned(
+                                host, port, expected_pid=_os.getpid(),
+                            ):
+                                owned_listener = True
+                                break
+                            startup_cancel.wait(0.1)
+                        if startup_cancel.is_set():
+                            return
+                        if owned_listener:
+                            try:
+                                # Atomic publication — a launcher reading the pidfile
+                                # mid-write must never see a partial JSON document.
+                                write_pidfile(pidfile, pidfile_data)
+                            except OSError as e:
+                                _daemon_note(
+                                    f'cannot write pidfile {pidfile}', detail=str(e),
+                                )
+                            else:
+                                published = True
+                                # Startup is confirmed. This private channel must
+                                # not follow background children or be written by
+                                # the entrypoint's failure fallback at shutdown.
+                                _os.environ.pop('DAECORE_SPAWN_OUTCOME', None)
+                                # A drain requested before publication (an early
+                                # /admin/replace or maintenance quiesce) must not
+                                # be erased by this later 'running' write.
+                                try:
+                                    from daecore.daemon.drain import get_controller
+                                    from daecore.daemon.pidfile import (
+                                        STATE_DRAINING,
+                                        transition_state,
+                                    )
+                                    if not get_controller().is_accepting_requests():
+                                        transition_state(
+                                            pidfile, STATE_DRAINING, pid=_os.getpid(),
+                                        )
+                                except Exception:  # noqa: BLE001 — advisory state only
+                                    pass
+                        else:
+                            # This process never proved ownership of the live
+                            # health endpoint within the bind window. Publishing a
+                            # pidfile from a bare TCP-open port could attach this
+                            # identity to an unrelated service, so skip it —
+                            # but the shutdown driver below is still armed: with no
+                            # pidfile, nothing can ever attach, so the final-detach
+                            # grace ends this process instead of leaving an
+                            # unreachable daemon holding the port and the daemon
+                            # lock forever.
+                            _daemon_note(
+                                f'{host}:{port} was not live within 30s',
+                                detail='skipping pidfile write',
                             )
-                        )
-                        attachments.mark_service_started(
-                            force_nonresident=not published,
-                        )
-                    except RuntimeError as exc:
-                        # The listener is already live, so abandoning this
-                        # worker would leave no owner for lease expiry or the
-                        # final-detach grace. Reuse the pidfile-publication
-                        # thread as the evaluator; it needs no new resource.
-                        _daemon_note(
-                            'lifetime evaluator thread unavailable',
-                            detail=f'{exc}; supervising on the startup worker',
-                        )
-                        attachments.supervise_in_current_thread(
-                            force_nonresident=not published,
-                        )
-                        return
-                    if published and not _lock_state.snapshot().locked:
+                        # Begin lifetime accounting and arm the final-detach
+                        # shutdown driver in EVERY outcome — publication failure
+                        # included — so a daemon that cannot be attached always
+                        # retains its exit path. This must happen before any
+                        # noncritical thread launch: resource exhaustion in
+                        # housekeeping cannot strand an unowned listener.
+                        # Demand-lifetime telemetry: one content-free record per
+                        # service start, carrying the runtime identity so the
+                        # event can be attributed to the process now serving.
                         try:
-                            _launch_noncritical_daemon_services(
-                                args=args,
-                                config=_daemon_cfg,
-                                master_key=_master_key,
-                                stop_event=service_stop,
+                            from daecore.observability.event_log import append_daemon_event
+
+                            append_daemon_event(
+                                'lifecycle.demand_started', 'info',
+                                pid=_os.getpid(),
+                                version=str(daecore.__version__),
+                                runtime_fingerprint=str(runtime_fingerprint()),
+                                keep_running=bool(keep_running),
+                                published=bool(published),
+                            )
+                        except Exception:  # noqa: BLE001 - telemetry never blocks startup
+                            pass
+                        try:
+                            attachments.install_shutdown(
+                                lambda reason: _drain_and_exit(
+                                    pidfile, reason=reason,
+                                )
+                            )
+                            attachments.mark_service_started(
+                                force_nonresident=not published,
                             )
                         except RuntimeError as exc:
+                            # The listener is already live, so abandoning this
+                            # worker would leave no owner for lease expiry or the
+                            # final-detach grace. Reuse the pidfile-publication
+                            # thread as the evaluator; it needs no new resource.
                             _daemon_note(
-                                'background service launch skipped',
-                                detail=str(exc),
+                                'lifetime evaluator thread unavailable',
+                                detail=f'{exc}; supervising on the startup worker',
                             )
-                finally:
-                    # This closes the startup-vs-uninstall race: maintenance
-                    # cannot begin until bind/pidfile publication settles, and
-                    # the running daemon does not hold this external lease for
-                    # its lifetime.
-                    startup_lease.release()
+                            attachments.supervise_in_current_thread(
+                                force_nonresident=not published,
+                            )
+                            return
+                        if published and not _lock_state.snapshot().locked:
+                            try:
+                                _launch_noncritical_daemon_services(
+                                    config=_daemon_cfg,
+                                    master_key=_master_key,
+                                    stop_event=service_stop,
+                                )
+                            except RuntimeError as exc:
+                                _daemon_note(
+                                    'background service launch skipped',
+                                    detail=str(exc),
+                                )
+                    finally:
+                        # This closes the startup-vs-uninstall race: maintenance
+                        # cannot begin until bind/pidfile publication settles, and
+                        # the running daemon does not hold this external lease for
+                        # its lifetime.
+                        startup_lease.release()
 
-            _threading.Thread(
-                target=_write_pidfile_after_bind,
-                name='daecore-pidfile-writer',
-                daemon=True,
-            ).start()
+                _threading.Thread(
+                    target=_write_pidfile_after_bind,
+                    name='daecore-pidfile-writer',
+                    daemon=True,
+                ).start()
 
-            try:
                 from daecore.server.transport import run_http
                 run_http(host=host, port=port, listener_failed=listener_failed)
             finally:
                 startup_cancel.set()
                 service_stop.set()
-                try:
+                if lifecycle_watcher_stop is not None:
                     lifecycle_watcher_stop.set()
-                except (AttributeError, TypeError):
-                    pass
                 try:
                     from daecore.daemon.pidfile import remove_pidfile
 
@@ -1084,7 +1075,7 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         if serving is not None:
             started_mono = serving.snapshot().started_mono
         close_serving()
-    except Exception as exc:  # noqa: BLE001 untriaged - the preceding quiescence check already protected writes
+    except Exception as exc:  # noqa: BLE001 - quiescence already protected writes; report cleanup and finish exit
         _daemon_note('daemon resource cleanup incomplete', detail=str(exc))
     try:
         from daecore.daemon.pidfile import remove_pidfile
@@ -1108,7 +1099,6 @@ def _record_daemon_stopped(reason: str, *, started_mono: float | None = None) ->
     import os as _os
     import time as _time
 
-    import daecore.cli.commands.daemon as _pkg
 
     try:
         from daecore.observability.event_log import append_daemon_event
@@ -1116,7 +1106,7 @@ def _record_daemon_stopped(reason: str, *, started_mono: float | None = None) ->
         fields: dict = {
             'pid': _os.getpid(),
             'reason': str(reason),
-            'version': str(_pkg._daecore_version()),
+            'version': str(daecore.__version__),
             'runtime_fingerprint': str(runtime_fingerprint()),
         }
         try:
@@ -1173,9 +1163,8 @@ def _shutdown_daemon_if_lifecycle_fenced(pidfile, *, exit_process=None) -> bool:
             _lifecycle_indeterminate_warned = False
         return False
 
-    import daecore.cli.commands.daemon as _pkg
 
-    return _pkg._drain_and_exit(
+    return _drain_and_exit(
         pidfile, reason='user disable sentinel', exit_process=exit_process,
     )
 
@@ -1194,9 +1183,8 @@ def _start_lifecycle_watcher(pidfile, *, listener_failed, baseline_doc=None):
     def _watch() -> None:
         while not stop_event.is_set():
             if listener_failed.is_set():
-                import daecore.cli.commands.daemon as _pkg
 
-                if _pkg._drain_and_exit(pidfile, reason='listener failed'):
+                if _drain_and_exit(pidfile, reason='listener failed'):
                     return
                 # Admitted work still owns a safe shutdown boundary. Keep the
                 # failure latched and retry through the existing drain path.

@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli.commands import retrieval as retrieval
+from daecore import config as configuration
+from daecore.cli.commands.retrieval import refresh as retrieval
 from daecore.retrieval.rebuild import (
     memory_only_index_exists,
 )
@@ -27,8 +28,8 @@ def test_refresh_all_rebuilds_an_existing_memory_only_index(
     chunk_projection.init_schema(conn)
     conn.commit()
     conn.close()
-    monkeypatch.setattr(retrieval, "_load_config", lambda _args: config)
-    monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
+    monkeypatch.setattr(configuration, "load_config", lambda: config)
+    monkeypatch.setattr(configuration, "hard_refresh_required", lambda _cfg: False)
     monkeypatch.setattr(
         retrieval, "_complete_interrupted_publication",
         lambda _cfg, _registry: None,

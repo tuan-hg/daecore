@@ -55,6 +55,8 @@ ALLOWED: dict[str, set[str]] = {
     "(root):corpus_pause": {"_atomic_file"},
     # The installer runs pip without a console window and reports its output.
     "(root):package_install": {"subprocesses"},
+    # Source-wheel provenance is shared by update and the evaluation freezer.
+    "(root):package_build": {"_atomic_file"},
     # The root package exposes only lightweight version metadata.
     # Discovery walker + config schema feed classify_workspace/build_config_data.
     # Admission fingerprints bind the registered model realization.
@@ -92,16 +94,17 @@ ALLOWED: dict[str, set[str]] = {
         "daemon",
         "doctor",
         "memory",
+        "package_build",
         "package_install",
         "reports",
         "retrieval",
-        "security",
         "setup",
         "status",
         "storage",
         "subprocesses",  # Update and relocation start child processes without a window.
         "sync",
         "transfer",
+        "workspace",
     },
     # Geometry and storage share their persisted hash recipes through chunk_identity.
     "chunking": set(),
@@ -111,12 +114,16 @@ ALLOWED: dict[str, set[str]] = {
     # bind admitted operation contexts and policy descriptors. Daemon health
     # is projected through assurance using observability evidence.
     "daemon": {
+        "(root)",  # Serving publishes the package's public version metadata.
         "_atomic_file",
         "assurance",
+        "config",  # Serving resolves the installation authority before boot.
         "memory",  # The classifier transition executes memory's owed-transition plan.
         "observability",
         "operations",
         "retrieval",
+        "security",  # Serving verifies the master key before opening stores.
+        "storage",  # Serving and relocation verify filesystem safety.
         "subprocesses",
         "work",
         "workspace",  # Offline refresh recovery completes publication for the registry.

@@ -135,6 +135,17 @@ class PublicationOutcome:
     hint_coverage: bool = False
     requires_rebuild: bool = False
 
+    @property
+    def summary(self) -> str:
+        """One factual receipt shared by the maintenance journal and command."""
+        if not self.complete:
+            return str(self.reason or 'the sources did not settle')
+        return (
+            f'reconciled in {self.rounds} round(s) '
+            f'({self.applied_created} created, {self.applied_changed} '
+            f'changed, {self.applied_deleted} deleted)'
+        )
+
 
 class NonQuiescentSourcesError(Exception):
     """Sources kept changing past the bounded reconcile budget."""

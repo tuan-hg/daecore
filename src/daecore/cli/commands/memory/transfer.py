@@ -14,7 +14,7 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import data
-from daecore.cli.common import _load_config
+from daecore.config import load_config
 from daecore.transfer.contracts import ReceiveRequest, TransferOutcome, render_fingerprint
 from daecore.transfer.receiver import TransferPresentation, receive_continuity
 from daecore.transfer.sender import send_continuity
@@ -195,7 +195,7 @@ def _fingerprint_lines(label: str, digest: str, stream) -> None:
 def cmd_export(args) -> int:
     from daecore.approval import ApprovalStatus, approve_binary
 
-    config = _load_config(args)
+    config = load_config()
     receive_file = Path(args.receive_file)
     as_json = bool(getattr(args, 'json', False))
     chrome = sys.stderr if as_json else sys.stdout
@@ -254,7 +254,7 @@ def cmd_export(args) -> int:
 def cmd_import(args) -> int:
     from daecore.approval import ApprovalStatus, approve_binary
 
-    config = _load_config(args)
+    config = load_config()
     receive_file = Path(args.receive_file)
     as_json = bool(getattr(args, 'json', False))
     try:

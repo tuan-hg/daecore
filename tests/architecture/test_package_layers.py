@@ -60,7 +60,7 @@ LAYERS = {
             'daecore.daemon.switching',
             'daecore.daemon.update',
         ),
-        'process_control': ('daecore.daemon.process_control',),
+        'process_control': ('daecore.daemon.process_control', 'daecore.daemon.disable'),
         'maintenance': (
             'daecore.daemon.classifier_transition',
             'daecore.daemon.continuation',
@@ -71,7 +71,10 @@ LAYERS = {
             'daecore.daemon.relocation_recovery',
         ),
         'update_transaction': ('daecore.daemon.update_transaction',),
-        'flows': ('daecore.daemon.activation', 'daecore.daemon.automatic_recovery'),
+        'flows': (
+            'daecore.daemon.activation', 'daecore.daemon.automatic_recovery',
+            'daecore.daemon.refresh',
+        ),
         'retrieval_client': ('daecore.daemon.retrieval_client',),
         'services': (
             'daecore.daemon.assurance',
@@ -80,6 +83,8 @@ LAYERS = {
             'daecore.daemon.convergence',
             'daecore.daemon.drift_state',
             'daecore.daemon.scheduler',
+            'daecore.daemon.serve',
+            'daecore.daemon.services',
             'daecore.daemon.sync_policy',
             'daecore.daemon.ticket_auth',
         ),

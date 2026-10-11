@@ -85,7 +85,7 @@ def _catchup_home(tmp_path, monkeypatch, *, entries=None, native=()):
             return_value=list(native),
         ),
         patch('daecore.memory.consent.consent_state', return_value=consent),
-        patch('daecore.cli.sync_catchup.persist_native_discovery'),
+        patch('daecore.sync.catchup.persist_native_discovery'),
     ):
         yield registry
 
@@ -140,7 +140,7 @@ def test_bare_sync_does_not_restart_and_does_not_write_policy(
             'daecore.memory.native_import.discover_native_memory_sources',
             return_value=[],
         ) as discover,
-        patch('daecore.cli.sync_catchup.persist_native_discovery') as persist,
+        patch('daecore.sync.catchup.persist_native_discovery') as persist,
     ):
         rc = cmd_sync(_args())
 
@@ -182,7 +182,7 @@ def test_bare_sync_reports_new_sources_without_granting_consent(
             return_value=[],
         ),
         patch(
-            'daecore.cli.sync_catchup.persist_native_discovery',
+            'daecore.sync.catchup.persist_native_discovery',
             return_value=(discovered,),
         ),
     ):
@@ -210,6 +210,27 @@ def test_empty_registry_catch_up_is_success(tmp_path, monkeypatch):
     assert rc == exit_codes.OK
     write_policy.assert_called_once_with(automatic=True)
     restart.assert_not_called()
+
+
+def test_native_configuration_failure_preserves_discovered_unconnected_sources(
+    tmp_path, monkeypatch, capsys,
+):
+    source = SimpleNamespace(kind='codex', consent_key='imported:codex')
+    available = SimpleNamespace(consent_key='imported:claude', source_ref='claude')
+    with (
+        _catchup_home(tmp_path, monkeypatch, entries=(), native=(source,)),
+        patch('daecore.sync.catchup.persist_native_discovery', return_value=(available,)),
+        patch('daecore.config.load_config', side_effect=ValueError('unreadable config')),
+    ):
+        rc = cmd_sync(_args(json_mode=True))
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == exit_codes.FAILED
+    lanes = {row['lane_id']: row for row in payload['lanes']}
+    assert lanes['imported:claude']['applicable'] is False
+    assert lanes['imported:claude']['next_action'] == 'daecore sync connect claude'
+    assert lanes['native-config']['ok'] is False
+    assert lanes['native-config']['detail'] == 'unreadable config'
 
 
 def test_sync_auto_enables_only_after_every_lane_succeeds(
@@ -370,7 +391,7 @@ def test_sync_auto_restart_failure_restores_a_corrupt_policy_byte_for_byte(
     original = b'{operator-owned-but-unreadable\r\n'
     sync_policy_path().write_bytes(original)
     with (
-        patch('daecore.cli.sync_catchup.catch_up_all', return_value=[]),
+        patch('daecore.sync.catchup.catch_up_all', return_value=[]),
         patch('daecore.cli.commands.sync._daemon_running', return_value=True),
         patch(
             'daecore.cli.commands.restart.cmd_restart',
@@ -394,7 +415,7 @@ def test_sync_auto_does_not_start_a_stopped_daemon(tmp_path, monkeypatch):
 def test_sync_off_writes_policy_without_catch_up(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     with (
-        patch('daecore.cli.sync_catchup.catch_up_all') as catch_up,
+        patch('daecore.sync.catchup.catch_up_all') as catch_up,
         patch('daecore.cli.commands.sync._daemon_running', return_value=True),
         patch(
             'daecore.daemon.sync_policy.replace_sync_policy',
@@ -921,7 +942,7 @@ def test_json_manual_sync_routes_workspace_refresh_progress_to_stderr(
             'daecore.cli.commands.retrieval.refresh.cmd_refresh',
             side_effect=noisy_refresh,
         ),
-        patch('daecore.cli.sync_catchup._catch_up_native', return_value=[]),
+        patch('daecore.sync.catchup._catch_up_native', return_value=[]),
     ):
         rc = cmd_sync(_args(json_mode=True))
 

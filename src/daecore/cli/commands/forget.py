@@ -19,7 +19,7 @@ import sys
 
 from daecore import exit_codes, term
 from daecore.cli import machine
-from daecore.cli.common import _load_config
+from daecore.config import load_config
 from daecore.evidence_identity import (
     EvidenceIdentityError,
     abbreviate_many,
@@ -212,7 +212,7 @@ def _schedule(args) -> int:
             code='approval-required',
         )
         return exit_codes.FAILED
-    config = _load_config(args)
+    config = load_config()
     try:
         plan = plan_forget(
             config,
@@ -295,7 +295,7 @@ def _status(args) -> int:
     if rejected is not None:
         return rejected
     json_mode = bool(args.json)
-    config = _load_config(args)
+    config = load_config()
     try:
         if args.request:
             requests = [find_request(config, args.request)]
@@ -358,7 +358,7 @@ def _undo(args) -> int:
             json_mode=bool(args.json),
         )
     json_mode = bool(args.json)
-    config = _load_config(args)
+    config = load_config()
     try:
         request = undo_forget(config, args.request)
     except (ForgetError, OSError) as exc:

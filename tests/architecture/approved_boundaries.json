@@ -6,19 +6,8 @@
       "remove_when": "Remove each group when its command interface is split and callers use the published owners.",
       "groups": [
         [
-          "daecore.cli.commands.daemon",
-          "daecore.cli.commands.daemon.lifecycle",
-          "daecore.cli.commands.daemon.serve",
-          "daecore.cli.commands.daemon.services",
-          "daecore.cli.commands.daemon.status"
-        ],
-        [
           "daecore.cli.commands.relocate",
           "daecore.cli.commands.relocate.move"
-        ],
-        [
-          "daecore.cli.commands.retrieval",
-          "daecore.cli.commands.retrieval.refresh"
         ]
       ]
     },
@@ -95,18 +84,18 @@
       ]
     },
     "daemon": {
-      "owner": "daemon module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "owner": "daemon process and background service assembly",
+      "reason": "Serving owns startup and the HTTP runtime; scheduled services compose assurance and shared cleanup. These call-time composition edges moved out of CLI.",
+      "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces.",
       "targets": [
+        "artifact_cleanup",
+        "assurance_runtime",
         "backup",
-        "config",
+        "enablement",
         "inference",
         "reconcile",
-        "security",
-        "enablement",
-        "setup",
-        "storage"
+        "server",
+        "setup"
       ]
     },
     "doctor": {
@@ -219,12 +208,14 @@
       ]
     },
     "sync": {
-      "owner": "sync module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "owner": "source catch-up",
+      "reason": "Catch-up reads corpus freshness and failed watcher work before invoking the caller-owned refresh presentation.",
+      "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces.",
       "targets": [
         "config",
-        "operations"
+        "operations",
+        "retrieval",
+        "server"
       ]
     },
     "transfer": {
@@ -241,13 +232,39 @@
       ]
     },
     "workspace": {
-      "owner": "workspace module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
+      "owner": "workspace intake and reattachment",
+      "reason": "Intake validates the approved source plan and invokes the ordinary retrieval builder after registration moves.",
+      "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces.",
       "targets": [
         "config",
-        "operations"
+        "operations",
+        "retrieval"
       ]
+    },
+    "artifact_cleanup": {
+      "targets": [
+        "admission",
+        "backup",
+        "daemon",
+        "storage",
+        "transfer"
+      ],
+      "owner": "artifact collection assembly",
+      "reason": "The shared collector composes the existing admission, checkpoint, runtime, index and transfer owners for both manual and scheduled cleanup.",
+      "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces."
+    },
+    "server": {
+      "targets": [
+        "admission",
+        "agent_use",
+        "assurance",
+        "security",
+        "setup",
+        "sync"
+      ],
+      "owner": "HTTP runtime and feature composition",
+      "reason": "Moving process assembly into daemon closes package paths through the existing server feature calls; those calls still belong to request, boot and source-sync owners.",
+      "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces."
     }
   },
   "private_names": {
@@ -260,7 +277,7 @@
           "daecore.cli.entry"
         ],
         "_fmt_secs": [
-          "daecore.cli.commands.daemon.doctor",
+          "daecore.cli.commands.doctor",
           "daecore.cli.commands.models",
           "daecore.cli.commands.retrieval.refresh",
           "daecore.cli.commands.update",
@@ -284,23 +301,8 @@
     }
   },
   "forwarding_modules": {
-    "daecore.cli.commands.daemon": {
-      "owner": "cli.daemon_commands module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
     "daecore.cli.parser": {
       "owner": "cli.parser module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.cli.commands.relocate": {
-      "owner": "cli.relocate_commands module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
-    "daecore.cli.commands.retrieval": {
-      "owner": "cli.retrieval_commands module interfaces",
       "reason": "Existing callers import this package interface.",
       "remove_when": "Remove when callers import the modules that own these operations directly."
     },
@@ -318,6 +320,11 @@
       "owner": "terminal public interface",
       "reason": "The shared rendering facade exposes feature-owned implementations to CLI and domain callers.",
       "remove_when": "Remove if this package ceases to be the published terminal interface."
+    },
+    "daecore.cli.commands.relocate": {
+      "owner": "cli.relocate_commands module interfaces",
+      "reason": "Existing callers import this package interface.",
+      "remove_when": "Remove when callers import the modules that own these operations directly."
     }
   }
 }

@@ -352,7 +352,7 @@ class DaemonCommandSchedulerWiringTests:
     def test_idle_scheduler_poll_does_not_enter_operation_scope(
         self, monkeypatch, tmp_path,
     ):
-        from daecore.cli.commands.daemon import _replay_scheduler_if_due
+        from daecore.daemon.services import _replay_scheduler_if_due
 
         scheduler = Scheduler(tmp_path / 'state.json')
         scheduler.register('task', 3600.0, lambda: None)
@@ -374,13 +374,13 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
-        from daecore.cli.commands import daemon as daemon_commands
+        import daecore.daemon.services as daemon_services
 
         cfg = SimpleNamespace(maintenance=SimpleNamespace(
             decay_enabled=False,
         ))
 
-        assert daemon_commands._start_scheduler(config=cfg) is None
+        assert daemon_services.start_scheduler(config=cfg) is None
         assert not (tmp_path / 'scheduler_state.json').exists()
 
     def test_start_scheduler_registers_passive_release_refresh(
@@ -389,8 +389,8 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.delenv('DAECORE_UPDATE_CHECK', raising=False)
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
+        import daecore.daemon.services as daemon_services
         import daecore.daemon.update as update
-        from daecore.cli.commands import daemon as daemon_commands
 
         cfg = SimpleNamespace(maintenance=SimpleNamespace(
             decay_enabled=False,
@@ -411,7 +411,7 @@ class DaemonCommandSchedulerWiringTests:
             record_release_refresh,
         )
 
-        scheduler = daemon_commands._start_scheduler(
+        scheduler = daemon_services.start_scheduler(
             config=cfg,
             stop_event=stop,
             wake_sec=9999.0,
@@ -426,9 +426,9 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
         monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
+        import daecore.daemon.services as daemon_services
         import daecore.daemon.update as update
         import daecore.storage.janitor as janitor
-        from daecore.cli.commands import daemon as daemon_commands
         from daecore.operations.context import current_operation_context
         from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
@@ -442,7 +442,7 @@ class DaemonCommandSchedulerWiringTests:
             return {'deleted': 0, 'skipped': 0, 'bytes_reclaimed': 0}
 
         monkeypatch.setattr(janitor, 'collect_disposable', collect_disposable)
-        scheduler = daemon_commands._start_scheduler(
+        scheduler = daemon_services.start_scheduler(
             config=SimpleNamespace(maintenance=SimpleNamespace(
                 decay_enabled=False,
             )),
@@ -456,7 +456,7 @@ class DaemonCommandSchedulerWiringTests:
 
 
 def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
-    from daecore.cli.commands import daemon as daemon_commands
+    import daecore.daemon.services as daemon_services
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
@@ -472,7 +472,7 @@ def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
 
     monkeypatch.setattr(threading, 'Thread', thread)
     stop = threading.Event()
-    daemon_commands._start_scheduler(config=SimpleNamespace(maintenance=SimpleNamespace()),
+    daemon_services.start_scheduler(config=SimpleNamespace(maintenance=SimpleNamespace()),
                                      stop_event=stop, wake_sec=9999)
     stop.set()
     assert len(threads) == 1

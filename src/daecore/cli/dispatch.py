@@ -379,10 +379,10 @@ def _resolve_dispatch_residency(args, operation_type: str) -> str:
     if operation_type != REFRESH_OPERATION_TYPE:
         return operation_type
     try:
-        from daecore.cli.common import _load_config
+        from daecore.config import load_config
         from daecore.retrieval.resource_posture import resolve_cli_residency
 
-        config = _load_config(args)
+        config = load_config()
         args._daecore_resolved_config = config
         scoped_requires_global = False
         if not getattr(args, 'rebuild_global', False):
@@ -450,12 +450,12 @@ def _maybe_capture_drift(args) -> None:
     if cmd in {'update', 'serve'}:
         return
     try:
-        from daecore.cli.common import _load_config
+        from daecore.config import load_config
         from daecore.daemon.drift_state import capture_cli_preamble
         from daecore.daemon.quiescence import background_mutation_unit
 
         with background_mutation_unit('cli-activation-drift-capture') as admitted:
             if admitted:
-                capture_cli_preamble(_load_config(args))
+                capture_cli_preamble(load_config())
     except Exception:  # noqa: BLE001 — CLI dispatch must survive a drift hiccup
         pass

@@ -112,7 +112,7 @@ def test_status_exposes_failed_background_work_without_mutating_it(
     import json
     from argparse import Namespace
 
-    from daecore.cli.commands.daemon.status import cmd_status
+    from daecore.cli.commands.status import cmd_status
     from daecore.daemon.scheduler import Scheduler
 
     home = tmp_path / 'home'
@@ -279,7 +279,7 @@ def test_status_reports_rollback_damage_without_repairing_the_marker(
 ) -> None:
     from argparse import Namespace
 
-    from daecore.cli.commands.daemon.status import cmd_status
+    from daecore.cli.commands.status import cmd_status
 
     home = tmp_path / "home"
     monkeypatch.setenv("DAECORE_HOME", str(home))

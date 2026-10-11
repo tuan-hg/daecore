@@ -14,7 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli.commands import retrieval as retrieval
+from daecore import config as configuration
+from daecore.cli.commands.retrieval import refresh as retrieval
 from daecore.cli.commands.retrieval.refresh import (
     _render_refresh_build_receipt,
     _render_refresh_preflight,
@@ -278,9 +279,9 @@ def test_plain_refresh_promotes_a_hard_config_swap_to_global_cold(
         is_global=True,
         authority_geometry_hash='new-geometry',
     )
-    monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
+    monkeypatch.setattr(configuration, 'load_config', lambda: config)
     monkeypatch.setattr(
-        retrieval, '_hard_refresh_required', lambda _config: True,
+        configuration, 'hard_refresh_required', lambda _config: True,
     )
     monkeypatch.setattr(
         'daecore.inference.accelerator.accelerator_notice', lambda: None,
@@ -333,7 +334,7 @@ def test_approved_install_refresh_stays_scoped_before_the_first_generation(
     )
     registry = load_registry()
     monkeypatch.setattr(
-        retrieval, '_hard_refresh_required', lambda _config: True,
+        configuration, 'hard_refresh_required', lambda _config: True,
     )
     monkeypatch.setattr(
         'daecore.inference.accelerator.accelerator_notice', lambda: None,
@@ -395,9 +396,9 @@ def test_plain_hard_refresh_is_installation_wide_from_an_unregistered_cwd(
         is_global=True,
         authority_geometry_hash='new-geometry',
     )
-    monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
+    monkeypatch.setattr(configuration, 'load_config', lambda: config)
     monkeypatch.setattr(
-        retrieval, '_hard_refresh_required', lambda _config: True,
+        configuration, 'hard_refresh_required', lambda _config: True,
     )
     monkeypatch.setattr(
         'daecore.inference.accelerator.accelerator_notice', lambda: None,
@@ -458,7 +459,7 @@ def test_hard_refresh_detection_uses_served_authority_geometry(
         lambda _path: index_path,
     )
 
-    assert retrieval._hard_refresh_required(config) is True
+    assert configuration.hard_refresh_required(config) is True
 
 
 def test_refresh_cold_usage_error_precedes_autonomous_drift_capture(
@@ -504,9 +505,9 @@ def test_refresh_refuses_when_registry_exists_but_workspace_absent(
     monkeypatch.chdir(repo)
 
     monkeypatch.setattr(
-        retrieval, "_load_config", lambda _args: _make_full_cfg(tmp_path),
+        configuration, "load_config", lambda: _make_full_cfg(tmp_path),
     )
-    monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
+    monkeypatch.setattr(configuration, "hard_refresh_required", lambda _cfg: False)
 
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False))
 
@@ -534,9 +535,9 @@ def test_refresh_refuses_when_no_registry_at_all(monkeypatch, tmp_path, capsys):
     )
 
     monkeypatch.setattr(
-        retrieval, "_load_config", lambda _args: _make_full_cfg(tmp_path),
+        configuration, "load_config", lambda: _make_full_cfg(tmp_path),
     )
-    monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
+    monkeypatch.setattr(configuration, "hard_refresh_required", lambda _cfg: False)
 
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False))
 
@@ -604,7 +605,7 @@ def test_refresh_rebuild_global_bypasses_cwd_gate_when_registry_nonempty(
         lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
     cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=True)
-    monkeypatch.setattr(retrieval, "_load_config", lambda _a: cfg)
+    monkeypatch.setattr(configuration, "load_config", lambda: cfg)
     calls: list[str] = []
     from daecore.retrieval.build import global_build
 
@@ -645,7 +646,7 @@ def test_refresh_reports_partial_when_memory_projection_is_incomplete(
         sources=(),
         is_global=True,
     )
-    monkeypatch.setattr(retrieval, "_load_config", lambda _args: config)
+    monkeypatch.setattr(configuration, "load_config", lambda: config)
     monkeypatch.setattr(
         global_build,
         "build_global_index",
@@ -689,7 +690,7 @@ def _global_refresh_config(monkeypatch, tmp_path):
         sources=(),
         is_global=True,
     )
-    monkeypatch.setattr(retrieval, "_load_config", lambda _args: config)
+    monkeypatch.setattr(configuration, "load_config", lambda: config)
     return config
 
 
@@ -937,9 +938,9 @@ def test_refresh_rebuild_global_refuses_when_registry_empty(
     monkeypatch.chdir(repo)
 
     monkeypatch.setattr(
-        retrieval, "_load_config", lambda _args: _make_full_cfg(tmp_path),
+        configuration, "load_config", lambda: _make_full_cfg(tmp_path),
     )
-    monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
+    monkeypatch.setattr(configuration, "hard_refresh_required", lambda _cfg: False)
 
     rc = retrieval.cmd_refresh(
         SimpleNamespace(incremental=False, rebuild_global=True)
@@ -967,7 +968,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     args = SimpleNamespace(incremental=True)
 
     monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
-    monkeypatch.setattr(retrieval, "_load_config", lambda _args: cfg)
+    monkeypatch.setattr(configuration, "load_config", lambda: cfg)
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice",
         lambda: None,
@@ -1022,7 +1023,7 @@ def test_refresh_scopes_to_cwd_workspace_when_multiple_registered(monkeypatch, t
     monkeypatch.chdir(repo)
     ident = _register_cwd(repo)
     _register_extra(tmp_path, "ws-other")  # >1 so scoped != global fallback
-    monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
+    monkeypatch.setattr(configuration, "hard_refresh_required", lambda _cfg: False)
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     calls: list[tuple] = []
     from daecore.retrieval.build import global_build, workspace_build
@@ -1047,7 +1048,7 @@ def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
     monkeypatch.chdir(repo)
     _register_cwd(repo)
     _register_extra(tmp_path, "ws-other2")
-    monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
+    monkeypatch.setattr(configuration, "hard_refresh_required", lambda _cfg: False)
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     calls: list[str] = []
     from daecore.retrieval.build import global_build, workspace_build
@@ -1174,7 +1175,7 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
     advisory print. Restart is mocked out: a real cmd_restart drains/spawns a
     daemon, which is neither hermetic nor what this unit test is pinning."""
     monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
-    monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
+    monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
 
@@ -1200,7 +1201,7 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
 def test_cmd_refresh_reports_partial_when_restart_fails(monkeypatch, tmp_path, capsys):
     """Publication succeeded, but readiness is partial until restart applies."""
     monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
-    monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
+    monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
 
@@ -1230,7 +1231,7 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
 ):
     """The restart child contributes detail, never a second lifecycle/final."""
     monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
-    monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
+    monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
     monkeypatch.setenv("DAECORE_ARTIFACT_PRUNE_DISABLED", "1")
@@ -1273,7 +1274,7 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
 def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys):
     """When build_snapshot reports alive=False, no daemon notice is printed."""
     monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
-    monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
+    monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
 
@@ -1299,7 +1300,7 @@ def test_refresh_advisory_never_provisions_an_empty_memory_store(
         retrieval, '_require_registered_workspace', lambda _a: _gate_entry(),
     )
     monkeypatch.setattr(
-        retrieval, '_load_config', lambda _a: _make_full_cfg(tmp_path),
+        configuration, 'load_config', lambda: _make_full_cfg(tmp_path),
     )
     monkeypatch.setattr(
         'daecore.inference.accelerator.accelerator_notice', lambda: None,
@@ -1328,7 +1329,7 @@ def test_refresh_advisory_never_provisions_an_empty_memory_store(
 def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_path):
     """A crash in build_snapshot must never propagate — cmd_refresh always returns 0."""
     monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
-    monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
+    monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
 

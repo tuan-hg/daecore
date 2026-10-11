@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 
@@ -463,7 +462,7 @@ def test_current_journal_schema_rejects_unknown_outer_fields():
 
 def test_daemon_boot_refuses_a_corrupt_transaction(monkeypatch):
     from daecore import exit_codes
-    from daecore.cli.commands.daemon.serve import _cmd_serve_with_lifecycle_lease
+    from daecore.daemon.serve import _serve_with_lifecycle_lease
 
     monkeypatch.setattr(
         txn,
@@ -471,7 +470,9 @@ def test_daemon_boot_refuses_a_corrupt_transaction(monkeypatch):
         lambda: txn.RecoveryOutcome('corrupt', 'synthetic corrupt journal'),
     )
 
-    rc = _cmd_serve_with_lifecycle_lease(SimpleNamespace(), startup_lease=None)
+    rc = _serve_with_lifecycle_lease(
+        host='127.0.0.1', port=0, pidfile=None, allow_remote=False, startup_lease=None,
+    )
 
     assert rc == exit_codes.FAILED
 

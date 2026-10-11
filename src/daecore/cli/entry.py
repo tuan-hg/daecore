@@ -162,7 +162,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         if exc.refusal.requested_operation == "daecore.cli.doctor.deep":
             from argparse import Namespace
 
-            from daecore.cli.commands.daemon.doctor import (
+            from daecore.cli.commands.doctor import (
                 render_deep_admission_refusal,
             )
 
@@ -266,5 +266,5 @@ def _write_crash_log(exc: BaseException) -> str | None:
         # shared bounded-log policy prevents crash diagnostics growing forever.
         append_with_rotation(path, payload.getvalue())
         return str(path)
-    except Exception:  # noqa: BLE001 untriaged
+    except Exception:  # noqa: BLE001 - logging failure must preserve the original command error
         return None

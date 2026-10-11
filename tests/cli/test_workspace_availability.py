@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import exit_codes
-from daecore.cli.commands.daemon.lifecycle import cmd_disable, cmd_enable
+from daecore.cli.commands.lifecycle import cmd_disable, cmd_enable
 from daecore.workspace.identity import qualified_name
 from daecore.workspace.registry import (
     WorkspaceEntry,
@@ -109,26 +109,44 @@ def test_missing_root_warns_but_registry_flag_still_applies(tmp_path, capsys):
     assert "registry flag still applies" in captured.err
 
 
+@pytest.mark.parametrize(('disable', 'fault'), [
+    (True, PermissionError('mirror path is read-only')),
+    (False, PermissionError('mirror path is read-only')),
+    (True, RuntimeError()),
+])
 def test_mirror_write_failure_exits_drift_with_the_registry_flip_standing(
-    tmp_path, capsys, monkeypatch,
+    tmp_path, capsys, monkeypatch, disable, fault,
 ):
     """The registry is authoritative and the flip stands, but a failed mirror
     write leaves hooks/CLI in that root on the stale state — scripts must see
     detected drift, not exit 0."""
     entry = _register(tmp_path)
 
-    def _boom(**_kw):
-        raise OSError("mirror path is read-only")
+    if not disable:
+        assert cmd_disable(_args(entry.display_name)) == exit_codes.OK
+    mirror = Path(entry.root_path) / '.daecore' / 'disabled'
+    method = 'write_text' if disable else 'unlink'
+    original = getattr(Path, method)
 
-    monkeypatch.setattr("daecore.enablement.disable", _boom)
+    def fail_mirror(path, *args, **kwargs):
+        if path == mirror:
+            raise fault
+        return original(path, *args, **kwargs)
 
-    rc = cmd_disable(_args(entry.display_name))
+    command = cmd_disable if disable else cmd_enable
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, method, fail_mirror)
+        rc = command(_args(entry.display_name))
 
     assert rc == exit_codes.DRIFT
-    assert load_registry().get(entry.workspace_id).disabled is True
+    assert load_registry().get(entry.workspace_id).disabled is disable
+    assert mirror.exists() is not disable
     err = capsys.readouterr().err
     assert "could not update the workspace sentinel mirror" in err
     assert "stale mirror" in err
+    assert (str(fault) or type(fault).__name__) in err
+    assert command(_args(entry.display_name)) == exit_codes.OK
+    assert mirror.exists() is disable
 
 
 def test_ambiguous_display_name_is_reported_as_ambiguous(tmp_path, capsys):

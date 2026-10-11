@@ -5,7 +5,7 @@ import os
 import socket
 import sys
 
-from daecore.cli.commands.daemon import serve
+from daecore.daemon import serve
 from daecore.daemon.pidfile import running_record, write_pidfile
 
 

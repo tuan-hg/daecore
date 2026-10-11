@@ -1,5 +1,5 @@
 """Daemon shutdown ownership at the listener-release boundary."""
-from daecore.cli.commands import daemon as daemon_commands
+import daecore.daemon.disable as daemon_control
 from tests.cli.test_lifecycle_daemon_toggle import _stop_helper_seams
 
 
@@ -21,7 +21,7 @@ def test_stop_helper_leaves_a_persistent_anonymous_listener_running(
     calls = _stop_helper_seams(monkeypatch, tmp_path, tcp_down_ok=False)
     _anonymous_endpoint(monkeypatch)
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == 'unowned'
     assert '127.0.0.1:7424' in result.detail
@@ -29,7 +29,7 @@ def test_stop_helper_leaves_a_persistent_anonymous_listener_running(
     assert 'left running' in result.detail
     assert calls['tcp_down'] == [(
         '127.0.0.1', 7424,
-        daemon_commands._IDENTITY_SETTLE_TIMEOUT_SEC,
+        daemon_control._IDENTITY_SETTLE_TIMEOUT_SEC,
     )]
     assert calls.get('terminated') is None
     assert calls.get('released') is True
@@ -42,7 +42,7 @@ def test_stop_helper_accepts_an_endpoint_that_disappears_during_identity_probe(
     calls = _stop_helper_seams(monkeypatch, tmp_path, tcp_down_ok=True)
     _anonymous_endpoint(monkeypatch)
 
-    result = daemon_commands._stop_daemon_for_lifecycle()
+    result = daemon_control.stop_disabled_daemon()
 
     assert result.status == 'absent'
     assert 'went away before ownership could be verified' in result.detail
