@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import traceback
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -45,15 +46,10 @@ def placement_failure(
         'import contextlib, json, sys\n'
         'from pathlib import Path\n'
         'from daecore.inference.placement import inspect_placement\n'
-        'from daecore.inference.execution import AcceleratorError\n'
         'with contextlib.redirect_stdout(sys.stderr):\n'
-        '    try:\n'
-        '        reason = inspect_placement(Path(sys.argv[1]), json.loads(sys.argv[2]), '
+        '    reason = inspect_placement(Path(sys.argv[1]), json.loads(sys.argv[2]), '
         'scratch_root=Path(sys.argv[3]))\n'
-        '        result = {"reason": reason}\n'
-        '    except AcceleratorError as exc:\n'
-        '        result = {"admission_error": exc.code}\n'
-        'print(json.dumps(result))\n'
+        'print(json.dumps({"reason": reason}))\n'
     )
     # The parent owns scratch: even a killed native process cannot strand it.
     with tempfile.TemporaryDirectory(prefix='daecore-probe-') as scratch:
@@ -69,8 +65,6 @@ def placement_failure(
             payload = json.loads(result.stdout)
         except ValueError:
             return 'probe process returned invalid evidence'
-        if isinstance(payload, dict) and set(payload) == {'admission_error'}:
-            raise AcceleratorError(str(payload['admission_error']), operation='model probe')
         if not isinstance(payload, dict) or set(payload) != {'reason'}:
             return 'probe process returned invalid evidence'
         reason = payload['reason']
@@ -136,6 +130,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
     native session alive, and with it the profile file ONNX Runtime opened
     at construction, which Windows will not let the temp directory drop.
     """
+    unavailable, failure_reason = None, None
     with ExitStack() as work_lifetime:
         accelerated = profiled_provider(chain)
         options = None
@@ -232,8 +227,24 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
                 if accelerated is None:
                     return None
                 return _profile_placement_failure(events, accelerated)
-            except Exception as exc:  # noqa: BLE001 - the failed proof, as a reason
-                return f'the probe could not run: {type(exc).__name__}'
+            except Exception as exc:  # noqa: BLE001 - release native owners before reporting any failed proof
+                if isinstance(exc, AcceleratorError):
+                    unavailable = AcceleratorError(exc.code, provider=exc.provider, operation=exc.operation,
+                                                   detail=exc.detail, fault_kind=exc.fault_kind)
+                else:
+                    failure_reason = f'the probe could not run: {type(exc).__name__}'
+                # Chained constructor/context-manager frames can retain a native
+                # profile handle through a reference cycle. Dispose them now;
+                # Windows must be able to remove scratch before we return.
+                pending, seen = [exc], set()
+                while pending:
+                    error = pending.pop()
+                    if id(error) in seen:
+                        continue
+                    seen.add(id(error))
+                    pending.extend(item for item in (error.__cause__, error.__context__) if item is not None)
+                    traceback.clear_frames(error.__traceback__)
+                    error.__traceback__ = error.__cause__ = error.__context__ = None
         finally:
             # The session holds its profile file open until profiling ends, and
             # Windows will not remove the directory while it is; every exit has
@@ -245,6 +256,9 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
                     pass
             session = None
             memory.released()
+    if unavailable is not None:
+        raise unavailable
+    return failure_reason
 
 
 def _profile_placement_failure(

@@ -47,6 +47,7 @@ _REASON_ACTIONS = {
     "memory_consistency_failed": "Preserve the affected memory store and restore a verified backup if repair is needed.",
     "memory_projection_pending": "Run `daecore sync`.",
     "model_functional_probe_failed": "Run `daecore models prepare`.",
+    "model_probe_unavailable": "Wait for GPU work or memory pressure to clear, then rerun `daecore doctor`.",
     "profile_activation_unfinished": "Run `daecore update --accelerator auto`.",
     "profile_rebuild_pending": "Run `daecore update`.",
     "profile_state_invalid": "Run `daecore update --accelerator auto`.",

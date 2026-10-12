@@ -57,6 +57,16 @@ class ObservationVerdict(str, Enum):
     NOT_APPLICABLE = "not_applicable"
 
 
+class ObservationUnavailable(RuntimeError):
+    """A known resource constraint prevented proof; no health verdict exists."""
+
+    def __init__(self, reason_code: str, *, details: tuple[str, ...] = ()):
+        validate_opaque_ref(reason_code, field='reason_code')
+        self.reason_code = reason_code
+        self.details = normalize_details(details)
+        super().__init__(reason_code)
+
+
 @dataclass(frozen=True, slots=True)
 class DeferredAssuranceEvent:
     """A provider-observed ledger fact admitted only after proof validation."""
@@ -178,6 +188,7 @@ __all__ = [
     "AssuranceProvider",
     "DeferredAssuranceEvent",
     "ObservationVerdict",
+    "ObservationUnavailable",
     "ProviderRegistry",
     "ProviderResult",
     "digest_evidence",

@@ -9,11 +9,13 @@ from typing import Any
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.deep import DeepEstimate, digest_identity, path_identity
 from daecore.assurance.providers import (
+    ObservationUnavailable,
     ObservationVerdict,
     ProviderResult,
     digest_evidence,
 )
 from daecore.inference import placement
+from daecore.inference.execution import AcceleratorError
 from daecore.time_utils import utc_now
 
 
@@ -164,13 +166,23 @@ def inspect_model_execution(config: Any, inventory: ModelInventory) -> ModelExec
     """
     graphs = _model_graphs(config, inventory)
     failures: list[str] = []
+    unavailable: list[str] = []
     for role, path, providers in graphs:
-        reason = (
-            'no local graph' if path is None
-            else placement.placement_failure(path, providers)
-        )
+        try:
+            reason = (
+                'no local graph' if path is None
+                else placement.placement_failure(path, providers)
+            )
+        except AcceleratorError as exc:
+            if exc.temporary:
+                unavailable.append(f'{role}: {exc.user_message}')
+                continue
+            reason = exc.user_message
         if reason is not None:
             failures.append(f'{role}: {reason}')
+    if unavailable:
+        raise ObservationUnavailable('model_probe_unavailable',
+                                     details=tuple(line[:512] for line in (*unavailable, *failures)[:20]))
     return ModelExecutionReport(
         probed_models=len(graphs),
         failed_models=len(failures),
@@ -212,10 +224,15 @@ def verify_active_runtime_route(status: Any) -> bool:
         python = _active_runtime_python()
     except DaemonRuntimeError:
         return False
-    verified, _detail = verify_runtime_provider(
-        runtime_install_plan(mode),
-        python_executable=python,
-    )
+    try:
+        verified, _detail = verify_runtime_provider(
+            runtime_install_plan(mode),
+            python_executable=python,
+        )
+    except AcceleratorError as exc:
+        if exc.temporary:
+            raise ObservationUnavailable('model_probe_unavailable', details=(exc.user_message,)) from exc
+        return False
     return verified
 
 

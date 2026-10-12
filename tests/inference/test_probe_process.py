@@ -9,10 +9,26 @@ from daecore.inference import probe
 from daecore.inference.placement import placement_failure
 
 
-def test_probe_runs_in_the_selected_python_environment():
-    result = probe.run_python_probe('import sys; print(sys.prefix)')
+def test_probe_runs_in_the_selected_python_environment(monkeypatch):
+    monkeypatch.setenv('PYTHONIOENCODING', 'cp1252')
+    result = probe.run_python_probe('import sys; print(sys.prefix); print("verified · café")')
     assert result.returncode == 0
-    assert result.stdout.strip().casefold() == sys.prefix.casefold()
+    assert result.stdout.splitlines() == [sys.prefix, 'verified · café']
+
+
+@pytest.mark.parametrize('code', ['gpu_memory_insufficient', 'gpu_queue_timeout', 'gpu_provider_failed'])
+def test_accelerator_cause_survives_the_real_probe_process(code):
+    from daecore.inference.execution import AcceleratorError
+
+    with pytest.raises(AcceleratorError) as caught:
+        probe.run_python_probe(f'raise AcceleratorError({code!r})')
+    assert caught.value.code == code
+    assert probe.run_python_probe('print("recovered")').stdout.strip() == 'recovered'
+
+
+def test_probe_refuses_an_unknown_accelerator_error():
+    with pytest.raises(RuntimeError, match='unknown accelerator error'):
+        probe.run_python_probe('print(\'{"accelerator_error": "unknown"}\'); raise SystemExit(1)')
 
 
 @pytest.mark.parametrize('cancel', [False, True], ids=['timeout', 'interrupt'])

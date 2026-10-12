@@ -264,6 +264,29 @@ def test_provider_crash_is_partial_and_does_not_create_success_shaped_evidence()
     )
 
 
+def test_unavailable_model_proof_keeps_independent_results_and_retry_action() -> None:
+    from daecore.assurance.providers import ObservationUnavailable
+
+    missing = 'models.inference.provider'
+    detail = 'corpus-embedder: Available GPU memory is below the estimated requirement for this batch.'
+    runner, catalog, _calls = _runner(errors={missing: ObservationUnavailable(
+        'model_probe_unavailable', details=(detail,),
+    )})
+    result = runner.run()
+    record = next(item for item in result.scan.providers if item.provider_id == missing)
+    check = next(check for area in result.areas for check in area.checks
+                 if check.check_id == record.health_id)
+    assert result.scan.completeness.value == 'partial'
+    assert result.verdict.value == 'failed'
+    assert not check.available and not record.counts and record.evidence_digest is None
+    assert record.terminal.value == 'missing' and check.details == (detail,)
+    assert 'rerun `daecore doctor`' in check.action
+    assert 'models prepare' not in check.action
+    observed = {action[1] for action in runner.store.actions if action[0] == 'observation'}
+    assert observed == {health.health_id for health in catalog.health_contracts.values()
+                        if health.provider_id != missing}
+
+
 def test_keyboard_interrupt_seals_interrupted_receipt_without_evidence_or_repair() -> None:
     from daecore.assurance_runtime.builtin import build_builtin_catalog
 

@@ -13,6 +13,7 @@ from typing import Any
 
 from daecore.assurance.intent import IntentRegistry, resolve_capability_intent
 from daecore.assurance.providers import (
+    ObservationUnavailable,
     ObservationVerdict,
     ProviderRegistry,
     ProviderResult,
@@ -443,6 +444,18 @@ class CampaignRunner:
                         result = provider.observe_deep(health, plan, advance)
                         if not isinstance(result, ProviderResult) or local_done != plan.work_units:
                             raise ValueError("provider returned incomplete or invalid evidence")
+                    except ObservationUnavailable as exc:
+                        records[health.health_id] = replace(
+                            _failed_record(health, terminal=ScanTerminal.MISSING,
+                                           reason_code=exc.reason_code),
+                            provider_version=plan.provider_version,
+                            work_units=plan.work_units,
+                            completed_units=local_done,
+                            work_unit=plan.work_unit,
+                            identity_digest=plan.identity_digest,
+                            details=exc.details,
+                        )
+                        continue
                     except TimeoutError:
                         records[health.health_id] = replace(
                             _failed_record(

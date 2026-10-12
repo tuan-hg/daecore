@@ -46,6 +46,29 @@ def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch
     assert caught.value.code == 'gpu_queue_timeout'
 
 
+def test_construction_capacity_refusal_stays_unavailable_and_recovers(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.memory_budget import MEMORY_BUDGET, Capacity
+
+    _ort, _np, _options, constructed = fake_ort(
+        monkeypatch, tmp_path, realized=[CUDA, CPU], events=[_event(CUDA, 'MatMul')],
+    )
+    capacity = Capacity(CUDA, 'test', 1024, 0, 0, 0, 0, 1024, 0, 0, 'observed', 1)
+    monkeypatch.setattr(MEMORY_BUDGET, 'reading', lambda *_: None)
+    monkeypatch.setattr(MEMORY_BUDGET, 'estimate', lambda *a, **kw: 1)
+    monkeypatch.setattr(MEMORY_BUDGET, 'observe', lambda *a, **kw: capacity)
+    with pytest.raises(AcceleratorError) as caught:
+        placement_failure(tmp_path / 'model.onnx', [CUDA, CPU])
+    assert caught.value.code == 'gpu_memory_insufficient'
+    assert not constructed
+
+    capacity = replace(capacity, available_bytes=1024)
+    assert placement_failure(tmp_path / 'model.onnx', [CUDA, CPU]) is None
+    assert len(constructed) == 1
+
+
 def test_cpu_placement_proof_owns_the_native_lease_through_disposal(tmp_path, monkeypatch):
     import os
     import sys
@@ -254,6 +277,41 @@ def test_a_fault_after_the_graph_ran_is_a_reason_not_a_traceback(
     assert not Path(_options.profile_file_prefix).parent.exists()
 
 
+@pytest.mark.parametrize('known_capacity', [False, True])
+def test_constructor_failure_releases_native_handle_before_scratch_cleanup(monkeypatch, tmp_path, known_capacity):
+    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.memory_budget import MEMORY_BUDGET, Capacity
+
+    ort, _np, options, _constructed = fake_ort(
+        monkeypatch, tmp_path, realized=[CUDA, CPU], events=[],
+    )
+    released = []
+    class BrokenSession:
+        def __init__(self, *args, **kwargs):
+            self.handle = open(options.profile_file_prefix + '.json', 'wb')
+            raise RuntimeError('native constructor failed after opening its profile')
+
+        def __del__(self):
+            self.handle.close()
+            released.append(True)
+
+    monkeypatch.setattr(ort, 'InferenceSession', BrokenSession)
+    monkeypatch.setattr(MEMORY_BUDGET, 'reading', lambda *_: None)
+    monkeypatch.setattr(MEMORY_BUDGET, 'estimate', lambda *a, **kw: 1)
+    capacity = Capacity(CUDA, 'test', 1024, 0, 0, 0, 0, 1024,
+                        1024 if known_capacity else None, 1024, 'observed', 1)
+    monkeypatch.setattr(MEMORY_BUDGET, 'observe', lambda *a, **kw: capacity)
+    if known_capacity:
+        assert placement_failure(tmp_path / 'model.onnx', [CUDA, CPU], scratch_root=tmp_path) == (
+            'the probe could not run: RuntimeError')
+    else:
+        with pytest.raises(AcceleratorError) as caught:
+            placement_failure(tmp_path / 'model.onnx', [CUDA, CPU], scratch_root=tmp_path)
+        assert caught.value.code == 'gpu_provider_failed'
+    assert released == [True]
+    assert not list(tmp_path.glob('placement-*'))
+
+
 def test_a_chain_with_a_cpu_allowance_keeps_fallback_enabled(
     monkeypatch, tmp_path,
 ):
@@ -269,8 +327,9 @@ def test_a_chain_with_a_cpu_allowance_keeps_fallback_enabled(
     assert options.device_options['dawnBackendType'] == 'Vulkan'
 
 
+@pytest.mark.parametrize('failure', ['placement', 'unavailable', 'provider'])
 def test_deep_inspection_carries_each_failing_role_with_its_reason(
-    monkeypatch, tmp_path,
+    monkeypatch, tmp_path, failure,
 ):
     """Doctor's deep probe must be able to say WHY a graph failed; a
     placement verdict and a graph that would not run are different faults."""
@@ -290,20 +349,38 @@ def test_deep_inspection_carries_each_failing_role_with_its_reason(
     config = SimpleNamespace(embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
                              reranker_model=RERANKER_MODEL_ID)
     inventory = SimpleNamespace(reranker_applicable=True, classifier_ready=True)
-    monkeypatch.setattr(
-        placement, 'placement_failure',
-        lambda path, providers: (
-            'Softmax ran on CPU over model tensors'
-            if path == reranker else None
-        ),
-    )
+    from daecore.assurance.providers import ObservationUnavailable
+    from daecore.inference.execution import AcceleratorError
+
+    probed = []
+    def probe(path, providers):
+        probed.append(path)
+        if path == reranker:
+            if failure == 'unavailable':
+                raise AcceleratorError('gpu_memory_insufficient')
+            if failure == 'provider':
+                raise AcceleratorError('gpu_provider_failed')
+            return 'Softmax ran on CPU over model tensors'
+        return None
+    monkeypatch.setattr(placement, 'placement_failure', probe)
+
+    if failure == 'unavailable':
+        with pytest.raises(ObservationUnavailable) as caught:
+            assurance_provider.inspect_model_execution(config, inventory)
+        assert caught.value.reason_code == 'model_probe_unavailable'
+        assert 'GPU memory' in caught.value.details[0]
+        assert 'bulk-classifier: no local graph' in caught.value.details
+        assert probed == [embedder, reranker]
+        return
 
     report = assurance_provider.inspect_model_execution(config, inventory)
 
     assert report.probed_models == 3
     assert report.failed_models == 2
+    reason = ('Softmax ran on CPU over model tensors' if failure == 'placement'
+              else AcceleratorError('gpu_provider_failed').user_message)
     assert report.failures == (
-        'reranker: Softmax ran on CPU over model tensors',
+        f'reranker: {reason}',
         'bulk-classifier: no local graph',
     )
 

@@ -1,12 +1,14 @@
 """Own native probe processes through success, cancellation and confirmed exit."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from textwrap import indent
 
 from daecore.subprocesses import no_window_kwargs
 
@@ -25,6 +27,7 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
     executable = Path(python or sys.executable)
     env = os.environ.copy()
     env.pop('__PYVENV_LAUNCHER__', None)
+    env['PYTHONIOENCODING'] = 'utf-8'  # matches the diagnostic decoder below
     if os.name == 'nt':
         from daecore.relay_support.identity import venv_base_python
 
@@ -34,7 +37,15 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
             executable = base
         elif executable.parent.name.casefold() == 'scripts':
             raise OSError('probe interpreter has no verified venv base')
-    command = [str(executable), '-c', script, *arguments]
+    wrapped = (
+        'import json\n'
+        'from daecore.inference.execution import AcceleratorError\n'
+        'try:\n' + indent(script, '    ') + '\n'
+        'except AcceleratorError as exc:\n'
+        '    print(json.dumps({"accelerator_error": exc.code}))\n'
+        '    raise SystemExit(1) from None\n'
+    )
+    command = [str(executable), '-c', wrapped, *arguments]
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout,
                                    stderr=stderr, env=env, **no_window_kwargs())
@@ -73,4 +84,16 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
             if len(raw) > _OUTPUT_LIMIT:
                 raise RuntimeError('native probe output exceeded its diagnostic limit')
             output.append(raw.decode('utf-8', errors='replace'))
+        if process.returncode == 1:
+            try:
+                payload = json.loads(output[0])
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict) and set(payload) == {'accelerator_error'}:
+                from daecore.inference.execution import AcceleratorError, accelerator_message
+
+                code = payload['accelerator_error']
+                if not isinstance(code, str) or accelerator_message(code) is None:
+                    raise RuntimeError('native probe returned an unknown accelerator error')
+                raise AcceleratorError(code, operation='native probe')
         return subprocess.CompletedProcess(command, process.returncode, *output)

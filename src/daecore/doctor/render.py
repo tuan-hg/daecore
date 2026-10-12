@@ -161,6 +161,7 @@ _REASON_MESSAGES = {
     "memory_projection_pending": "Generated-memory changes are still waiting to reach retrieval.",
     "missing_intent": "A required feature-intent record is missing.",
     "model_functional_probe_failed": "A configured model could not execute a test inference.",
+    "model_probe_unavailable": "Model verification could not finish while accelerator resources were unavailable.",
     "native_memory_items_skipped": (
         "Some native-memory items are too large to mirror; the rest of each source is current."
     ),

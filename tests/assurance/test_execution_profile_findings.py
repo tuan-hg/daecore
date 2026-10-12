@@ -183,12 +183,15 @@ def test_explicitly_declined_acceleration_is_not_applicable(
 
 
 @pytest.mark.parametrize('selection', ['current', 'receipt', 'scan', 'refuse'])
+@pytest.mark.parametrize('availability', ['ready', 'busy', 'fault'])
 def test_runtime_route_verifies_the_recorded_profile_on_the_active_runtime(
-    tmp_path, monkeypatch, selection,
+    tmp_path, monkeypatch, selection, availability,
 ) -> None:
     import json
 
+    from daecore.assurance.providers import ObservationUnavailable
     from daecore.inference.assurance_provider import verify_active_runtime_route
+    from daecore.inference.execution import AcceleratorError
     from tests._helpers.runtime_targets import make_runtime_target
 
     _seed_profile(tmp_path, monkeypatch, profile_id="vulkan.r1")
@@ -206,15 +209,21 @@ def test_runtime_route_verifies_the_recorded_profile_on_the_active_runtime(
     def _verify(plan, *, python_executable=None):
         captured["mode"] = plan.provider_mode
         captured["python"] = python_executable
+        if availability != 'ready':
+            raise AcceleratorError('gpu_memory_insufficient' if availability == 'busy' else 'gpu_provider_failed')
         return True, ""
 
     monkeypatch.setattr(
         "daecore.inference.accelerator.verify_runtime_provider", _verify,
     )
 
-    assert verify_active_runtime_route(
-        _accel_status(("WebGpuExecutionProvider", "CPUExecutionProvider")),
-    ) is (selection != 'refuse')
+    status = _accel_status(("WebGpuExecutionProvider", "CPUExecutionProvider"))
+    if availability == 'busy' and selection != 'refuse':
+        with pytest.raises(ObservationUnavailable) as caught:
+            verify_active_runtime_route(status)
+        assert caught.value.reason_code == 'model_probe_unavailable'
+    else:
+        assert verify_active_runtime_route(status) is (selection != 'refuse' and availability == 'ready')
     assert captured == ({} if selection == 'refuse' else {"mode": "vulkan", "python": str(python)})
 
 
