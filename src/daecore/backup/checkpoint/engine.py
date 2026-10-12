@@ -708,7 +708,8 @@ class CanonicalCheckpointEngine:
                 if not (candidate / MANIFEST_NAME).is_file():
                     continue
                 manifest, manifest_digest = load_manifest(candidate)
-                if manifest['trigger'] != CheckpointTrigger.MANAGED.value or candidate.name != manifest['checkpoint_id']:
+                if (manifest['trigger'] not in {CheckpointTrigger.MANAGED.value, CheckpointTrigger.PRE_MUTATION.value}
+                        or candidate.name != manifest['checkpoint_id']):
                     outcomes.append(WorkResult(candidate, 'retained', 'checkpoint does not belong to the managed ring'))
                     continue
                 entries.append(
@@ -731,6 +732,15 @@ class CanonicalCheckpointEngine:
 
     def _prune_managed(self, *, now: datetime) -> tuple[WorkResult, ...]:
         """Release eligible artifacts; interrupted deletion stays retryable work."""
+        # The handoff precedes checkpoint creation and outlives recovery. Keep
+        # the whole ring until its owner releases it, including unreadable or
+        # partial evidence. The caller's store lease excludes a new checkpoint
+        # capture between this check and deletion; restore readers have pins.
+        from daecore.daemon.update_transaction import checkpoint_retention_blockers
+
+        blockers = checkpoint_retention_blockers(self.home)
+        if blockers:
+            return blockers
         try:
             boundary = self._managed_boundary()
         except (OSError, CheckpointError) as exc:

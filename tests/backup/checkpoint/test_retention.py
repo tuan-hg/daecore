@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 
 def test_retention_is_hard_five_with_recent_weekly_monthly_overlap() -> None:
     from daecore.backup.checkpoint.contracts import (
@@ -106,3 +108,48 @@ def test_an_inventory_extension_cannot_rescue_an_excluded_checkpoint() -> None:
             for discovered in entries:
                 if discovered not in known:
                     assert not excluded & retained_checkpoint_ids((*known, discovered), now=now)
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+@pytest.mark.parametrize('evidence', ['active', 'unreadable', 'orphan'])
+def test_automatic_snapshots_share_retention_only_after_update_recovery_releases_them(tmp_path, evidence):
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.verify import checkpoint_access
+    from tests._helpers.checkpoints import aged_managed_checkpoint
+
+    home = tmp_path / 'home'
+    now = datetime.now(UTC)
+    # A real pre-mutation producer must keep its earlier snapshots while the
+    # update handoff exists, even before its checkpoint reference is sealed.
+    home.mkdir()
+    active = home / 'runtime-update.json'
+    active.write_text('{"schema":1}' if evidence == 'active' else '{')
+    snapshots = []
+    for age in (70, 40, 8, 2, 1, 0):
+        engine = CanonicalCheckpointEngine(home, None, clock=lambda age=age: now - timedelta(days=age))
+        snapshots.append(engine.ensure_pre_mutation())
+    managed = aged_managed_checkpoint(home, now - timedelta(days=3))
+    explicit = engine.create_explicit(engine.managed_root / 'explicit-backup')
+    before = {p: (p / 'manifest.sha256').read_bytes() for p in [*(s.path for s in snapshots), managed, explicit.path]}
+    if evidence == 'orphan':
+        active.unlink()
+        orphan = home / 'recovery' / 'updates' / ('a' * 32)
+        orphan.mkdir(parents=True)
+        (orphan / 'state.json').write_text('{')
+    assert engine._prune_managed(now=now)
+    assert all((p / 'manifest.sha256').read_bytes() == body for p, body in before.items())
+    if evidence == 'orphan':
+        (orphan / 'state.json').unlink()
+        orphan.rmdir()
+    else:
+        active.unlink()
+    # A restore reader still protects an otherwise expired ring member.
+    with checkpoint_access(snapshots[0].path):
+        result = engine._prune_managed(now=now)
+        assert any(row.status == 'deferred' for row in result)
+        assert snapshots[0].path.is_dir()
+    engine._prune_managed(now=now)
+    retained = engine.managed_inventory()
+    assert {item.path for item in retained} == {s.path for s in snapshots[1:]}
+    assert all((p / 'manifest.sha256').read_bytes() == before[p] for p in [*(s.path for s in snapshots[1:]), explicit.path])
+    assert not managed.exists() and not snapshots[0].path.exists()

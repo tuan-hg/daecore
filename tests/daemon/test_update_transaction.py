@@ -233,6 +233,7 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
     assert all(before < after for before, after in zip(orders, orders[1:], strict=False))
     if unowned_receipt:
         (successful[0] / 'unowned.txt').write_bytes(b'preserve unknown evidence')
+    assert transaction.checkpoint_retention_blockers(item.home) == ()
     protected = {path.name: path.read_bytes() for path in successful[0].iterdir() if path.is_file()}
     kept_bytes = {directory: {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
                   for directory in successful[-5:]}
@@ -315,6 +316,7 @@ def test_failed_order_bootstrap_still_publishes_a_protected_success(installation
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
         observations = transaction.collect_update_artifacts(item.home)
     assert any(item.status == 'retained' and 'order' in item.reason for item in observations)
+    assert transaction.checkpoint_retention_blockers(item.home) == ()
 
 
 def test_update_inventory_reports_root_inspection_failure(installation, monkeypatch):
@@ -607,6 +609,7 @@ def test_clean_failure_restores_predecessor_and_never_reports_success(installati
     result = json.loads((item.directory / "result.json").read_text())
     assert result["status"] == "failed-restored"
     assert "injected projection failure" in result["detail"]
+    assert transaction.checkpoint_retention_blockers(item.home) == ()
 
 
 def test_candidate_mutation_refuses_before_entering_maintenance(installation, monkeypatch):
@@ -713,7 +716,14 @@ def test_failure_before_maintenance_allows_a_fresh_update(installation, monkeypa
     assert not read_maintenance_status().active
     assert runtime.current_target() == item.old
     assert json.loads((item.directory / 'result.json').read_text())['status'] == 'failed'
+    assert transaction.checkpoint_retention_blockers(item.home) == ()
+    # Only the exact no-maintenance state may release a failed receipt.
+    state = transaction._state(item.directory)
+    transaction._write(item.directory / 'state.json', {**state, 'checkpoint': {'path': 'partial'}})
+    assert transaction.checkpoint_retention_blockers(item.home)
+    transaction._write(item.directory / 'state.json', state)
     transaction.prepare_request(SimpleNamespace(**item.payload), item.candidate)
+    assert transaction.checkpoint_retention_blockers(item.home)
 
 
 def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp_path, monkeypatch):

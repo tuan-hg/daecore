@@ -825,12 +825,12 @@ class _UnownedUpdateReceipt(RuntimeError):
     """A receipt contains files that this collector has no authority to remove."""
 
 
-def _completed_result(home, directory, observations):
+def _completed_result(home, directory, observations, *, checkpoint_only=False):
     """Validate one terminal receipt for retention and measured update reads."""
     from daecore.work import WorkResult
 
     try:
-        identity = _update_result_identity(home, directory)
+        identity = _update_result_identity(home, directory, checkpoint_only=checkpoint_only)
         records = {}
         record_names = ['request.json', 'state.json', 'result.json']
         if identity[-1] is not None:
@@ -846,7 +846,13 @@ def _completed_result(home, directory, observations):
             or result.get('id') != directory.name or result.get('request_sha256') != _sha(request)
             or type(state.get('schema')) is not int or state['schema'] != PROTOCOL_VERSION or digest != _sha(state)):
             raise RuntimeError('update receipt does not match its request and state')
-        if result.get('status') != 'committed' or state.get('decided') is not True or state.get('data_verified') is not True or state.get('decision') != 'forward':
+        forward = result.get('status') == 'committed' and state.get('data_verified') is True and state.get('decision') == 'forward'
+        restored = (checkpoint_only and result.get('status') == 'failed-restored'
+                    and state.get('rolled_back') is True and state.get('decision') == 'rollback')
+        unstarted = (checkpoint_only and result.get('status') == 'failed'
+                     and result.get('daemon_restarted') is False
+                     and state == {'schema': PROTOCOL_VERSION, 'decision': 'forward'})
+        if not unstarted and (state.get('decided') is not True or not (forward or restored)):
             observations.append(WorkResult(directory, 'retained', 'failed or unfinished update evidence remains available'))
             return None
         if (set(result) - {'id', 'request_sha256', 'status', 'detail', 'daemon_restarted', 'completed_order'}
@@ -858,12 +864,19 @@ def _completed_result(home, directory, observations):
                     or child_exit['id'] != directory.name or child_exit['request_sha256'] != _sha(request)
                     or type(child_exit['returncode']) is not int):
                 raise RuntimeError('update child exit does not match its request')
-            if child_exit['returncode'] != 0:
+            if child_exit['returncode'] != 0 and not checkpoint_only:
                 observations.append(WorkResult(directory, 'retained', 'the update process did not exit successfully'))
                 return None
         notes = state.get('cleanup_notes', [])
         if not isinstance(notes, list) or any(not isinstance(note, str) for note in notes):
             raise RuntimeError('update cleanup notes are invalid')
+        if checkpoint_only:
+            # A verified reopening releases recovery snapshots. Receipt
+            # ordering and extra diagnostic files affect receipt deletion,
+            # not whether this completed update still needs a checkpoint.
+            if _update_result_identity(home, directory, checkpoint_only=True) != identity:
+                raise RuntimeError('update receipt changed during inspection')
+            return 0, directory, identity, result
         # Older protocol-v1 receipts predate explicit ordering. A new
         # receipt with an unavailable order is deliberately unranked.
         order = result['completed_order'] if 'completed_order' in result else (directory / 'result.json').stat().st_mtime_ns
@@ -882,7 +895,7 @@ def _completed_result(home, directory, observations):
         observations.append(WorkResult(directory, 'failed', str(exc)))
 
 
-def _completed_results(home):
+def _completed_results(home, *, checkpoint_only=False):
     """Inspect only this protocol's bounded, successful terminal receipts."""
     from daecore.work import WorkResult
 
@@ -916,7 +929,7 @@ def _completed_results(home):
                 continue
             count += 1
             directory = root / child.name
-            item = _completed_result(home, directory, observations)
+            item = _completed_result(home, directory, observations, checkpoint_only=checkpoint_only)
             if item is not None:
                 completed.append(item[:3])
     return sorted(completed, key=lambda item: (item[0] if item[0] is not None else -1, item[1]), reverse=True), observations
@@ -954,13 +967,14 @@ def _update_read_measurement(home):
     return None
 
 
-def _update_result_identity(home, directory):
+def _update_result_identity(home, directory, *, checkpoint_only=False):
     """Snapshot the exact records authorized by a terminal receipt inspection."""
     identities = [_update_directory_identity(home, directory)]
-    with os.scandir(directory) as files:
-        for count, member in enumerate(files):
-            if count >= 6 or member.name not in {'request.json', 'state.json', 'result.json', 'child-exit.json', 'preimage', '.preimage-stage'}:
-                raise _UnownedUpdateReceipt('update receipt contains unowned files; preserved for its owner')
+    if not checkpoint_only:
+        with os.scandir(directory) as files:
+            for count, member in enumerate(files):
+                if count >= 6 or member.name not in {'request.json', 'state.json', 'result.json', 'child-exit.json', 'preimage', '.preimage-stage'}:
+                    raise _UnownedUpdateReceipt('update receipt contains unowned files; preserved for its owner')
     for name in ('request.json', 'state.json', 'result.json', 'child-exit.json'):
         try:
             info = (directory / name).lstat()
@@ -1009,6 +1023,22 @@ def _next_completed_order(home, directory):
         return order
     except (OSError, ValueError, RuntimeError):
         return None
+
+
+def checkpoint_retention_blockers(home: Path):
+    """Keep recovery snapshots while an update's release cannot be proved."""
+    from daecore.work import WorkResult
+
+    try:
+        (home / 'runtime-update.json').lstat()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        return (WorkResult(home, 'failed', f'update recovery ownership unreadable: {exc}'),)
+    else:
+        return (WorkResult(home, 'retained', 'update recovery still owns the checkpoint ring'),)
+    _completed, observations = _completed_results(home, checkpoint_only=True)
+    return tuple(observations)
 
 
 def collect_update_artifacts(home: Path):
