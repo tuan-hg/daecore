@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from daecore.retrieval.build.candidate import (
     CandidateCompatibility,
     assess_candidate,
@@ -82,6 +84,21 @@ def test_candidate_assessment_accepts_exact_contract_and_revision(tmp_path: Path
         expected_source_revision=_revision(),
     )
 
+    assert assessment.compatibility is CandidateCompatibility.EXACT
+
+
+def test_candidate_contention_cannot_reject_usable_work(tmp_path):
+    from daecore.storage.database import DB_OPERATIONAL_ERRORS
+    from daecore.storage.index.key import key_for_open
+    from tests._helpers.sql_faults import exclusive_database
+
+    path = tmp_path / 'index.db.gen-0001'
+    _candidate(path)
+    key = key_for_open(logical_base=path, resolved_path=path)
+    with exclusive_database(path, key):
+        with pytest.raises(DB_OPERATIONAL_ERRORS, match='locked|busy'):
+            assess_candidate(path, expected_contract=_contract(), expected_source_revision=_revision())
+    assessment = assess_candidate(path, expected_contract=_contract(), expected_source_revision=_revision())
     assert assessment.compatibility is CandidateCompatibility.EXACT
 
 

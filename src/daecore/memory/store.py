@@ -258,7 +258,16 @@ class MemoryStore:
             and not injected_encryption_key
             and getattr(config_or_root, 'memory_root', None) is not None
         ):
-            self._converge_erasure_before_use(config_or_root)
+            try:
+                self._converge_erasure_before_use(config_or_root)
+            except BaseException as exc:
+                # The caller never receives this object. Its exception can
+                # retain the backend through a traceback during rollback.
+                try:
+                    self.close()
+                except Exception as cleanup_error:  # noqa: BLE001 - preserve the construction failure
+                    exc.add_note(f'memory store cleanup failed: {cleanup_error}')
+                raise
 
     def _converge_erasure_before_use(self, config) -> None:
         """Apply durable erasure state before this live store escapes."""

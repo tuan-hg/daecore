@@ -127,7 +127,10 @@ def operation_requires_journal_recovery(
     through its journal after cutover, even when the home bytes already match.
     """
     if (request.operation_type, request.journal_kind) not in _ADAPTER_SPECS:
-        return False
+        # An unknown owner may have changed authority outside the common
+        # store/index identity. Equality is not evidence that its work is safe
+        # to abandon; only an understood journal may authorize reopening.
+        return True
     requires = getattr(_adapter_for(request), 'requires_journal_recovery', None)
     return requires is not None and requires(
         request, selected_identity_sha256=selected_identity_sha256,

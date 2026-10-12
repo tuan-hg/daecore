@@ -58,6 +58,7 @@ from daecore.operations.runtime import recovery_operation_scope
 from daecore.storage.index.schema import SCHEMA_VERSION
 
 _RESTORE_OPERATION = "daecore.cli.store.restore"
+_RESTORE_JOURNAL = "a" * 32
 
 
 def _lease(operation: str = _RESTORE_OPERATION):
@@ -106,8 +107,8 @@ def _crashed_fence(*, phase: MaintenancePhase = MaintenancePhase.FENCED):
     manifest = begin_maintenance_manifest(
         lease=lease,
         intent=intent,
-        operation_journal_kind="store-restore",
-        operation_journal_id="restore-1",
+        operation_journal_kind="store-restore-v1",
+        operation_journal_id=_RESTORE_JOURNAL,
         daemon_was_running=True,
         operation_binding=policy_binding_for(_RESTORE_OPERATION),
     )
@@ -398,6 +399,21 @@ def test_operator_recovery_selects_exact_frozen_identity_and_reopens(
     assert read_maintenance_manifest() is None
 
 
+def test_unknown_journal_cannot_reopen_from_a_matching_common_identity(isolated_control, monkeypatch):
+    from daecore.operations import recovery
+
+    intent, manifest = _crashed_fence()
+    _isolate_recovery_io(monkeypatch)
+    monkeypatch.setattr(adjudication_module, 'capture_installation_identity', lambda _config: _identity('a'))
+    # This runtime has no owner for the persisted operation journal. The common
+    # identity cannot account for effects such as an erasure-authority change.
+    monkeypatch.delitem(recovery._ADAPTER_SPECS, (_RESTORE_OPERATION, 'store-restore-v1'))
+    with pytest.raises(MaintenanceRecoveryAdjudicationError, match='no recovery adapter'):
+        recover_offline_maintenance(SimpleNamespace(), apply=True)
+    assert read_maintenance_intent() == intent
+    assert read_maintenance_manifest() == manifest
+
+
 def test_operator_recovery_aborts_exact_pre_frozen_entry(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -485,7 +501,7 @@ def test_recovery_delegates_indeterminate_cutover_to_the_bound_journal(
     assert decision.expected_identity_sha256 == installation_identity_sha256(
         manifest.frozen_identity
     )
-    assert inspected == [(_RESTORE_OPERATION, "restore-1")]
+    assert inspected == [(_RESTORE_OPERATION, _RESTORE_JOURNAL)]
 
 
 # NOTE: the former "pending replay journal outranks an identity match" test
@@ -681,7 +697,7 @@ def test_recovery_decision_cannot_be_forged_by_shape(
             expected_correlation_id="b" * 32,
             expected_manifest_hash="f" * 64,
             operation_journal_kind="store-restore-v1",
-            operation_journal_id="restore-1",
+            operation_journal_id=_RESTORE_JOURNAL,
             disposition=RecoveryDisposition.ROLL_FORWARD,
             resume_phase=MaintenancePhase.VERIFYING,
             evidence_sha256="c" * 64,

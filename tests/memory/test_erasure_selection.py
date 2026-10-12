@@ -10,7 +10,13 @@ import pytest
 
 from daecore.memory.erasure_selection import ForgetError, decode_filter
 from daecore.memory.filtering import compile_filters
-from daecore.memory.forget import execute_due_forgets, find_request, plan_forget, schedule_forget
+from daecore.memory.forget import (
+    execute_due_forgets,
+    find_request,
+    list_requests,
+    plan_forget,
+    schedule_forget,
+)
 from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.store import MemoryStore
 from daecore.server.reads.browse import browse_request
@@ -295,9 +301,13 @@ def test_absent_store_and_incomplete_scan_never_provision_or_return_a_plan(tmp_p
         plan_forget(config, all_records=True)
     assert not config.memory_root.parent.exists()
     config, store = population
-    store.remember('deadline candidate', now=_NOW)
+    record = store.remember('deadline candidate', now=_NOW).record
     with pytest.raises(ForgetError, match='time budget|interrupted'):
         plan_forget(config, all_records=True, timeout_seconds=0)
+    assert store.get(record.id) is not None
+    assert list_requests(config) == []
+    assert plan_forget(config, all_records=True).record_ids == (record.id,)
+    assert list_requests(config) == []
 
 
 @pytest.mark.parametrize('raw', ['{}', '[]', 'null', '{', '{"state":"all","state":"current"}',

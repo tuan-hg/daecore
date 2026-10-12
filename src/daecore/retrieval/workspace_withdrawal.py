@@ -42,10 +42,8 @@ def removal_inventory(config, workspace_id: str) -> RemovalInventory:
 
     if not generations.index_exists(config.index_path):
         return RemovalInventory(0, (), hashlib.sha256().hexdigest())
-    with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as connection:
-        deadline = time.monotonic() + 5.0
-        connection.execute('PRAGMA busy_timeout=100')
-        connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+    deadline = time.monotonic() + 5.0
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True, metadata_only=True, deadline=deadline)) as connection:
         with read_snapshot(connection):
             return _inventory(connection, workspace_id)
 

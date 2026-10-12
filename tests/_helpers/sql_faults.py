@@ -1,6 +1,26 @@
 """Inject a failure after an actual SQL write, leaving rollback to the product."""
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
+
+
+@contextmanager
+def exclusive_database(path, key):
+    """Hold a native first-page lock until the connection itself closes."""
+    from daecore_core import sqlcipher
+
+    from daecore.storage.database import format_key_pragma
+
+    with closing(sqlcipher.connect(str(path))) as connection:
+        connection.execute(f'PRAGMA key = "{format_key_pragma(key)}"')
+        connection.execute('PRAGMA cipher_compatibility=4')
+        connection.execute('PRAGMA locking_mode=EXCLUSIVE')
+        connection.execute('BEGIN EXCLUSIVE')
+        try:
+            yield
+        finally:
+            connection.rollback()
+
 
 def fail_after_write(monkeypatch, backend, *, matches, error, occurrence=1):
     connection = backend._connection()

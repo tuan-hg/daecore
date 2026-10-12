@@ -79,11 +79,9 @@ def read_corpus_inventory() -> dict:
         if snapshot.generation is not None:
             raise FileNotFoundError('the published index generation is missing')
         return {'generation': None, 'chunks': 0, 'files': 0, 'workspaces': []}
-    conn = connections.open_db_readonly(snapshot.path, allow_wal=True, metadata_only=True)
     deadline = time.monotonic() + 2.0
+    conn = connections.open_db_readonly(snapshot.path, allow_wal=True, metadata_only=True, deadline=deadline)
     try:
-        conn.execute('PRAGMA busy_timeout=100')
-        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         conn.execute('BEGIN')
         rows = conn.execute(
             """SELECT workspace_id, COUNT(*) AS chunks,

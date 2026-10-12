@@ -17,6 +17,7 @@ from daecore.retrieval.build.state import (
     verify_finalized_build_receipt,
     verify_stage_membership,
 )
+from daecore.storage.database import is_database_interruption
 from daecore.storage.index import connections, errors
 
 
@@ -130,7 +131,7 @@ def assess_candidate(
             f"candidate checkpoint integrity failed: {exc}",
         )
     except Exception as exc:
-        if not connections.is_database_error(exc):
+        if is_database_interruption(exc) or not connections.is_database_error(exc):
             raise
         return CandidateAssessment(
             CandidateCompatibility.REJECT,

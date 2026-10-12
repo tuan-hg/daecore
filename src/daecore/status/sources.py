@@ -59,10 +59,8 @@ def _decisions(rows, *, source_path, include_all):
     conn = None
     try:
         snapshot = capture_generation_snapshot(observed_index_base())
-        conn = connections.open_db_readonly(snapshot.path, allow_wal=True, metadata_only=True)
         deadline = time.monotonic() + 2.0
-        conn.execute('PRAGMA busy_timeout=100')
-        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        conn = connections.open_db_readonly(snapshot.path, allow_wal=True, metadata_only=True, deadline=deadline)
         conn.execute('BEGIN')
         for row in corpus:
             try:

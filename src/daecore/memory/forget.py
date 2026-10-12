@@ -183,6 +183,8 @@ def plan_forget(config, *, reference=None, workspace=None, all_records=False, fi
             return plan
     except StoreNotProvisionedError as exc:
         raise ForgetError('no owned memory store exists; nothing can be selected') from exc
+    except TimeoutError as exc:
+        raise ForgetError('erasure selection exceeded its time budget; no complete plan was produced') from exc
     except (*DB_ERRORS, ValueError, ErasureAuthorityError, EcsRequiredButUnavailableError, MemoryStoreIntegrityError) as exc:
         raise ForgetError(f'erasure selection could not be completed: {exc}') from exc
 

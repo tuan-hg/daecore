@@ -1,6 +1,7 @@
 """Synchronous erasure admission on normal store activity."""
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -41,6 +42,40 @@ def test_opening_a_live_store_converges_due_erasure_before_return(tmp_path):
 
     assert reopened.get(record.id) is None
     assert find_request(config, request.request_id).status == 'completed'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows file replacement requires closed database handles')
+def test_failed_store_open_releases_handles_before_rollback(tmp_path, monkeypatch):
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority
+    from daecore.memory.canonical.errors import MemoryStoreWriteError
+
+    config = _config(tmp_path)
+    monkeypatch.setenv('DAECORE_HOME', str(config.memory_root.parent))
+    first = MemoryStore(config)
+    request, record = _schedule_due(config, first)
+    path = first.backend.store_path
+    first.close()
+    # Model a retained older store beside the independently permanent ledger.
+    with ErasureAuthority.open(config.memory_root.parent, key_config=config) as ledger:
+        ledger.begin_execution(request.request_id, at=_NOW)
+        ledger.complete_request(request.request_id, at=_NOW)
+    sentinel = config.memory_root.parent / 'disabled'
+    sentinel.write_text('paused', encoding='utf-8')
+    with pytest.raises(MemoryStoreWriteError, match='mutation is paused') as failed:
+        MemoryStore(config, create=False)
+    # Keep the original traceback alive, just as the updater does during
+    # compensation. A leaked connection makes either rename fail on Windows.
+    assert failed.value.__traceback__ is not None
+    moved = path.with_name('rollback-copy.enc')
+    path.rename(moved)
+    moved.rename(path)
+    sentinel.unlink()
+    recovered = MemoryStore(config, create=False)
+    try:
+        assert recovered.get(record.id) is None
+        assert recovered.backend.erasure_generation_floor() == 1
+    finally:
+        recovered.close()
 
 
 def test_autonomous_sweep_is_synchronous_and_returns_the_commit(tmp_path):

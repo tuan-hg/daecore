@@ -22,6 +22,7 @@ store-key derivation, keystore selection, or WAL-checkpoint cadence.
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -93,6 +94,13 @@ def format_key_pragma(key: bytes) -> str:
     return "x'" + bytes(key).hex() + "'"
 
 
+def is_database_interruption(exc: BaseException) -> bool:
+    """Contention or cancellation does not establish database corruption."""
+    return (getattr(exc, 'sqlite_errorcode', 0) or 0) & 0xff in {
+        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT,
+    }
+
+
 def _apply_pragma_chain(
     conn: Any,
     key: bytes,
@@ -132,6 +140,8 @@ def _apply_pragma_chain(
         else:
             conn.execute('PRAGMA query_only=ON')
     except _sqlcipher.DatabaseError as exc:
+        if is_database_interruption(exc):
+            raise
         raise EncryptedDbUnavailable(
             f'PRAGMA chain failed after PRAGMA key — the supplied key '
             f'is likely wrong for this database, or the file is not a '
@@ -150,6 +160,8 @@ def _verify_key_works(conn: Any) -> None:
     try:
         conn.execute('SELECT count(*) FROM sqlite_master').fetchone()
     except _sqlcipher.DatabaseError as exc:
+        if is_database_interruption(exc):
+            raise
         raise EncryptedDbUnavailable(
             f'encrypted database open succeeded but key verification failed '
             f'({exc}). The provided key is incorrect, or the file is corrupted '
@@ -176,6 +188,7 @@ def open_encrypted_db(
     durability: str = 'normal',
     connection_factory_builder: Callable[[type, type], type] | None = None,
     before_write: Callable[[Any], None] | None = None,
+    deadline: float | None = None,
 ) -> Any:
     """Open a SQLCipher database at ``path`` with the given key and access mode.
 
@@ -194,6 +207,11 @@ def open_encrypted_db(
     ``connection_factory_builder`` receives the driver's connection and cursor
     classes and returns the connection class to open with, for a caller that
     extends the connection without reaching the driver itself.
+
+    ``deadline`` is an absolute monotonic read deadline, installed before any
+    page access and retained for subsequent queries. Contention waits at most
+    100 ms or the remaining budget. It does not preempt filesystem/key-provider
+    calls. Writers retain their existing transaction and cleanup policies.
 
     Raises :class:`EncryptedDbUnavailable` when the driver is missing,
     the parent directory is unwritable, the key has the wrong length, or
@@ -217,6 +235,8 @@ def open_encrypted_db(
         )
 
     writable = mode == 'active'
+    if writable and deadline is not None:
+        raise ValueError('deadline requires a read-only database opener')
     if before_write is not None and not writable:
         raise ValueError('before_write requires an active database opener')
     if writable and before_write is not None and path.exists():
@@ -248,6 +268,11 @@ def open_encrypted_db(
         connect_kwargs = {'check_same_thread': False, 'uri': True}
     if connection_factory is not None:
         connect_kwargs['factory'] = connection_factory
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('encrypted database read deadline expired')
+        connect_kwargs['timeout'] = min(.1, remaining)
     try:
         conn = _sqlcipher.connect(connect_target, **connect_kwargs)
     except _sqlcipher.OperationalError as exc:
@@ -258,11 +283,15 @@ def open_encrypted_db(
     # with its cursors and raises TypeError on coercion.
     conn.row_factory = _sqlcipher.Row
     try:
+        if deadline is not None:
+            conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         _apply_pragma_chain(
             conn, key, writable=writable, durability=durability,
             before_write=before_write,
         )
         _verify_key_works(conn)
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError('encrypted database read deadline expired')
     except BaseException:
         conn.close()
         raise
@@ -303,6 +332,7 @@ def verify_page_integrity(conn: Any) -> bool:
 
 __all__ = [
     'EncryptedDbUnavailable',
+    'is_database_interruption',
     'open_encrypted_db',
     'store_home_for_db',
     'verify_page_integrity',

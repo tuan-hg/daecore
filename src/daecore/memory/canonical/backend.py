@@ -827,11 +827,9 @@ class SqlcipherBackend:
         from daecore.memory.canonical.admission import file_identity
 
         identity = file_identity(self.store_path)
-        conn = open_encrypted_db(self.store_path, self._key, mode='recovery-ro')
         deadline = time.monotonic() + timeout_seconds
+        conn = open_encrypted_db(self.store_path, self._key, mode='recovery-ro', deadline=deadline)
         try:
-            conn.execute('PRAGMA busy_timeout=100')
-            conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             conn.execute('BEGIN')
             self._admission.verify(conn, identity)
             yield conn

@@ -38,7 +38,9 @@ from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.registry import policy_binding_for
 from daecore.storage.index.schema import SCHEMA_VERSION
 
-_OPERATION_TYPE = "daecore.cli.memory.reclassify.apply"
+# A known snapshot owner may recover its frozen identity when its journal is absent.
+# Unknown owners have separate fail-closed coverage in test_maintenance_recovery.
+_OPERATION_TYPE = "daecore.cli.store.restore"
 
 
 def _lease(operation: str = _OPERATION_TYPE):
@@ -73,8 +75,8 @@ def _begin_pair():
     manifest = begin_maintenance_manifest(
         lease=lease,
         intent=intent,
-        operation_journal_kind="classifier-promotion",
-        operation_journal_id="promotion-2026-07-17",
+        operation_journal_kind="store-restore-v1",
+        operation_journal_id="a" * 32,
         daemon_was_running=True,
         operation_binding=policy_binding_for(_OPERATION_TYPE),
     )
@@ -146,8 +148,8 @@ def test_begin_binds_original_intent_owner_and_operation_journal(
         assert manifest.intent_correlation_id == intent.correlation_id
         assert manifest.original_owner_pid == intent.owner_pid
         assert manifest.original_owner_start_identity == intent.owner_start_identity
-        assert manifest.operation_journal_kind == "classifier-promotion"
-        assert manifest.operation_journal_id == "promotion-2026-07-17"
+        assert manifest.operation_journal_kind == "store-restore-v1"
+        assert manifest.operation_journal_id == "a" * 32
         assert manifest.recovery_lineage == ()
         assert manifest.frozen_identity is None
         assert manifest.selected_identity is None
@@ -163,8 +165,8 @@ def test_same_owner_reuses_exact_manifest(isolated_control: Path) -> None:
         second = begin_maintenance_manifest(
             lease=lease,
             intent=intent,
-            operation_journal_kind="classifier-promotion",
-            operation_journal_id="promotion-2026-07-17",
+            operation_journal_kind="store-restore-v1",
+            operation_journal_id="a" * 32,
             daemon_was_running=True,
             operation_binding=policy_binding_for(_OPERATION_TYPE),
         )
@@ -182,7 +184,7 @@ def test_conflicting_manifest_is_not_overwritten(isolated_control: Path) -> None
             begin_maintenance_manifest(
                 lease=lease,
                 intent=intent,
-                operation_journal_kind="classifier-promotion",
+                operation_journal_kind="store-restore-v1",
                 operation_journal_id="different-journal",
                 daemon_was_running=True,
                 operation_binding=policy_binding_for(_OPERATION_TYPE),
@@ -460,8 +462,8 @@ def test_manifest_publication_failure_does_not_claim_success(
             begin_maintenance_manifest(
                 lease=lease,
                 intent=intent,
-                operation_journal_kind="classifier-promotion",
-                operation_journal_id="promotion-2026-07-17",
+                operation_journal_kind="store-restore-v1",
+                operation_journal_id="a" * 32,
                 daemon_was_running=True,
                 operation_binding=policy_binding_for(_OPERATION_TYPE),
             )
@@ -551,8 +553,8 @@ def test_intent_only_recovery_refuses_when_manifest_exists(
     begin_maintenance_manifest(
         lease=first_lease,
         intent=intent,
-        operation_journal_kind="classifier-promotion",
-        operation_journal_id="promotion-2026-07-17",
+        operation_journal_kind="store-restore-v1",
+        operation_journal_id="a" * 32,
         daemon_was_running=True,
         operation_binding=policy_binding_for(_OPERATION_TYPE),
     )

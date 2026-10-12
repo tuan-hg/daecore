@@ -98,6 +98,7 @@ def open_db_readonly(
     encryption_key: bytes | None = None,
     allow_wal: bool = False,
     metadata_only: bool = False,
+    deadline: float | None = None,
 ) -> sqlite3.Connection:
     """Open an existing index for evidence-only reads without database mutation.
 
@@ -113,6 +114,8 @@ def open_db_readonly(
     read-only and ``query_only`` either way.
     SQLite may materialize an empty WAL and shared-memory coordination file;
     this never grants a database write or provisions an application authority.
+    ``deadline`` governs the descriptor connection. Bounded metadata observers
+    use ``metadata_only=True`` to avoid opening the separate payload catalog.
     """
     from daecore.storage.index.key import key_for_open
     from daecore.storage.index.pointer import logical_index_base, resolve_index_path
@@ -138,9 +141,10 @@ def open_db_readonly(
     from daecore.storage.index.lexical import connection_factory
 
     conn = open_encrypted_db(resolved, encryption_key, mode='recovery-ro',
-                             connection_factory_builder=connection_factory)
+                             connection_factory_builder=connection_factory, deadline=deadline)
     try:
-        conn.execute('PRAGMA busy_timeout=5000')
+        if deadline is None:
+            conn.execute('PRAGMA busy_timeout=5000')
         if not metadata_only:
             conn.bind_payloads(resolved, encryption_key, readonly=True)
     except Exception:

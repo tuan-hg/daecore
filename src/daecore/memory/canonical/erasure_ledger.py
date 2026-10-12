@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import hmac
 import re
-import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -351,6 +350,8 @@ class ErasureAuthority:
     ) -> ErasureAuthority:
         if create and read_only:
             raise ValueError('a read-only erasure authority cannot be created')
+        if deadline is not None and not read_only:
+            raise ValueError('deadline requires a read-only erasure authority')
         path = erasure_ledger_path(home)
         if master_key is not None:
             key = master_key
@@ -388,6 +389,7 @@ class ErasureAuthority:
                 mode='recovery-ro' if read_only else 'active',
                 durability='full',
                 before_write=None if read_only else admit_existing,
+                deadline=deadline,
             )
         except Exception as exc:
             if isinstance(exc, ErasureAuthorityError):
@@ -401,9 +403,6 @@ class ErasureAuthority:
             if provision:
                 cls._provision(conn)
             elif read_only:
-                if deadline is not None:
-                    conn.execute('PRAGMA busy_timeout=100')
-                    conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
                 with read_snapshot(conn):
                     cls._validate(conn)
         except BaseException as exc:
