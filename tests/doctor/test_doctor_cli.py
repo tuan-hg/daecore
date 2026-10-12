@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 
 import pytest
 
@@ -22,7 +23,7 @@ def test_retired_doctor_repair_flags_are_unparseable(flag) -> None:
     assert raised.value.code == 2
 
 
-def test_command_routes_machine_output_without_repair_controls(monkeypatch) -> None:
+def test_command_routes_machine_output_without_repair_controls(monkeypatch, capsys) -> None:
     from daecore import exit_codes
     from daecore.cli.commands.doctor import cmd_doctor
     from daecore.doctor.contracts import DoctorVerdict
@@ -33,15 +34,14 @@ def test_command_routes_machine_output_without_repair_controls(monkeypatch) -> N
         "daecore.doctor.session.run_doctor",
         lambda **kwargs: calls.append(kwargs) or doctor_result(DoctorVerdict.FAILED),
     )
-    monkeypatch.setattr(
-        "daecore.doctor.render.render_json",
-        lambda result, **_kwargs: calls.append(("json", result)),
-    )
     args = argparse.Namespace(json=True, verbose=False)
 
     assert cmd_doctor(args) == exit_codes.FAILED
     assert calls[0] == {"config_override": None, "show_progress": False}
-    assert calls[1][0] == "json"
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['verdict'] == 'failed'
+    assert payload['command'] == 'doctor' and 'ok' not in payload
+    assert payload['scan']['completeness'] == 'complete'
 
 
 def test_failure_reports_real_elapsed_time(monkeypatch, capsys) -> None:

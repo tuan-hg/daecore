@@ -192,11 +192,11 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
             f'sentinel paths shown by `daecore status`.'
         )
     if _machine_output_requested(args):
-        from daecore.cli import machine
+        from daecore.cli.results import emit_command_failure
         fields = {'code': code}
         if state == 'disabled':
             fields.update(scope=scope_label, enable_command=enable_command)
-        machine.emit_error(message, schema_version=1, **fields)
+        emit_command_failure(args, RuntimeError(message), **fields)
     else:
         from daecore import term
         if state == 'disabled':
@@ -314,6 +314,17 @@ def _dispatch() -> int:
         )
     if args.cmd == 'sync':
         _validate_sync_args(parser, args)
+    from daecore.cli.results import result_boundary
+
+    with result_boundary(args):
+        return _dispatch_parsed(args)
+
+
+def _dispatch_parsed(args) -> int:
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import operation_type_for_cli
+    from daecore.operations.runtime import operation_scope
+
     # The gate reads the LIVE operation type, before residency can rewrite it:
     # exemption is a property of the work the operator asked for, not of the
     # fenced sibling an offline escalation would run it under.
@@ -373,6 +384,7 @@ def _dispatch() -> int:
         if not skip_housekeeping and not getattr(args, '_daecore_lifecycle_fenced', False):
             _maybe_capture_drift(args)
         handler = handlers._build_command_handlers()[args.cmd]
+        args._daecore_handler_started = True
         result = handler(args)
         context.cli_exit_code = result
         return result

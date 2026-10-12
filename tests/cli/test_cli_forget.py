@@ -89,6 +89,28 @@ def _stdout_json(capsys) -> dict:
     return payload
 
 
+@pytest.mark.parametrize(('selection', 'direct', 'historical', 'includes_newer'), [
+    ('all', 2, 0, True), ('older', 1, 0, False), ('newer', 1, 1, True),
+])
+def test_erasure_warning_matches_direct_and_expanded_revisions(cli, capsys, selection, direct, historical, includes_newer):
+    from daecore.memory.forget import plan_forget
+    from tests._helpers.records import commit_test_records, make_record
+
+    newer = make_record('corrected wording', created_at=_NOW, updated_at=_NOW)
+    older = make_record('previous wording', superseded_by=newer.id, invalid_at=_NOW)
+    commit_test_records(cli.store.backend, [older, newer])
+    plan = plan_forget(cli.config, all_records=selection == 'all',
+                      reference={'all': None, 'older': older.id, 'newer': newer.id}[selection])
+    assert (plan.direct_match_count, plan.historical_count) == (direct, historical)
+    assert (newer.id in plan.record_ids) is includes_newer
+    assert cmd_forget(_args(dry_run=True, all=selection == 'all',
+                           target={'all': None, 'older': older.id, 'newer': newer.id}[selection])) == exit_codes.OK
+    output = capsys.readouterr().out
+    assert f'{direct} direct matches · {historical} additional older revisions' in output
+    assert 'newer replacements are erased only if directly selected' in output
+    assert 'newer replacements are excluded' not in output
+
+
 # ---------------------------------------------------------------------------
 # Scheduling approval
 # ---------------------------------------------------------------------------

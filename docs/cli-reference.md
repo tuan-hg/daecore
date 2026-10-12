@@ -226,7 +226,7 @@ daecore remember "Verify the changed behavior before committing"
 
 ## `daecore forget`
 
-Schedule permanent erasure of Daecore-owned memory: one exact mem_ reference (with its superseded revision history), every owned memory attributed to one workspace, a --filter, or --all. Selected memories include all older revisions, never newer replacements. Every request waits a fixed 24 hours and can be undone until execution begins; once executed, Daecore prevents its own restore, import, replay, and rebuild paths from reviving the erased memory, and no recovery command exists. Imported and corpus evidence are source-owned and are refused here. For corrections, supersede the memory instead. Copies outside Daecore are unaffected.
+Schedule permanent erasure of Daecore-owned memory: one exact mem_ reference (with its superseded revision history), every owned memory attributed to one workspace, a --filter, or --all. Selected memories include all older revisions. Newer replacements are erased only if directly selected. Every request waits a fixed 24 hours and can be undone until execution begins; once executed, Daecore prevents its own restore, import, replay, and rebuild paths from reviving the erased memory, and no recovery command exists. Imported and corpus evidence are source-owned and are refused here. For corrections, supersede the memory instead. Copies outside Daecore are unaffected.
 
 | Argument | Meaning |
 |---|---|

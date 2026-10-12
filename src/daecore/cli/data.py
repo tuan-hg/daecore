@@ -129,7 +129,12 @@ def emit(
 
 def emit_json(value: Any, *, stream: TextIO | None = None) -> None:
     """Write stable, indented JSON without adding terminal chrome."""
-    emit(json.dumps(value, indent=2, sort_keys=True), stream=stream)
+    rendered = json.dumps(value, indent=2, sort_keys=True)
+    if stream is None or stream is sys.stdout:
+        from daecore.cli.machine import result_started
+
+        result_started()
+    emit(rendered, stream=stream)
 
 
 def write_text_atomic(

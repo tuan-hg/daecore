@@ -1,7 +1,15 @@
 """Reference generation follows the same live surface as normal help."""
+import importlib.util
+from pathlib import Path
+
 from daecore.cli.parser import build_parser
 from daecore.cli.parser.surface import command_routes
-from scripts import gen_cli_doc
+
+# Root maintenance scripts and eval/scripts are distinct owners. Import this
+# executable by its file so collection order cannot choose the eval package.
+_spec = importlib.util.spec_from_file_location('gen_cli_doc', Path(__file__).resolve().parents[2] / 'scripts/gen_cli_doc.py')
+gen_cli_doc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gen_cli_doc)
 
 
 def test_reference_matches_every_visible_route_and_excludes_hidden_routes():

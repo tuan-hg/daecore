@@ -12,6 +12,13 @@ prompt. It does not skip applicability checks, safety gates, preflight,
 dry-run behavior, or error handling. It also does not choose among materially
 different hosts, files, or import sources.
 
+With `--json`, admission refusals and interruptions retain the selected command's
+schema. An unexpected error after a backup, restore, relocation or transfer starts
+can return `outcome_unknown: true` with `error` and `code`, without invented counts
+or a claim that nothing changed. Inspect the operation before retrying. Errors
+after result output starts do not append a second JSON document; always check the
+process exit code as well. Invalid arguments retain ordinary usage output and exit 2.
+
 ## Command contracts
 
 | Surface | Interactive choices | Plan resolved before approval | Unattended contract |

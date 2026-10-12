@@ -209,7 +209,11 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
                                      all_workspaces=False, result_type=None, verbose=False, json=False,
                                      include_bodies=False, cursor=None)) == 0
     rendered = capsys.readouterr().out
-    assert text in rendered and pending in rendered and 'Shortened' not in rendered
+    import textwrap
+
+    assert rendered.count(textwrap.indent(text, '    ', predicate=lambda _line: True)) == 10
+    assert rendered.count(textwrap.indent(pending, '    ', predicate=lambda _line: True)) == 1
+    assert 'Shortened' not in rendered
 
     mcp = service.execute_search(request)
     packet = recall_packet(response=mcp.response, bundle=mcp.bundle, as_of_status=None, duration_ms=0)

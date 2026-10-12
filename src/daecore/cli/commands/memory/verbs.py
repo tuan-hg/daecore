@@ -13,6 +13,8 @@ from daecore.cli.commands.memory.common import (
     _render_write_refused,
 )
 
+TIER_RESULT_SCHEMA_VERSION = 1
+
 
 def cmd_memory_tier(args):
     """Set one owned memory revision's tier mode. Audited and reversible.
@@ -44,7 +46,7 @@ def cmd_memory_tier(args):
             from daecore.cli import machine
 
             machine.emit_error(
-                str(exc), schema_version=1, code='tier.invalid_reference',
+                str(exc), schema_version=TIER_RESULT_SCHEMA_VERSION, code='tier.invalid_reference',
             )
             return exit_codes.FAILED
         from daecore.cli.common import render_reference_refusal
@@ -57,7 +59,7 @@ def cmd_memory_tier(args):
             from daecore.cli import machine
 
             machine.emit_error(
-                str(exc), schema_version=1, code='tier.invalid_mode',
+                str(exc), schema_version=TIER_RESULT_SCHEMA_VERSION, code='tier.invalid_mode',
             )
             return exit_codes.FAILED
         return _render_write_refused(
@@ -68,7 +70,7 @@ def cmd_memory_tier(args):
             raise
         from daecore.cli import machine
 
-        machine.emit_error(str(exc), schema_version=1, code='tier.failed')
+        machine.emit_error(str(exc), schema_version=TIER_RESULT_SCHEMA_VERSION, code='tier.failed')
         return exit_codes.FAILED
 
     def _change_tier():
@@ -112,7 +114,7 @@ def cmd_memory_tier(args):
             from daecore.cli import machine
 
             machine.emit_error(
-                message, schema_version=1, code='tier.interrupted',
+                message, schema_version=TIER_RESULT_SCHEMA_VERSION, code='tier.interrupted',
             )
         else:
             term.aborted(message, stream=sys.stderr)
@@ -121,14 +123,14 @@ def cmd_memory_tier(args):
         if json_mode:
             from daecore.cli import machine
 
-            machine.emit_error(str(exc), schema_version=1, code='tier.store_busy')
+            machine.emit_error(str(exc), schema_version=TIER_RESULT_SCHEMA_VERSION, code='tier.store_busy')
             return exit_codes.FAILED
         return _render_store_busy(exc, f'daecore memory tier {args.id} {args.mode}')
     except ValueError as exc:
         if json_mode:
             from daecore.cli import machine
 
-            machine.emit_error(str(exc), schema_version=1, code='tier.refused')
+            machine.emit_error(str(exc), schema_version=TIER_RESULT_SCHEMA_VERSION, code='tier.refused')
             return exit_codes.FAILED
         return _render_write_refused(
             exc, f'daecore memory tier {args.id} {args.mode}',
@@ -137,7 +139,7 @@ def cmd_memory_tier(args):
         if json_mode:
             from daecore.cli import machine
 
-            machine.emit_error(str(exc), schema_version=1, code='tier.store_io_failed')
+            machine.emit_error(str(exc), schema_version=TIER_RESULT_SCHEMA_VERSION, code='tier.store_io_failed')
             return exit_codes.FAILED
         return _render_store_io_failure(
             exc, f'daecore memory tier {args.id} {args.mode}',
@@ -147,12 +149,12 @@ def cmd_memory_tier(args):
             raise
         from daecore.cli import machine
 
-        machine.emit_error(str(exc), schema_version=1, code='tier.failed')
+        machine.emit_error(str(exc), schema_version=TIER_RESULT_SCHEMA_VERSION, code='tier.failed')
         return exit_codes.FAILED
     if json_mode:
         from daecore.cli import machine
 
-        machine.emit_success(payload, schema_version=1)
+        machine.emit_success(payload, schema_version=TIER_RESULT_SCHEMA_VERSION)
     else:
         term.summary(human_summary, stream=sys.stdout)
         if close_warning is not None:

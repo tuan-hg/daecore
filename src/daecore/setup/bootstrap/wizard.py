@@ -17,6 +17,7 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from daecore import term
 from daecore.setup.bootstrap.types import InstallBack
 from daecore.term.lifecycle import LifecycleRail
+from daecore.term.wizard import literal_transcript_line
 
 
 def available(opts) -> bool:
@@ -38,23 +39,13 @@ class Transcript(io.TextIOBase):
     def write(self, value):
         with self._lock:
             lines = re.split(r'\r\n|\r|\n', self.pending + value)
-            self.lines.extend(self._literal(line[-4096:]) for line in lines[:-1])
+            self.lines.extend(literal_transcript_line(line[-4096:]) for line in lines[:-1])
             self.pending = lines[-1][-4096:]
         return len(value)
 
-    @staticmethod
-    def _literal(line):
-        from rich.ansi import AnsiDecoder
-
-        # Preserve non-CR/LF separators as literal data before Rich can strip
-        # them. Remove supported ANSI styling and escape any remaining ESC.
-        literal = ''.join(char if char.isprintable() or char == '\x1b'
-                          else char.encode('unicode_escape').decode('ascii') for char in line)
-        return AnsiDecoder().decode_line(literal).plain.replace('\x1b', r'\x1b')
-
     def snapshot(self):
         with self._lock:
-            return (*self.lines, *((self._literal(self.pending),) if self.pending else ()))
+            return (*self.lines, *((literal_transcript_line(self.pending),) if self.pending else ()))
 
     def fileno(self):
         if self._child_fd is None:
@@ -365,7 +356,7 @@ class InstallWizard:
                         rows.append(f'{action}: {item.target_path}')
                         if item.retires is not None:
                             rows.append(item.merge_plan.rationale)
-                    details.append(labels[host.host] + '\n' + '\n'.join(rows))
+                    details.append(labels.get(host.host, host.host) + '\n' + '\n'.join(rows))
             if plan.setup.relay.needs_write:
                 details.append('Local MCP connection\nCreate or update: ' + str(plan.setup.relay.destination))
         details.append('Agent memory\n' + ('\n'.join(

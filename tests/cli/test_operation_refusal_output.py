@@ -104,8 +104,8 @@ def test_busy_deep_doctor_json_keeps_the_schema_five_scan_shape(
     monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--json"])
     monkeypatch.setattr(
         cli_dispatch,
-        "_dispatch",
-        lambda: (_ for _ in ()).throw(OperationRefusedError(refusal)),
+        "_resolve_dispatch_residency",
+        lambda *_args: (_ for _ in ()).throw(OperationRefusedError(refusal)),
     )
 
     with pytest.raises(SystemExit) as raised:

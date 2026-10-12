@@ -6,6 +6,17 @@ from daecore.term.progress import _bar
 from daecore.term.rendering import _visible_len
 
 
+def literal_transcript_line(line):
+    """Retain literal child data without lending it terminal controls."""
+    from rich.ansi import AnsiDecoder
+
+    # Preserve non-CR/LF separators before Rich can strip them; decode supported
+    # styling and escape any remaining ESC, including incomplete sequences.
+    literal = ''.join(char if char.isprintable() or char == '\x1b'
+                      else char.encode('unicode_escape').decode('ascii') for char in line)
+    return AnsiDecoder().decode_line(literal).plain.replace('\x1b', r'\x1b')
+
+
 def key_hints(hints, width):
     """Keep each key/action pair intact as the footer reflows."""
     rows = ['']

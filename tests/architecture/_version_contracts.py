@@ -285,6 +285,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_machine_contract.py', rows={
+            'src/daecore/cli/commands/memory/verbs.py:TIER_RESULT_SCHEMA_VERSION':
+                'cli.tier-result',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_reclassification.py', rows={
             'src/daecore/cli/commands/memory/reclassify.py:'
             'RECLASSIFY_RESULT_SCHEMA_VERSION': 'cli.reclassify-result',
@@ -775,11 +782,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/security/key_material/_records.py:reader:version=1': 2,
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,
     }),
-    **_literal_group(disposition='cli-finalization', rows={
-        'src/daecore/cli/dispatch.py:constructor:schema_version=1': 1,
-    }),
     **_literal_group(disposition='query-surfaces', rows={
-        'src/daecore/cli/commands/memory/verbs.py:constructor:schema_version=1': 9,
         'src/daecore/server/return_credit.py:writer:schema_version=1': 1,
         'src/daecore/retrieval/prefix_selection.py:reader:schema=1': 1,
         # Catalog envelope and semantic policy digest each own a schema-1 input.

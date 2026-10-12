@@ -16,7 +16,7 @@ at 1 and bumps only its own on a breaking change, so a consumer of surface X
 is never churned by an unrelated change to surface Y. Evolution is
 additive-only: new fields may appear, existing fields keep their name, type,
 and nullability. The failure shape extends the ``{"ok": false, "error": ...}``
-form already used across the CLI (search and reports), now with
+form already used across the CLI, now with
 a version stamp and a home in one place.
 
 The manifest separates shared-envelope contracts (:data:`CONTRACTED`), stable
@@ -29,14 +29,23 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any, TypeVar
 
 _T = TypeVar('_T')
+_result_started: ContextVar[bool] = ContextVar('cli_result_started', default=False)
+
+
+def result_started() -> None:
+    """Do not append a second document if cleanup or the result stream fails."""
+    _result_started.set(True)
 
 
 def emit_document(payload: dict[str, Any], *, ndjson: bool = False) -> None:
     """Emit one complete command-owned document, or one flushed watch line."""
-    print(json.dumps(payload, indent=None if ndjson else 2, sort_keys=True), flush=ndjson)
+    rendered = json.dumps(payload, indent=None if ndjson else 2, sort_keys=True)
+    result_started()
+    print(rendered, flush=ndjson)
 
 
 def emit_success(payload: dict[str, Any], *, schema_version: int) -> None:
@@ -134,6 +143,7 @@ UNSTABLE: frozenset[str] = frozenset()
 Empty: every JSON-capable leaf now belongs to a stable contract. Membership
 here would be a deliberate "not yet contracted", not an oversight — the
 negative test still requires each surface to be listed somewhere."""
+
 
 __all__ = [
     'CONTRACTED',

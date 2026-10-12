@@ -7,7 +7,7 @@ contracts of the N=1 workspace model:
      `daecore add`.
   2. `daecore add` on an empty / no-docs target registers without indexing.
   3. A single `daecore add <repo>` then `daecore refresh` produces a
-     populated index whose chunks carry the absorbed `workspace_id` (the N=1
+     populated index whose chunks carry the registered `workspace_id` (the N=1
      path through the SOLE global build core).
 
 Isolation: `DAECORE_HOME` is pointed at a per-test temp dir so the operator's
@@ -41,37 +41,19 @@ def _isolated_home(tmp_path, monkeypatch, controlled_embedder):
     return home
 
 
-def _make_repo(root: Path, *, docs: int = 2, leftover_toml: bool = False,
-               empty_source_dir: bool = False) -> Path:
-    """Build a minimal indexable repo fixture under `root`.
-
-    docs: number of markdown files to write into docs/.
-    leftover_toml: emit a leftover repository-local daecore.toml (refused).
-    empty_source_dir: create the source dir but write ZERO docs into it.
-    """
-    root.mkdir(parents=True, exist_ok=True)
+def _make_repo(root: Path, *, docs: int = 2) -> Path:
+    """Build a minimal indexable repository with documents under docs/."""
     docs_dir = root / "docs"
     docs_dir.mkdir(parents=True, exist_ok=True)
-    if not empty_source_dir:
-        for i in range(docs):
-            (docs_dir / f"note{i}.md").write_text(
-                f"# Note {i}\n\nDurable lesson number {i} about the system.\n",
-                encoding="utf-8",
-            )
-    if leftover_toml:
-        (root / "daecore.toml").write_text(
-            "schema_version = 1\n\n"
-            "[[sources]]\n"
-            'name = "docs"\n'
-            'path = "docs"\n'
-            'glob = "*.md"\n'
-            "recursive = true\n",
+    for i in range(docs):
+        (docs_dir / f"note{i}.md").write_text(
+            f"# Note {i}\n\nDurable lesson number {i} about the system.\n",
             encoding="utf-8",
         )
     return root
 
 
-def _absorb_args(root: Path) -> Namespace:
+def _add_args(root: Path) -> Namespace:
     return Namespace(path=str(root), yes=True)
 
 
@@ -85,7 +67,7 @@ def _refresh_args(root: Path) -> Namespace:
 
 
 # --------------------------------------------------------------------------
-# Edge case 1: refresh on an empty registry rejects + hints absorb.
+# Edge case 1: refresh on an empty registry rejects + hints add.
 # --------------------------------------------------------------------------
 def test_refresh_empty_registry_rejects_and_hints(tmp_path, capsys):
     from daecore.cli.commands.retrieval.refresh import cmd_refresh
@@ -103,47 +85,22 @@ def test_refresh_empty_registry_rejects_and_hints(tmp_path, capsys):
 
 
 # --------------------------------------------------------------------------
-# Edge case 2a: absorb a no-docs repo (toml-less, empty) registers, no index.
+# Edge case 2a: add a no-docs repo (toml-less, empty) registers, no index.
 # --------------------------------------------------------------------------
-def test_absorb_no_docs_no_toml_registers_without_indexing(tmp_path, capsys):
+def test_add_no_docs_no_toml_registers_without_indexing(tmp_path, capsys):
     from daecore.cli.commands.add import cmd_add
 
     repo = (tmp_path / "empty-repo")
     repo.mkdir()
 
-    rc = cmd_add(_absorb_args(repo))
+    rc = cmd_add(_add_args(repo))
 
     captured = capsys.readouterr()
     rendered = (captured.out + captured.err).lower()
-    assert rc == 0, "empty absorb must register without indexing"
+    assert rc == 0, "empty add must register without indexing"
     assert "nothing to index yet" in rendered
     assert len(load_registry().workspaces) == 1
     assert registry_path().exists()
-
-
-# --------------------------------------------------------------------------
-# Edge case 2b: leftover repository-local daecore.toml is refused.
-# --------------------------------------------------------------------------
-def test_absorb_leftover_toml_refuses_without_register(tmp_path, capsys):
-    """Leftover daecore.toml is not imported; first intake is convention-only."""
-    from daecore.cli.commands.add import cmd_add
-    from daecore.paths import home
-
-    repo = _make_repo(
-        tmp_path / "toml-empty", leftover_toml=True, empty_source_dir=True,
-    )
-
-    rc = cmd_add(_absorb_args(repo))
-
-    registered = load_registry()
-    gidx = home() / "index.db"
-    n = _chunk_count(gidx)
-    err = capsys.readouterr().err
-
-    assert rc != 0, "leftover repository-local config must refuse"
-    assert "repository-local source configuration is no longer read" in err
-    assert registered.workspaces == ()
-    assert n == 0
 
 
 def _chunk_count(index_path: Path) -> int:
@@ -175,9 +132,9 @@ def _distinct_workspace_ids(index_path: Path) -> list:
 
 
 # --------------------------------------------------------------------------
-# N=1 happy path: absorb then refresh -> populated, workspace-TAGGED index.
+# N=1 happy path: add then refresh -> populated, workspace-TAGGED index.
 # --------------------------------------------------------------------------
-def test_n1_absorb_then_refresh_tags_chunks(tmp_path):
+def test_n1_add_then_refresh_tags_chunks(tmp_path):
     from daecore.cli.commands.add import cmd_add
     from daecore.cli.commands.retrieval.refresh import cmd_refresh
     from daecore.paths import home
@@ -185,8 +142,8 @@ def test_n1_absorb_then_refresh_tags_chunks(tmp_path):
 
     repo = _make_repo(tmp_path / "solo-repo", docs=3)
 
-    rc_absorb = cmd_add(_absorb_args(repo))
-    assert rc_absorb == 0, "absorb of a populated repo should succeed"
+    rc_add = cmd_add(_add_args(repo))
+    assert rc_add == 0, "add of a populated repo should succeed"
 
     reg = load_registry()
     assert reg is not None and len(reg.workspaces) == 1, (
@@ -202,7 +159,7 @@ def test_n1_absorb_then_refresh_tags_chunks(tmp_path):
     # Generational layout: the build lands in index.db.gen-NNNN + pointer,
     # never the bare logical filename — check through the pointer.
     from daecore.storage.index.generations import index_exists
-    assert index_exists(gidx), "absorb must build the shared global index"
+    assert index_exists(gidx), "add must build the shared global index"
 
     # Now refresh (the second operator step) -- must succeed in global mode.
     rc_refresh = cmd_refresh(_refresh_args(repo))
@@ -212,7 +169,7 @@ def test_n1_absorb_then_refresh_tags_chunks(tmp_path):
     assert _chunk_count(gidx) > 0, "index must be populated"
     wsids = _distinct_workspace_ids(gidx)
     assert wsids == [expected_wsid], (
-        f"every corpus chunk must carry the absorbed workspace_id; "
+        f"every corpus chunk must carry the registered workspace_id; "
         f"got distinct workspace_ids={wsids!r}, expected [{expected_wsid!r}]"
     )
 

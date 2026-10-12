@@ -135,8 +135,8 @@ def _render_impact(plan: ForgetPlan) -> None:
         detail=f'{count} {noun} · {_scope_label(plan.scope)}',
         stream=sys.stdout,
     )
-    term.step('info', f'{plan.direct_match_count} direct matches · {plan.historical_count} older revisions',
-              detail='newer replacements are excluded', stream=sys.stdout)
+    term.step('info', f'{plan.direct_match_count} direct matches · {plan.historical_count} additional older revisions',
+              detail='newer replacements are erased only if directly selected', stream=sys.stdout)
     if plan.shared_origin_count is None:
         term.step('warn', 'Shared workspace attribution is unknown for unreadable records', stream=sys.stdout)
     elif plan.shared_origin_count:

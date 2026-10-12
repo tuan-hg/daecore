@@ -8,6 +8,9 @@ usage errors keep exit 2.
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import subprocess
 import sys
 from contextlib import ExitStack
 from unittest import mock
@@ -137,6 +140,96 @@ def _run_main_with(handler, argv, monkeypatch, *, command='status'):
         with pytest.raises(SystemExit) as exc:
             cli_entry.main()
     return exc.value.code
+
+
+def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
+    from daecore.operations.lease import acquire_operation_admission_lease
+
+    monkeypatch.setenv('DAECORE_NO_RUNTIME_REEXEC', '1')
+    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
+    crash_home.mkdir()
+
+    def invoke(*args):
+        result = subprocess.run(
+            [sys.executable, '-B', '-m', 'daecore.cli', *args, '--json'],
+            cwd=crash_home, env=dict(os.environ), capture_output=True,
+            text=True, encoding='utf-8', timeout=20,
+        )
+        payload = json.loads(result.stdout)
+        assert payload['schema_version'] == 2 and payload['ok'] is False
+        return result, payload
+
+    sentinel = crash_home / 'disabled'
+    sentinel.write_text('test fixture', encoding='utf-8')
+    disabled, payload = invoke('forget', '--all', '--yes')
+    assert disabled.returncode == 5 and payload['code'] == 'disabled'
+    sentinel.unlink()
+    lease = acquire_operation_admission_lease(exclusive=True)
+    assert lease is not None
+    with lease:
+        busy, payload = invoke('remember', 'never admitted')
+        assert busy.returncode != 0 and payload['retryable'] is True
+        assert payload['code'] == 'operation.admission_busy'
+    # Neither refusal is allowed to reach the erasure or memory writer.
+    assert not (crash_home / 'erasure.enc').exists()
+    assert not (crash_home / 'projects').exists()
+
+
+@pytest.mark.parametrize(('route', 'version'), [
+    ('add', 1), ('remember', 2), ('forget', 2), ('memory tier', 1),
+    ('memory reclassify', 1), ('status', 9), ('sources', 2), ('sync', 2),
+    ('remove', 2), ('doctor', 5), ('search', 5), ('memory backup', 1),
+    ('memory restore', 2), ('store relocate', 1), ('memory send', 1), ('memory receive', 1),
+])
+@pytest.mark.parametrize('failure', [RuntimeError('preflight failed'), KeyboardInterrupt()])
+def test_every_machine_surface_keeps_its_schema_before_admission(
+    crash_home, monkeypatch, capsys, route, version, failure,
+):
+    argv = _minimal_leaf_argv(parser_builder.build_parser(), route) + ['--json']
+
+    def refuse(*_args):
+        raise failure
+
+    monkeypatch.setattr(cli_dispatch, '_resolve_dispatch_residency', refuse)
+    monkeypatch.setattr(sys, 'argv', ['daecore', *argv])
+    with pytest.raises(SystemExit) as raised:
+        cli_entry.main()
+    assert raised.value.code == (130 if isinstance(failure, KeyboardInterrupt) else 1)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['schema_version'] == version
+    if route == 'doctor':
+        assert 'ok' not in payload
+        assert payload['completed'] is False and payload['scan']['scan_id'] is None
+    else:
+        assert payload['ok'] is False
+    if route in {'memory backup', 'memory restore', 'store relocate', 'memory send', 'memory receive'}:
+        assert payload['detail'] == (str(failure) or 'Command interrupted.')
+        assert 'outcome_unknown' not in payload  # the handler never started
+
+
+def test_a_custody_handler_crash_does_not_invent_no_change(crash_home, monkeypatch, capsys):
+    def fail(_args):
+        raise RuntimeError('custody outcome needs inspection')
+
+    code = _run_main_with(fail, ['daecore', 'memory', 'backup', 'fixture', '--json'],
+                          monkeypatch, command='memory')
+    assert code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {'schema_version': 1, 'ok': False, 'code': 'command_failed',
+                       'error': 'custody outcome needs inspection', 'outcome_unknown': True}
+
+
+@pytest.mark.parametrize('failure', [RuntimeError('cleanup failed'), KeyboardInterrupt()])
+def test_post_result_failure_never_appends_another_document(crash_home, monkeypatch, capsys, failure):
+    from daecore.cli import data
+
+    def finish_then_fail(_args):
+        data.emit_json({'schema_version': 9, 'ok': True, 'observed': True})
+        raise failure
+
+    code = _run_main_with(finish_then_fail, ['daecore', 'status', '--json'], monkeypatch)
+    assert code == (130 if isinstance(failure, KeyboardInterrupt) else 1)
+    assert json.loads(capsys.readouterr().out) == {'schema_version': 9, 'ok': True, 'observed': True}
 
 
 def test_unexpected_exception_renders_crash_frame_not_traceback(

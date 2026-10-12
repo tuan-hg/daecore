@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from collections.abc import Iterable, Mapping
 
@@ -431,9 +430,5 @@ def render_human(result: DoctorResult, *, verbose: bool = False, stream=None) ->
     )
 
 
-def render_json(result: DoctorResult, *, stream=None) -> None:
-    print(json.dumps(result.as_dict(), indent=2), file=stream or sys.stdout)
-
-
 __all__ = ['check_lines', 'detail_for_counts', 'message_for_reason', 'summary_status',
-           'tally', 'progress_factory', 'render_human', 'render_json']
+           'tally', 'progress_factory', 'render_human']

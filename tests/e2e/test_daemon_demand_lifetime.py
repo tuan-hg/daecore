@@ -437,7 +437,7 @@ home.mkdir(parents=True, exist_ok=True)
 (home / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
 out = {"commands": {}}
 for label, argv in (
-    ("version", ["version"]),
+    ("version", ["--version"]),
     ("status", ["status"]),
     ("search", ["search", "anything"]),
 ):

@@ -6,7 +6,8 @@ is a CLI operation and is not advertised in normal agent guidance.
 
 **Permanent erasure includes the selected memories and all their older revisions.**
 Daecore waits 24 hours; undo remains available until execution begins. Once erasure
-starts, Daecore cannot restore those memories. Newer replacements are excluded.
+starts, Daecore cannot restore those memories. Newer replacements are erased only
+if the selector directly includes them, as `--all` can do.
 Copies managed outside Daecore are unaffected.
 
 Preview first:

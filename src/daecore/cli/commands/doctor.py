@@ -12,8 +12,8 @@ from daecore.doctor.contracts import (
 )
 
 
-def _emit_failed_json(
-    exc: Exception,
+def emit_failure(
+    exc: BaseException,
     *,
     duration_ms: int,
     reason_code: str | None = None,
@@ -54,7 +54,7 @@ def render_admission_refusal(args, refusal) -> int:
     """Render a diagnostic blocker that cannot resolve by waiting."""
     owner = refusal.blocked_by or "operation control"
     if bool(getattr(args, "json", False)):
-        _emit_failed_json(
+        emit_failure(
             RuntimeError(refusal.reason),
             duration_ms=0,
             reason_code=refusal.code,
@@ -83,7 +83,7 @@ def render_admission_refusal(args, refusal) -> int:
 def cmd_doctor(args, *, config_override=None) -> int:
     """Run all applicable checks and render their one completed result."""
     from daecore.doctor.contracts import ScanCompleteness
-    from daecore.doctor.render import render_human, render_json
+    from daecore.doctor.render import render_human
     from daecore.doctor.session import run_doctor
 
     machine = bool(getattr(args, 'json', False))
@@ -93,13 +93,13 @@ def cmd_doctor(args, *, config_override=None) -> int:
     except Exception as exc:  # noqa: BLE001 - one truthful CLI result boundary
         duration_ms = round((time.monotonic() - started) * 1000)
         if machine:
-            _emit_failed_json(exc, duration_ms=duration_ms)
+            emit_failure(exc, duration_ms=duration_ms)
         else:
             term.header('Daecore Doctor', stream=sys.stdout)
             term.step('fail', 'diagnosis did not complete', detail=str(exc), stream=sys.stdout)
         return exit_codes.FAILED
     if machine:
-        render_json(result, stream=sys.stdout)
+        data.emit_json(result.as_dict(), stream=sys.stdout)
     else:
         render_human(result, verbose=bool(getattr(args, 'verbose', False)), stream=sys.stdout)
     if (result.scan.completeness is ScanCompleteness.INTERRUPTED and result.blocker

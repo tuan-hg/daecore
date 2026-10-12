@@ -182,4 +182,4 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
             assert calls[0]['stdout'] is output and calls[0]['stderr'] is output
         else:
             assert 'creationflags' not in calls[0], 'CREATE_NO_WINDOW hides Windows console output'
-            assert not {'stdin', 'stdout', 'stderr'} & calls[0].keys()
+            assert calls[0]['stdout'] is output and calls[0]['stderr'] is output

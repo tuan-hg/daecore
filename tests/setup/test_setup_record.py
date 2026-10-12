@@ -131,7 +131,15 @@ def test_an_explicit_host_subset_reconciles_only_its_own_records(wired):
     assert wired.codex_config in _recorded_paths()
 
 
-def test_a_host_the_inventory_dropped_is_cleaned_only_when_every_host_is_selected(wired):
+def test_a_host_the_inventory_dropped_is_cleaned_only_when_every_host_is_selected(wired, monkeypatch):
+    import io
+    from types import SimpleNamespace
+
+    from daecore.setup.bootstrap.wizard import InstallWizard
+    from daecore.setup.hosts import HOST_KEYS
+    from daecore.setup.plan import build_plan
+    from daecore.setup.render import build_render_params
+
     path = wired.home / '.retired-host' / 'mcp.json'
     path.parent.mkdir()
     entry = {'_daecore_owned': 'retired.mcp.daecore@1', 'command': 'retired-relay'}
@@ -142,6 +150,26 @@ def test_a_host_the_inventory_dropped_is_cleaned_only_when_every_host_is_selecte
         RemovalSpec(kind='json-remove-by-key', sentinels=('retired.mcp.daecore@1',), json_paths=('/mcpServers/daecore',)),
         'Daecore MCP entry for a retired host')
     record.write_record((retired,))
+
+    # Feed the real retained-target planner into the review renderer before the
+    # existing real apply/cleanup proof. Only the final keyboard page is captured.
+    plans = build_plan(enabled_hosts=dict.fromkeys(HOST_KEYS, True),
+                       render_params=build_render_params(daecore_version='0.2.0'))
+    wizard = InstallWizard(stream=io.StringIO())
+    pages = []
+    monkeypatch.setattr(wizard, 'page', lambda _number, _title, details, **_kw: pages.extend(details))
+    plan = SimpleNamespace(
+        options=SimpleNamespace(force=True, refresh_templates=True, skip=()),
+        runtime_config=SimpleNamespace(config=SimpleNamespace(embedder_model='fixture', reranker_model='fixture')),
+        accelerator=SimpleNamespace(label='CPU', notice=None),
+        setup=SimpleNamespace(advisories=(), host_plans=plans, relay=SimpleNamespace(needs_write=False)),
+        native_memory=SimpleNamespace(selected=(), error=None), refresh=None,
+        fs=SimpleNamespace(finding=None), orphan_manifest=None,
+    )
+    assert wizard.approve(plan) == (True, 0)
+    retired_page = next(page for page in pages if page.startswith('retired-host\n'))
+    assert 'Remove retired Daecore configuration: ' + str(path) in retired_page
+    assert 'retired-relay' in path.read_text(encoding='utf-8')  # review did not apply
 
     assert run_host_setup(['--host', 'claude', '--yes']) == 0
     assert 'retired-relay' in path.read_text(encoding='utf-8')
