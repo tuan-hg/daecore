@@ -738,9 +738,9 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
         'assert isinstance(server.mcp, MCPServer), type(server.mcp)\n'
     )
     checks = (
-        ([str(python), '-I', '-c', state_probe], 'stored-state compatibility'),
-        ([str(python), '-I', '-c', server_probe], 'server import'),
-        ([str(python), '-I', '-m', 'pip', 'check'], 'dependency check'),
+        ([str(python), '-I', '-X', 'utf8', '-c', state_probe], 'stored-state compatibility'),
+        ([str(python), '-I', '-X', 'utf8', '-c', server_probe], 'server import'),
+        ([str(python), '-I', '-X', 'utf8', '-m', 'pip', 'check'], 'dependency check'),
     )
     from daecore.paths import home
 
@@ -831,7 +831,7 @@ def _default_create_venv(target_dir: Path) -> None:
     for name in ('PYTHONHOME', 'PYTHONPATH', '__PYVENV_LAUNCHER__'):
         env.pop(name, None)
     subprocess.run(
-        [str(target_dir / 'Scripts' / 'python.exe'), '-I', '-c', bootstrap],
+        [str(target_dir / 'Scripts' / 'python.exe'), '-I', '-X', 'utf8', '-c', bootstrap],
         check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         creationflags=subprocess.CREATE_NO_WINDOW, env=env,
     )

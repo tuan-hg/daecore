@@ -15,6 +15,52 @@ import pytest
 from daecore import subprocesses
 
 
+def test_capture_retains_error_output_and_rejects_oversized_receipt():
+    command = [sys.executable, '-c', 'import sys; print("out"); print("failure", file=sys.stderr); sys.exit(3)']
+    result = subprocesses.run_captured(command)
+    assert (result.returncode, result.stdout.strip(), result.stderr.strip()) == (3, 'out', 'failure')
+    with pytest.raises(RuntimeError, match='capture limit'):
+        subprocesses.run_captured([sys.executable, '-c', 'print("x" * 10000)'], max_output=100)
+
+
+@pytest.mark.parametrize('cleanup_fault', ['none', 'missing', 'timeout', 'refused'] if os.name == 'nt' else ['none'])
+def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch, cleanup_fault):
+    import json
+
+    import psutil
+
+    pidfile = tmp_path / 'children.json'
+    script = ('import subprocess, sys, os, json, time\n'
+              'from pathlib import Path\n'
+              'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+              'Path(sys.argv[1]).write_text(json.dumps([os.getpid(), child.pid]))\n'
+              'time.sleep(60)\n')
+    if cleanup_fault != 'none':
+        def fail_cleanup(command, **kwargs):
+            assert command[0] == 'taskkill'
+            if cleanup_fault == 'missing':
+                raise OSError('taskkill is unavailable')
+            if cleanup_fault == 'timeout':
+                raise subprocess.TimeoutExpired(command, 10)
+            raise subprocess.CalledProcessError(1, command)
+        monkeypatch.setattr(subprocesses.subprocess, 'run', fail_cleanup)
+    try:
+        with pytest.raises(subprocess.TimeoutExpired) as failure:
+            subprocesses.run_captured([sys.executable, '-c', script, str(pidfile)], timeout=2)
+        assert failure.value.timeout == 2
+        for pid in json.loads(pidfile.read_text()):
+            assert not psutil.pid_exists(pid), f'owned child still running: {pid}'
+    finally:
+        if pidfile.exists():
+            for pid in json.loads(pidfile.read_text()):
+                try:
+                    process = psutil.Process(pid)
+                    process.kill()
+                    process.wait(timeout=5)
+                except psutil.NoSuchProcess:
+                    pass
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows worker launch contract')
 def test_spawn_preserves_venv_custody_without_global_executable_changes(monkeypatch):
     import _winapi

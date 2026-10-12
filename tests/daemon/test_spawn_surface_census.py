@@ -102,6 +102,9 @@ def test_process_spawn_site_census_is_exact() -> None:
         # Synchronous native probes retain admission until confirmed child
         # exit; tests/inference/test_probe_process.py covers their OS lifetime.
         'src/daecore/inference/probe.py::run_python_probe',
+        # Synchronous setup helpers own their descendants until cancellation
+        # cleanup completes; test_subprocess_policies covers that boundary.
+        'src/daecore/subprocesses.py::run_captured',
     }
 
 

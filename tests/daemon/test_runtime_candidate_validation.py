@@ -22,13 +22,13 @@ def test_probe_checks_server_before_dependencies(tmp_path, monkeypatch) -> None:
     update.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert len(calls) == 3
-    assert all(command[1] == '-I' for command, _ in calls)
-    assert calls[0][0][2] == '-c'
-    assert 'validate_runtime_state_compatibility' in calls[0][0][3]
-    assert 'validate_runtime_state_compatibility(load_daemon_config())' in calls[0][0][3]
-    assert 'import daecore.server' not in calls[0][0][3]
-    assert 'import daecore.server' in calls[1][0][3]
-    assert 'mcp.server.mcpserver' in calls[1][0][3]
+    assert all(command[1:4] == ['-I', '-X', 'utf8'] for command, _ in calls)
+    assert calls[0][0][4] == '-c'
+    assert 'validate_runtime_state_compatibility' in calls[0][0][5]
+    assert 'validate_runtime_state_compatibility(load_daemon_config())' in calls[0][0][5]
+    assert 'import daecore.server' not in calls[0][0][5]
+    assert 'import daecore.server' in calls[1][0][5]
+    assert 'mcp.server.mcpserver' in calls[1][0][5]
     assert calls[2][0][-3:] == ['-m', 'pip', 'check']
 
 
@@ -100,7 +100,7 @@ def test_probe_reports_live_state_incompatibility_before_dependency_check(
         update.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert len(calls) == 1
-    assert calls[0][1:3] == ['-I', '-c']
+    assert calls[0][1:5] == ['-I', '-X', 'utf8', '-c']
 
 
 def test_state_compatibility_skips_key_resolution_when_state_is_absent(
@@ -182,7 +182,7 @@ def test_candidate_interpreter_executes_the_state_compatibility_probe(
         # The development interpreter intentionally has no Daecore install.
         # Bind this one test import explicitly to the exact source candidate;
         # retain -I and the real probe's environment and compatibility checks.
-        assert command[1:3] == ['-I', '-c']
+        assert command[1:5] == ['-I', '-X', 'utf8', '-c']
         command = [*command[:-1], f'import sys\nsys.path.insert(0, {str(ROOT / "src")!r})\n' + command[-1]]
         return real_run(command, **kwargs)
 

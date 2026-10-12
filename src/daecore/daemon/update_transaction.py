@@ -236,7 +236,7 @@ def verify_protocol(candidate: Path) -> None:
     from daecore.subprocesses import no_window_kwargs
 
     probe = subprocess.run(
-        [candidate_exe(candidate, "python"), "-I", "-m", __name__, "--protocol"],
+        [candidate_exe(candidate, "python"), "-I", "-X", "utf8", "-m", __name__, "--protocol"],
         env=_child_environment(),
         capture_output=True,
         text=True,
@@ -284,6 +284,9 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
             [
                 candidate_exe(Path(request["candidate"]), "python"),
                 "-I",
+                # Isolation ignores PYTHONUTF8. Keep a UTF-8 parent's forwarded
+                # output UTF-8, while legacy terminals retain their encoding.
+                *(['-X', 'utf8'] if (getattr(sys.stdout, 'encoding', '') or '').lower().replace('-', '') == 'utf8' else []),
                 "-u",
                 "-m",
                 __name__,

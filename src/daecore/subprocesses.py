@@ -159,6 +159,75 @@ def no_window_kwargs() -> dict[str, int]:
     return {}
 
 
+def run_captured(command, *, env=None, cwd=None, timeout=None, max_output=8 * 1024 * 1024):
+    """Capture a foreground helper; cancellation also stops its descendants.
+
+    Files avoid pipe backpressure and bound the returned transcript. These
+    helpers own no detached service; their entire process tree belongs to the
+    calling operation.
+    """
+    import signal
+    import tempfile
+
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        child = subprocess.Popen(command, stdout=output, stderr=errors,
+                                 stdin=subprocess.DEVNULL, env=env, cwd=cwd,
+                                 **(no_window_kwargs() if os.name == 'nt' else {'start_new_session': True}))
+        try:
+            code = child.wait(timeout=timeout)
+        except BaseException as failure:
+            if child.poll() is not None:
+                raise
+            try:
+                if os.name == 'nt':
+                    try:
+                        subprocess.run(['taskkill', '/PID', str(child.pid), '/T', '/F'],
+                                       capture_output=True, timeout=10, check=True, **no_window_kwargs())
+                    except (OSError, subprocess.SubprocessError):
+                        # A missing or failed taskkill must not leave the helper
+                        # alive or replace the original interruption/timeout.
+                        import psutil
+
+                        try:
+                            descendants = psutil.Process(child.pid).children(recursive=True)
+                        except psutil.NoSuchProcess:
+                            descendants = []
+                        child.kill()
+                        for descendant in descendants:
+                            try:
+                                descendant.kill()
+                            except psutil.NoSuchProcess:
+                                pass
+                        _, alive = psutil.wait_procs(descendants, timeout=10)
+                        if alive:
+                            raise RuntimeError(f'helper descendants still running: {[p.pid for p in alive]}') from None
+                else:
+                    os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except Exception as exc:  # noqa: BLE001 - preserve the primary failure through cleanup
+                import logging
+
+                detail = f'helper process-tree cleanup failed: {exc}'
+                failure.add_note(detail)
+                logging.getLogger(__name__).warning(detail)
+            finally:
+                try:
+                    if child.poll() is None:
+                        child.kill()
+                    child.wait(timeout=10)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    failure.add_note(f'helper could not be reaped: {exc}')
+            raise
+        streams = []
+        for handle in (output, errors):
+            if handle.tell() > max_output:
+                raise RuntimeError('helper output exceeded the capture limit')
+            handle.seek(0)
+            streams.append(handle.read().decode('utf-8', errors='replace'))
+        return subprocess.CompletedProcess(command, code, *streams)
+
+
 def console_handoff_kwargs() -> dict[str, object]:
     """Share an existing console, otherwise preserve usable host pipes without one."""
     if os.name != 'nt':
@@ -251,5 +320,5 @@ if os.name == 'nt':
 
 __all__ = [
     "collect_failure_logs", "console_handoff_kwargs", "failure_output",
-    "no_window_kwargs", "windowless_spawn_context",
+    "no_window_kwargs", "run_captured", "windowless_spawn_context",
 ]

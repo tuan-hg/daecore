@@ -5,7 +5,6 @@ import argparse
 import hashlib
 import json
 import os
-import subprocess
 import sys
 import weakref
 from dataclasses import asdict, replace
@@ -14,7 +13,7 @@ from typing import Any
 
 from daecore._atomic_file import atomic_write_bytes
 from daecore.paths import home
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import run_captured
 from daecore.work import WorkArea
 
 # Root exclusions are explicit approved inputs, never an absent source plan.
@@ -449,16 +448,10 @@ def _resolve_in_work(root, registry, workspace_ids, embedder_model, authority_te
         '--output',
         str(root),
     ]
-    completed = subprocess.run(
+    completed = run_captured(
         command,
         cwd=Path.cwd(),
         env=os.environ.copy(),
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-        errors='replace',
-        check=False,
-        **no_window_kwargs(),
     )
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or '').strip()

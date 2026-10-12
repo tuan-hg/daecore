@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,34 @@ from daecore.inference.accelerator import runtime_install_plan
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows legacy console encoding')
+@pytest.mark.parametrize('encoding', ['utf-8', 'cp1252'])
+def test_worker_keeps_the_forwarded_terminal_encoding(installation, monkeypatch, encoding):
+    import io
+    import subprocess
+    import sys
+
+    from daecore.daemon.switching import update_lock_path
+    from daecore.held_lock import acquire_held_lock
+
+    real_run = subprocess.run
+    samples = []
+    def child(command, **kwargs):
+        prefix = command[1:command.index('-m')]
+        assert '-I' in prefix
+        sample = real_run([sys.executable, *prefix, '-c', 'print("verified · café")'],
+                          env=kwargs['env'], capture_output=True, check=True)
+        samples.append(sample.stdout)
+        return SimpleNamespace(returncode=1)  # only exercise the actual launch boundary
+    monkeypatch.setattr(transaction.subprocess, 'run', child)
+    output = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+    monkeypatch.setattr(sys, 'stdout', output)
+    with acquire_held_lock(update_lock_path(installation.home)) as lock:
+        result = transaction.dispatch(update_lock=lock, journal_id=installation.payload['id'])
+    assert result.status == 'restoration-failed'
+    assert samples == [('verified · café' + os.linesep).encode(encoding)]
 
 
 @pytest.fixture
