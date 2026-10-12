@@ -93,6 +93,12 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
     assert {name for name, _outcome, _code in calls} == set(PUBLIC_MCP_TOOL_NAMES)
     rows = _rows()
     assert [(row['tool'], row['outcome'], row.get('code')) for row in rows] == calls
+    from daecore.observability.usage import read_usage
+
+    usage = read_usage(home())
+    assert usage['all_time']['calls'] == usage['recent']['calls'] == len(calls)
+    assert {row['name'] for row in usage['all_time']['by_tool']} == set(PUBLIC_MCP_TOOL_NAMES)
+    assert usage['all_time']['by_agent'][0]['name'] == 'audit-agent'
     for row in rows:
         assert row['kind'] == ('write_audit' if row['tool'] in write_audit_tools() else 'read_audit')
         assert validate_event_record('mcp_events', row) == [], row

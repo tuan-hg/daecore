@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from daecore.inference import model_status, profile
 from daecore.inference.model_status import RoleServingState, serving_summary
+from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
 
 
 class _Bundle:
@@ -51,6 +52,7 @@ def _summary(embedder_state, reranker_state, classifier_state):
         ) as classifier_bundle,
     ):
         classifier_bundle.managed_bundle.return_value = _Bundle('classifier')
+        classifier_bundle.hf_repo = 'classifier-test'
         return serving_summary()
 
 
@@ -58,6 +60,7 @@ def test_all_roles_stamp_trusted_is_ready():
     summary = _summary('ready', 'ready', 'ready')
     assert summary.posture == 'ready'
     assert summary.detail == ''
+    assert [role.model_id for role in summary.roles] == [EMBEDDER_MODEL_ID, RERANKER_MODEL_ID, 'classifier-test']
 
 
 def test_missing_embedder_is_unavailable():
@@ -90,7 +93,7 @@ def test_missing_classifier_is_a_documented_degradation():
 def test_inapplicable_reranker_does_not_degrade_the_posture():
     summary = _summary('ready', 'not-applicable', 'ready')
     assert summary.posture == 'ready'
-    assert RoleServingState('reranker', 'not-applicable') in summary.roles
+    assert RoleServingState('reranker', 'not-applicable', RERANKER_MODEL_ID) in summary.roles
 
 
 def test_uninspectable_role_reads_unknown_and_degrades():
@@ -114,13 +117,14 @@ def test_summary_survives_a_raising_probe():
         ) as classifier_bundle,
     ):
         classifier_bundle.managed_bundle.side_effect = RuntimeError('boom')
+        classifier_bundle.hf_repo = 'classifier-test'
         with patch.object(
             model_status, 'bundle_quick_state', return_value='ready',
         ):
             summary = serving_summary()
     assert summary.posture == 'unavailable'
-    assert RoleServingState('embedder', 'unknown') in summary.roles
-    assert RoleServingState('classifier', 'unknown') in summary.roles
+    assert RoleServingState('embedder', 'unknown', EMBEDDER_MODEL_ID) in summary.roles
+    assert RoleServingState('classifier', 'unknown', 'classifier-test') in summary.roles
 
 
 def test_quick_reranker_state_uses_the_persisted_profile_without_provider_probe():
@@ -142,5 +146,5 @@ def test_quick_reranker_state_uses_the_persisted_profile_without_provider_probe(
     ):
         summary = model_status.serving_summary()
 
-    assert RoleServingState('reranker', 'ready') in summary.roles
+    assert RoleServingState('reranker', 'ready', RERANKER_MODEL_ID) in summary.roles
     provider_probe.assert_not_called()

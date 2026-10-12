@@ -105,6 +105,10 @@ def append_event(
             if not allowed:
                 return False
             append_with_rotation(path, line, max_bytes=max_bytes)
+            if path.name == _MCP_EVENTS and kind in {'read_audit', 'write_audit'}:
+                from daecore.observability.usage import record_usage
+
+                record_usage(path.parent, record)
     except OSError as exc:
         # Telemetry must not turn a healthy tool call, daemon transition, or
         # connection close into an operational failure. Most callers cannot

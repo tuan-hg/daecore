@@ -234,7 +234,7 @@ same retrieval engine as MCP `recall`; the agent tools provide richer controls.
 | `daecore add PATH [--dry-run \| --yes] [--json]` | Add a workspace and index its files |
 | `daecore remove WORKSPACE [--dry-run \| --yes] [--json]` | Remove indexed file chunks and stop syncing; keep saved memories and original files |
 | `daecore memory revert CORRECTION_ID [--reason TEXT]` | Undo a correction and restore the earlier memory |
-| `daecore status [-v] [--watch] [--json]` | Show installation state, usable-memory and workspace totals; watch until Ctrl-C without stopping observed work |
+| `daecore status [-v] [--watch] [--json]` | Show state, three local models, memory and workspace totals, disk use and recorded MCP tool use |
 | `daecore sync [--auto \| --off]` / `daecore sync connect SOURCE` / `daecore sync disconnect SOURCE` | Catch up every enabled corpus workspace and consented native-memory mirror, inspect source state, or control automatic synchronization and later consent |
 | `daecore memory receive RECEIVE_FILE --listen HOST[:PORT]` | Wait for another installation's memory on an empty destination |
 | `daecore memory send RECEIVE_FILE` | Send this installation's memory to the waiting destination |
@@ -249,6 +249,13 @@ same retrieval engine as MCP `recall`; the agent tools provide richer controls.
 | `daecore remember TEXT` | Write or reaffirm generated memory |
 
 The [generated CLI reference](docs/cli-reference.md) lists the normal command surface and options.
+
+`status` shows recorded tool use over the past 24 hours. `status --verbose` adds
+all-time counts from the displayed tracking date, per-tool processing time, agent
+apps, hardware and storage details. Coverage gaps and missing measurements are
+explicit. Disk use is dated, counts shared files once and does not estimate space
+that deletion would reclaim. `status --watch` stays open until Ctrl-C; stopping
+the view does not stop the work.
 
 Set `DAECORE_SHOW_DEV=1` to include developer commands in
 top-level help and hidden governance verbs in `daecore memory --help`.

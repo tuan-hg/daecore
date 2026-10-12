@@ -292,8 +292,8 @@ class InstallWizard:
                 self.live.start()
 
     def system(self, acceleration, memory_notice):
+        from daecore.inference.system import system_details
         from daecore.paths import home
-        from daecore.setup.bootstrap.system import system_details
 
         if self.resume > 0:
             return

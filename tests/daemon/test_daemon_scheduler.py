@@ -368,7 +368,7 @@ class DaemonCommandSchedulerWiringTests:
 
         assert _replay_scheduler_if_due(scheduler) == []
 
-    def test_start_scheduler_skips_when_all_background_tasks_are_disabled(
+    def test_resource_observation_remains_when_release_and_cleanup_are_disabled(
         self, monkeypatch, tmp_path,
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -380,7 +380,10 @@ class DaemonCommandSchedulerWiringTests:
             decay_enabled=False,
         ))
 
-        assert daemon_services.start_scheduler(config=cfg) is None
+        stop = threading.Event()
+        stop.set()
+        scheduler = daemon_services.start_scheduler(config=cfg, stop_event=stop)
+        assert set(scheduler._registered) == {'resource_observation'}
         assert not (tmp_path / 'scheduler_state.json').exists()
 
     def test_start_scheduler_registers_passive_release_refresh(
@@ -397,6 +400,7 @@ class DaemonCommandSchedulerWiringTests:
         ))
         calls = []
         stop = threading.Event()
+        stop.set()  # Resource-worker behavior has its own lifecycle test.
 
         from daecore.operations.context import current_operation_context
         from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
@@ -462,6 +466,7 @@ def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
     monkeypatch.setattr('daecore.daemon.update.start_release_notice_refresh', lambda: None)
+    monkeypatch.setattr('daecore.status.resources.refresh_resources', lambda _: None)
     create_thread = threading.Thread
     threads = []
 

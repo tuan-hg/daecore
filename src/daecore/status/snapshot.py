@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-STATUS_SCHEMA_VERSION = 9
+STATUS_SCHEMA_VERSION = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +21,9 @@ class DaemonStatus:
     execution_profile: dict[str, Any] | None
     pid: int | None = None
     started_at: float | None = None
+    device: str | None = None
+    uptime_sec: float | None = None
+    rss_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +56,7 @@ class IndexStatus:
 class ModelStatus:
     posture: str
     detail: str | None
-    roles: tuple[dict[str, str], ...]
+    roles: tuple[dict[str, str | None], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +85,9 @@ class SystemStatusSnapshot:
     observed_at: str | None = None
     operations: dict[str, Any] = field(default_factory=dict)
     live_updates: dict[str, Any] = field(default_factory=dict)
+    version: str | None = None
+    resources: dict[str, Any] = field(default_factory=dict)
+    tool_usage: dict[str, Any] = field(default_factory=dict)
 
     schema_version = STATUS_SCHEMA_VERSION
 
@@ -104,6 +110,9 @@ class SystemStatusSnapshot:
             "observed_at": self.observed_at,
             "operations": self.operations,
             "live_updates": self.live_updates,
+            "version": self.version,
+            "resources": self.resources,
+            "tool_usage": self.tool_usage,
         }
 
 
@@ -140,11 +149,14 @@ def build_status_snapshot(
     inventory: dict[str, Any] | None = None,
 ) -> SystemStatusSnapshot:
     """Read each bounded owner once without starting or mutating anything."""
+    from daecore import __version__
     from daecore.daemon.scheduler import read_status as read_task_status
     from daecore.daemon.status import build_snapshot as build_daemon_snapshot
     from daecore.enablement import status as lifecycle_status
     from daecore.observability.operation_status import read_operation_status
+    from daecore.observability.usage import read_usage
     from daecore.status.inventory import read_inventory
+    from daecore.status.resources import process_memory, read_resources
     from daecore.time_utils import utc_now
 
     try:
@@ -217,6 +229,9 @@ def build_status_snapshot(
         ),
         pid=daemon_raw.get('pid'),
         started_at=daemon_raw.get('started_at'),
+        device=accelerator_raw.get('device') if alive and isinstance(accelerator_raw, dict) else None,
+        uptime_sec=daemon_raw.get('uptime_sec') if alive else None,
+        rss_bytes=process_memory(daemon_raw.get('pid'), daemon_raw.get('started_at')) if alive else None,
     )
 
     from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
@@ -241,7 +256,7 @@ def build_status_snapshot(
             posture=summary.posture,
             detail=summary.detail or None,
             roles=tuple(
-                {"role": state.role, "state": state.state}
+                asdict(state)
                 for state in summary.roles
             ),
         )
@@ -290,6 +305,9 @@ def build_status_snapshot(
         else None
     )
     return SystemStatusSnapshot(
+        version=daemon_raw.get('version') or __version__,
+        resources=read_resources(Path(lifecycle.daecore_home)),
+        tool_usage=read_usage(Path(lifecycle.daecore_home)),
         inventory=inventory if inventory is not None else read_inventory(),
         observed_at=utc_now().isoformat(),
         operations=read_operation_status(),

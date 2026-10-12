@@ -1,4 +1,4 @@
-"""Read-only device facts for the installation review."""
+"""Read-only device facts shared by setup and background status observations."""
 from __future__ import annotations
 
 import platform

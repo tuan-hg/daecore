@@ -99,6 +99,7 @@ LAYERS = {
             'daecore.inference.execution',
             'daecore.inference.hardware',
             'daecore.inference.probe',
+            'daecore.inference.system',
             'daecore.inference.vulkan',
         ),
         'profile': (

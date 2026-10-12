@@ -19,6 +19,7 @@ def _stop_scheduler(monkeypatch, tmp_path, *, config=None):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     stop = threading.Event()
+    stop.set()  # This test exercises the synchronous cleanup/release pass.
     scheduler = daemon_services.start_scheduler(
         config=config or _config(),
         stop_event=stop,
@@ -54,8 +55,8 @@ def test_config_disables_automatic_artifact_cleanup(monkeypatch, tmp_path) -> No
         config=_config(artifact_prune_enabled=False),
     )
 
-    assert scheduler is None
-    assert not (tmp_path / 'scheduler_state.json').exists()
+    assert set(scheduler._registered) == {'resource_observation'}
+    assert scheduler.last_run('artifact_prune') is None
 
 
 def test_release_refresh_starts_without_artifact_cleanup(monkeypatch, tmp_path) -> None:
@@ -64,6 +65,7 @@ def test_release_refresh_starts_without_artifact_cleanup(monkeypatch, tmp_path) 
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
     calls = []
     stop = threading.Event()
+    stop.set()  # This test exercises the synchronous cleanup/release pass.
     monkeypatch.setattr(
         'daecore.daemon.update.start_release_notice_refresh',
         lambda: calls.append(True),

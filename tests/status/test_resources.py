@@ -1,0 +1,232 @@
+"""Dated disk evidence and process identity, never foreground installation walks."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.status import resources
+
+
+def test_disk_counts_hardlinks_and_overlapping_roots_once(tmp_path):
+    home = tmp_path / 'home'
+    model = home / 'models'
+    model.mkdir(parents=True)
+    (model / 'weights').write_bytes(b'x' * 10)
+    os.link(model / 'weights', model / 'alias')
+    (home / 'state').write_bytes(b'abc')
+    result = resources.measure_disk((('Models', model), ('Installation', home)))
+    assert result['state'] == 'available'
+    assert result['unique_file_bytes'] == 13
+    assert result['categories'] == {'Models': 10, 'Logs and state': 3}
+    assert result['files'] == 2
+
+
+def test_budget_exhaustion_is_partial_and_does_not_visit_the_remaining_tree(tmp_path, monkeypatch):
+    (tmp_path / 'large').mkdir()
+    (tmp_path / 'large' / 'file').write_bytes(b'abc')
+    monkeypatch.setattr(resources, '_MAX_ENTRIES', 1)
+    result = resources.measure_disk((('Models', tmp_path),))
+    assert result['state'] == 'partial' and result['issues'] == ['measurement budget exhausted']
+    assert result['entries'] == 1
+
+
+def test_resource_read_is_bounded_and_never_refreshes(tmp_path, monkeypatch):
+    monkeypatch.setattr(resources, 'measure_disk', lambda _: (_ for _ in ()).throw(AssertionError('foreground walk')))
+    assert resources.read_resources(tmp_path)['disk']['state'] == 'unavailable'
+    assert not list(tmp_path.iterdir())
+    path = tmp_path / resources.FILENAME
+    path.write_bytes(b'x' * 16385)
+    assert 'oversized' in resources.read_resources(tmp_path)['disk']['detail']
+    path.write_text(json.dumps({'schema': 1, 'hardware': [], 'disk': {
+        'state': 'available', 'unique_file_bytes': 100, 'categories': {'Models': 12},
+    }}))
+    assert resources.read_resources(tmp_path)['disk']['state'] == 'unavailable'
+
+
+@pytest.mark.parametrize('damage', ['nested', 'duration', 'bytes'])
+def test_malformed_but_small_cache_does_not_prevent_other_status_sections(tmp_path, damage, capsys):
+    from dataclasses import replace
+
+    from daecore.cli.commands.status import render_status
+    from tests._helpers.status import status_snapshot
+
+    value = {'schema': 1, 'hardware': [], 'disk': resources.measure_disk(())}
+    if damage == 'duration':
+        value['disk']['duration_ms'] = 10**400
+    elif damage == 'bytes':
+        value['disk']['unique_file_bytes'] = 10**400
+        value['disk']['categories'] = {'Models': 10**400}
+    body = ('[' * 8100 + ']' * 8100) if damage == 'nested' else json.dumps(value)
+    path = tmp_path / resources.FILENAME
+    path.write_text(body)
+    evidence = resources.read_resources(tmp_path)
+    assert evidence['disk']['state'] == 'unavailable'
+    snapshot = replace(status_snapshot(), resources=evidence)
+    for verbose in (False, True):
+        render_status(snapshot, verbose=verbose)
+        assert 'unavailable' in capsys.readouterr().out
+    assert path.read_text() == body
+
+
+def test_external_index_census_includes_sidecars_shared_payloads_and_quarantine(tmp_path, monkeypatch):
+    index = tmp_path / 'external' / 'custom.db'
+    index.parent.mkdir()
+    names = ('custom.db', 'custom.db-wal', 'custom.db-shm', 'custom.db.gen-0001',
+             'custom.db.gen-0001-wal', 'custom.db.gen-0001-shm',
+             'custom.db.gen-0002.quarantined-1234', 'custom.db.gen-0002.quarantined-1234-wal',
+             'custom.db.objects-' + 'a' * 32 + '.enc',
+             'custom.db.objects-' + 'a' * 32 + '.enc-wal')
+    for name in names:
+        (index.parent / name).write_bytes(b'x' * 10)
+    roots = index.parent / ('custom.db.objects-' + 'a' * 32 + '.enc.roots')
+    roots.mkdir()
+    (roots / 'reader').write_bytes(b'abc')
+    (index.parent / 'unrelated').write_bytes(b'x' * 500)
+    result = resources.measure_disk((), index_base=index)
+    assert result['state'] == 'available' and result['unique_file_bytes'] == 103
+    assert result['categories'] == {'Indexes': 103}
+    (index.parent / 'custom.db.unknown').write_bytes(b'x' * 100)
+    result = resources.measure_disk((), index_base=index)
+    assert result['state'] == 'partial' and result['unique_file_bytes'] == 103
+    monkeypatch.setattr(resources, '_MAX_ENTRIES', 2)
+    assert 'measurement budget exhausted' in resources.measure_disk((), index_base=index)['issues']
+
+
+def test_current_process_memory_and_recycled_pid_are_distinct():
+    assert resources.process_memory(os.getpid(), time.time()) > 0
+    assert resources.process_memory(os.getpid(), 1) is None
+    assert resources.process_memory(None, None) is None
+
+
+def test_scheduler_publishes_one_small_observation_without_touching_source_files(tmp_path, monkeypatch):
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_MODELS_HOME', str(tmp_path / 'models'))
+    monkeypatch.setattr('daecore.daemon.runtime.inspect_seed_launcher', lambda: SimpleNamespace(seed_venv=None))
+    monkeypatch.setattr('daecore.inference.profile.probe_hardware', lambda: None)
+    monkeypatch.setattr('daecore.inference.system.system_details', lambda _: ('System: fixture',))
+    before = tmp_path / 'preserve'
+    before.write_bytes(b'original')
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'], initiator=Initiator.SCHEDULER):
+        resources.refresh_resources(SimpleNamespace(index_path=tmp_path / 'index.db'))
+    result = resources.read_resources(tmp_path)
+    assert result['hardware'] == ['System: fixture']
+    assert result['disk']['state'] == 'available'
+    assert result['disk']['unique_file_bytes'] >= len(b'original')
+    assert before.read_bytes() == b'original'
+
+
+@pytest.mark.parametrize('absolute', [False, True])
+def test_resource_refresh_normalizes_external_index_paths(tmp_path, monkeypatch, absolute):
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    monkeypatch.chdir(tmp_path)
+    owner_home = tmp_path / 'home'
+    owner_home.mkdir()
+    external = tmp_path / 'external'
+    external.mkdir()
+    (external / 'custom.db').write_bytes(b'x' * 123)
+    monkeypatch.setenv('DAECORE_HOME', str(owner_home))
+    monkeypatch.setenv('DAECORE_MODELS_HOME', str(owner_home / 'models'))
+    monkeypatch.setattr('daecore.daemon.runtime.inspect_seed_launcher', lambda: SimpleNamespace(seed_venv=None))
+    monkeypatch.setattr('daecore.inference.profile.probe_hardware', lambda: None)
+    monkeypatch.setattr('daecore.inference.system.system_details', lambda _: ())
+    index = owner_home / '..' / 'external' / 'custom.db'
+    if not absolute:
+        index = index.relative_to(tmp_path)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'], initiator=Initiator.SCHEDULER):
+        resources.refresh_resources(SimpleNamespace(index_path=index))
+    result = resources.read_resources(owner_home)
+    assert result['disk']['state'] == 'available'
+    assert result['disk']['categories']['Indexes'] == 123
+
+
+def test_resource_work_starts_off_the_readiness_thread_and_retries_failure(tmp_path, monkeypatch):
+    import threading
+
+    from daecore.daemon.services import start_scheduler
+    from daecore.operations.context import current_operation_context
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
+    monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
+    entered, release, stop = threading.Event(), threading.Event(), threading.Event()
+    threads = []
+    create_thread = threading.Thread
+    observations = []
+
+    def thread(*args, **kwargs):
+        result = create_thread(*args, **kwargs)
+        threads.append(result)
+        return result
+
+    def measure(_config):
+        context = current_operation_context()
+        observations.append((threading.get_ident(), context.descriptor.operation_type))
+        entered.set()
+        assert release.wait(5)
+        raise OSError('measurement unavailable')
+
+    monkeypatch.setattr(threading, 'Thread', thread)
+    monkeypatch.setattr(resources, 'refresh_resources', measure)
+    scheduler = start_scheduler(config=SimpleNamespace(), stop_event=stop)
+    try:
+        assert entered.wait(5)
+        assert observations == [(threads[0].ident, BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'])]
+        assert threads[0].ident != threading.get_ident()
+    finally:
+        stop.set()
+        release.set()
+        threads[0].join(5)
+    assert not threads[0].is_alive()
+    # The existing scheduler shortens a failed hourly observation to five minutes.
+    assert 290 < scheduler.last_run('resource_observation') + resources.REFRESH_SECONDS - time.time() <= 300
+
+
+def test_scheduler_retries_failed_state_publication_without_restart(tmp_path, monkeypatch):
+    import threading
+
+    from daecore.daemon.scheduler import Scheduler
+    from daecore.daemon.services import start_scheduler
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
+    monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
+    original = Scheduler._write_state
+    writes = []
+    observed, stop = threading.Event(), threading.Event()
+    create_thread, threads = threading.Thread, []
+
+    def thread(*args, **kwargs):
+        result = create_thread(*args, **kwargs)
+        threads.append(result)
+        return result
+
+    def publish(self, *args, **kwargs):
+        writes.append(1)
+        if len(writes) == 1:
+            raise OSError('transient publication failure')
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Scheduler, '_write_state', publish)
+    monkeypatch.setattr(threading, 'Thread', thread)
+    monkeypatch.setattr(resources, 'refresh_resources', lambda _: observed.set())
+    scheduler = start_scheduler(config=SimpleNamespace(), stop_event=stop, wake_sec=1)
+    try:
+        assert observed.wait(5)
+    finally:
+        stop.set()
+        threads[0].join(5)
+    assert not threads[0].is_alive()
+    assert len(writes) >= 2
+    assert scheduler.last_run('resource_observation') is not None

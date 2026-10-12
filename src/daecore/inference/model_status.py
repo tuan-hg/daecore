@@ -7,8 +7,7 @@ what the assurance inventory provider and Doctor's model checks consume. The
 bounded summary (:func:`serving_summary`) answers the one-shot ``status``
 question — ready, degraded, or unavailable — from sentinel and persisted
 verification stamps alone: it never hashes an artifact, loads a session,
-downloads, or starts the daemon. ``reports stats`` deliberately uses its
-cheaper serving-identity view and does not hash every bundle either.
+downloads, or starts the daemon.
 
 Everything here is offline and mutation-free. Every role is release-managed
 and verifies against its exact registered artifact manifest; there is no
@@ -16,7 +15,7 @@ custom-directory or ambient fastembed-cache posture.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from daecore.inference.model.assets import (
     BundleStatus,
@@ -265,6 +264,7 @@ class RoleServingState:
 
     role: str
     state: str
+    model_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,7 +372,10 @@ def serving_summary(config=None) -> ServingSummary:
     embedder = _quick_role_state("embedder", _embed_bundle)
     reranker = _quick_reranker_state(reranker_model)
     classifier = _quick_role_state("classifier", _classifier_bundle)
-    roles = (embedder, reranker, classifier)
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
+
+    roles = (replace(embedder, model_id=embedder_model), replace(reranker, model_id=reranker_model),
+             replace(classifier, model_id=CLASSIFIER_BUNDLE.hf_repo))
 
     servable = ("ready", "unverified", "not-applicable")
     if embedder.state in ("missing", "staging", "unknown"):

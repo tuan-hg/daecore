@@ -183,6 +183,7 @@ _NEVER_TOUCH_NAMES = frozenset({
     'spawn.lock',
     'config.toml',
     'scheduler_state.json',
+    'resource-usage.json',
     # This module's own audit trail -- append-only, never rotated.
     'prune_audit.jsonl',
 })
@@ -193,6 +194,7 @@ _NEVER_TOUCH_PREFIXES = (
     'reindex_events.jsonl',
     'daemon_events.jsonl',
     'mcp_events.jsonl',
+    'tool-usage.sqlite3',
     'index.db',
 )
 

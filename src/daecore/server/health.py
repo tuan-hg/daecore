@@ -228,11 +228,12 @@ def accelerator_info_cached() -> dict | None:
             from daecore.inference.accelerator import (
                 detect_accelerator_status as _detect_accel,
             )
-            provs = list(_detect_accel().accelerated_providers)
+            detected = _detect_accel()
+            provs = list(detected.accelerated_providers)
             label = (
                 ', '.join(_ACCEL_LABELS.get(p, p) for p in provs) if provs else 'CPU'
             )
-            _ACCEL_INFO_CACHE = {'providers': provs, 'label': label}
+            _ACCEL_INFO_CACHE = {'providers': provs, 'label': label, 'device': detected.gpu_hardware_detail}
         except Exception as exc:  # noqa: BLE001 - health reports no accelerator rather than failing
             # Cached for the process lifetime, so say once why it is missing.
             stderr_note(f'daecore: accelerator detection failed ({type(exc).__name__}: {exc})')

@@ -30,6 +30,7 @@ def test_artifact_janitor_failure_does_not_suppress_model_collection(
         lambda: called.append(True) or CacheCollectionReport(),
     )
     stop = threading.Event()
+    stop.set()  # This test exercises the synchronous cleanup/release pass.
 
     import daecore.daemon.services as daemon_services
 
@@ -60,6 +61,7 @@ def test_model_collection_failure_does_not_suppress_artifact_janitor(
         lambda: (_ for _ in ()).throw(RuntimeError('model cleanup failed')),
     )
     stop = threading.Event()
+    stop.set()  # This test exercises the synchronous cleanup/release pass.
 
     import daecore.daemon.services as daemon_services
 
@@ -90,6 +92,7 @@ def test_returned_cleanup_errors_receive_the_same_short_retry(monkeypatch, tmp_p
         lambda: CacheCollectionReport(errors=('disk full',) if owner == 'model' else ()),
     )
     stop = threading.Event()
+    stop.set()  # This test exercises the synchronous cleanup/release pass.
     scheduler = daemon_services.start_scheduler(config=_config(), stop_event=stop, wake_sec=9999)
     stop.set()
     until_retry = scheduler.last_run('artifact_prune') + 86400 - time.time()

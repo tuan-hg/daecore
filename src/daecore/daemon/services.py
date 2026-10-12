@@ -26,8 +26,8 @@ def start_scheduler(
 ):
     """Start daemon background task scheduling.
 
-    Registers passive release awareness plus bounded artifact hygiene; starts
-    the loop thread when at least one task is registered.
+    Registers passive release awareness, bounded artifact hygiene and hourly
+    resource observations on one worker.
 
     Tasks:
       ``release_notice_refresh``  — stable-release/source-revision awareness;
@@ -35,6 +35,7 @@ def start_scheduler(
                                     after starting its worker thread.
       ``artifact_prune``          — daily bounded cleanup of ordinary recovery
                                     artifacts and managed-model cache data.
+      ``resource_observation``    — dated hardware and disk evidence for status.
 
     The maintenance tasks resolve their ``MemoryStore`` lazily at each fire
     rather than constructing one at registration time, mirroring the pattern
@@ -67,10 +68,6 @@ def start_scheduler(
         getattr(_maint, 'artifact_prune_enabled', True)
         and not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED')
     )
-
-    # Nothing to do — return None, no thread started.
-    if not (_release_checks_enabled or _prune_enabled):
-        return None
 
     _log = _logging.getLogger(__name__)
     scheduler = Scheduler(default_state_path())
@@ -185,18 +182,28 @@ def start_scheduler(
 
     _replay_scheduler_if_due(scheduler)
 
+    # Register after the synchronous startup pass: resource walks belong on
+    # this existing worker, never on the daemon's readiness path.
+    from daecore.status.resources import REFRESH_SECONDS, refresh_resources
+
+    scheduler.register('resource_observation', REFRESH_SECONDS,
+                       _admitted_task('daemon-scheduler', lambda: refresh_resources(config)))
+
     _loop_cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
 
     def _loop():
         while True:
             if stop_event is not None and stop_event.is_set():
                 return
+            try:
+                _replay_scheduler_if_due(scheduler)
+            except Exception as exc:  # noqa: BLE001 - retry reservation/publication failures on the next cadence
+                _log.error('daecore scheduler: %s: %s', type(exc).__name__, exc)
             if stop_event is not None:
                 if stop_event.wait(_loop_cadence):
                     return
             else:
                 _time.sleep(_loop_cadence)
-            _replay_scheduler_if_due(scheduler)
 
     t = _threading.Thread(target=_loop, name='daecore-scheduler', daemon=True)
     t.start()

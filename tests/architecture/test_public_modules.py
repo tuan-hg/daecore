@@ -59,7 +59,7 @@ from tests.architecture import _census
 
 # Package -> the modules code outside it may import.
 PUBLIC_MODULES = {
-    'daecore.status': frozenset({'daecore.status', 'daecore.status.snapshot', 'daecore.status.sources', 'daecore.status.watch'}),
+    'daecore.status': frozenset({'daecore.status', 'daecore.status.snapshot', 'daecore.status.sources', 'daecore.status.watch', 'daecore.status.resources'}),
     'daecore.config': frozenset({'daecore.config'}),
     'daecore.daemon': frozenset({
         'daecore.daemon',
@@ -139,6 +139,7 @@ PUBLIC_MODULES = {
         'daecore.inference.sessions',
         'daecore.inference.sessions.accelerator_worker',
         'daecore.inference.sessions.locked_session',
+        'daecore.inference.system',
     }),
     'daecore.inference.profile': frozenset({'daecore.inference.profile'}),
     'daecore.memory': frozenset({

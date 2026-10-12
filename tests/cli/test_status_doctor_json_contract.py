@@ -25,7 +25,7 @@ def _status_args(**overrides):
     return Namespace(**values)
 
 
-def test_status_json_is_one_schema_nine_snapshot() -> None:
+def test_status_json_is_one_schema_ten_snapshot() -> None:
     snapshot = status_snapshot()
     with mock.patch(
         'daecore.cli.commands.status.build_status_snapshot',
@@ -37,7 +37,7 @@ def test_status_json_is_one_schema_nine_snapshot() -> None:
     expected = json.loads(json.dumps(snapshot.as_dict()))
     assert payload == {
         **expected,
-        "schema_version": 9,
+        "schema_version": 10,
         "ok": True,
     }
     assert payload['live_updates'] == {}
@@ -46,7 +46,7 @@ def test_status_json_is_one_schema_nine_snapshot() -> None:
         'schema_version', 'ok', 'daemon', 'runtime', 'sync', 'workspace',
         'workspaces', 'index', 'models', 'background_tasks', 'maintenance',
         'current_operation', 'degradation', 'daecore_home', 'memory_store_present',
-        'inventory', 'observed_at', 'operations', 'live_updates',
+        'inventory', 'observed_at', 'operations', 'live_updates', 'version', 'resources', 'tool_usage',
     }
     assert payload['workspaces'] == []
 
@@ -62,7 +62,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 9,
+        "schema_version": 10,
     }
 
 

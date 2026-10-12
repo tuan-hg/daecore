@@ -34,6 +34,7 @@ def test_accelerator_probe_runs_once_under_contention(monkeypatch):
 
     class _Status:
         accelerated_providers = ('WebGpuExecutionProvider',)
+        gpu_hardware_detail = 'AMD Radeon'
 
     def slow_detect():
         calls.append(time.monotonic())
@@ -58,5 +59,5 @@ def test_accelerator_probe_runs_once_under_contention(monkeypatch):
 
     assert len(calls) == 1, f'probe ran {len(calls)} times; must run once'
     assert results[0] == results[1] == {
-        'providers': ['WebGpuExecutionProvider'], 'label': 'Vulkan',
+        'providers': ['WebGpuExecutionProvider'], 'label': 'Vulkan', 'device': 'AMD Radeon',
     }

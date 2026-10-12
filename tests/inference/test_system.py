@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.setup.bootstrap import system
+from daecore.inference import system
 
 
 @pytest.mark.parametrize('response,expected', [('16384', '16 GiB'), ('unavailable', 'memory unavailable')])

@@ -40,17 +40,107 @@ def _operation_name(value):
                 (value or 'unknown operation').removeprefix('daecore.internal.').replace('.', ' '))
 
 
+def _disk_label(disk, stream):
+    if disk.get('state') not in {'available', 'partial'}:
+        return 'not yet measured' if 'Not yet' in disk.get('detail', '') else 'unavailable'
+    from daecore.status.resources import REFRESH_SECONDS
+    from daecore.time_utils import parse_time, utc_now
+
+    age = max(0, int((utc_now() - parse_time(disk['observed_at'])).total_seconds()))
+    label = term.format_transfer_bytes(disk['unique_file_bytes']) + ' stored'
+    if disk['state'] == 'partial':
+        label = 'at least ' + label + ' (incomplete)'
+    age_label = f'{age // 3600}h' if age >= 3600 else f'{age // 60}m' if age >= 60 else f'{age}s'
+    return f'{label} {term.glyph("·", stream)} measured {age_label} ago' + (' (stale)' if age > 2 * REFRESH_SECONDS else '')
+
+
+def _usage_label(usage, stream):
+    if usage.get('state') != 'available':
+        return 'not yet recorded' if usage.get('state') == 'not_started' else 'unavailable'
+    recent = usage['recent']
+    return (f"{recent['calls']:,} calls {term.glyph('·', stream)} {recent['tools']} tools in 24h"
+            + (' (partial coverage)' if not recent['complete_window'] else ' (recorded)'))
+
+
+def _render_resource_details(snapshot, stream):
+    from datetime import UTC, datetime
+
+    daemon = snapshot.daemon
+    dot = term.glyph('·', stream)
+    hardware = [(row.partition(': ')[0], row.partition(': ')[2].replace('·', dot))
+                for row in snapshot.resources.get('hardware', ())]
+    # Available system RAM was a setup-time fact; only installed capacity is
+    # stable enough to repeat from the hourly hardware observation.
+    hardware = [(name, detail.split(f' {dot} ')[0] if name == 'Memory' else detail) for name, detail in hardware]
+    if not hardware:
+        hardware.append(('hardware', 'not yet measured'))
+    hardware.extend([
+        ('daemon uptime', f'{int(daemon.uptime_sec) // 60:,} min' if daemon.uptime_sec is not None else 'unavailable'),
+        ('daemon RAM', term.format_transfer_bytes(daemon.rss_bytes) + ' RSS' if daemon.rss_bytes is not None else 'unavailable'),
+    ])
+    term.panel('Resources', hardware, stream=stream)
+    disk = snapshot.resources.get('disk', {})
+    if disk.get('categories'):
+        term.panel('Disk use', [(name, term.format_transfer_bytes(size)) for name, size in disk['categories'].items()], stream=stream)
+        term.step('info', 'Shared files counted once', detail='Unique file bytes; allocated and reclaimable space are not measured.', stream=stream)
+        for root in disk['roots']:
+            term.step('info', root, stream=stream)
+    if disk.get('detail') or disk.get('issues'):
+        term.step('warn', 'Disk measurement incomplete', detail=disk.get('detail') or '; '.join(disk['issues']), stream=stream)
+    usage = snapshot.tool_usage
+    if usage.get('state') != 'available':
+        term.step('info', 'Tool use unavailable', detail=usage.get('detail'), stream=stream)
+        return
+    lifetime = usage['all_time']
+    since = datetime.fromtimestamp(usage['started_at'], UTC).astimezone().strftime('%d %b %Y, %H:%M %Z')
+    term.panel(f'MCP tool use {dot} all time', [('recorded', f"{lifetime['calls']:,} calls since {since}"),
+        *[(row['name'], f"{row['calls']:,} calls {dot} {row['duration_ms'] / row['calls']:,.1f} ms average")
+          for row in lifetime['by_tool']]], stream=stream)
+    term.panel('Outcomes', [(row['name'], f"{row['calls']:,}") for row in lifetime['by_outcome']], stream=stream)
+    term.panel('Agent apps', [(row['name'], f"{row['calls']:,} calls") for row in lifetime['by_agent']], stream=stream)
+    term.step('info', usage['coverage'], detail='Processing time excludes network delivery.', stream=stream)
+
+
 def render_status(snapshot, *, verbose=False, stream=None):
     stream = stream or sys.stdout
     dot = term.glyph('·', stream)
     daemon = snapshot.daemon
-    term.header('Daecore status', snapshot.daecore_home if verbose else None, stream=stream)
+    term.header('Daecore' + (f' {dot} {snapshot.version}' if snapshot.version else ' status'),
+                snapshot.daecore_home if verbose else None, stream=stream)
+    profile = daemon.execution_profile or {}
+    mode = profile.get('mode')
+    compute = mode.upper() if mode else 'unavailable'
+    if mode in {'cuda', 'vulkan'} and daemon.device:
+        import re
+
+        device = re.sub(r'^GPU \d+: ', '', daemon.device).partition(' (UUID:')[0]
+        compute = f'{device} {dot} {compute}'
     term.panel('Installation', [
         ('daemon', f'{daemon.state} {dot} recall {_recall_state(daemon)}' if daemon.state == 'running' else daemon.state),
         ('runtime', f'{snapshot.runtime.state} {dot} update required' if snapshot.runtime.repair_needed else snapshot.runtime.state),
         ('automatic sync', 'unavailable' if snapshot.sync.error else 'on' if snapshot.sync.automatic else 'off'),
         ('scope', snapshot.workspace.user_sentinel_state.replace('_', ' ')),
+        ('compute', compute),
+        ('disk use', _disk_label(snapshot.resources.get('disk', {}), stream)),
+        ('MCP tool use', _usage_label(snapshot.tool_usage, stream)),
     ], stream=stream)
+    if snapshot.models:
+        labels = {'embedder': 'Embedding', 'reranker': 'Reranking', 'classifier': 'Classification'}
+        placements = {'embedder': ('corpus_embedding', 'query_embedding'), 'reranker': ('reranking',),
+                      'classifier': ('bulk_classification', 'write_classification')}
+        rows = []
+        for model in snapshot.models.roles:
+            label = labels[model['role']]
+            state = 'disabled for this profile' if model['state'] == 'not-applicable' else model['state']
+            detail = f"{model.get('model_id') or 'identity unavailable'} {dot} {state}"
+            if verbose:
+                devices = []
+                for role in placements[model['role']]:
+                    placement = (profile.get('roles') or {}).get(role, {})
+                    devices.append(f"{role.replace('_', ' ')}: {placement.get('provider') or 'unavailable'}")
+                detail += f" {dot} profile placement: " + '; '.join(devices)
+            rows.append((label, detail))
+        term.panel('Local models', rows, stream=stream)
     memory = snapshot.inventory.get('memory', {})
     counts = memory.get('data')
     if counts is not None:
@@ -99,6 +189,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
     if rows:
         term.panel('Workspaces', rows, stream=stream)
     if verbose:
+        _render_resource_details(snapshot, stream)
         term.panel('Serving', [
             ('bind', f'{daemon.host}:{daemon.port}' if daemon.host and daemon.port else 'unavailable'),
             ('accelerator', daemon.accelerator or 'unknown'),
