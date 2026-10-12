@@ -132,21 +132,6 @@ def _checkpoint_engine(config) -> CanonicalCheckpointEngine:
     return CanonicalCheckpointEngine(checkpoint_home, master_key)
 
 
-def _component_step(label: str, included: bool) -> None:
-    """One ``✓/‒ component  yes|no`` line per checkpoint component.
-
-    The ``component=yes`` token is preserved as the detail so a captured
-    transcript stays grep-able for the same substrings the styled line shows.
-    """
-    term.step(
-        'ok' if included else 'skip',
-        label,
-        detail=f'{label}={"yes" if included else "no"}',
-        persistent=True,
-        stream=sys.stdout,
-    )
-
-
 # --- backup ------------------------------------------------------------------
 
 
@@ -218,21 +203,20 @@ def cmd_backup(args) -> int:
             return exit_codes.FAILED
 
         flow.stage('verify', 'Verifying checkpoint', detail=str(outcome.destination))
-        _component_step(
-            'canonical state', outcome.meta_included or outcome.project_count > 0,
-        )
+        has_state = outcome.meta_included or outcome.project_count > 0
+        term.step('ok' if has_state else 'skip', 'Memory and settings',
+                  detail='included' if has_state else 'none to include', persistent=True, stream=sys.stdout)
         term.step(
             'info',
-            'checkpoint contents',
+            'Backup contents',
             detail=(
-                f'stores={outcome.project_count}, records={outcome.record_count}, '
-                f'key_envelopes={outcome.key_envelope_count}'
+                f'{outcome.record_count:,} memory record{"" if outcome.record_count == 1 else "s"}; '
+                'rebuildable indexes excluded'
             ),
             persistent=True,
             stream=sys.stdout,
         )
-        _component_step('derived index', False)
-        flow.finish('complete', detail=outcome.detail)
+        flow.finish('complete', title='Backup saved', detail=str(outcome.destination))
         return exit_codes.OK
 
 
@@ -430,10 +414,11 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
             return exit_codes.FAILED
 
         flow.stage('verify', 'Verifying restored state', detail=str(outcome.checkpoint))
-        _component_step(
-            'canonical state', outcome.meta_restored or outcome.project_count > 0,
-        )
-        _component_step('derived index', outcome.index_rebuilt)
+        has_state = outcome.meta_restored or outcome.project_count > 0
+        term.step('ok' if has_state else 'skip', 'Memory and settings',
+                  detail='restored' if has_state else 'none to restore', persistent=True, stream=sys.stdout)
+        term.step('ok' if outcome.index_rebuilt else 'skip', 'Search index',
+                  detail='rebuilt' if outcome.index_rebuilt else 'not rebuilt', persistent=True, stream=sys.stdout)
         term.step(
             'info',
             'index contents',
@@ -452,5 +437,5 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
                 persistent=True,
                 stream=sys.stdout,
             )
-        flow.finish('complete', detail=outcome.detail)
+        flow.finish('complete', title='Memory restored', detail=outcome.detail)
         return exit_codes.OK

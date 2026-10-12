@@ -149,7 +149,6 @@ def test_relocate_json_payload_is_pipe_clean(monkeypatch, tmp_path, capsys):
     assert rc == exit_codes.OK
     assert json.loads(captured.out) == payload
     assert "[" not in captured.out
-    assert "lifecycle:" not in captured.out
     assert captured.err == ""
 
 

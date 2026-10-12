@@ -600,6 +600,8 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     if 'doctor' in selected_steps:
         nodes += ('doctor',)
     dependencies = _freeze_install_dependencies(nodes)
+    from daecore.setup.record import record_path
+
     plan = InstallPlan(
         options=resolved_opts,
         fs=fs_plan,
@@ -612,6 +614,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         refresh=refresh_plan,
         nodes=nodes,
         dependencies=dependencies,
+        existing_setup=record_path().is_file() and orphan_manifest is None,
     )
     return plan
 

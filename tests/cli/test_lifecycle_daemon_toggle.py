@@ -116,7 +116,7 @@ def test_disable_user_noop_daemon_reconciliation_failure_fails_command(
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
-    assert "lifecycle:" not in rendered
+    assert "  Disable Daecore\n" not in rendered
     assert "daemon shutdown failed" in rendered
     assert "reconciliation" not in rendered
     assert "daemon remained reachable" in rendered

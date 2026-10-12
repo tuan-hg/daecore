@@ -253,6 +253,8 @@ class InstallPlan:
     refresh: RefreshInstallPlan | None
     nodes: tuple[str, ...]
     dependencies: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # Pre-apply host ownership evidence guides onboarding copy, not readiness.
+    existing_setup: bool = False
 
     def close(self) -> None:
         """Release source copies after cancellation, failure, or consumption."""

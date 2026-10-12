@@ -458,7 +458,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertIn('daecore update', visible)
         self.assertIn('Approval — --yes', visible)
         self.assertIn('runtime restart deferred', visible)
-        self.assertIn('Success! — runtime current', visible)
+        self.assertIn('Complete — runtime current', visible)
         self.assertNotIn('Resolve update plan', visible)
         self.assertNotIn('Acquire update lock', visible)
         self.assertNotIn('Installing runtime', visible)
@@ -498,9 +498,9 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertEqual(
             s.getvalue().splitlines(),
             [
-                '  lifecycle: daecore update',
+                '  daecore update',
                 '  approval: Approval -- --yes',
-                '  Success! -- runtime current  [0.0s]',
+                '  Complete -- runtime current  [0.0s]',
             ],
         )
 
@@ -610,7 +610,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertNotIn('Embedding files', rendered)
         self.assertNotIn('Build index', rendered)
         self.assertNotIn('Verify generation', rendered)
-        self.assertEqual(rendered.count('Success!'), 1)
+        self.assertEqual(rendered.count('Complete'), 1)
 
     def test_nested_progress_failure_persists(self):
         s = Plain()
@@ -640,7 +640,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
 
         visible = '\n'.join(terminal_screen(s.getvalue()))
         self.assertNotIn('Embedding files', visible)
-        self.assertIn('Success!', visible)
+        self.assertIn('Complete', visible)
 
     def test_connected_child_flow_suppresses_routine_captured_rows(self):
         s = Plain()

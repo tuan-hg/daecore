@@ -1207,7 +1207,7 @@ def test_cmd_uninstall_default_confirm_abort_removes_nothing(
         line.strip()
         for line in out.splitlines()
         if line.startswith((
-            '  Success!', '  Needs attention', '  Failed', '  Cancelled',
+            '  Complete', '  Needs attention', '  Failed', '  Cancelled',
         ))
     ]
     assert len(closing) == 1

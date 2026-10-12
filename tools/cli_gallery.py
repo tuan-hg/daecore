@@ -55,6 +55,7 @@ def sources():
 
 def status():
     from daecore.cli.commands.status import render_status
+    from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
     from tests._helpers.status import status_snapshot
 
     snapshot = status_snapshot()
@@ -66,7 +67,12 @@ def status():
     memory['imported']['usable'] = 266
     memory['imported']['retained'] = 266
     memory['usable'] = 1248
-    render_status(replace(snapshot, models=replace(snapshot.models, posture='ready', roles=()),
+    roles = tuple({'role': role, 'model_id': model_id, 'state': 'ready'} for role, model_id in (
+        ('embedder', EMBEDDER_MODEL_ID), ('reranker', RERANKER_MODEL_ID),
+        ('classifier', 'Daecore/gliclass-knowledge-classifier-v2')))
+    render_status(replace(snapshot, version='0.2.0',
+                          daemon=replace(snapshot.daemon, execution_profile={'mode': 'cuda'}, device='NVIDIA GeForce RTX 4080'),
+                          models=replace(snapshot.models, posture='ready', roles=roles),
                           live_updates={'corpus': {'state': 'active', 'queue_depth': 2, 'inflight': 1}}))
 
 
@@ -113,15 +119,50 @@ def lifecycle():
         flow.stage('resolved', 'Workspace resolved', detail='Atlas')
         flow.stage('approval', 'Approve workspace intake')
         flow.approval_granted(detail='Fixture approval; no files are changed')
-        flow.stage('apply', 'Indexing files')
-        flow.finish('complete', detail='986 file chunks indexed')
+        flow.stage('apply', 'Indexing files', settled='Workspace files indexed')
+        flow.finish('complete', title='Workspace ready', detail='986 file chunks indexed')
+
+
+def update():
+    from daecore.cli.commands.update import _update_receipt
+
+    for disabled in (False, True):
+        with term.lifecycle('Update Daecore', stream=sys.stdout) as flow:
+            flow.stage('preflight', 'Preparing', settled='Update prepared')
+            flow.stage('apply', 'Applying', settled='Update applied')
+            flow.stage('verify', 'Verifying', settled='Installation verified')
+            _update_receipt('0.2.0', '0.2.0', '2m 40s', host_rc=0, restarted=not disabled,
+                            ok=True, flow=flow, source_refresh=True, remains_disabled=disabled)
+            flow.finish('complete', title='Updated')
+        term.brand_banner(version='')
+
+
+def recovery():
+    with term.lifecycle('Update Daecore', stream=sys.stdout) as flow:
+        flow.stage('preflight', 'Preparing', settled='Update prepared')
+        flow.stage('apply', 'Applying', settled='Update applied')
+        term.step('warn', 'Candidate could not start', detail='The previous runtime was restored.', persistent=True)
+        flow.finish('failed', title='Update failed; previous version restored', detail='Service verified')
+
+
+def setup():
+    from daecore.setup.bootstrap.receipt import render_completion
+    from daecore.setup.bootstrap.types import InstallReadiness, InstallResult, StepResult
+
+    result = InstallResult(0, steps=(StepResult('doctor', 'ok'),),
+                           readiness=InstallReadiness('memory-ready', True, 0, 'Memory tools verified'))
+    for existing in (False, True):
+        plan = SimpleNamespace(existing_setup=existing, accelerator=SimpleNamespace(label='CUDA profile'),
+                               native_memory=SimpleNamespace(selected=()), setup_hosts=('example',), refresh=None)
+        render_completion(plan, result)
 
 
 SCREENS = {'front': render_front_door,
            'help': lambda: build_parser().print_help(), 'search': search,
            'sources': sources, 'status': status, 'doctor': doctor,
            'preview': preview, 'errors': errors, 'prompts': prompts,
-           'lifecycle': lifecycle, 'brand': term.brand_banner}
+           'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'setup': setup,
+           'brand': term.brand_banner}
 
 
 def main():

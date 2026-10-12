@@ -27,12 +27,13 @@ from daecore.setup.merge.types import MergeAction  # noqa: E402
 
 
 def main():
-    term.header('Preview only · sample data · no installation changes')
+    dot = term.glyph('·')
+    term.header(f'Preview only {dot} sample data {dot} no installation changes')
     profile = Row(hardware=None, label='CUDA', selection_reason='Supported NVIDIA device',
                   notice='The matching runtime and models will be verified.')
     samples = [Row(kind='codex', consent_key='codex-sample', files=('notes.md',), path='Example/Codex/memories', readable=True),
                Row(kind='claude-code', consent_key='claude-sample', files=('project.md',), path='Example/Claude/project-memory', readable=True)]
-    plan = Row(accelerator=profile, setup_hosts=('codex',), native_memory=Row(selected=samples, error=None),
+    plan = Row(existing_setup=False, accelerator=profile, setup_hosts=('codex',), native_memory=Row(selected=samples, error=None),
                runtime_config=Row(config=Row(embedder_model='Gemma embeddings', reranker_model='Ettin reranking')),
                setup=Row(advisories=('Preview only: these sample changes will not be applied.',), host_plans=[],
                          relay=Row(needs_write=True, destination='Example/Daecore/relay/mcp_relay.py')),
@@ -61,13 +62,13 @@ def main():
                 wizard.step(name)
                 time.sleep(.6)
                 wizard.step(name, StepResult(name, 'ok'))
-    term.header('Sample completion · no installation was performed')
+    term.header(f'Sample completion {dot} no installation was performed')
     render_completion(plan, result)
 
 
 if __name__ == '__main__':
     try:
-        with patch('daecore.setup.bootstrap.system.system_details', return_value=(
+        with patch('daecore.inference.system.system_details', return_value=(
             'Preview: example device specifications', 'System: Windows · x64',
             'Processor: Example 12-core CPU', 'Memory: 32 GiB installed',
             'GPU: NVIDIA GeForce RTX 4080 · 16 GiB dedicated memory',

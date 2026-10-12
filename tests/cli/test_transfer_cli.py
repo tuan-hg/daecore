@@ -218,10 +218,9 @@ def test_json_renders_the_typed_outcome_on_stdout_only(monkeypatch, capsys) -> N
 
 
 def test_second_hop_does_not_report_historical_conversions_as_new(capsys) -> None:
-    from daecore import exit_codes
+    from daecore import exit_codes, term
     from daecore.cli.commands.memory import transfer as transfer_commands
 
-    completed: list[tuple[str, str]] = []
     outcome = TransferOutcome(
         ok=True,
         role='destination',
@@ -240,25 +239,19 @@ def test_second_hop_does_not_report_historical_conversions_as_new(capsys) -> Non
         },
     )
 
-    rc = transfer_commands._finish(
-        outcome,
-        as_json=False,
-        flow=SimpleNamespace(
-            finish=lambda status, *, detail: completed.append((status, detail)),
-        ),
-    )
+    with term.lifecycle('Transfer') as flow:
+        rc = transfer_commands._finish(outcome, as_json=False, flow=flow)
 
     captured = capsys.readouterr()
     assert rc == exit_codes.OK
     assert 'native memory converted' not in captured.err
-    assert completed == [('complete', outcome.detail)]
+    assert 'Memories received' in captured.out and '3 memory records' in captured.out
 
 
 def test_source_completion_does_not_claim_its_own_memory_was_converted(capsys) -> None:
-    from daecore import exit_codes
+    from daecore import exit_codes, term
     from daecore.cli.commands.memory import transfer as transfer_commands
 
-    completed: list[tuple[str, str]] = []
     outcome = TransferOutcome(
         ok=True,
         role='source',
@@ -277,19 +270,14 @@ def test_source_completion_does_not_claim_its_own_memory_was_converted(capsys) -
         },
     )
 
-    rc = transfer_commands._finish(
-        outcome,
-        as_json=False,
-        flow=SimpleNamespace(
-            finish=lambda status, *, detail: completed.append((status, detail)),
-        ),
-    )
+    with term.lifecycle('Transfer') as flow:
+        rc = transfer_commands._finish(outcome, as_json=False, flow=flow)
 
     captured = capsys.readouterr()
     assert rc == exit_codes.OK
     assert 'native memory converted' not in captured.err
     assert 'ordinary owned memory here' not in captured.err
-    assert completed == [('complete', outcome.detail)]
+    assert 'Memories sent' in captured.out and '2 memory records' in captured.out
 
 
 def test_a_refused_transfer_exits_failed_and_names_the_repair(monkeypatch, capsys) -> None:

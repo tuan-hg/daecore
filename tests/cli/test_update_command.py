@@ -585,7 +585,7 @@ class CmdUpdateFlowTests:
         assert rc == 0
         assert self._transition_calls == 1
         assert self._marker_writes == 1
-        assert 'Daecore is updated' in output.getvalue()
+        assert 'Updated' in output.getvalue()
         assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
 
     def test_update_renders_adopted_existing_runtime_as_the_settled_action(self):
@@ -594,7 +594,7 @@ class CmdUpdateFlowTests:
             rc, _calls = self._run_full(reused_existing=True)
 
         assert rc == 0
-        assert 'used existing daecore-9.9.9' in output.getvalue()
+        assert 'Prepared runtime reused' in output.getvalue()
 
     def test_failed_transition_names_the_activation_failure_without_a_receipt(self):
         from daecore import exit_codes
@@ -612,7 +612,7 @@ class CmdUpdateFlowTests:
         assert self._marker_writes == 0
         assert calls == []
 
-    def test_failed_restored_transition_writes_no_update_state(self):
+    def test_failed_restored_transition_writes_no_update_state(self, capsys):
         from daecore import exit_codes
 
         rc, calls = self._run_full(status='failed-restored')
@@ -622,6 +622,9 @@ class CmdUpdateFlowTests:
         # named, so no provenance may be recorded and nothing may converge.
         assert self._marker_writes == 0
         assert calls == []
+        rendered = capsys.readouterr().out
+        assert 'Update failed; previous version restored' in rendered
+        assert 'Installation verified' not in rendered
 
     def test_restoration_failure_is_not_rendered_as_an_ordinary_failure(self):
         from daecore import exit_codes
@@ -727,9 +730,10 @@ class CmdUpdateFlowTests:
         rendered = output.getvalue()
         assert rc == 0
         assert rendered.count('D A E C') == 1
-        assert rendered.index('Update Daecore') < rendered.index('Daecore is updated')
-        assert rendered.index('Daecore is updated') < rendered.index('D A E C')
-        assert 'v9.9.9' in rendered[rendered.index('D A E C'):]
+        assert rendered.index('Update Daecore') < rendered.index('Updated')
+        assert rendered.index('Updated') < rendered.index('D A E C')
+        assert rendered.count('9.9.9') == 1
+        assert '9.9.9' not in rendered[rendered.index('D A E C'):]
 
     def test_required_migration_finishes_inside_one_update_verdict(self):
         output = io.StringIO()
@@ -739,10 +743,10 @@ class CmdUpdateFlowTests:
         assert rc == 0
         assert not any('refresh' in c or 'reclassify' in c for c in calls), calls
         rendered = output.getvalue()
-        assert rendered.count('lifecycle: Update Daecore') == 1
-        assert 'lifecycle: daecore reconcile' not in rendered
+        assert rendered.count('  Update Daecore') == 1
+        assert '  daecore reconcile' not in rendered
         assert 'data migration pending' not in rendered
-        assert 'Daecore is updated' in rendered
+        assert 'Updated' in rendered
 
 
 
@@ -770,7 +774,7 @@ class CmdUpdateFlowTests:
         assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
         assert not any(len(c) == 2 and c[1] == 'install' for c in calls), calls
 
-    def test_host_refresh_failure_never_unwinds_the_committed_pair(self):
+    def test_host_refresh_failure_never_unwinds_the_committed_pair(self, capsys):
         # Host wiring can fail after the pair is committed. The update must
         # report failure while still recording the runtime that is now
         # current — a defect after commit is corrected forward, never rolled
@@ -781,6 +785,9 @@ class CmdUpdateFlowTests:
         assert rc != 0
         assert self._marker_writes == 1
         assert self._transition_calls == 1
+        rendered = capsys.readouterr().out
+        assert 'Update applied; completion needs attention' in rendered
+        assert 'Installation verified' not in rendered
 
     # --- Refusals and adoption before any transition starts. ---
 
@@ -867,7 +874,7 @@ class CmdUpdateFlowTests:
         assert len(visible) == 1, visible
         assert 'already up to date (v1.2.3)' in visible[0]
         assert 'D A E C' not in rendered
-        assert 'Checking installed runtime' not in '\n'.join(visible)
+        assert 'Verifying installed runtime' not in '\n'.join(visible)
 
     def _assert_bare_published_same_version(self, out):
         from daecore.daemon import update as au
@@ -921,7 +928,7 @@ class CmdUpdateFlowTests:
             rc = up.cmd_update(self._args())
         assert rc == 0
         assert 'Daecore is already up to date' in out.getvalue()
-        assert 'Success!' not in out.getvalue()
+        assert 'Updated' not in out.getvalue()
         poll.assert_called_once_with()
         update_lock.assert_called_once_with(switching.update_lock_path())
         update_lock.return_value.release.assert_called_once_with()

@@ -21,6 +21,27 @@ def _recall_state(daemon):
     return 'unknown'
 
 
+def _installation_state(snapshot):
+    daemon, scope = snapshot.daemon, snapshot.workspace
+    if scope.user_disabled:
+        return 'Disabled'
+    if scope.user_sentinel_state != 'enabled':
+        return 'Scope unavailable'
+    if snapshot.runtime.repair_needed:
+        return 'Needs attention · runtime repair required'
+    if snapshot.runtime.state in {'draining', 'starting'}:
+        return snapshot.runtime.state.capitalize()
+    if snapshot.runtime.state == 'orphan':
+        return 'Needs attention · runtime ownership unresolved'
+    if daemon.locked:
+        return 'Locked · memory unavailable'
+    if daemon.state == 'running':
+        if snapshot.runtime.state == 'down':
+            return 'Service running · runtime down'
+        return f'Online · recall {_recall_state(daemon)}'
+    return daemon.state.replace('_', ' ').capitalize()
+
+
 def _incomplete(snapshot):
     return set(snapshot.inventory) != {'memory', 'corpus'} or any(
         section['state'] != 'available' for section in snapshot.inventory.values())
@@ -54,11 +75,15 @@ def _disk_label(disk, stream):
     return f'{label} {term.glyph("·", stream)} measured {age_label} ago' + (' (stale)' if age > 2 * REFRESH_SECONDS else '')
 
 
+def _count(value, noun):
+    return f'{value:,} {noun}{"" if value == 1 else "s"}'
+
+
 def _usage_label(usage, stream):
     if usage.get('state') != 'available':
         return 'not yet recorded' if usage.get('state') == 'not_started' else 'unavailable'
     recent = usage['recent']
-    return (f"{recent['calls']:,} calls {term.glyph('·', stream)} {recent['tools']} tools in 24h"
+    return (f"{_count(recent['calls'], 'call')} {term.glyph('·', stream)} {_count(recent['tools'], 'tool')} in 24h"
             + (' (partial coverage)' if not recent['complete_window'] else ' (recorded)'))
 
 
@@ -93,11 +118,11 @@ def _render_resource_details(snapshot, stream):
         return
     lifetime = usage['all_time']
     since = datetime.fromtimestamp(usage['started_at'], UTC).astimezone().strftime('%d %b %Y, %H:%M %Z')
-    term.panel(f'MCP tool use {dot} all time', [('recorded', f"{lifetime['calls']:,} calls since {since}"),
-        *[(row['name'], f"{row['calls']:,} calls {dot} {row['duration_ms'] / row['calls']:,.1f} ms average")
+    term.panel(f'MCP tool use {dot} all time', [('recorded', f"{_count(lifetime['calls'], 'call')} since {since}"),
+        *[(row['name'], f"{_count(row['calls'], 'call')} {dot} {row['duration_ms'] / row['calls']:,.1f} ms average")
           for row in lifetime['by_tool']]], stream=stream)
     term.panel('Outcomes', [(row['name'], f"{row['calls']:,}") for row in lifetime['by_outcome']], stream=stream)
-    term.panel('Agent apps', [(row['name'], f"{row['calls']:,} calls") for row in lifetime['by_agent']], stream=stream)
+    term.panel('Agent apps', [(row['name'], _count(row['calls'], 'call')) for row in lifetime['by_agent']], stream=stream)
     term.step('info', usage['coverage'], detail='Processing time excludes network delivery.', stream=stream)
 
 
@@ -116,10 +141,8 @@ def render_status(snapshot, *, verbose=False, stream=None):
         device = re.sub(r'^GPU \d+: ', '', daemon.device).partition(' (UUID:')[0]
         compute = f'{device} {dot} {compute}'
     term.panel('Installation', [
-        ('daemon', f'{daemon.state} {dot} recall {_recall_state(daemon)}' if daemon.state == 'running' else daemon.state),
-        ('runtime', f'{snapshot.runtime.state} {dot} update required' if snapshot.runtime.repair_needed else snapshot.runtime.state),
+        ('state', _installation_state(snapshot).replace('·', dot)),
         ('automatic sync', 'unavailable' if snapshot.sync.error else 'on' if snapshot.sync.automatic else 'off'),
-        ('scope', snapshot.workspace.user_sentinel_state.replace('_', ' ')),
         ('compute', compute),
         ('disk use', _disk_label(snapshot.resources.get('disk', {}), stream)),
         ('MCP tool use', _usage_label(snapshot.tool_usage, stream)),
@@ -191,6 +214,9 @@ def render_status(snapshot, *, verbose=False, stream=None):
     if verbose:
         _render_resource_details(snapshot, stream)
         term.panel('Serving', [
+            ('daemon', daemon.state),
+            ('runtime', snapshot.runtime.state),
+            ('scope', snapshot.workspace.user_sentinel_state.replace('_', ' ')),
             ('bind', f'{daemon.host}:{daemon.port}' if daemon.host and daemon.port else 'unavailable'),
             ('accelerator', daemon.accelerator or 'unknown'),
             ('models', snapshot.models.posture if snapshot.models else 'unavailable'),

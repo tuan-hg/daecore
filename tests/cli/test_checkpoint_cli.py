@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -108,10 +109,10 @@ def test_cmd_backup_creates_canonical_checkpoint(monkeypatch, tmp_path, capsys):
     assert calls == [backup_dir]
     assert config is not None
     out = capsys.readouterr().out
-    assert f"checkpoint written to {backup_dir}" in out
-    assert "stores=1, records=2, key_envelopes=1" in out
-    assert out.count("lifecycle: Backup") == 1
-    assert out.count("  Success! —") == 1
+    assert str(backup_dir) in out
+    assert "2 memory records; rebuildable indexes excluded" in out
+    assert out.count("  Backup\n") == 1
+    assert out.count("  Backup saved —") == 1
 
 
 def test_backup_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):
@@ -174,17 +175,20 @@ def test_backup_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, c
 # --- restore -----------------------------------------------------------------
 
 
-def test_cmd_restore_replaces_canonical_state_then_rebuilds_derived_index(
+@pytest.mark.parametrize('index_rebuilt', [True, False])
+def test_cmd_restore_replaces_canonical_state_then_reports_the_index(
     monkeypatch,
     tmp_path,
     capsys,
+    index_rebuilt,
 ) -> None:
     checkpoint = tmp_path / "checkpoint"
     calls: list[tuple] = []
 
     def _restore(config_arg, plan_arg):
         calls.append((config_arg, plan_arg.path))
-        return _restore_result(plan_arg.path)
+        return replace(_restore_result(plan_arg.path), index_rebuilt=index_rebuilt,
+                       index_chunk_count=14 if index_rebuilt else 0)
 
     config = _engine_stub(monkeypatch, restore_explicit=_restore)
 
@@ -192,8 +196,8 @@ def test_cmd_restore_replaces_canonical_state_then_rebuilds_derived_index(
 
     assert calls == [(config, checkpoint)]
     output = capsys.readouterr().out
-    assert "canonical state=yes" in output
-    assert "derived index=yes" in output
+    assert "Memory and settings — restored" in output
+    assert f"Search index — {'rebuilt' if index_rebuilt else 'not rebuilt'}" in output
     for line in PLAN_LINES:
         assert line in output
 
@@ -372,4 +376,4 @@ def test_a_meta_only_checkpoint_reports_canonical_state_captured(
 
     assert backup_commands.cmd_backup(_backup_args(tmp_path)) == exit_codes.OK
 
-    assert "canonical state=yes" in capsys.readouterr().out
+    assert "Memory and settings — included" in capsys.readouterr().out

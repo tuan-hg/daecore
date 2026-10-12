@@ -97,15 +97,15 @@ def test_lifecycle_real_handler_tty():
     plain = term._ANSI_RE.sub("", rendered)
     assert "┌" in plain and "└" in plain
     assert "Resolving prune plan" in plain and "Deleting superseded artifacts" in plain
-    assert "Success!" in plain and "[0.0s]" not in plain
+    assert "Complete" in plain and "[0.0s]" not in plain
 
 
 def test_lifecycle_real_handler_captured():
     rendered = _render_lifecycle(_Captured())
-    assert "lifecycle: Storage cleanup" in rendered
+    assert "Storage cleanup" in rendered
     assert "resolved: Resolve prune plan" not in rendered
     assert "apply: Delete superseded artifacts" not in rendered
-    assert "Success! — pruned 1 artifact(s)" in rendered
+    assert "Complete — pruned 1 artifact(s)" in rendered
     assert "\x1b[" not in rendered
 
 

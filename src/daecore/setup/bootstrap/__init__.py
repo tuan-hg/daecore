@@ -168,7 +168,7 @@ def _approve_and_apply(plan, *, flow, wizard):
         wizard.result = result
     else:
         from daecore.setup.bootstrap.receipt import render_completion
-        render_completion(plan, result)
+        render_completion(plan, result, outcome_shown=True)
     return result.exit_code
 
 

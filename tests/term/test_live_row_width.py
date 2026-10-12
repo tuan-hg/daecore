@@ -96,7 +96,7 @@ class LiveRowWidthTests(unittest.TestCase):
                             self.assertIsNone(flow._rich)
                         flow.stage('verify', 'Checking stored data')
                         self.assertIsNotNone(flow._rich)
-                self.assertNotIn('Success!', strip_ansi(stream.getvalue()))
+                self.assertNotIn('Complete', strip_ansi(stream.getvalue()))
 
     def _render(self, width: int) -> list[str]:
         s = ColorTTY()

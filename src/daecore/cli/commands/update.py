@@ -611,8 +611,9 @@ def _update_receipt(
     restarted: bool,
     ok: bool,
     release_notes_url: str | None = None,
-    connected: bool = False,
+    flow=None,
     remains_disabled: bool = False,
+    source_refresh: bool = False,
 ) -> None:
     """Render one closing summary for the version transition and daemon state.
 
@@ -622,7 +623,7 @@ def _update_receipt(
     if not ok:
         if host_rc:
             term.fix_hint('daecore setup', stream=sys.stdout)
-        if not connected:
+        if flow is None:
             term.summary(
                 'update failed',
                 elapsed=elapsed,
@@ -637,22 +638,26 @@ def _update_receipt(
         ver = f'{version_before} {term.arrow(sys.stdout)} {version_after}'
     else:
         ver = version_after or version_before or 'unknown'
-    rows = [('version', ver)]
+    if source_refresh and version_before == version_after:
+        ver += f' {term.glyph("·", sys.stdout)} local source refreshed'
+    rows = [('Version', ver, ('cyan', 'bold'))]
     if release_notes_url is not None:
-        rows.append(('release notes', release_notes_url))
+        rows.append(('Release notes', release_notes_url))
     if remains_disabled:
-        daemon_state = 'remains stopped until `daecore enable`'
+        daemon_state = 'Disabled · run `daecore enable` when ready'
     else:
         daemon_state = (
-            'restarted with the updated version'
+            'Online · runtime verified'
             if restarted
-            else 'will start on the next tool call'
+            else 'Starts on the next tool call'
         )
-    rows.append(('daemon', daemon_state))
-    term.panel('updated', rows, stream=sys.stdout)
-    if not connected:
+    rows.append(('Service', daemon_state.replace('·', term.glyph('·', sys.stdout))))
+    if flow is not None:
+        flow.complete_stage()
+    term.panel('' if flow is not None else 'Update Daecore', rows, stream=sys.stdout)
+    if flow is None:
         term.summary(
-            'Daecore is updated',
+            'Updated',
             elapsed=elapsed, stream=sys.stdout,
         )
 
@@ -747,7 +752,7 @@ def cmd_update(args) -> int:
     try:
         if sys.stdout.isatty():
             checking = preflight.enter_context(term.ChildFlow(stream=sys.stdout))
-            checking.stage('preflight', 'Checking installed runtime and update requirements')
+            checking.stage('preflight', 'Verifying installed runtime and update requirements')
         from daecore.daemon.update_transaction import recover_pending
 
         recovered = recover_pending(update_lock=update_lock)
@@ -827,9 +832,9 @@ def _cmd_update(
 
     reconcile_cwd = str(Path.cwd())
 
-    def _stage(kind: str, label: str, detail: str | None = None) -> None:
+    def _stage(kind: str, label: str, detail: str | None = None, *, settled=None) -> None:
         if flow is not None:
-            flow.stage(kind, label, detail=detail)
+            flow.stage(kind, label, detail=detail, settled=settled)
         else:
             term.step('info', label, detail=detail, stream=sys.stdout)
 
@@ -1044,12 +1049,12 @@ def _cmd_update(
             convergence_detail = 'agent connections or stored data need updating'
         flow.stage(
             'resolved',
-            'Checking the update source',
+            'Verifying the update source',
             detail=f'{mode} · {plan.install_spec}',
         )
         flow.stage(
             'preflight',
-            'Checking what needs to change',
+            'Resolving required changes',
             detail=convergence_detail,
         )
         if not getattr(args, 'source', None) and os.path.isdir(plan.install_spec):
@@ -1147,11 +1152,11 @@ def _cmd_update(
                 flow.finish('failed', detail=detail)
             return exit_codes.FAILED
         if flow is not None:
-            flow.stage('verify', 'Checking the result', detail='all update steps finished')
-            flow.finish('complete', detail='Daecore is updated')
-            term.brand_banner(version=pre_installed_version, stream=sys.stdout)
+            term.panel('', [('Version', _human_version(pre_installed_version) or 'unavailable', ('cyan', 'bold'))], stream=sys.stdout)
+            flow.finish('complete', title='Stored data updated' if reconcile_pending else 'Configuration refreshed')
+            term.brand_banner(version='', stream=sys.stdout)
         else:
-            term.summary('Daecore is already up to date', ok=True, stream=sys.stdout)
+            term.summary(f'Already up to date {term.glyph("·", sys.stdout)} {_human_version(pre_installed_version) or "version unavailable"}', ok=True, stream=sys.stdout)
         return exit_codes.OK
 
     if adopting_runtime:
@@ -1167,6 +1172,7 @@ def _cmd_update(
             'preflight',
             'Preparing the update',
             detail='building the local source or selecting the newest stable release',
+            settled='Update prepared',
         )
     try:
         built = build_resources.enter_context(_build_source_wheels(plan.install_spec))
@@ -1237,11 +1243,14 @@ def _cmd_update(
         'apply',
         f'Installing Daecore {display_target_version}',
         'preparing and checking the new copy before switching',
+        settled='Update applied',
     )
 
     def _notify(kind: str, label: str, detail: str | None = None) -> None:
         if kind == 'stage':
-            _stage('apply', label, detail)
+            # Subprocess work updates the one live row without claiming that
+            # a major stage completed merely because another message arrived.
+            term.step('info', label, detail=detail, stream=sys.stdout)
         elif kind == 'warn':
             term.step('warn', label, detail=detail, stream=sys.stdout)
         else:
@@ -1332,7 +1341,7 @@ def _cmd_update(
         term.step('fail', 'new version selected; update completion needs a retry', detail=outcome.detail, stream=sys.stderr)
         term.fix_hint('daecore update', stream=sys.stderr)
         if flow is not None:
-            flow.finish('failed', detail='stored data is committed; startup or cleanup remains incomplete')
+            flow.finish('failed', title='Update applied; completion needs attention', detail='Startup or cleanup remains incomplete')
         return exit_codes.FAILED
     if outcome.status == 'failed':
         for note in outcome.notes:
@@ -1378,7 +1387,8 @@ def _cmd_update(
             stream=sys.stderr,
         )
         if flow is not None:
-            flow.finish('failed', detail='the previous version is running again')
+            flow.finish('failed', title='Update failed; previous version restored',
+                        detail='Service verified' if outcome.daemon_restarted else 'Service has not been restarted')
         return exit_codes.FAILED
     if outcome.status != 'committed':
         term.step(
@@ -1396,8 +1406,8 @@ def _cmd_update(
     if outcome.reused_existing:
         term.step(
             'info',
-            'runtime target',
-            detail=f'adopted existing daecore-{display_target_version}',
+            'Prepared runtime reused',
+            persistent=True,
             stream=sys.stdout,
         )
 
@@ -1406,7 +1416,7 @@ def _cmd_update(
     # update failure, but it never rolls the committed pair back — a defect
     # after commit is corrected forward.
     state_error: str | None = None
-    _stage('apply', 'Updating agent connections', 'using the new Daecore version')
+    _stage('verify', 'Verifying installation', 'updating agent connections', settled='Installation verified')
     host_rc = _refresh_host_configs(new_exe)
     if host_rc != 0:
         term.step(
@@ -1420,7 +1430,7 @@ def _cmd_update(
             stream=sys.stdout,
         )
 
-    _stage('apply', 'Updating the Daecore command', 'keeping the stable command current')
+    term.step('info', 'Updating the Daecore command', detail='keeping the stable command current')
     launcher_error: str | None = None
     try:
         runtime.publish_seed_launcher(new_venv)
@@ -1449,7 +1459,7 @@ def _cmd_update(
 
     # Provenance is part of the journaled commit. Read it back here rather than
     # publishing a second, non-transactional receipt after the commit point.
-    _stage('apply', 'Checking the installed version', 'reading back the update record')
+    term.step('info', 'Verifying the installed version', detail='reading back the update record')
     version_after = new_installed_version
     current_after = runtime.current_target()
     if version_after is None or current_after is None:
@@ -1495,11 +1505,6 @@ def _cmd_update(
         final_rc = exit_codes.OK
 
     total = term._fmt_secs(time.monotonic() - t_start)
-    _stage(
-        'verify',
-        'Finishing the update',
-        f'version {version_after or "unknown"}',
-    )
     # Content-addressed source identity stays in the update-state receipt
     # and runtime directory; normal CLI copy shows the package version.
     display_version = display_target_version if source_hash else version_after
@@ -1508,15 +1513,11 @@ def _cmd_update(
         host_rc=host_rc,
         restarted=outcome.daemon_restarted, ok=(final_rc == exit_codes.OK),
         release_notes_url=update.CHANGELOG_URL if source_hash is None else None,
-        connected=flow is not None,
+        flow=flow,
         remains_disabled=remains_disabled,
+        source_refresh=source_hash is not None,
     )
     if flow is not None:
-        complete_detail = (
-            f'used existing daecore-{display_target_version}; Daecore is updated'
-            if outcome.reused_existing
-            else 'Daecore is updated'
-        )
         failure_detail = _unfinished_update_detail(
             host_rc=host_rc,
             launcher_error=launcher_error,
@@ -1526,10 +1527,11 @@ def _cmd_update(
         )
         flow.finish(
             'complete' if final_rc == exit_codes.OK else 'failed',
-            detail=complete_detail if final_rc == exit_codes.OK else failure_detail,
+            title='Updated' if final_rc == exit_codes.OK else 'Update applied; completion needs attention',
+            detail=None if final_rc == exit_codes.OK else failure_detail,
         )
     if final_rc == exit_codes.OK:
-        term.brand_banner(version=display_version, stream=sys.stdout)
+        term.brand_banner(version='', stream=sys.stdout)
     return final_rc
 
 

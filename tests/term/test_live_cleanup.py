@@ -96,7 +96,7 @@ def test_rail_output_failure_releases_ownership(terminal, monkeypatch, seam, whe
     rail = term.lifecycle('Operation', stream=terminal)
     if when == 'finish':
         rail.__enter__()
-        rail.stage('apply', 'Working')
+        rail.stage('apply', 'Working', settled='Work verified')
     with monkeypatch.context() as fault:
         fault.setattr(terminal, seam, lambda *args: (_ for _ in ()).throw(OSError('output failed')))
         with pytest.raises(OSError, match='output failed'):
@@ -111,7 +111,7 @@ def test_rail_output_failure_releases_ownership(terminal, monkeypatch, seam, whe
     with term.lifecycle('Next operation', stream=terminal) as next_rail:
         next_rail.stage('apply', 'Working')
         next_rail.finish('complete')
-    assert 'Success!' in '\n'.join(terminal_screen(terminal.getvalue()))
+    assert 'Complete' in '\n'.join(terminal_screen(terminal.getvalue()))
 
 
 @pytest.mark.parametrize('owner', ['lifecycle', 'child'])

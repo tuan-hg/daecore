@@ -113,7 +113,7 @@ def cmd_remove(args) -> int:
         else:
             term.paragraph('Saved memories kept; original files untouched', indent=2)
             count = result['removed_chunks']
-            term.summary(f"{label} removed: {count:,} file chunk{'' if count == 1 else 's'} removed from Daecore")
+            term.summary(f"{label}: {count:,} file chunk{'' if count == 1 else 's'} removed from Daecore")
     else:
         term.step('warn' if result['pending'] else 'fail', 'Workspace removal incomplete',
                   detail=result['error'], stream=sys.stderr)
@@ -122,7 +122,7 @@ def cmd_remove(args) -> int:
 
 def _render_plan(plan, label: str) -> None:
     chunks, documents = plan.inventory.chunk_count, len(plan.inventory.documents)
-    term.panel('workspace removal', [
+    term.panel('Remove workspace', [
         ('workspace', label), ('root', plan.entry.root_path),
         ('remove from Daecore', f'{chunks:,} file chunk{"" if chunks == 1 else "s"} {term.glyph("·", sys.stderr)} '
                                f'{documents:,} document{"" if documents == 1 else "s"}'),

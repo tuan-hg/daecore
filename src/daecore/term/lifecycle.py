@@ -1,7 +1,7 @@
 """Lifecycle rails: the connected staged-flow register for foreground verbs.
 
-One spinner row per stream morphs through routine stages; only anomalies and
-granted-approval receipts persist above the closing verdict. Region ownership
+One spinner row per stream carries work; selected completed stages, anomalies
+and granted approvals persist above the closing verdict. Region ownership
 and the rail registry live in :mod:`daecore.term.live_region`; this module
 renders through them.
 """
@@ -58,7 +58,7 @@ _LIFECYCLE_MARKS = {
 _LIFECYCLE_VERDICTS = {
     'ready': 'Ready',
     'memory-ready': 'Memory ready',
-    'complete': 'Success!',
+    'complete': 'Complete',
     'partial': 'Needs attention',
     'interrupted': 'Cancelled',
     'failed': 'Failed',
@@ -139,7 +139,7 @@ class LifecycleRail:
     """Connected lifecycle register for staged or mutating foreground verbs.
 
     A color UTF-8 TTY gets one spinner row that morphs through routine stages.
-    Only anomalies and granted-approval receipts persist above the closing
+    Selected completed stages and granted approvals persist above the closing
     verdict. Captured and legacy tiers keep the same compact semantic record
     without cursor movement: start, persistent receipts, final state.
     """
@@ -154,6 +154,8 @@ class LifecycleRail:
         self._live = self._tty and use_color(self._s) and use_unicode(self._s)
         self._finished = False
         self._active: tuple[str, str, str | None] | None = None
+        self._settled: str | None = None
+        self._stage_started = 0.0
         self._suspended = False
         self._owns_live = False
         self._rich = None
@@ -171,7 +173,7 @@ class LifecycleRail:
                 self._s.write(f'{mark}  {style(self.title, "bold", stream=self._s)}\n')
             else:
                 self._live = False
-                self._s.write(f'  lifecycle: {self.title}\n')
+                self._s.write(f'  {self.title}\n')
             _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
             _flush_terminal(self._s)
         except BaseException:
@@ -190,19 +192,26 @@ class LifecycleRail:
         label: str,
         *,
         detail: str | None = None,
+        settled: str | None = None,
     ) -> None:
-        """Replace the routine live state, persisting only semantic receipts."""
+        """Advance a stage; an optional settled label records successful work.
+
+        Only a successful advance or terminal success settles that label.
+        Failure and cancellation never turn an unfinished stage into success.
+        """
         kind = str(kind)
         label = str(label)
         self._transient = None
         if self._active is not None:
-            if self._active[0] == 'approval' or self._is_persistent(self._active[0]):
+            if kind not in {'failed', 'partial', 'interrupted', 'skip'} and self._settled:
+                self.complete_stage()
+            elif self._active[0] == 'approval' and not self._is_persistent(kind):
                 self._persist_active()
             else:
-                # Routine success is history only while it is active. Reuse
-                # the existing Rich row instead of stop/start churn.
                 self._activities.clear()
         self._active = (kind, label, detail)
+        self._settled = settled
+        self._stage_started = time.monotonic()
         if self._is_persistent(kind):
             self._persist_active()
         else:
@@ -333,6 +342,33 @@ class LifecycleRail:
         self._active = None
         self._activities.clear()
         self._transient = None
+        self._settled = None
+
+    def _write_timed(self, prefix: str, label: str, elapsed: str, *, continuation=None) -> None:
+        """Wrap durable labels without dropping words to make room for time."""
+        row_width = _row_width(self._s) - 1  # Leave Windows' auto-wrap cell unused.
+        width = max(8, row_width - _visible_len(prefix))
+        chunks = _wrap_text(label, width) if self._tty else [label]
+        for chunk in chunks[:-1]:
+            self._s.write(prefix + chunk + '\n')
+            prefix = continuation if continuation is not None else prefix
+        body = prefix + chunks[-1]
+        when = style(elapsed, 'dim', stream=self._s)
+        if self._tty and _visible_len(body) + len(elapsed) + 2 > row_width:
+            self._s.write(body + '\n')
+            body = continuation if continuation is not None else prefix
+        self._s.write((_align_right(body, when, self._s, width=row_width) if self._tty else f'{body}  [{elapsed}]') + '\n')
+
+    def complete_stage(self) -> None:
+        """Record a selected stage after its caller confirms completion."""
+        label = self._settled
+        if not label:
+            return
+        elapsed = _fmt_secs(max(0.0, time.monotonic() - self._stage_started))
+        self._discard_active()
+        prefix = style(glyph('│', self._s), 'dim', stream=self._s) + '  ' if self._live else '  '
+        self._write_timed(prefix, label, elapsed)
+        _flush_terminal(self._s)
 
     def _suspend_for_output(self) -> None:
         if self._suspended or (self._active is None and not self._activities):
@@ -401,20 +437,23 @@ class LifecycleRail:
             self._owns_live = False
             _release_live(self._s)
 
-    def finish(self, status: str, *, detail: str | None = None) -> None:
+    def finish(self, status: str, *, detail: str | None = None, title: str | None = None) -> None:
         """Close the rail exactly once with a terminal lifecycle state."""
         if self._finished:
             return
         self._finished = True
         try:
             status = str(status)
-            verdict_text = _LIFECYCLE_VERDICTS.get(status, status.replace('-', ' ').capitalize())
+            if status in {'complete', 'ready', 'memory-ready'}:
+                self.complete_stage()
+            verdict_text = title or _LIFECYCLE_VERDICTS.get(status, status.replace('-', ' ').capitalize())
             elapsed = _fmt_secs(max(0.0, time.monotonic() - self._t0))
             if not self._live:
                 line = f'  {verdict_text}'
                 if detail:
                     line += f' {glyph("—", self._s)} {detail}'
-                self._s.write(f'{line}  [{elapsed}]\n')
+                self._discard_active()
+                self._write_timed('', line, elapsed)
                 _flush_terminal(self._s)
                 return
             # The last active row is transient. In particular, an approval that
@@ -441,12 +480,14 @@ class LifecycleRail:
                 # Long receipt text is rendered immediately above it, still inside
                 # the rail, instead of pushing the terminal beyond COLUMNS.
                 detail_prefix = f'{connector}  '
-                available = max(8, _row_width(self._s) - _visible_len(detail_prefix))
+                available = max(8, _row_width(self._s) - 1 - _visible_len(detail_prefix))
                 for chunk in _wrap_text(str(detail), available):
                     self._s.write(detail_prefix + chunk + '\n')
             elif detail:
                 body += separator + detail
-            self._s.write(_align_right(body, elapsed_text, self._s) + '\n')
+            # Titles may be outcome-specific and longer than the old fixed
+            # verdict vocabulary. Keep every word on narrow terminals.
+            self._write_timed(f'{close}  ', body.removeprefix(f'{close}  '), elapsed, continuation='   ')
             _flush_terminal(self._s)
         finally:
             self._release()
@@ -510,6 +551,7 @@ class ChildFlow:
         label: str,
         *,
         detail: str | None = None,
+        settled: str | None = None,
     ) -> None:
         if self._finished:
             return
@@ -523,7 +565,10 @@ class ChildFlow:
             # through the ordinary terminal boundary, respecting other output.
             _emit_text(self._s, f'  {label}' + (f' {glyph("—", self._s)} {detail}' if detail else '') + '\n')
 
-    def finish(self, status: str, *, detail: str | None = None) -> None:
+    def complete_stage(self) -> None:
+        """The parent owns completed major stages, not composed child work."""
+
+    def finish(self, status: str, *, detail: str | None = None, title: str | None = None) -> None:
         if self._finished:
             return
         self._finished = True

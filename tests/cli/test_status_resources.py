@@ -55,3 +55,34 @@ def test_usage_window_and_lifetime_are_distinct_and_unattributed_calls_stay_unkn
     render_status(snapshot, verbose=True)
     detailed = capsys.readouterr().out
     assert '100 calls' in detailed and '2.0 ms average' in detailed and 'unknown' in detailed
+
+
+@pytest.mark.parametrize(('scope', 'runtime', 'daemon', 'expected'), [
+    ({}, {}, {}, 'Online'),
+    ({'user_disabled': True}, {}, {}, 'Disabled'),
+    ({'user_sentinel_state': 'unavailable'}, {}, {}, 'Scope unavailable'),
+    ({}, {'repair_needed': True}, {}, 'runtime repair required'),
+    ({}, {}, {'locked': True}, 'Locked'),
+    ({}, {}, {'state': 'stopped'}, 'Stopped'),
+    ({}, {}, {'recall_ready': False}, 'recall warming'),
+    ({}, {'state': 'draining'}, {}, 'Draining'),
+    ({}, {'state': 'starting'}, {'state': 'stopped'}, 'Starting'),
+    ({}, {'state': 'orphan'}, {'state': 'stopped'}, 'runtime ownership unresolved'),
+    ({}, {'state': 'down'}, {}, 'Service running'),
+])
+def test_compact_state_preserves_exceptional_states(scope, runtime, daemon, expected, capsys):
+    snapshot = status_snapshot()
+    render_status(replace(snapshot, workspace=replace(snapshot.workspace, **scope),
+                          runtime=replace(snapshot.runtime, **runtime), daemon=replace(snapshot.daemon, **daemon)))
+    rendered = capsys.readouterr().out
+    assert expected in rendered
+    assert 'runtime  up' not in rendered and 'scope  enabled' not in rendered
+
+
+@pytest.mark.parametrize(('calls', 'tools', 'expected'), [(0, 0, '0 calls'), (1, 1, '1 call'), (2, 2, '2 calls')])
+def test_tool_use_grammar(calls, tools, expected):
+    from daecore.cli.commands.status import _usage_label
+
+    text = _usage_label({'state': 'available', 'recent': {'calls': calls, 'tools': tools, 'complete_window': True}}, io.StringIO())
+    assert text.startswith(expected + ' ')
+    assert f'{tools} tool{"" if tools == 1 else "s"} in 24h' in text

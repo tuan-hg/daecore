@@ -219,7 +219,7 @@ class RestartFlowTests:
             line.strip()
             for line in out.splitlines()
             if line.startswith((
-                '  Ready', '  Success!', '  Needs attention', '  Failed',
+                '  Ready', '  Complete', '  Needs attention', '  Failed',
             ))
         ]
         assert len(closing) == 1

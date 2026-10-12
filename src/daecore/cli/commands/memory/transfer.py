@@ -141,7 +141,10 @@ def _finish(outcome: TransferOutcome, *, as_json: bool, flow) -> int:
             )
             if not outcome.request_consumed:
                 term.fix_hint('run the same transfer command again to finish cleanup', stream=sys.stderr)
-        flow.finish('complete', detail=outcome.detail)
+        count = (outcome.counts or {}).get('records')
+        action = 'sent' if outcome.role == 'source' else 'received'
+        flow.finish('complete', title=f'Memories {action}',
+                    detail=f'{count:,} memory record{"" if count == 1 else "s"}' if count is not None else outcome.detail)
         return exit_codes.OK
     term.step(
         'fail', (outcome.refusal_code or 'refused').replace('_', ' '),

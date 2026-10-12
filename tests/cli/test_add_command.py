@@ -425,7 +425,8 @@ def test_add_emits_loading_states(tmp_path, capsys):
     assert "ingesting" not in err
     assert "registered workspace" not in err
     assert "index updated" not in err
-    assert "Ready —" in err
+    assert "Workspace ready —" in err
+    assert err.index('Workspace registered') < err.index('Workspace files indexed') < err.index('Workspace ready')
     # capsys is not a TTY -> the plain/ASCII term tier; never raw ANSI.
     assert "\x1b[" not in err
 
@@ -486,8 +487,8 @@ def test_add_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     rc = _add(root)
     assert rc == 0
     captured = capsys.readouterr()
-    assert captured.err.count("lifecycle: Workspace intake") == 1
-    assert captured.err.count("  Ready —") == 1
+    assert captured.err.count("  Add workspace") == 1
+    assert captured.err.count("  Workspace ready —") == 1
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
     # The load-bearing assertion: absorb wrote no daecore.toml.

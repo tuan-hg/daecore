@@ -180,12 +180,12 @@ class OrchestratorTests:
         rc = install.run_install(opts)
         out = capsys.readouterr().out
         assert rc == 4
-        assert out.count("lifecycle: daecore setup") == 1
+        assert out.count("  daecore setup") == 1
         terminal_verdicts = re.findall(
-            r"(?m)^  (Ready|Memory ready|Needs attention|Failed|Success!)(?: —| --|$)",
+            r"(?m)^  (Ready on this computer|Installation incomplete|Failed)(?: —| --|$)",
             out,
         )
-        assert terminal_verdicts == ["Needs attention"], out
+        assert terminal_verdicts == ["Installation incomplete"], out
         assert "APPLY summary:" not in out
         # Requested skips remain durable exceptions even though routine success
         # receipts are folded into the live row.

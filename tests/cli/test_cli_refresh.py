@@ -1259,8 +1259,8 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
 
     assert rc == 0
     out = capsys.readouterr().out
-    assert out.count("lifecycle: Index refresh") == 1
-    assert "lifecycle: Daemon restart" not in out
+    assert out.count("  Index refresh") == 1
+    assert "  Daemon restart" not in out
     assert out.count("  Ready — indexed ") == 1
     kinds = [
         line.strip().split(":", 1)[0]

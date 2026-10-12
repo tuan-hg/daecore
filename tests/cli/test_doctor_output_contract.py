@@ -61,7 +61,6 @@ def test_compact_checklist_and_verbose_use_the_same_complete_result(monkeypatch,
     assert '1 failed' not in compact and 'PASS' not in compact and '....' not in compact
     assert 'observed 2026' not in compact
     assert '0.0s' in compact
-    assert 'lifecycle:' not in compact
     assert cmd_doctor(Namespace(json=False, verbose=True)) == 1
     verbose = capsys.readouterr().out
     assert 'observed 2026-10-11' in verbose

@@ -71,8 +71,8 @@ def test_prepare_probes_every_role_on_every_invocation(capsys):
     embedder.assert_called_once_with(_CONFIG.embedder_model)
     reranker.assert_called_once_with(_CONFIG.reranker_model)
     classifier.assert_called_once_with()
-    assert captured.out.count('lifecycle: Model preparation') == 1
-    assert captured.out.count('  Success! \u2014') == 1
+    assert captured.out.count('Model preparation') == 1
+    assert captured.out.count('  Complete \u2014') == 1
     assert captured.err == ''
 
 
@@ -102,7 +102,7 @@ def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
     assert rc == exit_codes.PARTIAL
     assert 'no supported accelerator' in out
     assert 'fusion-only' in out
-    assert 'Success!' not in out
+    assert 'Complete' not in out
     assert 'Needs attention' in out
     # The documented reranker degradation must not stop the classifier.
     classifier.assert_called_once()
@@ -182,7 +182,7 @@ def test_connected_mode_stays_quiet_for_the_install_rail(capsys):
         )
     out = capsys.readouterr().out
     assert rc == exit_codes.OK
-    assert 'lifecycle:' not in out
+    assert '  Model preparation\n' not in out
 
 
 # --- pre-transfer disclosure -------------------------------------------------

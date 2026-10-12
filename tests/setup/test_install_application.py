@@ -538,3 +538,27 @@ def test_cli_completion_gives_one_agent_agnostic_next_action(
     assert "restart_required" not in rendered
     assert 'Codex CLI' not in completion
     assert 'Claude Code' not in completion
+    assert rendered.count('Ready on this computer') == 1
+    assert 'Memory for your AI agents.' not in completion
+
+    assert install.run_install(intent(corpus, install_commands['commands'], host=('codex', 'claude'))) == 0
+    repeated = capsys.readouterr().out
+    assert repeated.count('Ready on this computer') == 1
+    assert 'Continue with your agents' in repeated
+    assert 'Open a new agent session to load configuration changes.' in repeated
+    assert 'add your first workspace' not in repeated
+
+
+def test_completion_receipt_works_on_an_ascii_stream(corpus, install_commands):
+    from daecore.setup.bootstrap.receipt import render_completion
+
+    plan, result = apply(corpus, install_commands['commands'])
+    buffer = io.BytesIO()
+    with io.TextIOWrapper(buffer, encoding='ascii', errors='strict') as stream:
+        render_completion(plan, result, stream=stream)
+        stream.flush()
+        text = buffer.getvalue().decode('ascii')
+    assert 'verified - Full diagnostics passed' in text
+    assert text.count('Ready on this computer') == 1
+    assert 'daecore setup --guide' in text and 'daecore add "PATH"' in text
+    assert '\x1b' not in text

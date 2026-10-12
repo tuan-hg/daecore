@@ -94,9 +94,9 @@ def _flush_terminal(stream) -> None:
             raise
 
 
-def _align_right(left: str, right_part: str, stream) -> str:
+def _align_right(left: str, right_part: str, stream, *, width: int | None = None) -> str:
     """Keep complete text and metadata inside a terminal; preserve piped rows."""
-    width = _row_width(stream)
+    width = _row_width(stream) if width is None else width
     gap = width - _visible_len(left) - _visible_len(right_part)
     try:
         is_tty = bool(stream.isatty())
@@ -486,11 +486,14 @@ def panel(
     ]
     label_w = max((_visible_len(k) for k, _, _ in norm), default=0)
     tw = term_width(s)
+    rail = _active_lifecycle_rail(s)
+    connector = style(glyph('│', s), 'dim', stream=s) + '  ' if rail is not None and getattr(rail, '_live', False) else ''
+    tw -= _visible_len(connector)
     try:
         is_tty = bool(s.isatty())
     except Exception:  # noqa: BLE001 - unknown streams keep complete captured rows
         is_tty = False
-    titles = _wrap_text(str(title), tw - 1) if is_tty else [str(title)]
+    titles = (_wrap_text(str(title), tw - 1) if is_tty else [str(title)]) if title else []
     out = ['', *(style(t, *title_styles, stream=s) for t in titles)]
     for k, v, vstyles in norm:
         prefix = '  ' + ' ' * (label_w - _visible_len(k)) + k + '  '
@@ -504,7 +507,7 @@ def panel(
             values = _wrap_text(v, tw - prefix_width) if is_tty else [v]
             out.append(style(prefix, *label_styles, stream=s) + style(values[0], *vstyles, stream=s))
             out.extend(' ' * prefix_width + style(chunk, *vstyles, stream=s) for chunk in values[1:])
-    _emit_text(s, '\n'.join(out) + '\n')
+    _emit_text(s, '\n'.join(connector + line for line in out) + '\n')
 
 
 def _fmt_secs(seconds: float) -> str:

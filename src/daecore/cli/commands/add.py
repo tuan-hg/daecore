@@ -47,7 +47,7 @@ def _render_plan(plan, payload) -> None:
             from daecore.workspace.identity import qualified_name
 
             rows.append(('name shared', qualified_name(plan.entry.display_name, plan.entry.workspace_id)))
-    term.panel('workspace intake', rows, stream=sys.stderr)
+    term.panel('Workspace', rows, stream=sys.stderr)
 
 
 def _apply_intake(plan, flow) -> tuple[int, str, dict]:
@@ -63,14 +63,14 @@ def _apply_intake(plan, flow) -> tuple[int, str, dict]:
     if plan.is_update:
         registry = plan.registry
     else:
-        flow.stage('apply', 'Registering workspace', detail=entry.display_name)
+        flow.stage('apply', 'Adding workspace', detail=entry.display_name, settled='Workspace registered')
         registry = intake.perform_workspace_intake(
             entry, declared_config=plan.workspace_config, expected_registry=plan.registry,
             expected_policy_hash=plan.workspace_config.policy_hash,
         )
     if not plan.document_count:
         return exit_codes.OK, 'workspace registered; nothing to index yet', {'registered': True}
-    flow.stage('verify', 'Building and verifying index', detail=entry.display_name)
+    flow.stage('verify', 'Indexing workspace files', detail=entry.display_name, settled='Workspace files indexed')
     try:
         # The membership transaction changed the configuration signature.
         root_config = load_config()
@@ -168,7 +168,7 @@ def _run(args, flow) -> tuple[int, str, dict]:
 
 def cmd_add(args) -> int:
     as_json, preview = bool(getattr(args, 'json', False)), bool(getattr(args, 'dry_run', False))
-    with term.lifecycle('Workspace intake', stream=sys.stderr) as flow:
+    with term.lifecycle('Add workspace', stream=sys.stderr) as flow:
         try:
             code, detail, payload = _run(args, flow)
         except intake.WorkspaceIntakeDisabled as exc:
@@ -179,7 +179,9 @@ def cmd_add(args) -> int:
         if code != exit_codes.OK:
             term.step('warn' if code == exit_codes.PARTIAL else 'fail', detail, stream=sys.stderr)
         flow.finish('complete' if preview and code == exit_codes.OK else 'ready' if code == exit_codes.OK
-                    else 'partial' if code == exit_codes.PARTIAL else 'failed', detail=detail)
+                    else 'partial' if code == exit_codes.PARTIAL else 'failed', detail=detail,
+                    title='Preview only' if preview and code == exit_codes.OK else
+                          'Workspace ready' if code == exit_codes.OK else 'Workspace needs attention')
     if as_json:
         payload = {'action': 'preview' if preview else 'apply', **payload}
         if code == exit_codes.OK:

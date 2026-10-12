@@ -410,8 +410,8 @@ def test_cmd_uninstall_default_preserves_memory_and_shows_receipt(
     out = capsys.readouterr().out
     assert 'recoverable memory bundle retained' in out
     assert 'pipx uninstall daecore' in out
-    assert out.count('lifecycle: Uninstall') == 1
-    assert out.count('  Success! —') == 1
+    assert out.count('Uninstall') == 1
+    assert out.count('  Complete —') == 1
 
 
 def test_cmd_uninstall_stops_running_daemon_first(fake_home, monkeypatch):

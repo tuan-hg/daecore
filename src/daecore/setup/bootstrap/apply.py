@@ -754,11 +754,15 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
                 readiness_steps._install_retry_command(plan.options),
             )
     host_activations = _build_host_activation_receipts(plan.setup, results)
-    flow.finish(readiness.status, detail=readiness.detail)
-    return InstallResult(
+    result = InstallResult(
         1 if any(result.status == 'failed' for result in results) else readiness.exit_code,
         steps=tuple(results), readiness=readiness, host_activations=host_activations,
     )
+    ready = result.exit_code == 0 and readiness.verified
+    flow.finish(readiness.status if result.exit_code == readiness.exit_code else 'failed',
+                title='Ready on this computer' if ready else 'Installation incomplete',
+                detail=None if ready else readiness.detail)
+    return result
 
 
 def _print_step_header(name: str) -> None:
