@@ -1,0 +1,190 @@
+"""CLI approval for one prepared install plan and its ordered verification."""
+from __future__ import annotations
+
+import sys
+
+import daecore.setup.bootstrap.planning as planning
+from daecore import term
+from daecore.setup import STEP_NAMES
+from daecore.setup.bootstrap.apply import apply_install
+from daecore.setup.bootstrap.planning import prepare_install
+from daecore.setup.bootstrap.types import (
+    InstallBack,
+    InstallCommands,
+    InstallOptions,
+    InstallPreparationError,
+)
+from daecore.setup.bootstrap.types import InstallPlan as InstallPlan
+
+
+def run_from_args(args, *, commands: InstallCommands) -> int:
+    """Consume the single setup parser's approved mode and flags."""
+    interactive_host_selection = (
+        sys.stdin.isatty()
+        and not args.yes
+        and not args.host
+        and args.plan is None
+    )
+    if not args.host and args.plan is None and not interactive_host_selection:
+        term.step(
+            'fail',
+            'install host selection required',
+            detail=(
+                'unattended installs must repeat --host with exact names, pass '
+                '--host detected, or supply --plan'
+            ),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore setup --host detected --yes', stream=sys.stderr)
+        return 2
+    opts = InstallOptions(
+        skip=frozenset(args.skip),
+        force=bool(args.force),
+        yes=bool(args.yes),
+        refresh_templates=bool(args.refresh_templates),
+        host=tuple(args.host or ()),
+        commands=commands,
+        allow_editable_runtime=bool(args.allow_editable_runtime),
+        force_virtualized_fs=bool(args.force_virtualized_fs),
+        confirm_detected=bool(args.confirm_detected),
+        plan_file=args.plan,
+        interactive_host_selection=interactive_host_selection,
+    )
+    return run_install(opts)
+
+
+def run_install(opts: InstallOptions) -> int:
+    """Use one interactive wizard or the ordinary captured-text workflow."""
+    from daecore.setup.bootstrap import wizard as ui
+
+    if ui.available(opts):
+        wizard = ui.InstallWizard()
+        try:
+            with wizard.display() as flow:
+                rc = _run_install(opts, flow=flow, wizard=wizard)
+        except KeyboardInterrupt:
+            term.aborted('Installation interrupted. Completed work is retained; rerun `daecore setup` to continue.',
+                         stream=sys.stderr)
+            return 130
+        except BaseException:
+            wizard.failure_details()
+            raise
+        if rc != 0:
+            wizard.failure_details()
+        if wizard.result is not None:
+            from daecore.setup.bootstrap.receipt import render_completion
+            render_completion(wizard.plan, wizard.result)
+        return rc
+    with term.lifecycle('daecore setup', stream=sys.stdout) as flow:
+        rc = _run_install(opts, flow=flow)
+        if not flow.finished:
+            flow.finish(
+                'complete' if rc == 0 else 'failed',
+                detail='install exited before final readiness verification',
+            )
+    return rc
+
+
+def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
+    """Recover prior work, then prepare, approve and apply a new intent."""
+    from daecore.daemon.uninstall_transaction import (
+        RecoveryStatus,
+        recover_uninstall_transaction,
+    )
+    from daecore.operations.runtime import yield_operation_admission
+
+    # Recovery needs exclusive admission. The new install owns no applied
+    # state yet and must release its shared lease before the earlier owner
+    # resumes, then pass the normal barriers again before preparing new work.
+    with yield_operation_admission():
+        recovery = recover_uninstall_transaction()
+    if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
+        flow.stage('preflight', 'Verifying prior uninstall recovery', detail='refused')
+        term.step(
+            'fail',
+            'install cannot supersede a recovery-required uninstall',
+            detail=recovery.reason,
+            stream=sys.stderr,
+        )
+        return 1
+    if (
+        recovery.applied
+        and recovery.status is RecoveryStatus.ROLLED_BACK
+    ):
+        flow.stage(
+            'preflight',
+            'Verifying prior uninstall recovery',
+            detail=recovery.reason,
+        )
+        term.step(
+            'ok',
+            'prior uninstall recovery applied',
+            detail=recovery.reason,
+            persistent=True,
+            stream=sys.stdout,
+        )
+
+    _print_install_context(opts)
+    while True:
+        plan = None
+        try:
+            plan = prepare_install(opts, flow=flow, **({'wizard': wizard} if wizard is not None else {}))
+            return _approve_and_apply(plan, flow=flow, wizard=wizard)
+        except InstallBack:
+            if wizard is None:
+                raise
+        except InstallPreparationError as exc:
+            return exc.exit_code
+        finally:
+            if plan is not None:
+                plan.close()
+
+
+def _approve_and_apply(plan, *, flow, wizard):
+    opts = plan.options
+    flow.stage(
+        'resolved',
+        'Installation plan prepared',
+        detail=f'{len(plan.setup_hosts)} agent configurations; '
+               f'{len(plan.native_memory.selected)} memory sources',
+    )
+    if wizard is None:
+        planning._print_install_plan(plan)
+    flow.stage(
+        'approval',
+        'Approval',
+        detail='--yes' if opts.yes else 'interactive confirmation',
+    )
+    approved, approval_rc = (wizard.approve(plan) if wizard is not None
+                             else planning._approve_install_plan(plan))
+    if not approved:
+        flow.finish('interrupted', detail='operator approval not granted')
+        return approval_rc
+    flow.approval_granted(
+        detail='--yes approval recorded' if opts.yes else 'interactive approval granted',
+    )
+    result = apply_install(plan, flow=flow, **({'on_step': wizard.step} if wizard is not None else {}))
+    if wizard is not None:
+        wizard.result = result
+    else:
+        from daecore.setup.bootstrap.receipt import render_completion
+        render_completion(plan, result)
+    return result.exit_code
+
+
+
+def _print_install_context(opts: InstallOptions) -> None:
+    rows = [
+        ('scope', 'this user account'),
+        ('steps', ', '.join(s for s in STEP_NAMES if s not in opts.skip)),
+    ]
+    if opts.skip:
+        rows.append(('skipping', ', '.join(sorted(opts.skip))))
+    term.panel('context', rows, stream=sys.stdout)
+    # `language:` substring is load-bearing for the default-language disclosure.
+    term.step(
+        'info',
+        'language: English-focused retrieval by default',
+        detail='Gemma embeddings + Ettin reranking; retrieval quality is qualified on English',
+        stream=sys.stdout,
+    )

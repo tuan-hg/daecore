@@ -1,74 +1,61 @@
-# `daecore setup` — connect Daecore to your agent hosts
+# Set up Daecore
 
-`daecore setup` connects or repairs Daecore in supported AI agent hosts:
-Claude Code, Cursor, Codex CLI, and GitHub Copilot. It runs as the
-host-wiring step inside `daecore install` and stays callable on its own when
-only the host integration needs refreshing.
-
-**All supported integration is user-scoped.** Setup never creates or edits
-project files: no repository `AGENTS.md`, no project `CLAUDE.md`, no
-`.github/copilot-instructions.md`, no `.mcp.json`, and no hooks inside a
-repository. One setup per machine reaches every workspace, and a fresh
-`git clone` needs no further wiring.
-
-Each host receives the same two capabilities where its documented contract
-allows, and nothing else: an installed rendering of the **Continuity
-Constitution** on that host's user-scoped instruction surface, and the
-**Daecore MCP server registration**, which demand-starts the daemon on the
-first tool call.
-
-Session start is silent. No banner is printed, no orientation is dumped, and
-no retrieval happens. The Constitution is ordinary instruction content the
-host loads by itself. It tells the agent to check Daecore when a new question
-could benefit from prior decisions, constraints, or lessons, including midway
-through the work. Relevant evidence already available can be reused. Settled
-decisions and reusable findings are saved with their reasons while working;
-wrong or stale memory is corrected. This needs no special request to use
-Daecore. Trivial tasks and already-answered follow-ups need no call.
-
-## Quick start
+`daecore setup` prepares and verifies Daecore for this user account, then connects
+your selected agents. It works from any directory and never registers the launch
+folder. Existing memories, consent and workspaces remain; needed index repairs
+are included in the reviewed plan.
 
 ```bash
-# Pick hosts interactively from the detection-backed checklist
+pip install daecore
 daecore setup
-
-# Non-interactive: explicitly select detected hosts and approve their plan
-daecore setup --host detected --yes
-
-# The one write-free inspection: check whether installed artifacts are current
-daecore setup --check         # exit 0 if current, 1 if stale
-
-# Refresh stale templates after `daecore update`
-daecore setup --refresh-templates
 ```
 
-For a repeatable package-and-workspace bootstrap, use:
+Use `pipx install daecore` instead for an isolated CLI environment. Setup creates
+the managed runtime from the same installed release, prepares its models and runs
+live MCP verification and full diagnostics. Use `daecore update` later when you
+want a newer release; setup does not silently upgrade.
+
+The full-screen wizard presents System, Agents, Memory and Review pages. New
+memory sources are preselected, with their exact paths and sharing scope shown.
+Esc revisits choices; Ctrl-C cancels and retains completed work. Progress bars
+use real totals; open-ended work shows activity and elapsed time. Terminal width
+changes wrapping and scrolling, not choices or content. Unattended runs and pipes
+use plain output.
+
+Daecore supports any MCP-compatible agent. Its built-in helpers configure Claude
+Code, Cursor, Codex CLI and GitHub Copilot; those are convenience integrations,
+not the limit of MCP support. An undetected host can be selected to prepare its
+configuration. It must still be installed separately and load a new session.
+Configuration alone never proves a live agent connection.
+
+All integration is user-scoped. Setup never writes repository instructions,
+MCP files or hooks. It also installs the short `daecore-management` skill and three references
+(connection, maintenance and diagnosis) in both `~/.agents/skills/daecore-management` and
+`~/.claude/skills/daecore-management`. Each file has a Daecore ownership receipt. Customized
+files are preserved until reviewed replacement; foreign files and linked target
+paths are refused. Extra user files remain on uninstall.
+
+## Focused setup modes
 
 ```bash
-pipx upgrade --install daecore
-daecore update
-daecore install --host detected --yes
+daecore setup --host detected --yes   # full unattended setup with explicit host selection
+daecore setup --check                 # inspect managed configuration; exit 1 if stale
+daecore setup --refresh-templates     # review and refresh owned configuration only
+daecore setup --guide                 # print the same skill and references for any agent
+daecore setup --emit-plan             # print a sample host-selection plan
 ```
 
-The pipx command installs or updates the seed environment. `daecore update`
-then converges the managed side-by-side runtime and exits without mutation when
-that runtime is already current. `daecore install` independently resolves and
-verifies the workspace plan, skipping current artifacts instead of rewriting
-them. If the package files changed in place, install replaces an
-ownership-proven stale daemon before its readiness proof; an identical rerun
-keeps the current daemon and unchanged durable state. The `daecore update` step is required after an external
-`pipx upgrade --install` run;
-changing the seed alone does not switch the runtime used by configured hosts.
-The explicit update command checks PyPI for the newest stable release and may
-cross a major-version boundary. To install a reviewed local checkout instead,
-run `daecore update --source <local-tree>`.
+Repeat `--host NAME` to select exact hosts, or use `--plan FILE`. `--yes` approves
+the resolved plan and never chooses hosts or newly detected memory. Add
+`--confirm-detected` only with explicit approval to import every newly detected
+source. `--check`, `--guide` and `--emit-plan` do not apply installation changes.
+The hidden accelerator repair option is documented in [troubleshooting](troubleshooting.md).
 
-When install needs to refresh the corpus, its approval covers the exact
-registered workspace set, resolved source membership, workspace configuration,
-and private content snapshots. A file or config added or changed while approval
-is open causes apply to refuse and request a new install run; it cannot enter the
-shared index through a later glob expansion. The same frozen inputs are checked
-again immediately before the new generation is published.
+Full setup freezes its registered workspace set, resolved source membership,
+configuration and source bytes before approval. A change during approval refuses
+application and requires a new plan. Unavailable sources preserve the last usable
+index. To add a new workspace afterward, run `daecore add "PATH"`; agents can save
+and recall memory without adding workspace files.
 
 ## The Continuity Constitution
 
@@ -148,9 +135,9 @@ recall down. Existing host
 sessions retain the map they connected with; reconnecting to an updated
 runtime receives the new digest and map.
 
-## Native memory import during `daecore install`
+## Native memory import during `daecore setup`
 
-`daecore install` also performs external-memory discovery before
+`daecore setup` also performs external-memory discovery before
 the normal init/models/setup/absorb/refresh/doctor step loop. This is separate from
 `daecore setup`: setup only wires host integration, while install can import
 prior native memories.
@@ -165,7 +152,7 @@ It imports known memory files (`feedback_*.md`, `user_*.md`,
 `reference_*.md`, `project_*.md`, `memory_summary.md`, and
 `raw_memories.md`) and always skips `MEMORY.md`, rollout summaries,
 skills, extensions, `.git`, binary files, unknown filenames, and files
-larger than 200 KB. Imported files are normalized through the universal
+larger than 16 MiB. Imported files are normalized through the universal
 parser, so one large native file can become multiple generated-memory
 records with parser source path, section path, title/date, chunk index, raw
 file hash, and chunk hash metadata. Records also carry
@@ -222,9 +209,7 @@ content on the next sync.
 Run setup from a non-editable Daecore install. Setup refuses to write host
 MCP configs from an editable/source checkout, because that would make normal
 agent tool calls change whenever the checkout is edited. Use
-`--allow-editable-runtime` only for deliberate Daecore development. The same
-flag is available on `daecore install` and is passed through to its setup
-step. `daecore setup --check` deliberately skips the refusal: a read-only
+`--allow-editable-runtime` only for deliberate Daecore development. `daecore setup --check` deliberately skips the refusal: a read-only
 drift check run from a source checkout reports drift instead of refusing.
 
 ## What gets written
@@ -380,7 +365,7 @@ exists today.
 
 `daecore uninstall` removes the whole Daecore system by default, keeping ONLY
 the encrypted memory bundle — the store, its sealed key material, and an
-`orphaned.json` manifest — so a later `daecore install` can adopt it:
+`orphaned.json` manifest — so a later `daecore setup` can adopt it:
 
 ```bash
 daecore uninstall          # remove the system; preserve the memory bundle
@@ -514,18 +499,18 @@ daecore doctor
 
 Both should succeed.
 
-### `daecore install` refuses OneDrive / Dropbox / Google Drive home
+### `daecore setup` refuses OneDrive / Dropbox / Google Drive home
 
 Daecore's generated-memory store and daemon runtime state need local file
 semantics. If `DAECORE_HOME` or the default `~/.daecore` path is on a
 network filesystem, has a cloud-backed reparse tag, or cannot be verified,
-`daecore install` exits before mutating install state. Folder names associated
+`daecore setup` exits before mutating install state. Folder names associated
 with OneDrive, Dropbox, or Google Drive provide a secondary advisory.
 
 Move `DAECORE_HOME` to a local-only path and rerun install. On Windows,
 use a path outside OneDrive, such as `%LOCALAPPDATA%\daecore`. Existing
 state can be moved with `daecore store relocate --to %LOCALAPPDATA%\daecore`.
-`daecore install --force-virtualized-fs` acknowledges only the folder-name
+`daecore setup --force-virtualized-fs` acknowledges only the folder-name
 advisory and writes a persistent `fs_virtualization_acknowledged` doctor
 warning. It cannot override network, cloud-tagged, unknown, or indeterminate
 filesystem findings.
@@ -539,6 +524,6 @@ reopen the shell.
 
 ## See also
 
-- `docs/quickstart.md` — installing Daecore and running `daecore install` / `daecore serve`.
+- `docs/quickstart.md` — package installation, setup and first use.
 - `docs/configuring.md` — full `daecore.toml` reference.
 - `docs/integration/` — per-host detail for Claude Code, Cursor, Codex, and Copilot.

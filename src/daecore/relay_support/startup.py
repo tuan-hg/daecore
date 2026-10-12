@@ -326,7 +326,7 @@ def _native_uninstall_spawn_refusal() -> dict | None:
         reason = 'a committed uninstall requires automatic recovery'
     else:
         status = 'uninstalled'
-        reason = 'Daecore is uninstalled; run daecore install before startup'
+        reason = 'Daecore is uninstalled; run daecore setup before startup'
     return protocol.uninstall_recovery_refusal(
         status=status,
         spawn_allowed=False,

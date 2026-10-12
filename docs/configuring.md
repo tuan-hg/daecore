@@ -8,10 +8,9 @@ Daecore has one operator-owned configuration file per installation:
 
 `DAECORE_HOME` relocates the whole installation, including this file. There is
 no `--config` flag and no `DAECORE_CONFIG` selector. Repository-local
-`daecore.toml` and `.daecoreignore` files are not live configuration. A first
-`add` or install refuses either leftover so it cannot silently change the
-installation. Remove or archive it, then configure the registered workspace
-only in the installation authority above.
+`daecore.toml` and `.daecoreignore` files are inert: installation and `add`
+neither import their settings nor require their removal. Configure each
+registered workspace only in the installation authority above.
 
 `~/.daecore/config.toml` is different: it is the machine-written workspace
 registry. Do not put operator settings in it.
@@ -265,9 +264,9 @@ rejected: the daemon is demand-lived and stops a fixed 30 seconds after its
 final attachment; `daemon.keep_running = true` is the one residency choice.
 The three model roles are fixed by each Daecore release; model/provider
 artifacts cannot be substituted through configuration or environment
-variables, even by repeating the release model ID. The one operator choice is the execution
-profile (`daecore install --accelerator` / `daecore update --accelerator
-auto|cpu|vulkan|cuda`), which selects among release-registered profiles only.
+variables, even by repeating the release model ID. Installation selects the
+execution profile automatically. A troubleshooting override is documented in
+the [troubleshooting guide](troubleshooting.md); it keeps the installed release.
 Automatic synchronization is controlled
 installation-wide with `daecore sync --auto` or `daecore sync --off`.
 Owned-memory lifecycle is derived from creation, qualifying response returns, and

@@ -611,18 +611,21 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     # Bootstrap. Recorded as degraded rather than fatal because a failure here
     # must not hide everything downstream — the whole point of installing is to
     # find out which later steps still work.
-    # The release artifact is a portable wheel.  Prove one fully healthy
-    # posture the wheel can provide by itself; platform acceleration overlays
-    # are built by the separately exercised source-update path.
+    # The qualification lane explicitly pins CPU through the troubleshooting
+    # route; ordinary first use selects its profile automatically.
+    profile = drive.run('setup', '--accelerator', 'cpu', timeout=2400)
+    drive.step('cpu_profile_setup', profile, proof='same-release CPU runtime prepared and verified')
+    if not profile.ok:
+        return
     install = drive.run(
-        'install', '--yes', '--host', 'codex', '--accelerator', 'cpu',
+        'setup', '--yes', '--host', 'codex',
         timeout=2400,
     )
     drive.step(
         'daecore_install',
         install,
         required=False,
-        proof='install completed',
+        proof='full setup completed',
     )
 
     status = drive.run('status')

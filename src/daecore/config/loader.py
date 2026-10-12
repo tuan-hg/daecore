@@ -241,7 +241,7 @@ def load_authority(purpose: str):
     fails closed (``AuthorityMissingError``) once the installation is
     established and falls back to the packaged template on a fresh home.
 
-    ``'install'`` resolves ``daecore install``'s read-only candidate without
+    ``'install'`` resolves ``daecore setup``'s read-only candidate without
     provisioning: with an empty registry it may approve the packaged template
     in memory, then write it only after the top-level install approval.
     Registered workspaces still make a missing authority fatal.

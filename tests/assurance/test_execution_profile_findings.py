@@ -257,7 +257,7 @@ def test_unfinished_profile_activation_is_a_distinct_warning(
         acceleration_unfinished={
             "profile": "vulkan.r1",
             "reason": "download failed",
-            "repair": "daecore update --accelerator auto",
+            "repair": "daecore setup --accelerator auto",
             "recorded_at": dt.datetime.now(dt.UTC).isoformat(),
         },
     )

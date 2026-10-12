@@ -1,13 +1,11 @@
 """Install readiness: daemon liveness, MCP probe, convergence, tombstones."""
 from __future__ import annotations
 
-import re
 import sys
 
-import daecore.setup.install.planning as planning
 from daecore import envconf, term
 from daecore.paths import home
-from daecore.setup.install.types import (
+from daecore.setup.bootstrap.types import (
     InstallOptions,
     InstallReadiness,
     McpReadinessProbe,
@@ -237,13 +235,13 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
         return McpReadinessProbe(error=f'{type(exc).__name__}: {exc}')
 
 
-def _install_retry_command(opts: InstallOptions) -> str:
+def _install_retry_command(opts: InstallOptions, *, complete: bool = False) -> str:
     """Render a retry that preserves every explicit install choice."""
-    argv = ['daecore', 'install']
-    for step in sorted(opts.skip):
+    argv = ['daecore', 'setup']
+    for step in (() if complete else sorted(opts.skip)):
         argv.extend(['--skip', step])
-    if opts.refresh_templates:
-        argv.append('--refresh-templates')
+    if opts.force or opts.refresh_templates:
+        argv.append('--force')
     if opts.plan_file is None:
         for host in opts.host:
             argv.extend(['--host', host])
@@ -255,16 +253,11 @@ def _install_retry_command(opts: InstallOptions) -> str:
         argv.append('--confirm-detected')
     if opts.plan_file is not None:
         argv.extend(['--plan', str(opts.plan_file)])
-    if opts.yes:
+    if opts.yes and not complete and (opts.host or opts.plan_file is not None):
         argv.append('--yes')
-    argv.extend(['--project-root', str(opts.project_root)])
+    from daecore.workspace.scope import command_argument
 
-    def quote(value: str) -> str:
-        return value if value and not re.search(r'[\s"]', value) else (
-            '"' + value.replace('"', '\\"') + '"'
-        )
-
-    return ' '.join(quote(str(value)) for value in argv)
+    return ' '.join(command_argument(str(value)) for value in argv)
 
 
 def _verify_install_readiness(
@@ -307,6 +300,12 @@ def _verify_install_readiness(
     skipped = [result.name for result in results if result.status == 'skipped']
     blocked = [result.name for result in results if result.status == 'blocked']
     if skipped:
+        from dataclasses import replace
+
+        completion = replace(opts, refresh_templates=opts.refresh_templates or any(
+            result.name == 'setup' and result.status == 'skipped' and result.note != '--skip flag'
+            for result in results
+        ))
         return InstallReadiness(
             'partial',
             False,
@@ -315,7 +314,7 @@ def _verify_install_readiness(
                 f'requested skips: {", ".join(skipped)}'
                 + (f'; blocked dependants: {", ".join(blocked)}' if blocked else '')
             ),
-            _install_retry_command(opts),
+            _install_retry_command(completion, complete=True),
         )
     if blocked:
         return InstallReadiness(
@@ -358,7 +357,7 @@ def _verify_install_readiness(
     if runtime_config is not None:
         with term.task('Verifying stored fingerprints', stream=sys.stdout) as task:
             try:
-                config = planning._runtime_config_after_intake(runtime_config)
+                config = runtime_config.config
                 converged, detail = _check_install_convergence(config)
             except Exception as exc:  # noqa: BLE001 - readiness must stay structured
                 converged = False
@@ -455,7 +454,7 @@ def _unfinished_acceleration_repair() -> str:
         # failed. Preserve the recorded operator choice instead of re-running
         # automatic hardware selection and possibly switching profiles.
         return 'daecore update'
-    return 'daecore update --accelerator auto'
+    return 'daecore setup --accelerator auto'
 
 
 def _check_install_convergence(config) -> tuple[bool, str]:

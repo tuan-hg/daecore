@@ -890,7 +890,7 @@ def _construct_registered(
                 "WebGpuExecutionProvider": "vulkan",
             }.get(realization.required_provider)
             repair = (
-                f"daecore update --accelerator {provider_mode}"
+                f"daecore setup --accelerator {provider_mode}"
                 if provider_mode is not None
                 else "daecore update"
             )

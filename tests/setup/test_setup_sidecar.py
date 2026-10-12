@@ -27,6 +27,7 @@ if str(SRC) not in sys.path:
 from daecore.setup.cli import _print_apply_report  # noqa: E402
 from daecore.setup.execute import apply_plans  # noqa: E402
 from daecore.setup.merge.types import MergeAction, MergePlan  # noqa: E402
+from daecore.setup.plan import HostPlan, PlanItem  # noqa: E402
 
 
 @dataclass
@@ -39,52 +40,38 @@ class _FakeEngine:
         path.write_text(plan.payload or '', encoding='utf-8')
 
 
-@dataclass
-class _FakePlanItem:
-    target_path: Path
-    merge_plan: MergePlan
-    engine: object
-    expected_exists: bool | None = None
-    expected_content_hash: str | None = None
-    preimage_error: str | None = None
-
-    def __post_init__(self):
-        self.expected_exists = self.target_path.exists()
-        self.expected_content_hash = (
-            hashlib.sha256(self.target_path.read_bytes()).hexdigest()
-            if self.expected_exists
-            else None
-        )
+def _item(target: Path, plan: MergePlan) -> PlanItem:
+    exists = target.exists()
+    return PlanItem(
+        target_path=target, merge_plan=plan, engine=_FakeEngine(),
+        template_text=plan.payload or '', template_hash='aa11bb22',
+        expected_exists=exists,
+        expected_content_hash=hashlib.sha256(target.read_bytes()).hexdigest() if exists else None,
+    )
 
 
-@dataclass
-class _FakeHostPlan:
-    enabled: bool
-    items: list
-
-
-def _customized_item(target: Path, payload: str) -> _FakePlanItem:
+def _customized_item(target: Path, payload: str) -> PlanItem:
     plan = MergePlan(
         action=MergeAction.CUSTOMIZED,
         target_path=target,
         payload=payload,
         rationale='customised since install',
     )
-    return _FakePlanItem(target_path=target, merge_plan=plan, engine=_FakeEngine())
+    return _item(target, plan)
 
 
-def _orphan_item(target: Path) -> _FakePlanItem:
+def _orphan_item(target: Path) -> PlanItem:
     plan = MergePlan(
         action=MergeAction.ORPHAN_FILE_NO_MARKER,
         target_path=target,
         payload='would overwrite',
         rationale='refusing to overwrite',
     )
-    return _FakePlanItem(target_path=target, merge_plan=plan, engine=_FakeEngine())
+    return _item(target, plan)
 
 
-def _host_plan(items: list) -> list:
-    return [_FakeHostPlan(enabled=True, items=items)]
+def _host_plan(items: list[PlanItem]) -> list[HostPlan]:
+    return [HostPlan('cursor', True, items)]
 
 
 class SidecarBehaviorTests:
@@ -168,7 +155,7 @@ class SidecarBehaviorTests:
             target_path=target,
             payload=None,
         )
-        item = _FakePlanItem(target_path=target, merge_plan=plan, engine=_FakeEngine())
+        item = _item(target, plan)
 
         report = apply_plans(
             _host_plan([item]),

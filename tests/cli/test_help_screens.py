@@ -35,7 +35,7 @@ def test_front_door_is_a_recipe_and_preserves_it_on_narrow_screens(monkeypatch):
         text = stream.getvalue()
         compact = ''.join(text.split())
         assert text.startswith('daecore ')
-        for value in ('one local-first memory for your AI agents', 'daecore install',
+        for value in ('one local-first memory for your AI agents', 'daecore setup',
                       'daecore add <path>', 'daecore search "..."', "Search your agents' memory"):
             assert ''.join(value.split()) in compact
         assert 'getting started' not in text and 'everyday' not in text
@@ -47,18 +47,17 @@ def test_root_sections_offer_the_live_inventory_without_retired_groups():
     assert result.returncode == 0
     assert [s for s in result.stdout.splitlines() if s in ('Memory', 'Workspaces', 'Installation')] == [
         'Memory', 'Workspaces', 'Installation']
-    assert not {'store', 'reports', 'version', 'absorb', 'unregister'} & _screen_commands(result.stdout)
+    assert not {'store', 'reports', 'version', 'absorb', 'unregister', 'install'} & _screen_commands(result.stdout)
     assert {'memory', 'add', 'remove', 'forget'} <= _screen_commands(result.stdout)
     assert '--version' in result.stdout and '--debug' in result.stdout
 
 
 def test_every_leaf_help_retains_content_and_fits_narrow_widths(monkeypatch):
     from daecore.setup.cli import build_parser as setup_parser
-    from daecore.setup.install import build_parser as install_parser
 
     parsers = [build_parser()]
-    parsers.extend(r.parser for r in command_routes(parsers[0]) if r.path not in {('setup',), ('install',)})
-    parsers += [setup_parser(), install_parser()]
+    parsers.extend(r.parser for r in command_routes(parsers[0]) if r.path != ('setup',))
+    parsers += [setup_parser()]
     monkeypatch.setenv('NO_COLOR', '1')
     for parser in parsers:
         previous = None
@@ -77,16 +76,16 @@ def test_every_leaf_help_retains_content_and_fits_narrow_widths(monkeypatch):
 
 
 def test_examples_are_present_and_parse_through_the_current_owner():
-    from daecore.setup.install import build_parser as install_parser
+    from daecore.setup.cli import build_parser as setup_parser
 
     root = build_parser()
     routes = {r.spelling: r.parser for r in command_routes(root)}
-    for command in ('search', 'remember', 'forget', 'add', 'sync', 'update', 'doctor', 'install'):
-        parser = install_parser() if command == 'install' else routes[command]
+    for command in ('search', 'remember', 'forget', 'add', 'sync', 'update', 'doctor', 'setup'):
+        parser = setup_parser() if command == 'setup' else routes[command]
         assert parser.examples, command
         for example in parser.examples:
             words = shlex.split(example)
-            (parser if command == 'install' else root).parse_args(words[2:] if command == 'install' else words[1:])
+            (parser if command == 'setup' else root).parse_args(words[2:] if command == 'setup' else words[1:])
 
 
 def test_authored_help_is_readable_on_a_strict_ascii_stream(monkeypatch):
@@ -101,7 +100,7 @@ def test_authored_help_is_readable_on_a_strict_ascii_stream(monkeypatch):
 
 
 def test_delegated_parsers_share_the_help_and_error_layout():
-    for command in ('setup', 'install'):
+    for command in ('setup',):
         result = _run_cli(command, '--help')
         assert result.returncode == 0
         assert result.stdout.startswith(f'daecore {command}\n')

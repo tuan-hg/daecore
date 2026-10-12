@@ -10,7 +10,7 @@ from daecore.term.verb_help import heading, help_rows, help_text
 _ROOT_SECTIONS = (
     ('Memory', ('search', 'remember', 'forget', 'memory')),
     ('Workspaces', ('add', 'remove', 'sources', 'sync')),
-    ('Installation', ('install', 'setup', 'update', 'doctor', 'status', 'enable', 'disable', 'uninstall')),
+    ('Installation', ('setup', 'update', 'doctor', 'status', 'enable', 'disable', 'uninstall')),
 )
 
 
@@ -30,7 +30,7 @@ def render_front_door(*, stream=None) -> None:
     lines = [term.style(f'daecore {__version__}', 'cyan', 'bold', stream=s),
              term.style(help_text('one local-first memory for your AI agents', stream=s), 'dim', stream=s), '',
              help_rows([
-                 ('daecore install', 'Set up Daecore and add the current workspace'),
+                 ('daecore setup', 'Prepare Daecore and connect your AI agents'),
                  ('daecore add <path>', 'Add another workspace'),
                  ('daecore search "..."', "Search your agents' memory"),
              ], stream=s), '',

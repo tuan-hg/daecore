@@ -68,6 +68,14 @@ def _expected_targets(env: dict[str, Path]) -> set[Path]:
         copilot / 'copilot-instructions.md',
         copilot / 'mcp-config.json',
         home / '.copilot' / 'mcp-config.json',
+        home / '.agents/skills/daecore-management/SKILL.md',
+        home / '.agents/skills/daecore-management/references/connect-any-host.md',
+        home / '.agents/skills/daecore-management/references/maintain.md',
+        home / '.agents/skills/daecore-management/references/diagnose.md',
+        claude / 'skills/daecore-management/SKILL.md',
+        claude / 'skills/daecore-management/references/connect-any-host.md',
+        claude / 'skills/daecore-management/references/maintain.md',
+        claude / 'skills/daecore-management/references/diagnose.md',
     }
 
 

@@ -137,9 +137,16 @@ def _home() -> Path:
 def _detect_claude() -> tuple[bool, str]:
     root = claude_config_home()
     registry = claude_user_mcp_config_path()
-    if root.is_dir() or registry.is_file():
+    # The shared setup skill creates ~/.claude/skills/daecore-management even without
+    # Claude. That directory is our output, not evidence of this host.
+    has_host_files = root.is_dir() and any(
+        child.name != 'skills' or not child.is_dir()
+        or any(skill.name != 'daecore-management' for skill in child.iterdir())
+        for child in root.iterdir()
+    )
+    if has_host_files or registry.is_file():
         return True, f'Detected `{root}` — user rules and user-scope MCP.'
-    return False, f'No `{root}` directory or `{registry}` yet.'
+    return False, f'No Claude settings found in `{root}` or `{registry}`.'
 
 
 def _detect_cursor() -> tuple[bool, str]:
@@ -332,6 +339,27 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
 )
 
 HOST_KEYS: tuple[str, ...] = tuple(entry.key for entry in HOST_INTEGRATIONS)
+SKILL_DOCUMENTS = ('SKILL.md', 'references/connect-any-host.md',
+                   'references/maintain.md', 'references/diagnose.md')
+
+# Shared guidance is installed even when no automatic host adapter is selected.
+# It is deliberately absent from HOST_KEYS, detection and the host picker.
+SHARED_ARTIFACTS = HostIntegration(
+    key='shared', title='Agent setup guidance', summary='user-level setup skill for any agent',
+    root=_home, detect=lambda: (True, 'Daecore-owned guidance'),
+    artifacts=tuple(
+        ArtifactSpec(
+            relpath=f'{directory}/{relative}', kind='skill-file', template=f'skill/{relative}',
+            target=(lambda relative=relative: claude_config_home() / 'skills' / 'daecore-management' / relative)
+            if directory == '.claude/skills/daecore-management' else None,
+            removal=RemovalSpec(kind='delete-file', sentinels=('shared.skill.daecore-management@1',)),
+            rationale=f'Daecore setup guidance ({directory}/{relative})',
+        )
+        for directory in ('.agents/skills/daecore-management', '.claude/skills/daecore-management')
+        for relative in SKILL_DOCUMENTS
+    ),
+)
+MANAGED_INTEGRATIONS = (*HOST_INTEGRATIONS, SHARED_ARTIFACTS)
 
 
 def host_integration(key: str) -> HostIntegration:
@@ -366,6 +394,8 @@ __all__ = [
     'CONSTITUTION_SECTION',
     'HOST_INTEGRATIONS',
     'HOST_KEYS',
+    'MANAGED_INTEGRATIONS',
+    'SHARED_ARTIFACTS',
     'REMOVAL_KINDS',
     'ArtifactSpec',
     'HostIntegration',

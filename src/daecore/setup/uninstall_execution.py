@@ -435,11 +435,11 @@ def execute_uninstall(
         if purge:
             note = (
                 'This Daecore home was fully removed. Run `pipx uninstall daecore` to remove the runtime '
-                'seed, then `daecore install` for a fresh bootstrap.'
+                'seed, then `daecore setup` for a fresh bootstrap.'
             )
         else:
             note = (
-                'Memory bundle preserved — `daecore install` will adopt it. Other workspaces '
+                'Memory bundle preserved — `daecore setup` will adopt it. Other workspaces '
                 'were de-registered from the global registry. Run `pipx uninstall daecore` to '
                 'remove the runtime seed.'
             )

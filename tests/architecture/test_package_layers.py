@@ -74,6 +74,7 @@ LAYERS = {
         'flows': (
             'daecore.daemon.activation', 'daecore.daemon.automatic_recovery',
             'daecore.daemon.relocation', 'daecore.daemon.refresh',
+            'daecore.daemon.profile_setup',
         ),
         'retrieval_client': ('daecore.daemon.retrieval_client',),
         'services': (

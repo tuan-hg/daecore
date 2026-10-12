@@ -8,7 +8,11 @@ from typing import Any
 
 from daecore.health_readiness import HealthReadiness
 
-STEP_NAMES = ('models', 'setup', 'add', 'refresh', 'doctor')
+STEP_LABELS = {
+    'filesystem': 'Local storage', 'models': 'Models', 'setup': 'Agent configuration',
+    'refresh': 'Workspace indexes', 'native-memory': 'Agent memory',
+    'acceleration': 'Acceleration', 'daemon+mcp': 'Memory service', 'doctor': 'Full diagnostics',
+}
 
 
 class InstallPreparationError(RuntimeError):
@@ -17,6 +21,10 @@ class InstallPreparationError(RuntimeError):
     def __init__(self, exit_code: int):
         super().__init__('install preparation was refused')
         self.exit_code = exit_code
+
+
+class InstallBack(Exception):
+    """Return to an earlier wizard page before any plan is approved."""
 
 
 @dataclass(frozen=True)
@@ -33,12 +41,11 @@ class InstallCommands:
 
 @dataclass(frozen=True)
 class InstallOptions:
-    """Resolved flags for one `daecore install` run."""
+    """Resolved flags for one `daecore setup` run."""
 
     skip: frozenset[str]
     yes: bool
     refresh_templates: bool
-    project_root: Path
     host: tuple[str, ...]
     commands: InstallCommands
     allow_editable_runtime: bool = False
@@ -46,7 +53,7 @@ class InstallOptions:
     confirm_detected: bool = False
     plan_file: Path | None = None
     interactive_host_selection: bool = False
-    accelerator: str = 'auto'
+    force: bool = False
 
 
 @dataclass
@@ -197,6 +204,7 @@ class AcceleratorInstallPlan:
     label: str | None = None
     selection_reason: str = ''
     notice: str | None = None
+    hardware: Any | None = None
 
 
 @dataclass(frozen=True)
@@ -213,49 +221,16 @@ class RuntimeConfigPlan:
 
 
 @dataclass(frozen=True)
-class WorkspaceIntakePlan:
-    """Read-only workspace registration decision bounded to one root."""
-
-    status: str
-    root: Path
-    detail: str
-    entry: Any | None = None
-    registry: Any | None = None
-    declared_config: Any | None = None
-    ignore_patterns: tuple[str, ...] = ()
-    config_path: Path | None = None
-    config_exists: bool = False
-    config_hash: str | None = None
-    ignore_path: Path | None = None
-    ignore_exists: bool = False
-    ignore_hash: str | None = None
-    authority_existed: bool | None = None
-    authority_hash: str | None = None
-    intake_authority_existed: bool | None = None
-    intake_authority_hash: str | None = None
-    projected_authority_payload: bytes | None = None
-    indexable: bool | None = None
-
-
-@dataclass(frozen=True)
 class RefreshInstallPlan:
-    """Approved single-workspace refresh blast-radius ceiling.
+    """Installation-wide repair bounded to the reviewed registry and source bytes."""
 
-    ``workspace_id`` is None when the refresh leg has no populated corpus to
-    build (intake was skipped, declined, or registered an empty workspace).
-    It is never an empty string: a falsey id that still compares as an identity
-    is how a guard silently stops guarding.
-    """
-
-    root: Path
-    workspace_id: str | None
     runtime_config: RuntimeConfigPlan
-    registry: Any | None = None
+    registry: Any
     workspace_configs: tuple[tuple[str, Any], ...] = ()
     frozen_inputs: Any | None = None
-    build_mode: str = 'scoped'
     action: str = 'refresh'
-    detail: str = 'workspace index requires refresh'
+    detail: str = 'registered workspace indexes require repair'
+    corpus_applicable: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -275,7 +250,6 @@ class InstallPlan:
     orphan_manifest: dict | None
     setup: Any | None
     setup_hosts: tuple[str, ...]
-    workspace_intake: WorkspaceIntakePlan
     refresh: RefreshInstallPlan | None
     nodes: tuple[str, ...]
     dependencies: tuple[tuple[str, tuple[str, ...]], ...] = ()

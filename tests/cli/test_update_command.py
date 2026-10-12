@@ -124,7 +124,7 @@ class CmdUpdateFlowTests:
                   runtime_mode='cpu', no_restart=False,
                   runtime_mode_error=None,
                   provider_results=((True, ''), (True, '')), run_override=None,
-                  accelerator=None, skip_models=False,
+                  skip_models=False,
                   current_runtime_name=None, occupied_target_name=None,
                   latest_version='9.9.9', active_version='9.9.8',
                   served_compat_contract='__active__', profile_record=True,
@@ -290,7 +290,6 @@ class CmdUpdateFlowTests:
                     patches.enter_context(mock.patch.object(daemon_update, 'index_embedding_identity', **effect))
                 rc = up.cmd_update(self._args(
                     no_restart=no_restart,
-                    accelerator=accelerator,
                     skip_models=skip_models,
                 ))
                 # What the adapter asked the transition owner to activate.
@@ -350,14 +349,10 @@ class CmdUpdateFlowTests:
 
     # --- What the adapter resolves and asks the owner to activate. ---
 
-    def test_explicit_accelerator_forces_flavored_rebuild(self):
-        # `--accelerator cuda` on a CPU-flavored runtime must activate even
-        # when a plain update would no-op, and name a flavor-suffixed runtime
-        # dir (the active dir can never be rebuilt in place) while asking pip
-        # for the PUBLISHED version — `daecore==9.9.9+cuda` is a local
-        # version that resolves on no index.
+    def test_update_repairs_the_recorded_profile_with_a_published_version(self):
+        # Repair the recorded profile, using the release version for pip.
         rc, _calls = self._run_full(
-            accelerator='cuda',
+            runtime_mode='cuda',
             provider_results=((False, 'CPU only'), (True, '')),
         )
 
@@ -370,7 +365,6 @@ class CmdUpdateFlowTests:
         # cuda requested while the runtime already serves cuda: nothing is
         # pending, so the target dir stays unsuffixed.
         rc, _calls = self._run_full(
-            accelerator='cuda',
             runtime_mode='cuda',
             provider_results=((True, ''), (True, '')),
         )
@@ -387,7 +381,6 @@ class CmdUpdateFlowTests:
 
     def test_matching_provider_with_wrong_runtime_contract_is_rebuilt(self):
         rc, _calls = self._run_full(
-            accelerator='vulkan',
             runtime_mode='vulkan',
             provider_results=((False, 'wrong runtime version'), (True, '')),
             current_runtime_name='daecore-9.9.9',
@@ -396,9 +389,9 @@ class CmdUpdateFlowTests:
         assert rc == 0
         assert self._install_versions == ['9.9.9+vulkan']
 
-    def test_explicit_accelerator_repairs_an_unprobeable_active_runtime(self):
+    def test_recorded_profile_repairs_an_unprobeable_active_runtime(self):
         rc, _calls = self._run_full(
-            accelerator='vulkan',
+            runtime_mode='vulkan',
             runtime_mode_error=RuntimeError('onnxruntime cannot import'),
             provider_results=((False, 'onnxruntime cannot import'), (True, '')),
         )
@@ -408,7 +401,6 @@ class CmdUpdateFlowTests:
 
     def test_broken_active_flavor_rebuilds_into_a_fresh_sibling(self):
         rc, _calls = self._run_full(
-            accelerator='vulkan',
             runtime_mode='vulkan',
             provider_results=((False, 'wrong runtime version'), (True, '')),
             current_runtime_name='daecore-9.9.9+vulkan',
@@ -426,7 +418,7 @@ class CmdUpdateFlowTests:
         # expectation, which accumulated abandoned copies and pushed the
         # candidate past the Windows path limit.
         rc, _calls = self._run_full(
-            accelerator='vulkan',
+            runtime_mode='vulkan',
             provider_results=((False, 'wrong runtime version'), (True, '')),
             current_runtime_name='daecore-9.9.8',
             occupied_target_name='daecore-9.9.9+vulkan',

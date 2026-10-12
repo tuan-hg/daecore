@@ -131,7 +131,7 @@ dependencies = [
     "onnxruntime==1.24.4",
 ]
 # CUDA replaces the CPU runtime's import namespace; Vulkan adds a separate
-# plugin. `daecore update --accelerator <mode>` prepares either combination in
+# plugin. `daecore setup --accelerator <mode>` prepares either combination in
 # a fresh runtime and proves the realized provider before activation.
 #
 # Keyword search ships in daecore-core. Scipy is used only by evaluation

@@ -11,9 +11,10 @@ import pytest
 
 from daecore import term
 from daecore.paths import home
-from daecore.setup import install
-from daecore.setup.install.types import InstallOptions
+from daecore.setup import bootstrap as install
+from daecore.setup.bootstrap.types import InstallOptions
 from tests._helpers.install_commands import unreachable_install_commands
+from tests._helpers.setup import run_host_setup
 
 
 def options(project: Path) -> InstallOptions:
@@ -21,7 +22,6 @@ def options(project: Path) -> InstallOptions:
         skip=frozenset({"models", "refresh", "doctor"}),
         yes=True,
         refresh_templates=False,
-        project_root=project,
         host=("codex",),
         commands=unreachable_install_commands(),
         allow_editable_runtime=True,
@@ -48,7 +48,7 @@ def project(tmp_path, monkeypatch):
         yield root
 
 
-def test_prepare_is_read_only_and_apply_keeps_the_approved_host_and_workspace(project):
+def test_prepare_is_read_only_and_apply_keeps_the_approved_host_without_registration(project):
     from daecore.workspace.registry import load_registry, registry_path
 
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
@@ -57,14 +57,14 @@ def test_prepare_is_read_only_and_apply_keeps_the_approved_host_and_workspace(pr
             assert not (home() / "daecore.toml").exists()
             assert not registry_path().exists()
             assert plan.setup_hosts == ("codex",)
-            entry = plan.workspace_intake.entry
-            assert entry is not None
             result = install.apply_install(plan, flow=flow)
         finally:
             plan.close()
     assert result.exit_code == 4  # Explicitly skipped verification cannot be ready.
     assert result.readiness.status == "partial"
-    assert load_registry().get(entry.workspace_id) == entry
+    assert '--skip' not in result.readiness.retry_command
+    assert '--yes' not in result.readiness.retry_command
+    assert load_registry().workspaces == ()
     assert any(
         receipt.host == "codex" and receipt.activation == "restart_required"
         for receipt in result.host_activations
@@ -177,27 +177,25 @@ def test_step_modules_do_not_route_private_collaborators_through_the_cli():
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
-                assert all(alias.name != "daecore.setup.install" for alias in node.names), path
-            if isinstance(node, ast.ImportFrom) and node.module == "daecore.setup.install":
+                assert all(alias.name != "daecore.setup.bootstrap" for alias in node.names), path
+            if isinstance(node, ast.ImportFrom) and node.module == "daecore.setup.bootstrap":
                 assert all(not alias.name.startswith("_") for alias in node.names), path
     assert not hasattr(install, "_apply_refresh_install_plan")
     assert not hasattr(install, "_resolve_runtime_config_plan")
 
 
 def test_host_setup_is_independent_of_project_instructions(project, monkeypatch):
-    from daecore.setup import cli as setup_cli
-
     instruction = project / "AGENTS.md"
     instruction.write_text("# Project instructions\nKeep this file unchanged.\n")
     monkeypatch.chdir(project)
-    assert setup_cli.main(["--host", "codex", "--yes", "--allow-editable-runtime"]) == 0
-    assert setup_cli.main(["--check", "--allow-editable-runtime"]) == 0
+    assert run_host_setup(["--host", "codex", "--yes", "--allow-editable-runtime"]) == 0
+    assert run_host_setup(["--check", "--allow-editable-runtime"]) == 0
     assert instruction.read_text() == "# Project instructions\nKeep this file unchanged.\n"
     assert (Path.home() / ".codex" / "AGENTS.md").is_file()
     another_project = project.parent / "another-project"
     another_project.mkdir()
     monkeypatch.chdir(another_project)
-    assert setup_cli.main(["--check", "--allow-editable-runtime"]) == 0
+    assert run_host_setup(["--check", "--allow-editable-runtime"]) == 0
     assert list(another_project.iterdir()) == []
 
 
@@ -223,8 +221,10 @@ def test_model_command_result_is_reported_through_the_applied_plan(
     command_result,
     expected_rc,
 ):
+    import sys
+    monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: Path(sys.prefix))
     monkeypatch.setattr(
-        "daecore.inference.accelerator.verify_runtime_provider", lambda *_a: (True, "CPU")
+        "daecore.inference.accelerator.verify_runtime_provider", lambda *_a, **_kw: (True, "CPU")
     )
     monkeypatch.setattr(
         "daecore.inference.hardware.inspect_runtime_identity",
@@ -243,8 +243,7 @@ def test_model_command_result_is_reported_through_the_applied_plan(
     intent = replace(
         options(project),
         commands=replace(unreachable_install_commands(), prepare_models=prepare_models),
-        accelerator="cpu",
-        skip=frozenset({"setup", "add", "refresh", "doctor"}),
+        skip=frozenset({"setup", "refresh", "doctor"}),
     )
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
         plan = install.prepare_install(intent, flow=flow)

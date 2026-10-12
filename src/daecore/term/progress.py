@@ -790,6 +790,10 @@ class Progress:
         self._done = min(int(done), self.total)
         now = time.monotonic()
         eta = self._eta(now - self._start)
+        if self._rail is not None and self._rail._update_progress(
+            self.label, self._done, self.total, self._note,
+        ):
+            return
         if self._rail is not None and not self._rail._live:
             return
         if self._color_tty:

@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from daecore.sentinel.types import SentinelKey
 
 _KNOWN_KEYS: Mapping[str, str] = {
+    'shared.skill.daecore-management': '1',
     'claude.mcp.daecore': '1',
     'codex.mcp_servers.daecore': '1',
     'codex.mcp_servers.daecore.env': '1',

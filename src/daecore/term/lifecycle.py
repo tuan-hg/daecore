@@ -360,6 +360,10 @@ class LifecycleRail:
                 self._set_live_state(reset_clock=True)
             raise
 
+    def _update_progress(self, label: str, done: int, total: int, note: str) -> bool:
+        """Let a full-screen owner render measured work in its existing region."""
+        return False
+
     def _end_activity(self) -> None:
         if self._activities:
             self._activities.pop()
@@ -546,6 +550,9 @@ class ChildFlow:
         if self._activities:
             return self._activities[-1]
         return self._current
+
+    def _update_progress(self, label: str, done: int, total: int, note: str) -> bool:
+        return self._parent is not None and self._parent._update_progress(label, done, total, note)
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
         state = self._display_state()

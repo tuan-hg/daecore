@@ -103,8 +103,8 @@ def _state_from_mapping(value: object) -> UpdateState:
     if value.get('schema_version') != UPDATE_STATE_SCHEMA_VERSION:
         raise UpdateStateError('update state schema is unsupported')
     source_kind = value.get('source_kind')
-    if source_kind not in {'published', 'local'}:
-        raise UpdateStateError('update state source_kind must be published or local')
+    if source_kind not in {'published', 'local', 'artifact'}:
+        raise UpdateStateError('update state source_kind must be published, local or artifact')
     installed_version = _optional_string(
         value.get('installed_version'), field='installed_version',
     )
@@ -137,11 +137,13 @@ def _state_from_mapping(value: object) -> UpdateState:
             value.get('human_notified_target'), field='human_notified_target',
         ),
     )
-    if source_kind == 'local':
+    if source_kind in {'local', 'artifact'}:
         if state.source_path is None or state.source_hash is None:
-            raise UpdateStateError('local update state requires source_path and source_hash')
+            raise UpdateStateError(f'{source_kind} update state requires source_path and source_hash')
         if state.latest_version is not None:
-            raise UpdateStateError('local update state cannot carry latest_version')
+            raise UpdateStateError(f'{source_kind} update state cannot carry latest_version')
+        if source_kind == 'artifact' and (state.source_revision or state.latest_revision):
+            raise UpdateStateError('artifact update state cannot carry source revisions')
     elif any((state.source_path, state.source_hash, state.source_revision, state.latest_revision)):
         raise UpdateStateError('published update state cannot carry local-source fields')
     return state

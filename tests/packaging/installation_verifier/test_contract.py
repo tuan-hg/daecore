@@ -925,7 +925,7 @@ def test_a_failing_child_is_recoverable_in_full_from_the_transcript(
     drive = runner.Runner(box, _receipt(tmp_path, roles=box.roles()))
     drive.failures.append(
         runner.Outcome(
-            ('daecore', 'install', '--yes'),
+            ('daecore', 'setup', '--yes'),
             1,
             'planning the install',
             'accelerator remediation could not resolve a published release',
@@ -938,7 +938,7 @@ def test_a_failing_child_is_recoverable_in_full_from_the_transcript(
 
     written = target.read_text(encoding='utf-8')
     assert digest == hashlib.sha256(target.read_bytes()).hexdigest()
-    assert 'daecore install --yes' in written
+    assert 'daecore setup --yes' in written
     assert 'exit    : 1' in written
     assert 'planning the install' in written
     assert 'could not resolve a published release' in written
@@ -1246,6 +1246,8 @@ def test_low_free_memory_does_not_replace_the_product_residency_gate(
 
         def run(self, *args, **_kwargs):
             calls.append(args)
+            if args == ('setup', '--accelerator', 'cpu'):
+                return runner.Outcome(tuple(args), 0, 'CPU verified', '', 1.0)
             if args == ('update',):
                 return runner.Outcome(
                     tuple(args),

@@ -536,7 +536,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
     def test_explicit_receipt_persists_while_routine_info_remains_transient(self):
         s = Plain()
         with mock.patch.object(time, 'monotonic', return_value=100.0):
-            with term.lifecycle('daecore install', stream=s) as flow:
+            with term.lifecycle('daecore setup', stream=s) as flow:
                 flow.stage('apply', 'Apply install plan')
                 term.step('info', 'routine event', stream=s)
                 term.step(
@@ -569,7 +569,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
     def test_nested_task_uses_lifecycle_loader_without_success_rows(self):
         with self._color_env():
             s = ColorTTY()
-            with term.lifecycle('daecore install', stream=s) as flow:
+            with term.lifecycle('daecore setup', stream=s) as flow:
                 flow.stage('apply', 'Prepare runtime')
                 with term.task('Warming runtime models', stream=s):
                     active = '\n'.join(terminal_screen(s.getvalue()))
@@ -585,7 +585,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
 
     def test_nested_task_failure_persists(self):
         s = Plain()
-        with term.lifecycle('daecore install', stream=s) as flow:
+        with term.lifecycle('daecore setup', stream=s) as flow:
             flow.stage('apply', 'Prepare runtime')
             with term.task('Warming runtime models', stream=s) as task:
                 task.stop('fail', detail='model download failed')

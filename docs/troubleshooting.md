@@ -16,6 +16,9 @@ a machine-readable result. Doctor does not repair or rebuild anything.
 Doctor waits for active conflicting work; Ctrl-C cancels only Doctor. Search,
 recall and inspection stay available while it checks. Missing keys or unreadable
 resources leave dependent checks unavailable while independent checks finish.
+Temporary GPU pressure also leaves model checks unavailable; wait for that work
+or memory pressure to clear, then rerun Doctor. This does not mean the models need
+to be downloaded again.
 A failed or incomplete diagnosis exits 1, attention alone exits 0, and
 cancellation exits 130. A large installation can take longer to verify.
 
@@ -87,16 +90,22 @@ the GPU provider work but leaves Python package metadata broken.
 **Fix:**
 
 ```bash
-daecore update --accelerator auto
+daecore setup --accelerator auto
 ```
 
-To select the execution profile explicitly, use the managed update path:
+To select the execution profile explicitly, use the troubleshooting setup path:
 
 ```bash
-daecore update --accelerator auto  # re-resolve for this machine
-daecore update --accelerator vulkan # Vulkan on Windows/Linux x64
-daecore update --accelerator cuda  # NVIDIA CUDA
+daecore setup --accelerator auto  # re-resolve for this machine
+daecore setup --accelerator vulkan # Vulkan on Windows/Linux x64
+daecore setup --accelerator cuda  # NVIDIA CUDA
 ```
+
+If the execution-profile record is unreadable or damaged, run `daecore doctor
+--verbose` for evidence. Profile changes refuse that state and preserve the record;
+retrying the same change cannot repair it. Restore access or recover the verified
+record from the runtime transaction before retrying. Do not delete it to force a
+fresh configuration.
 
 Verify with `daecore status` for the bounded serving posture and `daecore
 doctor --verbose` for the exact execution-profile evidence. Doctor names the
@@ -410,7 +419,7 @@ posture, not a degradation.
 **Fix:** run `daecore doctor --verbose` for the exact failed role, then run
 `daecore models prepare`. That command verifies the staged artifact with a
 real maximum-shape inference and clears the breaker on success. If the active
-execution profile itself is wrong, use `daecore update --accelerator auto` (or
+execution profile itself is wrong, use `daecore setup --accelerator auto` (or
 the exact profile Doctor names). Model identities come from the Daecore
 release and cannot be overridden in `~/.daecore/daecore.toml`. No profile
 change or index rebuild happens automatically on a steady-state GPU failure.

@@ -180,7 +180,7 @@ _REASON_MESSAGES = {
     ),
     "profile_state_invalid": (
         "The persisted execution-profile record is unreadable; serving the "
-        "CPU floor. Run `daecore update --accelerator auto`."
+        "CPU floor."
     ),
     "profile_suspect_degraded": (
         "The execution profile is marked suspect after a runtime or "

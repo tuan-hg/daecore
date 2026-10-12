@@ -1,4 +1,4 @@
-"""Coverage for `daecore install` — the one-shot bootstrap orchestrator."""
+"""Coverage for `daecore setup` — the one-shot bootstrap orchestrator."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.setup.install import types as install_types
+from daecore.setup.bootstrap import types as install_types
 from daecore.storage import database
 from tests._helpers.install_commands import unreachable_install_commands
 
@@ -34,7 +34,7 @@ class CliParserTests:
     """Argparse surface stays stable across releases."""
 
     def test_help_lists_all_step_skip_choices(self, capsys):
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         parser = build_parser()
         with pytest.raises(SystemExit):
@@ -45,7 +45,7 @@ class CliParserTests:
 
     @pytest.mark.parametrize('width', [40, 80, 100, 140])
     def test_help_documents_readiness_exit_classes(self, capsys, monkeypatch, width):
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         monkeypatch.setenv('COLUMNS', str(width))
         with pytest.raises(SystemExit):
@@ -53,52 +53,52 @@ class CliParserTests:
 
         out = ' '.join(capsys.readouterr().out.split())
         assert (
-            'ready or memory-ready exits 0; operator-selected partial exits 4; '
-            'required-stage failure exits 1; invalid usage exits 2.'
+            'Complete setup exits 0; partial setup exits 4; '
+            'failed verification exits 1; invalid usage exits 2.'
         ) in out
 
     def test_repeated_skip_flags_aggregate(self):
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         args = build_parser().parse_args(["--skip", "models", "--skip", "refresh"])
         assert set(args.skip) == {"models", "refresh"}
 
     def test_allow_editable_runtime_flag_is_exposed(self):
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         args = build_parser().parse_args(["--allow-editable-runtime"])
         assert args.allow_editable_runtime is True
 
     def test_force_virtualized_fs_flag_is_exposed(self):
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         args = build_parser().parse_args(["--force-virtualized-fs"])
         assert args.force_virtualized_fs is True
 
     def test_force_virtualized_fs_help_limits_override_to_name_advisory(self, capsys):
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         parser = build_parser()
         with pytest.raises(SystemExit):
             parser.parse_args(["--help"])
         out = ' '.join(capsys.readouterr().out.split())
-        assert "name-based" in out
-        assert "does not override network" in out
+        assert "cloud-folder name advisory" in out
+        assert "unsafe filesystems remain blocked" in out
 
     def test_confirm_detected_flag_is_exposed(self):
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         args = build_parser().parse_args(["--confirm-detected"])
         assert args.confirm_detected is True
 
     def test_refresh_templates_flag_is_exposed(self):
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         args = build_parser().parse_args(["--refresh-templates"])
         assert args.refresh_templates is True
 
     def test_upgrade_flag_is_removed(self):
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         with pytest.raises(SystemExit) as exc:
             build_parser().parse_args(["--upgrade"])
@@ -106,7 +106,7 @@ class CliParserTests:
 
     def test_scope_flag_is_removed(self):
         """Every managed target is user-scoped; a scope selector cannot return."""
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         with pytest.raises(SystemExit) as exc:
             build_parser().parse_args(["--scope", "user"])
@@ -116,7 +116,7 @@ class CliParserTests:
         self,
         tmp_path,
     ):
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         parser = build_parser()
         detected = parser.parse_args(["--host", "detected"])
@@ -128,7 +128,7 @@ class CliParserTests:
         assert exc.value.code == 2
 
     def test_retired_all_host_strategy_is_rejected(self):
-        from daecore.setup.install import build_parser
+        from daecore.setup.cli import build_parser
 
         with pytest.raises(SystemExit) as exc:
             build_parser().parse_args(["--host", "all"])
@@ -139,14 +139,15 @@ class CliParserTests:
         monkeypatch,
         capsys,
     ):
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
 
         monkeypatch.setattr(
             install,
             "run_install",
             lambda _opts: pytest.fail("usage refusal must precede install planning"),
         )
-        assert install.main(["--yes"], commands=unreachable_install_commands()) == 2
+        from daecore.setup.cli import parse_args
+        assert install.run_from_args(parse_args(["--yes"]), commands=unreachable_install_commands()) == 2
         assert "--host detected" in capsys.readouterr().err
 
 
@@ -154,7 +155,7 @@ class OrchestratorTests:
     """`run_install` walks steps in order, honours `--skip`, summarises results."""
 
     def test_skip_set_short_circuits_runners(self, tmp_path, capsys, monkeypatch):
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
 
         # Redirect Path.home() so user-scope hook writes land in tempdir.
         fake_home = tmp_path / "_home"
@@ -171,7 +172,6 @@ class OrchestratorTests:
             skip=frozenset({"models", "refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
-            project_root=tmp_path,
             host=("detected",),
             commands=unreachable_install_commands(),
             allow_editable_runtime=True,
@@ -180,7 +180,7 @@ class OrchestratorTests:
         rc = install.run_install(opts)
         out = capsys.readouterr().out
         assert rc == 4
-        assert out.count("lifecycle: daecore install") == 1
+        assert out.count("lifecycle: daecore setup") == 1
         terminal_verdicts = re.findall(
             r"(?m)^  (Ready|Memory ready|Needs attention|Failed|Success!)(?: —| --|$)",
             out,
@@ -201,7 +201,7 @@ class OrchestratorTests:
         monkeypatch,
         capsys,
     ):
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
 
         fake_home = tmp_path / "_home"
         codex_home = fake_home / ".codex"
@@ -224,7 +224,6 @@ class OrchestratorTests:
             skip=frozenset({"models", "add", "refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
-            project_root=tmp_path,
             host=("codex",),
             commands=unreachable_install_commands(),
             allow_editable_runtime=True,
@@ -242,7 +241,7 @@ class OrchestratorTests:
         monkeypatch,
     ):
         from daecore.memory.store import MemoryStore
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
 
         fake_home = tmp_path / "_home"
         fake_home.mkdir()
@@ -263,7 +262,6 @@ class OrchestratorTests:
             skip=frozenset({"models", "setup", "refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
-            project_root=tmp_path,
             host=("detected",),
             commands=unreachable_install_commands(),
             allow_editable_runtime=True,
@@ -294,7 +292,7 @@ class OrchestratorTests:
         ci_value,
     ):
         from daecore.memory.store import MemoryStore
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
 
         fake_home = tmp_path / "_home"
         fake_home.mkdir()
@@ -320,7 +318,6 @@ class OrchestratorTests:
             skip=frozenset({"models", "setup", "refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
-            project_root=tmp_path,
             host=("detected",),
             commands=unreachable_install_commands(),
             allow_editable_runtime=True,
@@ -353,11 +350,12 @@ class OrchestratorTests:
         tree; retired automatic session-context hooks must not come back.
         """
         from daecore.agent_use.constitution import constitution_identity
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
 
         fake_home = tmp_path / "_home"
         fake_home.mkdir()
         (fake_home / ".claude").mkdir()
+        (fake_home / '.claude.json').write_text('{}', encoding='utf-8')
         codex_home = fake_home / ".codex"
         codex_home.mkdir()
         monkeypatch.setenv("CODEX_HOME", str(codex_home))
@@ -373,7 +371,6 @@ class OrchestratorTests:
             skip=frozenset({"models", "refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
-            project_root=tmp_path,
             host=("detected",),
             commands=unreachable_install_commands(),
             allow_editable_runtime=True,
@@ -407,7 +404,7 @@ class OrchestratorTests:
         failure inside the step rail, where the verdict must name the step
         rather than report a preflight refusal.
         """
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
 
         fake_home = tmp_path / "_home"
         (fake_home / ".claude").mkdir(parents=True)
@@ -424,7 +421,6 @@ class OrchestratorTests:
             skip=frozenset({"models", "add", "refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
-            project_root=tmp_path,
             host=("claude",),
             commands=unreachable_install_commands(),
             allow_editable_runtime=True,
@@ -443,7 +439,7 @@ class OrchestratorTests:
     def test_run_install_is_idempotent(self, tmp_path, capsys, monkeypatch):
         """Second call on an already-configured workspace returns rc=0 and
         setup reports 'nothing to do' (no file writes)."""
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
 
         fake_home = tmp_path / "_home"
         fake_home.mkdir()
@@ -463,7 +459,6 @@ class OrchestratorTests:
             skip=frozenset({"models", "refresh", "doctor"}),
             yes=True,
             refresh_templates=False,
-            project_root=tmp_path,
             host=("detected",),
             commands=unreachable_install_commands(),
             allow_editable_runtime=True,
@@ -492,27 +487,6 @@ class OrchestratorTests:
         assert second_state == first_state
         assert "nothing to do" in out2
 
-
-def test_convention_discovery_exception_is_failure_not_empty_corpus(
-    apply_install_plan,
-    install_project,
-    install_commands,
-    monkeypatch,
-):
-    docs = install_project / "docs"
-    docs.mkdir()
-    (docs / "guide.md").write_text("# Guide\n\nDocument admission must fail visibly.\n")
-
-    def failure(*_args, **_kwargs):
-        raise OSError("document discovery failed")
-
-    monkeypatch.setattr("daecore.admission.cascade.classify_workspace", failure)
-    plan, result = apply_install_plan()
-    assert plan.workspace_intake.status == "error"
-    assert plan.workspace_intake.indexable is None
-    assert result.exit_code == 1
-    assert result.readiness.status == "failed"
-    assert "connect" not in [call[0] for call in install_commands["calls"]]
 
 
 def _install_docs_stanza(workspace_id: str) -> str:
@@ -626,16 +600,15 @@ class InstallPlanApprovalTests:
 
 
 class FsVirtualizationInstallTests:
-    """`daecore install` refuses virtualized Daecore homes unless forced."""
+    """`daecore setup` refuses virtualized Daecore homes unless forced."""
 
     def _opts(self, project: Path, *, force: bool = False) -> object:
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
 
         return install_types.InstallOptions(
             skip=frozenset(install.STEP_NAMES),
             yes=True,
             refresh_templates=False,
-            project_root=project,
             host=("detected",),
             commands=unreachable_install_commands(),
             allow_editable_runtime=False,
@@ -648,7 +621,7 @@ class FsVirtualizationInstallTests:
         monkeypatch,
         capsys,
     ):
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
         from daecore.storage.database import FsSafetyVerdict
 
         virtualized_home = tmp_path / "OneDrive" / ".daecore"
@@ -679,7 +652,7 @@ class FsVirtualizationInstallTests:
         monkeypatch,
         capsys,
     ):
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
         from daecore.storage.database import FsSafetyVerdict, FsVirtualizationFinding
 
         virtualized_home = tmp_path / "Dropbox" / ".daecore"
@@ -714,7 +687,7 @@ class FsVirtualizationInstallTests:
         monkeypatch,
         capsys,
     ):
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
         from daecore.storage.database import FsSafetyVerdict
 
         verdict = FsSafetyVerdict(
@@ -749,7 +722,7 @@ class FsVirtualizationInstallTests:
         monkeypatch,
         capsys,
     ):
-        from daecore.setup import install
+        from daecore.setup import bootstrap as install
         from daecore.storage.database import FsSafetyVerdict
 
         verdict = FsSafetyVerdict(
@@ -784,28 +757,31 @@ def _ambient_operation_authority():
 
 
 def test_interactive_install_closes_with_one_wordmark(monkeypatch, install_project):
-    from daecore.setup import install
+    from daecore.setup import bootstrap as install
     from tests.cli.test_update_progress_composition import _InteractiveStream
 
     output = _InteractiveStream()
     monkeypatch.setattr(install.sys, "stdout", output)
 
     def apply(plan, *, flow):
-        assert plan.options.project_root == install_project
+        assert plan.runtime_config.config.repo_root != install_project
         flow.finish("ready", detail="ready for agent sessions")
-        return SimpleNamespace(exit_code=0)
+        return install_types.InstallResult(
+            exit_code=0, steps=(install_types.StepResult('doctor', 'ok'),),
+            readiness=install_types.InstallReadiness('ready', True, 0, 'ready for agent sessions'),
+        )
 
     monkeypatch.setattr(install, "apply_install", apply)
     opts = install_types.InstallOptions(
-        skip=frozenset({'models', 'setup', 'refresh', 'doctor', 'add'}),
-        yes=True, refresh_templates=False, project_root=install_project, host=(),
+        skip=frozenset({'models', 'setup', 'refresh', 'doctor'}),
+        yes=True, refresh_templates=False,  host=(),
         commands=unreachable_install_commands(), allow_editable_runtime=True,
     )
     assert install.run_install(opts) == 0
     rendered = output.getvalue()
     assert rendered.count("D A E C") == 1
     assert (
-        rendered.index("daecore install")
+        rendered.index("daecore setup")
         < rendered.index("ready for agent sessions")
         < rendered.index("D A E C")
     )

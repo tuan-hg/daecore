@@ -427,26 +427,9 @@ def command_argument(value: str) -> str:
     if os.name != "nt":
         return shlex.quote(text)
 
-    # Windows' process argument grammar. Force quotes because labels reaching
-    # this branch contain whitespace or shell metacharacters; double every run
-    # of backslashes that precedes a quote or the closing delimiter.
-    out = ['"']
-    slashes = 0
-    for char in text:
-        if char == "\\":
-            slashes += 1
-            continue
-        if char == '"':
-            out.append("\\" * (slashes * 2 + 1))
-            out.append('"')
-            slashes = 0
-            continue
-        out.append("\\" * slashes)
-        out.append(char)
-        slashes = 0
-    out.append("\\" * (slashes * 2))
-    out.append('"')
-    return "".join(out)
+    # Copyable Windows commands target PowerShell, whose literal strings do
+    # not expand $, backticks or ampersands. Process argv quoting is different.
+    return "'" + text.replace("'", "''") + "'"
 
 
 def selector_argument(entry, registry=None) -> str:

@@ -42,7 +42,7 @@ search box.
   enters only through the source-provenance writer, and corpus evidence only
   through the index writer.
 - **Adaptive generated memory** — MCP `remember` and `daecore remember` / `daecore memory ...` add memory records to one installation-global SQLCipher `store.enc` authority under the Daecore home. Generated and imported memory is global under every corpus workspace pin; `workspace_id` is provenance only. `remember` acknowledges only after the canonical record and encrypted projection obligation commit together with FULL durability. Lifecycle is **derived from typed events and exact deadlines** — no strength, no half-life, no decay sweep, no population cap. A revision becomes dormant a fixed interval after its latest qualifying event (30 days short, 180 long); current qualifying events are creation, a completed recall response returning that exact revision at a visible top-five rank, and exact-duplicate reaffirmation. Qualifying returns at least 24 hours apart on three distinct UTC days inside one unbroken active period promote an automatic revision to long for a year. Every new revision starts in automatic mode, and lifecycle policy alone may promote it. Credit requires a confident current recall and a completed response write. It does not prove the agent read or used the result. Dormant memory stays fully searchable with a visible attention label — dormancy means outside the active working set, never erased. An annotation adds attributed context to a coherent memory without changing its content, lifecycle, tier, or ranking. Exact result ids expand through `inspect` without rerunning relevance search or mutating memory.
-- **Cross-runtime native memory import** — a closed provider catalog currently supports Claude Code and Codex. `daecore install` runs first discovery and asks for consent; it never guesses at arbitrary agent directories. All Claude memory directories that belong to one registered Daecore workspace form one logical source, while Codex is one user-wide source. The importer skips tables of contents, rollout summaries, skills, extensions, binaries, and unknown filenames. A note is mirrored passage by passage; a file over 16 MiB or a passage over the 200 KiB memory limit is skipped, without holding its source pending, and named by `daecore sync`, `daecore sources` and Doctor until the file changes. Imported files are normalized through the universal parser, then stored as generated-memory records with explicit imported provenance and parser/chunk metadata. Daemon startup refreshes only already-consented roots so startup stays bounded. Native-file events keep those roots current, bare `daecore sync` performs an immediate full provider discovery, and the default-on daily pass detects newly installed supported agents. Newly detected sources remain unconsented and `sources` prints their exact `daecore sync connect SOURCE` action. Removed native chunks are archived immediately and hard-pruned after three days unless the native source reappears first. Native imports are consumed through generated-memory recall; they are not embedded into the corpus index during import.
+- **Cross-runtime native memory import** — a closed provider catalog currently supports Claude Code and Codex. `daecore setup` runs first discovery and asks for consent; it never guesses at arbitrary agent directories. All Claude memory directories that belong to one registered Daecore workspace form one logical source, while Codex is one user-wide source. The importer skips tables of contents, rollout summaries, skills, extensions, binaries, and unknown filenames. A note is mirrored passage by passage; a file over 16 MiB or a passage over the 200 KiB memory limit is skipped, without holding its source pending, and named by `daecore sync`, `daecore sources` and Doctor until the file changes. Imported files are normalized through the universal parser, then stored as generated-memory records with explicit imported provenance and parser/chunk metadata. Daemon startup refreshes only already-consented roots so startup stays bounded. Native-file events keep those roots current, bare `daecore sync` performs an immediate full provider discovery, and the default-on daily pass detects newly installed supported agents. Newly detected sources remain unconsented and `sources` prints their exact `daecore sync connect SOURCE` action. Removed native chunks are archived immediately and hard-pruned after three days unless the native source reappears first. Native imports are consumed through generated-memory recall; they are not embedded into the corpus index during import.
 - **Direct continuity transfer** — moving memory to another machine is one authenticated, encrypted connection between two installations, never a decrypted file. On an empty destination, `daecore memory receive RECEIVE_FILE --listen HOST[:PORT]` creates a small single-use receive file (a request identity, an expiry, the endpoint, and a pinned certificate — no secret), shows the recipient fingerprint, and waits. On the source, `daecore memory send RECEIVE_FILE` validates that file, asks the operator to confirm the same fingerprint before any memory is read, then streams one coherent snapshot of your memory with its history over TLS 1.3 pinned to that certificate. Memory Daecore already owned keeps its exact identity; the old device's Claude, Codex, and other agent memory becomes ordinary owned memory on the new machine, because it has no source there to refresh or correct it. The destination shows a transfer fingerprint both terminals can compare, stages the payload encrypted, publishes it transactionally under the maintenance fence, rebuilds its index, verifies the result from a fresh process, and only then consumes the request and deletes its private key. There is no relay, account, discovery, password, reusable key, offline bundle, merge, or replacement of a non-empty destination.
 - **Canonical checkpoints** — `daecore memory backup DIR` verifies an encrypted backup of canonical memory and its required state. [Emergency recovery](docs/troubleshooting.md#restoring-from-a-checkpoint) uses a verified checkpoint and explicit approval.
 - **Exact evidence inspection** — MCP `inspect` and `daecore search --inspect ID` share one read-only core. An owned-memory id expands into its revision lineage, classifier evidence, derived lifecycle basis, delivered-query occurrences, and typed events; an imported-memory id shows source ownership and owned annotations; a source-projection id expands into the exact current chunk and surrounding source context. Neither surface records delivery or changes lifecycle state; the MCP assurance entrypoint appends one bounded content-free read-audit event.
@@ -80,103 +80,54 @@ intent-routed, governed recall — is what Daecore is for.
 ## Install
 
 ```bash
-pipx upgrade --install daecore  # install the seed, or update it when present
-daecore update                   # converge the managed side-by-side runtime
-daecore install --host detected --yes  # resolve detected hosts, then bootstrap
+pip install daecore
+daecore setup
 ```
 
-The three commands are safe to rerun as one bootstrap block. An unchanged
-published runtime makes `daecore update` a true no-op, and an already-ready
-workspace makes `daecore install` verify and skip current work. Keep the
-`daecore update` step: running `pipx upgrade --install` changes the seed environment, while the
-managed runtime used by Daecore hosts changes only through the side-by-side
-updater. If an in-place package refresh has already replaced the runtime files,
-install safely replaces an ownership-proven stale daemon before proving MCP
-readiness. Re-running the same installed artifact leaves the serving daemon and
-unchanged durable state alone. A bare `daecore update` checks PyPI for the newest
-stable release and may cross a major-version boundary because the command itself
-is the operator's approval. To install from a reviewed local checkout instead,
-run `daecore update --source <local-tree>`.
+For an isolated CLI environment, use `pipx install daecore` instead. Setup runs
+the full first-use wizard: review your detected hardware, agent connections,
+memory sources and exact changes before approval. It prepares the managed runtime
+from the same installed release and verifies models, the live MCP service and
+full diagnostics. No separate first-use update is required.
 
-`daecore update` also works while Daecore is disabled. It completes the owned
-file and data updates but leaves the daemon stopped; `daecore enable` restarts and verifies
-the updated version later.
+Daecore works with any MCP-compatible agent. Built-in helpers configure common
+hosts; selecting an undetected host prepares its files without installing that
+agent. `daecore setup --guide` provides the generic connection instructions.
+Open a new session in your configured AI agent after setup.
 
-`--yes` approves the same already-resolved binary install plan as an
-interactive yes. It does not select newly detected Claude/Codex memory
-sources; use `--confirm-detected` only when every detected source should be
-imported. Install finishes as `ready`, `memory-ready`, or `partial` after a
-live daemon + MCP readiness check rather than treating exit alone as proof.
-
-Language note: the release uses the fine-tuned Gemma embedder and Ettin
-reranker, evaluated on English material. Non-English content can be indexed;
-its semantic retrieval quality has not been qualified. Models are selected
-by the release, not by per-install configuration.
-
-<details>
-<summary>GPU acceleration and execution profiles</summary>
-
-Daecore runs one release-registered **execution profile** per installation:
-CPU, Vulkan, or CUDA. A new install resolves the supported profile for the
-machine automatically — headless installs included — with fixed rules:
-Windows or Linux x64 with supported NVIDIA hardware gets CUDA,
-Windows or Linux x64 with a supported AMD or Intel GPU gets Vulkan, and everything
-else (no GPU, Windows ARM, macOS today) gets CPU. Every required model bundle is
-downloaded, verified, and probed before the install reports ready. The base
-install finishes its approved work before replacing its own runtime; a corpus
-provider change then re-embeds existing chunks and switches runtime/index as
-one recoverable pair. If accelerated setup cannot download, install, or verify,
-the installation keeps its safe active profile (CPU on a new install), reports
-acceleration as **unfinished** (install exits `4`, not `0`), keeps resumable
-downloads, and names the one repair: `daecore update --accelerator auto`.
-Pass `daecore install --accelerator cpu` to decline acceleration explicitly.
-
-CUDA accelerates Gemma embedding, Ettin reranking, and both GLiClass
-classification roles. Vulkan accelerates bulk Gemma embedding and GLiClass
-classification, plus Ettin reranking with a separate FP32 graph sharing the CUDA
-weights. Query embedding and asynchronous write classification use CPU. The CPU
-profile skips Ettin, with that fact attached to search results.
-
-Each installation uses one accelerator runtime plus CPU support. Choosing
-Vulkan does not also install CUDA. Installation and update notices explain the
-actual role placements and recommend CUDA on compatible NVIDIA hardware.
-
-Batches follow available memory within the model's qualified limits. Accelerator
-sessions take turns for one native batch and CUDA releases unused working memory
-afterward, so background work does not retain the whole device. CPU admission and
-classification keep their measured one-row ceilings. Allocation failures reduce
-the pending batch; a failure at one row stays visible.
+Setup is independent of your current folder. Existing memories and workspaces
+remain, valid work is reused and existing indexes are repaired when needed. It
+never adds the launch directory. To get started with workspace files:
 
 ```bash
-pipx upgrade --install daecore
-daecore update
-
-# Change the profile only when intended:
-daecore update --accelerator auto  # re-resolve for this machine
-daecore update --accelerator vulkan   # Vulkan
-daecore update --accelerator cuda  # NVIDIA CUDA
-daecore update --accelerator cpu   # decline acceleration
+daecore add "PATH"
 ```
 
-Bare `daecore update` preserves the recorded profile. An explicit
-`--accelerator` builds a fresh candidate runtime, verifies the provider with
-a real execution check, prepares the models **through the candidate before
-any pointer moves**, then activates it under one recovery record, verifying
-the result before it commits and restoring the previous runtime
-automatically if that check fails. A change to
-corpus embedding execution never activates over the existing index: the update
-rebuilds the index through the candidate, under the same recovery record,
-before the new runtime serves. `daecore status`
-shows a bounded model-serving posture, and `daecore doctor --verbose` shows
-the active profile, per-role placements, and any pending or degraded state.
+Or enter that folder and run `daecore add`. Agents can already save and recall
+memories without workspace files.
 
-</details>
+For unattended setup, use `daecore setup --host detected --yes`, repeat exact
+`--host NAME` choices, or supply `--plan FILE`. `--yes` approves the resolved plan;
+it does not select new agent-memory sources. Use `--confirm-detected` only when
+all newly detected sources are approved for import.
+
+Acceleration is automatic: supported NVIDIA devices on Windows/Linux x64 use
+CUDA, supported AMD/Intel GPUs there use Vulkan, and other machines use CPU.
+CPU retrieval preserves fusion order without reranking. Required providers and
+model bundles are verified before setup reports ready. Partial setup exits `4`
+and names the remaining work; required failures exit `1`. The release models are
+qualified on English material; other languages have not been qualified.
+
+Later, run `daecore update` to request the newest stable release, or
+`daecore update --source PATH` for a reviewed local checkout. Explicit updates
+may cross major versions. Setup itself retains the installed release. An update
+while disabled keeps the daemon stopped until `daecore enable` verifies it again.
 
 <details>
 <summary>Local-only Daecore home</summary>
 
 Daecore stores generated memory and daemon/runtime state under
-`~/.daecore` by default. `daecore install` refuses network filesystems,
+`~/.daecore` by default. `daecore setup` refuses network filesystems,
 cloud-backed reparse points, and paths whose safety cannot be verified.
 It also flags names associated with sync providers such as OneDrive,
 Dropbox, or Google Drive because those layers can break the file
@@ -252,58 +203,23 @@ files being written concurrently.
 
 </details>
 
-## 90-second quickstart
+## Start using Daecore
+
+After setup, open a new session in your configured AI agent and confirm its
+Daecore MCP connection. For another host, run `daecore setup --guide` and apply
+the rendered connection instructions to that host's user-level configuration.
 
 ```bash
-cd your-project/
-pipx upgrade --install daecore  # safe for first install and later updates
-daecore update                  # no-op when the managed runtime is current
-daecore install --host detected --yes  # verifies and skips already-current work
-daecore search "how to handle webhook signatures"
-daecore status           # show installation and workspace totals
+daecore search "how should releases be verified?"
+daecore sources
+daecore status
 ```
 
-`daecore install` runs the normal bootstrap path and discovers the source
-layout by convention. Repository-local `daecore.toml` or `.daecoreignore`
-files are unsupported leftovers: first intake refuses them so they cannot
-silently change the installation. The stable workspace stanza lives in the
-sole operator authority, `~/.daecore/daecore.toml`; see
-[`docs/configuring.md`](docs/configuring.md).
-
-`ready` means daemon, MCP, and a populated corpus index were verified.
-`memory-ready` means daemon, MCP, and generated memory are usable but no
-indexed corpus is available yet. `partial` names deliberate operator-selected
-skips; a required step or readiness-proof failure reports `failed` instead.
-
-See [`docs/quickstart.md`](docs/quickstart.md) for the longer walkthrough and [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional source-layout patterns that make recall easier to maintain.
-
-## Wire into an MCP host
-
-Add to your project's `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "daecore": {
-      "command": "daecore-mcp"
-    }
-  }
-}
-```
-
-Restart your MCP host. The MCP recall surface is fixed and hand-built: `recall` (one relevance pass over source documents and generated memory together, shaped for reading by `focus`), `timeline` (date-ordered evolution), `recent_context` (zero-query recency over corpus + written + imported memory, derived excluded), `inspect` (one exact returned id, or with `links` every connection around it), `explore_link` (follow the citations and written links around one returned item), `browse` (exact search without relevance: words or whole identifiers in the own text of memory and source passages, and closed metadata filters), and `fetch_stats` (exact counts and attribution coverage), plus `remember`, `annotate_memory`, `supersede_memory`, `merge_memories`, `revert_correction`, `update_citations`, `health`, and read-only `daecore://...` inventory resources. `daecore://capabilities` explains when each shipped family helps, when it does not, which operations are registered through MCP, whether an operator-mediated path exists, and which optional families are unavailable. Adding a `[[workspace."ws-id".sources]]` entry to `~/.daecore/daecore.toml` controls what gets indexed; it does not create a new tool.
-
-Every MCP write requires `model`: check available current-request or active-session metadata for the exact authoring model, or use explicit `null` when unknown. Codex also sends its model with each call, which Daecore records as evidence for that call. Daecore records its source and the caller's declaration in the write history; disagreements are visible, and later contributors do not replace the original creator. Missing evidence produces a nonblocking notice. Host reports are provenance, not verified model identity. This requirement applies only to MCP writes.
-
-Memory writes are safe to retry. After a timeout or lost response, repeat the
-identical call: within an hour, the same tool with the same arguments from the
-same agent and workspace returns its committed outcome, marked as a replay,
-without another write. After the hour an identical call is a new action.
-Responses disclose when the named state changed or became unavailable. Erased
-or inaccessible identifiers are withheld. The relay does not automatically
-retry ambiguous writes.
-
-The MCP write surface is intentionally narrow. `remember` writes generated memory to the portable user-home store and conflict tools write lifecycle events. Index rebuild remains an operator action through `daecore refresh`; no MCP tool or environment escape hatch grants that authority to an agent.
+Automatic source sync keeps approved workspace files and connected agent memory
+current. See the [quickstart](docs/quickstart.md) for first use and
+[configuration](docs/configuring.md) for workspace policy. A workspace's source
+stanza lives in `~/.daecore/daecore.toml`; repository-local configuration files
+are inert.
 
 ## CLI commands
 
@@ -314,11 +230,10 @@ same retrieval engine as MCP `recall`; the agent tools provide richer controls.
 
 | Command | Purpose |
 |---|---|
+| `daecore setup` | Prepare and verify this computer; connect your selected agents |
 | `daecore add PATH [--dry-run \| --yes] [--json]` | Add a workspace and index its files |
 | `daecore remove WORKSPACE [--dry-run \| --yes] [--json]` | Remove indexed file chunks and stop syncing; keep saved memories and original files |
 | `daecore memory revert CORRECTION_ID [--reason TEXT]` | Undo a correction and restore the earlier memory |
-| `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, models, host setup, workspace intake (`add`), refresh, and doctor; verifies daemon + MCP before reporting readiness |
-| `daecore setup` | Set up or repair Daecore in selected AI agent hosts; all managed integration is user-scoped and no project files are written |
 | `daecore status [-v] [--watch] [--json]` | Show installation state, usable-memory and workspace totals; watch until Ctrl-C without stopping observed work |
 | `daecore sync [--auto \| --off]` / `daecore sync connect SOURCE` / `daecore sync disconnect SOURCE` | Catch up every enabled corpus workspace and consented native-memory mirror, inspect source state, or control automatic synchronization and later consent |
 | `daecore memory receive RECEIVE_FILE --listen HOST[:PORT]` | Wait for another installation's memory on an empty destination |
@@ -332,6 +247,8 @@ same retrieval engine as MCP `recall`; the agent tools provide richer controls.
 | `daecore doctor` | Run full installation checks; show problems and next steps. Exits 1 for failed or incomplete checks, 0 for attention alone |
 | `daecore uninstall [--yes] [--purge --confirm-purge PURGE]` | Remove host wiring and the system while preserving the encrypted memory bundle; purge requires typed intent |
 | `daecore remember TEXT` | Write or reaffirm generated memory |
+
+The [generated CLI reference](docs/cli-reference.md) lists the normal command surface and options.
 
 Set `DAECORE_SHOW_DEV=1` to include developer commands in
 top-level help and hidden governance verbs in `daecore memory --help`.

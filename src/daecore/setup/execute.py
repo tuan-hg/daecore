@@ -201,6 +201,11 @@ def _preimage_mismatch(item: PlanItem) -> str | None:
         return 'setup plan is missing a target preimage; refusing stale write'
     path = item.target_path
     try:
+        if (item.engine.name == 'skill-file'
+                or item.retires is not None and 'shared.skill.daecore-management@1' in item.retires.removal.sentinels):
+            from daecore.setup.merge.skill_file import validate_skill_path
+
+            validate_skill_path(path)
         actual_exists = path.exists()
         if actual_exists != expected_exists:
             return 'target existence changed after setup plan resolution'

@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore.setup.hosts import HOST_INTEGRATIONS, REMOVAL_KINDS, RemovalSpec
+from daecore.setup.hosts import MANAGED_INTEGRATIONS, REMOVAL_KINDS, RemovalSpec
 from daecore.setup.merge.types import SetupError
 
 RECORD_FILENAME = 'setup-targets.json'
@@ -51,7 +51,7 @@ def declared_targets(hosts: Iterable[str] | None = None) -> tuple[RecordedTarget
     selected = None if hosts is None else set(hosts)
     return tuple(
         RecordedTarget(integration.key, target, artifact.removal, artifact.rationale)
-        for integration in HOST_INTEGRATIONS
+        for integration in MANAGED_INTEGRATIONS
         if selected is None or integration.key in selected
         for artifact in integration.artifacts
         for target in integration.artifact_paths(artifact)

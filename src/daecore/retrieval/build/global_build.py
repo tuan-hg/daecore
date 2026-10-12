@@ -33,7 +33,7 @@ def build_index(config: Config) -> dict:
     it).
 
     Raises if no workspace has been absorbed yet — `daecore add` (or the
-    confirm-gated `daecore install`) is the deliberate intake that registers the
+    confirm-gated `daecore setup`) is the deliberate intake that registers the
     first workspace. In steady state this is unreachable: an index exists only
     after an absorb, so any caller holding a populated index already has a
     registry.
@@ -44,7 +44,7 @@ def build_index(config: Config) -> dict:
     if registry is None or not registry.workspaces:
         raise discovery.EmptyRebuildError(
             "no workspace registered — nothing to build. Run `daecore add` "
-            "here first (or `daecore install`) to intake this repo as a "
+            "here first (or `daecore setup`) to intake this repo as a "
             "workspace; `daecore refresh` then rebuilds the shared index."
         )
     result = build_global_index(config, registry)

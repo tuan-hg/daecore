@@ -60,7 +60,6 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
     "remove": "daecore.cli.unregister",
     "forget": "daecore.cli.forget",
     "setup": "daecore.cli.setup",
-    "install": "daecore.cli.install",
     "uninstall": "daecore.cli.uninstall",
     "disable": "daecore.cli.disable",
     "update": "daecore.cli.update",
@@ -78,6 +77,7 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
 }
 
 _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
+    "setup": ("", "bootstrap", "accelerator", "guide"),
     "add": ("", "preview"),
     "remove": ("", "preview"),
     "memory restore": ("", "preview"),
@@ -101,13 +101,21 @@ def _cli_types(path: str) -> tuple[str, ...]:
     base = _CLI_OPERATION_BASES[path]
     suffixes = _DYNAMIC_SUFFIXES.get(path)
     if suffixes is not None:
-        return tuple(f"{base}.{suffix}" if suffix else base for suffix in suffixes)
+        return tuple(_cli_variant_type(path, suffix) for suffix in suffixes)
     # `refresh` carries an extra offline sibling for automatic resource
     # escalation. The live type stays first so `operation_type_for_cli`
     # (which returns `known[0]`) and every existing caller keep resolving it.
     if base == REFRESH_OPERATION_TYPE:
         return (base, REFRESH_OFFLINE_OPERATION_TYPE)
     return (base,)
+
+
+def _cli_variant_type(path: str, suffix: str) -> str:
+    # Full setup retains the identity already carried by installation journals.
+    if path == 'setup' and suffix == 'bootstrap':
+        return 'daecore.cli.install'
+    base = _CLI_OPERATION_BASES[path]
+    return f'{base}.{suffix}' if suffix else base
 
 
 CLI_ENTRYPOINT_OPERATION_TYPES: Mapping[str, tuple[str, ...]] = {
@@ -539,8 +547,8 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # and refresh in the same admitted operation: it can import native memory,
     # publish the served index generation, and run refresh's best-effort
     # superseded-artifact sweep after publication.
-    "setup": _HOST_WRITE,
-    "install": {
+    "setup": {"": _HOST_WRITE, "accelerator": _UPDATE_REPLACE, "guide": _SAFE_READ,
+              "bootstrap": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.MUTATE),
             (Authority.HOST_INTEGRATION, Effect.MUTATE),
@@ -549,7 +557,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
         ),
         "resource": "model-heavy",
-    },
+    }},
     # Runtime replacement.
     "update": _UPDATE_REPLACE,
     "restart": _RUNTIME_REPLACE,
@@ -687,12 +695,13 @@ def _cli_descriptor(path: str, operation_type: str) -> OperationDescriptor:
     spec = _CLI_AUTHORITY[path]
     if "claims" not in spec:
         base = _CLI_OPERATION_BASES[path]
-        prefix = f"{base}."
-        if operation_type != base and not operation_type.startswith(prefix):
+        suffix = next((suffix for suffix in _DYNAMIC_SUFFIXES[path]
+                       if _cli_variant_type(path, suffix) == operation_type), None)
+        if suffix is None:
             raise RuntimeError(
                 f"operation {operation_type!r} is not a variant of {base!r}"
             )
-        spec = spec["" if operation_type == base else operation_type.removeprefix(prefix)]
+        spec = spec[suffix]
     return _descriptor(operation_type, initiator=Initiator.CLI, **spec)
 
 
@@ -1132,6 +1141,10 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
         "daecore.cli.update": WhileDisabledRule(
             _UPDATE_WHILE_DISABLED_PERMITTED,
         ),
+        "daecore.cli.setup.accelerator": WhileDisabledRule(
+            _UPDATE_WHILE_DISABLED_PERMITTED,
+        ),
+        "daecore.cli.setup.guide": WhileDisabledRule(_READ_PERMITTED | _OBSERVE_PERMITTED),
         "daecore.cli.models.prepare": WhileDisabledRule(
             _MODEL_PREPARE_WHILE_DISABLED_PERMITTED,
         ),
@@ -1261,6 +1274,14 @@ def operation_type_for_cli(args: Any) -> str:
     if known is None:
         return _op("cli", f"unknown {path or 'missing'}")
     base = _CLI_OPERATION_BASES[path]
+    if base == 'daecore.cli.setup':
+        if getattr(args, 'guide', False):
+            return f'{base}.guide'
+        if getattr(args, 'accelerator', None):
+            return f'{base}.accelerator'
+        if any(getattr(args, mode, False) for mode in ('check', 'refresh_templates', 'emit_plan')):
+            return base
+        return _cli_variant_type('setup', 'bootstrap')
     if _DYNAMIC_SUFFIXES.get(path) == ("", "preview"):
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else base
     if base in {"daecore.cli.store.relocate", "daecore.cli.memory.reclassify"}:

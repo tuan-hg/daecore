@@ -202,7 +202,7 @@ class CoordinatorPostureTests:
         snap = coordinator.snapshot()
         assert snap.phase == readiness.PHASE_FAILED
         assert snap.failure_class == readiness.FAILURE_PROFILE_INVALID
-        assert snap.repair == 'daecore update --accelerator auto'
+        assert snap.repair == 'daecore setup --accelerator auto'
         assert 'unreadable' in snap.detail
         assert not warm.started.wait(timeout=0.2)
 
@@ -271,7 +271,7 @@ class CoordinatorPostureTests:
         assert snap.failure_class == readiness.FAILURE_PROFILE_INVALID
         assert snap.posture is None
         assert 'OSError' in snap.detail
-        assert snap.repair == 'daecore update --accelerator auto'
+        assert snap.repair == 'daecore setup --accelerator auto'
         assert warm.calls == 0
 
     def test_profile_repair_import_failure_has_a_safe_fallback(self, monkeypatch):
@@ -724,7 +724,7 @@ class ReadinessGateTests:
         assert error.data['readiness_failed'] is True
         assert error.data['failure_class'] == readiness.FAILURE_PROFILE_INVALID
         assert error.data['retryable'] is False
-        assert error.data['repair'] == 'daecore update --accelerator auto'
+        assert error.data['repair'] == 'daecore setup --accelerator auto'
 
     def test_the_model_free_posture_serves_without_probing_model_state(
         self, monkeypatch, warm,

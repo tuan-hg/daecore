@@ -829,6 +829,9 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
 
 
 NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
+    "src/daecore/daemon/profile_setup.py:reader:version='+'": LiteralExclusion(
+        1, 'local-version string inspection',
+    ),
     'src/daecore/workspace/registry.py:default:availability_revision=0': LiteralExclusion(
         1, 'mutable workspace observation counter, not a format version',
     ),
@@ -854,7 +857,7 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
     "src/daecore/cli/commands/update.py:reader:target_version='+'": LiteralExclusion(
         1, 'local-version string inspection',
     ),
-    "src/daecore/setup/install/apply.py:default:runtime_version='unverified'": (
+    "src/daecore/setup/bootstrap/apply.py:default:runtime_version='unverified'": (
         LiteralExclusion(1, 'unknown-version state marker')
     ),
 }

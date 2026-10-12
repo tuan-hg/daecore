@@ -176,11 +176,13 @@ class ProfileStateError(ProfileError):
         super().__init__(f"{detail}; repair: {repair}")
 
 
-PROFILE_STATE_REPAIR = "daecore update --accelerator auto"
+PROFILE_STATE_REPAIR = "daecore setup --accelerator auto"
+PROFILE_STATE_DIAGNOSIS = "daecore doctor --verbose"
 
 
 __all__ = [
     "PROFILE_STATE_REPAIR",
+    "PROFILE_STATE_DIAGNOSIS",
     "EmbeddingCompatibilityContract",
     "ExecutionProfile",
     "HardwareSnapshot",

@@ -15,7 +15,6 @@ from daecore.approval import (
 )
 from daecore.cli.parser import build_parser as build_root_parser
 from daecore.setup.cli import build_parser as build_setup_parser
-from daecore.setup.install import build_parser as build_install_parser
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,14 +35,13 @@ def _yes_paths(parser: argparse.ArgumentParser) -> set[str]:
 
 
 def test_public_yes_parser_census_is_exact() -> None:
-    # setup/install are delegated parsers, so census them explicitly rather
+    # setup uses a delegated parser, so census it explicitly rather
     # than treating the top-level add_help=False placeholders as their surface.
     assert _yes_paths(build_root_parser()) == {
         'add', 'remove', 'uninstall', 'forget', 'sync',
         'memory restore', 'store relocate',
     }
     assert _yes_paths(build_setup_parser()) == {''}
-    assert _yes_paths(build_install_parser()) == {''}
 
 
 def _internal_yes_argv_builders() -> set[str]:
@@ -99,7 +97,7 @@ def _internal_yes_argv_builders() -> set[str]:
 def test_internal_yes_argv_builder_census_is_exact() -> None:
     assert _internal_yes_argv_builders() == {
         'src/daecore/cli/commands/update.py::_refresh_host_configs',
-        'src/daecore/setup/install/readiness.py::_install_retry_command',
+        'src/daecore/setup/bootstrap/readiness.py::_install_retry_command',
     }
 
 
@@ -110,7 +108,7 @@ def test_delegated_setup_and_install_surfaces_use_shared_output_boundaries() -> 
     # not ship outside this census.
     install_modules = sorted(
         p.relative_to(ROOT).as_posix()
-        for p in (ROOT / 'src' / 'daecore' / 'setup' / 'install').glob('*.py')
+        for p in (ROOT / 'src' / 'daecore' / 'setup' / 'bootstrap').glob('*.py')
     )
     assert len(install_modules) >= 6, 'install package census went vacuous'
     for relative in (

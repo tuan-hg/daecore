@@ -15,6 +15,7 @@ import pytest
 
 from daecore.setup import cli
 from daecore.setup import render as render_mod
+from tests._helpers.setup import run_host_setup
 
 
 @pytest.fixture(autouse=True)
@@ -80,7 +81,7 @@ def test_yes_and_interactive_yes_produce_equivalent_mutations(tmp_path, monkeypa
         argv = ['--host', 'codex', '--host', 'cursor']
         if assume_yes:
             argv.append('--yes')
-        return cli.main(argv), {
+        return run_host_setup(argv), {
             path.relative_to(root).as_posix(): path.read_bytes()
             for path in root.rglob('*')
             if path.is_file()

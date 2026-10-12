@@ -80,6 +80,16 @@ def install_project(tmp_path, monkeypatch):
         yield project
 
 
+@pytest.fixture(autouse=True)
+def setup_hardware(monkeypatch):
+    """Setup examples use a CPU-only machine unless a test supplies hardware."""
+    from daecore.inference.profile import HardwareSnapshot
+
+    monkeypatch.setattr('daecore.inference.profile.probe_hardware',
+                        lambda: HardwareSnapshot(platform='win32', machine='AMD64',
+                                                 gpu_detected=False, gpu_detail='no GPU', gpu_vendor=None))
+
+
 @pytest.fixture
 def install_commands(monkeypatch):
     """Replace costly external work, keeping plan construction and application real.
@@ -88,14 +98,18 @@ def install_commands(monkeypatch):
     Setup file writes, workspace registration, consent, frozen source validation,
     operation admission, result classification, and ordering all still execute.
     """
+    import sys
+    from pathlib import Path
+
     from mcp import types
 
     from daecore.doctor.contracts import DoctorVerdict
     from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
     from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
-    from daecore.setup.install.types import InstallCommands
+    from daecore.setup.bootstrap.types import InstallCommands
     from tests._helpers.doctor import doctor_result
 
+    monkeypatch.setattr("daecore.daemon.runtime.current_target", lambda: Path(sys.prefix))
     calls = []
     state = {
         "calls": calls,
@@ -136,7 +150,7 @@ def install_commands(monkeypatch):
     monkeypatch.setattr("daecore.doctor.session.run_doctor", campaign)
     monkeypatch.setattr('daecore.doctor.render.render_human', lambda result, **_kw: state['rendered'].append(result))
     monkeypatch.setattr(
-        "daecore.inference.accelerator.verify_runtime_provider", lambda *_a: (True, "CPU")
+        "daecore.inference.accelerator.verify_runtime_provider", lambda *_a, **_kw: (True, "CPU")
     )
     monkeypatch.setattr(
         "daecore.inference.hardware.inspect_runtime_identity",
@@ -188,8 +202,8 @@ def install_commands(monkeypatch):
 @pytest.fixture
 def apply_install_plan(install_project, request):
     from daecore import term
-    from daecore.setup import install
-    from daecore.setup.install.types import InstallOptions
+    from daecore.setup import bootstrap as install
+    from daecore.setup.bootstrap.types import InstallOptions
 
     def run(**changes):
         # Resolved at the first run, so a test may restore real transports
@@ -200,11 +214,9 @@ def apply_install_plan(install_project, request):
                 skip=frozenset(),
                 yes=True,
                 refresh_templates=False,
-                project_root=install_project,
                 host=("codex",),
                 commands=commands,
                 allow_editable_runtime=True,
-                accelerator="cpu",
             ),
             **changes,
         )

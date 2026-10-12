@@ -70,7 +70,8 @@ def owned_hosts(plans) -> frozenset[str]:
     return frozenset(
         plan.host
         for plan in plans
-        if any(item.retires is None and item.merge_plan.action in ownership_actions for item in plan.items)
+        if plan.host != 'shared'
+        and any(item.retires is None and item.merge_plan.action in ownership_actions for item in plan.items)
     )
 
 
@@ -109,7 +110,7 @@ def inspect_host_integrations() -> HostInspection:
         for item in plan.items:
             # A host Daecore does not manage still reports what an earlier
             # version left behind there.
-            if plan.host not in owned and item.retires is None:
+            if plan.host != 'shared' and plan.host not in owned and item.retires is None:
                 continue
             key = digest_identity(
                 {

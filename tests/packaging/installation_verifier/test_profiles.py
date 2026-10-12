@@ -1543,7 +1543,7 @@ def test_release_install_selects_the_wheel_owned_cpu_profile(
 
         def run(self, *args, **kwargs):
             calls.append(args)
-            if args and args[0] == "install":
+            if args == ("setup", "--yes", "--host", "codex"):
                 raise StopAfterInstall
             return runner.Outcome(
                 command=("daecore", *args),
@@ -1562,8 +1562,9 @@ def test_release_install_selects_the_wheel_owned_cpu_profile(
             Drive(), SimpleNamespace(repeats=1),
         )
 
+    assert calls[-2] == ("setup", "--accelerator", "cpu")
     assert calls[-1] == (
-        "install", "--yes", "--host", "codex", "--accelerator", "cpu",
+        "setup", "--yes", "--host", "codex",
     )
 
 
@@ -1640,8 +1641,8 @@ class _QuickDrive:
         )
         outputs = {
             (
-                "install", "--yes", "--host", "codex",
-                "--skip", "models", "--skip", "add",
+                "setup", "--yes", "--host", "codex",
+                "--skip", "models",
                 "--skip", "refresh", "--skip", "doctor",
             ): "partial installation configured",
             ("remember", "The quoralis marker proves durable installed-runtime readback.", "--json"): json.dumps({
@@ -1658,7 +1659,7 @@ class _QuickDrive:
         }
         assert args in outputs
         accepted = _kwargs.get("accept", (0,))
-        returncode = 4 if args[0] == "install" else 0
+        returncode = 4 if args[0] == "setup" else 0
         return runner.Outcome(
             command=("daecore", *args),
             returncode=returncode,

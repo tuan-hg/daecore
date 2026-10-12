@@ -58,7 +58,7 @@ def test_cpu_recovery_hint_names_only_the_managed_switch():
         accelerator.runtime_install_plan("cpu"),
     )
 
-    assert hint == "run `daecore update --accelerator cpu`"
+    assert hint == "run `daecore setup --accelerator cpu`"
 
 
 def test_candidate_gate_installs_then_proves_the_exact_provider():
@@ -91,7 +91,7 @@ def test_candidate_gate_refuses_an_unverified_provider_and_names_recovery():
         "verify_runtime_provider",
         return_value=(False, "provider fell back to CPU"),
     ):
-        with pytest.raises(RuntimeError, match=r"daecore update --accelerator vulkan"):
+        with pytest.raises(RuntimeError, match=r"daecore setup --accelerator vulkan"):
             accelerator.ensure_runtime_provider(
                 plan,
                 python_executable="C:/candidate/python.exe",

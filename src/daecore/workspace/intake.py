@@ -1,9 +1,7 @@
 """Workspace intake: how a registering verb authors a workspace's configuration stanza.
 
-Absorb and install share one stanza renderer, one overlap rule and one
-corpus-policy identity check: install previews the exact postimage for
-approval, and the transactional apply composes it again under the registry and
-authority writer locks.
+Add previews the exact workspace policy for approval. Its transactional apply
+composes that policy again under the registry and authority writer locks.
 """
 from __future__ import annotations
 
@@ -150,10 +148,8 @@ def preview_workspace_intake(
 ) -> WorkspaceIntakePostimage:
     """Compose and fully validate intake without writing either authority.
 
-    Install uses this exact postimage for approval and refresh snapshotting;
-    the transactional apply path calls the same function again under the
-    registry/authority writer locks.  There is therefore one stanza renderer,
-    one overlap rule, and one policy-identity check for both verbs.
+    Preview and transactional apply use the same stanza renderer, overlap
+    rule and policy identity. Apply repeats the check under the writer locks.
     """
     from daecore.config import (
         authority_config_path,
@@ -244,9 +240,7 @@ def perform_workspace_intake(
 ):
     """Register one workspace and author its stanza as one recoverable unit.
 
-    The shared intake boundary for every registering verb: absorb and
-    install both call it with a convention-discovery config (or ``None``
-    for a discovery-only workspace). Returns the updated registry.
+    Add supplies the resolved corpus policy. Returns the updated registry.
     """
     from daecore.workspace.config_transaction import run_intake_transaction
 
@@ -301,11 +295,9 @@ class WorkspaceIntakePlan:
     workspace_config: Any
     resolved_files: tuple[Path, ...]
     source_preimages: tuple[tuple[Path, str], ...]
-    config_path: Path
-    config_exists: bool
-    config_hash: str | None
-    ignore_path: Path | None
-    ignore_hash: str | None
+    authority_path: Path
+    authority_exists: bool
+    authority_hash: str | None
     registry: Any
     pending_admission_count: int = 0
 
@@ -377,17 +369,16 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
         swallowed = workspaces_under_root(registry, root)
         if swallowed:
             raise ValueError('this path contains registered workspaces: ' + ', '.join(display_label(w, registry) for w in swallowed))
-        leftover = [name for name in ('daecore.toml', '.daecoreignore') if (root / name).exists()]
-        if leftover:
-            raise ValueError('repository-local source configuration is no longer read: ' + ', '.join(leftover) +
-                             '; remove or archive those files before registering this workspace')
     entry = registered or WorkspaceEntry(
         workspace_id=mint_workspace_id({w.workspace_id for w in registry.workspaces}),
         display_name=default_display_name(root), root_path=str(root), git_remote=describe_root(root).git_remote,
         added_at=datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'), root_identity=root_identity(root),
     )
-    config_path = authority_config_path() if registered else root / 'daecore.toml'
-    config_payload = config_path.read_bytes() if registered else None
+    authority_path = authority_config_path()
+    try:
+        authority_payload = authority_path.read_bytes()
+    except FileNotFoundError:
+        authority_payload = None
     root_config = load_config()
     policy = None if registered else prospective_workspace_policy(load_authority('ordinary'), entry.workspace_id, (), None)
     with ExitStack() as resources:
@@ -416,9 +407,9 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
             entry=entry, target_index=Path(cfg.index_path), is_update=registered is not None,
             source_count=len(cfg.sources) if files else 0, document_count=len(files), workspace_config=cfg,
             resolved_files=files, source_preimages=tuple((file, hashlib.sha256(file.read_bytes()).hexdigest()) for file in files),
-            config_path=config_path, config_exists=registered is not None,
-            config_hash=hashlib.sha256(config_payload).hexdigest() if config_payload is not None else None,
-            ignore_path=None if registered else root / '.daecoreignore', ignore_hash=None, registry=registry,
+            authority_path=authority_path, authority_exists=authority_payload is not None,
+            authority_hash=hashlib.sha256(authority_payload).hexdigest() if authority_payload is not None else None,
+            registry=registry,
             pending_admission_count=sum(v.stage == 'fail-open' for v in report.admitted) if preview and report else 0,
         )
 
@@ -450,10 +441,14 @@ def workspace_has_published_manifest(entry: Any) -> bool:
 
 def validate_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
     """Revalidate the identity, registry, config, and exact source file set."""
+    from daecore.config import authority_config_path
     from daecore.retrieval.build.discovery import collect_source_files
     from daecore.workspace.filesystem import root_identity
     from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import workspace_at_root
+
+    if authority_config_path().resolve() != plan.authority_path.resolve():
+        return 'the installation home changed after add plan resolution'
 
     if plan.entry.root_identity and root_identity(Path(plan.entry.root_path)) != plan.entry.root_identity:
         return 'workspace directory changed after intake plan resolution'
@@ -464,50 +459,36 @@ def validate_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
     owner = workspace_at_root(plan.registry, plan.entry.root_path)
     if plan.is_update:
         if owner is None or owner.workspace_id != plan.entry.workspace_id:
-            return 'workspace registration for this root changed after absorb plan resolution'
+            return 'workspace registration for this root changed after add plan resolution'
     elif owner is not None:
-        return 'this root was registered by another operation after absorb plan resolution'
+        return 'this root was registered by another operation after add plan resolution'
     try:
-        payload = plan.config_path.read_bytes()
+        payload = plan.authority_path.read_bytes()
     except FileNotFoundError:
         payload = None
     except OSError as exc:
         return f'could not validate workspace config: {exc}'
-    if (payload is not None) != plan.config_exists:
-        return 'workspace configuration existence changed after absorb plan resolution'
+    if (payload is not None) != plan.authority_exists:
+        return 'workspace configuration existence changed after add plan resolution'
     actual_hash = hashlib.sha256(payload).hexdigest() if payload is not None else None
-    if actual_hash != plan.config_hash:
-        return 'workspace configuration changed after absorb plan resolution'
-    if plan.ignore_path is not None:
-        try:
-            ignore_payload = plan.ignore_path.read_bytes()
-        except FileNotFoundError:
-            ignore_payload = None
-        except OSError as exc:
-            return f'could not validate workspace ignore input: {exc}'
-        ignore_hash = (
-            hashlib.sha256(ignore_payload).hexdigest()
-            if ignore_payload is not None
-            else None
-        )
-        if ignore_hash != plan.ignore_hash:
-            return 'workspace ignore input changed after absorb plan resolution'
+    if actual_hash != plan.authority_hash:
+        return 'workspace configuration changed after add plan resolution'
     try:
         current_files = tuple(sorted(collect_source_files(plan.workspace_config)))
     except Exception as exc:  # noqa: BLE001 - source preflight fails closed
         return f'could not revalidate resolved source files: {exc}'
     if current_files != plan.resolved_files:
-        return 'resolved source file set changed after absorb plan resolution'
+        return 'resolved source file set changed after add plan resolution'
     for path, expected_hash in plan.source_preimages:
         try:
             actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError as exc:
             return f'could not revalidate source file {path}: {exc}'
         if actual_hash != expected_hash:
-            return f'source file content changed after absorb plan resolution: {path}'
+            return f'source file content changed after add plan resolution: {path}'
     try:
         if load_registry() != plan.registry:
-            return 'workspace registry changed after absorb plan resolution'
+            return 'workspace registry changed after add plan resolution'
     except (OSError, ValueError) as exc:
         return f'could not revalidate workspace registry: {exc}'
     return None

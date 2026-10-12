@@ -13,7 +13,7 @@ this doc explains the reasoning behind them.
 
 You do not need to adopt this layout before using Daecore. The universal parser automatically detects common Markdown shapes, JSONL records, and plain text — no configuration required. Treat this page as maintenance guidance for teams that want a corpus to stay easy for humans and agents to curate over time.
 
-Run `daecore add` or `daecore install` once to create the workspace stanza,
+Run `daecore add` once to create the workspace stanza,
 then add its `[[workspace."ws-id".sources]]` entries using the format in
 [`configuring.md`](configuring.md). Read the rest of this page when you want
 to know which conventions to keep, which to drop, and which to extend as the

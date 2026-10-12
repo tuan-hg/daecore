@@ -27,10 +27,11 @@ from daecore.setup.hosts import (
     CONSTITUTION_SECTION,
     HOST_INTEGRATIONS,
     HOST_KEYS,
+    MANAGED_INTEGRATIONS,
     host_integration,
 )
 
-_ARTIFACT_KINDS = {'markdown-section', 'json-patch', 'toml-block', 'whole-file-js'}
+_ARTIFACT_KINDS = {'markdown-section', 'json-patch', 'toml-block', 'whole-file-js', 'skill-file'}
 
 # Two spellings reach a sentinel into a template: the JSON patch `sentinel`
 # field and the in-band `_daecore_owned` marker (JSON value, TOML comment, or
@@ -73,7 +74,7 @@ def test_unknown_host_key_is_refused_by_name():
 def test_every_artifact_row_is_fully_declared_with_a_relative_posix_path():
     """A row with an absolute, escaping, or backslashed relpath would resolve
     outside its host root — the one thing the user-scope invariant forbids."""
-    for integration in HOST_INTEGRATIONS:
+    for integration in MANAGED_INTEGRATIONS:
         assert integration.title.strip()
         assert integration.summary.strip()
         assert integration.artifacts, integration.key
@@ -91,7 +92,7 @@ def test_every_artifact_row_is_fully_declared_with_a_relative_posix_path():
 def test_every_removal_spec_matches_the_engine_that_installed_it():
     """Uninstall unwinds the same row setup writes; a removal kind that does
     not match its artifact kind silently leaves the artifact installed."""
-    for integration in HOST_INTEGRATIONS:
+    for integration in MANAGED_INTEGRATIONS:
         for artifact in integration.artifacts:
             label = f'{integration.key}:{artifact.relpath}'
             removal = artifact.removal
@@ -107,14 +108,14 @@ def test_every_removal_spec_matches_the_engine_that_installed_it():
                 assert removal.kind == 'toml-remove-blocks', label
                 assert removal.sentinels, label
             else:
-                assert artifact.kind == 'whole-file-js', label
+                assert artifact.kind in {'whole-file-js', 'skill-file'}, label
                 assert removal.kind == 'delete-file', label
                 assert removal.sentinels, label
 
 
 def test_every_template_referenced_by_a_row_ships_in_the_package():
     on_disk = _template_files()
-    for integration in HOST_INTEGRATIONS:
+    for integration in MANAGED_INTEGRATIONS:
         for artifact in integration.artifacts:
             assert artifact.template in on_disk, (
                 f'{integration.key}:{artifact.relpath} names a missing template '
@@ -127,7 +128,7 @@ def test_packaged_templates_carry_no_asset_no_row_installs():
     residue the host-integration rewrite had to sweep."""
     referenced = {
         artifact.template
-        for integration in HOST_INTEGRATIONS
+        for integration in MANAGED_INTEGRATIONS
         for artifact in integration.artifacts
     }
 
@@ -140,7 +141,7 @@ def test_template_and_removal_sentinels_match_the_active_registry_exactly():
     is either an unremovable install or a removal aimed at nothing."""
     registry = SentinelRegistry()
     referenced: set[SentinelKey] = set()
-    for integration in HOST_INTEGRATIONS:
+    for integration in MANAGED_INTEGRATIONS:
         for artifact in integration.artifacts:
             template = template_root().joinpath(
                 *artifact.template.split('/')
@@ -163,7 +164,7 @@ def test_every_installed_sentinel_is_removable_or_an_explicit_keep():
     # `ensure-value` schema assertions stay on uninstall: removal cannot
     # prove the scalar is not now load-bearing for the user's own entries.
     keeps = {'cursor.hooks.schema'}
-    for integration in HOST_INTEGRATIONS:
+    for integration in MANAGED_INTEGRATIONS:
         for artifact in integration.artifacts:
             label = f'{integration.key}:{artifact.relpath}'
             template = template_root().joinpath(
@@ -197,12 +198,12 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
 
     targets = [
         target
-        for integration in HOST_INTEGRATIONS
+        for integration in MANAGED_INTEGRATIONS
         for artifact in integration.artifacts
         for target in integration.artifact_paths(artifact)
     ]
 
-    assert len(targets) == 10
+    assert len(targets) == 18
     for target in targets:
         assert target.is_relative_to(tmp_path), target
 
@@ -222,7 +223,7 @@ def test_each_managed_file_belongs_to_exactly_one_artifact_row(tmp_path, monkeyp
             monkeypatch.delenv(name, raising=False)
 
     owners: dict[Path, list[str]] = {}
-    for integration in HOST_INTEGRATIONS:
+    for integration in MANAGED_INTEGRATIONS:
         for artifact in integration.artifacts:
             for target in integration.artifact_paths(artifact):
                 owners.setdefault(target, []).append(f'{integration.key}:{artifact.relpath}')
@@ -348,3 +349,15 @@ def test_host_sandboxes_are_local_principals_recognised_only_for_managed_hosts()
     assert host_sandboxes(['claude', 'cursor', 'copilot'], platform='nt') == ()
     assert host_sandboxes(['codex'], platform='posix') == ()
     assert host_sandboxes([], platform='nt') == ()
+
+
+def test_shared_skill_is_not_evidence_that_claude_is_present(tmp_path, monkeypatch):
+    from daecore.setup.detection import detect_all
+
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'claude'))
+    skill = tmp_path / 'claude' / 'skills' / 'daecore-management'
+    skill.mkdir(parents=True)
+    (skill / 'SKILL.md').write_text('installed by Daecore')
+    assert not detect_all()['claude'].detected
+    (skill.parent / 'another-skill').mkdir()
+    assert detect_all()['claude'].detected

@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 
 from daecore.subprocesses import failure_output, no_window_kwargs
 
@@ -42,6 +42,13 @@ def runtime_executable(venv_root: Path, name: str) -> Path:
     """Resolve a runtime's script with the platform's one directory/suffix rule."""
     directory, suffix = ('Scripts', '.exe') if os.name == 'nt' else ('bin', '')
     return venv_root / directory / f'{name}{suffix}'
+
+
+def install_wheels(python_executable: str, artifacts) -> None:
+    """Keep private wheel copies alive for the child installer."""
+    with TemporaryDirectory(prefix='daecore-install-', ignore_cleanup_errors=True) as staging:
+        copies = tuple(str(shutil.copy2(artifact, Path(staging) / Path(artifact).name)) for artifact in artifacts)
+        install_packages(python_executable, copies, prefer_uv=True, compile=True)
 
 
 def uv_executable(python_executable: str) -> str | None:

@@ -169,7 +169,7 @@ def test_delegated_dispatch_is_admitted_before_its_handler(
 
     @contextmanager
     def _scope(operation_type, *, initiator, **_kwargs):
-        assert operation_type == "daecore.cli.setup"
+        assert operation_type == "daecore.cli.install"
         assert initiator is Initiator.CLI
         order.append("admit")
         context = SimpleNamespace(cli_exit_code=None)

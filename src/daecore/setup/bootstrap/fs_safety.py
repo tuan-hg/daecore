@@ -5,7 +5,7 @@ import sys
 
 from daecore import term
 from daecore.paths import home
-from daecore.setup.install.types import (
+from daecore.setup.bootstrap.types import (
     FsInstallPlan,
     InstallOptions,
 )

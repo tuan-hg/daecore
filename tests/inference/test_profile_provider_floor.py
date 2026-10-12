@@ -35,7 +35,7 @@ class FailSafeFloorTests(_IsolatedHome):
         runtime.get_available_providers.assert_not_called()
         active = execution_profile.active_profile()
         assert active.provenance == "corrupt"
-        assert active.repair == "daecore update --accelerator auto"
+        assert active.repair == "daecore doctor --verbose"
 
     def test_unknown_recorded_profile_is_corrupt_and_serves_the_floor(self):
         self._activate("cpu.r3")

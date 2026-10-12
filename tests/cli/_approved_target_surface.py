@@ -16,7 +16,6 @@ from __future__ import annotations
 
 APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
     # Activate and connect
-    'install',
     'setup',
     'add',
     'remove',

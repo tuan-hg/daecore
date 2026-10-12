@@ -19,7 +19,7 @@ from daecore.setup.cli import (
     StableRelayPlan,
     apply_setup_plan,
 )
-from daecore.setup.hosts import HOST_INTEGRATIONS, HOST_KEYS
+from daecore.setup.hosts import HOST_KEYS, MANAGED_INTEGRATIONS
 from daecore.setup.merge.types import MergeAction, MergePlan
 from daecore.setup.plan import HostPlan, PlanItem, build_plan
 from daecore.setup.render import build_render_params
@@ -98,7 +98,7 @@ def test_every_managed_target_is_claimed_by_exactly_one_row(
 
     declared = _normalised(
         path
-        for integration in HOST_INTEGRATIONS
+        for integration in MANAGED_INTEGRATIONS
         for artifact in integration.artifacts
         for path in integration.artifact_paths(artifact)
     )

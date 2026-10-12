@@ -35,7 +35,7 @@ def test_a_saved_registry_loads_back_as_the_same_value(tmp_path, monkeypatch):
     plan was approved by comparing an in-memory projection against a fresh
     load. When the two forms disagree about anything — the slash a Windows
     path is spelled with, the order membership is written in — that comparison
-    reports a change on a registry nobody touched, and `daecore install`
+    reports a change on a registry nobody touched, and `daecore setup`
     refuses its own refresh step on a first install.
     """
     from daecore.workspace.registry import Registry, WorkspaceEntry, save_registry

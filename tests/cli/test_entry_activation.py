@@ -29,7 +29,7 @@ class _TTY:
 
 
 @pytest.mark.parametrize(
-    "verb, handler", [("setup", "cmd_setup"), ("install", "cmd_install")]
+    "verb, handler", [("setup", "cmd_setup")]
 )
 def test_delegated_verb_runs_its_handler_once(verb, handler, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["daecore", verb])
@@ -78,7 +78,6 @@ def test_update_exposes_one_direct_operator_surface():
         "-h",
         "--help",
         "--source",
-        "--accelerator",
         "--no-restart",
         "--skip-models",
     }

@@ -189,10 +189,14 @@ def _seed_install(home: Path) -> dict[str, Path]:
 def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
     """All supported integration is user-scoped; the plan is that inventory."""
     expected = set(_targets(fake_home).values())
+    expected.update(fake_home / directory / filename
+                    for directory in ('.agents/skills/daecore-management', '.claude/skills/daecore-management')
+                    for filename in ('SKILL.md', 'references/connect-any-host.md',
+                                     'references/maintain.md', 'references/diagnose.md'))
 
     plan = build_uninstall_plan()
 
-    assert len(plan) == 9
+    assert len(plan) == 17
     assert {item.target_path for item in plan} == expected
 
 

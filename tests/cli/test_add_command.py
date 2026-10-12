@@ -431,7 +431,7 @@ def test_add_emits_loading_states(tmp_path, capsys):
 
 
 @pytest.mark.parametrize('leftover', ['daecore.toml', '.daecoreignore'])
-def test_add_refuses_leftover_repository_local_files(tmp_path, capsys, leftover):
+def test_add_preserves_inert_repository_local_files(tmp_path, capsys, leftover):
     root = tmp_path / 'repo-leftover'
     _make_workspace(
         root,
@@ -441,11 +441,9 @@ def test_add_refuses_leftover_repository_local_files(tmp_path, capsys, leftover)
     (root / leftover).write_text('schema_version = 1\n', encoding='utf-8')
 
     rc = _add(root)
-    assert rc == exit_codes.FAILED
-    rendered = capsys.readouterr().err
-    assert 'repository-local source configuration is no longer read' in rendered
-    assert leftover in rendered
-    assert load_registry().workspaces == ()
+    assert rc == exit_codes.OK
+    assert len(load_registry().workspaces) == 1
+    assert (root / leftover).read_text() == 'schema_version = 1\n'
 
 
 def test_add_not_a_directory(tmp_path, capsys):
@@ -513,10 +511,17 @@ def test_add_toml_less_workspace_does_not_import_leftover_ignore(
         'docs/drop.md\n', encoding='utf-8',
     )
 
-    assert _add(root) == exit_codes.FAILED
-    rendered = capsys.readouterr().err
-    assert 'repository-local source configuration is no longer read' in rendered
-    assert load_registry().workspaces == ()
+    assert _add(root) == exit_codes.OK
+    from daecore.config import load_config
+    from daecore.storage.index.connections import open_db_readonly
+
+    reader = open_db_readonly(str(load_config().index_path), allow_wal=True)
+    try:
+        sources = {row[0] for row in reader.execute('SELECT DISTINCT source_path FROM chunks')}
+    finally:
+        reader.close()
+    assert {'docs/keep.md', 'docs/drop.md'} <= sources
+    assert (root / '.daecoreignore').read_text() == 'docs/drop.md\n'
 
 
 def test_add_sparse_repo_still_indexes(tmp_path, capsys):
@@ -640,9 +645,12 @@ def test_add_refuses_when_approved_source_plan_becomes_stale(
 
     def approve(**_kwargs):
         if mutation == 'config':
-            (root / 'daecore.toml').write_text(
-                'schema_version = 1\n', encoding='utf-8',
-            )
+            from daecore.config import authority_config_path
+
+            authority = authority_config_path()
+            before = authority.read_bytes() if authority.exists() else b''
+            authority.parent.mkdir(parents=True, exist_ok=True)
+            authority.write_bytes(before + b'\n# changed after approval\n')
         elif mutation == 'source-membership':
             (root / 'docs' / 'late.md').write_text(
                 '# Late\n\nNot part of the approved intake.\n', encoding='utf-8',

@@ -136,15 +136,10 @@ def _wire_workspace_verbs(sub):
 
 
 def _wire_lifecycle_verbs(sub):
-    """Install lifecycle & host wiring: setup, install, uninstall, disable."""
+    """Installation lifecycle and host wiring: setup, uninstall, disable."""
     sub.add_parser(
         'setup',
         help='Set up Daecore for your AI agents',
-        add_help=False,
-    )
-    sub.add_parser(
-        'install',
-        help='Set up and verify Daecore in this workspace',
         add_help=False,
     )
     uninstall_p = sub.add_parser(
@@ -209,7 +204,7 @@ def _wire_versioning_verbs(sub):
     update_p = sub.add_parser(
         'update',
         help='Install, repair, or confirm the managed Daecore runtime',
-        examples=('daecore update', 'daecore update --accelerator cpu'),
+        examples=('daecore update',),
         description=(
             'Check live for the newest stable release, or use an explicit local '
             'source tree. Install or repair the runtime side-by-side, refresh '
@@ -222,15 +217,6 @@ def _wire_versioning_verbs(sub):
     update_p.add_argument(
         '--source',
         help='Install from a local source tree instead of the published package',
-    )
-    update_p.add_argument(
-        '--accelerator', choices=('auto', 'cuda', 'vulkan', 'cpu'),
-        help='Change the execution profile: auto re-resolves the supported '
-             'profile for this machine; cuda/vulkan/cpu select one explicitly. '
-             'The candidate runtime is built, provider-verified, and its '
-             'models prepared before activation. Update rebuilds incompatible '
-             'vectors and verifies convergence before completing. Without this '
-             'flag the recorded mode is preserved.',
     )
     update_p.add_argument(
         '--no-restart', action='store_true', dest='no_restart',

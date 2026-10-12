@@ -1,0 +1,57 @@
+"""Full-screen progress rendering, kept behind the terminal facade."""
+from __future__ import annotations
+
+from daecore.term._console import console_for
+from daecore.term.progress import _bar
+from daecore.term.rendering import _visible_len
+
+
+def key_hints(hints, width):
+    """Keep each key/action pair intact as the footer reflows."""
+    rows = ['']
+    for hint in hints:
+        joined = rows[-1] + (' · ' if rows[-1] else '') + hint
+        if rows[-1] and _visible_len(joined) > width:
+            rows.append(hint)
+        else:
+            rows[-1] = joined
+    return '\n'.join(rows)
+
+
+def progress_screen(stream, render):
+    from rich.live import Live
+
+    return Live(console=console_for(stream, interactive=True), get_renderable=render,
+                screen=True, refresh_per_second=4, redirect_stdout=False, redirect_stderr=False)
+
+
+def progress_frame(*, title, elapsed, measured, activity, completed, height, stream, output=()):
+    from rich.console import Group
+    from rich.layout import Layout
+    from rich.spinner import Spinner
+    from rich.text import Text
+
+    rows = [Text('D A E C O R E', style='bold cyan'), Text(''),
+            Spinner('dots', text=f'{title}  ·  {elapsed:.0f}s')]
+    if measured is not None:
+        label, done, total, note = measured
+        rows.append(Text(f'{label}: {done:,} / {total:,}', style='cyan'))
+        rows.append(Text(_bar(done, total, width=24, stream=stream)))
+        if note:
+            rows.append(Text(note))
+    elif activity:
+        rows.append(Text(' · '.join(str(item) for item in activity if item), style='dim'))
+    rows.extend(Text(line, no_wrap=True, overflow='ellipsis') for line in output)
+    rows.append(Text(''))
+    visible = completed[-max(1, height - 12):]
+    if len(visible) < len(completed):
+        rows.append(Text(f'{len(completed) - len(visible)} earlier steps completed', style='dim'))
+    for label, result in visible:
+        mark = '✓' if result.status == 'ok' else '!' if result.status in {'failed', 'unfinished'} else '–'
+        rows.append(Text(f'{mark} {label}', style='green' if result.status == 'ok' else 'yellow'))
+        if result.note and result.status != 'ok':
+            rows.append(Text(result.note))
+    layout = Layout()
+    layout.split_column(Layout(Group(*rows)), Layout(
+        Text('Ctrl-C stops installation; completed work is retained.', style='dim'), size=3))
+    return layout

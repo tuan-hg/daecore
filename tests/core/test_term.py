@@ -135,7 +135,7 @@ class TestLifecycleRail:
         monkeypatch.setenv("FORCE_COLOR", "1")
         out = self._TTY()
 
-        with term.lifecycle("daecore install", stream=out) as flow:
+        with term.lifecycle("daecore setup", stream=out) as flow:
             flow.stage("resolved", "Resolved plan", detail="6 actions")
             flow.stage("approval", "Approval", detail="interactive yes")
             flow.stage("apply", "Apply", detail="host config + workspace")

@@ -22,6 +22,7 @@ from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_exclusive
 from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
 from daecore.inference.profile.contracts import (
+    PROFILE_STATE_DIAGNOSIS,
     PROFILE_STATE_REPAIR,
     ExecutionProfile,
     ModelRole,
@@ -176,7 +177,9 @@ class ActiveProfile:
 
     @property
     def repair(self) -> str | None:
-        return None if self.provenance == "record" else PROFILE_STATE_REPAIR
+        if self.provenance == "record":
+            return None
+        return PROFILE_STATE_DIAGNOSIS if self.provenance == "corrupt" else PROFILE_STATE_REPAIR
 
 
 def state_path(home: Path | None = None) -> Path:
@@ -433,7 +436,7 @@ def load_state_strict(home: Path | None = None) -> ProfileRecord | None:
     if view.kind == "corrupt":
         raise ProfileStateError(
             f"execution-profile state is unreadable ({view.detail})",
-            PROFILE_STATE_REPAIR,
+            PROFILE_STATE_DIAGNOSIS,
         )
     return view.record
 

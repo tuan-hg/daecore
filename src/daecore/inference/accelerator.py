@@ -314,7 +314,7 @@ def format_runtime_install_hint(plan: RuntimeInstallPlan | None) -> str:
 
     if plan is None:
         return "No accelerated ONNX Runtime install plan is available for this machine."
-    return f"run `daecore update --accelerator {plan.provider_mode}`"
+    return f"run `daecore setup --accelerator {plan.provider_mode}`"
 
 
 def verify_runtime_provider(
@@ -432,7 +432,7 @@ def ensure_runtime_provider(
         raise RuntimeError(
             f"could not install the fixed {plan.label} runtime: {exc}; "
             f"the active runtime is unchanged. Re-run "
-            f"`daecore update --accelerator {plan.provider_mode}`"
+            f"`daecore setup --accelerator {plan.provider_mode}`"
         ) from exc
 
     verified, error = verify_runtime_provider(
@@ -443,7 +443,7 @@ def ensure_runtime_provider(
         raise RuntimeError(
             f"{plan.provider} did not pass the candidate execution check: "
             f"{error or 'unknown verification failure'}; the active runtime "
-            f"is unchanged. Re-run `daecore update --accelerator "
+            f"is unchanged. Re-run `daecore setup --accelerator "
             f"{plan.provider_mode}`"
         )
 
@@ -471,7 +471,7 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
         detail += (
             " CUDA is recommended on this NVIDIA GPU: it also accelerates query embedding "
             "and memory-write classification. "
-            "Use `daecore update --accelerator cuda`."
+            "Use `daecore setup --accelerator cuda`."
         )
     return detail
 
@@ -483,7 +483,7 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
     plan = choose_runtime_install(status)
     repair = (
         format_runtime_install_hint(plan) if plan is not None
-        else "run `daecore update --accelerator auto`"
+        else "run `daecore setup --accelerator auto`"
     )
     if status.import_error:
         return f"ONNX Runtime is not importable ({status.import_error}), so refresh will fail; {repair}."

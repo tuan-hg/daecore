@@ -173,12 +173,12 @@ class TestDisplayLabels:
     def test_a_name_with_spaces_is_quoted_in_a_command(self):
         entry = _entry(mint_workspace_id(), "repo a", "/srv/repo a")
         assert selector_argument(entry, _registry(entry)) == (
-            '"repo a"' if os.name == "nt" else "'repo a'"
+            "'repo a'"
         )
 
     def test_a_path_with_spaces_is_quoted_as_one_argument(self):
         assert command_argument("C:/work/repo a") == (
-            '"C:/work/repo a"' if os.name == "nt" else "'C:/work/repo a'"
+            "'C:/work/repo a'"
         )
 
 
@@ -207,3 +207,20 @@ class TestRootLookup:
     def test_an_unusable_path_matches_nothing(self):
         reg = _registry(_entry("ws-aaaaaaaa", "widget", "/srv/widget"))
         assert workspace_at_root(reg, None) is None
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='PowerShell literal argument boundary')
+def test_copyable_arguments_preserve_shell_metacharacters(tmp_path):
+    import json
+    import shutil
+    import subprocess
+
+    from daecore.subprocesses import no_window_kwargs
+
+    values = [r"C:\work\A&B", "C:\\O'Brien\\$notes`", 'x; Write-Output injected', 'spaces and "quotes"']
+    script = tmp_path / 'arguments.ps1'
+    script.write_text('function Show-Arguments { ConvertTo-Json -Compress -InputObject @($args) }\n'
+                      + 'Show-Arguments ' + ' '.join(command_argument(value) for value in values), encoding='utf-8')
+    result = subprocess.run([shutil.which('pwsh') or 'powershell', '-NoProfile', '-File', str(script)],
+                            capture_output=True, text=True, check=True, **no_window_kwargs())
+    assert json.loads(result.stdout) == values

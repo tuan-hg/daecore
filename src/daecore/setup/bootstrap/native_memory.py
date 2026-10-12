@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 from typing import Any
 
 from daecore import term
@@ -10,7 +9,7 @@ from daecore.memory.native_providers import (
     NATIVE_MEMORY_PROVIDERS,
     provider_for_kind,
 )
-from daecore.setup.install.types import (
+from daecore.setup.bootstrap.types import (
     InstallOptions,
     InstallReadiness,
     NativeMemoryPlan,
@@ -18,7 +17,7 @@ from daecore.setup.install.types import (
 )
 
 
-def _detect_and_report_memory_store(*, quiet: bool = False) -> None:
+def _detect_and_report_memory_store(*, quiet: bool = False) -> str:
     """Probe the canonical encrypted store and print the install banner.
 
     Retired plaintext backend artifacts are a refusal, never a second readable
@@ -44,11 +43,10 @@ def _detect_and_report_memory_store(*, quiet: bool = False) -> None:
             f'{detail or "unknown filesystem error"}'
         )
     notice = (
-        '[daecore install] existing encrypted memory store detected '
-        '— preserving and validating it during install.'
+        'Existing encrypted memory store detected. Its contents will be preserved and verified.'
         if presence == 'present'
         else (
-            '[daecore install] no existing memory store — an encrypted store '
+            'No existing memory store. An encrypted store '
             'will be created on first write.'
         )
     )
@@ -59,6 +57,7 @@ def _detect_and_report_memory_store(*, quiet: bool = False) -> None:
             detail=notice,
             stream=sys.stdout,
         )
+    return notice
 
 
 def _adopt_orphaned_bundle() -> dict | None:
@@ -87,9 +86,9 @@ def _adopt_orphaned_bundle() -> dict | None:
         saved_txt = f', saved {saved[:10]}' if isinstance(saved, str) and saved else ''
         count_txt = f'{count} records' if isinstance(count, int) else 'prior memory'
         term.step(
-            'ok',
-            'restored memory store',
-            detail=f'{count_txt}{saved_txt}',
+            'info',
+            'retained memory store found',
+            detail=f'{count_txt}{saved_txt}; recovery will be verified during installation',
             persistent=True,
             stream=sys.stdout,
         )
@@ -169,11 +168,15 @@ def _resolve_native_memory_plan(
     opts: InstallOptions,
     *,
     registry: object | None = None,
+    select_sources=None,
 ) -> NativeMemoryPlan:
     """Discover and select native-memory sources without writing consent/data."""
     try:
-        from daecore.memory.consent import consent_state, has_consent
-        from daecore.memory.native_import import discover_native_memory_sources
+        from daecore.memory.consent import consent_state
+        from daecore.memory.native_import import (
+            discover_native_memory_sources,
+            select_consented_native_memory_sources,
+        )
     except ImportError as exc:
         return NativeMemoryPlan(
             error=f'native import unavailable ({exc})',
@@ -181,12 +184,14 @@ def _resolve_native_memory_plan(
 
     try:
         sources = discover_native_memory_sources(
-            project_root=opts.project_root,
+            include_empty=True,
             registry=registry,
         )
+        state = consent_state()
+        selected = select_consented_native_memory_sources(sources, state=state, include_all_consent=True)
     except Exception as exc:  # noqa: BLE001 - discovery failure is reported in the plan
         return NativeMemoryPlan(error=f'discovery failed ({exc})')
-    if not sources:
+    if not sources and not selected:
         supported = ', '.join(
             provider.display_name for provider in NATIVE_MEMORY_PROVIDERS
         )
@@ -199,12 +204,15 @@ def _resolve_native_memory_plan(
         return NativeMemoryPlan()
 
     _print_native_memory_sources(sources)
-    state = consent_state()
-    selected = [source for source in sources if has_consent(source, state)]
+    for source in selected:
+        if not source.readable:
+            term.step('warn', 'connected memory source unavailable', detail=str(source.path), stream=sys.stdout)
     new_sources = [source for source in sources if source.consent_key not in state]
     newly_selected: list[Any] = []
     if new_sources:
-        newly_selected = _confirm_native_memory_sources(opts, new_sources)
+        newly_selected = (select_sources(new_sources) if select_sources is not None
+                          and not opts.yes and not opts.confirm_detected
+                          else _confirm_native_memory_sources(opts, new_sources))
         selected.extend(newly_selected)
 
     if not selected:
@@ -224,7 +232,7 @@ def _resolve_native_memory_plan(
 def _apply_native_memory_plan(
     plan: NativeMemoryPlan,
     *,
-    project_root: Path,
+    config,
 ) -> PlanApplyOutcome:
     """Persist consent and import exactly the preselected native sources."""
     if plan.error:
@@ -252,7 +260,8 @@ def _apply_native_memory_plan(
         registry = load_registry()
         persist_native_discovery(
             plan.discovered,
-            complete_scan=False,
+            complete_scan=True,
+            touch_unchanged=False,
             workspace_display={
                 entry.workspace_id: entry.display_name
                 for entry in (registry.workspaces if registry is not None else ())
@@ -292,13 +301,11 @@ def _apply_native_memory_plan(
 
     try:
         report = import_native_memory_sources(
-            project_root,
+            config,
             selected,
             touch_unchanged=False,
-            # Install discovers the calling project, not every physical route
-            # in an already-connected workspace source. Preserve unscanned
-            # sibling routes and reconcile only what this plan reviewed.
-            complete_source_set=False,
+            # The reviewed plan contains the full account-wide source census.
+            complete_source_set=True,
         )
     except Exception as exc:  # noqa: BLE001 - an import failure is reported; install continues
         term.step(
@@ -384,6 +391,7 @@ def _confirm_native_memory_sources(
 
 
 def _prompt_native_memory_sources(sources) -> list:
+    groups = source_groups(sources)
     try:
         import questionary
 
@@ -394,11 +402,11 @@ def _prompt_native_memory_sources(sources) -> list:
         )
 
         labels = [
-            (provider_for_kind(source.kind).display_name,
-             f'{len(source.files)} file' + ('s' if len(source.files) != 1 else ''),
-             str(source.path),
-             source)
-            for source in sources
+            (provider_for_kind(group[0].kind).display_name,
+             f'{sum(len(source.files) for source in group)} files',
+             '; '.join(str(source.path) for source in group),
+             group)
+            for group in groups
         ]
         name_width = max(len(name) for name, _meta, _detail, _source in labels)
         meta_width = max(len(meta) for _name, meta, _detail, _source in labels)
@@ -425,11 +433,12 @@ def _prompt_native_memory_sources(sources) -> list:
             ).ask()
         if answer is None:
             raise KeyboardInterrupt
-        return list(answer)
+        return [source for group in answer for source in group]
     except Exception:  # noqa: BLE001 - a checklist that cannot render falls back to one prompt per source
         selected = []
-        for source in sources:
-            label = f'{source.kind}: {len(source.files)} file(s) at {source.path}'
+        for group in groups:
+            label = (f'{group[0].kind}: {sum(len(source.files) for source in group)} file(s) at '
+                     + '; '.join(str(source.path) for source in group))
             try:
                 approved = term.confirm(
                     f'Import {label}?',
@@ -440,5 +449,13 @@ def _prompt_native_memory_sources(sources) -> list:
             except KeyboardInterrupt:
                 raise
             if approved:
-                selected.append(source)
+                selected.extend(group)
         return selected
+
+
+def source_groups(sources):
+    """One selectable consent unit, including every physical route it authorizes."""
+    grouped = {}
+    for source in sources:
+        grouped.setdefault(source.consent_key, []).append(source)
+    return tuple(tuple(group) for group in grouped.values())

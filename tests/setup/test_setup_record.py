@@ -14,6 +14,7 @@ from daecore.setup import cli, record
 from daecore.setup.hosts import RemovalSpec
 from daecore.setup.merge.types import SetupError
 from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan
+from tests._helpers.setup import run_host_setup
 
 _HOOK = {'_daecore_owned': 'claude.hooks.authoring@1', 'matcher': 'mcp__daecore__remember',
          'hooks': [{'type': 'command', 'command': 'owned-hook'}]}
@@ -81,7 +82,7 @@ def test_a_damaged_record_stops_setup_and_uninstall(wired, damage, capsys):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(damage)
 
-    assert cli.main(['--host', 'codex', '--yes']) == 1
+    assert run_host_setup(['--host', 'codex', '--yes']) == 1
     assert 'setup target record' in capsys.readouterr().err
     assert not wired.codex_config.exists()
     with pytest.raises(SetupError, match='setup target record'):
@@ -90,39 +91,40 @@ def test_a_damaged_record_stops_setup_and_uninstall(wired, damage, capsys):
 
 
 def test_setup_removes_what_only_the_record_names_and_keeps_the_users(wired, capsys):
-    assert cli.main(['--host', 'claude', '--yes']) == 0
+    assert run_host_setup(['--host', 'claude', '--yes']) == 0
     current = _recorded_paths()
     assert wired.claude_mcp in current and wired.claude_rule in current
     _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK, _USER_HOOK]}, 'theme': 'dark', **_STAMPS})
     before = record.record_path().read_bytes()
     capsys.readouterr()
 
-    assert cli.main(['--check']) == 1
+    assert run_host_setup(['--check']) == 1
     assert record.record_path().read_bytes() == before
 
-    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
     assert json.loads(_settings(wired).read_text(encoding='utf-8')) == {
         'hooks': {'PreToolUse': [_USER_HOOK]}, 'theme': 'dark'}
     assert _recorded_paths() == current
     capsys.readouterr()
-    assert cli.main(['--check']) == 0
+    assert run_host_setup(['--check']) == 0
 
 
 def test_cleanup_alone_never_wires_a_host(wired):
     _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK]}, **_STAMPS})
 
-    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
 
-    # Only Daecore's content lived there, and nothing new was installed.
+    # Cleanup does not opt into a host. Shared guidance is always installed.
     assert not _settings(wired).exists()
     assert not wired.claude_rule.exists() and not wired.claude_mcp.exists()
-    assert record.read_record() == ()
+    assert len(record.read_record()) == 8
+    assert {target.host for target in record.read_record()} == {'shared'}
 
 
 def test_an_explicit_host_subset_reconciles_only_its_own_records(wired):
     claude = _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK]}, **_STAMPS})
 
-    assert cli.main(['--host', 'codex', '--yes']) == 0
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
 
     assert _settings(wired).exists()
     assert claude in record.read_record()
@@ -141,11 +143,11 @@ def test_a_host_the_inventory_dropped_is_cleaned_only_when_every_host_is_selecte
         'Daecore MCP entry for a retired host')
     record.write_record((retired,))
 
-    assert cli.main(['--host', 'claude', '--yes']) == 0
+    assert run_host_setup(['--host', 'claude', '--yes']) == 0
     assert 'retired-relay' in path.read_text(encoding='utf-8')
     assert retired in record.read_record()
 
-    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
     assert json.loads(path.read_text(encoding='utf-8')) == {'mcpServers': {'other': {'command': 'keep'}}}
     assert retired not in record.read_record()
 
@@ -178,7 +180,7 @@ def _record_script(env, text):
 def test_setup_keeps_a_recorded_script_whose_ownership_line_does_not_name_its_owner(wired, text):
     path = _record_script(wired, text)
 
-    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
 
     assert path.read_bytes() == text.encode('utf-8')
 
@@ -197,9 +199,10 @@ def test_uninstall_keeps_a_recorded_script_whose_ownership_line_does_not_name_it
 def test_a_recorded_script_that_names_its_owner_is_removed_by_setup_and_uninstall(wired, newline):
     path = _record_script(wired, _OWNED_SCRIPT.replace('\n', newline))
 
-    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
     assert not path.exists()
-    assert record.read_record() == ()
+    assert len(record.read_record()) == 8
+    assert {target.host for target in record.read_record()} == {'shared'}
 
     _record_script(wired, _OWNED_SCRIPT.replace('\n', newline))
     reports = apply_uninstall(build_uninstall_plan(), dry_run=False)
@@ -226,7 +229,7 @@ def test_setup_keeps_a_recorded_file_saved_after_its_removal_was_checked(wired, 
 
     monkeypatch.setattr(plan, 'require_setup_write_authority', save_then_authorize)
 
-    assert cli.main(['--refresh-templates', '--yes', '--force']) == 1
+    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 1
 
     assert path.read_bytes() == edited
     assert path in _recorded_paths()
@@ -255,7 +258,7 @@ def test_doctor_reports_a_pending_removal_on_a_machine_with_no_managed_host(wire
 
     inspection = inspect_host_integrations()
 
-    assert (inspection.managed_hosts, inspection.targets, inspection.drifted_targets) == (0, 1, 1)
+    assert (inspection.managed_hosts, inspection.targets, inspection.drifted_targets) == (0, 9, 9)
 
 
 def test_uninstall_removes_what_only_the_record_names(wired):
@@ -273,7 +276,7 @@ def test_a_record_that_cannot_be_saved_first_blocks_every_host_write(wired, monk
 
     monkeypatch.setattr(record, 'write_record', refuse)
 
-    assert cli.main(['--host', 'codex', '--yes']) == 1
+    assert run_host_setup(['--host', 'codex', '--yes']) == 1
     assert 'nothing was changed' in capsys.readouterr().err
     assert not wired.codex_config.exists()
 
@@ -290,13 +293,13 @@ def test_a_failed_compaction_keeps_every_target_recorded_and_fails_the_run(wired
         publish(targets)
 
     monkeypatch.setattr(record, 'write_record', second_fails)
-    assert cli.main(['--refresh-templates', '--yes', '--force']) == 1
+    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 1
     assert not _settings(wired).exists()
     # The record written before any host write still names the removed file.
     assert retired in record.read_record()
 
     monkeypatch.setattr(record, 'write_record', publish)
-    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
     assert retired not in record.read_record()
 
 
@@ -307,5 +310,5 @@ def test_an_interrupted_apply_leaves_every_planned_target_recorded(wired, monkey
     monkeypatch.setattr(cli, 'apply_plans', interrupted)
 
     with pytest.raises(KeyboardInterrupt):
-        cli.main(['--host', 'codex', '--yes'])
+        run_host_setup(['--host', 'codex', '--yes'])
     assert {wired.codex_config, wired.codex_agents} <= _recorded_paths()

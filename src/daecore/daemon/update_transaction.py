@@ -350,13 +350,17 @@ def _select_profile(request):
     from daecore.inference import profile
 
     previous = profile.load_state_strict()
-    return profile.select_update_target(
+    selected = profile.select_update_target(
         request["requested_mode"] if request["explicit_accelerator"] else None,
         previous,
         candidate_exe(Path(request["predecessor_exe"]).parent.parent, "python")
         if request["predecessor_exe"]
         else sys.executable,
     )
+    if request["explicit_accelerator"]:
+        target, mode, _source, reason = selected
+        return target, mode, request["requested_source"], reason
+    return selected
 
 
 def _capture_predecessor(directory, state, fence) -> None:
@@ -385,7 +389,7 @@ def _capture_preimage(config, request, directory, state, fence, *, next_phase) -
     from daecore.testing.crashpoints import crashpoint
 
     if state.get("preimage_sha256"):
-        _progress_stage("Checking the saved recovery copy")
+        _progress_stage("Verifying the saved recovery copy")
         if _FAMILY.snapshot_sha256(directory / "preimage") != state["preimage_sha256"]:
             raise RuntimeError("update predecessor snapshot changed")
         return
@@ -494,7 +498,7 @@ def _converge_data(config, fence) -> dict:
                 config, store, fence=fence, embed_fn=embed,
                 on_progress=lambda done: progress.set_note(f"{done:,} changes applied"),
             )
-        _progress_stage("Checking the rebuilt data")
+        _progress_stage("Verifying the rebuilt data")
         if plan_current(config, verify_stamps=True):
             raise RuntimeError("data drift remains after projection convergence")
         return result
@@ -517,7 +521,7 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
         fence.mark_cutover()
     next_phase('cutover_to_reopen')
     if "new_profile" not in state:
-        _progress_stage("Checking hardware and preparing acceleration support")
+        _progress_stage("Verifying hardware and preparing acceleration support")
         selected, mode, source, reason = _select_profile(request)
         record = profile.build_activation_record(
             requested_mode=mode,
@@ -559,7 +563,7 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     _detected, gpu_detail = detect_gpu_hardware()
     term.step("info", "model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
     if not request["skip_models"]:
-        _progress_stage("Preparing and checking the models")
+        _progress_stage("Preparing and verifying the models")
         prepared = prepare_models(config, observe=model_preparation_observer(config))
         if (
             len(prepared.roles) != 3
@@ -1230,7 +1234,7 @@ def _execute(request, directory, *, restart_service: bool = True):
                     if state["decision"] == "rollback"
                     else fence.verify_current_and_reopen
                 )
-                _progress_stage("Checking that Daecore can reopen safely")
+                _progress_stage("Verifying that Daecore can reopen safely")
                 verify(
                     evidence={"update": request["id"], "decision": state["decision"]},
                 )
@@ -1275,7 +1279,7 @@ def _execute(request, directory, *, restart_service: bool = True):
         and state.get("daemon_was_running")
         and user_disabled_spawn_refusal() is None
     ):
-        _progress_stage("Restarting Daecore and checking readiness")
+        _progress_stage("Restarting Daecore and verifying readiness")
         exe = candidate_exe(target)
         with measure_update_phases('restart', update_id=request['id']):
             restarted = restart_runtime_daemon(exe) and verify_activated_daemon(exe, profile_id)
@@ -1358,7 +1362,7 @@ def main(argv=None) -> int:
             else contextlib.nullcontext()
         )
         with contextlib.redirect_stdout(sys.stderr), flow:
-            _progress_stage("Checking the prepared runtime")
+            _progress_stage("Verifying the prepared runtime")
             request, directory = _read_request(journal_id, executing=True)
             _execute(request, directory, restart_service=restart_service)
     return 0

@@ -28,6 +28,8 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.sync.off',
     'daecore.cli.doctor.deep',
     'daecore.cli.update',
+    'daecore.cli.setup.accelerator',
+    'daecore.cli.setup.guide',
     'daecore.cli.models.prepare',
     'daecore.cli.forget.status',
     'daecore.cli.forget.undo',
@@ -52,6 +54,8 @@ _EXEMPT_ARGV = [
     ['daecore', 'sync', '--off'],
     ['daecore', 'doctor'],
     ['daecore', 'update', '--source', 'C:\\candidate'],
+    ['daecore', 'setup', '--accelerator', 'cpu'],
+    ['daecore', 'setup', '--guide'],
     ['daecore', 'models', 'prepare'],
     ['daecore', 'forget', 'status'],
     ['daecore', 'forget', 'undo', 'fg_' + '0' * 32],
@@ -271,11 +275,7 @@ def test_the_token_after_an_end_of_options_marker_is_search_data(
 
 
 def test_delegated_setup_path_is_gated_too(disabled_home, monkeypatch, capsys):
-    """`setup`/`install` short-circuit before the top-level parser.
-
-    They never reach argparse, so the gate has to resolve their operation type
-    from the command name alone -- and neither is exempt.
-    """
+    """Full setup is admitted under the persisted install operation identity."""
     with mock.patch('daecore.cli.commands.setup.cmd_setup') as cmd_setup:
         code = _run(['daecore', 'setup'], monkeypatch)
 
@@ -294,7 +294,7 @@ def test_marked_setup_child_runs_only_while_the_update_lock_is_live(
     monkeypatch.setattr(update, 'update_in_progress', lambda: True)
 
     code = _run(
-        ['daecore', 'setup'],
+        ['daecore', 'setup', '--refresh-templates', '--yes', '--force'],
         monkeypatch,
         handlers=_reaching_handlers('setup', reached),
     )
@@ -312,7 +312,7 @@ def test_update_child_marker_without_a_live_update_stays_fenced(
     monkeypatch.setattr(update, 'update_in_progress', lambda: False)
 
     code = _run(
-        ['daecore', 'setup'],
+        ['daecore', 'setup', '--refresh-templates', '--yes', '--force'],
         monkeypatch,
         handlers=_exploding_handlers('setup'),
     )
@@ -371,7 +371,7 @@ def test_the_workspace_refusal_names_the_registered_workspace_safely(
     assert code == exit_codes.DISABLED
     envelope = json.loads(capsys.readouterr().out)
     assert envelope['code'] == 'workspace-disabled'
-    assert envelope['enable_command'] == 'daecore enable "repo a"'
+    assert envelope['enable_command'] == "daecore enable 'repo a'"
     assert 'repo a' in envelope['scope']
 
 

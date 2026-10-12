@@ -120,7 +120,7 @@ class TestPersistedState:
         active = profile.active_profile(tmp_path)
         assert active.profile.profile_id == 'cpu.r3'
         assert active.provenance == 'unconfigured'
-        assert active.repair == 'daecore update --accelerator auto'
+        assert active.repair == 'daecore setup --accelerator auto'
         assert profile.load_state_strict(tmp_path) is None
 
     def test_corrupt_state_fails_safe_and_strict_readers_raise(self, tmp_path):
@@ -131,8 +131,10 @@ class TestPersistedState:
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'corrupt'
         assert active.profile.profile_id == 'cpu.r3'
-        with pytest.raises(profile.ProfileStateError, match='--accelerator auto'):
+        assert active.repair == 'daecore doctor --verbose'
+        with pytest.raises(profile.ProfileStateError, match='daecore doctor --verbose'):
             profile.load_state_strict(tmp_path)
+        assert path.read_text(encoding='utf-8') == '{not json'
 
     def test_unreadable_state_is_corrupt_not_absent(self, tmp_path, monkeypatch):
         from pathlib import Path
@@ -259,7 +261,7 @@ class TestPersistedState:
             acceleration_unfinished={
                 'profile': 'vulkan.r1',
                 'reason': 'network unreachable',
-                'repair': 'daecore update --accelerator auto',
+                'repair': 'daecore setup --accelerator auto',
                 'recorded_at': '2026-08-21T00:00:00+00:00',
             },
             home=tmp_path,

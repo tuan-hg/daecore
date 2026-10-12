@@ -22,7 +22,7 @@ from daecore import envconf
 # project", never "stop the daemon every other workspace shares". These verbs
 # therefore read user scope alone at the lifecycle gate; everything else
 # composes both scopes.
-_USER_SCOPE_ONLY_COMMANDS: frozenset[str] = frozenset({'serve'})
+_USER_SCOPE_ONLY_COMMANDS: frozenset[str] = frozenset({'serve', 'setup', 'update'})
 
 
 class CommandSurfaceError(RuntimeError):
@@ -51,7 +51,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'forget': VisibilityClass.OPERATOR,
     # Install lifecycle & kill-switch
     'setup': VisibilityClass.OPERATOR,
-    'install': VisibilityClass.OPERATOR,
     'uninstall': VisibilityClass.OPERATOR,
     'enable': VisibilityClass.OPERATOR,
     'disable': VisibilityClass.OPERATOR,

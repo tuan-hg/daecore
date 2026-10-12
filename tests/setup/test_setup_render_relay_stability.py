@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._helpers.setup import run_host_setup
+
 pytestmark = pytest.mark.usefixtures('host_configuration_authority')
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,11 +109,10 @@ class SetupCliProvisionsStableRelayEndToEndTests:
 
     def test_setup_run_leaves_the_stable_relay_copy_on_disk(self, monkeypatch, tmp_path):
         from daecore.relay_support import startup
-        from daecore.setup import cli
 
         self._wire_fake_home(monkeypatch, tmp_path)
 
-        rc = cli.main(['--host', 'codex', '--yes'])
+        rc = run_host_setup(['--host', 'codex', '--yes'])
 
         assert rc == 0
         stable = relay_script_path()
@@ -119,11 +120,10 @@ class SetupCliProvisionsStableRelayEndToEndTests:
         assert stable.read_bytes() == startup.relay_artifact_path().read_bytes()
 
     def test_check_does_not_provision_the_stable_relay_copy(self, monkeypatch, tmp_path):
-        from daecore.setup import cli
 
         self._wire_fake_home(monkeypatch, tmp_path)
 
-        rc = cli.main(['--host', 'codex', '--check'])
+        rc = run_host_setup(['--host', 'codex', '--check'])
 
         assert rc == 1
         assert not relay_script_path().exists()
@@ -150,7 +150,6 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         return codex_home
 
     def test_provision_failure_with_codex_enabled_fails_the_run(self, monkeypatch, tmp_path, capsys):
-        from daecore.setup import cli
 
         codex_home = self._wire_fake_home(monkeypatch, tmp_path)
         interpreter_layout(monkeypatch, tmp_path)
@@ -161,7 +160,7 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
 
         monkeypatch.setattr(runtime, 'publish_selected_relay', _refuse)
 
-        rc = cli.main(['--host', 'codex', '--yes'])
+        rc = run_host_setup(['--host', 'codex', '--yes'])
 
         assert rc != 0
         codex_config = codex_home / 'config.toml'
@@ -170,18 +169,19 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         )
         captured = capsys.readouterr()
         assert not (codex_home / 'hooks.json').exists()
-        assert 'failed=1' in captured.out
+        assert 'failed=3' in captured.out  # MCP registration and both rendered connection references.
+        for root in ('.agents', '.claude'):
+            assert not (Path.home() / root / 'skills/daecore-management/references/connect-any-host.md').exists()
 
     def test_provision_success_with_codex_enabled_still_writes(self, monkeypatch, tmp_path):
         """Control case: with provisioning left to succeed for real, the same
         host writes normally -- proves the failure above comes from the relay
         guard, not from some other side effect of forcing the relay branch."""
-        from daecore.setup import cli
 
         codex_home = self._wire_fake_home(monkeypatch, tmp_path)
         interpreter_layout(monkeypatch, tmp_path)
 
-        rc = cli.main(['--host', 'codex', '--yes'])
+        rc = run_host_setup(['--host', 'codex', '--yes'])
 
         assert rc == 0
         assert (codex_home / 'config.toml').exists()

@@ -131,8 +131,8 @@ def test_cli_reports_recovery_of_an_earlier_uncommitted_uninstall_before_new_ins
     install_commands,
     capsys,
 ):
-    from daecore.setup import install
-    from daecore.setup.install.types import InstallOptions
+    from daecore.setup import bootstrap as install
+    from daecore.setup.bootstrap.types import InstallOptions
 
     staged_uninstall()
     rc = install.run_install(
@@ -140,11 +140,9 @@ def test_cli_reports_recovery_of_an_earlier_uncommitted_uninstall_before_new_ins
             skip=frozenset(),
             yes=True,
             refresh_templates=False,
-            project_root=install_project,
             host=("codex",),
             commands=install_commands["commands"],
             allow_editable_runtime=True,
-            accelerator="cpu",
         )
     )
     assert rc == 0

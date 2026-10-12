@@ -45,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
         '--version', action='version', version=f'daecore {_pkg_version}',
     )
     # `--debug` is consumed by main() BEFORE parsing (it
-    # must also reach the delegated setup/install path, which never touches this
+    # must also reach the delegated setup path, which never touches this
     # parser); it is registered here so `--help` documents it. It controls crash
     # diagnostics only — the full traceback on an unexpected error — not verbose
     # logging.

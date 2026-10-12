@@ -4,7 +4,7 @@ from __future__ import annotations
 
 _REASON_ACTIONS = {
     "background_tasks_failed": "Run `daecore status` for failed tasks and their planned retries.",
-    "acceleration_not_active": "Run `daecore update --accelerator auto`.",
+    "acceleration_not_active": "Run `daecore setup --accelerator auto`.",
     "assurance_integrity_failed": (
         "Preserve the affected state and restore a "
         "trusted checkpoint with `daecore memory restore CHECKPOINT`."
@@ -48,10 +48,13 @@ _REASON_ACTIONS = {
     "memory_projection_pending": "Run `daecore sync`.",
     "model_functional_probe_failed": "Run `daecore models prepare`.",
     "model_probe_unavailable": "Wait for GPU work or memory pressure to clear, then rerun `daecore doctor`.",
-    "profile_activation_unfinished": "Run `daecore update --accelerator auto`.",
+    "profile_activation_unfinished": "Run `daecore setup --accelerator auto`.",
     "profile_rebuild_pending": "Run `daecore update`.",
-    "profile_state_invalid": "Run `daecore update --accelerator auto`.",
-    "profile_suspect_degraded": "Run `daecore update --accelerator auto`.",
+    "profile_state_invalid": (
+        "Restore access to the execution-profile record. If it is damaged, recover its verified state "
+        "from the runtime transaction before rerunning setup; do not delete the record."
+    ),
+    "profile_suspect_degraded": "Run `daecore setup --accelerator auto`.",
     "plaintext_residue_detected": (
         "Stop Daecore, inspect retired plaintext artifacts in the Daecore home, "
         "and remove only confirmed retired plaintext build residue."
@@ -65,16 +68,16 @@ _REASON_ACTIONS = {
     "recovery_checkpoint_restore_failed": "Create a new checkpoint with `daecore memory backup`.",
     "repair_execution_active": "Retry `daecore doctor` after the active operation finishes.",
     "required_model_missing": "Run `daecore models prepare`.",
-    "reranker_provider_unavailable": "Run `daecore update --accelerator auto`.",
+    "reranker_provider_unavailable": "Run `daecore setup --accelerator auto`.",
     "retrieval_generation_inconsistent": "Run `daecore refresh --all`.",
     "retrieval_generation_missing": "Run `daecore refresh --all`.",
     "runtime_artifacts_stale": "Run `daecore update`.",
     "runtime_artifacts_unavailable": "Run `daecore update`.",
     "runtime_pointer_broken": "Run `daecore update`.",
-    "runtime_provider_execution_failed": "Run `daecore update --accelerator auto`.",
-    "runtime_provider_shadowed": "Run `daecore update --accelerator auto`.",
-    "runtime_provider_unavailable": "Run `daecore update --accelerator auto`.",
-    "runtime_provider_unsupported": "Run `daecore update --accelerator auto`.",
+    "runtime_provider_execution_failed": "Run `daecore setup --accelerator auto`.",
+    "runtime_provider_shadowed": "Run `daecore setup --accelerator auto`.",
+    "runtime_provider_unavailable": "Run `daecore setup --accelerator auto`.",
+    "runtime_provider_unsupported": "Run `daecore setup --accelerator auto`.",
     "service_identity_missing": "Run `daecore restart`.",
     "home_posture_exposed": (
         "Restrict the Daecore home, its `relay` directory, and `daemon.pid` to "

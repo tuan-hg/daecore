@@ -35,10 +35,8 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
@@ -47,6 +45,7 @@ from pathlib import Path
 from daecore import package_build, term
 from daecore._atomic_file import atomic_copy_file
 from daecore.cli import data
+from daecore.daemon.profile_setup import reconcile_assurance_intents as _reconcile_assurance_intents
 from daecore.package_install import runtime_executable as _exe
 from daecore.relay_support.protocol import maintenance_refusal
 from daecore.subprocesses import console_handoff_kwargs, no_window_kwargs
@@ -97,6 +96,8 @@ def resolve_source(source: str | None) -> str:
                 '`daecore update` to use PyPI, or pass '
                 '`--source <local-tree>` to record a local source'
             ) from exc
+        if state is not None and state.source_kind == 'artifact':
+            raise ValueError('this runtime came from an exact artifact; pass --source <local-tree> to choose an update source')
         recorded = state.source_path if state is not None and state.source_kind == 'local' else None
         if recorded and (Path(recorded) / 'pyproject.toml').is_file():
             # `cmd_update` renders the recalled tree as a visible info line
@@ -567,12 +568,10 @@ def _runtime_pip_install(artifacts: tuple[str, ...], *, core_identity: str | Non
     Without uv, pip installs the same copies.
     """
     def _install(venv_dir: Path, _target_version: str) -> None:
-        from daecore.package_install import install_packages
+        from daecore.package_install import install_wheels
 
         python = str(_exe(venv_dir, 'python'))
-        with tempfile.TemporaryDirectory(prefix='daecore-install-', ignore_cleanup_errors=True) as staging:
-            copies = tuple(str(shutil.copy2(artifact, Path(staging) / Path(artifact).name)) for artifact in artifacts)
-            install_packages(python, copies, prefer_uv=True, compile=True)
+        install_wheels(python, artifacts)
         if core_identity is not None:
             package_build.record_core_identity(venv_dir, core_identity)
     return _install
@@ -703,21 +702,6 @@ def _assurance_intent_reconciliation_pending() -> bool:
         )
     )
 
-
-def _reconcile_assurance_intents() -> str | None:
-    from daecore import __version__
-    from daecore.assurance_runtime.builtin import reconcile_builtin_intents
-
-    try:
-        reconcile_builtin_intents(
-            source="update",
-            source_version=__version__,
-            managed_capability_ids=frozenset({"models.acceleration"}),
-            enabled_capability_ids=frozenset({"models.acceleration"}),
-        )
-    except (OSError, ValueError, RuntimeError) as exc:
-        return f"{type(exc).__name__}: {exc}"
-    return None
 
 
 def _pending_update_target() -> Path | None:
@@ -855,7 +839,6 @@ def _cmd_update(
     # exact packaged bytes for install currency and committed Git revision only
     # for passive awareness.
     source_hash = package_build.source_tree_hash(plan.install_spec)
-    accelerator = getattr(args, 'accelerator', None)
     pre_python = str(_exe(pre_venv, 'python'))
     from daecore.daemon import activation, switching
     from daecore.inference import profile as execution_profile
@@ -876,7 +859,7 @@ def _cmd_update(
     try:
         (
             target_profile, requested_mode, requested_source, _,
-        ) = execution_profile.select_update_target(accelerator, profile_record, pre_python)
+        ) = execution_profile.select_update_target(None, profile_record, pre_python)
     except execution_profile.ProfileNotSupported as exc:
         term.step(
             'fail',
@@ -886,7 +869,7 @@ def _cmd_update(
         )
         for supported_mode in exc.supported_modes:
             term.fix_hint(
-                f'daecore update --accelerator {supported_mode}',
+                f'daecore setup --accelerator {supported_mode}',
                 stream=sys.stderr,
             )
         term.summary('update request refused', ok=False, stream=sys.stderr)
@@ -898,8 +881,8 @@ def _cmd_update(
             detail=f'{exc}; the active runtime is unchanged',
             stream=sys.stderr,
         )
-        term.fix_hint('daecore update --accelerator auto', stream=sys.stderr)
-        term.fix_hint('daecore update --accelerator cpu', stream=sys.stderr)
+        term.fix_hint('daecore setup --accelerator auto', stream=sys.stderr)
+        term.fix_hint('daecore setup --accelerator cpu', stream=sys.stderr)
         return exit_codes.FAILED
     target_accelerator_mode = target_profile.mode
     target_runtime_plan = runtime_install_plan(target_accelerator_mode)
@@ -1293,7 +1276,7 @@ def _cmd_update(
         predecessor_exe=daecore_exe_pre,
         new_update_state=update_state.update_state_payload(candidate_update_state),
         pip_install=pip_install,
-        explicit_accelerator=bool(accelerator),
+        explicit_accelerator=False,
     )
     outcome = activation.run_update_transition(
         request,

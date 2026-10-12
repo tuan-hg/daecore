@@ -587,7 +587,7 @@ def resolve_master(*, config=None, home: Path | None = None) -> MasterKey:
     if not artifacts:
         raise KeyMaterialUnavailableError(
             'this Daecore home has no key material yet, and resolution never '
-            'creates it. Run `daecore install` to provision the installation.'
+            'creates it. Run `daecore setup` to provision the installation.'
         )
     raise KeyMaterialUnavailableError(
         'this Daecore home holds encrypted state but has no valid provider '

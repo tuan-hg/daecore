@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import io
-import subprocess
-import sys
 from contextlib import contextmanager
 from dataclasses import replace
 
@@ -13,8 +11,8 @@ import pytest
 from daecore import term
 from daecore.inference import profile
 from daecore.paths import home
-from daecore.setup import install
-from daecore.setup.install.types import InstallOptions, InstallPreparationError
+from daecore.setup import bootstrap as install
+from daecore.setup.bootstrap.types import InstallOptions
 from tests._helpers.install_commands import unreachable_install_commands
 
 
@@ -35,11 +33,9 @@ def prepared(project, **changes):
             skip=frozenset(),
             yes=True,
             refresh_templates=False,
-            project_root=project,
             host=("codex",),
             commands=unreachable_install_commands(),
             allow_editable_runtime=True,
-            accelerator="auto",
         ),
         **changes,
     )
@@ -72,7 +68,7 @@ def test_preparation_resolves_one_profile_without_applying_it(
     selected = select(monkeypatch, profile_id)
     monkeypatch.setattr(
         "daecore.inference.accelerator.verify_runtime_provider",
-        lambda *_a: (available, "observed provider"),
+        lambda *_a, **_kw: (available, "observed provider"),
     )
     with prepared(install_project) as (plan, _flow):
         assert plan.accelerator.action == ("record" if available else "activate")
@@ -95,98 +91,67 @@ def test_available_cpu_profile_is_recorded_when_the_approved_plan_is_applied(
     assert active.record.acceleration_unfinished is None
 
 
+def test_fresh_cpu_requires_a_managed_runtime_without_probing_the_seed(install_project, install_commands, monkeypatch):
+    select(monkeypatch, 'cpu.r3')
+    monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: None)
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *a, **kw: pytest.fail('the unmanaged seed cannot satisfy full setup'))
+    with prepared(install_project) as (plan, _):
+        assert plan.accelerator.action == 'activate'
+        assert plan.accelerator.mode == 'cpu'
+
+
 @pytest.mark.parametrize("profile_id", ["vulkan.r1", "cpu.r3"])
-def test_activation_uses_update_after_base_work_and_verifies_its_persisted_result(
-    apply_install_plan,
-    install_project,
-    install_commands,
-    monkeypatch,
-    profile_id,
+def test_activation_uses_same_package_owner_after_base_work(
+    apply_install_plan, install_project, install_commands, monkeypatch, profile_id,
 ):
+    from daecore.operations.context import current_operation_context
     from daecore.workspace.registry import load_registry
 
     selected = select(monkeypatch, profile_id)
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.verify_runtime_provider",
-        lambda *_a: (False, "replacement required"),
-    )
-    monkeypatch.setattr("daecore.daemon.update.direct_artifact_origin", lambda: None)
-    commands = []
-    real_run = subprocess.run
-
-    def update(command, **kwargs):
-        if command[:4] != [sys.executable, "-m", "daecore.cli", "update"]:
-            return real_run(command, **kwargs)
-        commands.append(command)
-        assert [call[0] for call in install_commands["calls"]] == ["models"]
-        assert len(load_registry().workspaces) == 1
-        assert (install_project.parent / "user" / ".codex" / "AGENTS.md").exists()
-        child = real_run(
-            [
-                sys.executable,
-                "-c",
-                (
-                    "from daecore.operations.lease import acquire_operation_admission_lease; "
-                    "lease = acquire_operation_admission_lease(exclusive=True, timeout_sec=0.2); "
-                    'assert lease is not None, "installer still holds admission"; lease.release()'
-                ),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert child.returncode == 0, child.stderr
+    monkeypatch.setattr("daecore.inference.accelerator.verify_runtime_provider",
+                        lambda *_a, **_kw: (False, "replacement required"))
+    parent = current_operation_context()
+    calls = []
+    def configure(mode, **kwargs):
+        calls.append((mode, kwargs))
+        assert not parent.has_admission_lease
+        assert current_operation_context().descriptor.operation_type == 'daecore.cli.setup.accelerator'
+        assert [call[0] for call in install_commands['calls']] == ['models']
+        assert load_registry().workspaces == ()
+        assert (install_project.parent / 'user' / '.codex' / 'AGENTS.md').exists()
         record(selected)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(subprocess, "run", update)
-    _, result = apply_install_plan(accelerator=selected.mode)
+        return 0
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
+    _, result = apply_install_plan()
     assert result.exit_code == 0, result.readiness
-    assert commands == [
-        [sys.executable, "-m", "daecore.cli", "update", "--accelerator", selected.mode]
-    ]
+    assert calls == [('auto', {'expected_profile': profile_id, 'requested_source': 'auto'})]
     assert profile.active_profile().profile == selected
-    assert install_commands["calls"][-1][0] == "doctor"
+    assert install_commands['calls'][-1][0] == 'doctor'
 
 
-@pytest.mark.parametrize("mode", ["failed-update", "unrecorded-success", "dead-daemon"])
-def test_unfinished_acceleration_keeps_cpu_and_requires_real_readiness(
-    apply_install_plan,
-    install_commands,
-    monkeypatch,
-    mode,
+@pytest.mark.parametrize('mode', ['failed-change', 'unrecorded-success', 'dead-daemon'])
+def test_unfinished_acceleration_keeps_cpu_and_still_runs_independent_doctor(
+    apply_install_plan, install_commands, monkeypatch, mode,
 ):
-    select(monkeypatch, "vulkan.r1")
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.verify_runtime_provider",
-        lambda *_a: (False, "missing provider"),
-    )
-    monkeypatch.setattr("daecore.daemon.update.direct_artifact_origin", lambda: None)
-    real_run = subprocess.run
-
-    def update(command, **kwargs):
-        if command[:4] == [sys.executable, "-m", "daecore.cli", "update"]:
-            return subprocess.CompletedProcess(command, 0 if mode == "unrecorded-success" else 3)
-        return real_run(command, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", update)
-    if mode == "dead-daemon":
-        monkeypatch.setattr(
-            "daecore.daemon.process_control.daemon_trusted", lambda *_a, **_kw: False
-        )
-        monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a: False)
-        monkeypatch.setattr(
-            "daecore.daemon.process_control.spawn_and_wait", lambda *_a, **_kw: False
-        )
-    _, result = apply_install_plan(accelerator="auto")
+    select(monkeypatch, 'vulkan.r1')
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_a, **_kw: (False, 'missing provider'))
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
+                        lambda *_a, **_kw: 0 if mode == 'unrecorded-success' else 1)
+    if mode == 'dead-daemon':
+        monkeypatch.setattr('daecore.daemon.process_control.daemon_trusted', lambda *_a, **_kw: False)
+        monkeypatch.setattr('daecore.relay_support.identity.tcp_alive', lambda *_a: False)
+        monkeypatch.setattr('daecore.daemon.process_control.spawn_and_wait', lambda *_a, **_kw: False)
+    _, result = apply_install_plan()
     active = profile.active_profile()
-    assert active.profile.profile_id == "cpu.r3"
-    assert active.record.acceleration_unfinished["profile"] == "vulkan.r1"
-    assert result.exit_code == (1 if mode == "dead-daemon" else 4)
-    assert result.readiness.verified is (mode != "dead-daemon")
-    if mode != "dead-daemon":
-        assert result.readiness.retry_command == "daecore update --accelerator auto"
-    assert "doctor" not in [call[0] for call in install_commands["calls"]]
+    assert active.profile.profile_id == 'cpu.r3'
+    assert active.record.acceleration_unfinished['profile'] == 'vulkan.r1'
+    assert result.exit_code == (1 if mode == 'dead-daemon' else 4)
+    assert result.readiness.verified is (mode != 'dead-daemon')
+    assert ('doctor' in [call[0] for call in install_commands['calls']]) is (mode != 'dead-daemon')
+    if mode != 'dead-daemon':
+        assert result.readiness.retry_command == 'daecore setup --accelerator auto'
 
 
 def test_resolution_fault_reports_unfinished_cpu_instead_of_hiding_it(
@@ -196,7 +161,7 @@ def test_resolution_fault_reports_unfinished_cpu_instead_of_hiding_it(
         raise RuntimeError("runtime unavailable")
 
     monkeypatch.setattr("daecore.inference.profile.resolve_requested", failure)
-    plan, result = apply_install_plan(accelerator="auto")
+    plan, result = apply_install_plan()
     assert plan.accelerator.action == "unfinished"
     assert result.exit_code == 4
     assert result.readiness.verified
@@ -204,60 +169,13 @@ def test_resolution_fault_reports_unfinished_cpu_instead_of_hiding_it(
     assert profile.active_profile().profile.profile_id == "cpu.r3"
 
 
-def test_unsupported_explicit_profile_refuses_before_any_plan_application(
-    install_project, install_commands, monkeypatch, capsys
-):
-    def refuse(*_a, **_kw):
-        raise profile.ProfileNotSupported("cuda", "no NVIDIA GPU detected", ("cpu", "vulkan"))
-
-    monkeypatch.setattr("daecore.inference.profile.resolve_requested", refuse)
-    with pytest.raises(InstallPreparationError) as failure:
-        with prepared(install_project, accelerator="cuda"):
-            pytest.fail("unsupported profile was prepared")
-    assert failure.value.exit_code == 2
-    assert "supported modes here: cpu, vulkan" in capsys.readouterr().err
-    assert profile.active_profile().provenance == "unconfigured"
-    assert install_commands["calls"] == []
-
-
-@pytest.mark.parametrize("origin", ["wheel", "source"])
-def test_update_origin_is_carried_or_reported_as_unfinished(
-    apply_install_plan,
-    install_project,
-    install_commands,
-    monkeypatch,
-    origin,
-):
-    selected = select(monkeypatch, "vulkan.r1")
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.verify_runtime_provider",
-        lambda *_a: (False, "missing provider"),
-    )
-    source = install_project.parent / "checkout"
-    source.mkdir()
-    monkeypatch.setattr(
-        "daecore.daemon.update.direct_artifact_origin",
-        lambda: str(source) if origin == "source" else "file:///C:/dist/daecore.whl",
-    )
-    real_run = subprocess.run
-    commands = []
-
-    def update(command, **kwargs):
-        if command[:4] != [sys.executable, "-m", "daecore.cli", "update"]:
-            return real_run(command, **kwargs)
-        commands.append(command)
-        record(selected)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(subprocess, "run", update)
-    _, result = apply_install_plan(accelerator="auto")
-    if origin == "source":
-        assert result.exit_code == 0, result.readiness
-        assert commands[0][-2:] == ["--source", str(source)]
-    else:
-        assert commands == []
-        assert result.exit_code == 4
-        assert "daecore update --source <local-tree> --accelerator vulkan" in result.readiness.detail
+def test_reinstallation_preserves_a_verified_explicit_choice(install_project, install_commands, monkeypatch):
+    record(profile.FLOOR_PROFILE)
+    select(monkeypatch, 'vulkan.r1')
+    with prepared(install_project) as (plan, _flow):
+        assert plan.accelerator.mode == 'cpu'
+        assert plan.accelerator.requested_mode == 'cpu'
+        assert plan.accelerator.requested_source == 'explicit'
 
 
 def test_a_transition_left_pending_after_update_is_reported_unfinished(
@@ -268,30 +186,20 @@ def test_a_transition_left_pending_after_update_is_reported_unfinished(
     candidate = install_project.parent / "candidate"
     monkeypatch.setattr(
         "daecore.inference.accelerator.verify_runtime_provider",
-        lambda *_a: (False, "missing provider"),
+        lambda *_a, **_kw: (False, "missing provider"),
     )
-    monkeypatch.setattr("daecore.daemon.update.direct_artifact_origin", lambda: None)
-    real_run = subprocess.run
     commands = []
-
-    def update(command, **kwargs):
-        if command[:3] != [sys.executable, "-m", "daecore.cli"]:
-            return real_run(command, **kwargs)
-        commands.append(command[3])
+    def configure(mode, **kwargs):
+        commands.append(mode)
         record(profile.FLOOR_PROFILE)
-        profile.record_pending(
-            profile=selected,
-            runtime_target=str(candidate),
-            reason="runtime-transition",
-            served_generation=1,
-        )
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(subprocess, "run", update)
-    _, result = apply_install_plan(accelerator="auto")
-    assert commands == ["update"]
+        profile.record_pending(profile=selected, runtime_target=str(candidate),
+                               reason='runtime-transition', served_generation=1)
+        return 0
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
+    _, result = apply_install_plan()
+    assert commands == ["auto"]
     assert result.exit_code == 4, result.readiness
-    assert result.readiness.retry_command == "daecore update --accelerator auto"
+    assert result.readiness.retry_command == "daecore setup --accelerator auto"
 
 
 def test_skipped_models_do_not_resolve_or_record_a_profile(

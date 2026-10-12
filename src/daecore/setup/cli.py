@@ -103,10 +103,11 @@ class ResolvedSetupPlan:
     # success stamp records the plan, not a later reread of a concurrently
     # edited authority file.
     setup_hash: str | None = None
+    advisories: tuple[str, ...] = ()
 
     @property
     def selected_hosts(self) -> tuple[str, ...]:
-        return tuple(plan.host for plan in self.host_plans if plan.enabled)
+        return tuple(plan.host for plan in self.host_plans if plan.enabled and plan.host in HOST_KEYS)
 
     @property
     def write_count(self) -> int:
@@ -128,9 +129,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = DesignedVerbParser(
         prog='daecore setup',
         description=(
-            'Set up or repair Daecore in supported AI agent hosts '
-            '(Claude Code, Cursor, Codex, GitHub Copilot).'
+            'Prepare and verify Daecore for this user account, then connect your AI agents. '
+            'Use --guide for any compatible MCP host.'
         ),
+        examples=('daecore setup', 'daecore setup --host detected --yes', 'daecore setup --check'),
+        epilog='Complete setup exits 0; partial setup exits 4; failed verification exits 1; invalid usage exits 2.',
     )
     selector = p.add_mutually_exclusive_group()
     selector.add_argument(
@@ -138,7 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
         action='append',
         choices=[*HOST_KEYS, 'detected'],
         help=(
-            'Install one or more exact host names. Repeatable. Use `detected` '
+            'Configure one or more exact host names. Repeatable. Use `detected` '
             'to explicitly select the same detection-backed defaults offered '
             'by the interactive picker.'
         ),
@@ -146,19 +149,30 @@ def build_parser() -> argparse.ArgumentParser:
     selector.add_argument(
         '--plan', type=Path, help='Path to a YAML plan file (`-` for stdin).',
     )
-    p.add_argument('--emit-plan', action='store_true', help='Print a sample plan YAML to stdout.')
+    selector.add_argument('--accelerator', choices=('auto', 'cpu', 'cuda', 'vulkan'), help=argparse.SUPPRESS)
+    selector.add_argument('--guide', action='store_true', help='Print the agent skill and its connection, maintenance and diagnosis references.')
+    from daecore.setup import STEP_NAMES
+
+    p.add_argument('--skip', action='append', choices=STEP_NAMES, default=[],
+                   help='Skip a setup stage and leave readiness incomplete. Repeatable.')
+    p.add_argument('--confirm-detected', action='store_true',
+                   help='Explicitly select every newly detected agent-memory source for import.')
+    p.add_argument('--force-virtualized-fs', action='store_true',
+                   help='Acknowledge only the cloud-folder name advisory; unsafe filesystems remain blocked.')
+    focused = p.add_mutually_exclusive_group()
+    focused.add_argument('--emit-plan', action='store_true', help='Print a sample plan YAML to stdout.')
     p.add_argument(
         '--yes',
         action='store_true',
         help='Approve the resolved changes without prompting; does not select hosts',
     )
-    p.add_argument('--force', action='store_true', help='Re-write even when versions match.')
-    p.add_argument(
+    p.add_argument('--force', action='store_true', help='Replace displayed Daecore-owned content, including customized sections.')
+    focused.add_argument(
         '--refresh-templates',
         action='store_true',
         help='Refresh stale Daecore-managed host templates/config blocks.',
     )
-    p.add_argument('--check', action='store_true', help='Exit 0 if current, 1 if stale.')
+    focused.add_argument('--check', action='store_true', help='Exit 0 if current, 1 if stale.')
     p.add_argument(
         '--allow-editable-runtime',
         action='store_true',
@@ -170,10 +184,34 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Entry point invoked from `daecore setup ...`. Returns the CLI exit code."""
+def parse_args(argv: list[str] | None = None):
+    """Validate the selected setup mode before operation admission."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.emit_plan and any((args.host, args.plan, args.force, args.yes, args.allow_editable_runtime)):
+        parser.error('--emit-plan cannot be combined with configuration options')
+    if args.check and (args.force or args.yes):
+        parser.error('--check does not apply changes; omit --force and --yes')
+    args.bootstrap = not any((args.accelerator, args.guide, args.check, args.refresh_templates, args.emit_plan))
+    if not args.bootstrap and any((args.skip, args.confirm_detected, args.force_virtualized_fs)):
+        parser.error('--skip, --confirm-detected and --force-virtualized-fs apply only to full setup')
+    if (args.accelerator or args.guide) and any((args.emit_plan, args.force, args.refresh_templates, args.check,
+                                 args.allow_editable_runtime, args.yes)):
+        parser.error('--accelerator and --guide cannot be combined with host setup options')
+    return args
+
+
+def run(args) -> int:
+    """Run a focused setup mode; the command layer owns full bootstrap routing."""
+    if args.guide:
+        from daecore.setup.guide import rendered_guide
+
+        term.emit_line(rendered_guide())
+        return 0
+    if args.accelerator:
+        from daecore.daemon.profile_setup import configure_accelerator
+
+        return configure_accelerator(args.accelerator)
 
     if args.emit_plan:
         term.emit_line(SAMPLE_PLAN_YAML)
@@ -218,6 +256,7 @@ def resolve_setup_plan(
     flow=None,
     connected: bool = False,
     setup_config=None,
+    select_hosts=None,
 ) -> ResolvedSetupPlan | int:
     """Resolve and preflight the complete setup plan without applying it.
 
@@ -259,10 +298,8 @@ def resolve_setup_plan(
                     'Selecting agent hosts',
                     detail=f'{detected} detected · space toggles selection',
                 )
-            enabled = _interactive_pick(
-                signals,
-                connected=connected or flow is not None,
-            )
+            enabled = (select_hosts(signals) if select_hosts is not None else
+                       _interactive_pick(signals, connected=connected or flow is not None))
         except KeyboardInterrupt:
             term.aborted('host selection canceled; nothing was changed', stream=sys.stderr)
             return 130
@@ -310,9 +347,7 @@ def resolve_setup_plan(
                 enabled_hosts=enabled,
                 render_params=render_params,
             )
-            _t.stop(
-                detail=f'{sum(1 for p in plans if p.enabled)} host(s) planned'
-            )
+            _t.stop(detail='configuration plan prepared')
 
     if ownership_derived:
         from .assurance_provider import owned_hosts as managed_hosts
@@ -324,7 +359,7 @@ def resolve_setup_plan(
         owned_hosts = managed_hosts(plans)
         enabled = {host: host in owned_hosts for host in HOST_KEYS}
         for host_plan in plans:
-            if host_plan.host in owned_hosts:
+            if host_plan.host == 'shared' or host_plan.host in owned_hosts:
                 continue
             retiring = [item for item in host_plan.items if item.retires is not None]
             if retiring:
@@ -368,11 +403,19 @@ def resolve_setup_plan(
             )
         return 1
 
+    advisory = _cursor_node_advisory(plans)
+    advisories = (advisory,) if advisory else ()
+    for detail in advisories:
+        term.step('warn', 'Cursor session prerequisite', detail=detail, persistent=True, stream=sys.stdout)
+    for label, detail in _host_sandbox_notes(plans):
+        term.step('info', label, detail=detail, persistent=True, stream=sys.stdout)
+
     if opts.check:
         return ResolvedSetupPlan(
             options=opts,
             host_plans=tuple(plans),
             setup_hash=setup_hash,
+            advisories=advisories,
         )
 
     # Resolve every remaining action without mutation. Stable-relay
@@ -442,6 +485,7 @@ def resolve_setup_plan(
         relay_dependent_items=tuple(relay_dependent_items),
         has_actions=has_actions,
         setup_hash=setup_hash,
+        advisories=advisories,
     )
 
 
@@ -582,7 +626,7 @@ def apply_setup_plan(
             'fail',
             'setup blocked by uninstall state',
             detail=(
-                'run `daecore install` to rebuild the uninstalled system'
+                'run `daecore setup` to rebuild the uninstalled system'
                 if recovery.status is RecoveryStatus.UNINSTALLED
                 else recovery.reason
             ),
@@ -794,11 +838,7 @@ def _apply_setup_plan_locked(
                     "host.integrations",
                     "models.acceleration",
                 }),
-                enabled_capability_ids=(
-                    frozenset({"host.integrations", "models.acceleration"})
-                    if plan.selected_hosts
-                    else frozenset({"models.acceleration"})
-                ),
+                enabled_capability_ids=frozenset({"host.integrations", "models.acceleration"}),
             )
         except (OSError, ValueError, RuntimeError) as exc:
             term.step(
@@ -859,7 +899,7 @@ def _run(opts: CliOptions, *, flow=None) -> int:
             'fail',
             'setup cannot supersede uninstall state',
             detail=(
-                'run `daecore install` to rebuild the uninstalled system'
+                'run `daecore setup` to rebuild the uninstalled system'
                 if recovery.status is RecoveryStatus.UNINSTALLED
                 else recovery.reason
             ),
@@ -882,17 +922,6 @@ def _run(opts: CliOptions, *, flow=None) -> int:
     resolved = resolve_setup_plan(opts, flow=flow)
     if isinstance(resolved, int):
         return resolved
-    advisory = _cursor_node_advisory(list(getattr(resolved, 'host_plans', ())))
-    if advisory:
-        term.step(
-            'warn',
-            'cursor hook runtime',
-            detail=advisory,
-            persistent=True,
-            stream=sys.stdout,
-        )
-    for label, note in _host_sandbox_notes(list(getattr(resolved, 'host_plans', ()))):
-        term.step('ok', label, detail=note, persistent=True, stream=sys.stdout)
     if opts.check:
         return _do_check(list(resolved.host_plans))
     if not resolved.has_actions:

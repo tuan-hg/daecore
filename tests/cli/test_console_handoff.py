@@ -72,9 +72,11 @@ def test_mocked_handoff_chooses_flags_and_handles(target, monkeypatch, route, ha
         kwargs = run.call_args.kwargs
         if has_console:
             assert not kwargs.get('creationflags', 0)
-            assert not {'stdin', 'stdout', 'stderr'} & kwargs.keys()
         else:
             assert kwargs['creationflags'] == subprocess.CREATE_NO_WINDOW
+        if has_console and route == 'stub':
+            assert not {'stdin', 'stdout', 'stderr'} & kwargs.keys()
+        else:
             for name in streams:
                 expected = subprocess.DEVNULL if name == broken_stream else valid
                 assert kwargs[name] is expected

@@ -122,6 +122,7 @@ def persist_native_discovery(
     *,
     complete_scan: bool,
     workspace_display: dict[str, str] | None = None,
+    touch_unchanged: bool = True,
 ) -> tuple[DiscoveredNativeSource, ...]:
     """Publish one serialized discovery update under configuration authority."""
     from daecore.memory.consent import (
@@ -135,16 +136,17 @@ def persist_native_discovery(
     from daecore.operations.runtime import domain_authority_scope
 
     source_rows = tuple(sources)
-    if not complete_scan:
-        existing_rows = read_native_discovery_state().sources
+    if not complete_scan or not touch_unchanged:
+        existing_state = read_native_discovery_state()
+        existing_rows = existing_state.sources
         preview = _project_discovery_rows(
             source_rows,
-            complete_scan=False,
+            complete_scan=complete_scan,
             workspace_display=workspace_display,
             existing_consent=consent_state(),
             existing_rows=existing_rows,
         )
-        if preview == existing_rows:
+        if preview == existing_rows and (not complete_scan or existing_state.last_complete_scan_at is not None):
             return preview
 
     path = discovery_path()
@@ -164,6 +166,7 @@ def persist_native_discovery(
                 complete_scan=complete_scan,
                 workspace_display=workspace_display,
                 existing_consent=consent_state(),
+                touch_unchanged=touch_unchanged,
             )
 
 
@@ -173,6 +176,7 @@ def _persist_native_discovery_locked(
     complete_scan: bool,
     workspace_display: dict[str, str] | None,
     existing_consent: dict[str, dict[str, Any]] | None,
+    touch_unchanged: bool = True,
 ) -> tuple[DiscoveredNativeSource, ...]:
     now = datetime.now(UTC).isoformat()
     existing_state = read_native_discovery_state()
@@ -185,7 +189,9 @@ def _persist_native_discovery_locked(
         existing_rows=existing_rows,
         discovered_at=now,
     )
-    if rows == existing_rows and not complete_scan:
+    if rows == existing_rows and (
+        not complete_scan or not touch_unchanged and existing_state.last_complete_scan_at is not None
+    ):
         return rows
     path = discovery_path()
     payload = {

@@ -229,16 +229,15 @@ def run_captured(command, *, env=None, cwd=None, timeout=None, max_output=8 * 10
 
 
 def console_handoff_kwargs() -> dict[str, object]:
-    """Share an existing console, otherwise preserve usable host pipes without one."""
-    if os.name != 'nt':
-        return {}
-    import ctypes
+    """Preserve the current streams, including a wizard's redirected child output."""
+    kwargs: dict[str, object] = {}
+    if os.name == 'nt':
+        import ctypes
 
-    console_window = ctypes.windll.kernel32.GetConsoleWindow
-    console_window.restype = ctypes.c_void_p
-    if console_window():
-        return {}
-    kwargs: dict[str, object] = {'creationflags': subprocess.CREATE_NO_WINDOW}
+        console_window = ctypes.windll.kernel32.GetConsoleWindow
+        console_window.restype = ctypes.c_void_p
+        if not console_window():
+            kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
     for name in ('stdin', 'stdout', 'stderr'):
         stream = getattr(sys, name, None)
         try:

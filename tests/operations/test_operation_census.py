@@ -179,9 +179,9 @@ def test_absorb_keeps_its_mutation_identity_and_separates_preview() -> None:
 
 
 def test_install_owns_the_refresh_publication_it_composes() -> None:
-    operation_types = CLI_ENTRYPOINT_OPERATION_TYPES["install"]
-    assert operation_types == ("daecore.cli.install",)
-    descriptor = OPERATION_REGISTRY[operation_types[0]]
+    assert "install" not in CLI_ENTRYPOINT_OPERATION_TYPES
+    assert "daecore.cli.install" in CLI_ENTRYPOINT_OPERATION_TYPES["setup"]
+    descriptor = OPERATION_REGISTRY["daecore.cli.install"]
     assert descriptor.permits(Authority.CONFIGURATION, Effect.MUTATE)
     assert descriptor.permits(Authority.HOST_INTEGRATION, Effect.MUTATE)
     assert descriptor.permits(Authority.CANONICAL_STORE, Effect.MUTATE)

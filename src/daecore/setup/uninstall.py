@@ -7,7 +7,7 @@ bundle* under `~/.daecore/`: the encrypted store(s), the sealed-key material
 (`.keystore/`, whose on-disk key is the only copy of the SQLCipher key on the
 OS-sealed-storage branch), and an `orphaned.json` manifest. The OS credential
 store is left intact so the bundle stays decryptable, and a later
-`daecore install` auto-adopts it. `--purge` additionally removes the bundle and
+`daecore setup` auto-adopts it. `--purge` additionally removes the bundle and
 this home's key material — nothing of this home survives.
 
 Two removal surfaces live here:
@@ -61,7 +61,7 @@ from daecore.work import PreimageChanged, require_preimage
 
 # === Orphaned memory bundle ===
 # `daecore uninstall` removes the entire system EXCEPT the orphaned memory
-# bundle, which `daecore install` later auto-adopts. The bundle is exactly:
+# bundle, which `daecore setup` later auto-adopts. The bundle is exactly:
 # the recognised memory store(s), the sealed-key material, and this manifest.
 BUNDLE_MANIFEST_FILENAME = 'orphaned.json'
 MANIFEST_SCHEMA = 1
@@ -139,6 +139,11 @@ def _whole_file_owner(path: Path, text: str) -> SentinelKey | None:
     """The owner key a whole file's ownership line names, read the way setup
     reads it before overwriting; None when no well-formed line exists, so a
     file that only quotes the marker is never treated as Daecore's."""
+    if path.suffix == '.md':
+        from daecore.sentinel.frontmatter import read_frontmatter
+
+        parsed = read_frontmatter(text).ownership
+        return None if parsed is None else parsed[0]
     prefix = SUFFIX_COMMENT_PREFIX.get(path.suffix)
     if prefix is None:
         return None
@@ -150,6 +155,10 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
     """Read one target once and freeze its removal result and preimage."""
     item = replace(item, payload=None, unlink=False)
     try:
+        if 'shared.skill.daecore-management@1' in item.sentinels:
+            from daecore.setup.merge.skill_file import validate_skill_path
+
+            validate_skill_path(item.target_path)
         existing_bytes = item.target_path.read_bytes()
     except FileNotFoundError:
         return replace(
@@ -415,6 +424,10 @@ def validate_uninstall_plan(items: list[UninstallItem]) -> list[UninstallReport]
             ))
             continue
         try:
+            if 'shared.skill.daecore-management@1' in item.sentinels:
+                from daecore.setup.merge.skill_file import validate_skill_path
+
+                validate_skill_path(item.target_path)
             current = item.target_path.read_bytes()
         except FileNotFoundError:
             current = None
@@ -460,6 +473,10 @@ def _apply_one(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
     # compares its own target again so a save made since then is kept.
     try:
         if item.unlink:
+            if 'shared.skill.daecore-management@1' in item.sentinels:
+                from daecore.setup.merge.skill_file import validate_skill_path
+
+                validate_skill_path(item.target_path)
             require_preimage(item.target_path, item.preimage_hash)
             item.target_path.unlink()
         elif item.payload is None:
@@ -1262,7 +1279,7 @@ def write_orphaned_manifest(
 
 def read_orphaned_manifest(daecore_home: Path | None = None) -> dict | None:
     """Return the parsed ``orphaned.json`` when a well-formed one exists, else
-    None. ``daecore install`` uses this to detect a bundle to adopt."""
+    None. ``daecore setup`` uses this to detect a bundle to adopt."""
     target = daecore_home if daecore_home is not None else home()
     path = target / BUNDLE_MANIFEST_FILENAME
     if not path.exists():

@@ -103,7 +103,7 @@ class WholeFileSentinelEngine:
             )
 
         existing_text = canonical_text(existing).rstrip('\n') + '\n'
-        header = read_header(existing_text, comment_prefix=self._prefix)
+        header = self._read_header(existing_text)
         ownership = header.ownership
         if ownership is None:
             # Orphan refusal. Per-item, not raise — sibling targets still install.
@@ -212,10 +212,13 @@ class WholeFileSentinelEngine:
     def _canonical_body(self, text: str) -> str:
         """Body content used for hashing: everything but the header's marker
         line, which re-stamping on every install would otherwise churn."""
-        return read_header(text, comment_prefix=self._prefix).body
+        return self._read_header(text).body
+
+    def _read_header(self, text: str):
+        return read_header(text, comment_prefix=self._prefix)
 
     def _expected_key_from_template(self, template: str) -> SentinelKey:
-        ownership = read_header(template, comment_prefix=self._prefix).ownership
+        ownership = self._read_header(template).ownership
         if ownership is None:
             raise SetupError(
                 'Whole-file setup template lacks a parseable `_daecore_owned` '
@@ -235,7 +238,7 @@ class WholeFileSentinelEngine:
             f'{render_marker(version, template_hash, installed_hash)}'
         )
         text = canonical_text(text)
-        span = read_header(text, comment_prefix=self._prefix).marker_span
+        span = self._read_header(text).marker_span
         if span is not None:
             return text[:span[0]] + marker_line + '\n' + text[span[1]:]
         # No marker line in source. Insert after shebang (if present) or at top.

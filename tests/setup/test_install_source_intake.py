@@ -10,8 +10,8 @@ import pytest
 
 from daecore import term
 from daecore.memory.native_import import NativeImportReport, NativeMemorySource, SkippedItem
-from daecore.setup import install
-from daecore.setup.install.types import InstallOptions
+from daecore.setup import bootstrap as install
+from daecore.setup.bootstrap.types import InstallOptions
 from tests._helpers.install_commands import unreachable_install_commands
 
 
@@ -20,7 +20,6 @@ def options(project):
         skip=frozenset({"models", "refresh", "doctor"}),
         yes=True,
         refresh_templates=False,
-        project_root=project,
         host=("codex",),
         commands=unreachable_install_commands(),
         allow_editable_runtime=True,
@@ -39,28 +38,33 @@ def native_source(install_project, monkeypatch):
     return source
 
 
-def test_failed_workspace_preflight_blocks_native_consent(
-    apply_install_plan,
-    install_project,
-    install_commands,
-    native_source,
-    monkeypatch,
+@pytest.mark.parametrize('after_approval', [False, True])
+def test_launch_directory_policy_is_inert_and_install_never_registers_it(
+    install_project, install_commands, monkeypatch, after_approval,
 ):
-    from daecore.memory.consent import consent_state
-
-    (install_project / "daecore.toml").write_text("unsupported repository policy")
-    monkeypatch.setattr(
-        "daecore.sync.consent.grant_install_sources",
-        lambda *_a, **_kw: pytest.fail("invalid workspace reached consent"),
-    )
-    monkeypatch.setattr(
-        "daecore.memory.native_import.import_native_memory_sources",
-        lambda *_a, **_kw: pytest.fail("invalid workspace reached import"),
-    )
-    plan, result = apply_install_plan(confirm_detected=True)
-    assert plan.workspace_intake.status == "error"
-    assert result.exit_code == 1
-    assert native_source.consent_key not in consent_state()
+    from daecore.workspace.registry import load_registry
+    monkeypatch.chdir(install_project)
+    policy = install_project / 'daecore.toml'
+    ignored = install_project / '.daecoreignore'
+    def write_inert_files():
+        policy.write_bytes(b'not valid TOML [[[')
+        ignored.write_bytes(b'\xff')
+    if not after_approval:
+        write_inert_files()
+    with term.lifecycle('test', stream=io.StringIO()) as flow:
+        plan = install.prepare_install(replace(options(install_project), skip=frozenset(),
+                                              commands=install_commands['commands']), flow=flow)
+        try:
+            if after_approval:
+                write_inert_files()
+            result = install.apply_install(plan, flow=flow)
+        finally:
+            plan.close()
+    assert result.exit_code == 0, result.readiness
+    assert load_registry().workspaces == ()
+    assert policy.read_bytes() == b'not valid TOML [[['
+    assert ignored.read_bytes() == b'\xff'
+    assert 'refresh' not in [call[0] for call in install_commands['calls']]
 
 
 def test_failed_consent_never_imports_a_new_source(
@@ -84,19 +88,6 @@ def test_failed_consent_never_imports_a_new_source(
     assert "consent unavailable" in native.note
 
 
-def test_empty_workspace_is_registered_without_planning_a_refresh(
-    apply_install_plan, install_commands
-):
-    from daecore.workspace.registry import load_registry
-
-    plan, result = apply_install_plan()
-    assert plan.workspace_intake.indexable is False
-    assert plan.refresh.workspace_id is None
-    assert load_registry().get(plan.workspace_intake.entry.workspace_id) is not None
-    assert "refresh" not in [call[0] for call in install_commands["calls"]]
-    assert result.exit_code == 0
-
-
 def test_repeated_install_of_an_empty_workspace_remains_memory_ready(
     apply_install_plan, install_commands
 ):
@@ -112,23 +103,6 @@ def test_repeated_install_of_an_empty_workspace_remains_memory_ready(
     _, second = apply_install_plan()
     assert first.exit_code == 0 and first.readiness.status == "memory-ready"
     assert second.exit_code == 0 and second.readiness.status == "memory-ready", second.readiness
-
-
-def test_repository_policy_arriving_after_approval_refuses_intake(install_project):
-    from daecore.workspace.registry import load_registry
-
-    leftover = install_project / "daecore.toml"
-    with term.lifecycle("install test", stream=io.StringIO()) as flow:
-        plan = install.prepare_install(options(install_project), flow=flow)
-        try:
-            assert plan.workspace_intake.status == "register"
-            leftover.write_bytes(b"operator added this after approval")
-            result = install.apply_install(plan, flow=flow)
-        finally:
-            plan.close()
-    assert result.exit_code == 1
-    assert load_registry().get(plan.workspace_intake.entry.workspace_id) is None
-    assert leftover.read_bytes() == b"operator added this after approval"
 
 
 def test_confirm_detected_never_reconnects_explicitly_disconnected_consent(
@@ -149,7 +123,63 @@ def test_confirm_detected_never_reconnects_explicitly_disconnected_consent(
             plan.close()
 
 
-def test_native_refresh_leaves_unchanged_receipts_and_unscanned_routes_alone(
+@pytest.mark.parametrize('present_route', [False, True])
+def test_unavailable_consented_routes_remain_pending_until_a_complete_retry(
+    apply_install_plan, corpus, install_commands, present_route,
+):
+    from daecore.memory.consent import consent_state
+    from daecore.memory.native_import import discover_native_memory_sources
+    from daecore.sync.consent import grant_install_sources
+    from tests._helpers.native_import import _claude_project_dir_name
+
+    directories = [Path.home() / '.claude/projects' / _claude_project_dir_name(root) / 'memory'
+                   for root in (corpus, corpus / 'docs')]
+    for directory in directories:
+        directory.mkdir(parents=True)
+    routes = discover_native_memory_sources(include_empty=True)
+    assert len(routes) == 2 and len({source.consent_key for source in routes}) == 1
+    source = routes[0]
+    grant_install_sources(routes)
+    unavailable = directories[1:] if present_route else directories
+    for directory in unavailable:
+        directory.rmdir()
+    before = consent_state()[source.consent_key]
+    plan, result = apply_install_plan()
+    assert {str(item.path) for item in plan.native_memory.selected} == set(before['source_paths'])
+    assert any(not item.readable for item in plan.native_memory.selected)
+    native = next(step for step in result.steps if step.name == 'native-memory')
+    assert native.status == 'failed' and result.exit_code == 1
+    after = consent_state()[source.consent_key]
+    assert after['source_paths'] == before['source_paths']
+    assert after['lifecycle'] == 'pending'
+    for directory in unavailable:
+        directory.mkdir()
+        (directory / 'user_preferences.md').write_text('Prefer concise explanations.')
+    _, retry = apply_install_plan()
+    assert next(step for step in retry.steps if step.name == 'native-memory').status == 'ok'
+    recovered = consent_state()[source.consent_key]
+    assert set(recovered['source_paths']) == set(before['source_paths'])
+    assert recovered['lifecycle'] == 'current'
+
+
+def test_memory_discovery_includes_account_projects_outside_the_launch_folder(install_project, monkeypatch):
+    monkeypatch.chdir(install_project)
+    directories = [Path.home() / '.claude/projects' / encoded / 'memory'
+                   for encoded in ('C--work-one', 'D--work-two', 'E--empty')]
+    for directory in directories:
+        directory.mkdir(parents=True)
+    for directory in directories[:2]:
+        (directory / 'user_preferences.md').write_text('Prefer concise documentation.')
+    with term.lifecycle('test', stream=io.StringIO()) as flow:
+        plan = install.prepare_install(options(install_project), flow=flow)
+        try:
+            assert {source.path for source in plan.native_memory.discovered} == set(directories)
+            assert plan.native_memory.selected == plan.native_memory.discovered
+        finally:
+            plan.close()
+
+
+def test_native_refresh_uses_the_complete_reviewed_account_census(
     apply_install_plan,
     install_project,
     install_commands,
@@ -163,10 +193,10 @@ def test_native_refresh_leaves_unchanged_receipts_and_unscanned_routes_alone(
         return NativeImportReport()
 
     monkeypatch.setattr("daecore.memory.native_import.import_native_memory_sources", import_sources)
-    _, result = apply_install_plan(confirm_detected=True)
+    plan, result = apply_install_plan(confirm_detected=True)
     assert result.exit_code == 0, result.readiness
     assert calls == [
-        (install_project, [native_source], {"touch_unchanged": False, "complete_source_set": False})
+        (plan.runtime_config.config, [native_source], {"touch_unchanged": False, "complete_source_set": True})
     ]
 
 
@@ -206,7 +236,7 @@ def test_source_picker_freezes_only_the_selection_and_cancellation_stops_prepara
 
     def checkbox(message, **kwargs):
         captured.update(message=message, **kwargs)
-        return SimpleNamespace(ask=lambda: None if cancel else [native_source])
+        return SimpleNamespace(ask=lambda: None if cancel else [(native_source,)])
 
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr("questionary.checkbox", checkbox)
@@ -232,35 +262,3 @@ def test_source_picker_freezes_only_the_selection_and_cancellation_stops_prepara
     ]
     rules = dict(captured["style"].style_rules)
     assert "bg:" not in rules["selected"] and "noreverse" in rules["selected"]
-
-
-def test_preparation_preserves_a_rejected_repository_policy_file(install_project):
-    leftover = install_project / "daecore.toml"
-    leftover.write_bytes(b"not valid TOML [[[\n")
-    with term.lifecycle("install test", stream=io.StringIO()) as flow:
-        plan = install.prepare_install(options(install_project), flow=flow)
-        try:
-            assert plan.workspace_intake.status == "error"
-            assert (
-                "repository-local source configuration is no longer read"
-                in plan.workspace_intake.detail
-            )
-        finally:
-            plan.close()
-    assert leftover.read_bytes() == b"not valid TOML [[[\n"
-    assert not list(install_project.glob("*.malformed.*"))
-
-
-def test_an_already_registered_workspace_never_reimports_repository_policy(
-    install_project, apply_install_plan, install_commands
-):
-    _, result = apply_install_plan()
-    assert result.exit_code == 0
-    (install_project / "daecore.toml").write_bytes(b"{ not TOML")
-    (install_project / ".daecoreignore").write_bytes(b"\xff")
-    with term.lifecycle("install test", stream=io.StringIO()) as flow:
-        plan = install.prepare_install(options(install_project), flow=flow)
-        try:
-            assert plan.workspace_intake.status == "already-registered"
-        finally:
-            plan.close()

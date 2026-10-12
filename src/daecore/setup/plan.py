@@ -30,8 +30,8 @@ from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
 from . import template_root
 from .hosts import (
     CONSTITUTION_SECTION,
-    HOST_INTEGRATIONS,
     HOST_KEYS,
+    MANAGED_INTEGRATIONS,
     ArtifactSpec,
     HostIntegration,
 )
@@ -104,6 +104,10 @@ def _engine_for(artifact: ArtifactSpec) -> MergeEngine:
         return TomlBlockEngine(production_tools=frozenset(MCP_ENTRYPOINT_OPERATION_TYPES))
     if artifact.kind == 'whole-file-js':
         return WholeFileSentinelEngine('.js')
+    if artifact.kind == 'skill-file':
+        from daecore.setup.merge.skill_file import SkillFileEngine
+
+        return SkillFileEngine()
     raise SetupError(f'unknown artifact kind {artifact.kind!r}')
 
 
@@ -128,17 +132,17 @@ def build_plan(
         detail = f'planning error: {exc}'
         return [
             HostPlan(host=key, enabled=False, skip_reason=detail, planning_error=detail)
-            if enabled_hosts.get(key, False)
+            if key == 'shared' or enabled_hosts.get(key, False)
             else HostPlan(host=key, enabled=False, skip_reason='not selected')
-            for key in HOST_KEYS
+            for key in (*HOST_KEYS, 'shared')
         ]
     by_host: dict[str, list[RecordedTarget]] = {}
     for target in retired:
         by_host.setdefault(target.host, []).append(target)
 
     plans: list[HostPlan] = []
-    for integration in HOST_INTEGRATIONS:
-        if not enabled_hosts.get(integration.key, False):
+    for integration in MANAGED_INTEGRATIONS:
+        if integration.key != 'shared' and not enabled_hosts.get(integration.key, False):
             plans.append(HostPlan(
                 host=integration.key, enabled=False, skip_reason='not selected',
             ))
@@ -156,7 +160,7 @@ def build_plan(
                 planning_error=detail,
             ))
     if all(enabled_hosts.get(key, False) for key in HOST_KEYS):
-        for host in sorted(set(by_host) - set(HOST_KEYS)):
+        for host in sorted(set(by_host) - {*HOST_KEYS, 'shared'}):
             try:
                 plans.append(HostPlan(host=host, enabled=True, items=_plan_retired(by_host[host]), evaluated=True))
             except (SetupError, OSError, ValueError) as exc:
@@ -175,6 +179,10 @@ def _plan_host(
         for artifact in integration.artifacts
         for target in integration.artifact_paths(artifact)
     ]
+    if integration.key == 'shared' and any(
+        item.merge_plan.action is MergeAction.ORPHAN_FILE_NO_MARKER for item in items
+    ):
+        raise SetupError('a setup skill target is not Daecore-owned; preserve it before retrying setup')
     return HostPlan(host=integration.key, enabled=True, items=[*items, *_plan_retired(retired)], evaluated=True)
 
 
@@ -185,6 +193,9 @@ class _RetiredRemoval:
 
     name = 'retired-removal'
 
+    def __init__(self, *, skill_file: bool):
+        self.skill_file = skill_file
+
     def plan(self, existing, template, version, *, template_hash) -> MergePlan:
         raise SetupError('a retired target is planned from its recorded removal, not from a template')
 
@@ -192,6 +203,10 @@ class _RetiredRemoval:
         if not plan.is_writable:
             return
         require_setup_write_authority()
+        if self.skill_file:
+            from daecore.setup.merge.skill_file import validate_skill_path
+
+            validate_skill_path(path)
         if plan.payload is None:
             remove_file(path, preimage=preimage)  # Only Daecore's content lived here.
         else:
@@ -220,7 +235,7 @@ def _plan_retired(targets) -> list[PlanItem]:
         payload = None if resolved.unlink else resolved.payload.decode('utf-8')
         items.append(PlanItem(
             target_path=target.target_path,
-            engine=_RetiredRemoval(),
+            engine=_RetiredRemoval(skill_file='shared.skill.daecore-management@1' in removal.sentinels),
             template_text='',
             template_hash='',
             merge_plan=MergePlan(
@@ -243,6 +258,10 @@ def _plan_artifact(
     target: Path,
     params: RenderParams,
 ) -> PlanItem:
+    if artifact.kind == 'skill-file':
+        from daecore.setup.merge.skill_file import validate_skill_path
+
+        validate_skill_path(target)
     template_path = template_root().joinpath(*artifact.template.split('/'))
     raw_template = template_path.read_text(encoding='utf-8')
     rendered = render(raw_template, params)

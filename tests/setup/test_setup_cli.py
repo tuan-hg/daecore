@@ -16,6 +16,7 @@ import pytest
 from daecore.setup import cli
 from daecore.setup import render as render_mod
 from daecore.setup.hosts import HOST_KEYS
+from tests._helpers.setup import run_host_setup
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -84,13 +85,13 @@ def test_parser_accepts_every_supported_host_selector(host):
 def test_parser_accepts_the_full_supported_flag_surface(tmp_path):
     args = cli.build_parser().parse_args([
         '--plan', str(tmp_path / 'plan.yaml'),
-        '--yes', '--force', '--refresh-templates', '--check',
+        '--yes', '--force', '--refresh-templates',
         '--allow-editable-runtime',
     ])
 
     assert args.plan == tmp_path / 'plan.yaml'
     assert (args.yes, args.force, args.refresh_templates) == (True, True, True)
-    assert (args.check, args.allow_editable_runtime) == (True, True)
+    assert (args.check, args.allow_editable_runtime) == (False, True)
     assert args.emit_plan is False
 
 
@@ -125,10 +126,12 @@ def test_host_and_plan_selectors_are_mutually_exclusive(tmp_path):
 
 
 def test_setup_help_names_every_supported_host():
-    description = cli.build_parser().description
+    help_text = cli.build_parser().format_help()
+    from daecore.setup.hosts import HOST_KEYS
 
-    for name in ('Claude Code', 'Cursor', 'Codex', 'GitHub Copilot'):
-        assert name in description
+    for name in HOST_KEYS:
+        assert name in help_text
+    assert 'compatible MCP host' in ' '.join(help_text.split())
 
 
 def test_setup_refusal_uses_the_designed_error_frame(monkeypatch, capsys):
@@ -137,7 +140,7 @@ def test_setup_refusal_uses_the_designed_error_frame(monkeypatch, capsys):
 
     monkeypatch.setattr(cli, 'resolve_setup_plan', _refuse)
 
-    code = cli.main(['--check', '--host', 'claude'])
+    code = run_host_setup(['--check', '--host', 'claude'])
 
     captured = capsys.readouterr()
     assert code == 2
@@ -152,7 +155,7 @@ def test_setup_refusal_uses_the_designed_error_frame(monkeypatch, capsys):
 
 
 def test_emit_plan_writes_yaml(capsys):
-    rc = cli.main(['--emit-plan'])
+    rc = run_host_setup(['--emit-plan'])
 
     out = capsys.readouterr().out
     assert rc == 0
@@ -163,7 +166,7 @@ def test_emit_plan_writes_yaml(capsys):
 def test_non_interactive_run_without_a_selector_refuses(wired, monkeypatch, capsys):
     _non_tty(monkeypatch)
 
-    rc = cli.main([])
+    rc = run_host_setup([])
 
     assert rc == 2
     assert 'non-interactive runs must pass' in capsys.readouterr().err
@@ -173,7 +176,7 @@ def test_non_interactive_run_without_a_selector_refuses(wired, monkeypatch, caps
 def test_detected_selector_installs_only_the_hosts_present_on_disk(wired):
     (wired.home / '.cursor').mkdir()
 
-    assert cli.main(['--host', 'detected', '--yes']) == 0
+    assert run_host_setup(['--host', 'detected', '--yes']) == 0
 
     assert wired.cursor_mcp.is_file()
     assert not wired.claude_mcp.exists()
@@ -184,7 +187,7 @@ def test_detected_selector_installs_only_the_hosts_present_on_disk(wired):
 def test_explicit_host_installs_an_undetected_host(wired):
     """`--host copilot` is an instruction, not a detection hint: positive
     detection is never required to wire a host the operator named."""
-    assert cli.main(['--host', 'copilot', '--yes']) == 0
+    assert run_host_setup(['--host', 'copilot', '--yes']) == 0
 
     assert wired.copilot_mcp.is_file()
     assert (wired.copilot / 'copilot-instructions.md').is_file()
@@ -197,7 +200,7 @@ def test_explicit_host_installs_an_undetected_host(wired):
 def test_check_with_an_explicit_host_reports_pending_writes_without_making_them(
     wired, capsys,
 ):
-    rc = cli.main(['--host', 'claude', '--check'])
+    rc = run_host_setup(['--host', 'claude', '--check'])
 
     out = capsys.readouterr().out
     assert rc == 1
@@ -212,27 +215,29 @@ def test_owned_check_ignores_unwired_hosts_then_reports_drift_once_owned(
     """A bare `--check` derives its scope from Daecore-owned artifacts on
     disk, so an untouched host is not "stale" — but an owned surface that has
     drifted must be reported, and the check itself must never write."""
-    assert cli.main(['--check']) == 0
-    assert 'All Daecore setup artifacts are current.' in capsys.readouterr().out
+    # Host adapters remain optional; the always-installed setup guidance is missing.
+    assert run_host_setup(['--check']) == 1
+    assert 'file(s) need update' in capsys.readouterr().out
+    assert not wired.claude_rule.exists()
 
-    assert cli.main(['--host', 'claude', '--yes']) == 0
+    assert run_host_setup(['--host', 'claude', '--yes']) == 0
     capsys.readouterr()
 
-    assert cli.main(['--check']) == 0
+    assert run_host_setup(['--check']) == 0
     assert 'All Daecore setup artifacts are current.' in capsys.readouterr().out
 
     edited = _edit_installed_section(wired.claude_rule)
 
-    assert cli.main(['--check']) == 1
+    assert run_host_setup(['--check']) == 1
     assert 'file(s) need update' in capsys.readouterr().out
     assert wired.claude_rule.read_bytes() == edited
 
 
 def test_owned_refresh_does_not_onboard_an_unwired_host(wired):
-    assert cli.main(['--host', 'codex', '--yes']) == 0
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
     assert not wired.claude_mcp.exists()
 
-    assert cli.main(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
 
     assert not wired.claude_mcp.exists()
     assert not wired.cursor_mcp.exists()
@@ -250,7 +255,7 @@ def test_every_host_refuses_an_editable_runtime_without_opt_in(
     monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
     monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
 
-    rc = cli.main(['--host', host, '--yes'])
+    rc = run_host_setup(['--host', host, '--yes'])
 
     assert rc == 2
     assert 'editable/source Daecore runtime' in capsys.readouterr().err
@@ -260,7 +265,7 @@ def test_allow_editable_runtime_opt_in_permits_the_write(wired, monkeypatch):
     monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
     monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
 
-    rc = cli.main(['--host', 'codex', '--yes', '--allow-editable-runtime'])
+    rc = run_host_setup(['--host', 'codex', '--yes', '--allow-editable-runtime'])
 
     assert rc == 0
     assert wired.codex_config.is_file()
@@ -274,7 +279,7 @@ def test_check_reports_drift_from_a_source_runtime_instead_of_refusing(
     monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
     monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
 
-    rc = cli.main(['--host', 'claude', '--check'])
+    rc = run_host_setup(['--host', 'claude', '--check'])
 
     assert rc == 1
     assert not wired.claude_mcp.exists()
@@ -290,7 +295,7 @@ def test_non_tty_run_without_yes_refuses_before_any_write(wired, monkeypatch):
         lambda *_a, **_kw: pytest.fail('refusal must precede relay publication'),
     )
 
-    rc = cli.main(['--host', 'claude'])
+    rc = run_host_setup(['--host', 'claude'])
 
     assert rc == 2
     assert not wired.claude_mcp.exists()
@@ -299,18 +304,18 @@ def test_non_tty_run_without_yes_refuses_before_any_write(wired, monkeypatch):
 def test_force_does_not_replace_approval_in_a_non_tty(wired, monkeypatch):
     _non_tty(monkeypatch)
 
-    rc = cli.main(['--host', 'claude', '--force'])
+    rc = run_host_setup(['--host', 'claude', '--force'])
 
     assert rc == 2
     assert not wired.claude_mcp.exists()
 
 
 def test_unapproved_refresh_keeps_a_customized_file(wired, monkeypatch):
-    assert cli.main(['--host', 'claude', '--yes']) == 0
+    assert run_host_setup(['--host', 'claude', '--yes']) == 0
     edited = _edit_installed_section(wired.claude_rule)
     _non_tty(monkeypatch)
 
-    rc = cli.main(['--host', 'claude', '--refresh-templates'])
+    rc = run_host_setup(['--host', 'claude', '--refresh-templates'])
 
     assert rc == 2
     assert wired.claude_rule.read_bytes() == edited
@@ -319,11 +324,11 @@ def test_unapproved_refresh_keeps_a_customized_file(wired, monkeypatch):
 def test_interactive_all_refresh_replaces_the_customized_file(wired, monkeypatch):
     """A real TTY answering [a]ll is informed per-file consent: the file is
     overwritten in place, and no `.new` sidecar is left behind."""
-    assert cli.main(['--host', 'claude', '--yes']) == 0
+    assert run_host_setup(['--host', 'claude', '--yes']) == 0
     _edit_installed_section(wired.claude_rule)
     _tty_answering(monkeypatch, 'a')
 
-    rc = cli.main(['--host', 'claude', '--refresh-templates'])
+    rc = run_host_setup(['--host', 'claude', '--refresh-templates'])
 
     assert rc == 0
     assert 'operator-edited' not in wired.claude_rule.read_text(encoding='utf-8')
@@ -331,10 +336,10 @@ def test_interactive_all_refresh_replaces_the_customized_file(wired, monkeypatch
 
 
 def test_yes_refresh_replaces_the_same_file_as_interactive_all(wired):
-    assert cli.main(['--host', 'claude', '--yes']) == 0
+    assert run_host_setup(['--host', 'claude', '--yes']) == 0
     _edit_installed_section(wired.claude_rule)
 
-    rc = cli.main(['--host', 'claude', '--refresh-templates', '--yes'])
+    rc = run_host_setup(['--host', 'claude', '--refresh-templates', '--yes'])
 
     assert rc == 0
     assert 'operator-edited' not in wired.claude_rule.read_text(encoding='utf-8')
@@ -366,7 +371,7 @@ def test_plan_wide_preimage_failure_precedes_every_setup_mutation(wired):
 def test_noop_target_preimage_change_refuses_the_entire_plan(wired):
     from daecore.setup.merge.types import MergeAction
 
-    assert cli.main(['--host', 'copilot', '--yes']) == 0
+    assert run_host_setup(['--host', 'copilot', '--yes']) == 0
     resolved = cli.resolve_setup_plan(
         _options(hosts=('copilot',)), connected=True,
     )
@@ -393,7 +398,7 @@ def test_invalid_utf8_in_a_selected_host_is_a_failed_preflight(wired, capsys):
     wired.codex.mkdir(parents=True)
     wired.codex_agents.write_bytes(b'\xff\xfe')
 
-    rc = cli.main(['--host', 'codex', '--yes'])
+    rc = run_host_setup(['--host', 'codex', '--yes'])
 
     assert rc == 1
     assert 'codex planning failed' in capsys.readouterr().err
@@ -443,7 +448,7 @@ def test_unusable_host_interpreter_refuses_before_writing_configuration(wired, t
     (scripts / 'pythonw.exe').touch()
     monkeypatch.setattr(render_mod.sys, 'executable', str(scripts / 'python.exe'))
 
-    assert cli.main(['--host', 'codex', '--yes']) == 1
+    assert run_host_setup(['--host', 'codex', '--yes']) == 1
     assert 'repair the venv base interpreter' in capsys.readouterr().err
     assert not wired.codex_config.exists()
     assert not render_mod.relay_script_path().exists()
@@ -463,7 +468,9 @@ def test_mcp_registration_depends_on_the_stable_relay(wired, monkeypatch):
 
     assert not isinstance(resolved, int)
     dependent = {item.target_path for _host_plan, item in resolved.relay_dependent_items}
-    assert dependent == {wired.claude_mcp}
+    assert dependent == {wired.claude_mcp,
+                         Path.home() / '.agents/skills/daecore-management/references/connect-any-host.md',
+                         Path.home() / '.claude/skills/daecore-management/references/connect-any-host.md'}
 
 
 def _relay_plan(source: Path, destination: Path) -> cli.ResolvedSetupPlan:
@@ -584,7 +591,7 @@ def test_plan_file_selection_drives_the_apply(wired, tmp_path):
         encoding='utf-8',
     )
 
-    assert cli.main(['--plan', str(plan), '--yes']) == 0
+    assert run_host_setup(['--plan', str(plan), '--yes']) == 0
 
     assert wired.cursor_mcp.is_file()
     assert not wired.codex_config.exists()
@@ -623,7 +630,7 @@ def test_interactive_picker_offers_one_user_scope_group(wired, monkeypatch, caps
     assert isinstance(plan, cli.ResolvedSetupPlan)
     selected = {host.host: host.enabled for host in plan.host_plans}
 
-    assert selected == {'claude': False, 'cursor': False, 'codex': True, 'copilot': False}
+    assert selected == {'claude': False, 'cursor': False, 'codex': True, 'copilot': False, 'shared': True}
     assert captured['message'] == 'Select hosts to set up:'
     assert captured['instruction'] == '↑↓ move  ·  space toggle  ·  enter confirm'
     choices = captured['choices']
@@ -649,7 +656,8 @@ def test_connected_picker_does_not_repeat_the_command_header(wired, monkeypatch,
     monkeypatch.setattr(cli, 'detect_all', lambda: signals)
     plan = cli.resolve_setup_plan(_options(interactive=True), connected=True)
     assert isinstance(plan, cli.ResolvedSetupPlan)
-    assert not any(host.enabled for host in plan.host_plans)
+    assert not plan.selected_hosts
+    assert [host.host for host in plan.host_plans if host.enabled] == ['shared']
 
     assert 'daecore setup' not in capsys.readouterr().err
 
@@ -680,7 +688,7 @@ def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, cap
 
     monkeypatch.setattr(cli, 'apply_setup_plan', apply_setup_plan)
 
-    rc = cli.main(['--host', 'codex', '--yes'])
+    rc = run_host_setup(['--host', 'codex', '--yes'])
 
     rendered = capsys.readouterr().out
     assert rc == 0
@@ -711,7 +719,7 @@ def test_previously_completed_rollback_does_not_print_an_applied_receipt(
     )
     monkeypatch.setattr(cli, 'apply_setup_plan', lambda *_a, **_kw: 0)
 
-    rc = cli.main(['--host', 'codex', '--yes'])
+    rc = run_host_setup(['--host', 'codex', '--yes'])
 
     assert rc == 0
     assert 'prior uninstall recovery applied' not in capsys.readouterr().out
@@ -721,41 +729,33 @@ def test_previously_completed_rollback_does_not_print_an_applied_receipt(
     (['claude'], None, False), (['claude', 'cursor'], None, True),
     (['claude', 'cursor'], 'C:/tools/node.exe', False),
 ])
-def test_cursor_node_advisory_fires_only_for_cursor_without_node(monkeypatch, capsys, selected, node, warning):
-    plans = [SimpleNamespace(enabled=True, host=host) for host in selected]
-    monkeypatch.setattr(cli, 'resolve_setup_plan', lambda *_a, **_kw: SimpleNamespace(
-        host_plans=plans, has_actions=False,
-    ))
-    monkeypatch.setattr(cli, 'apply_setup_plan', lambda *_a, **_kw: 0)
-    monkeypatch.setattr('shutil.which', lambda _name: node)
-
-    assert cli.main(['--host', 'detected', '--yes']) == 0
+def test_cursor_node_advisory_fires_only_for_cursor_without_node(wired, monkeypatch, capsys, selected, node, warning):
+    import shutil
+    original = shutil.which
+    monkeypatch.setattr(shutil, 'which', lambda name: node if name == 'node' else original(name))
+    options = cli.CliOptions(hosts=tuple(selected), plan_file=None, yes=True, force=False,
+                             refresh_templates=False, check=False, emit_plan=False, interactive=False)
+    plan = cli.resolve_setup_plan(options)
+    assert isinstance(plan, cli.ResolvedSetupPlan)
+    assert bool(plan.advisories) is warning
     output = capsys.readouterr().out
-    assert ('cursor hook runtime' in output) is warning
+    assert ('Cursor session prerequisite' in output) is warning
     if warning:
         assert "'node' was not found on PATH" in output
 
 
-@pytest.mark.parametrize('platform,selected,enabled,expected', [
-    ('nt', ['claude'], True, False), ('nt', ['codex'], False, False),
-    ('posix', ['claude', 'codex'], True, False), ('nt', ['claude', 'codex'], True, True),
-])
-def test_host_sandbox_notes_name_the_sandbox_of_a_selected_host_on_its_platform(
-    monkeypatch, capsys, platform, selected, enabled, expected,
+@pytest.mark.parametrize('selected', [('claude',), ('codex',)])
+def test_plan_discloses_the_selected_hosts_current_platform_sandbox(
+    wired, capsys, selected,
 ):
-    from daecore.setup import hosts
+    import os
 
-    host_sandboxes = hosts.host_sandboxes
-    monkeypatch.setattr(hosts, 'host_sandboxes', lambda names, **_kw: host_sandboxes(names, platform=platform))
-    monkeypatch.setattr(cli, 'resolve_setup_plan', lambda *_a, **_kw: SimpleNamespace(
-        host_plans=[SimpleNamespace(enabled=enabled, host=host) for host in selected], has_actions=False,
-    ))
-    monkeypatch.setattr(cli, 'apply_setup_plan', lambda *_a, **_kw: 0)
-
-    assert cli.main(['--host', 'detected', '--yes']) == 0
+    options = cli.CliOptions(hosts=selected, plan_file=None, yes=True, force=False,
+                             refresh_templates=False, check=False, emit_plan=False, interactive=False)
+    assert isinstance(cli.resolve_setup_plan(options), cli.ResolvedSetupPlan)
     output = capsys.readouterr().out
-    assert ('codex sandbox' in output) is expected
+    expected = os.name == 'nt' and 'codex' in selected
+    assert ('CodexSandboxUsers' in output) is expected
     if expected:
-        assert 'CodexSandboxUsers' in output
-        assert 'Codex sandbox' in output
+        assert 'codex sandbox' in output
         assert 'not as exposure' in output

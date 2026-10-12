@@ -829,10 +829,13 @@ def _seed_update_baseline(
     drive: runner.Runner, *, token: str, baseline_manifest: Path,
     accelerator: str = 'cpu',
 ) -> Path | None:
-    """Create one complete predecessor installation with durable state.
+    """Create the supported pre-unified-setup predecessor with durable state.
 
     Returns the predecessor's managed runtime interpreter, or ``None`` when
     the predecessor could not be established.
+    Its retired install/profile spelling is required only by the sealed
+    predecessor artifact. Remove it when the minimum update baseline moves
+    to the unified setup release; candidate scenarios use current commands.
     """
     # The predecessor is a separate artifact, not the candidate's parser.
     # Read its public vocabulary before invoking a renamed command or schema.
@@ -1068,14 +1071,12 @@ def exercise_quick(drive: runner.Runner) -> bool:
     """Prove the fast installed boundary without downloading or loading models."""
     runner.workspace_seed(drive.box.workspace)
     setup = drive.run(
-        "install",
+        "setup",
         "--yes",
         "--host",
         "codex",
         "--skip",
         "models",
-        "--skip",
-        "add",
         "--skip",
         "refresh",
         "--skip",

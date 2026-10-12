@@ -214,8 +214,8 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
 
 
 def _delegated_subcommand_from_argv(argv: list[str]) -> str | None:
-    """Find setup/install before their dedicated parser consumes argv."""
-    if argv and argv[0] in {'setup', 'install'}:
+    """Find setup before its dedicated parser consumes argv."""
+    if argv and argv[0] == 'setup':
         return argv[0]
     return None
 
@@ -272,22 +272,29 @@ def _dispatch() -> int:
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import operation_type_for_cli
     from daecore.operations.runtime import operation_scope
-    # `setup` and `install` own their own argparse surface (in
-    # `daecore.setup.cli` and `daecore.setup.install`). Short-circuit before the
-    # top-level parser so their flags can't be eaten as unknown args. The
-    # lifecycle gate still runs here: the namespace carries the command name,
-    # which is all the operation type needs.
+    # Setup owns its argparse surface. Short-circuit before the
+    # top-level parser so its flags reach the owning parser. Resolve the
+    # selected mode before admission: full setup and inspection have different effects.
     command = _delegated_subcommand_from_argv(sys.argv[1:])
     if command is not None:
-        delegated_args = argparse.Namespace(cmd=command)
+        from daecore.setup.cli import parse_args
+
+        tail = sys.argv[2:]
+        delegated_args = parse_args(tail[1:] if tail[:1] == ['--'] else tail)
+        delegated_args.cmd = command
         operation_type = operation_type_for_cli(delegated_args)
         refusal = _refuse_disabled_command(
             delegated_args, operation_type=operation_type,
         )
         if refusal is not None:
             return refusal
-        with operation_scope(operation_type, initiator=Initiator.CLI) as context:
-            _maybe_release_notice(delegated_args)
+        read_only = delegated_args.check or delegated_args.guide or delegated_args.emit_plan
+        with operation_scope(operation_type, initiator=Initiator.CLI,
+                             trace_expected_refusals=not read_only,
+                             trace_routine_lifecycle=not read_only,
+                             trace_failures=not read_only) as context:
+            if not read_only and not getattr(delegated_args, '_daecore_lifecycle_fenced', False):
+                _maybe_release_notice(delegated_args)
             result = handlers._build_command_handlers()[command](delegated_args)
             context.cli_exit_code = result
             return result

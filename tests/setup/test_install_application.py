@@ -8,8 +8,8 @@ from dataclasses import replace
 import pytest
 
 from daecore import term
-from daecore.setup import install
-from daecore.setup.install.types import InstallOptions
+from daecore.setup import bootstrap as install
+from daecore.setup.bootstrap.types import InstallOptions
 
 
 def intent(project, commands, **changes):
@@ -18,11 +18,9 @@ def intent(project, commands, **changes):
             skip=frozenset(),
             yes=True,
             refresh_templates=False,
-            project_root=project,
             host=("codex",),
             commands=commands,
             allow_editable_runtime=True,
-            accelerator="cpu",
         ),
         **changes,
     )
@@ -58,6 +56,41 @@ def test_a_current_index_with_a_live_wal_needs_no_refresh_or_new_model_work(
     assert plan.refresh.action == "skip-current"
     assert plan.refresh.frozen_inputs is None
     assert "refresh" not in [call[0] for call in install_commands["calls"]]
+
+
+def test_unavailable_registered_source_preserves_the_index_and_recovers_after_return(
+    indexed_corpus, install_commands,
+):
+    from daecore.storage.index.connections import open_db_readonly
+    from daecore.storage.index.pointer import resolve_index_path
+
+    project, config = indexed_corpus
+    serving = resolve_index_path(config.index_path)
+    reader = open_db_readonly(str(serving), allow_wal=True)
+    try:
+        before = reader.execute('SELECT * FROM chunks ORDER BY id').fetchall()
+    finally:
+        reader.close()
+    assert before
+    offline = project.with_name('temporarily-offline')
+    project.rename(offline)
+    try:
+        plan, result = apply(project, install_commands['commands'])
+        assert plan.refresh.action == 'unavailable'
+        assert 'existing index retained' in plan.refresh.detail
+        assert result.exit_code == 1
+        assert 'refresh' not in [call[0] for call in install_commands['calls']]
+        assert resolve_index_path(config.index_path) == serving
+        reader = open_db_readonly(str(serving), allow_wal=True)
+        try:
+            assert reader.execute('SELECT * FROM chunks ORDER BY id').fetchall() == before
+        finally:
+            reader.close()
+    finally:
+        offline.rename(project)
+    repaired, result = apply(project, install_commands['commands'])
+    assert repaired.refresh.action == 'skip-current'
+    assert result.exit_code == 0
 
 
 def test_an_approved_noop_cannot_expand_to_a_build_after_sources_change(
@@ -141,9 +174,9 @@ def test_changed_source_membership_requires_refresh_even_without_new_timestamps(
         plan = install.prepare_install(intent(project, install_commands["commands"]), flow=flow)
         try:
             assert plan.refresh.action == "refresh"
-            assert plan.refresh.workspace_id == "ws-install"
-            assert "source set changed" in plan.refresh.detail
-            assert plan.workspace_intake.indexable is (change != "removed")
+            assert tuple(plan.refresh.registry.get(w).workspace_id for w, _ in plan.refresh.workspace_configs) == ("ws-install",)
+            assert "sources changed" in plan.refresh.detail
+            assert plan.refresh.corpus_applicable is (change != "removed")
             result = install.apply_install(plan, flow=flow)
         finally:
             plan.close()
@@ -173,7 +206,8 @@ def test_registered_workspace_commands_receive_the_same_frozen_configuration(
     assert observed['doctor'][0] is None
     assert install_commands['rendered'] == [install_commands['result']]
     refresh_args = observed["refresh"][0]
-    assert refresh_args.workspace_root == corpus
+    assert refresh_args.workspace_root is None
+    assert refresh_args.rebuild_global is True
     assert (
         refresh_args.full,
         refresh_args.dry_run,
@@ -212,26 +246,6 @@ def test_lost_workspace_registration_is_a_failure_and_never_an_implicit_skip(
         assert install_commands["calls"] == []
 
 
-def test_first_intake_changes_only_the_derived_registry_signature_for_doctor(
-    apply_install_plan, install_commands
-):
-    from dataclasses import fields
-
-    plan, result = apply_install_plan()
-    assert result.exit_code == 0
-    frozen = plan.runtime_config.config
-    for name, _args, kwargs in install_commands["calls"]:
-        if name != "doctor":
-            continue
-        observed = kwargs["config_override"]
-        assert observed.registry_signature != frozen.registry_signature
-        assert all(
-            getattr(observed, field.name) == getattr(frozen, field.name)
-            for field in fields(frozen)
-            if field.name != "registry_signature"
-        )
-
-
 @pytest.mark.parametrize("failed_part", ["completion", "persistence", "verdict"])
 def test_incomplete_doctor_evidence_prevents_install_success(
     apply_install_plan, install_commands, failed_part
@@ -257,8 +271,10 @@ def test_doctor_owns_write_exclusion_and_install_resumes_afterward(
 ):
     from daecore.operations.context import current_operation_context
     from daecore.operations.contract import Posture
+    from daecore.setup.bootstrap import doctor
 
     observed = []
+    verify = doctor.verify
 
     def capture():
         context = current_operation_context()
@@ -273,11 +289,18 @@ def test_doctor_owns_write_exclusion_and_install_resumes_afterward(
         assert result is install_commands['result']
         capture()
 
+    def verified(config):
+        result = verify(config)
+        capture()
+        return result
+
     monkeypatch.setattr("daecore.doctor.session.run_doctor", campaign)
     monkeypatch.setattr('daecore.doctor.render.render_human', rendered)
+    monkeypatch.setattr(doctor, 'verify', verified)
     _, result = apply_install_plan()
     assert result.exit_code == 0
     assert observed == [
+        ("daecore.cli.doctor.deep", Posture.RESTRICTED_READ),
         ("daecore.cli.doctor.deep", Posture.RESTRICTED_READ),
         ("daecore.cli.install", Posture.LIVE),
     ]
@@ -443,7 +466,7 @@ def test_native_import_failure_keeps_independent_corpus_work_but_blocks_readines
     assert steps["doctor"].status == "blocked"
 
 
-@pytest.mark.parametrize("skipped", ["models", "setup", "add", "refresh", "doctor"])
+@pytest.mark.parametrize("skipped", ["models", "setup", "refresh", "doctor"])
 def test_selected_skips_withhold_live_readiness(corpus, install_commands, skipped):
     _, result = apply(corpus, install_commands["commands"], skip=frozenset({skipped}))
     assert result.exit_code == 4, result.readiness
@@ -504,29 +527,14 @@ def test_customized_host_content_is_preserved_and_withholds_readiness(corpus, in
     assert "--refresh-templates" in result.host_activations[0].next_action
 
 
-def test_cli_summary_keeps_one_activation_row_for_each_selected_host(
+def test_cli_completion_gives_one_agent_agnostic_next_action(
     corpus, install_commands, capsys
 ):
     assert install.run_install(intent(corpus, install_commands["commands"], host=("codex", "claude"))) == 0
     rendered = capsys.readouterr().out
-    assert rendered.count("restart_required") == 2
-    assert "start a new Codex CLI session" in rendered
-    assert "start a new Claude" in rendered
-
-
-def test_failed_workspace_intake_blocks_refresh_without_claiming_registration(
-    install_project, install_commands, monkeypatch
-):
-    from daecore.workspace.registry import load_registry
-
-    def failure(*_args, **_kwargs):
-        raise OSError("registry publication failed")
-
-    monkeypatch.setattr("daecore.workspace.intake.perform_workspace_intake", failure)
-    plan, result = apply(install_project, install_commands["commands"])
-    steps = {step.name: step for step in result.steps}
-    assert result.exit_code == 1
-    assert steps["add"].status == "failed"
-    assert steps["refresh"].status == "blocked"
-    assert "refresh" not in [call[0] for call in install_commands["calls"]]
-    assert load_registry().get(plan.workspace_intake.entry.workspace_id) is None
+    completion = rendered[rendered.index('Ready on this computer'):]
+    assert completion.count('Open a new session in your configured AI agent.') == 1
+    assert completion.count('daecore setup --guide') == 1
+    assert "restart_required" not in rendered
+    assert 'Codex CLI' not in completion
+    assert 'Claude Code' not in completion

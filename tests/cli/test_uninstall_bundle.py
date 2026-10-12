@@ -4,7 +4,7 @@ Default `daecore uninstall` reduces the home to the *bundle* — the encrypted
 store(s), the sealed-key material (`.keystore/`), and an `orphaned.json`
 manifest — removing everything else and leaving the OS keychain intact so the
 bundle stays decryptable. `--purge` additionally removes the bundle + keychain.
-`daecore install` auto-adopts the bundle.
+`daecore setup` auto-adopts the bundle.
 
 These tests pin the data-safety invariants first: the reducer must NEVER delete
 the sealed key or a recognised store (either would orphan the memory forever),
@@ -761,7 +761,7 @@ def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypa
     monkeypatch.setattr(uninstall, 'home', lambda: home)
     assert _prepare_bundle_adoption(home, monkeypatch) is not None
     out = capsys.readouterr().out
-    assert 'restored memory store' in out
+    assert 'retained memory store found' in out
     assert '7 records' in out
     assert 'saved 2026-07-09' in out
     assert uninstall.read_orphaned_manifest(home) is not None
@@ -784,7 +784,7 @@ def test_adopt_null_count_omits_number(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(uninstall, 'home', lambda: home)
     _prepare_bundle_adoption(home, monkeypatch)
     out = capsys.readouterr().out
-    assert 'restored memory store' in out
+    assert 'retained memory store found' in out
     assert 'prior memory' in out  # no fabricated count when unavailable
 
 
@@ -1291,7 +1291,7 @@ def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     # Install announces it but retains recovery evidence until live readiness.
     assert _prepare_bundle_adoption(home, monkeypatch) is not None
     out = capsys.readouterr().out
-    assert 'restored memory store' in out
+    assert 'retained memory store found' in out
     assert uninstall.read_orphaned_manifest(home) is not None
     assert (home / 'projects' / 'default' / 'store.enc').exists()
 
@@ -1428,7 +1428,7 @@ def test_remove_home_root_busy_reports_error(tmp_path, monkeypatch):
 def test_cmd_uninstall_manifest_write_failure_fails_run_store_preserved(
     tmp_path, monkeypatch, capsys,
 ):
-    # Adoption is manifest-gated (`daecore install` reads orphaned.json), so a
+    # Adoption is manifest-gated (`daecore setup` reads orphaned.json), so a
     # bundle without a manifest breaks the default uninstall's own contract —
     # the run exits non-zero. The store itself must still be preserved.
     from daecore.cli.commands import setup as setup_commands
@@ -1525,14 +1525,14 @@ def _prepare_bundle_adoption(system_home, monkeypatch):
     import io
 
     from daecore import term
-    from daecore.setup import install
-    from daecore.setup.install.types import InstallOptions
+    from daecore.setup import bootstrap as install
+    from daecore.setup.bootstrap.types import InstallOptions
 
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
     with term.lifecycle('install test', stream=io.StringIO()) as flow:
         plan = install.prepare_install(InstallOptions(
             skip=frozenset(install.STEP_NAMES), yes=True, refresh_templates=False,
-            project_root=system_home.parent, host=('codex',),
+             host=('codex',),
             commands=unreachable_install_commands(), allow_editable_runtime=True,
         ), flow=flow)
         try:

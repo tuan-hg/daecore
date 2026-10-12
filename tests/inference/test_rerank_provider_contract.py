@@ -67,7 +67,7 @@ def test_unsupported_registered_runtime_refuses_before_staging(
     message = str(exc_info.value)
     assert "1.24.4" in message
     assert "1.25.0" in message
-    assert f"daecore update --accelerator {repair_mode}" in message
+    assert f"daecore setup --accelerator {repair_mode}" in message
 
 
 def test_registered_session_creation_failure_is_optional_degradation(

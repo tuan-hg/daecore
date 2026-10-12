@@ -946,7 +946,7 @@ that may reach a daemon internal, each with the failure it fakes.
 | `daecore add PATH [--dry-run \| --yes] [--json]` | Add a workspace and index its files |
 | `daecore remove WORKSPACE [--dry-run \| --yes] [--json]` | Remove indexed file chunks and stop syncing; keep saved memories and original files |
 | `daecore memory revert CORRECTION_ID [--reason TEXT]` | Undo a correction and restore the earlier memory |
-| `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model preparation, host setup, workspace intake (`add`), refresh, and doctor; prove daemon + MCP readiness before the final state |
+| `daecore setup (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model preparation, host setup, existing-workspace repair and full diagnostics; prove daemon + MCP readiness before the final state |
 | `daecore setup` | Set up or repair Daecore in supported agent hosts (Claude Code, Cursor, Codex CLI, GitHub Copilot CLI); user-scoped continuity rendering plus MCP registration |
 | `daecore sync [--auto \| --off]` / `daecore sync connect SOURCE` / `daecore sync disconnect SOURCE` | Catch up registered corpus sources and consented native-memory mirrors, or control automatic synchronization and later consent |
 | `daecore status [-v] [--watch] [--json]` | Read installation state, current usable-memory totals and per-workspace counts; optionally keep watching without owning the observed work |

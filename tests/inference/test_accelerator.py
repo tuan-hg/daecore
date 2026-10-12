@@ -102,7 +102,7 @@ def test_install_hint_names_only_the_managed_provider_switch():
 
     hint = format_runtime_install_hint(plan)
 
-    assert hint == 'run `daecore update --accelerator cuda`'
+    assert hint == 'run `daecore setup --accelerator cuda`'
 
 
 def test_azure_stub_provider_is_not_counted_as_acceleration():
@@ -149,7 +149,7 @@ def test_vulkan_plan_names_the_managed_recovery_command():
 
     assert notice is not None
     assert "Vulkan" in notice
-    assert "daecore update --accelerator vulkan" in notice
+    assert "daecore setup --accelerator vulkan" in notice
     assert "pip install" not in notice
     assert "Indexing will use CPU" in notice
     assert "Reranking is off in the CPU runtime" in notice
@@ -172,7 +172,7 @@ def test_vulkan_on_nvidia_reports_placements_and_recommends_cuda():
     assert "Reranking: Vulkan" in notice
     assert "CUDA is recommended on this NVIDIA GPU" in notice
     assert "query embedding and memory-write classification" in notice
-    assert "daecore update --accelerator cuda" in notice
+    assert "daecore setup --accelerator cuda" in notice
 
 
 @pytest.mark.parametrize('providers, gpu_detail, mode', [
@@ -197,7 +197,7 @@ def test_a_directml_runtime_gets_the_repair_on_any_hardware(providers, gpu_detai
     assert choose_runtime_install(status).provider_mode == mode
     assert accelerator_notice(status) == (
         "The installed ONNX Runtime offers DirectML, which is not supported; "
-        f"run `daecore update --accelerator {mode}`."
+        f"run `daecore setup --accelerator {mode}`."
     )
 
 
@@ -215,7 +215,7 @@ def test_a_runtime_that_cannot_import_says_refresh_will_fail(gpu_detail, mode):
 
     assert notice == (
         "ONNX Runtime is not importable (module missing), so refresh will fail; "
-        f"run `daecore update --accelerator {mode}`."
+        f"run `daecore setup --accelerator {mode}`."
     )
 
 
@@ -233,7 +233,7 @@ def test_a_host_without_a_gpu_is_not_told_it_has_one():
     assert notice == (
         "The installed ONNX Runtime does not match the CPU runtime this machine needs "
         "(onnxruntime-gpu is installed but its provider did not load); "
-        "run `daecore update --accelerator cpu`."
+        "run `daecore setup --accelerator cpu`."
     )
 
 

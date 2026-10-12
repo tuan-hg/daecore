@@ -89,14 +89,17 @@ def test_spawn_preserves_venv_custody_without_global_executable_changes(monkeypa
         assert captured[0][6]['__PYVENV_LAUNCHER__'] == sys.executable
 
 
-def test_posix_policies_do_not_change_executable_or_console_handles(monkeypatch):
-    monkeypatch.setattr(subprocesses, 'os', SimpleNamespace(name='posix'))
+def test_posix_policies_preserve_executable_and_redirected_streams(monkeypatch, tmp_path):
+    monkeypatch.setattr(subprocesses, 'os', SimpleNamespace(name='posix', fstat=os.fstat))
     configured = Mock()
     context = Mock()
     monkeypatch.setattr(multiprocessing, 'set_executable', configured)
     monkeypatch.setattr(multiprocessing, 'get_context', context)
     assert subprocesses.windowless_spawn_context() is context.return_value
-    assert subprocesses.console_handoff_kwargs() == {}
+    with (tmp_path / 'output.txt').open('w') as output:
+        for name in ('stdin', 'stdout', 'stderr'):
+            monkeypatch.setattr(sys, name, output)
+        assert subprocesses.console_handoff_kwargs() == dict(stdin=output, stdout=output, stderr=output)
     configured.assert_not_called()
 
 

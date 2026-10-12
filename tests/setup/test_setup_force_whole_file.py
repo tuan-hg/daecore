@@ -7,14 +7,13 @@ an operator's edited or foreign script and a blind overwrite.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
-from pathlib import Path
 
 import pytest
 
 from daecore.setup.execute import apply_plans
 from daecore.setup.merge.types import MergeAction
 from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
+from daecore.setup.plan import HostPlan, PlanItem
 from tests._helpers.setup_targets import on_disk
 
 pytestmark = pytest.mark.usefixtures('host_configuration_authority')
@@ -26,22 +25,6 @@ _TEMPLATE = (
 )
 
 
-@dataclass
-class _Item:
-    target_path: Path
-    merge_plan: object
-    engine: object
-    expected_exists: bool = True
-    expected_content_hash: str | None = None
-    preimage_error: str | None = None
-
-
-@dataclass
-class _Host:
-    items: list
-    enabled: bool = True
-
-
 def test_force_authorizes_a_real_whole_file_engine_replacement(tmp_path):
     """Executor approval must not weaken the engine's direct-call guard."""
     engine = WholeFileSentinelEngine('.js')
@@ -51,15 +34,18 @@ def test_force_authorizes_a_real_whole_file_engine_replacement(tmp_path):
     target.write_text(edited, encoding='utf-8', newline='\n')
     customized = engine.plan(edited, _TEMPLATE, '1.0.0', template_hash='aa11bb22')
     assert customized.action is MergeAction.CUSTOMIZED
-    item = _Item(
+    item = PlanItem(
         target_path=target,
         merge_plan=customized,
         engine=engine,
+        template_text=_TEMPLATE,
+        template_hash='aa11bb22',
+        expected_exists=True,
         expected_content_hash=hashlib.sha256(target.read_bytes()).hexdigest(),
     )
 
     report = apply_plans(
-        [_Host([item])], skip_customized=False, sidecar_customized=False,
+        [HostPlan('cursor', True, [item])], skip_customized=False, sidecar_customized=False,
     )
 
     landed = target.read_text(encoding='utf-8')
@@ -82,7 +68,10 @@ def test_a_file_owned_by_another_sentinel_is_never_force_replaced(tmp_path):
     assert plan.action is MergeAction.ORPHAN_FILE_NO_MARKER
     assert plan.payload is None
     report = apply_plans(
-        [_Host([_Item(target_path=target, merge_plan=plan, engine=engine)])],
+        [HostPlan('cursor', True, [PlanItem(
+            target_path=target, merge_plan=plan, engine=engine,
+            template_text=_TEMPLATE, template_hash='aa11bb22',
+        )])],
         skip_customized=False,
         sidecar_customized=False,
     )

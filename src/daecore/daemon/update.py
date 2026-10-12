@@ -308,6 +308,9 @@ def refresh_release_notice(
     except update_state.UpdateStateError:
         return False
     state = prior or _initial_published_state()
+    if state.source_kind == 'artifact':
+        # An exact local/direct artifact has no moving release source to poll.
+        return False
     if state.checked_at is not None and observed_at - state.checked_at < DEFAULT_POLL_INTERVAL_SEC:
         return False
 

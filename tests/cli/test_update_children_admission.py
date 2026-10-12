@@ -51,7 +51,7 @@ _DISABLED_UPDATE_CHILD_PROBE = textwrap.dedent(
     reached = []
     handlers = command_handlers._build_command_handlers()
     handlers['setup'] = lambda _args: reached.append('setup') or 0
-    sys.argv = ['daecore', 'setup']
+    sys.argv = ['daecore', 'setup', '--refresh-templates', '--yes', '--force']
     with (
         mock.patch.object(command_handlers, '_build_command_handlers', return_value=handlers),
         mock.patch.object(dispatch, '_maybe_capture_drift'),
@@ -144,7 +144,7 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
     monkeypatch.setattr(transaction, '_read_request', lambda *_a, **_kw: (payload, tmp_path))
     entered = []
     def child(_argv, **kwargs):
-        assert _argv[1:5] == ['-I', '-u', '-m', 'daecore.daemon.update_transaction']
+        assert _argv[1:7] == ['-I', '-X', 'utf8', '-u', '-m', 'daecore.daemon.update_transaction']
         assert ('--defer-service-start' in _argv) is not restart_service
         assert kwargs['cwd'] == str(tmp_path)
         lease = acquire_operation_admission_lease(exclusive=True, timeout_sec=0.1)
@@ -187,7 +187,7 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
     entered = []
 
     def child(argv, **kwargs):
-        assert argv[1:5] == ['-I', '-u', '-m', 'daecore.daemon.update_transaction']
+        assert argv[1:7] == ['-I', '-X', 'utf8', '-u', '-m', 'daecore.daemon.update_transaction']
         assert '--defer-service-start' in argv
         assert kwargs['cwd'] == str(tmp_path)
         assert parent.active

@@ -29,7 +29,6 @@ def assurance_declarations() -> FeatureDeclarations:
         allowed_disabled_reasons=frozenset({"no_supported_host", "operator_disabled"}),
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
-            "cli:install",
             "cli:setup",
             "cli:uninstall",
         ),

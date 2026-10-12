@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.setup.install.types import InstallCommands
+from daecore.setup.bootstrap.types import InstallCommands
 
 
 def unreachable_install_commands() -> InstallCommands:

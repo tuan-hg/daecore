@@ -1,4 +1,4 @@
-"""CLI wiring tests for delegated setup/install and memory subcommands."""
+"""CLI wiring tests for delegated setup and memory subcommands."""
 from __future__ import annotations
 
 import importlib

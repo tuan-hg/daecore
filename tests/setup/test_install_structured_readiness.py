@@ -167,12 +167,12 @@ def test_retry_for_a_plan_file_remains_valid_without_a_conflicting_host_flag(
 ):
     import shlex
 
-    from daecore.setup import install
+    from daecore.setup.cli import parse_args
 
     plan_file = install_project / "setup.yaml"
     plan_file.write_text("version: 1\nhosts:\n  codex:\n    enabled: true\n")
     _, result = apply_install_plan(host=(), plan_file=plan_file, skip=frozenset({"doctor"}))
     retry = result.readiness.retry_command
     assert "--plan" in retry and "--host" not in retry
-    parsed = install.build_parser().parse_args(shlex.split(retry.replace("\\", "/"))[2:])
+    parsed = parse_args(shlex.split(retry.replace("\\", "/"))[2:])
     assert parsed.plan.as_posix() == plan_file.as_posix()

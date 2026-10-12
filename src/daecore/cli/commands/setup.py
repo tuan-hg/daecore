@@ -16,37 +16,20 @@ from daecore.cli import data
 from daecore.setup import uninstall_execution
 
 
-def _delegated_argv(subcommand: str, args) -> list[str]:
-    """Build argv for a delegated parser from the raw invocation tail."""
-    del args
-    try:
-        idx = sys.argv.index(subcommand)
-    except ValueError:
-        argv = []
-    else:
-        argv = list(sys.argv[idx + 1:])
-        if argv and argv[0] == '--':
-            argv = argv[1:]
-    return argv
-
-
 def cmd_setup(args):
-    """Delegate to `daecore.setup.cli` so the host-wiring CLI lives in its own module."""
-    from daecore.setup.cli import main as setup_main
-    return setup_main(_delegated_argv('setup', args))
-
-
-def cmd_install(args):
-    """Delegate to `daecore.setup.install` — one-shot bootstrap of the whole flow."""
+    """Route focused setup modes or the complete reviewed setup workflow."""
+    from daecore.setup.cli import run
+    if not args.bootstrap:
+        return run(args)
     from daecore.cli.commands.models import cmd_models_prepare
     from daecore.cli.commands.retrieval.refresh import cmd_refresh
-    from daecore.setup.install import main as install_main
-    from daecore.setup.install.types import InstallCommands
+    from daecore.setup.bootstrap import run_from_args
+    from daecore.setup.bootstrap.types import InstallCommands
 
     commands = InstallCommands(
         prepare_models=cmd_models_prepare, refresh=cmd_refresh,
     )
-    return install_main(_delegated_argv('install', args), commands=commands)
+    return run_from_args(args, commands=commands)
 
 
 def _confirm_uninstall(
@@ -92,7 +75,7 @@ def _confirm_uninstall(
     prompt = (
         'daecore uninstall will remove this entire Daecore installation — host '
         'wiring, the side-by-side runtime, the index, model caches, config/registry, and '
-        'backups — keeping ONLY the encrypted memory bundle for a later `daecore install` '
+        'backups — keeping ONLY the encrypted memory bundle for a later `daecore setup` '
         'to adopt. Proceed? [y/N] '
     )
     decision = approve_binary(
@@ -155,7 +138,7 @@ def _cmd_uninstall(args, *, flow):
     sealed-key material (`.keystore/`), and an `orphaned.json` manifest —
     removing everything else (the side-by-side runtime, index, model caches,
     config/registry, backups, and the assurance store). The OS keychain is
-    left intact so the bundle stays decryptable, and a later `daecore install`
+    left intact so the bundle stays decryptable, and a later `daecore setup`
     auto-adopts it. `--purge` additionally deletes the bundle and this home's
     keychain entries — nothing of this home survives. Consumer chain
     dispatchers are never touched; the authority file is Daecore-home state

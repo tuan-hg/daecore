@@ -9,8 +9,8 @@ import pytest
 
 from daecore import term
 from daecore.paths import home
-from daecore.setup import install
-from daecore.setup.install.types import InstallOptions, InstallPreparationError
+from daecore.setup import bootstrap as install
+from daecore.setup.bootstrap.types import InstallOptions, InstallPreparationError
 from tests._helpers.install_commands import unreachable_install_commands
 
 
@@ -21,7 +21,6 @@ def prepare(project):
                 skip=frozenset(install.STEP_NAMES),
                 yes=True,
                 refresh_templates=False,
-                project_root=project,
                 host=("codex",),
                 commands=unreachable_install_commands(),
                 allow_editable_runtime=True,
@@ -41,7 +40,7 @@ def test_preparation_reports_store_presence_without_opening_or_provisioning_it(
         store.parent.mkdir(parents=True)
         store.write_bytes(b"existing encrypted bytes are only inventoried here")
     prepare(install_project)
-    output = capsys.readouterr().out
+    output = capsys.readouterr().out.lower()
     assert ("existing encrypted memory store detected" in output) is present
     assert ("no existing memory store" in output) is not present
     if present:
@@ -130,7 +129,6 @@ def test_cli_refuses_plaintext_before_applying_the_plan(install_project, capsys)
                 skip=frozenset(install.STEP_NAMES),
                 yes=True,
                 refresh_templates=False,
-                project_root=install_project,
                 host=("codex",),
                 commands=unreachable_install_commands(),
             )
