@@ -103,11 +103,14 @@ def poll_until(
     return outcome, {"attempts": attempts, "waited_ms": waited_ms}
 
 
-def published_index_chunks(outcome: runner.Outcome, *, legacy_stats: bool = False) -> int | None:
+def published_index_chunks(
+    outcome: runner.Outcome, *, legacy_stats: bool = False, predecessor: bool = False,
+) -> int | None:
     """Verify current status, or the pre-rename predecessor's reports schema.
 
     Legacy stats is used only while seeding an explicitly selected predecessor
-    whose help advertises absorb. Candidate verification always uses status.
+    whose help advertises absorb. A predecessor using status may still emit
+    schema 9; candidate verification requires the current schema 10.
     """
     if not outcome.ok:
         return None
@@ -120,7 +123,7 @@ def published_index_chunks(outcome: runner.Outcome, *, legacy_stats: bool = Fals
     if legacy_stats:
         totals = payload.get('totals')
         chunks = totals.get('chunks') if isinstance(totals, dict) else None
-        version = 1
+        versions = (1,)
     else:
         inventory = payload.get('inventory')
         corpus = inventory.get('corpus') if isinstance(inventory, dict) else None
@@ -130,10 +133,10 @@ def published_index_chunks(outcome: runner.Outcome, *, legacy_stats: bool = Fals
         if not isinstance(data, dict) or type(data.get('generation')) is not int or data['generation'] <= 0:
             return None
         chunks = data.get('chunks')
-        version = 9
+        versions = (9, 10) if predecessor else (10,)
     if (
         type(payload.get("schema_version")) is int
-        and payload["schema_version"] == version
+        and payload["schema_version"] in versions
         and payload.get("ok") is True
         and type(chunks) is int
         and chunks > 0
@@ -979,7 +982,7 @@ def _seed_update_baseline(
             drive.retain_for_diagnosis(repaired)
     stats_command = ('reports', 'stats') if legacy_stats else ('status',)
     stats = drive.run(*stats_command, '--json', timeout=120)
-    chunk_count = published_index_chunks(stats, legacy_stats=legacy_stats)
+    chunk_count = published_index_chunks(stats, legacy_stats=legacy_stats, predecessor=True)
     index_ready = chunk_count is not None and (
         repaired is None or repaired.ok
     )
