@@ -17,13 +17,14 @@ from __future__ import annotations
 import hashlib
 from collections import OrderedDict
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import Any
 
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
 from daecore.documents.identity import document_id
 from daecore.documents.outline import DocumentOutline, outline_document
 from daecore.documents.text import normalize_document_text
+from daecore.file_read import lexical_path, read_bounded_regular
 from daecore.memory.records.origin_rights import CONTENT_HASH_KEY, SOURCE_PATH_KEY, mirrored_file
 from daecore.storage.index.document_state import document_input_digest
 from daecore.storage.index.document_writers import (
@@ -88,11 +89,22 @@ def _host_bytes(record: Any) -> bytes | None:
     if not isinstance(source, str) or not source:
         return None
     try:
-        with Path(source).open('rb') as handle:
-            raw = handle.read(MAX_NATIVE_MEMORY_BYTES + 1)
+        from daecore.memory.consent import consent_state
+
+        metadata = record.metadata or {}
+        consent = consent_state().get(metadata.get('_daecore_source_consent_key'))
+        if (not consent or consent.get('enabled') is not True
+                or consent.get('source_id') != metadata.get('_daecore_source_id')):
+            return None
+        path = lexical_path(source)
+        roots = [lexical_path(root) for root in consent.get('source_paths', ())
+                 if path.is_relative_to(lexical_path(root))]
+        if not roots:
+            return None
+        root = max(roots, key=lambda value: len(value.parts))
+        return read_bounded_regular(path, max_bytes=MAX_NATIVE_MEMORY_BYTES, root=root)
     except OSError:
         return None
-    return raw if len(raw) <= MAX_NATIVE_MEMORY_BYTES else None
 
 
 def _mirrored(scope: str, path: str, raw: bytes, digest: str) -> MirroredFile | None:

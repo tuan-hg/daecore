@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.documents.text import normalize_document_text
-from daecore.memory import index_projection
+from daecore.memory import index_projection, mirrored_documents
 from daecore.memory.mirrored_documents import read_mirrored_file
 from daecore.memory.native_import import (
     discover_native_memory_sources,
@@ -158,7 +158,6 @@ def test_a_file_changed_since_its_sync_has_no_document_until_the_next_sync(tmp_p
 
 
 def test_mirrored_bytes_are_checked_before_parsing_and_reused_for_a_matching_record(tmp_path, monkeypatch):
-    from pathlib import Path
 
     from daecore.memory import mirrored_documents
 
@@ -169,7 +168,7 @@ def test_mirrored_bytes_are_checked_before_parsing_and_reused_for_a_matching_rec
     _sync(home, cfg)
     after = _records(cfg)[0]
     parsed, opened = [], []
-    parse, open_file = mirrored_documents.outline_document, Path.open
+    parse, open_file = mirrored_documents.outline_document, mirrored_documents.read_bounded_regular
 
     def observed_parse(*args, **kwargs):
         parsed.append(args[0])
@@ -181,7 +180,7 @@ def test_mirrored_bytes_are_checked_before_parsing_and_reused_for_a_matching_rec
         return open_file(path, *args, **kwargs)
 
     monkeypatch.setattr(mirrored_documents, 'outline_document', observed_parse)
-    monkeypatch.setattr(Path, 'open', observed_open)
+    monkeypatch.setattr(mirrored_documents, 'read_bounded_regular', observed_open)
     files = mirrored_documents.MirroredFiles()
     assert files.of(before) is None
     assert parsed == []
@@ -219,31 +218,10 @@ def test_a_host_file_is_never_read_past_the_largest_file_the_importer_mirrors(tm
     _home, cfg, note = _import(tmp_path, monkeypatch)
     [record, _second] = _records(cfg)
     note.write_bytes(b'x' * (MAX_NATIVE_MEMORY_BYTES + 4096))
-    consumed = []
-    original = type(note).open
+    from daecore import file_read
 
-    class Counted:
-        def __init__(self, handle):
-            self.handle = handle
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_exc):
-            self.handle.close()
-
-        def read(self, size=-1):
-            data = self.handle.read(size)
-            consumed.append(len(data))
-            return data
-
-    def counted(self, *args, **kwargs):
-        handle = original(self, *args, **kwargs)
-        return Counted(handle) if self == note else handle
-
-    monkeypatch.setattr(type(note), 'open', counted)
+    monkeypatch.setattr(file_read.os, 'read', lambda *_: pytest.fail('oversized host input was read'))
     assert read_mirrored_file(record) is None
-    assert 0 < sum(consumed) <= MAX_NATIVE_MEMORY_BYTES + 1
 
 
 def test_a_record_leaving_the_index_leaves_its_document_and_the_last_takes_it(tmp_path, monkeypatch):
@@ -268,13 +246,13 @@ def test_a_full_projection_reads_each_file_once_and_skips_records_of_other_bytes
     records = _records(cfg)
     path = _index(tmp_path)
     reads = []
-    original = type(notes[0]).open
+    original = mirrored_documents.read_bounded_regular
 
     def counted(self, *args, **kwargs):
         reads.append(self)
         return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(type(notes[0]), 'open', counted)
+    monkeypatch.setattr(mirrored_documents, 'read_bounded_regular', counted)
     _full_project(path, [records])
     assert all(reads.count(note) == 1 for note in notes)
     expected = {}
@@ -306,14 +284,14 @@ def test_capture_cache_evicts_old_files_and_rechecks_them_on_next_use(tmp_path, 
         for note in notes:
             note.write_bytes(b'# Different bytes\n')
     opened = []
-    open_file = Path.open
+    open_file = mirrored_documents.read_bounded_regular
 
     def counted(path, *args, **kwargs):
         if path in notes:
             opened.append(path)
         return open_file(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, 'open', counted)
+    monkeypatch.setattr(mirrored_documents, 'read_bounded_regular', counted)
     files = MirroredFiles()
     for record in records:
         assert (files.of(record) is not None) is matching
@@ -332,14 +310,14 @@ def test_capture_cache_bounds_its_bytes_but_keeps_the_newest_capture(tmp_path, m
     first, second = [record for record in _records(cfg) if record.metadata['_daecore_chunk_index'] == 0][:2]
     paths = [Path(record.metadata['_daecore_source_path']) for record in (first, second)]
     opened = []
-    open_file = Path.open
+    open_file = mirrored_documents.read_bounded_regular
 
     def counted(path, *args, **kwargs):
         if path in notes:
             opened.append(path)
         return open_file(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, 'open', counted)
+    monkeypatch.setattr(mirrored_documents, 'read_bounded_regular', counted)
     # Less than one capture fits: the newest stays, and the next one evicts it.
     monkeypatch.setattr(mirrored_documents, 'MAX_CACHED_BYTES', len(NOTE.encode()) - 1)
     files = mirrored_documents.MirroredFiles()

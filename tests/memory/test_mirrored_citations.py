@@ -107,18 +107,18 @@ def test_a_note_file_changed_since_its_sync_refuses_citations_until_the_next_syn
 
 
 def test_one_citation_batch_reads_a_mirrored_file_once_and_rechecks_the_next_batch(tmp_path, monkeypatch):
-    from pathlib import Path
+    from daecore.memory import mirrored_documents
 
     _home, cfg, note = _import(tmp_path, monkeypatch)
     reads = []
-    open_file = Path.open
+    open_file = mirrored_documents.read_bounded_regular
 
-    def counted(path, mode='r', *args, **kwargs):
-        if path == note and mode == 'rb':
+    def counted(path, **kwargs):
+        if path == note:
             reads.append(path)
-        return open_file(path, mode, *args, **kwargs)
+        return open_file(path, **kwargs)
 
-    monkeypatch.setattr(Path, 'open', counted)
+    monkeypatch.setattr(mirrored_documents, 'read_bounded_regular', counted)
     with closing(MemoryStore(cfg)) as store:
         mirror = _mirror_holding(store, BETA)
         quotes = [f'[reason {number}]' for number in range(32)]

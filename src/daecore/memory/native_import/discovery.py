@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
+from daecore.filesystem_walk import TraversalIncompleteError, TraversalLimits, walk_files
 from daecore.memory import consent as _consent
 from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.native_import.contracts import (
@@ -27,6 +28,24 @@ _SKIP_DIR_NAMES = {'.git', 'rollout_summaries', 'skills', 'extensions', '__pycac
 _TEXT_SUFFIXES = {'.md', '.txt', '.json', '.jsonl'}
 
 
+@dataclass
+class _DiscoveryBudget:
+    files: int
+    directories: int
+
+    @classmethod
+    def production(cls):
+        limits = TraversalLimits.production()
+        return cls(limits.files, limits.directories)
+
+    def consume(self, path: Path, *, files: int = 0, directories: int = 0) -> None:
+        self.files -= files
+        self.directories -= directories
+        if self.files < 0 or self.directories < 0:
+            kind = 'file' if self.files < 0 else 'directory'
+            raise OSError(f'native discovery {kind} budget exhausted: {path}')
+
+
 def discover_native_memory_sources(
     home_dir: Path | None = None,
     *,
@@ -37,12 +56,14 @@ def discover_native_memory_sources(
     """Discover native-memory directories for every catalogued provider."""
     root = home_dir or Path.home()
     sources: list[NativeMemorySource] = []
+    budget = _DiscoveryBudget.production()
     for provider in NATIVE_MEMORY_PROVIDERS:
         sources.extend(_DISCOVERY[provider.kind][0](
             root,
             project_root=project_root,
             include_empty=include_empty,
             registry=registry,
+            budget=budget,
         ))
     if include_empty:
         return sources
@@ -204,6 +225,7 @@ def _discover_claude_sources(
     project_root: Path | None,
     include_empty: bool,
     registry: object | None = None,
+    budget: _DiscoveryBudget | None = None,
 ) -> list[NativeMemorySource]:
     projects_root = root / '.claude' / 'projects'
     if not projects_root.is_dir():
@@ -221,7 +243,17 @@ def _discover_claude_sources(
         registered_workspaces,
     )
     sources: list[NativeMemorySource] = []
-    for project_dir in sorted(p for p in projects_root.iterdir() if p.is_dir()):
+    budget = budget or _DiscoveryBudget.production()
+    budget.consume(projects_root, directories=1)
+    project_dirs = []
+    with os.scandir(projects_root) as entries:
+        for entry in entries:
+            if entry.is_dir():
+                budget.consume(projects_root, directories=1)
+                project_dirs.append(Path(entry.path))
+            else:
+                budget.consume(projects_root, files=1)
+    for project_dir in sorted(project_dirs):
         encoded_project = project_dir.name
         workspace = _workspace_for_claude_project(
             encoded_project,
@@ -247,7 +279,7 @@ def _discover_claude_sources(
             scan_complete,
             withdrawal_safe,
             blocked_files,
-        ) = _scan_importable_files(memory_dir, SOURCE_CLAUDE)
+        ) = _scan_importable_files(memory_dir, SOURCE_CLAUDE, budget=budget)
         if files or include_empty:
             workspace_id = workspace[0] if workspace is not None else None
             consent_segment = workspace[1] if workspace is not None else encoded_project
@@ -281,7 +313,8 @@ def _discover_claude_sources(
     return sources
 
 
-def _discover_codex_source(root: Path, *, include_empty: bool) -> NativeMemorySource | None:
+def _discover_codex_source(root: Path, *, include_empty: bool,
+                           budget: _DiscoveryBudget | None = None) -> NativeMemorySource | None:
     override = os.environ.get('CODEX_HOME')
     codex_home = Path(override).expanduser() if override else root / '.codex'
     memory_dir = codex_home / 'memories'
@@ -293,7 +326,7 @@ def _discover_codex_source(root: Path, *, include_empty: bool) -> NativeMemorySo
         scan_complete,
         withdrawal_safe,
         blocked_files,
-    ) = _scan_importable_files(memory_dir, SOURCE_CODEX)
+    ) = _scan_importable_files(memory_dir, SOURCE_CODEX, budget=budget)
     if not files and not include_empty:
         return None
     return NativeMemorySource(
@@ -322,6 +355,8 @@ def is_importable_native_memory_file(kind: str, path: Path | str) -> bool:
 def _scan_importable_files(
     memory_dir: Path,
     kind: str,
+    *,
+    budget: _DiscoveryBudget | None = None,
 ) -> tuple[list[NativeMemoryFile], bool, bool, bool, tuple[Path, ...]]:
     root = _safe_resolve(memory_dir)
     if root is None:
@@ -332,11 +367,24 @@ def _scan_importable_files(
     withdrawal_safe = True
     blocked_files: list[Path] = []
     seen_files: set[str] = set()
-    try:
-        paths = sorted(memory_dir.rglob('*'))
-    except OSError:
-        return [], False, False, False, ()
-    for path in paths:
+    budget = budget or _DiscoveryBudget.production()
+    traversal = walk_files(memory_dir, recursive=True, skip_dirs=_SKIP_DIR_NAMES, containment_root=root,
+                           limits=TraversalLimits(files=max(1, budget.files), directories=max(1, budget.directories)))
+    if traversal.report.error and traversal.report.error.startswith('Traversal'):
+        # A truncated census must not look like deleted native memories or
+        # authorize partial reconciliation. No source payload has been read.
+        raise TraversalIncompleteError(traversal.report, source=memory_dir)
+    budget.consume(memory_dir, files=traversal.report.files_seen, directories=traversal.report.directories_seen)
+    complete = traversal.report.complete
+    for issue in traversal.report.issues:
+        if issue.affects_completeness or issue.reason.startswith('resolves outside'):
+            complete = False
+            blocked_files.append(memory_dir / issue.rel_path)
+            if issue.rel_path in {'', '.'}:
+                readable = False
+                withdrawal_safe = False
+    for item in traversal.files:
+        path = item.path
         try:
             is_file = path.is_file()
         except OSError:
@@ -645,6 +693,7 @@ class _Discoverer(Protocol):
         project_root: Path | None,
         include_empty: bool,
         registry: object | None,
+        budget: _DiscoveryBudget,
     ) -> list[NativeMemorySource]: ...
 
 
@@ -657,12 +706,14 @@ def _discover_claude(
     project_root: Path | None,
     include_empty: bool,
     registry: object | None = None,
+    budget: _DiscoveryBudget | None = None,
 ) -> list[NativeMemorySource]:
     return _discover_claude_sources(
         root,
         project_root=project_root,
         include_empty=include_empty,
         registry=registry,
+        budget=budget,
     )
 
 
@@ -672,9 +723,10 @@ def _discover_codex(
     project_root: Path | None,
     include_empty: bool,
     registry: object | None = None,
+    budget: _DiscoveryBudget | None = None,
 ) -> list[NativeMemorySource]:
     del project_root, registry
-    source = _discover_codex_source(root, include_empty=include_empty)
+    source = _discover_codex_source(root, include_empty=include_empty, budget=budget)
     return [] if source is None else [source]
 
 

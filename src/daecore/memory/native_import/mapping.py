@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import time
 from collections.abc import Callable
@@ -10,8 +11,10 @@ from datetime import UTC, datetime
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any
 
+from daecore import file_read
 from daecore.chunking.structural import validate_header_length
 from daecore.evidence_identity import EvidenceKind, derive
+from daecore.input_budget import InputBudgetExceeded
 from daecore.memory.consent import utc_timestamp
 from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.native_import.contracts import (
@@ -70,16 +73,22 @@ def _str_or_none(value: object) -> str | None:
     return text or None
 
 
-def _read_whole(item: NativeMemoryFile) -> bytes | None:
+def _read_whole(item: NativeMemoryFile, source: NativeMemorySource) -> tuple[bytes | None, float]:
     """The file's bytes, or None when it holds more than one file may; never reads past the limit."""
-    with item.path.open('rb') as handle:
-        raw = handle.read(MAX_NATIVE_MEMORY_BYTES + 1)
-    return raw if len(raw) <= MAX_NATIVE_MEMORY_BYTES else None
+    with file_read.open_checked_regular(item.path, root=source.path) as fd:
+        info = os.fstat(fd)
+        if info.st_size > MAX_NATIVE_MEMORY_BYTES:
+            return None, info.st_mtime
+        with os.fdopen(os.dup(fd), 'rb') as handle:
+            raw = handle.read(info.st_size + 1)
+        if len(raw) != info.st_size:
+            raise OSError('native source changed during capture')
+    return raw, info.st_mtime
 
 
-def _source_written_at(item: NativeMemoryFile) -> str:
+def _source_written_at(mtime: float) -> str:
     """The file's modification time, in the shape the import stamp uses."""
-    written = datetime.fromtimestamp(item.path.stat().st_mtime, tz=UTC)
+    written = datetime.fromtimestamp(mtime, tz=UTC)
     return written.isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
@@ -94,8 +103,8 @@ def _import_file(
     reproject_unchanged: bool,
 ) -> tuple[set[str], bool]:
     t_read = time.perf_counter()
-    raw = _read_whole(item)
-    written_at = _source_written_at(item)
+    raw, mtime = _read_whole(item, source)
+    written_at = _source_written_at(mtime)
     if raw is None:
         report.skipped.append(SkippedItem(
             item.path, f'over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file',
@@ -120,7 +129,7 @@ def _import_file(
     chunks = _parse_native_chunks(source, item, raw, content)
     report.add_stage_ms('parse', (time.perf_counter() - t_parse) * 1000.0)
     try:
-        if _read_whole(item) != raw:
+        if file_read.read_bounded_regular(item.path, max_bytes=MAX_NATIVE_MEMORY_BYTES, root=source.path) != raw:
             report.errors.append(
                 f'{item.path}: source changed while it was being parsed; retrying later'
             )
@@ -204,6 +213,8 @@ def _parse_native_chunks(
             NATIVE_PARSER_OPTIONS,
             source.path,
         ).chunks
+    except InputBudgetExceeded:
+        raise
     except Exception:  # noqa: BLE001 - parser failure must not drop import
         raw_chunks = []
 

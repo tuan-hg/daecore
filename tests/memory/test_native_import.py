@@ -1126,6 +1126,57 @@ def test_consent_routes_do_not_scan_native_source_trees(tmp_path, monkeypatch):
     ]
 
 
+def test_native_census_refuses_a_truncated_tree_before_reconciliation(tmp_path, monkeypatch):
+    from daecore import filesystem_walk
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    memory = fake_home / '.codex/memories'
+    memory.mkdir(parents=True)
+    (memory / 'raw_memories.md').write_text('Durable original note.', encoding='utf-8')
+    source = ni.discover_native_memory_sources(fake_home)[0]
+    for index in range(5):
+        (memory / f'additional-{index}.md').write_text('Additional note.', encoding='utf-8')
+    monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 2)
+    monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_DIRECTORIES', 2)
+    with pytest.raises(filesystem_walk.TraversalIncompleteError, match='LimitExceeded') as failure:
+        ni.refresh_native_memory_source(source)
+    assert str(memory) in str(failure.value)
+    assert [item.basename for item in source.files] == ['raw_memories.md']
+    assert (memory / 'raw_memories.md').read_text(encoding='utf-8') == 'Durable original note.'
+
+
+def test_native_project_census_is_bounded_before_sorting(tmp_path, monkeypatch):
+    from daecore import filesystem_walk
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    projects = fake_home / '.claude/projects'
+    for index in range(5):
+        (projects / f'project-{index}').mkdir(parents=True)
+    monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 2)
+    monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_DIRECTORIES', 2)
+    with pytest.raises(OSError, match='native discovery directory budget exhausted'):
+        ni.discover_native_memory_sources(fake_home)
+
+
+def test_native_census_budget_is_shared_across_provider_roots(tmp_path, monkeypatch):
+    from daecore import filesystem_walk
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    claude = fake_home / '.claude/projects/project/memory'
+    codex = fake_home / '.codex/memories'
+    claude.mkdir(parents=True)
+    codex.mkdir(parents=True)
+    (claude / 'feedback_one.md').write_text('Claude note.', encoding='utf-8')
+    (codex / 'raw_memories.md').write_text('Codex note.', encoding='utf-8')
+    monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)
+    monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_DIRECTORIES', 10)
+    with pytest.raises(OSError, match='native discovery file budget exhausted'):
+        ni.discover_native_memory_sources(fake_home)
+
+
 def test_refresh_reports_a_missing_source_directory_as_unreadable(tmp_path):
     from daecore.memory import native_import as ni
     source = ni.NativeMemorySource(

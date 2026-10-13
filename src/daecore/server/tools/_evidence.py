@@ -26,7 +26,6 @@ from daecore.server.lifecycle import get_context
 # The currency every corpus read applies: not a memory projection, not
 # withdrawn, and not sealed.
 _CURRENT_OCCURRENCE = "memory_id IS NULL AND invalid_at IS NULL AND corpus_state = 'live'"
-_CURRENT_OCCURRENCE_SQL = f'SELECT rowid, * FROM chunks WHERE id = ? AND {_CURRENT_OCCURRENCE} LIMIT 1'
 _CITABLE_KINDS = (EvidenceKind.CORPUS, EvidenceKind.DOCUMENT)
 
 
@@ -84,7 +83,7 @@ def _passage_targets(conn, rows, read_file) -> dict[str, dict]:
     return targets
 
 
-def _document_handle_target(conn, canonical: str, read_file) -> dict | None:
+def _document_handle_target(conn, canonical: str, read_file, *, membership: str, workspaces: tuple) -> dict | None:
     """A served workspace file or heading, by its ``doc_`` handle."""
     row = conn.execute(
         'SELECT document_id, ordinal FROM document_outline WHERE id = ?', (canonical,),
@@ -93,8 +92,8 @@ def _document_handle_target(conn, canonical: str, read_file) -> dict | None:
     # Mirrored note files are cited through their memory records, whose
     # consent governs them; a live workspace file is cited directly.
     served = conn.execute(
-        "SELECT 1 FROM documents WHERE id = ? AND origin = 'corpus' AND corpus_state = 'live'",
-        (doc_id,),
+        "SELECT 1 FROM documents WHERE id = ? AND origin = 'corpus' AND corpus_state = 'live' "
+        f'AND {membership}', (doc_id, *workspaces),
     ).fetchone()
     if served is None:
         return None
@@ -109,10 +108,15 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
     from functools import cache
 
     from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.server.scoping import resolve_workspace_selection
     from daecore.storage.index.document_state import read_document_by_id
 
     for _attempt in range(2):
         try:
+            workspaces = resolve_workspace_selection('all').workspace_ids
+            if not workspaces:
+                return {ref: None for ref in references}
+            membership = f"workspace_id IN ({','.join('?' for _ in workspaces)})"
             searcher = get_context().searcher(allow_build=False)
             if searcher is None:
                 raise CitationError('citation_lookup_failed',
@@ -130,10 +134,11 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
                     try:
                         canonical = _reference.resolve_evidence_reference(ref, index_conn=conn, selections={
                             EvidenceKind.CORPUS: (
-                                f'SELECT id FROM chunks WHERE {_CURRENT_OCCURRENCE}', (),
+                                f'SELECT id FROM chunks WHERE {_CURRENT_OCCURRENCE} AND {membership}', workspaces,
                             ),
                             EvidenceKind.DOCUMENT: (
-                                "SELECT id FROM documents WHERE origin='corpus' AND corpus_state='live'", (),
+                                "SELECT id FROM documents WHERE origin='corpus' AND corpus_state='live' "
+                                f'AND {membership}', workspaces,
                             ),
                         })
                     except AmbiguousEvidenceReference as exc:
@@ -147,13 +152,20 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
                     canonical_by_ref[ref] = canonical
                     if parse_lookup(canonical).kind is EvidenceKind.DOCUMENT:
                         if canonical not in handles:
-                            handles[canonical] = _document_handle_target(conn, canonical, read_file)
+                            handles[canonical] = _document_handle_target(
+                                conn, canonical, read_file, membership=membership, workspaces=workspaces,
+                            )
                     elif canonical not in rows:
-                        rows[canonical] = conn.execute(_CURRENT_OCCURRENCE_SQL, (canonical,)).fetchone()
+                        rows[canonical] = conn.execute(
+                            f'SELECT rowid, * FROM chunks WHERE id = ? AND {_CURRENT_OCCURRENCE} '
+                            f'AND {membership} LIMIT 1', (canonical, *workspaces),
+                        ).fetchone()
                 # Missing or sealed occurrences require no payload access.
                 targets = _passage_targets(conn, [row for row in rows.values() if row is not None], read_file)
                 targets.update((key, value) for key, value in handles.items() if value is not None)
                 result = {ref: targets.get(canonical) for ref, canonical in canonical_by_ref.items()}
+                if resolve_workspace_selection('all').workspace_ids != workspaces:
+                    continue
             return result
         except RetrievalStateChanged:
             continue
@@ -167,7 +179,7 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
             ) from exc
     raise CitationError(
         'citation_lookup_failed',
-        'citations could not be looked up because the source index changed during the lookup; retry',
+        'citations could not be looked up because the source index or workspace access changed during the lookup; retry',
         retryable=True,
     )
 

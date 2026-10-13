@@ -124,6 +124,8 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
 
 
 def test_a_note_grown_past_the_file_limit_is_named_and_its_source_completes(tmp_path, monkeypatch):
+    import os
+
     from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES as limit
 
     fake_home = _wire_home(monkeypatch, tmp_path)
@@ -139,7 +141,8 @@ def test_a_note_grown_past_the_file_limit_is_named_and_its_source_completes(tmp_
     # The note outgrows the limit between discovery and import.
     grown.write_bytes(b'x' * (limit + 4096))
     consumed = []
-    open_file = Path.open
+    open_file = os.fdopen
+    expected_identity = (grown.stat().st_dev, grown.stat().st_ino)
 
     class Counted:
         def __init__(self, handle):
@@ -156,17 +159,18 @@ def test_a_note_grown_past_the_file_limit_is_named_and_its_source_completes(tmp_
             consumed.append(len(data))
             return data
 
-    def counted(path, *args, **kwargs):
-        handle = open_file(path, *args, **kwargs)
-        return Counted(handle) if path == grown else handle
+    def counted(fd, *args, **kwargs):
+        info = os.fstat(fd)
+        handle = open_file(fd, *args, **kwargs)
+        return Counted(handle) if (info.st_dev, info.st_ino) == expected_identity else handle
 
-    monkeypatch.setattr(Path, 'open', counted)
+    monkeypatch.setattr(os, 'fdopen', counted)
 
     report = import_native_memory_sources(_config(tmp_path), [source], classifier=None)
 
     assert report.skipped == [SkippedItem(grown, f'over the {limit}-byte limit for one file')]
     assert report.errors == [] and report.records_imported == 1
-    assert 0 < sum(consumed) <= limit + 1
+    assert consumed == []  # Reject its opened size before allocating its content.
     assert consent_state()[source.consent_key]['lifecycle'] == 'current'
 
 

@@ -17,7 +17,6 @@ like the rest of the native-import coverage.
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 
 import pytest
 
@@ -605,8 +604,9 @@ def test_a_held_mirror_refuses_refresh_without_replacing_its_record(mirror) -> N
 
 
 def test_refresh_parses_its_own_capture_and_refuses_a_source_changed_meanwhile(mirror, monkeypatch):
-    from contextlib import closing
+    from contextlib import closing, contextmanager
 
+    from daecore import file_read
     from daecore.parsers import auto
 
     (record,) = mirror.sync('# Money\n\nUse Decimal for currency.\n')
@@ -616,20 +616,23 @@ def test_refresh_parses_its_own_capture_and_refuses_a_source_changed_meanwhile(m
     path = mirror.memories / mirror.FILE
     path.write_text('# Money\n\nUse Decimal for currency. Audit monthly.\n', encoding='utf-8')
     sources = [discover_native_memory_sources(mirror.home)[0]]
-    parse, open_file = auto.parse_auto_capture, Path.open
+    parse, open_file = auto.parse_auto_capture, file_read.open_checked_regular
     reads = []
 
+    @contextmanager
     def counted(opened, *args, **kwargs):
-        if opened == path and 'r' in (args[0] if args else kwargs.get('mode', 'r')):
-            reads.append(opened)
-        return open_file(opened, *args, **kwargs)
+        with open_file(opened, *args, **kwargs) as descriptor:
+            if opened == path:
+                assert kwargs.get('root') == mirror.memories
+                reads.append(opened)
+            yield descriptor
 
     def changed_while_parsed(filepath, data, *args, **kwargs):
         filepath.write_bytes(data.replace(b'Decimal', b'dollars'))
         return parse(filepath, data, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, 'open', counted)
+        patch.setattr(file_read, 'open_checked_regular', counted)
         patch.setattr(auto, 'parse_auto_capture', changed_while_parsed)
         report = import_native_memory_sources(mirror.config, sources)
     # The capture and the unchanged-source check; the parser reads neither.

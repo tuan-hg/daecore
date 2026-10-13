@@ -26,6 +26,59 @@ def correction_store(tmp_path):
     return serving, store, target
 
 
+@pytest.mark.usefixtures('generation_publication_authority')
+@pytest.mark.parametrize('kind', ['passage', 'document', 'heading'])
+@pytest.mark.parametrize('access', ['disabled', 'missing', 'unregistered'])
+def test_citations_do_not_copy_retained_text_from_an_ineligible_workspace(correction_store, kind, access):
+    from dataclasses import replace
+
+    from daecore.documents.identity import document_id, heading_id
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.workspace.registry import load_registry, save_registry
+
+    serving, store, target = correction_store
+    path = gens.begin_generation(serving.config().index_path)
+    create_index(path)
+    chunk = project_chunks([make_chunk('Private disabled source words.', workspace_id='ws-test',
+                                       source_path='docs/private.md')])[0]
+    with closing(connections.open_db(path)) as conn:
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+        write_source_document(conn, workspace_id='ws-test', source_path='docs/private.md',
+                              text='# Private\n\nPrivate disabled source words.\n')
+        conn.commit()
+        passage = conn.execute('SELECT id FROM chunks WHERE memory_id IS NULL').fetchone()[0]
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        gens.commit_generation(serving.config().index_path, path)
+    reference = {'passage': passage, 'document': document_id('ws-test', 'docs/private.md'),
+                 'heading': heading_id('ws-test', 'docs/private.md', ('Private',), 0)}[kind]
+    # The retained source is a real, otherwise-citable indexed target.
+    from daecore.memory.records.citations import CitationInput
+    from daecore.server.tools._evidence import corpus_citation_resolver
+    assert corpus_citation_resolver((CitationInput(reference),))(reference) is not None
+    citation = {'target_id': reference, 'target_quote': 'Private disabled source words.'}
+    allowed = shown_packet(correction.annotate_memory(
+        target.id, 'This citation is allowed while its workspace serves.', model='claude-test',
+        citations=[citation],
+    ))
+    assert allowed['ok'] is True
+    registry = load_registry()
+    entries = () if access == 'unregistered' else tuple(
+        replace(entry, disabled=True) if access == 'disabled'
+        else replace(entry, availability='missing', missing_since=1.0,
+                     availability_revision=entry.availability_revision + 1)
+        for entry in registry.workspaces
+    )
+    save_registry(replace(registry, workspaces=entries))
+    before = store.get(target.id).to_dict()
+    result = shown_packet(correction.annotate_memory(
+        target.id, 'A note referencing a disabled source.', model='claude-test',
+        citations=[citation],
+    ))
+    assert result['ok'] is False and result['code'] == 'citation_target_unavailable'
+    assert store.get(target.id).to_dict() == before
+
+
 def test_an_absent_reference_never_schedules_an_index_build(correction_store, monkeypatch):
     serving, store, target = correction_store
     builds = []
