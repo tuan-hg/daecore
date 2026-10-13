@@ -9,6 +9,22 @@ from daecore.inference import probe
 from daecore.inference.placement import placement_failure
 
 
+@pytest.mark.parametrize('source', ['cwd', 'pythonpath'])
+def test_probe_ignores_ambient_python_modules(tmp_path, monkeypatch, source):
+    marker = tmp_path / 'imported'
+    shadow = tmp_path / 'shadow'
+    shadow.mkdir()
+    (shadow / 'json.py').write_text(f'open({str(marker)!r}, "w").close()\nraise RuntimeError("shadow json")\n')
+    if source == 'cwd':
+        monkeypatch.chdir(shadow)
+    else:
+        monkeypatch.setenv('PYTHONPATH', str(shadow))
+    result = probe.run_python_probe('import sys; print(sys.prefix); print(json.dumps({"ok": True}))')
+    assert not marker.exists(), 'workspace code ran inside the trusted probe'
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [sys.prefix, '{"ok": true}']
+
+
 def test_probe_runs_in_the_selected_python_environment(monkeypatch):
     monkeypatch.setenv('PYTHONIOENCODING', 'cp1252')
     result = probe.run_python_probe('import sys; print(sys.prefix); print("verified · café")')

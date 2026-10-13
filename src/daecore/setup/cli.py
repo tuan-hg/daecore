@@ -1320,11 +1320,11 @@ def _cursor_node_advisory(plans: list[HostPlan]) -> str | None:
     read back as a green check. PATH here is a heuristic for the PATH Cursor
     spawns hooks under, so this warns and never blocks.
     """
-    import shutil
+    from daecore.relay_support.startup import find_executable
 
     if not any(plan.enabled and plan.host == 'cursor' for plan in plans):
         return None
-    if shutil.which('node') is not None:
+    if find_executable('node') is not None:
         return None
     return (
         "'node' was not found on PATH — the Cursor continuity hook runs "

@@ -16,6 +16,39 @@ _FAILURE_CENSUS_SECONDS = 2.0
 _FAILURE_LOG = re.compile(r'failure-([0-9]{20})(?:-[a-z0-9_]{8})?\.log\Z')
 
 
+def executable_path(name: str) -> str:
+    """Resolve a helper from explicit absolute PATH entries, never cwd."""
+    from daecore.relay_support.startup import find_executable
+
+    executable = find_executable(name)
+    if executable is None:
+        raise FileNotFoundError(f'no executable in absolute PATH directories: {name}')
+    return executable
+
+
+def python_command(script: str, *, python: str | None = None) -> list[str]:
+    """Isolate a helper's imports, retaining only an explicitly selected package.
+
+    The current interpreter uses the already loaded Daecore source, including
+    an intentional checkout or user-site install. A different interpreter must
+    use its own installed packages. Neither trusts cwd or inherited PYTHONPATH.
+    """
+    executable = python or sys.executable
+    # Do not resolve interpreter symlinks: distinct POSIX venvs can share a base.
+    if python is None or os.path.normcase(os.path.abspath(executable)) == os.path.normcase(os.path.abspath(sys.executable)):
+        root = str(Path(__file__).resolve().parent.parent)
+        script = f'import sys; sys.path.insert(0, {root!r})\n' + script
+    return [executable, '-I', '-X', 'utf8', '-c', script]
+
+
+def python_module_command(module: str, *arguments: str, python: str | None = None) -> list[str]:
+    """Run an internal module under the same import policy as Python probes."""
+    return [*python_command(
+        f'import runpy; runpy.run_module({module!r}, run_name="__main__", alter_sys=True)',
+        python=python,
+    ), *arguments]
+
+
 @contextmanager
 def _failure_log_guard(directory: Path):
     """Serialize only publication and retention, after the transcript is copied."""
@@ -181,7 +214,7 @@ def run_captured(command, *, env=None, cwd=None, timeout=None, max_output=8 * 10
             try:
                 if os.name == 'nt':
                     try:
-                        subprocess.run(['taskkill', '/PID', str(child.pid), '/T', '/F'],
+                        subprocess.run([executable_path('taskkill'), '/PID', str(child.pid), '/T', '/F'],
                                        capture_output=True, timeout=10, check=True, **no_window_kwargs())
                     except (OSError, subprocess.SubprocessError):
                         # A missing or failed taskkill must not leave the helper

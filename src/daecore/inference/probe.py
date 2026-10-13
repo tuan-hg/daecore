@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from textwrap import indent
 
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import no_window_kwargs, python_command
 
 PROBE_TIMEOUT_SECONDS = 120.0
 _OUTPUT_LIMIT = 64 * 1024
@@ -45,7 +45,8 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
         '    print(json.dumps({"accelerator_error": exc.code}))\n'
         '    raise SystemExit(1) from None\n'
     )
-    command = [str(executable), '-c', wrapped, *arguments]
+    command = [*python_command(wrapped, python=python), *arguments]
+    command[0] = str(executable)  # Windows base bypass retains the selected venv.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout,
                                    stderr=stderr, env=env, **no_window_kwargs())

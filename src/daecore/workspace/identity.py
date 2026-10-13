@@ -30,7 +30,7 @@ from collections.abc import Container
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import executable_path, no_window_kwargs
 
 _PREFIX = "ws-"
 # 16 bytes of minted entropy, base32 without padding: 26 lowercase characters
@@ -90,7 +90,7 @@ def _run_git(root: Path, *args: str) -> str | None:
     """Run ``git -C <root> <args>`` fail-soft; stripped stdout or None."""
     try:
         out = subprocess.run(
-            ["git", "-C", str(root), *args],
+            [executable_path("git"), "-C", str(root), *args],
             capture_output=True,
             text=True,
             encoding="utf-8",

@@ -29,5 +29,5 @@ def interpreter_layout(monkeypatch, root, *, platform=None):
     monkeypatch.delenv('DAECORE_SEED_VENV', raising=False)
     monkeypatch.delenv('PIPX_HOME', raising=False)
     monkeypatch.setattr(render, 'sys', runtime)
-    monkeypatch.setattr(render.shutil, 'which', lambda _name: None)
+    monkeypatch.setattr(render, 'find_executable', lambda _name: None)
     return runtime

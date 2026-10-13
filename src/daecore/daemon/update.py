@@ -39,7 +39,7 @@ from daecore.held_lock import (
     acquire_held_lock,
 )
 from daecore.relay_support import protocol, startup
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import executable_path, no_window_kwargs
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
 """PyPI's per-project JSON metadata endpoint for daecore."""
@@ -216,7 +216,7 @@ def committed_revision(source_path: str | Path) -> str | None:
     """Return a local source tree's committed Git revision, never dirty bytes."""
     try:
         proc = subprocess.run(
-            ['git', '-C', str(Path(source_path)), 'rev-parse', 'HEAD'],
+            [executable_path('git'), '-C', str(Path(source_path)), 'rev-parse', 'HEAD'],
             capture_output=True,
             text=True,
             encoding='utf-8',
@@ -261,7 +261,7 @@ def _newer_committed_revision(
     try:
         probe = subprocess.run(
             [
-                'git', '-C', str(Path(source_path)),
+                executable_path('git'), '-C', str(Path(source_path)),
                 'merge-base', '--is-ancestor', installed_revision, latest,
             ],
             capture_output=True,

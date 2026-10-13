@@ -29,7 +29,7 @@ class DaecoreCliPathResolutionTests:
         seed_script = pipx_home / 'venvs' / 'daecore' / 'Scripts' / 'daecore.exe'
         seed_script.parent.mkdir(parents=True)
         seed_script.write_text('', encoding='utf-8')
-        monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: str(shim))
+        monkeypatch.setattr(render_mod, 'find_executable', lambda _name: str(shim))
 
         assert render_mod.build_render_params(daecore_version='test').daecore_command == str(seed_script)
 
@@ -41,7 +41,7 @@ class DaecoreCliPathResolutionTests:
         shim = tmp_path / 'tools' / 'daecore.exe'
         shim.parent.mkdir(parents=True)
         shim.write_text('', encoding='utf-8')
-        monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: str(shim))
+        monkeypatch.setattr(render_mod, 'find_executable', lambda _name: str(shim))
 
         assert render_mod.build_render_params(daecore_version='test').daecore_command == str(shim)
 
@@ -64,7 +64,7 @@ class DaecoreCliPathResolutionTests:
         shim.parent.mkdir(parents=True)
         shim.write_text('', encoding='utf-8')
         monkeypatch.setenv('PIPX_HOME', str(pipx_home))
-        monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: str(shim))
+        monkeypatch.setattr(render_mod, 'find_executable', lambda _name: str(shim))
 
         monkeypatch.setenv('DAECORE_SEED_VENV', str(pipx_home / 'venvs' / 'daecore'))
         stub_launched = render_mod.build_render_params(daecore_version='test').daecore_command
@@ -91,7 +91,7 @@ class DaecoreCliPathResolutionTests:
         (runtime_scripts.parent / 'pyvenv.cfg').write_text(
             f'home = {render_mod.sys.base_prefix}\n', encoding='utf-8',
         )
-        monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: str(runtime_exe))
+        monkeypatch.setattr(render_mod, 'find_executable', lambda _name: str(runtime_exe))
         monkeypatch.setattr(
             render_mod.sys, 'executable', str(runtime_scripts / 'python.exe'),
         )

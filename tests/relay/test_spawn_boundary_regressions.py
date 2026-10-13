@@ -124,10 +124,12 @@ def test_public_launcher_prefixes_are_absolute_before_broker_dispatch(tmp_path, 
     binary = tmp_path / 'bin' / ('daecore.exe' if os.name == 'nt' else 'daecore')
     binary.parent.mkdir()
     binary.write_text('')
+    binary.chmod(0o755)
     relative = os.path.relpath(binary, tmp_path)
     monkeypatch.setenv('DAECORE_CLI', relative if source == 'explicit' else '')
-    monkeypatch.setattr('shutil.which', lambda _name: relative if source == 'path' else None)
-    assert relay._daecore_serve_commands() == [[str(binary)]]
+    monkeypatch.setenv('PATH', str(binary.parent) if source == 'path' else '')
+    [command] = relay._daecore_serve_commands()
+    assert len(command) == 1 and Path(command[0]) == binary
 
 
 @pytest.mark.parametrize('fault', ['missing-config', 'missing-home', 'missing-base'])

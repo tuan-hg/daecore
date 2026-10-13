@@ -9,7 +9,7 @@ from daecore.inference import system
 @pytest.mark.parametrize('response,expected', [('16384', '16 GiB'), ('unavailable', 'memory unavailable')])
 def test_nvidia_memory_query_is_bound_to_the_named_adapter(monkeypatch, response, expected):
     calls = []
-    monkeypatch.setattr(system.shutil, 'which', lambda _: 'nvidia-smi')
+    monkeypatch.setattr(system, 'find_executable', lambda _: 'nvidia-smi')
     monkeypatch.setattr(system.subprocess, 'run', lambda command, **kw:
                         calls.append((command, kw)) or SimpleNamespace(returncode=0, stdout=response))
     rendered = '\n'.join(system.system_details(SimpleNamespace(gpu_detail='GPU 1: NVIDIA GeForce RTX 4080 (UUID: GPU-device-two)')))

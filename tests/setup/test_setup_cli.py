@@ -730,9 +730,9 @@ def test_previously_completed_rollback_does_not_print_an_applied_receipt(
     (['claude', 'cursor'], 'C:/tools/node.exe', False),
 ])
 def test_cursor_node_advisory_fires_only_for_cursor_without_node(wired, monkeypatch, capsys, selected, node, warning):
-    import shutil
-    original = shutil.which
-    monkeypatch.setattr(shutil, 'which', lambda name: node if name == 'node' else original(name))
+    from daecore.relay_support import startup
+    original = startup.find_executable
+    monkeypatch.setattr(startup, 'find_executable', lambda name: node if name == 'node' else original(name))
     options = cli.CliOptions(hosts=tuple(selected), plan_file=None, yes=True, force=False,
                              refresh_templates=False, check=False, emit_plan=False, interactive=False)
     plan = cli.resolve_setup_plan(options)

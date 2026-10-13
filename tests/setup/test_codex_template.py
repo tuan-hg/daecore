@@ -93,7 +93,7 @@ def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_pa
     from daecore.setup.render import build_render_params, render
 
     daecore_cli = (tmp_path / 'daecore.exe').as_posix()
-    monkeypatch.setattr(render_mod.shutil, 'which', lambda name: {
+    monkeypatch.setattr(render_mod, 'find_executable', lambda name: {
         'daecore': daecore_cli,
     }.get(name))
 

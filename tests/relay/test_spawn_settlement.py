@@ -297,7 +297,10 @@ def test_broker_dispatched_after_timeout_cannot_create_a_child(isolated_home, mo
     if os.name != 'nt':
         pytest.skip('broker routing is Windows-only')
     monkeypatch.setattr(relay, '_spawn_via_windows_broker', broker)
-    accepted, attempt = relay.spawn_daemon_process(['unused'], env=dict(os.environ), cwd=None, boot_log=None)
+    accepted, attempt = relay.spawn_daemon_process(
+        [sys.executable, '-I', '-c', 'raise AssertionError("cancelled child")'],
+        env=dict(os.environ), cwd=None, boot_log=None,
+    )
     assert accepted
     try:
         assert attempt.finish()

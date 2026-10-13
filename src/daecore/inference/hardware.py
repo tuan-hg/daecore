@@ -8,14 +8,13 @@ Runtime identity runs its probe in the interpreter it inspects; that probe impor
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import no_window_kwargs, python_command
 
 CPU_PROVIDER = "CPUExecutionProvider"
 CUDA_PROVIDER = "CUDAExecutionProvider"
@@ -50,7 +49,9 @@ class MemorySnapshot:
 
 
 def _nvidia_smi_gpu() -> str | None:
-    exe = shutil.which("nvidia-smi")
+    from daecore.relay_support.startup import find_executable
+
+    exe = find_executable("nvidia-smi")
     if not exe:
         return None
     try:
@@ -73,9 +74,11 @@ def _nvidia_smi_gpu() -> str | None:
 
 
 def _windows_video_controller() -> str | None:
+    from daecore.relay_support.startup import find_executable
+
     if sys.platform != "win32":
         return None
-    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    powershell = find_executable("powershell") or find_executable("pwsh")
     if not powershell:
         return None
     try:
@@ -136,9 +139,11 @@ def _windows_registry_vram_gb() -> float | None:
     (a uint32 that wraps). Takes the max across adapters so a discrete GPU wins
     over an iGPU. Any failure (no key, no PowerShell) returns None.
     """
+    from daecore.relay_support.startup import find_executable
+
     if sys.platform != "win32":
         return None
-    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    powershell = find_executable("powershell") or find_executable("pwsh")
     if not powershell:
         return None
     prop = "HardwareInformation.qwMemorySize"
@@ -204,7 +209,9 @@ def _nvidia_smi_vram_mb() -> tuple[float, float] | None:
     Queries both fields in one shot; nvidia-smi emits ``"<total>, <free>"`` per
     line under ``--format=csv,noheader,nounits`` (values in MiB).
     """
-    exe = shutil.which("nvidia-smi")
+    from daecore.relay_support.startup import find_executable
+
+    exe = find_executable("nvidia-smi")
     if not exe:
         return None
     try:
@@ -360,7 +367,7 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
     )
     try:
         completed = subprocess.run(
-            [python_executable, "-c", probe],
+            python_command(probe, python=python_executable),
             capture_output=True,
             text=True,
             timeout=30.0,

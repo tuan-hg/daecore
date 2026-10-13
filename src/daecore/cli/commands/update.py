@@ -152,7 +152,7 @@ def _installed_version(venv_root: Path) -> str | None:
     forfeits the version line in the summary, never fails the update."""
     try:
         proc = subprocess.run(
-            [str(_exe(venv_root, 'python')), '-c',
+            [str(_exe(venv_root, 'python')), '-I', '-X', 'utf8', '-c',
              'import importlib.metadata as m; print(m.version("daecore"))'],
             capture_output=True, text=True, encoding='utf-8', errors='replace',
             env=_isolated_runtime_env(), **no_window_kwargs(),

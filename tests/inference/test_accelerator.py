@@ -245,7 +245,7 @@ def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):
     monkeypatch.setattr(hardware.sys, "platform", "win32")
     monkeypatch.setattr(subprocesses.sys, "platform", "win32")
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
-    monkeypatch.setattr(hardware.shutil, "which", lambda name: "powershell.exe" if name in {"powershell", "pwsh"} else None)
+    monkeypatch.setattr('daecore.relay_support.startup.find_executable', lambda name: "powershell.exe" if name in {"powershell", "pwsh"} else None)
 
     def _run(*args, **kwargs):
         calls.append((args, kwargs))
@@ -302,7 +302,7 @@ def test_linux_drm_vendor_detection_feeds_profile_resolution(tmp_path, monkeypat
     identity = tmp_path / 'vendor'
     identity.write_text(vendor + '\n', encoding='ascii')
     monkeypatch.setattr(hardware.sys, 'platform', 'linux')
-    monkeypatch.setattr(hardware.shutil, 'which', lambda _name: None)
+    monkeypatch.setattr('daecore.relay_support.startup.find_executable', lambda _name: None)
     original = Path.glob
     def glob(path, pattern):
         if str(path).replace('\\', '/') == '/sys/class/drm':

@@ -1840,6 +1840,32 @@ def _valid_process_start_token(token) -> bool:
 # --------------------------------------------------------------------------- #
 
 
+def find_executable(name: str, *, path: str | None = None) -> str | None:
+    """Resolve only explicit absolute executable paths or absolute PATH entries.
+
+    Windows' implicit working-directory search and relative PATH entries let
+    repository files impersonate system probes and runtime installers.
+    """
+    selected = Path(name).expanduser()
+    if selected.is_absolute():
+        return str(selected) if selected.is_file() and os.access(selected, os.X_OK) else None
+    if selected.name != name:
+        return None
+    suffixes = ['']
+    if os.name == 'nt':
+        extensions = os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(os.pathsep)
+        suffixes += [ext for ext in extensions if ext.startswith('.') and ext[1:].isalnum()
+                     and not name.lower().endswith(ext.lower())]
+    for directory in (os.environ.get('PATH', os.defpath) if path is None else path).split(os.pathsep):
+        if not directory or not Path(directory).is_absolute():
+            continue
+        for suffix in suffixes:
+            candidate = Path(directory) / (name + suffix)
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+    return None
+
+
 def native_lifecycle_state() -> str:
     """Disable state for this relay: user scope plus the launch workspace."""
     candidates = [user_sentinel_path(daecore_home())]
@@ -2267,9 +2293,7 @@ def _daecore_serve_commands(selection: RuntimeSelection | None = None) -> list[l
     if explicit and Path(explicit).expanduser().is_file():
         add([str(Path(explicit).expanduser())])
 
-    from shutil import which
-
-    found = which("daecore")
+    found = find_executable("daecore")
     if found:
         add([found])
     return commands
@@ -3198,10 +3222,15 @@ def _write_spawn_request(
     cwd: str | None,
     boot_log_path: str | None,
 ) -> Path:
-    from shutil import which
-
     path = _spawn_request_path()
-    executable = os.path.abspath(which(cmd[0], path=env.get('PATH')) or os.path.expanduser(cmd[0]))
+    # An explicit path selected by the caller may be relative; automatic bare
+    # names still use only absolute PATH entries, never an implicit cwd search.
+    program = Path(cmd[0]).expanduser()
+    if program.name != cmd[0]:
+        program = Path(os.path.abspath(program))
+    executable = find_executable(str(program), path=env.get('PATH'))
+    if executable is None:
+        raise OSError(f'daemon executable is not in an explicit runtime or absolute PATH: {cmd[0]}')
     payload = json.dumps({
         "schema": _SPAWN_REQUEST_SCHEMA,
         "cmd": [executable, *cmd[1:]],
@@ -3336,7 +3365,6 @@ def _spawn_via_windows_broker(
     rather than becoming process-list data.
     """
     import subprocess
-    from shutil import which
 
     request = _write_spawn_request(
         cmd, env=env, cwd=cwd, boot_log_path=boot_log_path,
@@ -3347,7 +3375,7 @@ def _spawn_via_windows_broker(
         _SPAWN_REQUEST_ARG,
         str(request),
     ])
-    powershell = which("powershell.exe") or which("pwsh.exe")
+    powershell = find_executable("powershell.exe") or find_executable("pwsh.exe")
     if powershell is None:
         request.unlink(missing_ok=True)
         return False, None

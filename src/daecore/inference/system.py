@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import platform
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+from daecore.relay_support.startup import find_executable
 from daecore.subprocesses import no_window_kwargs
 
 
@@ -36,7 +36,7 @@ def _gpu(detail: str | None) -> str:
     if not detail:
         return 'No supported GPU detected'
     match = re.fullmatch(r'GPU \d+: (.+) \(UUID: ([^)]+)\)', detail)
-    executable = shutil.which('nvidia-smi')
+    executable = find_executable('nvidia-smi')
     if match and executable:
         name, identity = match.groups()
         try:

@@ -468,21 +468,14 @@ def main() -> None:
     _route_and_run()
 
 
-def _run_module_or_source_script(script: Path) -> None:
-    """Dispatch `python -m ...` as installed module, source paths as checkout."""
-    try:
-        _find_daecore_root(script)
-    except SystemExit:
-        main()
-        return
+def run_source_entrypoint(script: Path) -> None:
+    """Run an explicitly selected source-checkout script."""
     _bootstrap_source_checkout(script)
     _route_and_run()
 
 
-def run_source_entrypoint(script: Path) -> None:
-    """Run a thin source-checkout entry point through the shared dispatcher."""
-    _run_module_or_source_script(script)
-
-
 if __name__ == "__main__":
-    _run_module_or_source_script(Path(__file__))
+    if __package__:
+        main()
+    else:
+        run_source_entrypoint(Path(__file__))

@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import sys
 from dataclasses import dataclass
 from functools import cached_property
@@ -22,6 +21,7 @@ from urllib.parse import unquote, urlparse
 
 from daecore.agent_use.constitution import render_constitution
 from daecore.paths import relay_script_path
+from daecore.relay_support.startup import find_executable
 
 
 @dataclass(frozen=True)
@@ -200,7 +200,10 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     command = _console_script('daecore-mcp')
     if command:
         return command, []
-    return python_executable, ['-m', 'daecore.scripts.mcp_launcher']
+    from daecore.subprocesses import python_module_command
+
+    command = python_module_command('daecore.scripts.mcp_launcher', python=python_executable)
+    return command[0], command[1:]
 
 
 def _daecore_cli_command() -> str:
@@ -254,7 +257,7 @@ def _stable_daecore_console_script() -> str | None:
         script = _console_script_at(Path(seed), 'daecore')
         if script:
             return script
-    on_path = shutil.which('daecore')
+    on_path = find_executable('daecore')
     if not on_path:
         return None
     shim = Path(on_path)
@@ -310,7 +313,7 @@ def _console_script(name: str) -> str | None:
         candidate = scripts_dir / f'{name}{suffix}'
         if candidate.is_file():
             return str(candidate)
-    return shutil.which(name)
+    return find_executable(name)
 
 
 def _args_literal(args: list[str]) -> str:

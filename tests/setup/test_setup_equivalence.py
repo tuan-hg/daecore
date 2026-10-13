@@ -61,7 +61,7 @@ def _normalise(path: str, content: bytes, root: Path) -> bytes:
 
 
 def test_yes_and_interactive_yes_produce_equivalent_mutations(tmp_path, monkeypatch, relay_renderer):
-    monkeypatch.setattr(render_mod.shutil, 'which', lambda name: f'C:/bin/{name}.exe')
+    monkeypatch.setattr(render_mod, 'find_executable', lambda name: f'C:/bin/{name}.exe')
 
     def run(label: str, *, assume_yes: bool) -> tuple[int, dict[str, bytes]]:
         root = tmp_path / label

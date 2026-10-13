@@ -82,7 +82,7 @@ class RendererEmitsStablePathTests:
         """No `DAECORE_SEED_VENV` (before first managed update; dev/editable
         runs) -- the existing venv-relative behavior is unchanged."""
         monkeypatch.delenv('DAECORE_SEED_VENV', raising=False)
-        monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
+        monkeypatch.setattr(render_mod, 'find_executable', lambda _name: None)
         name = 'daecore.exe' if render_mod.sys.platform == 'win32' else 'daecore'
         fallback = Path(render_mod.sys.executable).with_name(name)
         fallback.touch()
@@ -204,14 +204,15 @@ class AtomicCopyTests:
         dest.write_bytes(b'known bytes')
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        real_touch = Path.touch
+        from daecore import work
+        create = work.open_private
 
         def fail_allocation(path, *args, **kwargs):
             if path.name.startswith('atomic-file-'):
                 raise OSError('quota exhausted')
-            return real_touch(path, *args, **kwargs)
+            return create(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, 'touch', fail_allocation)
+        monkeypatch.setattr(work, 'open_private', fail_allocation)
 
         assert atomic_copy_file(source, dest) is False
         assert dest.read_bytes() == b'known bytes'
@@ -226,15 +227,16 @@ class AtomicCopyTests:
         source.write_bytes(b'new bytes')
         dest.write_bytes(b'known bytes')
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        real_open = os.open
+        from daecore import work
+        real_open = work.open_private
         real_fdopen = os.fdopen
         real_close = os.close
         captured = {}
         closed = []
 
-        def capture_open(path, flags, *args, **kwargs):
-            fd = real_open(path, flags, *args, **kwargs)
-            if Path(path).name.startswith('atomic-file-') and flags & os.O_RDWR:
+        def capture_open(path, *args, **kwargs):
+            fd = real_open(path, *args, **kwargs)
+            if Path(path).name.startswith('atomic-file-'):
                 captured.update(fd=fd, name=path, active=True)
             return fd
 
@@ -249,7 +251,7 @@ class AtomicCopyTests:
                 captured['active'] = False
             real_close(fd)
 
-        monkeypatch.setattr(os, 'open', capture_open)
+        monkeypatch.setattr(work, 'open_private', capture_open)
         monkeypatch.setattr(os, 'fdopen', fail_fdopen)
         monkeypatch.setattr(os, 'close', _track_close)
 

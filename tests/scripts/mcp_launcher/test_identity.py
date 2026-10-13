@@ -99,16 +99,30 @@ def test_source_checkout_launcher_imports_without_installed_daecore(tmp_path):
     assert result.stdout.strip() == "loaded"
 
 
-def test_module_execution_uses_installed_main_when_no_source_root(monkeypatch, tmp_path):
-    launcher = load_launcher(monkeypatch, tmp_path)
-    calls = []
-    monkeypatch.setattr(launcher, "main", lambda: calls.append("main"))
-
-    launcher.run_source_entrypoint(
-        tmp_path / "site-packages" / "daecore" / "scripts" / "mcp_launcher.py"
-    )
-
-    assert calls == ["main"]
+def test_module_execution_cannot_discover_an_ancestor_source_checkout(tmp_path):
+    """An installed module must not authorize a nearby src/daecore tree."""
+    ancestor = tmp_path / 'ancestor'
+    (ancestor / 'src' / 'daecore').mkdir(parents=True)
+    package = ancestor / 'site-packages' / 'daecore'
+    scripts = package / 'scripts'
+    scripts.mkdir(parents=True)
+    (package / '__init__.py').write_text(f'__path__.append({str(ROOT / "src" / "daecore")!r})\n')
+    (scripts / '__init__.py').touch()
+    (scripts / 'mcp_launcher.py').write_bytes(LAUNCHER.read_bytes())
+    home = tmp_path / 'home'
+    home.mkdir()
+    (home / 'disabled').write_text('{}')
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    code = (f'import os, runpy, sys; sys.path.insert(0, {str(package.parent)!r})\n'
+            'try: runpy.run_module("daecore.scripts.mcp_launcher", run_name="__main__")\n'
+            'finally: print(os.getcwd())\n')
+    result = subprocess.run([sys.executable, '-I', '-X', 'utf8', '-c', code], cwd=workspace,
+                            env={**os.environ, 'DAECORE_HOME': str(home)},
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert 'disabled' in result.stderr
+    assert Path(result.stdout.strip()) == workspace
 
 
 def test_repo_root_entrypoint_preserves_source_checkout_config_discovery(monkeypatch):

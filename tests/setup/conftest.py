@@ -43,7 +43,7 @@ def wired(tmp_path, monkeypatch, relay_renderer):
     monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
     monkeypatch.chdir(tmp_path)
     # The relay fixture pins the base interpreter; public CLI hooks stay stable.
-    monkeypatch.setattr(render_mod.shutil, 'which', lambda name: f'C:/bin/{name}.exe')
+    monkeypatch.setattr(render_mod, 'find_executable', lambda name: f'C:/bin/{name}.exe')
     return SimpleNamespace(
         home=home,
         codex=codex,

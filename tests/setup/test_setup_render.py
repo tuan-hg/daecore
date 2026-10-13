@@ -165,7 +165,9 @@ def test_mcp_invocation_falls_back_to_the_module_launcher(monkeypatch, tmp_path)
     params = build_render_params(daecore_version='test')
 
     assert params.mcp_command == interpreter.executable
-    assert json.loads(params.mcp_json_args) == ['-m', 'daecore.scripts.mcp_launcher']
+    arguments = json.loads(params.mcp_json_args)
+    assert '-I' in arguments
+    assert 'daecore.scripts.mcp_launcher' in arguments[arguments.index('-c') + 1]
 
 
 def test_build_render_params_uses_base_pythonw_for_windows_mcp(monkeypatch, tmp_path):

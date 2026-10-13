@@ -27,12 +27,14 @@ path, so an unresolved date degrades to None (NULL column), never an exception.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import executable_path, no_window_kwargs
 from daecore.time_utils import leading_instant, utc_instant
 
 # Anchored YYYY-MM-DD. Used to take the day out of a frontmatter or marker value
@@ -124,7 +126,7 @@ def _git_probe(start: Path) -> tuple[Path, str] | None:
     """
     try:
         probe = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree", "--show-toplevel", "HEAD"],
+            [executable_path("git"), "rev-parse", "--is-inside-work-tree", "--show-toplevel", "HEAD"],
             cwd=str(start),
             capture_output=True,
             text=True,
@@ -148,17 +150,8 @@ def _tracked_paths(top: Path, head: str) -> frozenset[str] | None:
     if cached is not None and cached[0] == head:
         return cached[1]
     try:
-        listing = subprocess.run(
-            ["git", "ls-tree", "-r", "-z", "--name-only", head],
-            cwd=str(top),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_GIT_BATCH_TIMEOUT_SECONDS,
-            check=True,
-            **no_window_kwargs(),
-        )
+        listing = _inspect_git(top, head, ['ls-tree', '-r', '-z', '--name-only', head],
+                               timeout=_GIT_BATCH_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - an unread tree never vouches for a commit date
         return None
     tracked = frozenset(name for name in listing.stdout.split("\x00") if name)
@@ -181,18 +174,8 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
     if key in _REPO_DATES_CACHE:
         return _REPO_DATES_CACHE[key]
     try:
-        walk = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "log",
-             "--format=%x01%cI %P", "--name-only", head],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_GIT_BATCH_TIMEOUT_SECONDS,
-            check=True,
-            **no_window_kwargs(),
-        )
+        walk = _inspect_git(root, head, ['log', '--format=%x01%cI %P', '--name-only', head],
+                            timeout=_GIT_BATCH_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - dating is best-effort; a failed walk takes the per-file lookup
         _REPO_DATES_CACHE[key] = None
         return None
@@ -214,15 +197,8 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
 def _git_commit_date_single(source_path: str, root: Path, head: str) -> str | None:
     """Per-file `git log -1`, used when the batch walk failed or met a merge."""
     try:
-        result = subprocess.run(
-            ["git", "log", "-1", "--format=%cI", head, "--", source_path],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            timeout=_GIT_TIMEOUT_SECONDS,
-            check=True,
-            **no_window_kwargs(),
-        )
+        result = _inspect_git(root, head, ['log', '-1', '--format=%cI', head, '--', source_path],
+                              timeout=_GIT_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - dating is best-effort; any git failure reads undated
         return None
     return utc_instant(result.stdout.strip())
@@ -244,25 +220,61 @@ def _repository_start(path: Path, boundary: Path) -> Path:
     return boundary
 
 
-def _uncommitted_paths(root: Path) -> frozenset[str] | None:
-    """Tracked paths whose working copy differs from HEAD, or None when unknown.
+def _inspect_git(root: Path, head: str, arguments: list[str], *, timeout: float):
+    """Read Git objects and status without source-controlled executable settings.
 
-    Paths are relative to the repository's top level, wherever ``root`` sits
-    inside it. Content filters such as line-ending conversion are applied by
-    git itself, so a checkout with CRLF working copies still reads as clean.
+    Retain only built-in checkout conversions. The private control directory
+    disables helpers and lazy fetch for every history and working-tree read.
     """
-    try:
-        status = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--untracked-files=no"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_GIT_BATCH_TIMEOUT_SECONDS,
-            check=True,
-            **no_window_kwargs(),
+    options = dict(cwd=str(root), capture_output=True, text=True, encoding='utf-8',
+                   errors='replace', timeout=_GIT_TIMEOUT_SECONDS, **no_window_kwargs())
+    paths = subprocess.run([executable_path('git'), 'rev-parse', '--path-format=absolute', '--git-path', 'objects',
+                            '--git-path', 'index'], check=True, **options).stdout.splitlines()
+    if len(paths) != 2:
+        raise OSError('unsupported Git inspection settings')
+    settings = subprocess.run([executable_path('git'), 'config', '--null', '--get-regexp',
+                               r'^core\.(autocrlf|eol|filemode|ignorecase|symlinks)$'],
+                              check=False, **options)
+    if settings.returncode not in (0, 1):
+        raise OSError('unsupported Git inspection settings')
+    config = ['[core]', 'bare = false', 'fsmonitor = false', 'quotePath = false']
+    for item in settings.stdout.split('\0'):
+        if not item:
+            continue
+        key, value = item.split('\n', 1)
+        if key not in {'core.autocrlf', 'core.eol', 'core.filemode', 'core.ignorecase', 'core.symlinks'}:
+            raise OSError('unsupported Git inspection settings')
+        if value.lower() not in {'true', 'false', 'yes', 'no', 'on', 'off', '0', '1', 'input', 'lf', 'crlf', 'native'}:
+            raise OSError('unsupported Git inspection settings')
+        config.append(f'{key[5:]} = {value.lower()}')
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith('GIT_')}
+    environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+                       GIT_CONFIG_SYSTEM=os.devnull, GIT_INDEX_FILE=paths[1],
+                       GIT_OBJECT_DIRECTORY=paths[0], GIT_NO_LAZY_FETCH='1')
+    with tempfile.TemporaryDirectory(prefix='daecore-git-read-') as temporary:
+        control = Path(temporary)
+        (control / 'objects').mkdir()
+        (control / 'refs').mkdir()
+        (control / 'HEAD').write_text(head + '\n', encoding='ascii')
+        (control / 'config').write_text('\n'.join(config) + '\n', encoding='ascii')
+        return subprocess.run(
+            [executable_path('git'), '--no-optional-locks', f'--git-dir={control}', f'--work-tree={root}',
+             *arguments],
+            env=environment, check=True, **dict(options, timeout=timeout),
         )
+
+
+def _uncommitted_paths(root: Path) -> frozenset[str] | None:
+    """Tracked paths whose working copy differs from HEAD, or None when unknown."""
+    try:
+        probe = _git_probe(root)
+        if probe is None:
+            return None
+        top, head = probe
+        status = _inspect_git(top, head, [
+            'status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=all',
+        ], timeout=_GIT_BATCH_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - an unknown state never vouches for a commit date
         return None
     entries = status.stdout.split("\x00")

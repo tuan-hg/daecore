@@ -51,7 +51,7 @@ def test_refresh_resolver_probe_uses_windowless_policy(tmp_path, monkeypatch):
         assert kwargs['creationflags'] == subprocess.CREATE_NO_WINDOW
         # Exercise the resolver entrypoint in-process; both process boundaries
         # are intercepted, so a baseline regression cannot open a window.
-        refresh_snapshot.main(command[3:])
+        refresh_snapshot.main(command[command.index('--request'):])
 
     monkeypatch.setattr(_winapi, 'CreateProcess', start)
     monkeypatch.setattr(subprocess, 'run', resolve)

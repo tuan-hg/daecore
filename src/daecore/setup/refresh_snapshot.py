@@ -5,7 +5,6 @@ import argparse
 import hashlib
 import json
 import os
-import sys
 import weakref
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -13,7 +12,7 @@ from typing import Any
 
 from daecore._atomic_file import atomic_write_bytes
 from daecore.paths import home
-from daecore.subprocesses import run_captured
+from daecore.subprocesses import python_module_command, run_captured
 from daecore.work import WorkArea
 
 # Root exclusions are explicit approved inputs, never an absent source plan.
@@ -439,15 +438,13 @@ def _resolve_in_work(root, registry, workspace_ids, embedder_model, authority_te
         json.dumps(request, sort_keys=True).encode('utf-8'),
     ):
         raise OSError('could not stage approved refresh request')
-    command = [
-        sys.executable,
-        '-m',
+    command = python_module_command(
         'daecore.setup.refresh_snapshot',
         '--request',
         str(request_path),
         '--output',
         str(root),
-    ]
+    )
     completed = run_captured(
         command,
         cwd=Path.cwd(),

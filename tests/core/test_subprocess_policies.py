@@ -37,7 +37,7 @@ def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch
               'time.sleep(60)\n')
     if cleanup_fault != 'none':
         def fail_cleanup(command, **kwargs):
-            assert command[0] == 'taskkill'
+            assert command[0] == subprocesses.executable_path('taskkill')
             if cleanup_fault == 'missing':
                 raise OSError('taskkill is unavailable')
             if cleanup_fault == 'timeout':

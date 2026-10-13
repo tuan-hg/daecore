@@ -124,7 +124,7 @@ def test_wmi_command_exposes_only_the_private_request_path(
 ):
     relay = load_relay("daecore_mcp_relay_wmi_request")
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    monkeypatch.setattr("shutil.which", lambda name, **_k: "powershell.exe" if name == 'powershell.exe' else None)
+    monkeypatch.setattr(relay, "find_executable", lambda name, **_k: str(tmp_path / "powershell.exe") if name == 'powershell.exe' else str(tmp_path / name))
     observed: dict = {}
 
     def fake_run(args, **kwargs):
@@ -169,7 +169,7 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     boot_log = tmp_path / "daemon-boot.log"
     request = relay._write_spawn_request(
-        ["daemon", "serve", "--port", "7424"],
+        [sys.executable, "serve", "--port", "7424"],
         env={"DAECORE_HOME": str(tmp_path), "TOKEN": "private"},
         cwd=str(tmp_path),
         boot_log_path=str(boot_log),
@@ -190,7 +190,7 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
         relay._spawn_result_path(request).read_text(encoding="utf-8")
     )
     assert result == {"schema": 2, "accepted": True, "pid": 17}
-    assert captured["cmd"] == [os.path.abspath('daemon'), "serve", "--port", "7424"]
+    assert captured["cmd"] == [sys.executable, "serve", "--port", "7424"]
     assert captured["kwargs"]["env"] == {
         "DAECORE_HOME": str(tmp_path), "TOKEN": "private",
     }
@@ -207,7 +207,7 @@ def test_wmi_broker_returns_a_monitor_for_the_spawned_child(
 ):
     relay = load_relay("daecore_mcp_relay_broker_monitor")
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    monkeypatch.setattr("shutil.which", lambda name, **_k: "powershell.exe" if name == 'powershell.exe' else None)
+    monkeypatch.setattr(relay, "find_executable", lambda name, **_k: str(tmp_path / "powershell.exe") if name == 'powershell.exe' else str(tmp_path / name))
     monkeypatch.setattr(
         relay,
         "_WindowsPidProcess",
@@ -237,7 +237,7 @@ def test_wmi_broker_keeps_no_monitor_for_a_pid_beyond_the_platform_range(
     """The typed Windows PID argument wraps, so the monitor would watch another process."""
     relay = load_relay("daecore_mcp_relay_broker_wide_pid")
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    monkeypatch.setattr("shutil.which", lambda name, **_k: "powershell.exe" if name == 'powershell.exe' else None)
+    monkeypatch.setattr(relay, "find_executable", lambda name, **_k: str(tmp_path / "powershell.exe") if name == 'powershell.exe' else str(tmp_path / name))
 
     def fake_run(*_args, **_kwargs):
         request = next((tmp_path / "relay").glob(".daemon-spawn-*.json"))
@@ -270,7 +270,7 @@ def test_broker_refuses_invalid_reservation_requests(monkeypatch, tmp_path, inva
     home = tmp_path / 'home'
     monkeypatch.setenv('DAECORE_HOME', str(home))
     request = relay._write_spawn_request(
-        ['daemon', 'serve'], env={}, cwd=None, boot_log_path=None,
+        [sys.executable, 'serve'], env={}, cwd=None, boot_log_path=None,
     )
     payload = json.loads(request.read_text(encoding='utf-8'))
     if invalid == 'legacy-schema':
@@ -307,7 +307,7 @@ def test_broker_uses_requesters_control_namespace(monkeypatch, tmp_path, reserva
     attempt = relay.DaemonSpawnAttempt(env)
     attempt.reserve()
     request = relay._write_spawn_request(
-        ['daemon', 'serve'], env=env, cwd=str(home),
+        [sys.executable, 'serve'], env=env, cwd=str(home),
         boot_log_path=str(home / 'daemon-boot.log'),
     )
     launches = []
@@ -425,7 +425,7 @@ def test_broker_preserves_relative_path_overrides(monkeypatch, tmp_path, cwd, la
         executable = os.path.relpath(python, caller)
     elif launcher == 'path':
         executable = Path(python).name
-        env['PATH'] = os.path.relpath(Path(python).parent, caller)
+        env['PATH'] = str(Path(python).parent)
     command = [
         executable, '-I', '-c',
         'import json, os, sys; from pathlib import Path; '

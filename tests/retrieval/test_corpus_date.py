@@ -17,9 +17,65 @@ import pytest
 from daecore.retrieval import corpus_date as cd
 
 
+@pytest.mark.parametrize('mechanism', ['fsmonitor', 'filter'])
+def test_source_git_configuration_cannot_execute_during_dating(tmp_path, mechanism):
+    import os
+
+    _git(tmp_path, 'init', '-q')
+    source = tmp_path / 'notes.md'
+    source.write_bytes(b'undated content\n')
+    (tmp_path / '.gitattributes').write_text('*.md filter=source-helper\n')
+    _git(tmp_path, 'add', '.')
+    _git(tmp_path, 'commit', '-q', '-m', 'initial', date='2026-10-01T00:00:00+00:00')
+    marker = tmp_path / 'helper-ran'
+    hook = tmp_path / 'helper.sh'
+    hook.write_text(f'#!/bin/sh\nprintf executed > "{marker.as_posix()}"\ncat\n')
+    hook.chmod(0o700)
+    setting = 'core.fsmonitor' if mechanism == 'fsmonitor' else 'filter.source-helper.clean'
+    _git(tmp_path, 'config', setting, hook.as_posix())
+    source.write_bytes(b'undated content\n')
+    os.utime(source, (source.stat().st_atime, source.stat().st_mtime + 2))
+    result = _date('notes.md', '', {}, repo_root=tmp_path)
+    assert not marker.exists(), 'corpus dating executed repository-supplied code'
+    assert result == '2026-10-01T00:00:00Z'
+
+
 def _date(*args, **kwargs):
     """The resolved date alone; the basis has its own tests."""
     return cd.resolve_corpus_date(*args, **kwargs)[0]
+
+
+@pytest.mark.parametrize('fallback', [False, True])
+def test_signature_configuration_cannot_execute_in_either_history_reader(tmp_path, monkeypatch, fallback):
+    _git(tmp_path, 'init', '-q')
+    (tmp_path / 'note.md').write_text('Undated content.\n', encoding='utf-8')
+    _git(tmp_path, 'add', 'note.md')
+    _git(tmp_path, 'commit', '-q', '-m', 'initial', date='2026-10-01T00:00:00+00:00')
+    raw = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD'], cwd=tmp_path)
+    raw = raw.replace(b'\n\n', b'\ngpgsig -----BEGIN PGP SIGNATURE-----\n fixture\n -----END PGP SIGNATURE-----\n\n', 1)
+    signed = subprocess.check_output(['git', 'hash-object', '-t', 'commit', '-w', '--stdin'],
+                                      cwd=tmp_path, input=raw).decode().strip()
+    _git(tmp_path, 'update-ref', 'HEAD', signed)
+    marker = tmp_path / 'helper-ran'
+    helper = tmp_path / 'verify.sh'
+    helper.write_text(f'#!/bin/sh\nprintf executed > "{marker.as_posix()}"\nexit 1\n')
+    helper.chmod(0o700)
+    _git(tmp_path, 'config', 'log.showSignature', 'true')
+    _git(tmp_path, 'config', 'gpg.program', helper.as_posix())
+    run = subprocess.run
+    history_calls = []
+
+    def inspect(command, **kwargs):
+        if 'log' in command:
+            history_calls.append(command)
+            if fallback and '--name-only' in command:
+                raise subprocess.TimeoutExpired(command, 30)
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(cd.subprocess, 'run', inspect)
+    assert _date('note.md', '', {}, repo_root=tmp_path) == '2026-10-01T00:00:00Z'
+    assert len(history_calls) == (2 if fallback else 1)
+    assert not marker.exists()
 
 
 @pytest.fixture(autouse=True)
@@ -44,6 +100,10 @@ def _fake_git(walk_stdout: str, tracked=None):
         tracked = [line for line in walk_stdout.splitlines() if line and not line.startswith("\x01")]
 
     def fake_run(cmd, **kwargs):
+        if '--git-path' in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{kwargs['cwd']}/.git/objects\n{kwargs['cwd']}/.git/index\n", stderr='')
+        if 'config' in cmd:
+            return subprocess.CompletedProcess(cmd, 1, stdout='', stderr='')
         if "rev-parse" in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout=f"true\n{kwargs['cwd']}\nabc123\n", stderr="")
         if "status" in cmd:
