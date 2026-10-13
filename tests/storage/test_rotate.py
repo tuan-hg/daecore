@@ -21,6 +21,33 @@ from daecore.observability.rotate import (  # noqa: E402
 )
 
 
+@pytest.mark.parametrize('entry', ['live', 'lock', 'roll'])
+def test_telemetry_refuses_preplaced_hardlinks(tmp_path, entry):
+    log = tmp_path / 'events.jsonl'
+    protected = tmp_path / 'private'
+    protected.write_bytes(b'protected original')
+    chosen = {'live': log, 'lock': tmp_path / '.events.jsonl.lock', 'roll': log.with_suffix('.jsonl.1')}[entry]
+    chosen.hardlink_to(protected)
+    if entry == 'roll':
+        log.write_text('full\n', encoding='utf-8')
+    with pytest.raises(OSError):
+        append_with_rotation(log, 'new\n', max_bytes=1, max_rolls=1)
+    assert protected.read_bytes() == b'protected original'
+
+
+def test_telemetry_refuses_a_redirected_parent(tmp_path):
+    from tests.core.test_rooted_file_read import _alias
+
+    directory = tmp_path / 'private'
+    directory.mkdir()
+    protected = directory / 'events.jsonl'
+    protected.write_bytes(b'protected original')
+    _alias(tmp_path / 'logs', directory)
+    with pytest.raises(OSError):
+        append_with_rotation(tmp_path / 'logs' / protected.name, 'new\n')
+    assert protected.read_bytes() == b'protected original'
+
+
 class RotateOnSizeTests:
     def test_rotate_on_size_creates_roll_file(self, tmp_path):
         log = tmp_path / 'events.jsonl'

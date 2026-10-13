@@ -168,9 +168,15 @@ def archive_dir(base_path: Path) -> Path:
 def archive_segment_paths(base_path: Path) -> tuple[Path, ...]:
     """Existing content-addressed archive segments in deterministic order."""
     root = archive_dir(base_path)
-    if not root.is_dir():
+    from daecore.private_files import control_directory
+
+    try:
+        with control_directory(root, trusted=True):
+            return tuple(sorted(root.glob('*' + ARCHIVE_SEGMENT_SUFFIX)))
+    except FileNotFoundError:
         return ()
-    return tuple(sorted(root.glob('*' + ARCHIVE_SEGMENT_SUFFIX)))
+    except OSError as exc:
+        raise TelemetrySealError(f'archive directory is not trusted: {root}') from exc
 
 
 def _read_sealed_segment(
@@ -179,11 +185,18 @@ def _read_sealed_segment(
     collect_lines: bool = True,
 ) -> tuple[str, list[str]]:
     """Return the exact-byte digest and non-empty sealed lines for ``path``."""
+    from daecore.private_files import control_descriptor
+
     digest = hashlib.sha256()
     lines: list[str] = []
     try:
-        with Path(path).open('rb') as handle:
-            for line_number, raw in enumerate(handle, start=1):
+        with control_descriptor(Path(path)) as fd, os.fdopen(fd, 'rb', closefd=False) as handle:
+            before = os.fstat(fd)
+            remaining = before.st_size
+            for line_number, raw in enumerate(iter(lambda: handle.readline(before.st_size + 1), b''), start=1):
+                remaining -= len(raw)
+                if remaining < 0:
+                    raise TelemetrySealError('archive source grew during reading')
                 digest.update(raw)
                 body = raw.rstrip(b'\r\n')
                 if not body.strip():
@@ -217,6 +230,9 @@ def _read_sealed_segment(
                     )
                 if collect_lines:
                     lines.append(line)
+            after = os.fstat(fd)
+            if remaining or (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+                raise TelemetrySealError('archive source changed during reading')
     except TelemetrySealError:
         raise
     except OSError as exc:
@@ -238,26 +254,29 @@ def archive_sealed_segment(
     Successful publication consumes the source; any publication failure
     leaves it in place for the rotation layer to retry later.
     """
-    segment = Path(segment)
-    digest, _lines = _read_sealed_segment(segment, collect_lines=False)
-    target_dir = archive_dir(base_path)
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / f'{digest}{ARCHIVE_SEGMENT_SUFFIX}'
-    if segment == target:
-        return target
-    if target.exists():
-        existing_digest, _existing_lines = _read_sealed_segment(
-            target,
-            collect_lines=False,
-        )
-        if existing_digest != digest:
-            raise TelemetrySealError(
-                f'archive segment content hash differs from its name: {target.name}'
-            )
-        segment.unlink()
-        return target
-    os.replace(segment, target)
-    return target
+    from daecore.private_files import control_directory
+
+    segment = Path(segment).absolute()
+    target_dir = archive_dir(base_path).absolute()
+    with control_directory(segment.parent, trusted=True) as source_parent:
+        digest, _lines = _read_sealed_segment(segment, collect_lines=False)
+        with control_directory(target_dir, create=True, trusted=True) as target_parent:
+            target = target_dir / f'{digest}{ARCHIVE_SEGMENT_SUFFIX}'
+            if segment == target:
+                return target
+            if target.exists():
+                existing_digest, _existing_lines = _read_sealed_segment(target, collect_lines=False)
+                if existing_digest != digest:
+                    raise TelemetrySealError(
+                        f'archive segment content hash differs from its name: {target.name}'
+                    )
+                os.unlink(segment if os.name == 'nt' else segment.name, dir_fd=source_parent)
+                return target
+            if os.name == 'nt':
+                os.replace(segment, target)
+            else:
+                os.replace(segment.name, target.name, src_dir_fd=source_parent, dst_dir_fd=target_parent)
+            return target
 
 
 def read_archive_segment_lines(path: Path) -> list[str]:

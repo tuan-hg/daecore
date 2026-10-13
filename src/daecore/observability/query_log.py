@@ -395,10 +395,8 @@ def read_entries(
                             archive_segment=segment,
                             line_number=line_number,
                         )
-                    for segment in rotated_log_paths(path):
-                        with segment.open('r', encoding='utf-8') as handle:
-                            for line in handle:
-                                _consume(line)
+                    for _segment, _line_number, line in read_rotated_lines(path):
+                        _consume(line)
             except TelemetrySealError:
                 raise
             except (OSError, UnicodeError) as exc:

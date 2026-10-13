@@ -16,10 +16,12 @@ its rolls.
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
 from daecore import path_lock
+from daecore.private_files import control_descriptor, control_directory
 from daecore.relay_support.diagnostics import stderr_note
 
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
@@ -77,27 +79,28 @@ def _append_with_rotation_locked(
     if max_rolls < 0:
         raise ValueError('max_rolls must not be negative')
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-
+    path = path.absolute()
     encoded = line.encode('utf-8', errors='replace')
-
-    try:
-        current_size = path.stat().st_size
-    except FileNotFoundError:
-        current_size = 0
-
-    if current_size + len(encoded) > max_bytes:
+    with control_directory(path.parent, create=True) as parent:
+        with control_descriptor(path, create=True, writable=True) as fd:
+            if os.fstat(fd).st_size + len(encoded) <= max_bytes:
+                _append(fd, encoded)
+                return
         try:
-            _rotate(path, max_rolls, on_evict=on_evict)
+            _rotate(path, max_rolls, on_evict=on_evict, parent=parent)
         except _EvictionFailed as exc:
             stderr_note(
                 f'daecore rotate: kept {path.name} unrotated '
                 f'(archival failed: {exc.__cause__})',
                 bounded=True,
             )
+        with control_descriptor(path, create=True, writable=True) as fd:
+            _append(fd, encoded)
 
-    with path.open('a', encoding='utf-8') as fh:
-        fh.write(line)
+
+def _append(fd: int, encoded: bytes) -> None:
+    with os.fdopen(fd, 'ab', closefd=False) as stream:
+        stream.write(encoded)
 
 
 class _EvictionFailed(RuntimeError):
@@ -109,8 +112,27 @@ def _rotate(
     max_rolls: int,
     *,
     on_evict: Callable[[Path], None] | None = None,
+    parent: int | None = None,
 ) -> None:
     """Perform the FIFO rename sequence for `path`."""
+    def name(candidate):
+        return candidate if os.name == 'nt' else candidate.name
+
+    def remove(candidate):
+        os.unlink(name(candidate), dir_fd=parent)
+
+    def rename(source, destination):
+        os.rename(name(source), name(destination), src_dir_fd=parent, dst_dir_fd=parent)
+
+    # Refuse aliases before any callback can read a roll or rotation removes it.
+    for candidate in (path, *(path.with_suffix(path.suffix + f'.{n}') for n in range(1, max_rolls + 1))):
+        try:
+            info = os.stat(name(candidate), dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, 'st_file_attributes', 0) & 0x400):
+            raise OSError(f'log generation is linked or not a regular file: {candidate}')
     if max_rolls == 0:
         if on_evict is not None and path.exists():
             try:
@@ -118,7 +140,7 @@ def _rotate(
             except Exception as exc:  # noqa: BLE001 - archival owns its errors
                 raise _EvictionFailed('live file archival failed') from exc
         try:
-            path.unlink()
+            remove(path)
         except FileNotFoundError:
             pass
         return
@@ -130,7 +152,7 @@ def _rotate(
         except Exception as exc:  # noqa: BLE001 - archival owns its errors
             raise _EvictionFailed('oldest roll archival failed') from exc
     try:
-        oldest.unlink()
+        remove(oldest)
     except FileNotFoundError:
         pass
 
@@ -138,12 +160,12 @@ def _rotate(
         src = path.with_suffix(path.suffix + f'.{n}')
         dst = path.with_suffix(path.suffix + f'.{n + 1}')
         try:
-            os.rename(src, dst)
+            rename(src, dst)
         except FileNotFoundError:
             pass
 
     try:
-        os.rename(path, path.with_suffix(path.suffix + '.1'))
+        rename(path, path.with_suffix(path.suffix + '.1'))
     except FileNotFoundError:
         pass
 
@@ -193,7 +215,9 @@ def read_rotated_lines(
     with path_lock.serialized_path(path):
         rows: list[tuple[Path, int, str]] = []
         for segment in rotated_log_paths(path, max_rolls=max_rolls):
-            with segment.open('r', encoding='utf-8', errors=errors) as handle:
+            with control_descriptor(segment) as fd, os.fdopen(
+                fd, 'r', encoding='utf-8', errors=errors, closefd=False,
+            ) as handle:
                 rows.extend(
                     (segment, line_number, raw.rstrip('\r\n'))
                     for line_number, raw in enumerate(handle, start=1)

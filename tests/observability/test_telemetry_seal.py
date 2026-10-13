@@ -249,7 +249,7 @@ def test_archive_publish_failure_keeps_the_source_for_retry(
         encoding='utf-8',
     )
 
-    def _sharing_violation(_source, _target) -> None:
+    def _sharing_violation(_source, _target, **_kwargs) -> None:
         raise PermissionError('sharing violation')
 
     monkeypatch.setattr(telemetry_seal.os, 'replace', _sharing_violation)
