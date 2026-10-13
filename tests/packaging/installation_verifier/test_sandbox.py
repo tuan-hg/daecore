@@ -245,6 +245,32 @@ def test_partial_sandbox_creation_is_reclaimed(tmp_path, monkeypatch) -> None:
     assert [path.name for path in base.iterdir()] == [sandbox.BASE_SENTINEL_NAME]
 
 
+def test_a_root_another_run_claims_first_is_never_reclaimed(tmp_path, monkeypatch) -> None:
+    """Two runs can see one name free; the run that loses the race takes another, never the winner's root."""
+    base = tmp_path / 'dt'
+    monkeypatch.setattr(sandbox, 'SANDBOX_BASE', base)
+    original = Path.mkdir
+    claimed = []
+
+    def another_run_claims_it(path, *args, **kwargs):
+        if not claimed and len(path.name) == sandbox.RUN_DIRECTORY_DIGITS and path.parent.name == base.name:
+            original(path)
+            (path / 'winner.txt').write_text('another run', encoding='utf-8')
+            claimed.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'mkdir', another_run_claims_it)
+    made = sandbox.create()
+    try:
+        assert claimed and made.root != claimed[0]
+        assert (claimed[0] / 'winner.txt').read_text(encoding='utf-8') == 'another run'
+    finally:
+        try:
+            sandbox.remove(made)
+        except sandbox.SandboxError:
+            pass
+
+
 def test_sandbox_refuses_a_foreign_existing_runs_root(tmp_path, monkeypatch) -> None:
     base = tmp_path / 'foreign-runs'
     base.mkdir()
@@ -286,6 +312,25 @@ def test_runs_root_sentinel_cannot_override_a_foreign_owner(
 
     with pytest.raises(sandbox.SandboxError, match='not owned by the current user'):
         sandbox._validate_existing_base(base.resolve(strict=False), current_sid)
+
+
+def test_a_root_another_account_created_is_refused_by_name(tmp_path) -> None:
+    """One account owns the fixed sandbox root; another account is told so."""
+    base = tmp_path / 'other-account'
+    base.mkdir()
+    (base / sandbox.BASE_SENTINEL_NAME).write_text(
+        json.dumps({
+            'schema': sandbox.BASE_SENTINEL_SCHEMA,
+            'canonical_path': str(base.resolve(strict=False)),
+            'created_by_pid': os.getpid(),
+            'created_at_unix': 1_800_000_000.0,
+            'user_sid': 'S-1-5-21-9-8-7-1002',
+        }),
+        encoding='utf-8',
+    )
+
+    with pytest.raises(sandbox.SandboxError, match='belongs to another account'):
+        sandbox._validate_existing_base(base.resolve(strict=False), 'S-1-5-21-1-2-3-1001')
 
 
 def test_runs_root_refuses_a_weakened_acl(tmp_path, monkeypatch) -> None:

@@ -226,8 +226,9 @@ store, port, host file, and model-serving path remains per-run. Teardown happens
 before the receipt seals so its result contributes to the verdict. Neither
 profile reads or mutates the operator's Daecore installation.
 
-On Windows the disposable product roots use a short `C:\dv<user-hash>` base so
-runtime overlays stay below legacy path limits. The verifier removes inherited
+On Windows the disposable product roots live under `C:\daecore-sandbox`, a short
+base that keeps runtime overlays below legacy path limits. One Windows account owns
+it; a run from another account is refused. The verifier removes inherited
 access and grants that base only to the current user, SYSTEM, and Administrators
 before writing its sentinel or any run data. Persistent tooling remains under
 the user's LocalAppData state directory.

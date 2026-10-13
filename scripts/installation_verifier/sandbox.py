@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import contextlib
 import csv
-import hashlib
 import json
 import os
 import platform
@@ -51,6 +50,8 @@ BASE_SENTINEL_NAME = '.daecore-verifier-runs.json'
 BASE_SENTINEL_SCHEMA = 'daecore.installation-verifier-runs.v1'
 RUN_LOCK_NAME = '.daecore-verifier-run.lock'
 ORPHAN_REAP_AGE_SEC = 60 * 60
+# Hex digits naming a run folder; four keep the deepest runtime path within MAX_PATH.
+RUN_DIRECTORY_DIGITS = 4
 _RUN_LOCKS: dict[str, IO[bytes]] = {}
 
 
@@ -76,16 +77,16 @@ VERIFIER_STATE_ROOT = _default_state_root()
 
 
 def _default_run_base() -> Path:
-    """Short per-user product root; tooling stays under LocalAppData/XDG."""
+    """Short product root; tooling stays under LocalAppData/XDG.
+
+    On Windows the root sits on the system drive so sandboxed runtimes stay
+    within the legacy path limit. One account owns it; another account's run
+    is refused rather than given a root of its own.
+    """
     if os.name != 'nt':
         return VERIFIER_STATE_ROOT / 'runs'
-    identity = '\\'.join((
-        os.environ.get('USERDOMAIN', ''),
-        os.environ.get('USERNAME', ''),
-    )).casefold()
-    suffix = hashlib.sha256(identity.encode('utf-8')).hexdigest()[:8]
     drive = os.environ.get('SystemDrive', 'C:')
-    return Path(f'{drive}\\dv{suffix}')
+    return Path(f'{drive}\\daecore-sandbox')
 
 
 SANDBOX_BASE = _default_run_base()
@@ -434,20 +435,27 @@ def _restrict_windows_base(base: Path, user_sid: str) -> None:
 def _validate_existing_base(base: Path, user_sid: str | None) -> Path:
     """Read-only ownership proof for an already-created run parent."""
     sentinel = base / BASE_SENTINEL_NAME
-    if not base.is_dir() or not sentinel.is_file():
+    try:
+        present = base.is_dir() and sentinel.is_file()
+    except PermissionError as exc:
+        raise SandboxError(f'verifier sandbox root belongs to another account: {base}') from exc
+    if not present:
         raise SandboxError(
             f'refusing an existing verifier runs root without its sentinel: {base}'
         )
     try:
         payload = json.loads(sentinel.read_text(encoding='utf-8'))
+    except PermissionError as exc:
+        raise SandboxError(f'verifier sandbox root belongs to another account: {base}') from exc
     except (OSError, ValueError) as exc:
         raise SandboxError(f'verifier runs sentinel is unreadable: {base}') from exc
     if (
         payload.get('schema') != BASE_SENTINEL_SCHEMA
         or Path(str(payload.get('canonical_path', ''))) != base
-        or payload.get('user_sid') != user_sid
     ):
         raise SandboxError(f'verifier runs sentinel does not own {base}')
+    if payload.get('user_sid') != user_sid:
+        raise SandboxError(f'verifier sandbox root belongs to another account: {base}')
     if user_sid is not None:
         security = _windows_path_security(base)
         if security.get('owner_sid') != user_sid:
@@ -596,7 +604,7 @@ def _reap_abandoned(
     current = time.time() if now is None else now
     removed = []
     for root in sorted(base.iterdir()):
-        if not root.is_dir() or len(root.name) != 8:
+        if not root.is_dir() or len(root.name) != RUN_DIRECTORY_DIGITS:
             continue
         try:
             int(root.name, 16)
@@ -636,12 +644,20 @@ def create(*, retained: bool = False) -> Sandbox:
     """Create one sentinel-marked run root and its owned subtrees."""
     base = _ensure_base()
     _reap_abandoned(base)
+    port = _free_port()
     for _attempt in range(16):
         run_id = uuid.uuid4().hex[:12]
-        directory_id = run_id[:8]
+        directory_id = run_id[:RUN_DIRECTORY_DIGITS]
         root = base / directory_id
-        if not root.exists():
-            break
+        try:
+            # Creating the name is the claim: another run can take a name this
+            # one saw free, and only a root this call created is ever reclaimed.
+            root.mkdir()
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            raise SandboxError(f'could not create sandbox: {exc}') from exc
+        break
     else:
         raise SandboxError('could not allocate a unique sandbox root')
 
@@ -663,7 +679,7 @@ def create(*, retained: bool = False) -> Sandbox:
         workspace=root / 'ws',
         profile=root / 'profile',
         temp=root / 'tmp',
-        port=_free_port(),
+        port=port,
     )
     owned_paths = [
         sandbox.home,
@@ -677,7 +693,6 @@ def create(*, retained: bool = False) -> Sandbox:
     ]
     owned_paths.append(sandbox.models_home)
     try:
-        root.mkdir(parents=True, exist_ok=False)
         _lock_run(root, run_id)
         (root / SENTINEL_NAME).write_text(
             json.dumps(
