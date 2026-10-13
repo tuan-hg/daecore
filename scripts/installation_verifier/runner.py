@@ -244,6 +244,7 @@ class Runner:
         crash_at: str | None = None,
         accept: tuple[int, ...] = (0,),
         environment: dict[str, str] | None = None,
+        pin_dependencies: bool = True,
     ) -> Outcome:
         """Run one child to completion, converting a hang into an outcome.
 
@@ -257,7 +258,7 @@ class Runner:
             self.box,
             allow_weak_encryption=self.allow_weak_encryption,
         )
-        if self._dependency_constraint is not None:
+        if pin_dependencies and self._dependency_constraint is not None:
             # File URLs preserve paths containing spaces in both installers.
             constraint = self._dependency_constraint.as_uri()
             env.update(PIP_CONSTRAINT=constraint, UV_CONSTRAINT=constraint)
@@ -311,6 +312,7 @@ class Runner:
         timeout: float = 900.0,
         crash_at: str | None = None,
         accept: tuple[int, ...] = (0,),
+        pin_dependencies: bool = True,
     ) -> Outcome:
         """Run one installed console command in the sandbox."""
         return self._launch(
@@ -319,6 +321,7 @@ class Runner:
             cwd=self.box.workspace,
             crash_at=crash_at,
             accept=accept,
+            pin_dependencies=pin_dependencies,
         )
 
     def probe_python(

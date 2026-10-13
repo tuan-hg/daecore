@@ -103,15 +103,8 @@ def poll_until(
     return outcome, {"attempts": attempts, "waited_ms": waited_ms}
 
 
-def published_index_chunks(
-    outcome: runner.Outcome, *, legacy_stats: bool = False, predecessor: bool = False,
-) -> int | None:
-    """Verify current status, or the pre-rename predecessor's reports schema.
-
-    Legacy stats is used only while seeding an explicitly selected predecessor
-    whose help advertises absorb. A predecessor using status may still emit
-    schema 9; candidate verification requires the current schema 10.
-    """
+def published_index_chunks(outcome: runner.Outcome) -> int | None:
+    """Verify the served index count that `status --json` (schema 10) reports."""
     if not outcome.ok:
         return None
     try:
@@ -120,23 +113,17 @@ def published_index_chunks(
         return None
     if not isinstance(payload, dict):
         return None
-    if legacy_stats:
-        totals = payload.get('totals')
-        chunks = totals.get('chunks') if isinstance(totals, dict) else None
-        versions = (1,)
-    else:
-        inventory = payload.get('inventory')
-        corpus = inventory.get('corpus') if isinstance(inventory, dict) else None
-        if not isinstance(corpus, dict) or corpus.get('state') != 'available' or corpus.get('error') is not None:
-            return None
-        data = corpus.get('data')
-        if not isinstance(data, dict) or type(data.get('generation')) is not int or data['generation'] <= 0:
-            return None
-        chunks = data.get('chunks')
-        versions = (9, 10) if predecessor else (10,)
+    inventory = payload.get('inventory')
+    corpus = inventory.get('corpus') if isinstance(inventory, dict) else None
+    if not isinstance(corpus, dict) or corpus.get('state') != 'available' or corpus.get('error') is not None:
+        return None
+    data = corpus.get('data')
+    if not isinstance(data, dict) or type(data.get('generation')) is not int or data['generation'] <= 0:
+        return None
+    chunks = data.get('chunks')
     if (
         type(payload.get("schema_version")) is int
-        and payload["schema_version"] in versions
+        and payload["schema_version"] == 10
         and payload.get("ok") is True
         and type(chunks) is int
         and chunks > 0
@@ -832,38 +819,24 @@ def _seed_update_baseline(
     drive: runner.Runner, *, token: str, baseline_manifest: Path,
     accelerator: str = 'cpu',
 ) -> Path | None:
-    """Create the supported pre-unified-setup predecessor with durable state.
+    """Create the supported predecessor with durable state.
 
     Returns the predecessor's managed runtime interpreter, or ``None`` when
-    the predecessor could not be established.
-    Its retired install/profile spelling is required only by the sealed
-    predecessor artifact. Remove it when the minimum update baseline moves
-    to the unified setup release; candidate scenarios use current commands.
+    the predecessor could not be established. Its setup takes an accelerator
+    or hosts in one call, not both, so the CPU profile is set first, as the
+    release lifecycle does.
     """
-    # The predecessor is a separate artifact, not the candidate's parser.
-    # Read its public vocabulary before invoking a renamed command or schema.
-    help_result = drive.run('--help')
-    intake_names = set(re.findall(r'^\s*(add|absorb)\s', help_result.stdout, flags=re.MULTILINE))
-    if not help_result.ok or len(intake_names) != 1:
-        drive.retain_for_diagnosis(help_result)
-        drive.record('baseline_cli', status=STATUS_FAILED,
-                     detail='the predecessor did not disclose a supported workspace command')
-        return None
-    intake_command = intake_names.pop()
-    legacy_stats = intake_command == 'absorb'
     runner.workspace_seed(drive.box.workspace)
+    # The pipx install already took the pinned dependency bytes. Setup rebuilds
+    # the installed wheels and reinstalls them by path, checking every file
+    # against the installed one, so the pin adds nothing here and would name a
+    # second file for the same package, which the installer refuses.
+    profiled = drive.run('setup', '--accelerator', 'cpu', timeout=2400, pin_dependencies=False)
+    drive.step('baseline_cpu_profile', profiled, proof='the predecessor prepared and verified its CPU runtime')
+    if not profiled.ok:
+        return None
     installed = drive.run(
-        "install",
-        '--accelerator', 'cpu',
-        "--yes",
-        "--host",
-        "codex",
-        "--skip",
-        intake_command,
-        "--skip",
-        "refresh",
-        "--skip",
-        "doctor",
+        'setup', '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor',
         timeout=2400,
         accept=(0, 4),
     )
@@ -872,7 +845,7 @@ def _seed_update_baseline(
         name="baseline_host_setup",
         installed=installed,
         proof=(
-            "baseline install converged models and the isolated Codex host"
+            "baseline setup converged models and the isolated Codex host"
         ),
     )
     if not host_ready:
@@ -882,7 +855,7 @@ def _seed_update_baseline(
     # and an update's rollback restores that selection. A locally installed
     # wheel is only the pipx seed, and it cannot rebuild a provider overlay
     # without source, so the predecessor updates itself from the same
-    # release's sealed archive before any state exists.
+    # release's sealed archive before its workspace is added.
     expected_payload = _manifest_payload_identity(baseline_manifest)
     try:
         source = equivalence.freeze_source_archive(
@@ -931,7 +904,7 @@ def _seed_update_baseline(
         return None
 
     absorbed = drive.run(
-        intake_command,
+        'add',
         str(drive.box.workspace),
         "--yes",
         timeout=2400,
@@ -952,7 +925,7 @@ def _seed_update_baseline(
             else "the predecessor did not accept workspace intake"
         ),
         data={
-            **absorbed.receipt_evidence(operation=intake_command),
+            **absorbed.receipt_evidence(operation='add'),
             "repair_required": repair_required,
         },
         duration_ms=absorbed.duration_ms,
@@ -980,9 +953,8 @@ def _seed_update_baseline(
         repaired = drive.run("refresh", timeout=2400)
         if not repaired.ok:
             drive.retain_for_diagnosis(repaired)
-    stats_command = ('reports', 'stats') if legacy_stats else ('status',)
-    stats = drive.run(*stats_command, '--json', timeout=120)
-    chunk_count = published_index_chunks(stats, legacy_stats=legacy_stats, predecessor=True)
+    stats = drive.run('status', '--json', timeout=120)
+    chunk_count = published_index_chunks(stats)
     index_ready = chunk_count is not None and (
         repaired is None or repaired.ok
     )
@@ -999,7 +971,7 @@ def _seed_update_baseline(
             else "the predecessor did not publish a readable served index"
         ),
         data={
-            **stats.receipt_evidence(operation='_'.join(stats_command)),
+            **stats.receipt_evidence(operation='status'),
             "published_chunks": chunk_count,
             "maintenance_refresh": (
                 repaired.receipt_evidence(operation="refresh")

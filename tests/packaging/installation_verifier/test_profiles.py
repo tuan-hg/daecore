@@ -992,15 +992,14 @@ def _managed_baseline(tmp_path, monkeypatch, *, payload='d' * 64, fingerprint='f
     return managed
 
 
-@pytest.mark.parametrize('intake_command', ['add', 'absorb'])
 @pytest.mark.parametrize('accelerator', ['cpu', 'cuda'])
 def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     tmp_path,
     monkeypatch,
     accelerator,
-    intake_command,
 ) -> None:
     calls = []
+    unpinned = []
     rows = []
     managed = _managed_baseline(tmp_path, monkeypatch)
 
@@ -1010,15 +1009,16 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
             venv_python=tmp_path / 'pipx' / 'Scripts' / 'python.exe',
         )
 
-        def run(self, *args, **_kwargs):
+        def run(self, *args, **kwargs):
             calls.append(args)
+            if not kwargs.get('pin_dependencies', True):
+                unpinned.append(args)
             output = (
-                f'  {intake_command}  Add a workspace\n' if args == ('--help',) else
                 '{"ok":true,"items":[{"channel":"memory",'
                 '"excerpt":"promotaris"}]}'
                 if args[:4] == ('search', 'promotaris', '--type', 'memory')
                 else json.dumps({
-                    'schema_version': 9, 'ok': True,
+                    'schema_version': 10, 'ok': True,
                     'inventory': {'corpus': {'state': 'available', 'error': None,
                                             'data': {'generation': 1, 'chunks': 1}}},
                     'daemon': {
@@ -1028,11 +1028,9 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
                     },
                 })
                 if args == ('status', '--json')
-                else '{"schema_version":1,"ok":true,"totals":{"chunks":1}}'
-                if args == ('reports', 'stats', '--json')
                 else ''
             )
-            deferred = args[:1] == (intake_command,)
+            deferred = args[:1] == ('add',)
             return runner.Outcome(
                 command=('daecore', *args),
                 returncode=4 if deferred else 0,
@@ -1072,20 +1070,20 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
         Drive(), token='promotaris', baseline_manifest=tmp_path / 'baseline.json',
         accelerator=accelerator,
     ) == managed
-    assert calls[0] == ('--help',)
-    seed_calls = calls[1:]
-    assert seed_calls[0] == (
-        'install', '--accelerator', 'cpu', '--yes', '--host', 'codex', '--skip', intake_command,
-        '--skip', 'refresh', '--skip', 'doctor',
-    )
+    # The predecessor's setup takes an accelerator or hosts, not both.
+    assert calls[0] == ('setup', '--accelerator', 'cpu')
+    assert calls[1] == ('setup', '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor')
+    # Only the profile change reinstalls installed bytes by path; every
+    # update still resolves the dependency through the pin.
+    assert unpinned == [calls[0]]
     # Every baseline, not only an accelerated one, updates itself into a
     # managed runtime before any state exists.
-    assert seed_calls[1] == ('update', '--source', str(tmp_path / 'source'), *provider)
-    assert seed_calls[2] == (intake_command, str(tmp_path), '--yes')
-    assert seed_calls[3] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
-    assert seed_calls[4] == ('refresh',)
-    assert seed_calls[5] == (('reports', 'stats', '--json') if intake_command == 'absorb' else ('status', '--json'))
-    assert seed_calls[6] == ('search', 'promotaris', '--type', 'memory', '--json')
+    assert calls[2] == ('update', '--source', str(tmp_path / 'source'), *provider)
+    assert calls[3] == ('add', str(tmp_path), '--yes')
+    assert calls[4] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
+    assert calls[5] == ('refresh',)
+    assert calls[6] == ('status', '--json')
+    assert calls[7] == ('search', 'promotaris', '--type', 'memory', '--json')
     assert calls[-3:] == [
         ('restart',),
         ('port_probe',),
@@ -1114,7 +1112,7 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
 
 @pytest.mark.parametrize('defect', [
     'update_failed', 'no_selection', 'other_payload', 'other_core', 'no_files', 'no_expected_payload',
-    'seed_daemon', 'unsupported_cli', 'failed_help',
+    'seed_daemon', 'profile_failed',
 ])
 def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_path, monkeypatch, defect):
     """A rollback restores ``runtime/current``, so the predecessor must be selected there."""
@@ -1143,13 +1141,15 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
 
         def run(self, *args, **_kwargs):
             calls.append(args)
-            failed = (defect == 'update_failed' and args[0] == 'update') or (defect == 'failed_help' and args == ('--help',))
+            failed = ((defect == 'update_failed' and args[0] == 'update')
+                      or (defect == 'profile_failed' and args == ('setup', '--accelerator', 'cpu')))
             output = {
-                ('--help',): '  absorb  Add a workspace\n  add  Another command\n' if defect == 'unsupported_cli' else '  absorb  Add a workspace\n',
                 ('status', '--json'): json.dumps({
+                    'schema_version': 10, 'ok': True,
+                    'inventory': {'corpus': {'state': 'available', 'error': None,
+                                            'data': {'generation': 1, 'chunks': 1}}},
                     'daemon': {'state': 'running', 'recall_ready': True, 'attachments': {'keep_running': True}},
                 }),
-                ('reports', 'stats', '--json'): '{"schema_version":1,"ok":true,"totals":{"chunks":1}}',
                 ('search', 'promotaris', '--type', 'memory', '--json'):
                     '{"ok":true,"items":[{"channel":"memory","excerpt":"promotaris"}]}',
             }.get(args, '')
@@ -1158,8 +1158,8 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
                 duration_ms=1.0,
             )
 
-        def step(self, *_args, **_kwargs):
-            return None
+        def step(self, name, outcome, **_kwargs):
+            rows.append((name, {'status': STATUS_PASSED if outcome.accepted else STATUS_FAILED}))
 
         def record(self, name, **fields):
             rows.append((name, fields))
@@ -1179,13 +1179,14 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
     assert fields['status'] == STATUS_FAILED
     if defect == 'seed_daemon':
         assert name == 'baseline_daemon_running_for_update'
-    elif defect in ('unsupported_cli', 'failed_help'):
-        assert name == 'baseline_cli'
-        assert calls == [('--help',)]
+    elif defect == 'profile_failed':
+        # Nothing else runs in a predecessor that could not prepare its runtime.
+        assert name == 'baseline_cpu_profile'
+        assert calls == [('setup', '--accelerator', 'cpu')]
     else:
         # Nothing is seeded into a predecessor that is not the managed baseline.
         assert name == 'baseline_managed_runtime'
-        assert [call[0] for call in calls] == ['--help', 'install', 'update']
+        assert [call[0] for call in calls] == ['setup', 'setup', 'update']
 
 
 @pytest.mark.parametrize(

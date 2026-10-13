@@ -158,12 +158,14 @@ the matching profile through `scripts/verify_installation.py`:
   its own sealed source archive, so it runs as a managed runtime that
   `runtime/current` selects, as installed runtimes do.
   The sandbox predecessor completes workspace and index setup through its
-  public install-plus-absorb path and proves a readable served generation
-  before update, so the gate never manufactures an invalid baseline and blames
-  the candidate for refusing it. When intake is honestly deferred by the
-  hardware-residency gate, the verifier first proves a public memory write,
-  follows the printed public `refresh` repair, requires a positive served chunk
-  count, and only then proves memory readback.
+  public `setup` (the CPU profile first, then the Codex host) and `add`
+  commands. It must already use pinned daemon connections (2026-10-13 or
+  later); an older predecessor stops before the update. It proves a readable
+  served generation before update, so the gate never manufactures an invalid
+  baseline and blames the candidate for refusing it. When intake is honestly
+  deferred by the hardware-residency gate, the verifier first proves a public
+  memory write, follows the printed public `refresh` repair, requires a
+  positive served chunk count, and only then proves memory readback.
   Before promotion, the profile forces a rollback at four boundaries before the
   update's decision (checkpoint sealed, projection converged, runtime selected,
   data verified): the candidate is killed there, and the configuration gains

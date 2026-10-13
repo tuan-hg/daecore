@@ -39,25 +39,6 @@ def test_only_a_positive_current_status_count_proves_publication(defect):
     assert scenarios.published_index_chunks(outcome) == (2 if defect is None else None)
 
 
-def test_predecessor_stats_is_an_explicit_contract_not_a_candidate_fallback():
-    for chunks in (2, 0, True, None):
-        payload = {'schema_version': 1, 'ok': True, 'totals': {'chunks': chunks}}
-        outcome = runner.Outcome(('daecore', 'reports', 'stats', '--json'), 0, json.dumps(payload), '', 3.0)
-        assert scenarios.published_index_chunks(outcome) is None
-        assert scenarios.published_index_chunks(outcome, legacy_stats=True) == (2 if type(chunks) is int and chunks > 0 else None)
-
-
-@pytest.mark.parametrize('version', [8, 9, 10, 11, True])
-def test_selected_predecessor_can_use_the_previous_status_schema(version):
-    payload = _published_status()
-    payload['schema_version'] = version
-    outcome = runner.Outcome(('daecore', 'status', '--json'), 0, json.dumps(payload), '', 3.0)
-    assert scenarios.published_index_chunks(outcome, predecessor=True) == (
-        2 if type(version) is int and version in (9, 10) else None
-    )
-    assert scenarios.published_index_chunks(outcome) == (2 if version == 10 else None)
-
-
 def test_only_the_exact_update_provenance_refusal_allows_later_claims(
     verify_installation,
 ) -> None:

@@ -70,8 +70,11 @@ def test_dependency_wheels_are_captured_and_bound_for_both_installers(box, tmp_p
 
     monkeypatch.setattr(runner.subprocess, 'run', child)
     drive.run('update')
+    drive.run('setup', '--accelerator', 'cpu', pin_dependencies=False)
     constraint = box.root / 'candidate-dependencies' / 'constraints.txt'
     assert observed[0]['PIP_CONSTRAINT'] == observed[0]['UV_CONSTRAINT'] == constraint.as_uri()
+    # A command that reinstalls the installed bytes by path runs without the pin.
+    assert 'PIP_CONSTRAINT' not in observed[1] and 'UV_CONSTRAINT' not in observed[1]
     captured = box.root / 'candidate-dependencies' / wheel.name
     assert hashlib.sha256(captured.read_bytes()).hexdigest() == digest
     assert constraint.read_text().strip() == f'daecore-core @ {captured.as_uri()}#sha256={digest}'
