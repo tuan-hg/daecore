@@ -26,6 +26,24 @@ from tests._helpers.boot import isolated_content_plane
 from tests._helpers.serving_index import config_for_index, create_index
 
 
+def _run_http(**kwargs):
+    return transport.run_http(certificate='fixture certificate', private_key=b'fixture key', **kwargs)
+
+
+def _mock_http_server(monkeypatch, run):
+    import uvicorn
+
+    from daecore.daemon import tls
+
+    monkeypatch.setattr(tls, 'server_config', lambda app, **kwargs: SimpleNamespace(**kwargs))
+    class Server:
+        def __init__(self, config):
+            self.config = config
+        async def serve(self):
+            await run(host=self.config.host, port=self.config.port)
+    monkeypatch.setattr(uvicorn, 'Server', Server)
+
+
 def _events():
     path = reindex_log_path()
     return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
@@ -71,13 +89,13 @@ def test_shutdown_keeps_the_original_failure_and_reports_cleanup_faults(
 
     with monkeypatch.context() as faults:
         faults.setattr(server_boot, 'common_boot', boot)
-        faults.setattr(transport.mcp, 'run_streamable_http_async', run)
+        _mock_http_server(faults, run)
         faults.setattr(get_controller(), 'request_drain', drain)
         if close_fails:
             faults.setattr(serving.watchers, 'close', close)
         expected = ValueError if primary_site else OSError if drain_fails else ExceptionGroup
         with pytest.raises(expected) as caught:
-            transport.run_http(listener_failed=threading.Event())
+            _run_http(listener_failed=threading.Event())
         if primary_site:
             assert caught.value is primary
             notes = '\n'.join(primary.__notes__)
@@ -205,9 +223,9 @@ def test_transport_owns_startup_and_cleanup(monkeypatch, kind, failed):
             raise RuntimeError('transport stopped')
 
     stdio = AsyncMock(side_effect=RuntimeError('transport stopped') if failed else None)
-    monkeypatch.setattr(transport.mcp, 'run_streamable_http_async', run)
+    _mock_http_server(monkeypatch, run)
     monkeypatch.setattr('daecore.server.response_write.serve_stdio', stdio)
-    operation = (lambda: transport.run_http(host='127.0.0.2', port=8123, listener_failed=threading.Event())) if kind == 'http' else transport.run_stdio
+    operation = (lambda: _run_http(host='127.0.0.2', port=8123, listener_failed=threading.Event())) if kind == 'http' else transport.run_stdio
     if failed:
         with pytest.raises(RuntimeError, match='transport stopped'):
             operation()
@@ -257,13 +275,13 @@ def test_listener_failure_keeps_other_errors_and_restores_the_loop_handler(
             finally:
                 assert loop.get_exception_handler() is original
 
-        monkeypatch.setattr(transport.mcp, 'run_streamable_http_async', run)
+        _mock_http_server(monkeypatch, run)
         monkeypatch.setattr(anyio, 'run', lambda operation, *args: run_async(exercise, operation, *args))
         if server_fails:
             with pytest.raises(RuntimeError, match='server stopped'):
-                transport.run_http(port=port if owned else port + 1, listener_failed=failed)
+                _run_http(port=port if owned else port + 1, listener_failed=failed)
         else:
-            transport.run_http(port=port if owned else port + 1, listener_failed=failed)
+            _run_http(port=port if owned else port + 1, listener_failed=failed)
     assert failed.is_set() is (owned and accept_failure)
     assert reports == [context]
 
@@ -302,8 +320,8 @@ def test_a_proactor_accept_failure_closes_the_socket_and_signals_its_owner(monke
                 server.close()
                 await server.wait_closed()
 
-        monkeypatch.setattr(transport.mcp, 'run_streamable_http_async', run)
-        transport.run_http(port=port, listener_failed=failed)
+        _mock_http_server(monkeypatch, run)
+        _run_http(port=port, listener_failed=failed)
 
 
 @pytest.mark.parametrize('lane', ['corpus', 'native'])

@@ -17,6 +17,7 @@ import pytest
 from daecore.daemon import process_control as control
 from daecore.daemon.pidfile import running_record, write_pidfile
 from daecore.relay_support import identity, protocol
+from tests._helpers.daemon_tls import fixture_certificate
 from tests._helpers.runtime_targets import make_runtime_target
 
 HOST, PORT = "127.0.0.1", 7424
@@ -44,6 +45,7 @@ def _publish_pidfile(home: Path, **overrides) -> Path:
         "python_executable": _expected_python(),
         "config": str(authority_config_path()),
         "attach_token": "test-attachment",
+        "tls_certificate": fixture_certificate(),
     }
     fields.update(overrides)
     home.mkdir(parents=True, exist_ok=True)

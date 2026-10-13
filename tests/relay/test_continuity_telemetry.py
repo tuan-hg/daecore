@@ -61,7 +61,7 @@ def _run_relay_with(observer, monkeypatch, *, outcomes, forwarded=None, recovery
     monkeypatch.setattr(identity, 'tcp_alive', offline)
     out = io.StringIO()
     transport.run_relay(
-        incoming(), out, url='http://127.0.0.1:1/mcp', host='127.0.0.1', port=1,
+        incoming(), out, url='https://127.0.0.1:1/mcp', host='127.0.0.1', port=1,
         timeout=1.0, spawn_timeout=0.1, observer=observer, allow_spawn=False,
     )
     return out
@@ -149,7 +149,7 @@ def _kinds(home) -> list[str]:
 class RelayTelemetryRecorderTests:
     def test_outage_and_recovery_share_one_correlation(self, telemetry_home, monkeypatch):
         monkeypatch.setattr(_MAINTENANCE_INTENT, lambda: None)
-        telemetry = mcp_launcher._RelayTelemetry('http://127.0.0.1:1/mcp')
+        telemetry = mcp_launcher._RelayTelemetry('https://127.0.0.1:1/mcp')
         telemetry('outage', reason='daemon unreachable')
         telemetry('recovered')
         rows = _event_rows(telemetry_home)
@@ -163,14 +163,14 @@ class RelayTelemetryRecorderTests:
         monkeypatch.setattr(
             _MAINTENANCE_INTENT, lambda: SimpleNamespace(correlation_id='m-123'),
         )
-        telemetry = mcp_launcher._RelayTelemetry('http://127.0.0.1:1/mcp')
+        telemetry = mcp_launcher._RelayTelemetry('https://127.0.0.1:1/mcp')
         telemetry('outage', reason='daemon replaced')
         rows = _event_rows(telemetry_home)
         assert rows[0]['kind'] == 'mcp_continuity.planned'
         assert rows[0]['maintenance_correlation_id'] == 'm-123'
 
     def test_clean_close_records_detach_and_connection_row(self, telemetry_home):
-        telemetry = mcp_launcher._RelayTelemetry('http://127.0.0.1:1/mcp')
+        telemetry = mcp_launcher._RelayTelemetry('https://127.0.0.1:1/mcp')
         telemetry.opened()
         telemetry.closed(reason='stdio_closed', level='info')
         kinds = _kinds(telemetry_home)
@@ -187,7 +187,7 @@ class RelayTelemetryRecorderTests:
 
     def test_failed_close_keeps_the_outage_episode_open(self, telemetry_home, monkeypatch):
         monkeypatch.setattr(_MAINTENANCE_INTENT, lambda: None)
-        telemetry = mcp_launcher._RelayTelemetry('http://127.0.0.1:1/mcp')
+        telemetry = mcp_launcher._RelayTelemetry('https://127.0.0.1:1/mcp')
         telemetry.closed(reason='proxy_failed', level='error', error='X: boom')
         rows = _event_rows(telemetry_home)
         assert [row['kind'] for row in rows] == [
@@ -196,7 +196,7 @@ class RelayTelemetryRecorderTests:
         assert rows[1]['error'] == 'X: boom'
 
     def test_close_is_idempotent(self, telemetry_home):
-        telemetry = mcp_launcher._RelayTelemetry('http://127.0.0.1:1/mcp')
+        telemetry = mcp_launcher._RelayTelemetry('https://127.0.0.1:1/mcp')
         telemetry.closed(reason='stdio_closed', level='info')
         telemetry.closed(reason='stdio_closed', level='info')
         assert _kinds(telemetry_home).count('mcp_connection_closed') == 1
@@ -228,7 +228,7 @@ def _recover_http_refusal(monkeypatch, tmp_path, *, body, alive, spawn_result=Tr
     install_json_transport(monkeypatch, respond)
     out = io.StringIO()
     transport.run_relay(
-        _frames(1), out, url='http://127.0.0.1:1/mcp', host='127.0.0.1', port=1,
+        _frames(1), out, url='https://127.0.0.1:1/mcp', host='127.0.0.1', port=1,
         timeout=1.0, spawn_timeout=0.2, observer=lambda event, **_k: events.append(event),
     )
     return calls, spawned, events, list(map(json.loads, out.getvalue().splitlines()))
@@ -267,7 +267,7 @@ class DrainingRecoveryTests:
         out = io.StringIO()
         transport.run_relay(
             io.StringIO(json.dumps({'jsonrpc': '2.0', 'id': 7, 'method': 'initialize'}) + '\n'),
-            out, url='http://127.0.0.1:1/mcp', host='127.0.0.1', port=1,
+            out, url='https://127.0.0.1:1/mcp', host='127.0.0.1', port=1,
             timeout=1.0, spawn_timeout=0.2,
         )
         answer = json.loads(out.getvalue())
@@ -300,7 +300,7 @@ class ProxyWiringTests:
             lambda *_a, **_k: None,
         )
         monkeypatch.setattr(transport, 'run_relay', fake_run_relay)
-        mcp_launcher._run_proxy_hard('http://127.0.0.1:9/mcp', '127.0.0.1', 9)
+        mcp_launcher._run_proxy_hard('https://127.0.0.1:9/mcp', '127.0.0.1', 9)
         assert isinstance(captured['observer'], mcp_launcher._RelayTelemetry)
         kinds = _kinds(telemetry_home)
         assert 'mcp_connection_opened' in kinds
@@ -323,7 +323,7 @@ class ProxyWiringTests:
         monkeypatch.setattr(transport, 'run_relay', exploding_run_relay)
         monkeypatch.setattr(_MAINTENANCE_INTENT, lambda: None)
         with pytest.raises(SystemExit) as excinfo:
-            mcp_launcher._run_proxy_hard('http://127.0.0.1:9/mcp', '127.0.0.1', 9)
+            mcp_launcher._run_proxy_hard('https://127.0.0.1:9/mcp', '127.0.0.1', 9)
         assert excinfo.value.code == 2
         kinds = _kinds(telemetry_home)
         assert 'mcp_connection_failed' in kinds
@@ -346,7 +346,7 @@ def test_a_frame_the_relay_settles_while_disabled_leaves_the_outage_open(monkeyp
     transport.run_relay(
         io.StringIO(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call'}) + '\n'
                     + json.dumps({'jsonrpc': '2.0', 'method': 'notifications/cancelled'}) + '\n'),
-        out, url='http://127.0.0.1:1/mcp', host='127.0.0.1', port=1,
+        out, url='https://127.0.0.1:1/mcp', host='127.0.0.1', port=1,
         timeout=1.0, spawn_timeout=1.0,
         observer=lambda event, **_fields: events.append(event),
     )
@@ -379,7 +379,7 @@ def test_a_frame_answered_without_the_daemon_leaves_the_outage_open(monkeypatch,
             + '\n' + json.dumps(frame) + '\n'
         ),
         io.StringIO(),
-        url='http://127.0.0.1:1/mcp',
+        url='https://127.0.0.1:1/mcp',
         host='127.0.0.1',
         port=1,
         timeout=1.0,

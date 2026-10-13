@@ -181,7 +181,7 @@ def test_relay_disabled_recovery_fails_back_without_probe(monkeypatch, tmp_path)
     out = io.StringIO()
 
     relay._recover_unreachable_daemon(
-        "http://127.0.0.1:7424/mcp",
+        "https://127.0.0.1:7424/mcp",
         "127.0.0.1",
         7424,
         frame,

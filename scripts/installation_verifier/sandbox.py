@@ -41,7 +41,9 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from installation_verifier.daemon_transport import open_daemon_request
 
 SENTINEL_NAME = '.daecore-verifier-sentinel.json'
 SENTINEL_SCHEMA = 'daecore.installation-verifier-sandbox.v1'
@@ -202,7 +204,7 @@ def owned_daemon_health(sandbox: Sandbox) -> dict[str, object] | None:
         python = Path(str(record.get('python_executable') or '')).resolve()
         python.relative_to(sandbox.root.resolve())
         if (
-            record.get('schema') != 2
+            record.get('schema') != 3
             or record.get('state') != 'running'
             or isinstance(pid, bool)
             or not isinstance(pid, int)
@@ -214,9 +216,9 @@ def owned_daemon_health(sandbox: Sandbox) -> dict[str, object] | None:
         ):
             return None
         request = Request(
-            f'http://127.0.0.1:{sandbox.port}/health', method='GET',
+            f'https://127.0.0.1:{sandbox.port}/health', method='GET',
         )
-        with urlopen(request, timeout=2.0) as response:  # noqa: S310 - loopback
+        with open_daemon_request(request, home=sandbox.home, timeout=2.0) as response:
             payload = json.loads(response.read().decode('utf-8'))
         if (
             not isinstance(payload, dict)

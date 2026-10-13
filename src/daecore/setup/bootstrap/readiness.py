@@ -123,24 +123,12 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
         import anyio
         from mcp import ClientSession, types
         from mcp.client.streamable_http import streamable_http_client
-        from mcp.shared._httpx_utils import create_mcp_http_client
 
-        from daecore.daemon.pidfile import daemon_attach_secret
-        from daecore.daemon.ticket_auth import DaemonTicketAuth
-        from daecore.relay_support.protocol import parse_host_port
+        from daecore.daemon.ticket_auth import daemon_http_client
 
-        # The daemon's authentication gate admits one per-request ticket
-        # minted from the current run's attach secret; the pidfile install
-        # just proved is its source. Without a secret the probe goes bare and
-        # the gate's refusal becomes the readiness error.
-        secret = daemon_attach_secret(home() / 'daemon.pid')
-        auth = None
-        if secret:
-            host, port = parse_host_port(url)
-            auth = DaemonTicketAuth(secret, host, port)
         with anyio.fail_after(30):
             async with (
-                create_mcp_http_client(auth=auth) as http_client,
+                daemon_http_client(url) as http_client,
                 streamable_http_client(url, http_client=http_client) as (read, write),
                 ClientSession(read, write) as session,
             ):

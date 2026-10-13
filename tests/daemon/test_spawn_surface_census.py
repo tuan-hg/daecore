@@ -170,7 +170,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'src/daecore/daemon/serve.py',
         '_serve_with_lifecycle_lease',
     )
-    assert serve_window.index('write_pidfile(pidfile, pidfile_data)') < serve_window.index(
+    assert serve_window.index('write_pidfile(pidfile, pidfile_data, readers=pidfile_readers)') < serve_window.index(
         'startup_lease.release()',
     )
 

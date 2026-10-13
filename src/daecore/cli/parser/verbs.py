@@ -338,7 +338,7 @@ def _wire_daemon_verbs(sub):
         '--allow-remote', action='store_true',
         help=(
             'Allow --host outside localhost; unsafe on untrusted networks — '
-            'Daecore uses local-user trust and unencrypted HTTP. Use only on '
+            'Daecore uses pinned TLS and local-user trust. Use only on '
             'trusted dev networks for cross-machine experimentation.'
         ),
     )

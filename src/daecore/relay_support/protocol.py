@@ -315,7 +315,7 @@ BOOT_LOG_NAME = "daemon-boot.log"
 SENTINEL_FILENAME = "disabled"
 
 # ``daemon.pid`` document schema and lifecycle states (parser below).
-PIDFILE_SCHEMA = 2
+PIDFILE_SCHEMA = 3
 PIDFILE_STATE_RUNNING = "running"
 PIDFILE_STATE_DRAINING = "draining"
 PIDFILE_STATE_SHUTDOWN_INCOMPLETE = "shutdown-incomplete"
@@ -426,7 +426,7 @@ def parse_pidfile_document(raw: str) -> dict | None:
         return None
     try:
         data = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None
@@ -488,7 +488,7 @@ def parse_host_port(url: str) -> tuple[str, int]:
 
 
 def http_url(host: str, port: int, path: str) -> str:
-    """Build an HTTP URL, bracketing an IPv6 host exactly once."""
+    """Build a daemon HTTPS URL, bracketing an IPv6 host exactly once."""
     if not path.startswith('/'):
         raise ValueError('HTTP endpoint path must start with /')
     normalized = str(host).strip()
@@ -497,7 +497,7 @@ def http_url(host: str, port: int, path: str) -> str:
         if normalized.startswith('[') and normalized.endswith(']')
         else f'[{normalized}]' if ':' in normalized else normalized
     )
-    return f'http://{authority_host}:{int(port)}{path}'
+    return f'https://{authority_host}:{int(port)}{path}'
 
 
 def maintenance_refusal(

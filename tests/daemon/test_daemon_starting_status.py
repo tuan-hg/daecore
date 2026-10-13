@@ -16,7 +16,7 @@ def home(tmp_path, monkeypatch):
     result = tmp_path / 'home'
     result.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(result))
-    monkeypatch.setattr('urllib.request.urlopen', lambda *_a, **_kw: pytest.fail('unserved startup probed HTTP'))
+    monkeypatch.setattr('daecore.relay_support.identity.urlopen', lambda *_a, **_kw: pytest.fail('unserved startup probed HTTP'))
     return result
 
 

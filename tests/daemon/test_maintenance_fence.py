@@ -78,13 +78,11 @@ def _verification(seed: str = "b") -> MaintenanceVerification:
 @pytest.fixture
 def serving_daemon(tmp_path, monkeypatch):
     """A proven listener at the public process/HTTP boundaries; no daemon runs."""
-    import urllib.request
-
     from daecore import lifecycle_gate
 
     observed = SimpleNamespace(requests=[], terminated=[])
     host, port = "127.0.0.1", 12348
-    monkeypatch.setattr(process_control, "resolve_endpoint", lambda: (f"http://{host}:{port}", host, port, False))
+    monkeypatch.setattr(process_control, "resolve_endpoint", lambda: (f"https://{host}:{port}", host, port, False))
     monkeypatch.setattr(process_control, "pidfile_path", lambda: tmp_path / "daemon.pid")
     monkeypatch.setattr(process_control, "daemon_health", lambda *_a, **_k: {"version": "test", "pid": 101, "drain": {}})
     monkeypatch.setattr(process_control, "owned_daemon_pid", lambda *_a, **_k: 101)
@@ -105,7 +103,7 @@ def serving_daemon(tmp_path, monkeypatch):
         body.status = 200
         return body
 
-    monkeypatch.setattr(urllib.request, "urlopen", response)
+    monkeypatch.setattr(relay_identity, "urlopen", response)
     return observed
 
 
@@ -460,8 +458,6 @@ def test_retained_entry_failure_reopens_only_after_acknowledgement(
 def test_retained_daemon_releases_readers_and_keeps_owed_lock_handoff(
     isolated_control, tmp_path, monkeypatch, serving_daemon, finish,
 ):
-    import urllib.request
-
     from daecore.daemon.maintenance import identity
     from daecore.paths import home
     from daecore.relay_support import protocol
@@ -470,7 +466,7 @@ def test_retained_daemon_releases_readers_and_keeps_owed_lock_handoff(
     monkeypatch.setattr(fence_module, 'capture_installation_identity', lambda _config: _identity())
     monkeypatch.setattr(identity, 'frozen_read_sources', lambda _config: {
         'index_generation': 7, 'config_signature': _identity().config_index_signature})
-    response = urllib.request.urlopen
+    response = relay_identity.urlopen
     window_actions = []
 
     def window_response(request, *, timeout):
@@ -484,7 +480,7 @@ def test_retained_daemon_releases_readers_and_keeps_owed_lock_handoff(
             return body
         return response(request, timeout=timeout)
 
-    monkeypatch.setattr(urllib.request, 'urlopen', window_response)
+    monkeypatch.setattr(relay_identity, 'urlopen', window_response)
     result = {'id': 'previous', 'status': 'committed', 'daemon_restarted': True}
     timings = [{'kind': 'update.phase_duration', 'update_id': 'previous', 'duration_ms': 1000, 'phase': phase}
                for phase in ('fence_entry', 'fence_to_checkpoint_manifest', 'manifest_to_cutover',

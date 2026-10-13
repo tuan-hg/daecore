@@ -78,7 +78,7 @@ def test_session_started_while_disabled_gains_its_tools_once_enabled(monkeypatch
     monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
     monkeypatch.setattr(
         relay, "_resolve_daemon_url",
-        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(relay, "_post_jsonrpc", daemon)
     monkeypatch.setattr(relay, "attachment_credentials", credentials)

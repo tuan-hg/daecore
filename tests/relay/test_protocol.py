@@ -672,7 +672,7 @@ def test_post_jsonrpc_404_with_body_delivers_error_frames():
         }
     ).encode("utf-8")
     saved = relay.urlopen
-    relay.urlopen = lambda request, timeout=None: (_ for _ in ()).throw(
+    relay.urlopen = lambda request, timeout=None, certificate=None: (_ for _ in ()).throw(
         _http_error(404, error_body)
     )
     try:
@@ -692,7 +692,7 @@ def test_post_jsonrpc_bodyless_404_raises_endpoint_changed():
     the address no longer serves the sessionless surface)."""
     relay = _load_relay()
     saved = relay.urlopen
-    relay.urlopen = lambda request, timeout=None: (_ for _ in ()).throw(
+    relay.urlopen = lambda request, timeout=None, certificate=None: (_ for _ in ()).throw(
         _http_error(404, b"", content_type="text/plain")
     )
     try:
@@ -714,6 +714,7 @@ def test_post_jsonrpc_bodyless_404_raises_endpoint_changed():
 _ENVELOPE_REALPIPE_DRIVER = r"""
 import importlib.util, json, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from tests._helpers.daemon_tls import tls_context
 
 spec = importlib.util.spec_from_file_location("relay_rp_envelope", r"%s")
 relay = importlib.util.module_from_spec(spec)
@@ -767,8 +768,13 @@ class H(BaseHTTPRequestHandler):
 
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 port = srv.server_address[1]
+certificate, context = tls_context()
+srv.socket = context.wrap_socket(srv.socket, server_side=True)
+# This envelope fixture has no auth gate. Bind its explicit destination to
+# its own synthetic pin; authentication behavior has separate socket proofs.
+relay.endpoint_certificate = lambda host, port: certificate
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-relay.run_relay(url="http://127.0.0.1:%%d/mcp" %% port, host="127.0.0.1", port=port, timeout=5.0)
+relay.run_relay(url="https://127.0.0.1:%%d/mcp" %% port, host="127.0.0.1", port=port, timeout=5.0)
 if failures:
     sys.stderr.write("MODERN-ASSERT-FAIL: " + "; ".join(failures) + "\n")
     sys.exit(3)

@@ -78,7 +78,7 @@ class _FakeDaemon:
         self.content_bytes = 0
         self.on_frame = lambda ticket: _ok_frame(5)
 
-    def __call__(self, request: urllib.request.Request, timeout=None):
+    def __call__(self, request: urllib.request.Request, timeout=None, *, certificate=None):
         if request.selector.endswith(self.relay.ATTACH_ROUTE_CHALLENGE):
             client_nonce = json.loads(request.data.decode())["nonce"]
             self.challenges.append(client_nonce)

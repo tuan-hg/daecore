@@ -13,10 +13,11 @@ import pytest
 
 from daecore.daemon import pidfile as pidfile_mod
 from daecore.server import maintenance as server_maintenance
+from tests._helpers.daemon_tls import fixture_certificate
 
 
 def _record(pid: int) -> dict:
-    return pidfile_mod.running_record(
+    return pidfile_mod.running_record(tls_certificate=fixture_certificate(),
         pid=pid,
         host='127.0.0.1',
         port=7424,

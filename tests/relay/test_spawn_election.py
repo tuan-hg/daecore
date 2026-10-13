@@ -116,11 +116,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, {'attachment_id': attachment})
 port = int(os.environ['RELAY_TEST_PORT'])
 server = HTTPServer(('127.0.0.1', port), Handler)
+import ssl
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.minimum_version = ssl.TLSVersion.TLSv1_3
+context.load_cert_chain(root / 'certificate.pem', root / 'key.pem')
+server.socket = context.wrap_socket(server.socket, server_side=True)
 server.timeout = .1
 home = relay.daecore_home()
 home.mkdir(exist_ok=True)
 temporary = home / 'publication.tmp'
-temporary.write_text(json.dumps({'schema': 2, 'state': 'running', 'pid': pid,
+temporary.write_text(json.dumps({'schema': 3, 'state': 'running', 'pid': pid,
+    'tls_certificate': (root / 'certificate.pem').read_text(),
     'process_start_token': relay.process_start_token(pid),
     'host': '127.0.0.1', 'port': port, 'attach_token': secret}), encoding='utf-8')
 os.replace(temporary, home / 'daemon.pid')
@@ -150,7 +156,14 @@ def _flags():
 
 @contextlib.contextmanager
 def _race(tmp_path, count):
+    from daecore.daemon.tls import generate_identity
+    from daecore.private_files import open_private
+
     root = tmp_path
+    certificate, key = generate_identity()
+    for name, payload in (('certificate.pem', certificate.encode('ascii')), ('key.pem', key)):
+        with os.fdopen(open_private(root / name), 'wb') as target:
+            target.write(payload)
     (root / 'relay_worker.py').write_text(_RELAY, encoding='utf-8')
     (root / 'standin.py').write_text(_DAEMON, encoding='utf-8')
     with socket.socket() as reserved:
@@ -308,10 +321,8 @@ def test_only_contention_reads_as_a_lost_election(monkeypatch, tmp_path):
 
 
 def test_a_record_fault_or_failed_settlement_releases_the_lock(monkeypatch, capsys):
-    import builtins
-
     relay = load_relay()
-    real_open, opened = builtins.open, []
+    real_open, opened = os.fdopen, []
 
     class RecordFails:
         def __init__(self, handle):
@@ -323,16 +334,16 @@ def test_a_record_fault_or_failed_settlement_releases_the_lock(monkeypatch, caps
         def write(self, _text):
             raise OSError(errno.EIO, 'record unavailable')
 
-    def keep(path, *args, **kwargs):
-        handle = real_open(path, *args, **kwargs)
-        if os.path.basename(path) == 'spawn.lock':
+    def keep(fd, mode, *args, **kwargs):
+        handle = real_open(fd, mode, *args, **kwargs)
+        if mode == 'r+':
             opened.append(handle)  # held here, so only an explicit close closes it
             return RecordFails(handle)
         return handle
 
     # The lock is already held when its record cannot be written.
     with monkeypatch.context() as patched:
-        patched.setattr(builtins, 'open', keep)
+        patched.setattr(os, 'fdopen', keep)
         with process_control.spawn_lock(timeout_sec=1.0) as held:
             assert held is False
     assert 'cannot acquire spawn lock' in capsys.readouterr().err
@@ -352,9 +363,7 @@ def test_a_record_fault_or_failed_settlement_releases_the_lock(monkeypatch, caps
 
 
 def test_a_failing_close_never_replaces_the_election_outcome(monkeypatch):
-    import builtins
-
-    real_open = builtins.open
+    real_open = os.fdopen
 
     class CloseFails:
         def __init__(self, handle):
@@ -373,11 +382,11 @@ def test_a_failing_close_never_replaces_the_election_outcome(monkeypatch):
             self.handle.close()
             raise OSError(errno.EIO, 'close failed')
 
-    def spawn_lock_open(path, *args, **kwargs):
-        handle = real_open(path, *args, **kwargs)
-        return CloseFails(handle) if os.path.basename(path) == 'spawn.lock' else handle
+    def spawn_lock_open(fd, mode, *args, **kwargs):
+        handle = real_open(fd, mode, *args, **kwargs)
+        return CloseFails(handle) if mode == 'r+' else handle
 
-    monkeypatch.setattr(builtins, 'open', spawn_lock_open)
+    monkeypatch.setattr(os, 'fdopen', spawn_lock_open)
     with process_control.spawn_lock(timeout_sec=1.0) as held:
         assert held is True
 

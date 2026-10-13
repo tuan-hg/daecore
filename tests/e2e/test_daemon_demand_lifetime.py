@@ -2,7 +2,7 @@
 
 Every scenario runs a driver in a DAECORE-free child environment. The driver
 spawns a real ``daecore serve`` as its own subprocess, talks to it over real
-HTTP (the relay-shaped legacy MCP flow plus the authenticated ``/attach*``
+HTTPS (the relay-shaped legacy MCP flow plus the authenticated ``/attach*``
 boundary), and reports one RESULT object. The daemon's fixed 30-second
 final-detach grace and the 90-second lease TTL are product constants, so the
 holding scenarios legitimately take minutes of wall clock.
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore.relay_support.protocol import PIDFILE_SCHEMA
 from tests.e2e._drill_harness import describe, run_driver
 
 pytestmark = pytest.mark.e2e
@@ -22,6 +23,7 @@ pytestmark = pytest.mark.e2e
 _DRIVER = r'''
 import json, os, socket, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
+from daecore.relay_support.identity import urlopen
 
 home = Path(sys.argv[1])
 scenario = sys.argv[2]
@@ -59,12 +61,12 @@ def wait_until(predicate, budget, interval=0.1):
 def http(path, payload=None, headers=None, method="POST", timeout=65.0):
     body = None if payload is None else json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(
-        f"http://127.0.0.1:{port}{path}", data=body,
+        f"https://127.0.0.1:{port}{path}", data=body,
         headers={"Content-Type": "application/json", **(headers or {})},
         method=method,
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urlopen(request, timeout=timeout) as response:
             return response.status, json.loads(response.read() or b"{}"), dict(response.headers)
     except urllib.error.HTTPError as exc:
         raw = exc.read()
@@ -106,10 +108,10 @@ def mcp_post(frame, session_id=None, timeout=60.0):
         headers["Mcp-Session-Id"] = session_id
     headers.update(auth())
     request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/mcp", data=json.dumps(frame).encode("utf-8"),
+        f"https://127.0.0.1:{port}/mcp", data=json.dumps(frame).encode("utf-8"),
         headers=headers, method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with urlopen(request, timeout=timeout) as response:
         session = response.headers.get("Mcp-Session-Id") or session_id
         body = response.read().decode("utf-8", "replace")
         ctype = response.headers.get("Content-Type", "")
@@ -130,6 +132,7 @@ try:
     record = json.loads(pidfile.read_text(encoding="utf-8"))
     out["pidfile_schema"] = record.get("schema")
     out["pidfile_state"] = record.get("state")
+    out['tls_certificate_present'] = bool(record.get('tls_certificate'))
     if os.name == 'nt' or sys.platform.startswith('linux'):
         from daecore.relay_support.identity import process_start_token
         assert record.get('process_start_token') == process_start_token(record['pid'])
@@ -344,8 +347,9 @@ def _run(tmp_path: Path, scenario: str, *, timeout: float = 240.0) -> dict:
 
 
 def _assert_boundary(result: dict) -> None:
-    assert result['pidfile_schema'] == 2, result
+    assert result['pidfile_schema'] == PIDFILE_SCHEMA, result
     assert result['token_present'] is True, result
+    assert result['tls_certificate_present'] is True, result
     # A bound TCP port is not the boundary: unauthenticated and
     # wrong-token waits are refused.
     assert result['ready_without_token_status'] == 401, result

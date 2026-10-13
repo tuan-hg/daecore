@@ -42,7 +42,7 @@ def _neutralise_cmd_serve_side_effects(monkeypatch, srv_mod):
     # Leaked threads then fire inside LATER tests' mock windows — the
     # test_server_guards Path.replace flake in full-suite order. Never start it.
     monkeypatch.setattr(daemon_services, 'start_assurance_monitor', lambda *_a, **_k: None)
-    monkeypatch.setattr(srv_mod, 'run_http', lambda host, port, *, listener_failed: None)
+    monkeypatch.setattr(srv_mod, 'run_http', lambda host, port, *, listener_failed, certificate, private_key: None)
 
 
 class CmdServeLockWiringTests:
@@ -289,7 +289,7 @@ class LockContractIntegrationTests:
             exit_codes.append(code)
             exited.set()
 
-        def lose_listener(host, port, *, listener_failed):
+        def lose_listener(host, port, *, listener_failed, certificate, private_key):
             assert controller.try_admit_request()
             listener_failed.set()
             try:
@@ -324,6 +324,9 @@ class LockContractIntegrationTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         fake_target = make_runtime_target(tmp_path, 'daecore-test')
+        from daecore.relay_support.startup import relay_artifact_path
+
+        next(fake_target.rglob('__init__.py')).with_name('relay.py').write_bytes(relay_artifact_path().read_bytes())
         (tmp_path / 'runtime' / 'current').write_text(str(fake_target) + '\n')
 
         from daecore.daemon import runtime
@@ -332,7 +335,7 @@ class LockContractIntegrationTests:
         in_lock_window = threading.Event()
         release_signal = threading.Event()
 
-        def blocking_run_http(host, port, *, listener_failed):
+        def blocking_run_http(host, port, *, listener_failed, certificate, private_key):
             assert isinstance(listener_failed, threading.Event)
             in_lock_window.set()
             # Main thread releases this once it has observed state.

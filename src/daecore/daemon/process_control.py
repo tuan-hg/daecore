@@ -664,9 +664,10 @@ def request_replacement(
     """
     import json as _json
     from urllib.error import HTTPError, URLError
-    from urllib.request import Request, urlopen
+    from urllib.request import Request
 
     from daecore.daemon.identity import REPLACEMENT_REQUEST_SCHEMA
+    from daecore.relay_support.identity import urlopen
 
     # The replace route sits behind the authentication gate. The credential
     # is a per-request ticket minted from the secret the daemon published,
@@ -737,9 +738,11 @@ def _taskkill_pid_windows(pid: int) -> bool:
     """Last-resort Windows process termination via taskkill."""
     if os.name != "nt":
         return False
+    from daecore.subprocesses import executable_path
+
     try:
         result = subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            [executable_path("taskkill"), "/PID", str(pid), "/T", "/F"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -982,11 +985,15 @@ def spawn_detached(
 
     interpreter = daemon_interpreter()
     daemon_python = interpreter.python
-    cmd = [
-        daemon_python, *(['-I'] if interpreter.managed else []), "-m", "daecore.cli", "serve",
-        "--host", host,
-        "--port", str(port),
-    ]
+    arguments = ('serve', '--host', host, '--port', str(port))
+    if interpreter.managed:
+        cmd = [daemon_python, '-I', '-m', 'daecore.cli', *arguments]
+    else:
+        from daecore.subprocesses import python_module_command
+
+        cmd = python_module_command('daecore.cli', *arguments,
+                                    python=interpreter.pyvenv_launcher or daemon_python)
+        cmd[0] = daemon_python
 
     spawn_env = daemon_spawn_env(interpreter)
     if install_transaction_id is not None:

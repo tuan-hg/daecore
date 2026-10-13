@@ -9,10 +9,10 @@ from daecore.relay_support.protocol import http_url
 @pytest.mark.parametrize(
     ('host', 'expected'),
     [
-        ('127.0.0.1', 'http://127.0.0.1:7424/mcp'),
-        ('localhost', 'http://localhost:7424/mcp'),
-        ('::1', 'http://[::1]:7424/mcp'),
-        ('[::1]', 'http://[::1]:7424/mcp'),
+        ('127.0.0.1', 'https://127.0.0.1:7424/mcp'),
+        ('localhost', 'https://localhost:7424/mcp'),
+        ('::1', 'https://[::1]:7424/mcp'),
+        ('[::1]', 'https://[::1]:7424/mcp'),
     ],
 )
 def test_http_url_brackets_an_ipv6_host_exactly_once(host, expected):

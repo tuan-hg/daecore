@@ -24,7 +24,7 @@ def capture_spawn_commands(*, timeout=1.0):
     try:
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv('DAECORE_CLI', str(launcher))
-            patch.setattr('shutil.which', lambda _name: None)
+            patch.setattr(startup, 'find_executable', lambda _name: None)
             patch.setattr(identity, 'read_daemon_health', lambda *_a, **_k: None)
             patch.setattr(startup, 'spawn_daemon_process', spawn)
             assert startup.maybe_spawn_daemon('127.0.0.1', 1, timeout) is False

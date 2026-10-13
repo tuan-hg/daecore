@@ -176,34 +176,36 @@ def _read_health(
     headers: Mapping[str, str],
     *,
     timeout: float,
+    certificate: str,
 ) -> tuple[object, bool]:
     """Read one health document as ``(payload, timed_out)``.
 
     The payload is ``None`` when the read fails; ``timed_out`` separates a
     listener that did not answer in time from one that answered badly.
     """
-    from http.client import HTTPConnection
+    from urllib.error import URLError
+    from urllib.request import Request
 
-    from daecore.relay_support.protocol import HEALTH_ROUTE
+    from daecore.relay_support.identity import urlopen
+    from daecore.relay_support.protocol import HEALTH_ROUTE, http_url
 
-    connection = HTTPConnection(host, port, timeout=timeout)
+    request = Request(http_url(host, port, HEALTH_ROUTE), headers=dict(headers))
     try:
-        connection.request("GET", HEALTH_ROUTE, headers=dict(headers))
-        response = connection.getresponse()
-        return json.loads(response.read(65_536).decode("utf-8")), False
+        with urlopen(request, timeout=timeout, certificate=certificate) as response:
+            return json.loads(response.read(65_536).decode("utf-8")), False
     except TimeoutError:
         return None, True
+    except URLError as exc:
+        return None, isinstance(exc.reason, TimeoutError)
     except (OSError, UnicodeError, ValueError):
         return None, False
-    finally:
-        connection.close()
 
 
-def _unanswered_probe(host: str, port: int, record) -> ServiceProbe:
+def _unanswered_probe(host: str, port: int, record, certificate: str) -> ServiceProbe:
     """Classify a listener whose authenticated tier did not answer in time."""
     from daecore.relay_support.identity import health_identifies_daecore
 
-    payload, _timed_out = _read_health(host, port, {}, timeout=_PUBLIC_HEALTH_SECONDS)
+    payload, _timed_out = _read_health(host, port, {}, timeout=_PUBLIC_HEALTH_SECONDS, certificate=certificate)
     busy = (
         isinstance(payload, dict)
         and health_identifies_daecore(payload)
@@ -334,6 +336,7 @@ class BackgroundServicesProvider:
 
         host = '127.0.0.1'
         record = None
+        certificate = ''
         try:
             port = int(os.environ.get("DAECORE_DAEMON_PORT", "7424"))
         except ValueError:
@@ -355,6 +358,7 @@ class BackgroundServicesProvider:
                 if local:
                     host = candidate
                     port = int(record.fields['port'])
+                    certificate = record.fields.get('tls_certificate', '')
         except (KeyError, OSError, TypeError, ValueError):
             pass
         try:
@@ -373,20 +377,20 @@ class BackgroundServicesProvider:
         credential_unproven = False
         if isinstance(token, str) and token:
             minted, reason = credential_header_detail(
-                host, port, token, timeout=_HEALTH_READ_SECONDS,
+                host, port, token, timeout=_HEALTH_READ_SECONDS, certificate=certificate,
             )
             if minted is not None:
                 headers = minted
             elif reason == TICKET_UNREACHABLE:
                 # No answer to the challenge is the same question as no answer
                 # to the health read: busy or not answering at all.
-                return _unanswered_probe(host, port, record)
+                return _unanswered_probe(host, port, record, certificate)
             else:
                 credential_unproven = True
-        payload, timed_out = _read_health(host, port, headers, timeout=_HEALTH_READ_SECONDS)
+        payload, timed_out = _read_health(host, port, headers, timeout=_HEALTH_READ_SECONDS, certificate=certificate)
         if payload is None:
             if timed_out:
-                return _unanswered_probe(host, port, record)
+                return _unanswered_probe(host, port, record, certificate)
             return ServiceProbe(listening=True)
         health_valid = health_identifies_daecore(
             payload if isinstance(payload, dict) else None

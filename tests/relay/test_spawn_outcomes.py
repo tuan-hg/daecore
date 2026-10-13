@@ -395,7 +395,7 @@ def test_existing_managed_installation_never_falls_back_to_seed(relay, monkeypat
         pointer.write_text('', encoding='utf-8')
     if state == 'unreadable-pointer':
         monkeypatch.setattr(relay, 'read_runtime_pointer', lambda _path: None)
-    monkeypatch.setattr('shutil.which', lambda _name: pytest.fail('broken managed state fell back to PATH'))
+    monkeypatch.setattr(relay, 'find_executable', lambda _name: pytest.fail('broken managed state fell back to PATH'))
     with pytest.raises(relay.DaemonRuntimeError, match='repair'):
         relay._daecore_serve_commands()
 
@@ -405,7 +405,7 @@ def test_seed_launcher_is_preserved_and_started_without_a_window(relay, monkeypa
     cli.touch()
     cli.with_name('pythonw.exe').touch()
     monkeypatch.setenv('DAECORE_CLI', str(cli))
-    monkeypatch.setattr('shutil.which', lambda _name: str(cli))
+    monkeypatch.setattr(relay, 'find_executable', lambda _name: str(cli))
     monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
     monkeypatch.setattr(relay, '_spawn_turn', lambda *_a, **_k: 'lead')
     captured = []
@@ -425,8 +425,8 @@ def test_seed_launcher_is_preserved_and_started_without_a_window(relay, monkeypa
         assert kwargs['creationflags'] & subprocess.CREATE_NEW_PROCESS_GROUP
 
 
-def test_broker_timeout_does_not_authorize_a_second_creation(relay, monkeypatch):
-    monkeypatch.setattr('shutil.which', lambda name, **_k: 'powershell.exe' if name == 'powershell.exe' else None)
+def test_broker_timeout_does_not_authorize_a_second_creation(relay, monkeypatch, tmp_path):
+    monkeypatch.setattr(relay, 'find_executable', lambda name, **_k: str(tmp_path / 'powershell.exe') if name == 'powershell.exe' else str(tmp_path / name))
 
     def timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired(args[0], 10)

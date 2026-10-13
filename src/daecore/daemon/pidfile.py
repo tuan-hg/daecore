@@ -65,12 +65,15 @@ _PIDFILE_WRITE_LOCK = threading.RLock()
 _PIDFILE_WRITE_RETRY_DELAYS = startup.PIDFILE_WRITE_RETRY_DELAYS
 
 
-def _publish_payload(path: Path, payload: bytes) -> None:
-    for delay in _PIDFILE_WRITE_RETRY_DELAYS:
-        if delay:
-            time.sleep(delay)
-        if atomic_write_bytes(path, payload):
-            return
+def _publish_payload(path: Path, payload: bytes, *, readers=()) -> None:
+    from daecore.private_files import control_directory
+
+    with control_directory(path.parent, trusted=True):
+        for delay in _PIDFILE_WRITE_RETRY_DELAYS:
+            if delay:
+                time.sleep(delay)
+            if atomic_write_bytes(path, payload, readers=readers):
+                return
     raise OSError(f'cannot atomically publish daemon pidfile: {path}')
 
 
@@ -96,7 +99,7 @@ class PidfileRead:
 
     @property
     def complete_current_identity(self) -> bool:
-        """Whether this schema-2 record carries its state-required identity."""
+        """Whether this current record carries its state-required identity."""
         if self.kind != 'current' or self.pid is None or self.pid <= 0:
             return False
         host = self.fields.get('host')
@@ -113,7 +116,9 @@ class PidfileRead:
             return False
         if self.state in {STATE_RUNNING, STATE_DRAINING}:
             token = self.fields.get('attach_token')
-            return isinstance(token, str) and bool(token)
+            certificate = self.fields.get('tls_certificate')
+            return (isinstance(token, str) and bool(token) and isinstance(certificate, str)
+                    and bool(certificate) and len(certificate) <= 8192)
         return True
 
 
@@ -139,6 +144,7 @@ def running_record(
     python_executable: str,
     config: str | None,
     attach_token: str,
+    tls_certificate: str,
     process_executable: str | None = None,
     process_start_token: str | None = None,
 ) -> dict:
@@ -155,6 +161,7 @@ def running_record(
         'python_executable': python_executable,
         'config': config,
         'attach_token': attach_token,
+        'tls_certificate': tls_certificate,
     }
     if process_executable is not None:
         record['process_executable'] = process_executable
@@ -163,13 +170,13 @@ def running_record(
     return record
 
 
-def write_pidfile(path: Path, record: dict) -> None:
+def write_pidfile(path: Path, record: dict, *, readers=()) -> None:
     """Durably publish one complete pidfile through a unique staging file."""
     with _PIDFILE_WRITE_LOCK:
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(record, indent=2).encode('utf-8')
         with startup.pidfile_publication_lock(path):
-            _publish_payload(path, payload)
+            _publish_payload(path, payload, readers=readers)
 
 
 def remove_pidfile(path: Path, *, expected_pid: int) -> bool:
@@ -195,7 +202,7 @@ def remove_pidfile(path: Path, *, expected_pid: int) -> bool:
             return True
 
 
-def transition_state(path: Path, state: str, *, pid: int) -> None:
+def transition_state(path: Path, state: str, *, pid: int, readers=()) -> None:
     """Rewrite the pidfile with ``state`` changed and identity preserved.
 
     Only the process named by an existing current-schema record may change
@@ -233,7 +240,7 @@ def transition_state(path: Path, state: str, *, pid: int) -> None:
             record['state'] = state
             record['pid'] = pid
             payload = json.dumps(record, indent=2).encode('utf-8')
-            _publish_payload(path, payload)
+            _publish_payload(path, payload, readers=readers)
 
 
 def read_pidfile(path: Path) -> PidfileRead | None:

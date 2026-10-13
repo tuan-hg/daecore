@@ -354,7 +354,7 @@ def test_probe_counts_are_read_from_the_authenticated_health_blocks(
         result.counts['posture_exposed'],
         result.counts['native_items_skipped'],
     ) == expected
-    assert requests == [('GET', '/health', {'X-Test': 'ticket'})]
+    assert requests == [('GET', '/health', {'X-test': 'ticket'})]
 
 
 @pytest.mark.parametrize(('given_up_count', 'record_unreadable', 'faults'), [
@@ -385,30 +385,24 @@ def _observe_health(tmp_path, monkeypatch, **payload_fields):
     from daecore.daemon.assurance_provider import BackgroundServicesProvider
     from daecore.daemon.pidfile import write_pidfile
     from daecore.relay_support import identity
+    from tests._helpers.daemon_tls import fixture_certificate
 
     write_pidfile(tmp_path / 'daemon.pid', dict(
-        schema=2, state='running', pid=123, host='127.0.0.1', port=12346,
+        schema=identity.protocol.PIDFILE_SCHEMA, state='running', pid=123, host='127.0.0.1', port=12346,
         version=__version__, runtime_fingerprint='test-runtime', started_at=1.0,
-        attach_token='test-token',
+        attach_token='test-token', tls_certificate=fixture_certificate(),
     ))
     payload = dict(pid=123, version=__version__, drain={}, **payload_fields)
     requests = []
 
-    class Connection:
-        def __init__(self, host, port, **kwargs):
-            assert (host, port) == ('127.0.0.1', 12346)
-
-        def request(self, method, route, *, headers):
-            requests.append((method, route, headers))
-
-        def getresponse(self):
-            return io.BytesIO(json.dumps(payload).encode())
-
-        def close(self):
-            pass
+    def open_health(request, *, timeout, certificate):
+        assert request.full_url == 'https://127.0.0.1:12346/health'
+        assert certificate == fixture_certificate()
+        requests.append((request.get_method(), '/health', dict(request.header_items())))
+        return io.BytesIO(json.dumps(payload).encode())
 
     monkeypatch.setattr('socket.create_connection', lambda *a, **kw: nullcontext())
-    monkeypatch.setattr('http.client.HTTPConnection', Connection)
+    monkeypatch.setattr(identity, 'urlopen', open_health)
     monkeypatch.setattr(identity, 'credential_header_detail', lambda *a, **kw: ({'X-Test': 'ticket'}, ''))
     return BackgroundServicesProvider(tmp_path).observe(_health('background.services.health')), requests
 

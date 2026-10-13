@@ -167,5 +167,7 @@ class WindowsApiFailureTests:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         assert control.terminate(4321) is True
-        assert captured["command"] == ["taskkill", "/PID", "4321", "/T", "/F"]
+        from daecore.subprocesses import executable_path
+
+        assert captured["command"] == [executable_path("taskkill"), "/PID", "4321", "/T", "/F"]
         assert captured["kwargs"]["creationflags"] == 0x08000000

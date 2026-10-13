@@ -172,7 +172,7 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
             if (
                 not published_host.strip()
                 or not 1 <= published_port <= 65535
-                or not identity._same_daemon_endpoint(
+                or not identity.same_daemon_endpoint(
                     host, port, published_host, published_port,
                 )
             ):
@@ -841,10 +841,8 @@ class _Unauthenticated(Exception):
         self.frames = frames
 # Endpoints the operator named explicitly (``DAECORE_DAEMON_URL`` or a
 # caller-supplied URL). Such an endpoint is an operator decision the relay
-# connects to and observes without local identity proof; when no local secret
-# describes it, frames go bare and a gate on the far side answers with its
-# typed refusal. The default endpoint never appears here: content for it
-# leaves only behind a proved secret.
+# does not spawn automatically. Explicit selection still requires a local
+# certificate pin; it does not permit plaintext, proxying, or redirects.
 _EXPLICIT_URLS: set[str] = set()
 
 
@@ -868,9 +866,9 @@ def _post_jsonrpc(
     the pidfile once.
 
     An operator-explicit endpoint (``explicit``, or a URL ``run_relay`` was
-    handed) is the operator's decision: when no local secret describes it the
-    frame goes bare, and a gate on the far side answers with its typed refusal
-    that reaches the host unchanged.
+    handed) still needs an endpoint-bound local TLS certificate. If it has a
+    pin but no usable attach secret, its gate can answer a credential-free
+    frame with a typed refusal. Selection never disables transport identity.
 
     The daemon's authentication gate refuses before dispatch, so its typed
     401 is provable non-execution too: the relay forgets the cached secret,

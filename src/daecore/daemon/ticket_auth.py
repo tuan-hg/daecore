@@ -16,18 +16,23 @@ long-lived server-to-client event stream, are never buffered by the flow.
 from __future__ import annotations
 
 import json
+import time
+from pathlib import Path
 
 import httpx2
 
+from daecore.relay_support import identity
 from daecore.relay_support.protocol import (
     ATTACH_ROUTE_CHALLENGE,
     http_url,
     new_nonce,
+    parse_host_port,
     ticket_from_challenge,
     ticket_header,
 )
 
 _CHALLENGE_TIMEOUT_SEC = 5.0
+_CHALLENGE_MAX_BYTES = 4096
 
 
 class DaemonIdentityError(RuntimeError):
@@ -46,6 +51,11 @@ class DaemonTicketAuth(httpx2.Auth):
         self._port = port
 
     def _challenge_request(self, request: httpx2.Request, nonce: str) -> httpx2.Request:
+        host, port = parse_host_port(str(request.url))
+        if request.url.scheme != 'https' or not identity.same_daemon_endpoint(
+            host, port, self._host, self._port,
+        ):
+            raise DaemonIdentityError('daemon credential cannot be sent to a different endpoint')
         # A request built inside an auth flow carries no timeout of its own
         # and would wait forever. The challenge is one small loopback
         # exchange: inherit the outer request's limits, capped so a long SSE
@@ -60,7 +70,7 @@ class DaemonTicketAuth(httpx2.Auth):
             'POST',
             http_url(self._host, self._port, ATTACH_ROUTE_CHALLENGE),
             content=json.dumps({'nonce': nonce}).encode('utf-8'),
-            headers={'Content-Type': 'application/json'},
+            headers={'Content-Type': 'application/json', 'Accept-Encoding': 'identity'},
             extensions={'timeout': timeout},
         )
 
@@ -75,16 +85,51 @@ class DaemonTicketAuth(httpx2.Auth):
     def sync_auth_flow(self, request: httpx2.Request):
         nonce = new_nonce()
         response = yield self._challenge_request(request, nonce)
-        response.read()
+        try:
+            self._check_envelope(response)
+            body = bytearray()
+            deadline = time.monotonic() + _CHALLENGE_TIMEOUT_SEC
+            chunks = [response.content] if response.is_stream_consumed else response.iter_raw()
+            for chunk in chunks:
+                self._append_chunk(body, chunk, deadline)
+            # httpx reads intermediate auth responses again for its history.
+            # Cache only the bounded payload; the network stream is exhausted.
+            response._content = bytes(body)
+        finally:
+            response.close()
         self._attach(request, nonce, response)
         yield request
 
     async def async_auth_flow(self, request: httpx2.Request):
         nonce = new_nonce()
         response = yield self._challenge_request(request, nonce)
-        await response.aread()
+        try:
+            self._check_envelope(response)
+            body = bytearray()
+            deadline = time.monotonic() + _CHALLENGE_TIMEOUT_SEC
+            if response.is_stream_consumed:
+                self._append_chunk(body, response.content, deadline)
+            else:
+                async for chunk in response.aiter_raw():
+                    self._append_chunk(body, chunk, deadline)
+            response._content = bytes(body)
+        finally:
+            await response.aclose()
         self._attach(request, nonce, response)
         yield request
+
+    @staticmethod
+    def _check_envelope(response: httpx2.Response) -> None:
+        if response.status_code != 200:
+            raise DaemonIdentityError('daemon challenge was refused')
+        if response.headers.get('Content-Encoding', 'identity').strip().lower() != 'identity':
+            raise DaemonIdentityError('daemon challenge uses an unsupported content encoding')
+
+    @staticmethod
+    def _append_chunk(body: bytearray, chunk: bytes, deadline: float) -> None:
+        if time.monotonic() >= deadline or len(body) + len(chunk) > _CHALLENGE_MAX_BYTES:
+            raise DaemonIdentityError('daemon challenge exceeds its response budget')
+        body.extend(chunk)
 
     def _ticket_from(self, nonce: str, response: httpx2.Response) -> str | None:
         if response.status_code != 200:
@@ -98,4 +143,20 @@ class DaemonTicketAuth(httpx2.Auth):
         return ticket_from_challenge(self._secret, nonce, payload.get('nonce'))
 
 
-__all__ = ['DaemonIdentityError', 'DaemonTicketAuth']
+def daemon_http_client(url: str, *, pidfile: Path | None = None) -> httpx2.AsyncClient:
+    """Bind SDK requests, credentials and TLS to one local identity snapshot."""
+    host, port = parse_host_port(url)
+    if not url.startswith('https://'):
+        raise DaemonIdentityError('local daemon traffic requires pinned HTTPS')
+    try:
+        certificate, secret = identity.endpoint_identity(host, port, pidfile=pidfile)
+        context = identity.tls_client_context(certificate)
+    except (OSError, ValueError) as exc:
+        raise DaemonIdentityError(str(exc)) from exc
+    return httpx2.AsyncClient(
+        auth=DaemonTicketAuth(secret, host, port), verify=context,
+        follow_redirects=False, trust_env=False, timeout=httpx2.Timeout(30.0, read=300.0),
+    )
+
+
+__all__ = ['DaemonIdentityError', 'DaemonTicketAuth', 'daemon_http_client']

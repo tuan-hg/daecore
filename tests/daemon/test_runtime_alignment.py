@@ -17,6 +17,7 @@ from daecore import exit_codes
 from daecore.daemon import identity, process_control, spawn_guard, uninstall_transaction
 from daecore.relay_support import identity as relay_identity
 from daecore.relay_support import startup
+from tests._helpers.daemon_tls import fixture_certificate
 from tests._helpers.runtime_targets import make_runtime_target
 from tests.relay._spawn import capture_spawn_commands
 
@@ -116,7 +117,7 @@ def test_daemon_identity_never_treats_refused_selection_as_unknown(admitted_home
     wrapper = target / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
     config = authority_config_path()
     fingerprint = identity.runtime_fingerprint_for_install(target)
-    write_pidfile(home / 'daemon.pid', running_record(
+    write_pidfile(home / 'daemon.pid', running_record(tls_certificate=fixture_certificate(),
         pid=4321, host='127.0.0.1', port=12345, started_at=1.0,
         tool_timeout_sec=30.0, version='1.0.0', runtime_fingerprint=fingerprint,
         python_executable=str(python), config=str(config), attach_token='test-attachment',

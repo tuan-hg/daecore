@@ -7,14 +7,15 @@ import sys
 from pathlib import Path
 
 from daecore.daemon import pidfile as daemon_pidfile
-from tests.relay._support import LOOPBACK
+from tests._helpers.daemon_tls import fixture_certificate
+from tests.relay._support import LOOPBACK, TLS_CERTIFICATES
 
 TOKEN = "attach-token-under-test"
 
 
 def current_pidfile_document(**overrides) -> str:
     """Return one schema-current document exactly as the daemon writes it."""
-    record = daemon_pidfile.running_record(
+    record = daemon_pidfile.running_record(tls_certificate=fixture_certificate(),
         pid=4321,
         host=LOOPBACK,
         port=7424,
@@ -27,6 +28,8 @@ def current_pidfile_document(**overrides) -> str:
         attach_token=TOKEN,
     )
     record.update(overrides)
+    if 'tls_certificate' not in overrides:
+        record['tls_certificate'] = TLS_CERTIFICATES.get(record['port'], fixture_certificate())
     return json.dumps(record, indent=2, default=str)
 
 

@@ -130,6 +130,7 @@ def test_conversation_attachment_acquires_renews_and_releases(
                 python_executable=sys.executable,
                 config="test",
                 attach_token=token,
+                tls_certificate=handler.tls_certificate,
             ),
         )
         def incoming():
@@ -138,7 +139,7 @@ def test_conversation_attachment_acquires_renews_and_releases(
             yield  # Keep stdin open until the real worker has renewed.
 
         transport.run_relay(
-            incoming(), io.StringIO(), url=f'http://127.0.0.1:{port}/mcp',
+            incoming(), io.StringIO(), url=f'https://127.0.0.1:{port}/mcp',
             host='127.0.0.1', port=port, timeout=1.0, spawn_timeout=1.0,
             hold_conversation=True, allow_spawn=False,
         )
@@ -496,7 +497,7 @@ def _endpoint_resolver(kind):
 def test_pidfile_ipv6_host_is_bracketed(monkeypatch, tmp_path, kind):
     home = tmp_path / "home"
     home.mkdir()
-    payload = {"schema": 2, "pid": 123, "host": "::1", "port": 7424}
+    payload = {"schema": daemon_pidfile.PIDFILE_SCHEMA, "pid": 123, "host": "::1", "port": 7424}
     (home / "daemon.pid").write_text(json.dumps(payload), encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
@@ -504,7 +505,7 @@ def test_pidfile_ipv6_host_is_bracketed(monkeypatch, tmp_path, kind):
 
     url, host, port, explicit = resolve()
 
-    assert url == "http://[::1]:7424/mcp"
+    assert url == "https://[::1]:7424/mcp"
     assert (host, port, explicit) == ("::1", 7424, False)
 
 
@@ -512,7 +513,7 @@ def test_pidfile_ipv6_host_is_bracketed(monkeypatch, tmp_path, kind):
 def test_boolean_pidfile_port_falls_back_to_default(monkeypatch, tmp_path, kind):
     home = tmp_path / "home"
     home.mkdir()
-    payload = {"schema": 2, "pid": 123, "host": "127.0.0.1", "port": True}
+    payload = {"schema": daemon_pidfile.PIDFILE_SCHEMA, "pid": 123, "host": "127.0.0.1", "port": True}
     (home / "daemon.pid").write_text(json.dumps(payload), encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setenv("DAECORE_DAEMON_PORT", "7424")
@@ -520,7 +521,7 @@ def test_boolean_pidfile_port_falls_back_to_default(monkeypatch, tmp_path, kind)
     resolve = _endpoint_resolver(kind)
 
     assert resolve() == (
-        "http://127.0.0.1:7424/mcp",
+        "https://127.0.0.1:7424/mcp",
         "127.0.0.1",
         7424,
         False,
@@ -542,7 +543,7 @@ def test_out_of_range_default_port_is_refused(monkeypatch, tmp_path, kind):
 
 @pytest.mark.parametrize("kind", ["control", "relay"])
 def test_invalid_explicit_endpoint_is_refused(monkeypatch, tmp_path, kind):
-    monkeypatch.setenv("DAECORE_DAEMON_URL", "http://127.0.0.1:0/mcp")
+    monkeypatch.setenv("DAECORE_DAEMON_URL", "https://127.0.0.1:0/mcp")
     resolve = _endpoint_resolver(kind)
 
     with pytest.raises(ValueError, match="between 1 and 65535"):
@@ -594,7 +595,7 @@ def test_native_free_relay_treats_non_utf8_pidfile_as_unreadable(
 
     assert relay_module._read_pidfile_record() is None
     assert relay_module._resolve_daemon_url() == (
-        "http://127.0.0.1:7424/mcp",
+        "https://127.0.0.1:7424/mcp",
         "127.0.0.1",
         7424,
         False,

@@ -83,7 +83,7 @@ def test_publication_cannot_enter_between_decision_and_stop(attempt, monkeypatch
     monkeypatch.setattr(locks, operation, observe_acquisition)
 
     def publish():
-        pidfile.write_pidfile(path, {'schema': 2, 'pid': monitor.pid, 'started_at': time.time()})
+        pidfile.write_pidfile(path, {'schema': 3, 'pid': monitor.pid, 'started_at': time.time()})
         published.set()
 
     protection = relay._spawn_children_protection
@@ -141,7 +141,7 @@ def test_publication_owner_blocks_settlement_and_keeps_its_child(attempt, monkey
 
     monkeypatch.setattr(os, 'replace', paused)
     worker = threading.Thread(target=lambda: pidfile.write_pidfile(
-        path, {'schema': 2, 'pid': monitor.pid, 'started_at': time.time()},
+        path, {'schema': 3, 'pid': monitor.pid, 'started_at': time.time()},
     ))
     worker.start()
     try:
@@ -157,7 +157,7 @@ def test_publication_owner_blocks_settlement_and_keeps_its_child(attempt, monkey
 def test_expiry_uses_the_recorded_childs_home_after_the_caller_moves(attempt):
     relay, monitor, home = attempt
     pidfile.write_pidfile(home / 'daemon.pid', {
-        'schema': 2, 'pid': monitor.pid,
+        'schema': 3, 'pid': monitor.pid,
         'process_start_token': relay.process_start_token(monitor.pid),
     })
     state = json.loads(monitor.state_path.read_text())
@@ -219,7 +219,7 @@ def test_only_this_incarnations_publication_releases_custody(attempt, monkeypatc
     relay, monitor, home = attempt
     token = relay.process_start_token(monitor.pid)
     prefix, separator, ticks = token.rpartition(':')
-    record = {'schema': 2, 'pid': monitor.pid, 'started_at': 1}
+    record = {'schema': 3, 'pid': monitor.pid, 'started_at': 1}
     if stamp != 'missing':
         record['process_start_token'] = {
             'invalid': 'not-a-native-token', 'empty': '', 'non-string': {},
@@ -242,7 +242,7 @@ def test_only_this_incarnations_publication_releases_custody(attempt, monkeypatc
 def test_tokenless_publication_keeps_custody_until_the_child_exits(attempt, expiry):
     relay, monitor, home = attempt
     pidfile.write_pidfile(home / 'daemon.pid', {
-        'schema': 2, 'pid': monitor.pid, 'started_at': 1,
+        'schema': 3, 'pid': monitor.pid, 'started_at': 1,
     })
     if expiry:
         state = json.loads(monitor.state_path.read_text())
@@ -318,7 +318,7 @@ def test_expiry_discovers_a_published_descendant_before_stopping_its_parent(atte
     record = {'pid': child.pid, 'start': relay.process_start_token(child.pid)}
     try:
         pidfile.write_pidfile(home / 'daemon.pid', {
-            'schema': 2, 'pid': child.pid, 'process_start_token': record['start'],
+            'schema': 3, 'pid': child.pid, 'process_start_token': record['start'],
         })
         monkeypatch.setattr(relay, '_spawn_descendants', lambda root, **_k: [record] if root['pid'] == monitor.pid else [])
         state = json.loads(monitor.state_path.read_text())

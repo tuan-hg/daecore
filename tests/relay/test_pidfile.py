@@ -10,6 +10,7 @@ import time
 import pytest
 
 from daecore.daemon import pidfile as daemon_pidfile
+from tests._helpers.daemon_tls import fixture_certificate
 from tests.relay._attachment_support import TOKEN
 from tests.relay._attachment_support import (
     current_pidfile_document as _current_document,
@@ -152,7 +153,7 @@ def test_attach_parse_keeps_a_declared_state(relay):
 
 def test_daemon_written_running_document_parses_as_current(relay, tmp_path):
     """The exact bytes ``write_pidfile`` publishes for a live daemon."""
-    record = daemon_pidfile.running_record(
+    record = daemon_pidfile.running_record(tls_certificate=fixture_certificate(),
         pid=os.getpid(),
         host=LOOPBACK,
         port=7424,
@@ -180,7 +181,7 @@ def test_transitioned_draining_document_keeps_identity(relay, tmp_path):
     path = tmp_path / "daemon.pid"
     daemon_pidfile.write_pidfile(
         path,
-        daemon_pidfile.running_record(
+        daemon_pidfile.running_record(tls_certificate=fixture_certificate(),
             pid=os.getpid(),
             host=LOOPBACK,
             port=7424,

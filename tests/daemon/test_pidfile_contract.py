@@ -20,6 +20,7 @@ from daecore.daemon.pidfile import (
     transition_state,
     write_pidfile,
 )
+from tests._helpers.daemon_tls import fixture_certificate
 
 
 def _record(**overrides) -> dict:
@@ -34,6 +35,7 @@ def _record(**overrides) -> dict:
         python_executable='C:/py/python.exe',
         config='C:/home/daecore.toml',
         attach_token='tok-abc',
+        tls_certificate=fixture_certificate(),
         process_start_token='133000000000000000',
     )
     base.update(overrides)
@@ -80,7 +82,7 @@ class WriterTests:
         path = tmp_path / 'daemon.pid'
         write_pidfile(path, _record(pid=1111))
         before = path.read_bytes()
-        monkeypatch.setattr(pidfile_module, 'atomic_write_bytes', lambda *_a: False)
+        monkeypatch.setattr(pidfile_module, 'atomic_write_bytes', lambda *_a, **_kw: False)
 
         with pytest.raises(OSError, match='cannot atomically publish'):
             write_pidfile(path, _record(pid=2222))
@@ -210,7 +212,7 @@ class TransitionTests:
             transition_state(path, STATE_DRAINING, pid=99)
         assert not path.exists()
 
-    @pytest.mark.parametrize('document', ['99', '{"pid": 99}', '{"schema": 3, "pid": 99}'])
+    @pytest.mark.parametrize('document', ['99', '{"pid": 99}', '{"schema": 4, "pid": 99}'])
     def test_transition_refuses_noncurrent_contracts(self, tmp_path, document):
         path = tmp_path / 'daemon.pid'
         path.write_text(document, encoding='utf-8')

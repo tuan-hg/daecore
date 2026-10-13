@@ -23,23 +23,23 @@ class _Response:
 
 def test_listener_ownership_requires_matching_health_pid(monkeypatch):
     monkeypatch.setattr(
-        'urllib.request.urlopen',
+        'daecore.relay_support.identity.urlopen',
         lambda *_a, **_k: _Response({
             'version': 'test', 'pid': 42, 'drain': {'state': 'active'},
         }),
     )
 
-    assert serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42)
-    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=43)
+    assert serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42, certificate='fixture certificate')
+    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=43, certificate='fixture certificate')
 
 
 def test_listener_ownership_rejects_a_non_daecore_response(monkeypatch):
     monkeypatch.setattr(
-        'urllib.request.urlopen',
+        'daecore.relay_support.identity.urlopen',
         lambda *_a, **_k: _Response({'pid': 42}),
     )
 
-    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42)
+    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42, certificate='fixture certificate')
 
 
 def test_listener_ownership_rejects_malformed_json(monkeypatch):
@@ -47,15 +47,15 @@ def test_listener_ownership_rejects_malformed_json(monkeypatch):
         def read(self, _limit: int) -> bytes:
             return b'{broken'
 
-    monkeypatch.setattr('urllib.request.urlopen', lambda *_a, **_k: _Malformed({}))
+    monkeypatch.setattr('daecore.relay_support.identity.urlopen', lambda *_a, **_k: _Malformed({}))
 
-    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42)
+    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42, certificate='fixture certificate')
 
 
 def test_listener_ownership_retries_during_partial_http_startup(monkeypatch):
     def partial_response(*_args, **_kwargs):
         raise http.client.BadStatusLine('GET /health HTTP/1.1')
 
-    monkeypatch.setattr('urllib.request.urlopen', partial_response)
+    monkeypatch.setattr('daecore.relay_support.identity.urlopen', partial_response)
 
-    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42)
+    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42, certificate='fixture certificate')

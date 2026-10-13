@@ -104,6 +104,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.switching',
         'daecore.daemon.sync_policy',
         'daecore.daemon.ticket_auth',
+        'daecore.daemon.tls',
         'daecore.daemon.uninstall_transaction',
         'daecore.daemon.update',
         'daecore.daemon.update_state',

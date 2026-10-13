@@ -112,7 +112,7 @@ def test_main_starts_the_pump_without_waiting_for_readiness(relay, monkeypatch):
     monkeypatch.setattr(
         relay,
         "_resolve_daemon_url",
-        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(relay, "tcp_alive", lambda *a, **k: True)
     monkeypatch.setattr(
@@ -161,7 +161,7 @@ def test_diagnostic_thread_start_failure_does_not_kill_the_pump(relay, monkeypat
     monkeypatch.setattr(
         relay,
         "_resolve_daemon_url",
-        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(
@@ -197,7 +197,7 @@ def test_attachment_thread_start_failure_does_not_kill_the_pump(
     relay.run_relay(
         io.StringIO(""),
         io.StringIO(),
-        url="http://127.0.0.1:7424/mcp",
+        url="https://127.0.0.1:7424/mcp",
         host="127.0.0.1",
         port=7424,
         timeout=1.0,
@@ -231,7 +231,7 @@ def test_without_its_worker_a_relay_refuses_a_handshake_it_cannot_serve(relay, m
 
     relay.run_relay(
         io.StringIO(json.dumps(initialize) + "\n"), out,
-        url="http://127.0.0.1:7424/mcp", host="127.0.0.1", port=7424,
+        url="https://127.0.0.1:7424/mcp", host="127.0.0.1", port=7424,
         timeout=1.0, spawn_timeout=1.0, hold_conversation=True,
     )
 
@@ -265,7 +265,7 @@ def test_main_demand_starts_a_missing_local_daemon(relay, monkeypatch):
     monkeypatch.setattr(
         relay,
         "_resolve_daemon_url",
-        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
@@ -295,7 +295,7 @@ def test_main_keeps_the_relay_up_when_the_daemon_is_unavailable(relay, monkeypat
     monkeypatch.setattr(
         relay,
         "_resolve_daemon_url",
-        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
@@ -328,7 +328,7 @@ def test_main_answers_the_handshake_while_a_slow_start_continues(relay, monkeypa
     monkeypatch.setattr(
         relay,
         "_resolve_daemon_url",
-        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(relay, "_HANDSHAKE_START_WAIT_SEC", 0.2)
@@ -372,7 +372,7 @@ def test_main_answers_the_handshake_at_once_when_no_start_thread_can_run(relay, 
     monkeypatch.setattr(
         relay,
         "_resolve_daemon_url",
-        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(relay.threading, "Thread", _NoThread)
@@ -701,7 +701,7 @@ def test_recovery_refuses_a_foreign_process_on_the_managed_port(
     )
 
     recovered = relay._recover_unreachable_daemon(
-        "http://127.0.0.1:7424/mcp",
+        "https://127.0.0.1:7424/mcp",
         "127.0.0.1",
         7424,
         frame,

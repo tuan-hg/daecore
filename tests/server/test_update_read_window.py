@@ -65,7 +65,7 @@ def window(canonical_store_authority, request, monkeypatch):
             generations.commit_generation(world.serving.config().index_path, target)
     monkeypatch.setattr(update_window, 'utc_now', lambda: world.clock[0])
     monkeypatch.setattr(maintenance_identity, 'utc_now', lambda: world.clock[0])
-    monkeypatch.setattr(process_control, 'resolve_endpoint', lambda: ('http://127.0.0.1:12348',
+    monkeypatch.setattr(process_control, 'resolve_endpoint', lambda: ('https://127.0.0.1:12348',
                                                                      '127.0.0.1', 12348, False))
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_args: False)
     registry = install_registry(AttachmentRegistry())
@@ -116,9 +116,7 @@ def window(canonical_store_authority, request, monkeypatch):
         result.status = 200
         return result
 
-    import urllib.request
-
-    monkeypatch.setattr(urllib.request, 'urlopen', send)
+    monkeypatch.setattr(identity, 'urlopen', send)
 
     def quiesce(intent, *, timeout_sec):
         body, status = maintenance.quiesce_for_maintenance(
@@ -401,12 +399,10 @@ def test_a_lost_source_proof_falls_back_only_after_any_existing_pin_closes(windo
 
 
 def test_an_unknown_predecessor_route_keeps_the_offline_path(window, monkeypatch):
-    import urllib.request
-
     def old_runtime(request, **_kwargs):
         raise HTTPError(request.full_url, 404, 'old runtime', {}, None)
 
-    monkeypatch.setattr(urllib.request, 'urlopen', old_runtime)
+    monkeypatch.setattr(identity, 'urlopen', old_runtime)
     assert open_window(window) is None
     assert window.world.serving.update_window.view() is None
 

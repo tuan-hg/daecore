@@ -1746,7 +1746,7 @@ def test_quick_profile_probes_the_first_call_once_after_a_cold_boundary(
     assert [row["name"] for row in drive.receipt.measured] == []
 
 
-def test_probe_route_sweep_keeps_statuses_key_names_and_refusal_kind_only() -> None:
+def test_probe_route_sweep_keeps_statuses_key_names_and_refusal_kind_only(tmp_path, monkeypatch) -> None:
     """The probe's credential-free sweep records no response content."""
     import http.server
     import threading
@@ -1789,6 +1789,15 @@ def test_probe_route_sweep_keeps_statuses_key_names_and_refusal_kind_only() -> N
             self._reply(401, {"error": "unauthenticated"})
 
     server = http.server.HTTPServer(("127.0.0.1", 0), _Daemon)
+    from tests._helpers.daemon_tls import tls_context
+
+    certificate, context = tls_context()
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    (tmp_path / 'daemon.pid').write_text(json.dumps({
+        'schema': 3, 'host': '127.0.0.1', 'port': server.server_port,
+        'tls_certificate': certificate,
+    }))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

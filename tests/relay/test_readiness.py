@@ -389,7 +389,7 @@ def test_local_identity_binds_health_pid_to_the_pidfile(relay, monkeypatch):
     assert relay._local_daemon_identity("127.0.0.1", 7424) is False
 
 
-def test_attachment_credentials_accept_equivalent_loopback_spellings(
+def test_attachment_credentials_refuse_a_different_loopback_listener(
     relay,
     monkeypatch,
     tmp_path,
@@ -405,7 +405,9 @@ def test_attachment_credentials_accept_equivalent_loopback_spellings(
         lambda *_a, **_k: {"pid": 4321, "version": "test", "drain": {}},
     )
 
-    assert relay.attachment_credentials("127.0.0.1", 7424) == (
+    assert relay.attachment_credentials("127.0.0.1", 7424) is None
+    assert relay.attachment_credentials("::1", 7424) is None
+    assert relay.attachment_credentials("localhost", 7424) == (
         "localhost",
         7424,
         TOKEN,
@@ -455,7 +457,7 @@ def test_attach_ready_posts_to_the_endpoint_that_published_the_token(
         def read(self, _limit=None):
             return self._body
 
-    def _urlopen(request, *, timeout):
+    def _urlopen(request, *, timeout, certificate=None):
         del timeout
         requested_urls.append(request.full_url)
         if request.full_url.endswith("/attach/challenge"):
@@ -472,15 +474,17 @@ def test_attach_ready_posts_to_the_endpoint_that_published_the_token(
         lambda *_a, **_k: {"pid": 4321, "version": "test", "drain": {}},
     )
 
-    assert relay._wait_daemon_ready("127.0.0.1", 7424, 1.0) == {
+    assert relay._wait_daemon_ready("127.0.0.1", 7424, 1.0) is None
+    assert requested_urls == []
+    assert relay._wait_daemon_ready("::1", 7424, 1.0) == {
         "phase": "ready",
         "posture": "model-free",
     }
     # The challenge and the poll both go to the endpoint the pidfile named,
     # never to the loopback spelling the caller used.
     assert requested_urls == [
-        "http://[::1]:7424/attach/challenge",
-        "http://[::1]:7424/attach/ready",
+        "https://[::1]:7424/attach/challenge",
+        "https://[::1]:7424/attach/ready",
     ]
 
 
@@ -498,7 +502,7 @@ def test_attachment_credentials_reject_a_boolean_port(
 @pytest.mark.parametrize(
     "read",
     [
-        lambda relay: relay._daemon_generation_from_pidfile("http://127.0.0.1:7424/mcp"),
+        lambda relay: relay._daemon_generation_from_pidfile("https://127.0.0.1:7424/mcp"),
         lambda relay: relay._local_daemon_identity("127.0.0.1", 7424),
         lambda relay: relay._wait_daemon_ready("127.0.0.1", 7424, 5.0),
         lambda relay: relay.attachment_credentials("127.0.0.1", 7424),
@@ -619,18 +623,22 @@ DRAIN_BODY = json.dumps({"error": "daemon draining", "state": "draining"}).encod
 
 
 def _post(relay, host, port, timeout=5.0):
-    return relay._post_jsonrpc(
-        f"http://{host}:{port}/mcp",
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "recall", "arguments": {}},
-        },
-        timeout=timeout,
-        # A stub endpoint the test named: no local secret describes it.
-        explicit=True,
-    )
+    from unittest.mock import patch
+
+    record = relay.parse_pidfile_document(_current_document(host=host, port=port))
+    with patch.object(relay, '_read_pidfile_record', return_value=record):
+        return relay._post_jsonrpc(
+            f"https://{host}:{port}/mcp",
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "recall", "arguments": {}},
+            },
+            timeout=timeout,
+            # An explicit fixture endpoint still carries its local pin.
+            explicit=True,
+        )
 
 
 def test_attach_drain_refusal_is_classified_as_provably_never_sent(relay):

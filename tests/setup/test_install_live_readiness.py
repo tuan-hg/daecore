@@ -15,14 +15,17 @@ def test_install_readiness_uses_a_real_http_mcp_session(
     from mcp.client import streamable_http
 
     from daecore.daemon import process_control
+    from daecore.relay_support import identity
 
     session = mcp.ClientSession
     transport = streamable_http.streamable_http_client
     trusted = process_control.daemon_trusted
+    endpoint = identity.endpoint_identity
     commands = request.getfixturevalue('install_commands')
     monkeypatch.setattr(mcp, 'ClientSession', session)
     monkeypatch.setattr(streamable_http, 'streamable_http_client', transport)
     monkeypatch.setattr(process_control, 'daemon_trusted', trusted)
+    monkeypatch.setattr(identity, 'endpoint_identity', endpoint)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]

@@ -148,6 +148,33 @@ def configured_trusted_principals(config) -> tuple[str, ...]:
     return tuple(getattr(posture, 'trusted_principals', ()) or ())
 
 
+def publication_readers(*, trusted_principals=(), host_sandboxes=()) -> tuple[str, ...]:
+    """Resolve only configured readers and managed local sandboxes to Windows SIDs."""
+    if os.name != 'nt':
+        return ()
+    api = _windows_security()
+    if api is None:
+        raise OSError('private Windows publication requires pywin32')
+    win32api, security, _constants = api
+    readers = set()
+    for principal in trusted_principals:
+        try:
+            sid = (security.ConvertStringSidToSid(principal) if principal.startswith('S-1-')
+                   else security.LookupAccountName(None, principal)[0])
+            readers.add(security.ConvertSidToStringSid(sid))
+        except Exception as exc:
+            raise OSError(f'configured publication reader cannot be resolved: {principal}') from exc
+    for principal, _label in host_sandboxes:
+        try:
+            sid, _domain, _kind = security.LookupAccountName(None, f'{win32api.GetComputerName()}\\{principal}')
+        except Exception as exc:
+            if getattr(exc, 'winerror', None) == 1332:  # This host has not created its sandbox group.
+                continue
+            raise OSError(f'host sandbox cannot be resolved: {principal}') from exc
+        readers.add(security.ConvertSidToStringSid(sid))
+    return tuple(sorted(readers))
+
+
 # --------------------------------------------------------------------------- #
 # POSIX
 # --------------------------------------------------------------------------- #
@@ -422,4 +449,5 @@ __all__ = [
     'configured_trusted_principals',
     'governed_paths',
     'inspect_posture',
+    'publication_readers',
 ]

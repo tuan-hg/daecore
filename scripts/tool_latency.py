@@ -6,7 +6,7 @@ cursor for further pages: continuations are signed for one process, so they are 
 runs. A failed call is recorded with its code and never timed as a sample. Compare two runs with
 ``compare``; percentiles are nearest-rank, so each reported value is one measured call.
 
-    python scripts/tool_latency.py run --home <trial home> --url http://127.0.0.1:17424/mcp \\
+    python scripts/tool_latency.py run --home <trial home> --url https://127.0.0.1:17424/mcp \\
         --cases cases.json --repeat 200 --warmup 5 --label baseline --out baseline.json
     python scripts/tool_latency.py compare baseline.json candidate.json --limit 1.25 --added-ms 10 --below-ms 50
 
@@ -87,19 +87,12 @@ async def _measure(session, case: dict[str, Any], *, repeat: int, warmup: int) -
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
-    from mcp.shared._httpx_utils import create_mcp_http_client
 
-    from daecore.daemon.pidfile import daemon_attach_secret
-    from daecore.daemon.ticket_auth import DaemonTicketAuth
-    from daecore.relay_support.protocol import parse_host_port
+    from daecore.daemon.ticket_auth import daemon_http_client
 
-    secret = daemon_attach_secret(Path(args.home) / 'daemon.pid')
-    if not secret:
-        raise SystemExit(f'the daemon serving {args.home} published no attach secret')
-    auth = DaemonTicketAuth(secret, *parse_host_port(args.url))
     results: dict[str, Any] = {}
     async with (
-        create_mcp_http_client(auth=auth) as http_client,
+        daemon_http_client(args.url, pidfile=Path(args.home) / 'daemon.pid') as http_client,
         streamable_http_client(args.url, http_client=http_client) as (read, write),
         ClientSession(read, write) as session,
     ):

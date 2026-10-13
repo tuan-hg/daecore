@@ -7,10 +7,11 @@ import sys
 
 from daecore.daemon import serve
 from daecore.daemon.pidfile import running_record, write_pidfile
+from tests._helpers.daemon_tls import fixture_certificate
 
 
 def _record(pid: int, config: str) -> dict:
-    return running_record(
+    return running_record(tls_certificate=fixture_certificate(),
         pid=pid,
         host='127.0.0.1',
         port=7424,

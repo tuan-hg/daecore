@@ -19,11 +19,11 @@ def relay(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        ("http://127.0.0.1:7424", "http://127.0.0.1:7424/mcp"),
-        ("http://127.0.0.1:7424/", "http://127.0.0.1:7424/mcp"),
-        ("http://127.0.0.1:7424/mcp", "http://127.0.0.1:7424/mcp"),
+        ("https://127.0.0.1:7424", "https://127.0.0.1:7424/mcp"),
+        ("https://127.0.0.1:7424/", "https://127.0.0.1:7424/mcp"),
+        ("https://127.0.0.1:7424/mcp", "https://127.0.0.1:7424/mcp"),
         # An operator may proxy MCP under a prefix; that decision is kept.
-        ("http://127.0.0.1:7424/v1/mcp", "http://127.0.0.1:7424/v1/mcp"),
+        ("https://127.0.0.1:7424/v1/mcp", "https://127.0.0.1:7424/v1/mcp"),
         ("http://10.0.0.5:9000/proxy/daecore", "http://10.0.0.5:9000/proxy/daecore"),
         ("http://192.168.1.10:8080", "http://192.168.1.10:8080/mcp"),
     ],
@@ -35,10 +35,10 @@ def test_ensure_mcp_path_appends_mcp_only_to_a_bare_root(relay, url, expected):
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        ("http://127.0.0.1:7424", "http://127.0.0.1:7424/mcp"),
-        ("http://127.0.0.1:7424/", "http://127.0.0.1:7424/mcp"),
-        ("http://127.0.0.1:7424/mcp", "http://127.0.0.1:7424/mcp"),
-        ("http://127.0.0.1:7424/v1/mcp", "http://127.0.0.1:7424/v1/mcp"),
+        ("https://127.0.0.1:7424", "https://127.0.0.1:7424/mcp"),
+        ("https://127.0.0.1:7424/", "https://127.0.0.1:7424/mcp"),
+        ("https://127.0.0.1:7424/mcp", "https://127.0.0.1:7424/mcp"),
+        ("https://127.0.0.1:7424/v1/mcp", "https://127.0.0.1:7424/v1/mcp"),
     ],
 )
 def test_explicit_url_is_normalized_and_marked_explicit(relay, monkeypatch, url, expected):
@@ -55,8 +55,8 @@ def test_explicit_url_is_normalized_and_marked_explicit(relay, monkeypatch, url,
         "127.0.0.1:7424",
         "ftp://127.0.0.1:7424",
         "http://:7424",
-        "http://127.0.0.1:99999",
-        "http://127.0.0.1:abc",
+        "https://127.0.0.1:99999",
+        "https://127.0.0.1:abc",
     ],
 )
 def test_malformed_explicit_url_raises(relay, monkeypatch, url):
@@ -68,7 +68,7 @@ def test_malformed_explicit_url_raises(relay, monkeypatch, url):
 
 def _write_pidfile(home, **fields):
     home.mkdir(parents=True, exist_ok=True)
-    document = {"schema": 2, "pid": 4321, "state": "running", **fields}
+    document = {"schema": 3, "pid": 4321, "state": "running", **fields}
     (home / "daemon.pid").write_text(json.dumps(document), encoding="utf-8")
 
 
@@ -77,7 +77,7 @@ def test_pidfile_endpoint_wins_over_the_default_port(relay, tmp_path):
 
     resolved = relay._resolve_daemon_url()
 
-    assert resolved == ("http://127.0.0.1:7500/mcp", "127.0.0.1", 7500, False)
+    assert resolved == ("https://127.0.0.1:7500/mcp", "127.0.0.1", 7500, False)
 
 
 @pytest.mark.parametrize(
@@ -96,7 +96,7 @@ def test_unusable_pidfile_endpoint_falls_through_to_the_default(relay, tmp_path,
 
     resolved = relay._resolve_daemon_url()
 
-    assert resolved == ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False)
+    assert resolved == ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False)
 
 
 def test_default_port_comes_from_the_environment(relay, monkeypatch):
@@ -104,7 +104,7 @@ def test_default_port_comes_from_the_environment(relay, monkeypatch):
 
     resolved = relay._resolve_daemon_url()
 
-    assert resolved == ("http://127.0.0.1:7431/mcp", "127.0.0.1", 7431, False)
+    assert resolved == ("https://127.0.0.1:7431/mcp", "127.0.0.1", 7431, False)
 
 
 @pytest.mark.parametrize("value", ["seven", "0", "70000", "74.24"])

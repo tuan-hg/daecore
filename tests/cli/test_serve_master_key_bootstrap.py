@@ -181,7 +181,11 @@ class ServeKeyMaterialTests:
             assert lock_state.snapshot().locked
             listener_failed = run_http.call_args.kwargs['listener_failed']
             assert isinstance(listener_failed, threading.Event)
-            run_http.assert_called_once_with(host='127.0.0.1', port=0, listener_failed=listener_failed)
+            assert run_http.call_count == 1
+            assert run_http.call_args.kwargs['host'] == '127.0.0.1'
+            assert run_http.call_args.kwargs['port'] == 0
+            assert run_http.call_args.kwargs['certificate'].startswith('-----BEGIN CERTIFICATE-----')
+            assert run_http.call_args.kwargs['private_key'].startswith(b'-----BEGIN PRIVATE KEY-----')
             scheduler.assert_not_called()
             assurance_monitor.assert_not_called()
             convergence.assert_not_called()

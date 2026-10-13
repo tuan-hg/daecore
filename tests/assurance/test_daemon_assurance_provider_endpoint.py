@@ -1,35 +1,22 @@
 """Background assurance follows the daemon's published loopback endpoint."""
 from __future__ import annotations
 
+import io
 import json
 from unittest import mock
+from urllib.error import URLError
 
 from daecore.daemon.assurance_provider import BackgroundServicesProvider
 from daecore.daemon.pidfile import running_record, write_pidfile
+from tests._helpers.daemon_tls import fixture_certificate
 
 
-class _Response:
-    def read(self, _limit):
-        return json.dumps({
-            'pid': 4242,
-            'version': '0.2.0',
-            'drain': {},
-        }).encode('utf-8')
-
-
-class _Connection:
-    def request(self, _method, _path, headers=None):
-        return None
-
-    def getresponse(self):
-        return _Response()
-
-    def close(self):
-        return None
+def _response():
+    return io.BytesIO(json.dumps({'pid': 4242, 'version': '0.2.0', 'drain': {}}).encode())
 
 
 def test_probe_uses_ipv6_endpoint_from_complete_current_pidfile(tmp_path):
-    write_pidfile(tmp_path / 'daemon.pid', running_record(
+    write_pidfile(tmp_path / 'daemon.pid', running_record(tls_certificate=fixture_certificate(),
         pid=4242,
         host='::1',
         port=7524,
@@ -48,7 +35,7 @@ def test_probe_uses_ipv6_endpoint_from_complete_current_pidfile(tmp_path):
     with mock.patch(
         'socket.create_connection', return_value=connection,
     ) as tcp, mock.patch(
-        'http.client.HTTPConnection', return_value=_Connection(),
+        'daecore.relay_support.identity.urlopen', return_value=_response(),
     ) as http, mock.patch(
         'daecore.relay_support.identity.credential_header_detail',
         return_value=({'Authorization': 'Bearer v1.t'}, 'ok'),
@@ -56,15 +43,16 @@ def test_probe_uses_ipv6_endpoint_from_complete_current_pidfile(tmp_path):
         result = BackgroundServicesProvider(tmp_path)._probe_local_service()
 
     tcp.assert_called_once_with(('::1', 7524), timeout=0.2)
-    http.assert_called_once_with('::1', 7524, timeout=5.0)
-    credential.assert_called_once_with('::1', 7524, 'token', timeout=5.0)
+    assert http.call_args.args[0].full_url == 'https://[::1]:7524/health'
+    assert http.call_args.kwargs == {'timeout': 5.0, 'certificate': fixture_certificate()}
+    credential.assert_called_once_with('::1', 7524, 'token', timeout=5.0, certificate=fixture_certificate())
     assert result.listening is True
     assert result.health_valid is True
     assert result.pidfile_valid is True
 
 
 def test_probe_rejects_health_from_a_different_process(tmp_path):
-    write_pidfile(tmp_path / 'daemon.pid', running_record(
+    write_pidfile(tmp_path / 'daemon.pid', running_record(tls_certificate=fixture_certificate(),
         pid=1111,
         host='127.0.0.1',
         port=7524,
@@ -83,7 +71,7 @@ def test_probe_rejects_health_from_a_different_process(tmp_path):
     with mock.patch(
         'socket.create_connection', return_value=connection,
     ), mock.patch(
-        'http.client.HTTPConnection', return_value=_Connection(),
+        'daecore.relay_support.identity.urlopen', return_value=_response(),
     ), mock.patch(
         'daecore.relay_support.identity.credential_header_detail', return_value=(None, 'unproven'),
     ):
@@ -94,18 +82,8 @@ def test_probe_rejects_health_from_a_different_process(tmp_path):
     assert result.pidfile_valid is True
 
 
-class _SlowConnection(_Connection):
-    def getresponse(self):
-        raise TimeoutError('timed out')
-
-
-class _RefusedConnection(_Connection):
-    def request(self, _method, _path, headers=None):
-        raise ConnectionRefusedError('refused')
-
-
 def _write_running_pidfile(home, pid):
-    write_pidfile(home / 'daemon.pid', running_record(
+    write_pidfile(home / 'daemon.pid', running_record(tls_certificate=fixture_certificate(),
         pid=pid,
         host='127.0.0.1',
         port=7524,
@@ -119,14 +97,14 @@ def _write_running_pidfile(home, pid):
     ))
 
 
-def _probe(home, *, connections, credential):
+def _probe(home, *, responses, credential):
     listener = mock.MagicMock()
     listener.__enter__.return_value = listener
     listener.__exit__.return_value = False
     with mock.patch(
         'socket.create_connection', return_value=listener,
     ), mock.patch(
-        'http.client.HTTPConnection', side_effect=connections,
+        'daecore.relay_support.identity.urlopen', side_effect=responses,
     ) as http, mock.patch(
         'daecore.relay_support.identity.credential_header_detail', return_value=credential,
     ):
@@ -138,7 +116,7 @@ def test_a_slow_authenticated_read_with_a_live_public_tier_is_busy(tmp_path):
 
     result, http = _probe(
         tmp_path,
-        connections=[_SlowConnection(), _Connection()],
+        responses=[URLError(TimeoutError('timed out')), _response()],
         credential=({'Authorization': 'Bearer v1.t'}, 'ok'),
     )
 
@@ -151,7 +129,7 @@ def test_an_unanswered_challenge_is_judged_by_the_public_tier_not_as_unproven(tm
 
     result, http = _probe(
         tmp_path,
-        connections=[_Connection()],
+        responses=[_response()],
         credential=(None, 'unreachable'),
     )
 
@@ -165,7 +143,7 @@ def test_a_listener_that_answers_neither_tier_is_unresponsive(tmp_path):
 
     result, _http = _probe(
         tmp_path,
-        connections=[_SlowConnection(), _RefusedConnection()],
+        responses=[URLError(TimeoutError('timed out')), ConnectionRefusedError('refused')],
         credential=({'Authorization': 'Bearer v1.t'}, 'ok'),
     )
 
@@ -177,8 +155,25 @@ def test_a_public_answer_from_another_process_is_not_busy(tmp_path):
 
     result, _http = _probe(
         tmp_path,
-        connections=[_SlowConnection(), _Connection()],
+        responses=[URLError(TimeoutError('timed out')), _response()],
         credential=({'Authorization': 'Bearer v1.t'}, 'ok'),
     )
 
     assert result.busy is False
+
+
+def test_assurance_uses_its_own_home_pin_for_challenge_and_health(tmp_path, monkeypatch):
+    from daecore.daemon.tls import generate_identity
+    from tests.daemon.test_pinned_tls import listener, publish
+
+    provider_home = tmp_path / 'provider'
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'different-default'))
+    with listener() as (port, certificate, _handler):
+        publish(provider_home, port, certificate)
+        result = BackgroundServicesProvider(provider_home)._probe_local_service()
+        assert result.listening and result.health_valid and result.pidfile_valid
+        assert not result.credential_unproven
+        other, _key = generate_identity()
+        publish(provider_home, port, other)
+        refused = BackgroundServicesProvider(provider_home)._probe_local_service()
+        assert refused.listening and not refused.health_valid and not refused.busy

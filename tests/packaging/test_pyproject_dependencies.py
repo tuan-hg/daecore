@@ -142,7 +142,7 @@ def test_release_wheel_artifacts_cover_setup_and_launcher() -> None:
 RELAY_BUILD_INPUTS = (
     'scripts/relay_build_hook.py', 'scripts/relay_bundle.py', 'src/daecore/_error_mode.py', 'src/daecore/relay.py',
     *(f'src/daecore/relay_support/{name}.py'
-      for name in ('__init__', 'diagnostics', 'protocol', 'identity', 'startup', 'transport')),
+      for name in ('__init__', 'diagnostics', 'protocol', 'custody', 'identity', 'startup', 'transport')),
 )
 
 

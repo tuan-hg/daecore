@@ -28,7 +28,7 @@ def test_singleton_refuses_tcp_only_listener_even_when_pidfile_matches(
         import os
         alive_pid = os.getpid()
         pidfile.write_text(json.dumps({
-            "schema": 2,
+            "schema": 3,
             "state": "running",
             "pid": alive_pid,
             "host": "127.0.0.1",
@@ -52,7 +52,7 @@ def test_singleton_clears_stale_pidfile(tmp_path):
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(json.dumps({
-        "schema": 2,
+        "schema": 3,
         "state": "running",
         "pid": 99999999,   # no such process
         "host": "127.0.0.1",
@@ -79,7 +79,7 @@ def test_singleton_refuses_on_env_mismatch(tmp_path, capsys):
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(json.dumps({
-        "schema": 2,
+        "schema": 3,
         "state": "running",
         "pid": alive_pid,
         "host": "127.0.0.1",

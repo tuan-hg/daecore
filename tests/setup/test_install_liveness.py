@@ -53,7 +53,7 @@ def test_stale_listener_is_replaced_before_spawn_and_failure_blocks_doctor(
     monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a, **_kw: listening[0])
     monkeypatch.setattr(
         "daecore.daemon.process_control.resolve_endpoint",
-        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+        lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
 
     def replace_listener(host, port):

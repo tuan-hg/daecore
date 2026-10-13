@@ -14,8 +14,13 @@ import daecore.cli.commands.lifecycle as lifecycle_commands
 import daecore.daemon.disable as daemon_control
 import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes
+from daecore.relay_support.protocol import PIDFILE_SCHEMA
 from tests._helpers.broken_stream import full_stderr_pipe
 from tests.term.shape import terminal_screen
+
+
+def _pidfile_fixture(pid, **fields):
+    return json.dumps({'schema': PIDFILE_SCHEMA, 'state': 'running', 'pid': pid, **fields})
 
 
 class _ColorTTY(io.StringIO):
@@ -522,7 +527,7 @@ def test_stop_helper_accepts_a_down_port_when_terminate_was_unconfirmed(
     # wider budget, not on the port closing; the freed port only licenses the
     # second poll. Reported honestly as slow-to-exit rather than as a failure.
     (tmp_path / "daemon.pid").write_text(
-        '{"schema": 2, "state": "running", "pid": 4242}', encoding="utf-8",
+        _pidfile_fixture(4242), encoding="utf-8",
     )
     calls = _stop_helper_seams(monkeypatch, tmp_path, terminate_ok=False)
 
@@ -553,7 +558,7 @@ def test_stop_helper_keeps_pidfile_and_errors_when_the_process_never_exits(
     # live daemon, and clearing the pidfile would discard the only remaining
     # handle on it. The stop must surface an error naming the pid.
     (tmp_path / "daemon.pid").write_text(
-        '{"schema": 2, "state": "running", "pid": 4242}', encoding="utf-8",
+        _pidfile_fixture(4242), encoding="utf-8",
     )
     calls = _stop_helper_seams(
         monkeypatch, tmp_path, terminate_ok=False, process_exit_ok=False,
@@ -577,8 +582,7 @@ def test_stop_helper_refuses_before_drain_when_process_identity_changes(
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
-        '{"schema": 2, "state": "running", "pid": 4242, '
-        '"host": "127.0.0.1", "port": 9999}',
+        _pidfile_fixture(4242, host='127.0.0.1', port=9999),
         "utf-8",
     )
     calls = _stop_helper_seams(
@@ -690,7 +694,7 @@ def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
     # classified reader trusts it.
     recovered = json.loads(pidfile.read_text(encoding="utf-8"))
     assert recovered == {
-        "schema": 2,
+        "schema": 3,
         "host": "127.0.0.1",
         "pid": 4242,
         "port": 7424,
@@ -706,7 +710,7 @@ def test_running_daemon_observes_user_disable_and_exits_after_drain(
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
-        f'{{"schema": 2, "state": "running", "pid": {os.getpid()}}}',
+        _pidfile_fixture(os.getpid()),
         encoding="utf-8",
     )
     calls: list[object] = []
@@ -739,7 +743,7 @@ def test_lifecycle_shutdown_removes_pidfile_and_exits_with_a_full_stderr_pipe(tm
     from daecore.daemon import drain, quiescence
 
     pidfile = tmp_path / 'daemon.pid'
-    pidfile.write_text(f'{{"schema": 2, "state": "running", "pid": {os.getpid()}}}', encoding='utf-8')
+    pidfile.write_text(_pidfile_fixture(os.getpid()), encoding='utf-8')
     controller = drain.DrainController()
     monkeypatch.setattr(drain, 'get_controller', lambda: controller)
     monkeypatch.setattr(quiescence, 'get_quiescence_controller', quiescence.MaintenanceQuiescenceController)
@@ -836,8 +840,7 @@ def test_stop_helper_clears_a_stale_pidfile_when_the_daemon_is_absent(
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
-        '{"schema": 2, "state": "running", "pid": 4242, '
-        '"host": "127.0.0.1", "port": 7424}',
+        _pidfile_fixture(4242, host='127.0.0.1', port=7424),
         "utf-8",
     )
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
@@ -858,8 +861,7 @@ def test_stop_helper_leaves_a_pidfile_whose_process_still_runs(
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
-        '{"schema": 2, "state": "running", "pid": 4242, '
-        '"host": "127.0.0.1", "port": 7424}',
+        _pidfile_fixture(4242, host='127.0.0.1', port=7424),
         "utf-8",
     )
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)

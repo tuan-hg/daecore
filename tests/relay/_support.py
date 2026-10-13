@@ -110,16 +110,26 @@ def run_pump(relay, frames, transport, *, url="http://x/mcp"):
 
 @contextlib.contextmanager
 def run_http_server(handler_cls):
-    """Run one stdlib handler on an ephemeral loopback port."""
+    """Run one pinned TLS handler on an ephemeral loopback port."""
+    from tests._helpers.daemon_tls import tls_context
+
     server = ThreadingHTTPServer((LOOPBACK, 0), handler_cls)
+    certificate, context = tls_context()
+    handler_cls.tls_certificate = certificate
+    TLS_CERTIFICATES[server.server_port] = certificate
+    server.socket = context.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         yield server.server_address[0], server.server_address[1]
     finally:
+        TLS_CERTIFICATES.pop(server.server_port, None)
         server.shutdown()
         server.server_close()
         thread.join(timeout=10)
+
+
+TLS_CERTIFICATES = {}
 
 
 __all__ = [

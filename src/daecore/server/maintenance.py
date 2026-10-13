@@ -22,12 +22,14 @@ def publish_pidfile_state_running() -> None:
 # state transitions follow a `--pidfile` override instead of writing drain
 # states into the default location (which may not be this daemon's record).
 _PIDFILE_PATH: Path | None = None
+_PIDFILE_READERS: tuple[str, ...] = ()
 
 
-def set_pidfile_path(path: Path | None) -> None:
+def set_pidfile_path(path: Path | None, *, readers=()) -> None:
     """Bind or release the daemon's published pidfile for state transitions."""
-    global _PIDFILE_PATH
+    global _PIDFILE_PATH, _PIDFILE_READERS
     _PIDFILE_PATH = path
+    _PIDFILE_READERS = tuple(readers)
 
 
 def _publish_pidfile_state(state: str) -> None:
@@ -43,7 +45,7 @@ def _publish_pidfile_state(state: str) -> None:
             # first publisher, and it re-checks the drain state after
             # writing, so a pre-publication drain is not lost.
             return
-        transition_state(path, state, pid=_os.getpid())
+        transition_state(path, state, pid=_os.getpid(), readers=_PIDFILE_READERS)
     except Exception:  # noqa: BLE001 — advisory state, never a drain failure
         pass
 

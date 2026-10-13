@@ -67,12 +67,12 @@ def wire_response(monkeypatch, tmp_path):
     from daecore.daemon import pidfile, process_control
     from daecore.relay_support import identity
 
-    endpoint = ('http://127.0.0.1:12346/mcp', '127.0.0.1', 12346, False)
+    endpoint = ('https://127.0.0.1:12346/mcp', '127.0.0.1', 12346, False)
     path = tmp_path / 'daemon.pid'
     pidfile.write_pidfile(path, dict(
-        schema=2, state='running', pid=123, host=endpoint[1], port=endpoint[2],
+        schema=pidfile.PIDFILE_SCHEMA, state='running', pid=123, host=endpoint[1], port=endpoint[2],
         version='0.2.0', runtime_fingerprint='test-runtime', started_at=1.0,
-        attach_token='test-token',
+        attach_token='test-token', tls_certificate='fixture-certificate',
     ))
     monkeypatch.setattr(process_control, 'pidfile_path', lambda: path)
     monkeypatch.setattr(process_control, 'daemon_health', lambda *a, **kw: {
@@ -85,7 +85,7 @@ def wire_response(monkeypatch, tmp_path):
         paths = []
 
         def open_response(request, **_kwargs):
-            route = request.full_url.removeprefix('http://127.0.0.1:12346')
+            route = request.full_url.removeprefix('https://127.0.0.1:12346')
             paths.append(route)
             if calls is not None:
                 calls.append(json.loads(request.data))

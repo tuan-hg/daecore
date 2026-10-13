@@ -74,7 +74,8 @@ def run_stdio() -> None:
         anyio.run(serve_stdio, mcp)
 
 
-async def _serve_http(host: str, port: int, listener_failed: threading.Event) -> None:
+async def _serve_http(host: str, port: int, listener_failed: threading.Event,
+                      certificate: str, private_key: bytes) -> None:
     """Report a lost listener to its lifetime owner without hiding the error."""
     loop = asyncio.get_running_loop()
     previous = loop.get_exception_handler()
@@ -97,13 +98,30 @@ async def _serve_http(host: str, port: int, listener_failed: threading.Event) ->
 
     loop.set_exception_handler(report_failure)
     try:
-        await mcp.run_streamable_http_async(host=host, port=port)
+        import uvicorn
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        from daecore.daemon.tls import server_config
+
+        security = None
+        if host in {'127.0.0.1', 'localhost', '::1'}:
+            security = TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=['127.0.0.1:*', 'localhost:*', '[::1]:*'],
+                allowed_origins=['https://127.0.0.1:*', 'https://localhost:*', 'https://[::1]:*'],
+            )
+        config = server_config(
+            mcp.streamable_http_app(host=host, transport_security=security), host=host, port=port,
+            certificate=certificate, private_key=private_key, log_level=mcp.settings.log_level.lower(),
+        )
+        await uvicorn.Server(config).serve()
     finally:
         loop.set_exception_handler(previous)
 
 
 def run_http(
     host: str = '127.0.0.1', port: int = 7424, *, listener_failed: threading.Event,
+    certificate: str, private_key: bytes,
 ) -> None:
     """Daemon entry: serve MCP over `streamable-http` on `host:port`.
 
@@ -120,7 +138,7 @@ def run_http(
             server_boot.common_boot(start_lifecycle_services=True)
             import anyio
 
-            anyio.run(_serve_http, host, port, listener_failed)
+            anyio.run(_serve_http, host, port, listener_failed, certificate, private_key)
         except BaseException as exc:
             failure = exc
             raise

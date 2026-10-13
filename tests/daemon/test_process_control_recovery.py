@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import sys
-import urllib.request
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 
@@ -11,6 +10,7 @@ import pytest
 
 from daecore.daemon import process_control as control
 from daecore.relay_support import identity
+from tests._helpers.daemon_tls import fixture_certificate
 
 HOST, PORT = "127.0.0.1", 7424
 
@@ -28,7 +28,7 @@ def _publish_recovery_pidfile(home: Path) -> Path:
     from daecore.daemon.pidfile import running_record, write_pidfile
 
     path = home / "daemon.pid"
-    write_pidfile(path, running_record(
+    write_pidfile(path, running_record(tls_certificate=fixture_certificate(),
         pid=4321, host=HOST, port=PORT, started_at=1.0,
         tool_timeout_sec=30.0, version="0.1.0", runtime_fingerprint="older-runtime",
         python_executable=sys.executable, config=None, attach_token="test-attachment",
@@ -248,7 +248,7 @@ def _pin_replace_transport(monkeypatch, outcome):
             raise outcome
         return _FakeResponse(outcome)
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(identity, "urlopen", fake_urlopen)
     monkeypatch.setattr(identity, "daemon_secret_for", lambda _host, _port, **_kwargs: "secret")
     monkeypatch.setattr(
         identity, "credential_header_detail",
@@ -332,7 +332,7 @@ class ReplacementRequestTests:
         control.request_replacement(HOST, PORT, expected_pid=4321)
 
         request = sent[0]
-        assert request.full_url == "http://127.0.0.1:7424/admin/replace"
+        assert request.full_url == "https://127.0.0.1:7424/admin/replace"
         assert request.get_method() == "POST"
         assert json.loads(request.data.decode("utf-8")) == {"schema": 1}
 

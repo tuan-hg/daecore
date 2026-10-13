@@ -66,21 +66,21 @@ def test_resolve_daemon_url_from_pidfile(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     (home / "daemon.pid").write_text(
-        json.dumps({"schema": 2, "pid": 123, "host": "127.0.0.1", "port": 9999}),
+        json.dumps({"schema": 3, "pid": 123, "host": "127.0.0.1", "port": 9999}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
     url, host, port, explicit = relay._resolve_daemon_url()
-    assert url == "http://127.0.0.1:9999/mcp"
+    assert url == "https://127.0.0.1:9999/mcp"
     assert (host, port, explicit) == ("127.0.0.1", 9999, False)
 
 
 def test_resolve_daemon_url_explicit_override(monkeypatch):
     relay = _load_relay()
-    monkeypatch.setenv("DAECORE_DAEMON_URL", "http://127.0.0.1:8888")
+    monkeypatch.setenv("DAECORE_DAEMON_URL", "https://127.0.0.1:8888")
     url, host, port, explicit = relay._resolve_daemon_url()
-    assert url == "http://127.0.0.1:8888/mcp"  # /mcp appended to bare root
+    assert url == "https://127.0.0.1:8888/mcp"  # /mcp appended to bare root
     assert explicit is True
 
 
@@ -99,7 +99,7 @@ def test_daecore_serve_commands_use_env_cli_without_a_runtime(monkeypatch, tmp_p
     cli.write_text("", encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "empty"))
     monkeypatch.setenv("DAECORE_CLI", str(cli))
-    monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr(relay, "find_executable", lambda _name: None)
     assert relay._daecore_serve_commands() == [[str(cli)]]
 
 
@@ -115,7 +115,7 @@ def test_daecore_serve_commands_select_only_the_sandboxed_current_runtime(
     cli.write_text("", encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setenv("DAECORE_CLI", str(cli))
-    monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr(relay, "find_executable", lambda _name: None)
 
     assert relay._daecore_serve_commands() == [
         [str(python), "-I", "-m", "daecore.cli"],
@@ -140,7 +140,7 @@ def test_daecore_serve_commands_refuse_a_current_pointer_escape(
     cli.write_text("", encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setenv("DAECORE_CLI", str(cli))
-    monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr(relay, "find_executable", lambda _name: None)
 
     with pytest.raises(relay.DaemonRuntimeError, match="repair"):
         relay._daecore_serve_commands()
@@ -170,7 +170,7 @@ def test_daecore_serve_commands_skip_current_runtime_without_distribution_eviden
     cli.write_text("", encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setenv("DAECORE_CLI", str(cli))
-    monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr(relay, "find_executable", lambda _name: None)
 
     with pytest.raises(relay.DaemonRuntimeError, match="repair"):
         relay._daecore_serve_commands()
@@ -209,7 +209,7 @@ def test_daecore_serve_commands_skip_ambiguous_current_distribution(
     cli.write_text("", encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setenv("DAECORE_CLI", str(cli))
-    monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr(relay, "find_executable", lambda _name: None)
 
     with pytest.raises(relay.DaemonRuntimeError, match="repair"):
         relay._daecore_serve_commands()
@@ -232,12 +232,12 @@ def test_daecore_serve_commands_ignore_pidfile_python(monkeypatch, tmp_path):
     py = tmp_path / "venv-python.exe"
     py.write_text("", encoding="utf-8")
     (home / "daemon.pid").write_text(
-        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "python_executable": str(py)}),
+        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "python_executable": str(py)}),
         encoding="utf-8",
     )
     monkeypatch.delenv("DAECORE_CLI", raising=False)
     monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr(relay, "find_executable", lambda _name: None)
     assert relay._daecore_serve_commands() == []
 
 
@@ -251,7 +251,7 @@ def test_resolve_tool_timeout_prefers_pidfile(monkeypatch, tmp_path):
     # Daemon published 120s (e.g. operator raised mcp.tool_timeout_sec in
     # config); the relay env carries the stale 25s default.
     (home / "daemon.pid").write_text(
-        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
+        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -283,7 +283,7 @@ def test_resolve_tool_timeout_ignores_corrupt_pidfile_field(monkeypatch, tmp_pat
     home.mkdir()
     (home / "daemon.pid").write_text(
         json.dumps(
-            {"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": recorded}
+            {"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": recorded}
         ),
         encoding="utf-8",
     )
@@ -301,7 +301,7 @@ def test_read_timeout_treats_an_unwaitable_tool_cap_as_no_cap(monkeypatch, tmp_p
     home = tmp_path / "home"
     home.mkdir()
     (home / "daemon.pid").write_text(
-        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": recorded}),
+        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": recorded}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -315,7 +315,7 @@ def test_read_timeout_for_the_largest_honoured_cap_fits_a_socket(monkeypatch, tm
     home.mkdir()
     largest = relay.MAX_TOOL_TIMEOUT_SEC
     (home / "daemon.pid").write_text(
-        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": largest}),
+        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": largest}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -338,7 +338,7 @@ def test_run_relay_read_timeout_tracks_pidfile_tool_timeout(monkeypatch, tmp_pat
     home = tmp_path / "home"
     home.mkdir()
     (home / "daemon.pid").write_text(
-        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
+        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -385,7 +385,7 @@ def test_first_attach_reads_a_timeout_published_after_the_relay_started(monkeypa
         if payload.get("method") == "server/discover":
             # The daemon publishes its value while starting, after the relay resolved one.
             (home / "daemon.pid").write_text(json.dumps(
-                {"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0},
+                {"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0},
             ), encoding="utf-8")
         return [{"jsonrpc": "2.0", "id": payload["id"], "result": {}}]
 
@@ -419,7 +419,7 @@ def test_read_timeout_refreshes_across_daemon_swap(monkeypatch, tmp_path):
     home.mkdir()
     pid = home / "daemon.pid"
     pid.write_text(
-        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 25.0}),
+        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 25.0}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -438,7 +438,7 @@ def test_read_timeout_refreshes_across_daemon_swap(monkeypatch, tmp_path):
             fired_404["done"] = True
             pid.write_text(
                 json.dumps(
-                    {"schema": 2, "pid": 2, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}
+                    {"schema": 3, "pid": 2, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}
                 ),
                 encoding="utf-8",
             )
@@ -616,7 +616,7 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
     pid.write_text(
         json.dumps(
             {
-                "schema": 2,
+                "schema": 3,
                 "pid": 1,
                 "host": "127.0.0.1",
                 "port": 7424,
@@ -640,7 +640,7 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
             pid.write_text(
                 json.dumps(
                     {
-                        "schema": 2,
+                        "schema": 3,
                         "pid": 2,
                         "host": "127.0.0.1",
                         "port": 7424,
@@ -659,7 +659,7 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "brief"}},
     ]
-    out = _run_pump(relay, frames, _transport, url="http://127.0.0.1:7424/mcp")
+    out = _run_pump(relay, frames, _transport, url="https://127.0.0.1:7424/mcp")
 
     call_reply = next(f for f in out if f.get("id") == 3)
     assert call_reply.get("result", {}).get("echo") == "tools/call"
@@ -1023,7 +1023,7 @@ def test_recover_path_refreshes_read_timeout_after_respawn(monkeypatch, tmp_path
     home.mkdir()
     pid = home / "daemon.pid"
     pid.write_text(
-        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 25.0}),
+        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 25.0}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -1045,7 +1045,7 @@ def test_recover_path_refreshes_read_timeout_after_respawn(monkeypatch, tmp_path
         # The respawned daemon enforces a larger cap and republishes the pidfile.
         transport.healed = True
         pid.write_text(
-            json.dumps({"schema": 2, "pid": 2, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
+            json.dumps({"schema": 3, "pid": 2, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
             encoding="utf-8",
         )
         return True
@@ -1214,6 +1214,7 @@ def test_cancel_during_tool_call_is_dropped_after_the_call_completes():
 _REALPIPE_DRIVER = r"""
 import importlib.util, json, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from tests._helpers.daemon_tls import tls_context
 
 spec = importlib.util.spec_from_file_location("relay_rp", r"%s")
 relay = importlib.util.module_from_spec(spec)
@@ -1238,8 +1239,11 @@ class H(BaseHTTPRequestHandler):
 
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 port = srv.server_address[1]
+certificate, context = tls_context()
+srv.socket = context.wrap_socket(srv.socket, server_side=True)
+relay.endpoint_certificate = lambda host, port: certificate
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-relay.run_relay(url="http://127.0.0.1:%%d/mcp" %% port, host="127.0.0.1", port=port, timeout=5.0)
+relay.run_relay(url="https://127.0.0.1:%%d/mcp" %% port, host="127.0.0.1", port=port, timeout=5.0)
 """
 
 

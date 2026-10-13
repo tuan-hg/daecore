@@ -199,9 +199,9 @@ def _fetch_health(host: str, port: int, token: str | None = None) -> dict[str, A
     a snapshot with every authenticated field absent must never look like a
     healthy daemon.
     """
-    from urllib.request import Request, urlopen
+    from urllib.request import Request
 
-    from daecore.relay_support.identity import credential_header_detail
+    from daecore.relay_support.identity import credential_header_detail, urlopen
     from daecore.relay_support.protocol import HEALTH_ROUTE, http_url
 
     headers: dict[str, str] = {}

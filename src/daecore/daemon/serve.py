@@ -281,7 +281,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
     The auto-spawn launcher resurrects it on the next client call.
 
     Transport is `streamable-http`; clients reach the same MCP tool
-    surface via `http://<host>:<port>/mcp` (see MCPServer's
+    surface via pinned `https://<host>:<port>/mcp` (see MCPServer's
     `streamable_http_path`).
     """
     import os as _os
@@ -475,7 +475,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                         'remote daemon bind refused',
                         detail=(
                             f'{host} is outside localhost; the daemon uses '
-                            'local-user trust and unencrypted HTTP'
+                            'local-user trust; remote access needs explicit authorization'
                         ),
                     )
                     stderr_note('    fix: daecore serve', bounded=True)
@@ -483,8 +483,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                 _daemon_note(
                     'remote daemon bind',
                     detail=(
-                        f'{host}; local-user tickets do not provide encrypted '
-                        'transport or multi-user isolation'
+                        f'{host}; pinned TLS and local-user tickets do not provide multi-user isolation'
                     ),
                 )
 
@@ -533,7 +532,23 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                 install_registry,
             )
             from daecore.daemon.pidfile import mint_attach_token
+            from daecore.daemon.tls import generate_identity
+            from daecore.security.posture import publication_readers
 
+            try:
+                sandboxes = ()
+                if _os.name == 'nt':
+                    from daecore.setup.assurance_provider import managed_host_sandboxes
+
+                    sandboxes = tuple((item.principal, item.label) for item in managed_host_sandboxes())
+                pidfile_readers = publication_readers(
+                    trusted_principals=configured_trusted_principals(_daemon_cfg), host_sandboxes=sandboxes,
+                )
+            except (OSError, RuntimeError) as exc:
+                _daemon_note('credential privacy could not be established', detail=str(exc))
+                return exit_codes.FAILED
+
+            tls_certificate, tls_private_key = generate_identity()
             attach_token = mint_attach_token()
             attachments = install_registry(
                 AttachmentRegistry(keep_running=keep_running)
@@ -545,7 +560,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
             # too, not just the initial publication.
             from daecore.server import maintenance as server_maintenance
 
-            server_maintenance.set_pidfile_path(pidfile)
+            server_maintenance.set_pidfile_path(pidfile, readers=pidfile_readers)
 
             import threading as _threading
 
@@ -598,6 +613,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                     python_executable=_runtime_python,
                     config=_config_path,
                     attach_token=attach_token,
+                    tls_certificate=tls_certificate,
                     process_start_token=process_start_token(_os.getpid()),
                     process_executable=(
                         sys.executable if _runtime_python != sys.executable else None
@@ -615,7 +631,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                             and not startup_cancel.is_set()
                         ):
                             if _daemon_listener_owned(
-                                host, port, expected_pid=_os.getpid(),
+                                host, port, expected_pid=_os.getpid(), certificate=tls_certificate,
                             ):
                                 owned_listener = True
                                 break
@@ -626,7 +642,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                             try:
                                 # Atomic publication — a launcher reading the pidfile
                                 # mid-write must never see a partial JSON document.
-                                write_pidfile(pidfile, pidfile_data)
+                                write_pidfile(pidfile, pidfile_data, readers=pidfile_readers)
                             except OSError as e:
                                 _daemon_note(
                                     f'cannot write pidfile {pidfile}', detail=str(e),
@@ -648,7 +664,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                                     )
                                     if not get_controller().is_accepting_requests():
                                         transition_state(
-                                            pidfile, STATE_DRAINING, pid=_os.getpid(),
+                                            pidfile, STATE_DRAINING, pid=_os.getpid(), readers=pidfile_readers,
                                         )
                                 except Exception:  # noqa: BLE001 — advisory state only
                                     pass
@@ -736,7 +752,8 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                 ).start()
 
                 from daecore.server.transport import run_http
-                run_http(host=host, port=port, listener_failed=listener_failed)
+                run_http(host=host, port=port, listener_failed=listener_failed,
+                         certificate=tls_certificate, private_key=tls_private_key)
             finally:
                 startup_cancel.set()
                 service_stop.set()
@@ -775,7 +792,7 @@ def _default_pidfile_path():
     return home() / 'daemon.pid'
 
 
-def _daemon_listener_owned(host: str, port: int, *, expected_pid: int) -> bool:
+def _daemon_listener_owned(host: str, port: int, *, expected_pid: int, certificate: str) -> bool:
     """True only when the live Daecore health endpoint names this process.
 
     A TCP connect is not listener ownership: another process can bind between
@@ -785,14 +802,14 @@ def _daemon_listener_owned(host: str, port: int, *, expected_pid: int) -> bool:
     import http.client
     import json
     from urllib.error import HTTPError, URLError
-    from urllib.request import Request, urlopen
+    from urllib.request import Request
 
-    from daecore.relay_support.identity import health_identifies_daecore
+    from daecore.relay_support.identity import health_identifies_daecore, urlopen
     from daecore.relay_support.protocol import HEALTH_ROUTE, http_url
 
     request = Request(http_url(host, port, HEALTH_ROUTE), method='GET')
     try:
-        with urlopen(request, timeout=1.0) as response:  # noqa: S310 - daemon bind
+        with urlopen(request, timeout=1.0, certificate=certificate) as response:
             payload = json.loads(response.read(65536).decode('utf-8'))
         return (
             health_identifies_daecore(payload)

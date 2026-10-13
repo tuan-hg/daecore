@@ -45,6 +45,7 @@ LAYERS = {
             'daecore.daemon.drain',
             'daecore.daemon.identity',
             'daecore.daemon.pidfile',
+            'daecore.daemon.tls',
             'daecore.daemon.relocation_state',
             'daecore.daemon.update_state',
             'daecore.daemon.version_policy',

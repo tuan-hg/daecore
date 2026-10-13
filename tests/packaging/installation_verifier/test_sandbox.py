@@ -511,7 +511,7 @@ def test_running_daemon_proof_matches_pidfile_health_and_sandbox_python(
     python.touch()
     (box.home / 'daemon.pid').write_text(
         json.dumps({
-            'schema': 2,
+            'schema': 3,
             'state': 'running',
             'pid': 4312,
             'host': '127.0.0.1',
@@ -536,10 +536,10 @@ def test_running_daemon_proof_matches_pidfile_health_and_sandbox_python(
                 'runtime_fingerprint': 'a' * 32,
             }).encode('utf-8')
 
-    monkeypatch.setattr(sandbox, 'urlopen', lambda *_args, **_kwargs: Response())
+    monkeypatch.setattr(sandbox, 'open_daemon_request', lambda *_args, **_kwargs: Response())
 
     assert sandbox.owned_daemon_health(box) == {
-        'pidfile_schema': 2,
+        'pidfile_schema': 3,
         'pid': 4312,
         'runtime_fingerprint': 'a' * 32,
         'pid_matches_health': True,
@@ -552,7 +552,7 @@ def test_running_daemon_proof_matches_pidfile_health_and_sandbox_python(
 def test_a_bare_listener_cannot_prove_daemon_ownership(box, monkeypatch) -> None:
     monkeypatch.setattr(
         sandbox,
-        'urlopen',
+        'open_daemon_request',
         lambda *_args, **_kwargs: pytest.fail('health must not run without a pidfile'),
     )
 
@@ -568,7 +568,7 @@ def test_daemon_identity_rejects_a_health_fingerprint_mismatch(
     python.touch()
     (box.home / 'daemon.pid').write_text(
         json.dumps({
-            'schema': 2,
+            'schema': 3,
             'state': 'running',
             'pid': 4312,
             'host': '127.0.0.1',
@@ -593,7 +593,7 @@ def test_daemon_identity_rejects_a_health_fingerprint_mismatch(
                 'runtime_fingerprint': 'b' * 32,
             }).encode('utf-8')
 
-    monkeypatch.setattr(sandbox, 'urlopen', lambda *_args, **_kwargs: Response())
+    monkeypatch.setattr(sandbox, 'open_daemon_request', lambda *_args, **_kwargs: Response())
 
     assert sandbox.owned_daemon_health(box) is None
 

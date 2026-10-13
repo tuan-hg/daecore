@@ -626,3 +626,19 @@ index, then verifies before reopening. Permanently erased memories stay erased.
 A failed restore rolls canonical state and the index back together. If rollback
 also fails, its recovery snapshot is retained and the error names the recovery action.
 An empty backup means the restored installation will contain no saved memory.
+
+### Preparing for pinned daemon transport
+
+The local daemon now requires HTTPS pinned to the certificate in its private
+identity file. A runtime using this protocol cannot adopt an older HTTP daemon.
+Before installing it, stop the previous daemon through its owning runtime,
+prepare the candidate runtime and models, refresh the stable relay, and reconnect
+MCP hosts. Do not disable certificate verification or change an HTTPS URL to HTTP
+to bypass an identity failure. These are preparation steps for an authorized
+installation; source validation does not perform them.
+
+On Windows, newly published credentials receive private ACLs before their bytes
+are written. Explicitly trusted readers and managed host sandboxes retain access.
+If the credential directory lets an untrusted principal replace files, publication
+refuses and reports the directory to repair. Existing user-authored configuration
+grants require an explicit repair; they are not silently rewritten.

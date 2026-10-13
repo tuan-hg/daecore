@@ -14,10 +14,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from installation_verifier.daemon_transport import open_daemon_request
 
 _JSONRPC_TOOLS_LIST = json.dumps(
     {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
@@ -38,10 +43,10 @@ def _sweep_unauthenticated_routes(
             headers["Content-Type"] = "application/json"
             body = _JSONRPC_TOOLS_LIST if path == "/mcp" else b"{}"
         request = urllib.request.Request(
-            f"http://127.0.0.1:{port}{path}", data=body, method=method, headers=headers,
+            f"https://127.0.0.1:{port}{path}", data=body, method=method, headers=headers,
         )
         try:
-            with urllib.request.urlopen(request, timeout=5.0) as response:  # noqa: S310 - loopback
+            with open_daemon_request(request, home=Path(os.environ['DAECORE_HOME']), timeout=5.0) as response:
                 status, payload = response.status, response.read()
         except urllib.error.HTTPError as exc:
             status, payload = exc.code, exc.read()

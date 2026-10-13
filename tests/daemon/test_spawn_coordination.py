@@ -60,12 +60,19 @@ with contextlib.ExitStack() as held:
             self.end_headers()
             self.wfile.write(body)
     server = HTTPServer(('127.0.0.1', port), Handler)
+    from daecore.daemon.tls import generate_identity, server_config
+
+    certificate, private_key = generate_identity()
+    config = server_config(lambda *_: None, host='127.0.0.1', port=port,
+                           certificate=certificate, private_key=private_key, log_level='error')
+    server.socket = config.ssl.wrap_socket(server.socket, server_side=True)
     server.timeout = .1
     write_pidfile(home / 'daemon.pid', running_record(
         pid=os.getpid(), host='127.0.0.1', port=port, started_at=time.time(),
         tool_timeout_sec=30, version='test', runtime_fingerprint=fingerprint,
         python_executable=sys.executable, config=str(authority_config_path()),
         attach_token='isolated-peer-secret',
+        tls_certificate=certificate,
     ))
     if lease is not None:
         lease.release()

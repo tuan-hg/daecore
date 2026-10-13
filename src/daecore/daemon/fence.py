@@ -128,7 +128,9 @@ def _request_daemon_quiescence(
     timeout_sec: float,
 ) -> dict:
     from urllib.error import HTTPError, URLError
-    from urllib.request import Request, urlopen
+    from urllib.request import Request
+
+    from daecore.relay_support.identity import urlopen
 
     payload = json.dumps(
         {
@@ -192,7 +194,9 @@ def _request_daemon_reopen(
 ) -> bool:
     """Ask the daemon to undo only this operation's provisional quiescence."""
     from urllib.error import HTTPError, URLError
-    from urllib.request import Request, urlopen
+    from urllib.request import Request
+
+    from daecore.relay_support.identity import urlopen
 
     payload = json.dumps(
         {
@@ -468,9 +472,10 @@ class OfflineMaintenanceFence:
 
     def _request_read_window(self, action, *, timeout_sec):
         from urllib.error import HTTPError
-        from urllib.request import Request, urlopen
+        from urllib.request import Request
 
         from daecore.relay_support import protocol
+        from daecore.relay_support.identity import urlopen
 
         host, port, binding = self._read_window
         credential = _admin_credential(host, port, timeout=min(5.0, timeout_sec), attempts=3)

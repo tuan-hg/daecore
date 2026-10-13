@@ -121,9 +121,9 @@ def _write_pid(home_dir: Path, content: str) -> None:
     """Write a current-schema pidfile from a bare pid or a JSON field dict;
     an empty string leaves the file empty."""
     if content.isdigit():
-        content = json.dumps({"schema": 2, "state": "running", "pid": int(content)})
+        content = json.dumps({"schema": 3, "state": "running", "pid": int(content)})
     elif content.startswith("{"):
-        content = json.dumps({"schema": 2, **json.loads(content)})
+        content = json.dumps({"schema": 3, **json.loads(content)})
     (home_dir / "daemon.pid").write_text(content)
 
 
@@ -424,7 +424,7 @@ class DrainSentinelLifecycleTests:
             (home_dir / "runtime" / "current").write_text(str(target))
             pid_path = home_dir / "daemon.pid"
             pid_path.write_text(json.dumps({
-                "schema": 2,
+                "schema": 3,
                 "state": "running",
                 "pid": 12345,
             }))
@@ -438,7 +438,7 @@ class DrainSentinelLifecycleTests:
             target = _make_target(home_dir)
             (home_dir / "runtime" / "current").write_text(str(target))
             pid_path = home_dir / "daemon.pid"
-            record = {"schema": 2, "state": "running", "pid": 12345, "host": "127.0.0.1", "port": 7424}
+            record = {"schema": 3, "state": "running", "pid": 12345, "host": "127.0.0.1", "port": 7424}
             pid_path.write_text(json.dumps(record))
             transition_state(pid_path, STATE_DRAINING, pid=12345)
             data = json.loads(pid_path.read_text())

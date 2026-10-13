@@ -11,24 +11,64 @@ import os
 import uuid
 from pathlib import Path
 
-from daecore.relay_support import protocol
+from daecore.relay_support import custody, protocol
 
 
-def urlopen(request, timeout=None):
-    """Open one HTTP request through ``urllib.request``, imported on first use.
+def tls_client_context(certificate: str):
+    """Trust only the daemon certificate obtained through local file custody."""
+    import ssl
 
-    ``urllib.request`` drags ``http.client`` and ``ssl`` into the process, and
-    ``urllib.error`` drags ``tempfile``; together they are most of this module's
-    import cost. Daemon, launcher, and setup code import this module for its
-    wire contract on every CLI invocation, so both imports wait until the relay
-    actually talks to a daemon; the error classes are imported inside the
-    functions that catch them. Tests monkeypatch this name.
-    """
-    from urllib.request import urlopen as _urlopen
+    if not isinstance(certificate, str) or not certificate or len(certificate) > 8192:
+        raise OSError('daemon TLS identity is missing or malformed')
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.check_hostname = False  # The exact local certificate is the authority.
+    context.load_verify_locations(cadata=certificate)
+    return context
 
-    if timeout is None:
-        return _urlopen(request)
-    return _urlopen(request, timeout=timeout)
+
+def endpoint_certificate(host: str, port: int, *, record=None) -> str:
+    """Read one endpoint-bound pin, without querying an unproved listener."""
+    record = _read_pidfile_record() if record is None else record
+    fields = {} if record is None else record.get('fields', {})
+    if (record is None or record.get('kind') != 'current'
+            or not same_daemon_endpoint(host, port, fields.get('host', ''), fields.get('port', 0))):
+        raise OSError('daemon TLS identity does not describe this endpoint')
+    certificate = fields.get('tls_certificate')
+    if not isinstance(certificate, str) or not certificate or len(certificate) > 8192:
+        raise OSError('daemon TLS identity is unavailable; update the relay and restart the daemon')
+    return certificate
+
+
+def endpoint_identity(host: str, port: int, *, pidfile=None) -> tuple[str, str]:
+    """Return a pin and attach secret from the same endpoint identity snapshot."""
+    record = _read_pidfile_record() if pidfile is None else read_pidfile_record(pidfile)
+    if record is None:
+        raise OSError('daemon identity is unavailable')
+    certificate = endpoint_certificate(host, port, record=record)
+    secret = record['fields'].get('attach_token')
+    if not _usable_attach_token(secret):
+        raise OSError('daemon attach authority is unavailable')
+    return certificate, secret
+
+
+def urlopen(request, timeout=None, *, certificate=None):
+    """Open pinned TLS without proxies, redirects, or an HTTP downgrade."""
+    from urllib.parse import urlparse
+    from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
+
+    url = request if isinstance(request, str) else request.full_url
+    if urlparse(url).scheme != 'https':
+        raise OSError('local daemon traffic requires pinned HTTPS')
+    host, port = protocol.parse_host_port(url)
+    context = tls_client_context(certificate if certificate is not None else endpoint_certificate(host, port))
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context), NoRedirect())
+    return opener.open(request, timeout=timeout)
 
 
 def _build_request(url: str, *, data=None, headers=None, method=None):
@@ -44,6 +84,7 @@ def acquire_ticket_detail(
     *,
     timeout: float = 2.0,
     client_nonce: str | None = None,
+    certificate: str | None = None,
 ) -> tuple[str | None, str]:
     """Challenge the daemon at ``host:port``; return ``(ticket, reason)``.
 
@@ -64,7 +105,7 @@ def acquire_ticket_detail(
         method="POST",
     )
     try:
-        with urlopen(request, timeout=max(0.1, timeout)) as response:  # noqa: S310 - localhost daemon
+        with urlopen(request, timeout=max(0.1, timeout), certificate=certificate) as response:  # noqa: S310 - localhost daemon
             if int(response.status) != 200:
                 return None, protocol.TICKET_MALFORMED
             payload = json.loads(response.read(65_536).decode("utf-8"))
@@ -105,9 +146,10 @@ def credential_header_detail(
     secret: str,
     *,
     timeout: float = 2.0,
+    certificate: str | None = None,
 ) -> tuple[dict[str, str] | None, str]:
     """One request's ``Authorization`` header plus the acquisition reason."""
-    ticket, reason = acquire_ticket_detail(host, port, secret, timeout=timeout)
+    ticket, reason = acquire_ticket_detail(host, port, secret, timeout=timeout, certificate=certificate)
     return (None if ticket is None else protocol.ticket_header(ticket)), reason
 
 
@@ -163,7 +205,8 @@ def user_sentinel_path(home: Path) -> Path:
 
 def project_sentinel_path(project_root: Path) -> Path:
     """The workspace-scoped disable sentinel under ``<root>/.daecore``."""
-    return (project_root / ".daecore").resolve() / protocol.SENTINEL_FILENAME
+    # Resolve the selected workspace, never its repository-controlled mirror.
+    return project_root.resolve() / ".daecore" / protocol.SENTINEL_FILENAME
 
 
 def disable_sentinel_state(paths) -> str:
@@ -254,7 +297,7 @@ def read_pidfile_record(path: Path) -> dict | None:
     """Read and classify the pidfile at ``path``; None if absent, unreadable,
     or malformed."""
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = custody.read_identity_bytes(path).decode('utf-8')
     except (OSError, UnicodeError):
         return None
     return protocol.parse_pidfile_document(raw)
@@ -442,26 +485,26 @@ def _local_daemon_identity(host: str, port: int) -> bool:
             published_port = int(raw_port)
         except (KeyError, TypeError, ValueError, OverflowError):
             return False
-        if not _same_daemon_endpoint(
+        if not same_daemon_endpoint(
             host, port, published_host, published_port,
         ):
             return False
     return True
 
 
-def _same_daemon_endpoint(
+def same_daemon_endpoint(
     requested_host: str,
     requested_port: int,
     published_host: str,
     published_port: int,
 ) -> bool:
-    """Whether two endpoint spellings name the same published loopback bind.
-
-    The attach token belongs to exactly the host/port in the pidfile. Never
-    send it to an explicit foreign URL. The only spelling equivalence accepted
-    without DNS is the fixed loopback set the daemon itself permits by default.
-    """
-    if int(requested_port) != int(published_port):
+    """Match the published bind without substituting another loopback listener."""
+    try:
+        equal_port = (not isinstance(requested_port, bool) and not isinstance(published_port, bool)
+                      and int(requested_port) == int(published_port))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not equal_port:
         return False
 
     def _host(value: str) -> str:
@@ -469,10 +512,7 @@ def _same_daemon_endpoint(
 
     requested = _host(requested_host)
     published = _host(published_host)
-    if requested == published:
-        return True
-    loopback = {'localhost', '127.0.0.1', '::1'}
-    return requested in loopback and published in loopback
+    return requested == published
 
 
 def _usable_attach_token(value) -> bool:
@@ -523,7 +563,7 @@ def attachment_credentials(
     if (
         not published_host.strip()
         or not 1 <= published_port <= 65535
-        or not _same_daemon_endpoint(host, port, published_host, published_port)
+        or not same_daemon_endpoint(host, port, published_host, published_port)
         or not _usable_attach_token(token)
     ):
         return None
