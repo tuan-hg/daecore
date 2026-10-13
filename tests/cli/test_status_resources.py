@@ -81,8 +81,10 @@ def test_compact_state_preserves_exceptional_states(scope, runtime, daemon, expe
 
 @pytest.mark.parametrize(('calls', 'tools', 'expected'), [(0, 0, '0 calls'), (1, 1, '1 call'), (2, 2, '2 calls')])
 def test_tool_use_grammar(calls, tools, expected):
-    from daecore.cli.commands.status import _usage_label
-
-    text = _usage_label({'state': 'available', 'recent': {'calls': calls, 'tools': tools, 'complete_window': True}}, io.StringIO())
-    assert text.startswith(expected + ' ')
+    stream = io.StringIO()
+    render_status(replace(status_snapshot(), tool_usage={
+        'state': 'available', 'recent': {'calls': calls, 'tools': tools, 'complete_window': True},
+    }), stream=stream)
+    text = ' '.join(stream.getvalue().split())
+    assert 'MCP tool use ' + expected + ' ' in text
     assert f'{tools} tool{"" if tools == 1 else "s"} in 24h' in text

@@ -6,6 +6,9 @@
  "daemon->server": [
   "daemon/serve.py"
  ],
+ "daemon->status": [
+  "daemon/services.py"
+ ],
  "inference->daemon": [
   "inference/model/cache.py"
  ],

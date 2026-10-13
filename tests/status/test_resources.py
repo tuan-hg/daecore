@@ -196,13 +196,15 @@ def test_resource_work_starts_off_the_readiness_thread_and_retries_failure(tmp_p
 def test_scheduler_retries_failed_state_publication_without_restart(tmp_path, monkeypatch):
     import threading
 
-    from daecore.daemon.scheduler import Scheduler
+    from daecore import _atomic_file
+    from daecore.daemon.scheduler import default_state_path
     from daecore.daemon.services import start_scheduler
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
-    original = Scheduler._write_state
+    original = _atomic_file.atomic_write_bytes
+    state_path = default_state_path()
     writes = []
     observed, stop = threading.Event(), threading.Event()
     create_thread, threads = threading.Thread, []
@@ -212,13 +214,14 @@ def test_scheduler_retries_failed_state_publication_without_restart(tmp_path, mo
         threads.append(result)
         return result
 
-    def publish(self, *args, **kwargs):
-        writes.append(1)
-        if len(writes) == 1:
-            raise OSError('transient publication failure')
-        return original(self, *args, **kwargs)
+    def publish(path, *args, **kwargs):
+        if path == state_path:
+            writes.append(1)
+            if len(writes) == 1:
+                return False
+        return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(Scheduler, '_write_state', publish)
+    monkeypatch.setattr(_atomic_file, 'atomic_write_bytes', publish)
     monkeypatch.setattr(threading, 'Thread', thread)
     monkeypatch.setattr(resources, 'refresh_resources', lambda _: observed.set())
     scheduler = start_scheduler(config=SimpleNamespace(), stop_event=stop, wake_sec=1)

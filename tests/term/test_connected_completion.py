@@ -62,7 +62,8 @@ def test_long_completion_retains_words_and_one_close_after_resize(monkeypatch, w
         monkeypatch.setenv('COLUMNS', str(width))
         flow.finish('failed', title=title, detail='Service could not start')
     lines = terminal_screen(stream.getvalue())
-    assert all(term._visible_len(line) < width for line in lines), lines
+    # This fixture uses single-cell characters; measure the rendered screen.
+    assert all(len(line) < width for line in lines), lines
     assert sum(line.count('└') for line in lines) == 1
     text = ' '.join(' '.join(line.lstrip('│┌└✓✗ ') for line in lines).split())
     assert title in text and 'Service could not start' in text
@@ -72,5 +73,5 @@ def test_long_completion_retains_words_and_one_close_after_resize(monkeypatch, w
     with term.lifecycle('Update Daecore', stream=stream) as flow:
         flow.finish('failed', title=title, detail='x' * 42)
     lines = terminal_screen(stream.getvalue())
-    assert all(term._visible_len(line) < width for line in lines), lines
+    assert all(len(line) < width for line in lines), lines
     assert ''.join(line.lstrip('│ ') for line in lines).count('x' * 42) == 1

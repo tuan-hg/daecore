@@ -647,6 +647,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/storage/index/search_atoms.py:_SCHEMA_CONTRACTS': 'schema object registry',
     'src/daecore/storage/index/document_state.py:_CONTRACTS': 'schema object registry',
     'src/daecore/observability/semconv.py:LOG_SCHEMAS': 'schema registry',
+    'src/daecore/observability/usage.py:_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_BUILD_PUBLICATION_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_BUILD_EVENT_HINTS_SCHEMA': 'SQL DDL',
@@ -782,6 +783,13 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/security/key_material/_records.py:reader:version=1': 2,
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,
     }),
+    **_literal_group(disposition='query-surfaces', test_owner='tests/status/test_resources.py', rows={
+        'src/daecore/status/resources.py:reader:schema=1': 1,
+        'src/daecore/status/resources.py:writer:schema=1': 1,
+    }),
+    **_literal_group(disposition='query-surfaces', test_owner='tests/observability/test_usage.py', rows={
+        'src/daecore/observability/usage.py:reader:version=1': 1,
+    }),
     **_literal_group(disposition='query-surfaces', rows={
         'src/daecore/server/return_credit.py:writer:schema_version=1': 1,
         'src/daecore/retrieval/prefix_selection.py:reader:schema=1': 1,
@@ -832,6 +840,12 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
 
 
 NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
+    'src/daecore/observability/usage.py:reader:version=0': LiteralExclusion(
+        1, 'uninitialized SQLite database sentinel',
+    ),
+    "src/daecore/cli/commands/update.py:constructor:version=''": LiteralExclusion(
+        2, 'unknown installed-version display value',
+    ),
     "src/daecore/daemon/profile_setup.py:reader:version='+'": LiteralExclusion(
         1, 'local-version string inspection',
     ),
