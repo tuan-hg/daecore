@@ -30,7 +30,7 @@ from daecore.retrieval.presentation import (
     present_evidence,
 )
 
-CONTEXT_SCHEMA_VERSION = 7
+CONTEXT_SCHEMA_VERSION = 8
 # The MCP adapter owns the final 40,000-byte delivery bound, including the
 # escaped JSON text inside the tool-result envelope used by code-mode hosts.
 # The composer first caps evidence alone; the adapter accounts for metadata
@@ -81,7 +81,6 @@ def _lifecycle_payload(record, *, now) -> dict[str, Any] | None:
     tier = record.effective_tier(now)
     attention = record.attention_state(now)
     payload = {
-        'tier_mode': record.tier_mode.value,
         'effective_tier': tier.value if tier else None,
         'attention': attention.value if attention else None,
         'dormant_at': (

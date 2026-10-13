@@ -229,7 +229,7 @@ def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatc
                     kind='owned_memory', origin='owned', source_path=None,
                     created_at='2026-01-01T00:00:00Z', revised_at='2026-09-08T00:00:00Z',
                     correction={'corrected_memory_id': mem_ref(f'prior-{i}')},
-                    lifecycle={'effective_tier': 'long', 'attention': 'active', 'tier_mode': 'pinned_long',
+                    lifecycle={'effective_tier': 'long', 'attention': 'active',
                                'credited_deliveries': 23, 'last_credited_at': '2026-09-07T00:00:00Z'})
         item['provenance'] = [
             {'id': evidence_reference(item), 'memory_id': evidence_reference(item)},

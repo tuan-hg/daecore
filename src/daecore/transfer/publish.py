@@ -352,9 +352,7 @@ def _anchor_here(record: Any, arrival: _Arrival) -> None:
 
     The record keeps the creation instant it was written at -- that is what it
     means, and what history reads -- while dormancy runs from arrival. Long
-    retention it had EARNED is left behind with the deliveries that proved it;
-    an explicit pin is a decision about the memory and survives in the
-    tier-mode events that travelled with it.
+    retention it had earned is left behind with the deliveries that proved it.
     """
     from daecore.memory.records.lifecycle import materialize_lifecycle
     from daecore.transfer.convert import arrival_is_due

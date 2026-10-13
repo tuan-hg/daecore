@@ -95,8 +95,9 @@ class MemoryEventType(str, Enum):
     # an identical native body during transfer. Retained reinforcement history
     # carries no lifecycle credit either.
     REINFORCED = 'reinforced'
-    # Explicit tier-mode change (auto / pinned_long) through
-    # the dedicated mutation surface. Never revives a dormant revision.
+    # Store format 16 still names this type, so its events table accepts it.
+    # Nothing writes it since manual tier pins were removed (2026-10-13), and
+    # lifecycle derivation ignores it; the next store format drops it.
     TIER_MODE_CHANGED = 'tier_mode_changed'
     # Emitted by the content migration when an original record is replaced
     # by its rewritten successor(s) — the original survives with

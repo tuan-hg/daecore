@@ -71,7 +71,6 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
     "_drift-plan": "daecore.cli._drift_plan",
     "search": "daecore.cli.search",
     "remember": "daecore.cli.remember",
-    "memory tier": "daecore.cli.memory.tier",
     "memory reclassify": "daecore.cli.memory.reclassify",
     "memory revert": "daecore.cli.memory.revert_correction",
 }
@@ -450,9 +449,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "search": _READ,
     # Live canonical-store writers.
     "remember": _STORE_WRITE,
-    # The hidden tier recovery action appends a typed event when mode changes
-    # and rematerializes one record; it writes the canonical store only.
-    "memory tier": _STORE_WRITE,
     "memory revert": _STORE_WRITE,
     # Store maintenance verbs that touch recovery artifacts. Pruning deletes
     # superseded generations and crash orphans: recovery-artifact destruction

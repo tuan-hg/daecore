@@ -9,7 +9,6 @@ import pytest
 
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.coordinates import Origin
-from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import (
@@ -40,7 +39,8 @@ def test_empty_context_evaluation_cannot_pass():
 
 
 def test_context_schema_version_fences_class_free_annotations() -> None:
-    assert CONTEXT_SCHEMA_VERSION == 7
+    # 8 removed each item's tier mode with manual tier pins (2026-10-13).
+    assert CONTEXT_SCHEMA_VERSION == 8
 
 
 def _config(root: Path):
@@ -194,10 +194,7 @@ class ContextComposerTests:
         # The retired tier/use-count durability composite must not reappear on
         # a composed item under any name: lifecycle metadata is a label only.
 
-        record = make_record(
-            "lifecycle metadata is a label",
-            tier_mode=TierMode.PINNED_LONG,
-        )
+        record = make_record("lifecycle metadata is a label")
         item = prepare_memory_context(
             types.SimpleNamespace(), "query",
             hits=[MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"])],
@@ -209,8 +206,8 @@ class ContextComposerTests:
         ):
             assert retired_key not in item
         assert item["kind"] == "owned_memory"
-        assert item["lifecycle"]["tier_mode"] == "pinned_long"
-        assert item["lifecycle"]["effective_tier"] == "long"
+        assert "tier_mode" not in item["lifecycle"]
+        assert item["lifecycle"]["effective_tier"] == "short"
         assert item["lifecycle"]["attention"] == "active"
         assert item["lifecycle"]["policy_id"] == record.lifecycle_policy_id
 
@@ -313,11 +310,6 @@ class ContextComposerTests:
             "Highly reinforced generated memory must not outrank canonical corpus.",
             now=now,
         ).record
-        record = store.set_tier_mode(
-            record.id,
-            TierMode.PINNED_LONG,
-            now=now,
-        )
 
         item = prepare_memory_context(
             types.SimpleNamespace(), "query",

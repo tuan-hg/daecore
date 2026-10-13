@@ -48,7 +48,7 @@ from daecore.time_utils import (
 # Independent payload-validator revision for record-hold revalidation. Schema
 # and validator semantics move separately: a validator-only fix must still
 # cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 9
+MEMORY_RECORD_VALIDATOR_REVISION = 10
 
 
 def _require_current_payload_schema(
@@ -306,8 +306,8 @@ class MemoryRecord:
                 self.tier_mode = TierMode(self.tier_mode)
             if self.dormant_at is None:
                 # The same deadline `derive_lifecycle` computes from a lone
-                # CREATED anchor, so a record built with an explicit pin is
-                # never briefly inconsistent with its own derivation.
+                # CREATED anchor, so a new record is never briefly
+                # inconsistent with its own derivation.
                 self.dormant_at = self.created_at + dormancy_deadline(
                     tier_for_mode(self.tier_mode, auto_long=False),
                 )

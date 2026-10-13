@@ -94,7 +94,6 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
         store, 'inspectable memory', ['decision'],
         linked_memory_ids=[linked.id],
     )
-    record = store.set_tier_mode(record.id, 'pinned_long')
     payload = inspect_evidence(record.id, store=store)
 
     assert payload['lane'] == 'owned_memory'
@@ -110,13 +109,13 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     # Lifecycle is its own typed block: a derived state plus the exact event
     # the deadline runs from, so the derivation is inspectable, not asserted.
     lifecycle = payload['lifecycle']
-    assert lifecycle['tier_mode'] == 'pinned_long'
-    assert lifecycle['effective_tier'] == 'long'
+    assert 'tier_mode' not in lifecycle
+    assert lifecycle['effective_tier'] == 'short'
     assert lifecycle['attention'] == 'active'
     assert lifecycle['basis_event_type'] == 'created'
     assert lifecycle['policy_id'] == 'owned-lifecycle'
     assert 'stored dormancy boundary' in lifecycle['attention_reason']
-    assert 'pinned long' in lifecycle['tier_reason']
+    assert 'short-term automatically' in lifecycle['tier_reason']
     assert 'created' in lifecycle['basis_reason']
     assert payload['delivered_queries'] == {
         'total': 0,

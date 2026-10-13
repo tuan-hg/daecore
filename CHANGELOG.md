@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: manual tier pins (2026-10-13).** Automatic promotion alone now
+  decides whether a memory is short- or long-term. The developer-hidden
+  `memory tier` command is removed without an alias, and inspection and search
+  results no longer report a tier mode, so evidence inspection is schema 6 and
+  the context packet schema 8. The encrypted store keeps its tier-mode column,
+  always `auto`, until the next store-format change. A stored pin is refused as
+  unreadable rather than treated as automatic: it belongs to neither tier, so a
+  tier-filtered `forget` refuses until that memory is erased by reference.
+
 - **Fixed: a new Daecore home is private, and an unsafe one is named
   (2026-10-13).** Folders Daecore creates for its home, locks and logs are
   owner-only wherever they would otherwise inherit write access for other

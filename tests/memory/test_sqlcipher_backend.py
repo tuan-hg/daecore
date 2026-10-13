@@ -26,12 +26,11 @@ def _record_id(idx: int) -> str:
 
 def _make_record(idx: int):
     from daecore.memory.records.coordinates import Origin
-    from daecore.memory.records.schema import MemoryRecord, TierMode
+    from daecore.memory.records.schema import MemoryRecord
     created = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
     return MemoryRecord(
         id=_record_id(idx),
         content=_record_content(idx),
-        tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype='test',
         content_types=['procedure', 'trap'],

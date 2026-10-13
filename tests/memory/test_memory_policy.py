@@ -6,7 +6,7 @@ import types
 import pytest
 
 from daecore.memory.records.coordinates import Origin
-from daecore.memory.records.lifecycle import LONG_DORMANCY, SHORT_DORMANCY, MemoryTier, TierMode
+from daecore.memory.records.lifecycle import SHORT_DORMANCY, MemoryTier, TierMode
 from daecore.memory.search import search_memory
 from daecore.memory.store import MemoryStore
 
@@ -94,15 +94,6 @@ def test_unpinned_writes_take_auto_mode_regardless_of_facets(
     assert record.effective_tier() is MemoryTier.SHORT
     # The deadline derives from the tier alone; posteriors never scale it.
     assert record.dormant_at == record.created_at + SHORT_DORMANCY
-
-
-def test_explicit_tier_is_a_revision_scoped_pin(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
-    base = _stamped(store, "Evergreen operational runbook.", ["procedure"])
-    record = store.set_tier_mode(base.id, TierMode.PINNED_LONG)
-    assert record.tier_mode is TierMode.PINNED_LONG
-    assert record.effective_tier() is MemoryTier.LONG
-    assert record.dormant_at == record.created_at + LONG_DORMANCY
 
 
 def test_store_location_uses_one_installation_global_default(tmp_path) -> None:

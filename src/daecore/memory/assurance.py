@@ -32,7 +32,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:forget",
             "cli:memory reclassify",
             "cli:memory revert",
-            "cli:memory tier",
             "cli:remember",
             "job:recall-return",
             "job:due-forget-sweep",

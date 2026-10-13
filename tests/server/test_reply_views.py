@@ -67,7 +67,8 @@ def memory_packet():
         # One event per page, so the second one needs a continuation.
         patch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 1)
         produced = inspect_evidence(record.id, store=store, now=_AT)
-    payload = {'schema_version': 5, 'kind': 'evidence_inspection', 'lane': 'owned_memory',
+    payload = {'schema_version': evidence_inspection.INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection',
+               'lane': 'owned_memory',
                'record': produced['record'],
                'annotations': produced['annotations'],
                'events': produced['events'],
@@ -85,7 +86,8 @@ def memory_packet():
 
 def passage_packet():
     return inspection_result(outcome='served', duration_ms=1, inspection={
-        'schema_version': 5, 'kind': 'evidence_inspection', 'lane': 'source_projection',
+        'schema_version': evidence_inspection.INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection',
+        'lane': 'source_projection',
         'occurrence': {'id': corp_ref('passage'), 'content': 'Title\nHeading\nThe whole passage.',
                        'source_path': 'docs/a.md', 'section_path': 'Heading', 'workspace_root': 'C:/work',
                        'date': '2026-01-01', 'corpus_date': '2025-12-31',

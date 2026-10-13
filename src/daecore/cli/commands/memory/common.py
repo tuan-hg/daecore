@@ -13,28 +13,6 @@ def _memory_store():
     return MemoryStore(load_config())
 
 
-def _lifecycle_label(record, *, now=None) -> str:
-    """Compact derived tier/attention label for one record.
-
-    Both values are DERIVED at the current clock from the record's
-    materialized lifecycle deadlines; neither is a stored verdict. A mirrored
-    record has no Daecore lifecycle and says so.
-    """
-    if now is None:
-        from daecore.time_utils import utc_now
-
-        now = utc_now()
-    tier = record.effective_tier(now)
-    attention = record.attention_state(now)
-    if tier is None or attention is None:
-        return 'mirrored — the external source owns liveness'
-    mode = record.tier_mode.value if record.tier_mode else 'auto'
-    label = f'{tier.value}/{mode}, {attention.value}'
-    if record.dormant_at is not None:
-        label += f', dormant after {record.dormant_at.date().isoformat()}'
-    return label
-
-
 def _render_store_busy(exc: BaseException, retry_command: str) -> int:
     term.step('fail', 'memory store busy', detail=str(exc), stream=sys.stderr)
     term.fix_hint(retry_command, stream=sys.stderr)
@@ -46,22 +24,6 @@ def _render_store_io_failure(exc: BaseException, retry_command: str) -> int:
         'fail',
         'memory store I/O failed',
         detail=f'{exc}; write outcome may be partial',
-        stream=sys.stderr,
-    )
-    term.fix_hint(retry_command, stream=sys.stderr)
-    return exit_codes.FAILED
-
-
-def _render_write_refused(exc: ValueError, retry_command: str) -> int:
-    """Render a declared write-policy refusal (e.g. the content ceiling).
-
-    A refusal is an expected outcome, so it must not reach the dispatch
-    boundary's crash frame, which is reserved for defects.
-    """
-    term.step(
-        'fail',
-        'memory write refused',
-        detail=f'{exc}; nothing was written',
         stream=sys.stderr,
     )
     term.fix_hint(retry_command, stream=sys.stderr)

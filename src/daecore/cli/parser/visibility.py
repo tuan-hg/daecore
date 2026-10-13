@@ -103,7 +103,6 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'restore': VisibilityClass.INTERNAL,
     'send': VisibilityClass.OPERATOR,
     'receive': VisibilityClass.OPERATOR,
-    'tier': VisibilityClass.DEV_ONLY,
     'reclassify': VisibilityClass.DEV_ONLY,
     'revert': VisibilityClass.OPERATOR,
 }
@@ -180,10 +179,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         'Classifier drift findings print the exact journal recovery command.',
         owner='reconcile.py',
         evidence="command=['memory', 'reclassify']",
-    ),
-    'memory tier': RecoveryDisclosure(
-        DiscoveryKind.DEVELOPER_HELP,
-        'Listed by `daecore memory --help` when developer commands are shown.',
     ),
     'models prepare': RecoveryDisclosure(
         DiscoveryKind.FINDING,

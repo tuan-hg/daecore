@@ -111,8 +111,7 @@ def render_inspection_markdown(payload: dict) -> str:
             lines += [
                 '## Lifecycle',
                 '',
-                f"- tier: `{lifecycle.get('effective_tier')}` "
-                f"(mode=`{lifecycle.get('tier_mode')}`)",
+                f"- tier: `{lifecycle.get('effective_tier')}`",
                 f"- attention: `{lifecycle.get('attention')}`",
                 f"- dormant_at: `{lifecycle.get('dormant_at')}`",
                 f"- auto_long_until: `{lifecycle.get('auto_long_until')}`",

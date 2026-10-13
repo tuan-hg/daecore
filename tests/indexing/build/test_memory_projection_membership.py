@@ -22,7 +22,6 @@ from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.coordinates import Attention, Origin
 from daecore.memory.records.schema import (
     MemoryRecord,
-    TierMode,
 )
 from daecore.retrieval.build.memory import project_memory_records
 from daecore.storage.index import chunk_projection, connections
@@ -51,7 +50,6 @@ def _record(content: str, attention: Attention, *, current: bool = True) -> Memo
     return MemoryRecord(
         id=memory_id(content),
         content=content,
-        tier_mode=TierMode.PINNED_LONG,
         created_at=TEST_NOW - timedelta(days=1),
         updated_at=TEST_NOW - timedelta(days=1),
         dormant_at=(

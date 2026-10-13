@@ -139,7 +139,7 @@ def _held_membership_known(row, filters):
         return False
     if filters.lifecycle and not _sql_time_known(row['dormant_at']):
         return False
-    if filters.tier and (row['tier_mode'] not in ('auto', 'pinned_long') or
+    if filters.tier and (row['tier_mode'] != 'auto' or
                          (row['auto_long_until'] is not None and not _sql_time_known(row['auto_long_until']))):
         return False
     payload = _payload(row['payload'], row['id'])
@@ -211,6 +211,15 @@ def _direct_matches(connection, filters, *, at, deadline, workspace_scope):
     if unknown_held and not workspace_scope:
         raise ForgetError(f'filter membership is unknown for {len(unknown_held)} held record(s); '
                           'no complete plan was produced; use an exact reference or --all')
+    if filters.tier:
+        # A stored tier mode this build cannot interpret belongs to neither
+        # tier, so a tier erasure refuses rather than silently skip it.
+        unreadable = connection.execute(
+            "SELECT count(*) FROM records WHERE substr(id,1,4)='mem_' "
+            "AND tier_mode IS NOT NULL AND tier_mode != 'auto'").fetchone()[0]
+        if unreadable:
+            raise ForgetError(f'tier membership is unknown for {unreadable} record(s) whose stored tier this '
+                              'version cannot read; no complete plan was produced; use an exact reference or --all')
     predicate, params = memory_filter_sql(filters, now_text=sortable_time(at.isoformat()))
     if workspace_scope:
         # The old workspace shortcut explicitly discloses held rows with unknown

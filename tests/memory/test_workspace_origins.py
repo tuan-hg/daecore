@@ -16,7 +16,6 @@ from daecore.memory.as_of import resolve_selected_as_of
 from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY, memory_id
 from daecore.memory.records.schema import (
     MemoryRecord,
-    TierMode,
     origin_workspaces,
 )
 from daecore.memory.search import MemorySearchHit
@@ -53,7 +52,6 @@ def _record(
     return MemoryRecord(
         id=memory_id(content),
         content=content,
-        tier_mode=TierMode.PINNED_LONG,
         content_types=['observation'],
         facet_posteriors={
             'trap': 0.02,

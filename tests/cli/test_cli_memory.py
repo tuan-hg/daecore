@@ -103,11 +103,6 @@ def test_retired_forget_spellings_are_unparseable(argv: list[str]) -> None:
             {'cmd': 'search', 'query': 'needle'},
         ),
         (
-            ['daecore', 'memory', 'tier', mem_ref('1'), 'long'],
-            'cmd_memory_tier',
-            {'memory_cmd': 'tier', 'id': mem_ref('1'), 'mode': 'long'},
-        ),
-        (
             ['daecore', 'memory', 'revert', corr_ref('123'), '--reason', 'oops'],
             'cmd_correction_revert',
             {'cmd': 'memory', 'memory_cmd': 'revert', 'correction_id': corr_ref('123'), 'reason': 'oops'},
@@ -264,3 +259,26 @@ def test_cli_commands_dispatch_to_expected_handler(
     args = seen[0]
     for attr, value in expected.items():
         assert getattr(args, attr) == value
+
+
+@pytest.mark.parametrize(('failure', 'title'), [('busy', 'memory store busy'), ('io', 'memory store I/O failed')])
+def test_revert_store_failures_name_the_exact_retry(monkeypatch, capsys, failure, title) -> None:
+    """A busy or failing store is a plain failure that names the command to retry."""
+    from daecore import exit_codes
+    from daecore.cli.commands.memory.verbs import cmd_correction_revert
+    from daecore.memory.store import MemoryStoreLockTimeout
+
+    error = MemoryStoreLockTimeout('another writer holds the store') if failure == 'busy' else OSError('disk failed')
+
+    def _fail(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr('daecore.config.load_config', lambda: None)
+    monkeypatch.setattr('daecore.memory.store.MemoryStore', lambda _config: None)
+    monkeypatch.setattr('daecore.memory.correction.revert_correction', _fail)
+
+    code = cmd_correction_revert(types.SimpleNamespace(correction_id=corr_ref('123'), reason=None))
+    err = capsys.readouterr().err
+    assert code == exit_codes.FAILED
+    assert title in err and f'daecore memory revert {corr_ref("123")}' in err
+    assert 'Traceback' not in err

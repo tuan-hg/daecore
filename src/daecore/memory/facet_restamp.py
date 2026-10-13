@@ -152,10 +152,8 @@ def backup_store(store, out_dir: str | Path) -> list[Path]:
 def restamp_records(store, records, *, classifier=None, on_progress=None) -> int:
     """Reclassify records in one model batch and one atomic store transaction.
 
-    A restamp rewrites classifier evidence only. Tier mode, lifecycle
-    deadlines, and attention are lifecycle state orthogonal to semantic
-    facets, so they are never touched — which is what makes explicit tier
-    pins restamp-safe.
+    A restamp rewrites classifier evidence only. Lifecycle deadlines and
+    attention are orthogonal to semantic facets, so they are never touched.
 
     Classification runs here, outside the store's writer lock. The store then
     re-reads each authoritative record under that lock and commits every

@@ -514,12 +514,13 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
         clauses.append(f'{dormant_key} > ?' if filters.lifecycle == 'active' else f'{dormant_key} <= ?')
         params.append(now_text)
     if filters.tier is not None:
-        # Tier is derived the way the lifecycle engine derives it: pinned
-        # long, or an automatic long period still running at the instant of
-        # the read; mirrored records have no tier and are inapplicable.
-        clauses.append("rec.origin = 'authored' AND rec.tier_mode IS NOT NULL")
-        long_now = ("(rec.tier_mode = 'pinned_long' OR (rec.auto_long_until IS NOT NULL AND "
-                    f"{padded_time_sql('rec.auto_long_until')} > ?))")
+        # Tier is derived the way the lifecycle engine derives it: long while
+        # an automatic long period is still running at the instant of the
+        # read. Mirrored records have no tier, and a stored tier mode this
+        # build cannot interpret has none either.
+        clauses.append("rec.origin = 'authored' AND rec.tier_mode = 'auto'")
+        long_now = ("(rec.auto_long_until IS NOT NULL AND "
+                    f"{padded_time_sql('rec.auto_long_until')} > ?)")
         clauses.append(long_now if filters.tier == 'long' else 'NOT ' + long_now)
         params.append(now_text)
     if filters.created_by is not None:

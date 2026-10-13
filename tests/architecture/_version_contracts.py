@@ -285,13 +285,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
-        test_owner='tests/cli/test_machine_contract.py', rows={
-            'src/daecore/cli/commands/memory/verbs.py:TIER_RESULT_SCHEMA_VERSION':
-                'cli.tier-result',
-        },
-    ),
-    **_group(
-        kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_reclassification.py', rows={
             'src/daecore/cli/commands/memory/reclassify.py:'
             'RECLASSIFY_RESULT_SCHEMA_VERSION': 'cli.reclassify-result',

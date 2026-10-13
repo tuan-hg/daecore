@@ -12,7 +12,6 @@ from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
-    TierMode,
 )
 from daecore.memory.records.validation import RecordValidationError, validate_record
 from tests._helpers.annotations import make_annotation
@@ -21,9 +20,7 @@ from tests._helpers.records import make_record, source_id_fixture
 
 
 def _base() -> MemoryRecord:
-    return make_record(
-        'c', tier_mode=TierMode.PINNED_LONG, content_types=['trap'],
-    )
+    return make_record('c', content_types=['trap'])
 
 
 def test_valid_record_passes() -> None:

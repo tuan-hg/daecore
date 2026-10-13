@@ -115,8 +115,6 @@ def test_converted_memory_is_counted_by_status(homes, transferred, capsys) -> No
 def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
     homes, transferred,
 ) -> None:
-    from daecore import exit_codes
-    from daecore.cli.commands.memory.verbs import cmd_memory_tier
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
         PreparedMemoryAction,
@@ -129,23 +127,15 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
     )
     from daecore.memory.engine import Engine
     from daecore.memory.records.contracts import ANNOTATIONS_KEY, memory_id
-    from daecore.memory.records.lifecycle import Attention, TierMode
+    from daecore.memory.records.lifecycle import Attention
 
     first, second = transferred['a'], transferred['b']
-
-    # 1. an explicit tier action through the operator verb
-    with homes.as_destination(), cli_operation('memory tier'):
-        rc = cmd_memory_tier(SimpleNamespace(
-            id=first, mode='long', json=True, config=None, yes=True, dry_run=False,
-        ))
-    assert rc == exit_codes.OK
 
     with homes.receiving():
         store = _open_store()
         try:
-            assert store.get(first).tier_mode is TierMode.PINNED_LONG
             with canonical_mutation():
-                # 2. annotate
+                # 1. annotate
                 annotate_record(
                     store, first,
                     content='Confirmed again on the new device.',
@@ -156,7 +146,7 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
                     item['content'] for item in annotated.metadata[ANNOTATIONS_KEY]
                 ] == ['Confirmed again on the new device.']
 
-                # 3. reaffirmation through the ordinary write path
+                # 2. reaffirmation through the ordinary write path
                 engine = Engine(store)
                 reaffirmed = engine.remember(NATIVE_A, producer_id='agent').record
                 assert reaffirmed.id == first
@@ -167,7 +157,7 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
                     if event.record_id == first
                 )
 
-                # 4. the owned-mutation admission accepts it, and supersession
+                # 3. the owned-mutation admission accepts it, and supersession
                 #    creates ordinary owned lineage. This gate is exactly what
                 #    refuses an imported reference, so passing it is the proof.
                 replacement = 'Verify a cold rebuild by reading one record back.'
@@ -192,7 +182,7 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
                 assert store.get(winner.id).is_current
                 assert result['correction_id']
 
-                # 5. merge folds two owned memories together
+                # 4. merge folds two owned memories together
                 extra = store.remember(
                     'A second observation about cold rebuild verification.'
                 ).record

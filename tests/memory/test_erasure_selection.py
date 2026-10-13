@@ -77,6 +77,52 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
     assert plan.direct_match_count == len(expected_ids) and plan.historical_count == 0
 
 
+def test_a_stored_tier_this_version_cannot_read_belongs_to_neither_tier(population):
+    """A retired pin is neither short nor long, so a tier erasure refuses rather than choose."""
+    config, store = population
+    pinned = make_record('pinned before pins were retired', dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
+    ordinary = make_record('ordinary short memory', dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
+    commit_test_records(store.backend, [pinned, ordinary])
+    conn = store.backend._connection()
+    conn.execute("UPDATE records SET tier_mode='pinned_long' WHERE id=?", (pinned.id,))
+    conn.commit()
+    deps = dict(searcher=None, memory_backend=store.backend, selection=CorpusWorkspaceSelection.pinned(),
+                policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
+    for tier, expected in (('short', {ordinary.id}), ('long', set())):
+        compiled = compile_filters({'id_prefix': ['mem_'], 'tier': tier}, resolve_workspace=lambda value: value)
+        assert {match.id for match in read_exact_page(browse_request(compiled), **deps).matches} == expected
+        with pytest.raises(ForgetError, match='tier membership is unknown for 1 record'):
+            plan_forget(config, filters={'tier': tier}, now=_NOW)
+    assert plan_forget(config, reference=pinned.id, now=_NOW).record_ids == (pinned.id,)
+    # Statistics say they could not read a record instead of failing outright.
+    stats = fetch_stats(compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value), **deps)
+    assert not stats['complete'] and stats['reason'] == 'a memory record could not be read'
+
+
+def test_a_stored_pin_event_is_an_integrity_failure_of_that_record(population):
+    """The retired pin event cannot be read as automatic; its record's history fails as the store's own error."""
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+    from tests._helpers.evidence_ids import evt_ref
+
+    _config, store = population
+    pinned = make_record('pinned before pins were retired')
+    other = make_record('unrelated memory')
+    commit_test_records(store.backend, [pinned, other])
+    conn = store.backend._connection()
+    columns = [row[1] for row in conn.execute('PRAGMA table_info(events)') if row[1] != 'rowid']
+    row = dict(conn.execute("SELECT * FROM events WHERE record_id=? AND event_type='created'", (pinned.id,)).fetchone())
+    payload = json.loads(row['payload'])
+    payload.update(event_id=evt_ref('pin'), event_type='tier_mode_changed', metadata={'tier_mode': 'pinned_long'})
+    row.update(event_id=evt_ref('pin'), event_type='tier_mode_changed', payload=json.dumps(payload))
+    conn.execute(f"INSERT INTO events ({','.join(columns)}) VALUES ({','.join('?' * len(columns))})",
+                 [row[column] for column in columns])
+    conn.commit()
+
+    with pytest.raises(MemoryStoreIntegrityError, match='event history'):
+        store.backend.subject_events_for_record(pinned.id)
+    assert [event.event_type.value for event in store.backend.subject_events_for_record(other.id)] == ['created']
+
+
 def test_revision_selection_adds_predecessors_but_never_successors(population):
     config, store = population
     latest = make_record('newest correction', created_at=_NOW)

@@ -13,7 +13,6 @@ def test_primary_routing_facet_owns_confidence() -> None:
     record = MemoryRecord(
         id=mem_ref("derived_confidence"),
         content="Primary-facet posterior is the only score authority.",
-        tier_mode=TierMode.PINNED_LONG,
         content_types=["constraint", "mechanism"],
         facet_confidence=0.99,
         facet_posteriors={"constraint": 0.42, "mechanism": 0.91},

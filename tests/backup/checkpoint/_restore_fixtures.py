@@ -95,13 +95,12 @@ def _record(record_id: str, content: str):
     from datetime import UTC, datetime
 
     from daecore.memory.records.coordinates import Origin
-    from daecore.memory.records.schema import MemoryRecord, TierMode
+    from daecore.memory.records.schema import MemoryRecord
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     return MemoryRecord(
         id=record_id,
         content=content,
-        tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="test",
         content_types=["observation"],

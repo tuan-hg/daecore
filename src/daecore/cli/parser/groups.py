@@ -141,27 +141,6 @@ def _wire_memory(memory_sub):
     )
     restore_p.set_defaults(memory_func=lazy('commands.memory.backup', 'cmd_restore'))
 
-    memory_tier_p = memory_sub.add_parser(
-        'tier',
-        help="Set a memory's tier mode (auto or an explicit long pin)",
-    )
-    memory_tier_p.add_argument(
-        'id',
-        metavar='REF',
-        help='exact full current owned mem_ reference',
-    )
-    memory_tier_p.add_argument(
-        'mode', choices=['auto', 'long'],
-        help='auto recomputes from retained evidence; long pins the tier',
-    )
-    memory_tier_p.add_argument(
-        '--json', action='store_true',
-        help='Emit a versioned JSON result',
-    )
-    memory_tier_p.set_defaults(
-        memory_func=lazy('commands.memory.verbs', 'cmd_memory_tier'),
-    )
-
     memory_reclassify_p = memory_sub.add_parser(
         'reclassify',
         help='Resume an owed classifier transition',

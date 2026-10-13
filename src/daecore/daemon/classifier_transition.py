@@ -573,10 +573,9 @@ def _execute_classifier_transition_locked(
     embedder update can be rolled onto memory the same way an embedder swap
     rolls onto the indexed corpus. The classifier is the sole source of
     routing facets; a record's declared types are preserved as
-    ``declared_types`` provenance. Lifecycle state is untouched: tier mode,
-    deadlines, and attention are orthogonal to semantic facets, which is what
-    makes an explicit tier pin restamp-safe. ``refresh`` may classify corpus
-    chunks while ingesting or rebuilding source data, but it never restamps
+    ``declared_types`` provenance. Lifecycle state is untouched: deadlines
+    and attention are orthogonal to semantic facets. ``refresh`` may classify
+    corpus chunks while ingesting or rebuilding source data, but it never restamps
     durable owned-memory facets and is not the classifier-transition owner.
     This coordinator updates both durable facet populations without
     re-embedding either one.

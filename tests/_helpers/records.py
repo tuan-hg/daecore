@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from daecore.memory.records.contracts import (
     MemoryEventType,
     memory_id,
 )
-from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY, SOURCE_ID_KEY
 from daecore.memory.records.schema import (
     MemoryEvent,
@@ -32,16 +31,15 @@ def source_id_fixture(consent_key: str = 'imported:codex') -> str:
 def make_record(
     content: str = "a durable observation",
     *,
-    tier_mode: TierMode = TierMode.AUTO,
     content_types: list[str] | None = None,
     **overrides: Any,
 ) -> MemoryRecord:
     """Build one valid current-schema record; ``overrides`` set any field.
 
-    Tier and attention are derived, so a record is described by its tier MODE
-    and its construction stamps the deadlines the derivation would. A test
-    that needs a dormant record sets ``dormant_at`` in the past through
-    ``overrides``.
+    Tier and attention are derived, so construction stamps the deadlines the
+    derivation would. A test that needs a long record sets ``auto_long_until``
+    in the future through ``overrides``; a dormant one sets ``dormant_at`` in
+    the past.
     """
 
     origin = overrides.get('origin')
@@ -74,7 +72,6 @@ def make_record(
     return MemoryRecord(
         id=overrides.pop("id", default_id),
         content=content,
-        tier_mode=tier_mode,
         content_types=content_types if content_types is not None else ["observation"],
         **overrides,
     )
@@ -85,35 +82,42 @@ def make_created_event(
     *,
     at: datetime | None = None,
     reason: str = 'seeded',
-    tier_mode: TierMode | str | None = None,
 ) -> MemoryEvent:
-    """Build the creation event paired with an exact test record.
-
-    ``tier_mode`` goes where the engine puts it: a creation event's metadata is
-    where the initial mode is derived FROM, so a pin seeded only on the record
-    would be re-derived away the moment anything materializes lifecycle.
-    """
+    """Build the creation event paired with an exact test record."""
     return MemoryEvent(
         record_id=record_id,
         event_type=MemoryEventType.CREATED,
         created_at=at or utc_now(),
         reason=reason,
-        metadata=(
-            {} if tier_mode is None
-            else {'tier_mode': getattr(tier_mode, 'value', tier_mode)}
-        ),
     )
 
 
 def remember_long(store, content: str, *, now=None, **kwargs):
-    """Create through ``remember``, then apply the real long-retention action."""
-    record = store.remember(content, now=now, **kwargs).record
-    return store.set_tier_mode(
-        record.id,
-        TierMode.PINNED_LONG,
-        now=now,
-        reason='test fixture long-retention pin',
-    )
+    """Create through ``remember``, then earn long retention the product's way.
+
+    Automatic promotion needs credited top-rank deliveries on three distinct
+    UTC days, so the record is written before the first one and the last one
+    lands at ``now``.
+    """
+    from daecore.memory.records.lifecycle import AUTO_PROMOTION_DISTINCT_DATES
+    from daecore.time_utils import format_time
+
+    now = now or utc_now()
+    first = now - timedelta(days=AUTO_PROMOTION_DISTINCT_DATES - 1)
+    record = store.remember(content, now=first - timedelta(hours=1), **kwargs).record
+    for day in range(AUTO_PROMOTION_DISTINCT_DATES):
+        at = first + timedelta(days=day)
+        occurrence_id = f'promotion-{day}-{record.id}'
+        store.record_return(
+            response_id=occurrence_id,
+            occurrence={'schema_version': 1, 'occurrence_id': occurrence_id,
+                        'created_at': format_time(at), 'query': content},
+            links=[{'memory_id': record.id, 'revision_identity': record.correction_revision_identity,
+                    'incarnation_id': record.incarnation_id, 'kind': 'owned_memory',
+                    'final_rank': 1, 'score_kind': 'hybrid_fused', 'lifecycle_credit': True}],
+            now=at,
+        )
+    return store.get(record.id)
 
 
 def make_superseded_event(
@@ -158,9 +162,7 @@ def lifecycle_events_for(records: list[MemoryRecord]) -> list[MemoryEvent]:
 
     created_at_by_id = {record.id: record.created_at for record in records}
     events = [
-        make_created_event(
-            record.id, at=record.created_at, tier_mode=record.tier_mode,
-        )
+        make_created_event(record.id, at=record.created_at)
         for record in records
     ]
     corrections: dict[tuple[str | None, datetime], str] = {}

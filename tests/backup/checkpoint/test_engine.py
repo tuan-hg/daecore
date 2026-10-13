@@ -54,14 +54,12 @@ def _record(record_label: str):
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.schema import (
         MemoryRecord,
-        TierMode,
     )
     now = datetime(2026, 8, 14, tzinfo=UTC)
     content = f"checkpoint content {record_label}"
     return MemoryRecord(
         id=memory_id(content),
         content=content,
-        tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="test",
         content_types=["observation"],

@@ -195,10 +195,8 @@ class LifecycleDerivationRobustnessTests:
     def test_an_unrecognized_tier_mode_is_refused(self) -> None:
         """The current schema has no compatibility reader for retired modes."""
         from daecore.memory.records.contracts import MemoryEventType
-        from daecore.memory.records.lifecycle import TierMode, derive_lifecycle
         from daecore.memory.records.schema import MemoryEvent
         created_at = datetime(2026, 1, 1, tzinfo=UTC)
-        now = datetime(2026, 1, 3, tzinfo=UTC)
 
         for event_type in (
             MemoryEventType.CREATED,
@@ -209,13 +207,6 @@ class LifecycleDerivationRobustnessTests:
                     record_id=mem_ref('tier-mode'), event_type=event_type,
                     created_at=created_at, metadata={'tier_mode': 'garbage'},
                 )
-
-        # A mode this build DOES know is still honored.
-        known = [MemoryEvent(
-            record_id=mem_ref('tier-mode'), event_type=MemoryEventType.CREATED,
-            created_at=created_at, metadata={'tier_mode': 'pinned_long'},
-        )]
-        assert derive_lifecycle(created_at=created_at, events=known, now=now).tier_mode is TierMode.PINNED_LONG
 
 
 # ---------------------------------------------------------------------------

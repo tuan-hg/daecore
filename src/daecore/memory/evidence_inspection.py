@@ -49,7 +49,7 @@ from daecore.storage.database import DB_ERRORS
 from daecore.storage.index.chunk_projection import decode_content_types, decode_posteriors
 from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 5
+INSPECTION_SCHEMA_VERSION = 6
 
 _EVENTS_PAGE_MAX = 200
 _EVENTS_PAGE_DEFAULT = 50
@@ -159,9 +159,7 @@ def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | 
             f'dormant at {inspected_at}: inspection time is on or after the '
             f'stored dormancy boundary {boundary}'
         )
-    if record.tier_mode.value == 'pinned_long':
-        tier_reason = 'long-term because tier mode is explicitly pinned long'
-    elif record.auto_long_until is not None and now < record.auto_long_until:
+    if record.auto_long_until is not None and now < record.auto_long_until:
         tier_reason = (
             'long-term automatically through '
             f'{_time(record.auto_long_until)} from recurring delivery evidence'
@@ -178,7 +176,6 @@ def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | 
             f'current active period, {AUTO_PROMOTION_DISTINCT_DATES} promote'
         )
     return {
-        'tier_mode': record.tier_mode.value,
         'effective_tier': tier.value if tier else None,
         'attention': attention.value if attention else None,
         'dormant_at': _time(record.dormant_at),

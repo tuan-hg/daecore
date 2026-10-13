@@ -107,7 +107,6 @@ _DRIVER = textwrap.dedent(
         return MemoryRecord(
             id=record_id,
             content=content,
-            tier_mode=TierMode.PINNED_LONG,
             origin=Origin.AUTHORED,
             origin_subtype="drill",
             content_types=["observation"],

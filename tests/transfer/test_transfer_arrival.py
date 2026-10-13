@@ -90,19 +90,17 @@ def test_what_the_old_machine_served_does_not_travel_as_usage_here(homes):
     assert 'returned' not in _kinds(destination), 'a delivery this machine never made'
     # What the record IS crossed; what was done with it did not.
     assert [event.event_type.value for event in destination['event_list']
-            if event.record_id == served] == ['created', 'tier_mode_changed', 'arrived']
+            if event.record_id == served] == ['created', 'arrived']
 
 
-def test_earned_long_retention_is_re_earned_here_while_a_pin_survives(homes):
+def test_earned_long_retention_is_re_earned_here(homes):
     """The tier a record earned rests on deliveries that stayed behind."""
     seeded = homes.seed_source()
-    earned, pinned = seeded['owned_ids'][0], seeded['owned_ids'][1]
+    earned = seeded['owned_ids'][0]
     homes.credit_source_deliveries(earned, days=3)
 
     source = homes.read_store(homes.source, homes.source_user)['records']
-    assert source[earned].tier_mode.value == 'auto'
     assert source[earned].auto_long_until is not None, 'the source earned long retention'
-    assert source[pinned].tier_mode.value == 'pinned_long'
 
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
@@ -111,13 +109,9 @@ def test_earned_long_retention_is_re_earned_here_while_a_pin_survives(homes):
     assert outcome.ok is True, outcome.to_dict()
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)['records']
-    # Earned: the promotion evidence did not cross, so neither did the promotion.
-    assert destination[earned].tier_mode.value == 'auto'
+    # The promotion evidence did not cross, so neither did the promotion.
     assert destination[earned].auto_long_until is None
     assert destination[earned].effective_tier(utc_now()).value == 'short'
-    # Pinned: a decision about the memory, carried by its own state.
-    assert destination[pinned].tier_mode.value == 'pinned_long'
-    assert destination[pinned].effective_tier(utc_now()).value == 'long'
 
 
 def test_a_travelling_event_keeps_its_author_and_loses_its_session(homes):
@@ -138,7 +132,7 @@ def test_a_travelling_event_keeps_its_author_and_loses_its_session(homes):
     carried = [
         event for event in destination['event_list']
         if event.record_id == subject
-        and event.event_type.value == 'tier_mode_changed'
+        and event.event_type.value == 'annotated'
     ]
     assert len(carried) == 1
     metadata = carried[0].metadata
@@ -187,8 +181,7 @@ def test_a_broken_source_clock_is_refused_rather_than_quietly_corrected(homes, m
 @pytest.mark.parametrize('owned', [0, 1])
 def test_clock_admission_ignores_memory_already_refused_by_destination_erasure(homes, future_state, owned):
     from daecore.config import load_config
-    from daecore.memory.records.contracts import MemoryEventType
-    from daecore.memory.records.schema import MemoryEvent
+    from daecore.memory.correction import annotate_record
     from daecore.memory.store import MemoryStore
 
     seeded = homes.seed_source(imported=False, owned=owned)
@@ -197,10 +190,7 @@ def test_clock_admission_ignores_memory_already_refused_by_destination_erasure(h
         refused = store.remember('A memory this destination already forgot.',
                                  now=future if future_state == 'record' else utc_now()).record
         if future_state == 'event':
-            store.backend.commit_record_events([refused], [MemoryEvent(
-                record_id=refused.id, event_type=MemoryEventType.TIER_MODE_CHANGED,
-                created_at=future, metadata={'tier_mode': 'auto'},
-            )])
+            annotate_record(store, refused.id, content='A note from a faster clock.', now=future)
     homes.prepare_destination()
     homes.seal_destination_erasure(refused.id, refused.incarnation_id)
 
@@ -280,7 +270,6 @@ def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(ho
         original = store.remember('A received decision from a faster clock.', now=authored_at).record
         note = annotate_record(store, original.id, content='The source qualification.',
                                now=authored_at + timedelta(seconds=1))
-        store.set_tier_mode(original.id, 'pinned_long', now=authored_at + timedelta(seconds=2))
     homes.prepare_destination()
     outcome, sent = homes.receive()
     assert outcome.ok and sent['ok'], outcome.to_dict()
@@ -288,7 +277,6 @@ def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(ho
     with homes.receiving() as config, closing(MemoryStore(config)) as store:
         arrival = next(event for event in store.subject_events_for_record(original.id)
                        if event.event_type.value == 'arrived')
-        assert store.get(original.id).tier_mode.value == 'pinned_long'
         changed_at = arrival.created_at + timedelta(microseconds=1)
         edited = edit_annotation(store, original.id, annotation_event_id=note['annotation_event_id'],
                                  annotation_revision=note['annotation_revision'], content='The local qualification.',

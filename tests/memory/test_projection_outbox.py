@@ -24,7 +24,6 @@ from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
-    TierMode,
 )
 from tests._helpers.evidence_ids import corp_ref
 
@@ -34,7 +33,6 @@ def _record(content: str = 'durable body') -> MemoryRecord:
     return MemoryRecord(
         id=memory_id(content),
         content=content,
-        tier_mode=TierMode.PINNED_LONG,
         content_types=['mechanism'],
         created_at=now,
         updated_at=now,
@@ -177,7 +175,6 @@ now = datetime(2026, 7, 15, tzinfo=UTC)
 record = MemoryRecord(
     id=memory_id('acknowledged durable body'),
     content='acknowledged durable body',
-    tier_mode=TierMode.PINNED_LONG,
     content_types=['mechanism'],
     created_at=now,
     updated_at=now,
@@ -299,7 +296,7 @@ def test_record_event_commit_refuses_an_underived_record_atomically(tmp_path) ->
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-@pytest.mark.parametrize('writer', ['lifecycle', 'annotation', 'delivery'])
+@pytest.mark.parametrize('writer', ['annotation', 'delivery'])
 def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer) -> None:
     backend = _backend(tmp_path)
     record = _record()
@@ -309,9 +306,7 @@ def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer
     revision = backend.query_revision()
 
     def commit(response_id):
-        if writer == 'lifecycle':
-            backend.commit_lifecycle_state(record)
-        elif writer == 'annotation':
+        if writer == 'annotation':
             backend.commit_correction([record], [], enqueue_projection=False)
         else:
             backend.commit_return(

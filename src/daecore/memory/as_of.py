@@ -78,7 +78,6 @@ def _record_labels(
         # tell an owned revision from a mirrored one.
         "kind": "owned_memory" if record.is_owned else "source_projection",
         "revision_identity": record.correction_revision_identity,
-        "tier_mode": record.tier_mode.value if record.tier_mode else None,
         "tier": (tier.value if (tier := record.effective_tier(now)) else None),
         "attention": (
             attention.value if (attention := record.attention_state(now)) else None

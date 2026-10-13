@@ -19,7 +19,6 @@ from daecore.memory.reclassification import (
     ClassifierTransitionPlan,
 )
 from daecore.memory.records.contracts import memory_id
-from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_state import set_exact_record_state
 
@@ -90,7 +89,6 @@ def _seed_unstamped(
         set_exact_record_state(store, [MemoryRecord(
             id=record_id,
             content=content,
-            tier_mode=TierMode.PINNED_LONG,
             content_types=[declared_type],
             declared_types=[declared_type],
             workspace_id=workspace_id,

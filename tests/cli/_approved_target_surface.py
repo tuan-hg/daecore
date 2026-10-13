@@ -49,7 +49,6 @@ APPROVED_WITHOUT_NORMAL_HELP: frozenset[str] = frozenset({
     'refresh',
     'restart',
     'models prepare',
-    'memory tier',
     'memory reclassify',
     'memory restore',
     'store prune',

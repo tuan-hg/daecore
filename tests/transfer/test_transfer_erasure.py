@@ -24,9 +24,9 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     # redaction; source-local usage events deliberately do not travel.
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         event = MemoryEvent(
-            record_id=survivor.id, event_type=MemoryEventType.TIER_MODE_CHANGED,
+            record_id=survivor.id, event_type=MemoryEventType.SOURCE_WITHDRAWN,
             reason=f'The retained decision referred to {erased.id}.',
-            metadata={'tier_mode': survivor.tier_mode.value, 'decision_reference': erased.id},
+            metadata={'decision_reference': erased.id},
         )
         store.backend.commit_record_events([store.get(survivor.id)], [event])
     generation = homes.seal_destination_erasure(erased.id, erased.incarnation_id)
@@ -44,7 +44,7 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert erased.id not in destination['records']
     assert survivor.id in destination['records']
-    # Creations, note and tier decision, minus erased creation, plus arrivals.
+    # Creations, note and retained state event, minus erased creation, plus arrivals.
     assert destination['events'] == len(seeded['record_ids']) + 1 + len(destination['records'])
     annotations = [
         event for event in destination['event_list']

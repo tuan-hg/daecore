@@ -509,18 +509,39 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert _call(stats, filters={'state': 'nope'}, workspaces='all')['code'] == 'invalid_filter'
 
 
-def test_tier_is_a_filter_a_dimension_and_an_item_label(population):
-    """Tier is derived like lifecycle: pinned long, or an automatic long period still running."""
-    browse, stats = population.tools['browse'], population.tools['fetch_stats']
-    population.store.set_tier_mode(stored(population.store, population.a), 'pinned_long')
+def test_tier_is_a_filter_a_dimension_and_an_item_label(tmp_path):
+    """Tier is derived like lifecycle: long while an automatic long period is still running."""
+    from datetime import timedelta
+
+    from daecore.memory.consent import consent_state
+    from daecore.sync.consent import grant_install_sources
+    from daecore.time_utils import utc_now
+
+    server, _ = configured_server(_BASIC_TOML)
+    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+    browse, stats = tools['browse'], tools['fetch_stats']
+    grant_install_sources([SimpleNamespace(
+        kind='codex', consent_key='imported:codex', workspace_id=None,
+        path=Path(tmp_path) / 'native-memory', segment_key='', files=(),
+    )])
+    # Exact state needs the exclusive store lease, so it is installed before any tool runs.
+    records = [
+        make_record('the pool size is ten', auto_long_until=utc_now() + timedelta(days=30)),
+        make_record('the retry budget is three'),
+        make_record('Imported host note.', origin=Origin.IMPORTED, origin_subtype='codex',
+                    metadata={'_daecore_source_id': consent_state()['imported:codex']['source_id']}),
+    ]
+    set_exact_record_state(serving_context().memory_store(), records)
+    promoted, plain, mirrored = (shown(record.id) for record in records)
+
     by_id = {item['id']: item for item in _call(browse, filters=MEMORY_ONLY, workspaces='all')['items']}
-    assert (by_id[population.a]['tier'], by_id[population.b]['tier']) == ('long', 'short')
-    assert by_id[population.a]['lifecycle'] == 'active' and 'tier' not in by_id[population.e]
-    assert _ids(_call(browse, filters={'tier': 'long'}, workspaces='all')) == {population.a}
-    assert _ids(_call(browse, filters={'tier': 'short'}, workspaces='all')) == {population.b, population.d}
+    assert (by_id[promoted]['tier'], by_id[plain]['tier']) == ('long', 'short')
+    assert by_id[promoted]['lifecycle'] == 'active' and 'tier' not in by_id[mirrored]
+    assert _ids(_call(browse, filters={'tier': 'long'}, workspaces='all')) == {promoted}
+    assert _ids(_call(browse, filters={'tier': 'short'}, workspaces='all')) == {plain}
     assert _call(browse, filters={'tier': 'long'}, workspaces='all')['outcome'] == 'served', 'no corpus lane is read'
     grouped = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['tier'])
-    assert {b['key']['tier']: b['records'] for b in grouped['groups']['buckets']} == {'long': 1, 'short': 2, 'inapplicable': 1}
+    assert {b['key']['tier']: b['records'] for b in grouped['groups']['buckets']} == {'long': 1, 'short': 1, 'inapplicable': 1}
     assert _call(browse, filters={'tier': 'medium'}, workspaces='all')['code'] == 'invalid_filter'
 
 

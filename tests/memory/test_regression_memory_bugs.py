@@ -16,7 +16,6 @@ from daecore.memory.records.schema import (
     MEMORY_SCHEMA_VERSION,
     MemoryEvent,
     MemoryRecord,
-    TierMode,
 )
 from tests._helpers.evidence_ids import mem_ref
 
@@ -61,7 +60,7 @@ class ContentTypeDerivationReadTests:
         content = 'some design-doc knowledge'
         rec = MemoryRecord(
             id=memory_id(content), content=content,
-            tier_mode=TierMode.PINNED_LONG, content_types=content_types or ['observation'],
+            content_types=content_types or ['observation'],
         )
         data = rec.to_dict()
         data['content_type'] = content_type  # stamp a divergent value onto the row

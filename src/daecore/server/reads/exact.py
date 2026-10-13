@@ -824,7 +824,11 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                 owned = str(row['origin']) == 'authored'
                 current = revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
                                               pending_winner_for=row['pending_winner_for'])
-                lifecycle, tier = _lifecycle_and_tier(row, owned=owned, now_text=now_text)
+                try:
+                    lifecycle, tier = _lifecycle_and_tier(row, owned=owned, now_text=now_text)
+                except ValueError:
+                    # A stored tier mode this version cannot read; a full read quarantines the record.
+                    return facts, False, 'a memory record could not be read'
                 facets = json.loads(row['content_types']) if row['content_types'] else []
                 posteriors = json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None
                 facts.append({

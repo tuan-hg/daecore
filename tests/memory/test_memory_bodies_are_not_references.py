@@ -194,12 +194,10 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
     Both go through ``scrub_record_fields``, so the phrasing exemption cannot
     hold on the payload path and silently lapse on the object path.
     """
-    from daecore.memory.records.schema import TierMode
     from tests._helpers.records import make_record
 
     record = make_record(
         f'The body quotes {QUOTED} as plain text.',
-        tier_mode=TierMode.PINNED_LONG,
         linked_memory_ids=[LINKED],
         evidence={'cites': LINKED},
         metadata={

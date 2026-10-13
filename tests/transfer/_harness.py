@@ -163,7 +163,6 @@ class TransferHomes:
         from daecore.memory.records.contracts import MemoryEventType
         from daecore.memory.records.schema import (
             MemoryEvent,
-            TierMode,
         )
         from daecore.memory.store import MemoryStore
         from tests._helpers.records import make_created_event, make_record
@@ -181,16 +180,13 @@ class TransferHomes:
             records = [
                 make_record(
                     content,
-                    tier_mode=TierMode.PINNED_LONG,
                     created_at=base + clock_step * index,
                     updated_at=base + clock_step * index,
                 )
                 for index, content in enumerate(contents)
             ]
             events = [
-                make_created_event(
-                    record.id, at=record.created_at, tier_mode=record.tier_mode,
-                )
+                make_created_event(record.id, at=record.created_at)
                 for record in records
             ]
             if len(records) >= 2:
@@ -572,9 +568,7 @@ class TransferHomes:
 
         Credited top-five deliveries on three distinct days are exactly what
         earns automatic long retention, so this is the only honest way to set
-        up a record whose long tier was EARNED rather than pinned. The seed
-        pins every record, so this un-pins first -- through the tier-mode event
-        the product writes, not by assigning the field.
+        up a record whose long tier was earned.
         """
         from daecore.config import load_config
         from daecore.memory.records.contracts import MemoryEventType
@@ -590,16 +584,7 @@ class TransferHomes:
             try:
                 record = store.get(record_id)
                 assert record is not None
-                # After creation, not alongside it: same-instant events order
-                # by identity, and a tier change is a later decision anyway.
-                events = [MemoryEvent(
-                    record_id=record_id,
-                    event_type=MemoryEventType.TIER_MODE_CHANGED,
-                    created_at=record.created_at + timedelta(seconds=1),
-                    reason='let the policy own this one',
-                    metadata={'tier_mode': 'auto'},
-                )]
-                events.extend(
+                events = [
                     MemoryEvent(
                         record_id=record_id,
                         event_type=MemoryEventType.RETURNED,
@@ -613,7 +598,7 @@ class TransferHomes:
                         },
                     )
                     for index in range(days)
-                )
+                ]
                 history = [
                     *store.subject_events_for_record(record_id), *events,
                 ]
@@ -637,35 +622,17 @@ class TransferHomes:
         """Write one state-establishing event with the attribution a real write
         carries: who asked, which model answered, and on which session."""
         from daecore.config import load_config
-        from daecore.memory.records.contracts import MemoryEventType
-        from daecore.memory.records.lifecycle import materialize_lifecycle
-        from daecore.memory.records.schema import MemoryEvent
+        from daecore.memory.correction import annotate_record
         from daecore.memory.store import MemoryStore
 
         with self.as_source():
             store = MemoryStore(load_config())
             try:
-                record = store.get(record_id)
-                assert record is not None
-                event = MemoryEvent(
-                    record_id=record_id,
-                    event_type=MemoryEventType.TIER_MODE_CHANGED,
-                    created_at=record.updated_at,
-                    reason='let the policy own this one',
-                    metadata={
-                        'tier_mode': 'auto',
-                        'client': client,
-                        'model': model,
-                        'session': session,
-                    },
-                )
-                materialize_lifecycle(
-                    record,
-                    events=[*store.subject_events_for_record(record_id), event],
-                    now=event.created_at,
-                )
                 with canonical_mutation():
-                    store.backend.commit_record_events([record], [event])
+                    annotate_record(
+                        store, record_id, content='Context from the attributed session.',
+                        runtime=client, model=model, session=session,
+                    )
             finally:
                 store.close()
 
@@ -770,16 +737,11 @@ class TransferHomes:
     ) -> str:
         """Add one owned record whose durable link names ``target_id``."""
         from daecore.config import load_config
-        from daecore.memory.records.schema import TierMode
         from daecore.memory.store import MemoryStore
         from tests._helpers.records import make_created_event, make_record
 
         with self.as_source():
-            record = make_record(
-                content,
-                tier_mode=TierMode.PINNED_LONG,
-                linked_memory_ids=[target_id],
-            )
+            record = make_record(content, linked_memory_ids=[target_id])
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
@@ -916,12 +878,11 @@ class TransferHomes:
 
     def mutate_source(self, content: str = 'A record written after the snapshot was bound.') -> str:
         from daecore.config import load_config
-        from daecore.memory.records.schema import TierMode
         from daecore.memory.store import MemoryStore
         from tests._helpers.records import make_created_event, make_record
 
         with self.as_source():
-            record = make_record(content, tier_mode=TierMode.PINNED_LONG)
+            record = make_record(content)
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
@@ -1084,12 +1045,11 @@ class TransferHomes:
 
     def seed_destination_record(self, content: str = 'A record the destination already holds.') -> str:
         from daecore.config import load_config
-        from daecore.memory.records.schema import TierMode
         from daecore.memory.store import MemoryStore
         from tests._helpers.records import make_created_event, make_record
 
         with self.as_destination():
-            record = make_record(content, tier_mode=TierMode.PINNED_LONG)
+            record = make_record(content)
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():

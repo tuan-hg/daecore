@@ -102,7 +102,7 @@ def test_an_empty_latest_event_date_is_not_replaced_with_the_current_clock(store
     assert conn.total_changes == before
 
 
-@pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations', 'tier'])
+@pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations'])
 def test_live_clock_is_sampled_after_waiting_for_the_writer_lock(store, monkeypatch, operation):
     parent = store.remember('A record changed while a later caller waited.', now=LATE).record
     target = store.remember('Citation evidence.', now=EARLY).record
@@ -122,11 +122,9 @@ def test_live_clock_is_sampled_after_waiting_for_the_writer_lock(store, monkeypa
         store.remember(parent.content)
     elif operation == 'annotate':
         annotate_record(store, parent.id, content='The queued note.')
-    elif operation == 'citations':
+    else:
         store.update_citations(parent.id, citations_revision=citations_revision_for(parent),
                                add=(CitationInput(target.id),))
-    else:
-        store.set_tier_mode(parent.id, 'pinned_long')
     assert max(event.created_at for event in store.subject_events_for_record(parent.id)) == clock[0]
 
 

@@ -13,8 +13,6 @@ import types
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
-import pytest
-
 from daecore.memory.policy import may_earn_lifecycle_events
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.coordinates import Governance, Origin, governance
@@ -88,11 +86,7 @@ def test_lifecycle_eligibility_follows_governance_not_origin_spelling():
 
 
 def test_a_mirrored_record_carries_no_lifecycle_state_at_all():
-    """Not "a lifecycle that never advances" — no lifecycle fields exist.
-
-    An explicit tier pin passed at construction is discarded, because a pin is
-    a decision about a Daecore-owned record and this one is not.
-    """
+    """Not "a lifecycle that never advances" — no lifecycle fields exist."""
     for origin in _MIRRORED:
         record = _bare(origin)
         assert governance(record.origin) is Governance.MIRRORED
@@ -186,14 +180,6 @@ def test_a_mirror_written_through_the_store_stays_off_the_lifecycle(tmp_path):
         assert stored_owned.attention_state(NOW).value == 'dormant'
         assert stored_mirror.attention_state(NOW) is None
         assert stored_mirror.tier_mode is None
-
-
-def test_tier_control_refuses_a_mirror(tmp_path):
-    with _store(tmp_path) as store:
-        mirror = _mirrored(store, 'Imported note under an operator pin attempt.')
-
-        with pytest.raises(ValueError, match='owned memory'):
-            store.set_tier_mode(mirror.id, TierMode.PINNED_LONG)
 
 
 def test_the_derivation_itself_is_never_asked_about_a_mirror():

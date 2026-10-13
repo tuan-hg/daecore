@@ -7,8 +7,6 @@ the final-erasure engine:
   - ``commit_record_events(records, events)`` — the one ordinary
     lifecycle mutation: records, their typed events and
     projection obligations in a single transaction
-  - ``commit_lifecycle_state(record, event=None)`` — an event-free repair or
-    audited tier change whose fields do not enter the retrieval projection
   - the specialized atomic transactions (remember, correction, delivery
     return recording, mirror reconciliation, native-mirror removal, permanent erasure,
     continuity-transfer publication), each of which touches additional tables
@@ -16,9 +14,7 @@ the final-erasure engine:
   - ``list_events()``
 
 There is no general whole-table record or event writer: a semantic
-record change commits its lifecycle event in the same transaction. The sole
-event-free exception repairs stale materialized lifecycle fields from history
-that is already durable.
+record change commits its lifecycle event in the same transaction.
 
 The backend serializes every record, event, and edge as its canonical
 ``to_dict()`` JSON form. Explicit current-schema columns support indexed
@@ -1309,34 +1305,6 @@ class SqlcipherBackend:
             _rows.insert_events(conn, events)
 
     @_requires_store_effect(Effect.MUTATE)
-    def commit_lifecycle_state(
-        self,
-        record: MemoryRecord,
-        event: MemoryEvent | None = None,
-    ) -> None:
-        """Persist lifecycle state without projecting unchanged retrieval fields.
-
-        Tier recovery either repairs materialized fields from unchanged event
-        history or appends one ``TIER_MODE_CHANGED`` event. Tier and attention
-        are absent from ``memory.index_projection``, so queuing an embedding
-        and index write would produce byte-identical retrieval state. The
-        caller holds the canonical writer lock while this transaction commits.
-        The shared record writer still queues any text or eligibility change.
-        """
-        if event is not None and event.record_id != record.id:
-            raise ValueError('lifecycle event must name the changed record')
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            _rows.upsert_record(conn, record)
-            if event is not None:
-                _rows.insert_event(conn, event)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-
-    @_requires_store_effect(Effect.MUTATE)
     def commit_correction(
         self,
         records: list[MemoryRecord],
@@ -1771,9 +1739,13 @@ class SqlcipherBackend:
             f'WHERE record_id IN ({placeholders}) ORDER BY rowid ASC',
             ids,
         ).fetchall():
-            events[str(row['record_id'])].append(
-                MemoryEvent.from_dict(json.loads(row['payload']))
-            )
+            try:
+                event = MemoryEvent.from_dict(json.loads(row['payload']))
+            except (KeyError, TypeError, ValueError, RecursionError) as exc:
+                raise MemoryStoreIntegrityError(
+                    f"the event history of {row['record_id']} is unreadable"
+                ) from exc
+            events[str(row['record_id'])].append(event)
         return events
 
     def subject_events_for_record(self, record_id: str) -> list[MemoryEvent]:

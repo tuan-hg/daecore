@@ -9,7 +9,6 @@ import pytest
 
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.records.coordinates import Origin
-from daecore.memory.records.lifecycle import TierMode
 from daecore.server.application import resource_memory_stats
 from daecore.server.lifecycle import get_context
 from tests._helpers.records import commit_test_records, make_record
@@ -23,7 +22,7 @@ def test_paged_statistics_match_the_previous_full_record_view(tmp_path, monkeypa
     records = []
     for index in range(270):
         changes = {
-            0: {'tier_mode': TierMode.PINNED_LONG},
+            0: {},
             1: {'dormant_at': at - timedelta(days=1)},
             2: {'auto_long_until': at + timedelta(days=1)},
             3: {'invalid_at': at - timedelta(days=1)},

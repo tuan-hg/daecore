@@ -131,7 +131,6 @@ def _connection_with_record(
     from daecore.memory.records.schema import (
         MemoryEvent,
         MemoryRecord,
-        TierMode,
     )
     from tests._helpers.memory_state import (
         RAW_EVENT_INSERT_SQL,
@@ -156,7 +155,6 @@ def _connection_with_record(
     record = MemoryRecord(
         id=_ASSURANCE_ID,
         content=_ASSURANCE_CONTENT,
-        tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="test",
         content_types=["mechanism"],
@@ -505,7 +503,6 @@ def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) ->
     from daecore.memory.records.schema import (
         MemoryEvent,
         MemoryRecord,
-        TierMode,
     )
     from tests._helpers.memory_state import (
         RAW_EVENT_INSERT_SQL,
@@ -521,7 +518,7 @@ def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) ->
         connection.execute(statement)
     now = datetime(2026, 8, 14, 12, tzinfo=UTC)
     record = MemoryRecord(
-        id=_ASSURANCE_ID, content=_ASSURANCE_CONTENT, tier_mode=TierMode.PINNED_LONG,
+        id=_ASSURANCE_ID, content=_ASSURANCE_CONTENT,
         origin=Origin.AUTHORED, origin_subtype='test', content_types=['mechanism'],
         created_at=now, updated_at=now, metadata={},
     )

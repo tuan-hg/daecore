@@ -75,7 +75,7 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
               'correction': {'corrected_memory_ids': [mem_ref(f'previous-{i}-{j}') for j in range(3)],
                              'reason': 'The supported behavior changed. ' * 8},
               'source_path': f'source-{i}.md',
-              'lifecycle': {'effective_tier': 'long', 'attention': 'active', 'tier_mode': 'auto'}}
+              'lifecycle': {'effective_tier': 'long', 'attention': 'active'}}
              for i in range(20)]
     bundle = composer.compose_context_bundle('q' * 4000, items, selection={
         'policy': 'relevance-threshold', 'status': 'confident', 'depth': 20,

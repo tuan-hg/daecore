@@ -459,10 +459,6 @@ class Engine:
             # the exact record is still resolved before this write commits.
             resolved_content_types = ['observation']
         deferred_classification = not facet_posteriors
-        # Every new revision starts under automatic lifecycle policy. A rare
-        # long-retention override is a separate, audited exact-record action,
-        # never a creation-time shortcut.
-        tier_mode = TierMode.AUTO
         facet_confidence = derive_facet_confidence(
             resolved_content_types,
             facet_posteriors,
@@ -576,7 +572,7 @@ class Engine:
                 reason='memory created',
                 metadata={
                     'content_bytes': len(content.encode('utf-8')),
-                    'tier_mode': tier_mode.value,
+                    'tier_mode': TierMode.AUTO.value,
                     'client': client,
                     'model': model,
                     'session': session,
@@ -736,60 +732,6 @@ class Engine:
             'content_types': list(record.content_types),
             'content': record.content,
         }
-
-    # ------------------------------------------------------------------
-    # Exact-record lifecycle recovery
-    # ------------------------------------------------------------------
-
-    def set_tier_mode(
-        self,
-        record_id: str,
-        mode: TierMode | str,
-        *,
-        now=None,
-        reason: str | None = None,
-    ) -> MemoryRecord:
-        """Change one exact current owned revision's tier mode, audited.
-
-        ``auto`` removes a pin and immediately recomputes the effective tier
-        from retained qualifying evidence. Changing tier never revives a
-        dormant revision — the derivation latches dormancy across the change.
-        """
-        mode = TierMode(mode)
-        with self._store._locked():
-            at = now or utc_now()
-            record = self._b.get_record(record_id)
-            if record is None:
-                raise ValueError(f'memory {record_id!r} does not exist')
-            if not may_earn_lifecycle_events(record):
-                raise ValueError(
-                    f'memory {record_id!r} is not an exact current owned '
-                    'revision; tier applies only to owned memory'
-                )
-            self._b.require_write_time((record_id,), at)
-            before_materialization = record.to_dict()
-            self._materialize_lifecycle(record, pending_events=[], now=at)
-            if record.tier_mode is mode:
-                if record.to_dict() != before_materialization:
-                    # Refreshing a derived projection is not a new action.
-                    self._b.commit_lifecycle_state(record)
-                return record
-            event = MemoryEvent(
-                record_id=record.id,
-                event_type=MemoryEventType.TIER_MODE_CHANGED,
-                created_at=at,
-                reason=reason or f'tier mode set to {mode.value}',
-                metadata={
-                    'tier_mode': mode.value,
-                    'previous_tier_mode': (
-                        record.tier_mode.value if record.tier_mode else None
-                    ),
-                },
-            )
-            self._materialize_lifecycle(record, pending_events=[event], now=at)
-            record.updated_at = at
-            self._b.commit_lifecycle_state(record, event)
-            return record
 
     def record_return(
         self,
@@ -954,9 +896,8 @@ class Engine:
 
         A re-stamp is semantic evidence, not lifecycle evidence: ``RESTAMPED``
         is not a qualifying event, so the derived lifecycle state is
-        deliberately NOT rematerialized. Tier mode, deadlines, dormancy basis,
-        and attention carry through untouched, which is what makes an explicit
-        tier pin re-stamp-safe.
+        deliberately NOT rematerialized. Deadlines, dormancy basis, and
+        attention carry through untouched.
 
         The surrounding offline fence keeps record content stable between
         classification and commit. The classified content digest makes that

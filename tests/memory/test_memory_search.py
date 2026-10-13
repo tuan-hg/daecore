@@ -4,10 +4,10 @@ from datetime import UTC, datetime
 
 import pytest
 
-from daecore.memory.records.lifecycle import Attention, TierMode
+from daecore.memory.records.lifecycle import Attention, MemoryTier
 from daecore.memory.search import score_memory, search_memory
 from daecore.memory.store import MemoryStore
-from tests._helpers.records import make_record
+from tests._helpers.records import make_record, remember_long
 
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
@@ -15,15 +15,12 @@ pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 def test_search_ranks_by_overlap_alone_despite_lifecycle_evidence(store: MemoryStore) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
     relevant = store.remember("Run Daecore parity check eventually.", now=now).record
-    validated = store.remember(
+    validated = remember_long(
+        store,
         "Run sync_to_public.py --check after Daecore implementation changes.",
         now=now,
-    ).record
-    validated = store.set_tier_mode(
-        validated.id,
-        TierMode.PINNED_LONG,
-        now=now,
     )
+    assert validated.effective_tier(now) is MemoryTier.LONG
 
     hits = search_memory(store, "Daecore parity check", limit=2)
     assert hits[0].record.id == relevant.id

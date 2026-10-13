@@ -136,7 +136,6 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
     commands = _screen_commands(result.stdout)
     assert commands == {
         'revert', 'send', 'receive', 'backup',
-        'tier',
         'reclassify',
     }
 

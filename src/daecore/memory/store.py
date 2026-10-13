@@ -28,7 +28,6 @@ from daecore.memory.engine import (
     Engine,
 )
 from daecore.memory.inventory import empty_counts as empty_inventory_counts
-from daecore.memory.records.lifecycle import TierMode
 from daecore.memory.records.remember import RememberWriteResult
 from daecore.memory.records.schema import (
     MemoryEvent,
@@ -552,19 +551,6 @@ class MemoryStore:
                 corpus_resolver=corpus_resolver,
                 _pending_winner_for=_pending_winner_for,
             )
-
-    @_canonical_store_mutation
-    def set_tier_mode(
-        self,
-        record_id: str,
-        mode: TierMode | str,
-        *,
-        now=None,
-        reason: str | None = None,
-    ) -> MemoryRecord:
-        return self._engine.set_tier_mode(
-            record_id, mode, now=now, reason=reason,
-        )
 
     def delivered_queries_for(
         self,

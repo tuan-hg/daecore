@@ -111,9 +111,9 @@ def _owned_state_event_types() -> frozenset[str]:
     """Event types an owned record carries across a continuity transfer.
 
     The split is between what the events say ABOUT THE MEMORY and what they
-    say about the machine that held it. Creation, correction, annotation,
-    citation and an explicit tier pin establish the record's state, so a
-    destination needs them to answer what the store held and when. Delivery,
+    say about the machine that held it. Creation, correction, annotation and
+    citation establish the record's state, so a destination needs them to
+    answer what the store held and when. Delivery,
     reaffirmation, reinforcement and classifier stamps are facts
     about that installation having served or scored the body; replaying them
     here would claim usage this machine never gave. Integrity holds are local
@@ -129,7 +129,6 @@ def _owned_state_event_types() -> frozenset[str]:
         MemoryEventType.ANNOTATION_EDITED.value,
         MemoryEventType.ANNOTATION_WITHDRAWN.value,
         MemoryEventType.CITATIONS_CHANGED.value,
-        MemoryEventType.TIER_MODE_CHANGED.value,
         MemoryEventType.SOURCE_WITHDRAWN.value,
         MemoryEventType.ARRIVED.value,
     })
@@ -184,17 +183,16 @@ def owned_event_metadata(event: Any) -> dict[str, Any]:
 def lifecycle_input_event_types() -> frozenset[str]:
     """The travelling events ``derive_lifecycle`` actually acts on.
 
-    Creation and receipt carry the initial tier mode; an explicit pin is state,
-    not usage. Every other event the derivation reads -- a credited delivery, a
-    reaffirmation -- is a fact about the sending installation and stays there,
-    which is exactly why earned auto-long does not survive the move.
+    Creation and receipt are state, not usage: the latest receipt bounds which
+    history is local. Every other event the derivation reads -- a credited
+    delivery, a reaffirmation -- is a fact about the sending installation and
+    stays there, which is exactly why earned auto-long does not survive the move.
     """
     from daecore.memory.records.contracts import MemoryEventType
 
     return frozenset({
         MemoryEventType.CREATED.value,
         MemoryEventType.ARRIVED.value,
-        MemoryEventType.TIER_MODE_CHANGED.value,
     })
 
 

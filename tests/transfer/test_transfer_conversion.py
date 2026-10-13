@@ -296,7 +296,7 @@ def test_a_native_duplicate_of_an_owned_memory_keeps_the_owned_record(homes) -> 
 
     records = _destination_records(homes)
     kept = records[target]
-    # Identity, body, producer, and an explicit tier pin survive. Arrival
+    # Identity, body, producer, and the stored tier mode survive. Arrival
     # starts the destination's attention clock without rewriting creation.
     assert kept.content == owned_body
     assert kept.origin_subtype != CONTINUITY_TRANSFER_SUBTYPE

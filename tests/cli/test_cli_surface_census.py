@@ -137,13 +137,11 @@ def test_typo_suggestions_never_advertise_a_hidden_route(
 
 
 def test_option_value_errors_are_not_filtered_as_command_suggestions(capsys):
-    """An invalid tier value is an argument error, not a command typo."""
+    """An invalid option value is an argument error, not a command typo."""
     import pytest
 
     with pytest.raises(SystemExit):
-        build_parser().parse_args([
-            'memory', 'tier', 'mem_' + 'a' * 64, 'working',
-        ])
+        build_parser().parse_args(['search', 'needle', '--focus', 'working'])
     rendered = capsys.readouterr().err
     assert 'invalid choice' in rendered
     assert 'unknown command' not in rendered

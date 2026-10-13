@@ -19,7 +19,6 @@ from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.schema import (
     MemoryRecord,
-    TierMode,
 )
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -33,7 +32,6 @@ def _record() -> MemoryRecord:
     return MemoryRecord(
         id=memory_id(content),
         content=content,
-        tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="pytest",
         content_types=["constraint"],

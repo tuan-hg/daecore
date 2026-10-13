@@ -183,7 +183,7 @@ The old device's Claude, Codex, and other agent memory arrives as ordinary
 Daecore memory. On the new machine there is no file behind it to refresh it and
 no source to correct it at, so keeping it as a mirror would leave you with
 evidence you could never fix or delete. Instead it becomes memory you own: you
-can annotate it, correct it, merge it, pin it, and permanently forget it, and
+can annotate it, correct it, merge it, and permanently forget it, and
 it goes dormant on the ordinary schedule measured from when the old device
 first saw it. Each memory says where its wording came from. Several
 near-identical notes become one memory through the same bounded note and

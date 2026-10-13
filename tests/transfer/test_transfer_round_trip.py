@@ -43,7 +43,7 @@ def test_staged_lifecycle_reads_decode_only_one_indexed_records_relevant_events(
         MemoryEvent(record_id=second, event_type=MemoryEventType.CREATED),
         MemoryEvent(record_id=first, event_type=MemoryEventType.SOURCE_WITHDRAWN, reason='context ' * 512),
         MemoryEvent(record_id=first, event_type=MemoryEventType.CREATED),
-        MemoryEvent(record_id=first, event_type=MemoryEventType.TIER_MODE_CHANGED, metadata={'tier_mode': 'auto'}),
+        MemoryEvent(record_id=first, event_type=MemoryEventType.REAFFIRMED),
     ]
     with closing(snapshot.SenderStaging(tmp_path / 'staging.enc', b's' * 32)) as staging:
         for index, event in enumerate(events):
@@ -62,7 +62,7 @@ def test_staged_lifecycle_reads_decode_only_one_indexed_records_relevant_events(
         monkeypatch.setattr(snapshot, 'decode_member', observed_decode)
         statements = []
         connections[0].set_trace_callback(statements.append)
-        rows = list(staging.iter_events(frozenset({'created', 'tier_mode_changed'}), target_id=first))
+        rows = list(staging.iter_events(frozenset({'created', 'reaffirmed'}), target_id=first))
         assert [row['event_id'] for row in rows] == decoded == [event.event_id for event in events[2:]]
         query = next(sql for sql in statements if sql.startswith('SELECT line FROM members'))
         plan = connections[0].execute('EXPLAIN QUERY PLAN ' + query).fetchall()
@@ -116,9 +116,9 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     assert authority_path.read_bytes() == authority_before
     # What crosses is the source's history minus what only this machine did
     # with it; what lands adds one arrival per record now living here.
-    # One creation per identity and the two explicit tier decisions. The
-    # reaffirmation and three delivery events belong to the source only.
-    offered_events = len(seeded['record_ids']) + 2
+    # One creation per identity and the attributed note. The reaffirmation
+    # and three delivery events belong to the source only.
+    offered_events = len(seeded['record_ids']) + 1
     assert outcome.counts == {
         'records': len(seeded['record_ids']),
         'converted_records': 1,

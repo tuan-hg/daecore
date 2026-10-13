@@ -8,7 +8,7 @@ from daecore.memory.records.schema import MemoryEvent
 from tests._helpers.evidence_ids import mem_ref
 
 
-@pytest.mark.parametrize('metadata', [{}, {'tier_mode': 'garbage'}])
+@pytest.mark.parametrize('metadata', [{}, {'tier_mode': 'garbage'}, {'tier_mode': 'pinned_long'}])
 def test_tier_change_requires_a_current_mode(metadata) -> None:
     with pytest.raises(ValueError):
         MemoryEvent(
@@ -18,14 +18,15 @@ def test_tier_change_requires_a_current_mode(metadata) -> None:
         )
 
 
-def test_created_event_allows_no_mode_but_refuses_an_unknown_one() -> None:
+@pytest.mark.parametrize('retired', ['pinned_forever', 'pinned_long'])
+def test_created_event_allows_no_mode_but_refuses_an_unknown_one(retired) -> None:
     MemoryEvent(record_id=mem_ref('x'), event_type=MemoryEventType.CREATED)
 
     with pytest.raises(ValueError):
         MemoryEvent(
             record_id=mem_ref('x'),
             event_type=MemoryEventType.CREATED,
-            metadata={'tier_mode': 'pinned_forever'},
+            metadata={'tier_mode': retired},
         )
 
 

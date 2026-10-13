@@ -1,15 +1,15 @@
 """Owned-memory lifecycle: one pure, event-derived tier/attention model.
 
 Only authored memory has lifecycle state. Every owned
-revision carries two orthogonal axes: ``tier_mode`` (whether policy or an
-explicit pin owns the tier) and an attention state derived from typed
-lifecycle events and exact deadlines. Nothing here is a score: strength,
-half-life, decay, demotion thresholds, and population caps do not exist.
+revision carries an effective tier that policy alone decides and an attention
+state derived from typed lifecycle events and exact deadlines. Nothing here is
+a score: strength, half-life, decay, demotion thresholds, and population caps
+do not exist.
 
 The single derivation is :func:`derive_lifecycle` — a chronological walk over
 one revision's typed events. Every writer that appends a lifecycle-relevant
 event recomputes the state through it and materializes the result onto the
-record (``tier_mode``, ``dormant_at``, ``auto_long_until``,
+record (``dormant_at``, ``auto_long_until``,
 ``dormancy_basis_event_id``); readers derive attention and effective tier by
 comparing those materialized deadlines with the current clock. Materialized
 fields are projections of this function and can always be revalidated against
@@ -36,12 +36,6 @@ Exact rules (``owned-lifecycle``):
   the latest credited delivery; every later credited delivery renews it. On
   expiry the tier returns to short and attention is recomputed under the
   short rule.
-- explicit long never auto-demotes; promotion evidence keeps accruing during
-  the pin, and returning to auto recomputes from the retained evidence.
-- changing tier never revives a dormant revision: while dormant, a tier-mode
-  change is recorded but the dormancy instant stays where it was. While
-  active, a tier-mode change recomputes the deadline immediately and may make
-  the revision dormant at the change instant.
 """
 from __future__ import annotations
 
@@ -90,18 +84,14 @@ class MemoryTier(str, Enum):
 
 
 class TierMode(str, Enum):
-    """Whether policy or an explicit pin owns a revision's tier."""
+    """The stored tier-mode column's one value.
+
+    Store format 16 keeps the column, which also marks owned memory: mirrored
+    records leave it empty. Manual tier pins were removed on 2026-10-13, so
+    policy alone decides the tier; the next store format drops the column.
+    """
 
     AUTO = 'auto'
-    PINNED_LONG = 'pinned_long'
-
-
-def tier_mode_from_user_value(value: str) -> TierMode | None:
-    """Resolve the two terminal recovery values without duplicating vocabulary."""
-    return {
-        'auto': TierMode.AUTO,
-        'long': TierMode.PINNED_LONG,
-    }.get(str(value).strip().lower())
 
 
 class Attention(str, Enum):
@@ -112,10 +102,8 @@ class Attention(str, Enum):
 
 
 def tier_for_mode(mode: TierMode | str, *, auto_long: bool) -> MemoryTier:
-    """Effective tier under ``mode`` given the auto-promotion state."""
-    resolved = TierMode(mode)
-    if resolved is TierMode.PINNED_LONG:
-        return MemoryTier.LONG
+    """Effective tier of a stored revision given its promotion state."""
+    TierMode(mode)  # A stored value this build cannot interpret is refused.
     return MemoryTier.LONG if auto_long else MemoryTier.SHORT
 
 
@@ -127,7 +115,6 @@ def dormancy_deadline(tier: MemoryTier) -> timedelta:
 class LifecycleState:
     """One revision's derived lifecycle state at a specific instant."""
 
-    tier_mode: TierMode
     effective_tier: MemoryTier
     attention: Attention
     # The exact instant dormancy takes (or took) effect for the current
@@ -179,29 +166,19 @@ def return_credit_due(last_credited_at: datetime | None, at: datetime) -> bool:
     return last_credited_at is None or at - last_credited_at >= RETURN_CREDIT_MIN_GAP
 
 
-def _dormancy_instant(
-    anchor: datetime,
-    *,
-    mode: TierMode,
-    auto_long_until: datetime | None,
-    from_time: datetime,
-) -> datetime:
+def _dormancy_instant(anchor: datetime, *, auto_long_until: datetime | None) -> datetime:
     """Project the instant an ACTIVE revision becomes dormant.
 
-    ``from_time`` is when the current tier trajectory starts applying (the
-    anchor itself, or a later tier-mode change instant). The projection is
-    piecewise because an auto-long segment can expire to short before the
-    long deadline is reached; the deadline clock always runs from ``anchor``.
+    The projection is piecewise because an auto-long segment can expire to
+    short before the long deadline is reached; the clock runs from ``anchor``.
     """
-    if mode is TierMode.PINNED_LONG:
-        return max(from_time, anchor + LONG_DORMANCY)
-    if auto_long_until is not None and auto_long_until > from_time:
-        # Auto-long segment [from_time, auto_long_until), then short.
-        long_instant = max(from_time, anchor + LONG_DORMANCY)
+    if auto_long_until is not None and auto_long_until > anchor:
+        # Auto-long segment [anchor, auto_long_until), then short.
+        long_instant = anchor + LONG_DORMANCY
         if long_instant < auto_long_until:
             return long_instant
         return max(auto_long_until, anchor + SHORT_DORMANCY)
-    return max(from_time, anchor + SHORT_DORMANCY)
+    return anchor + SHORT_DORMANCY
 
 
 def derive_lifecycle(
@@ -218,16 +195,13 @@ def derive_lifecycle(
     Creation is itself the first
     qualifying anchor even when no ``CREATED`` event row survives, so a
     migrated revision with sparse history still derives a defined state.
-    The initial tier mode comes from the ``CREATED`` event's
-    ``metadata['tier_mode']`` when present, otherwise ``auto`` — exactly the
-    migration default.
     """
 
     receipt_index = latest_arrival_index(events, at=now)
     receipt = events[receipt_index] if receipt_index is not None else None
     local_events = events[receipt_index:] if receipt_index is not None else events
     local_floor = receipt.created_at if receipt is not None else created_at
-    # Receipt captures the received tier decision. Earlier source events must
+    # This installation's history starts at receipt. Earlier source events must
     # not reapply when their ahead-of-clock timestamps eventually pass here.
     # The state AT ``now`` derives only from events that have happened by
     # ``now``; a later event is a different instant's state.
@@ -240,15 +214,6 @@ def derive_lifecycle(
         key=lambda event: (event.created_at, event.event_type.value),
     )
 
-    mode = TierMode(receipt.metadata['tier_mode']) if receipt is not None else TierMode.AUTO
-    if receipt is None:
-        for event in ordered:
-            if event.event_type is MemoryEventType.CREATED:
-                raw = event.metadata.get('tier_mode')
-                if raw is not None:
-                    mode = TierMode(str(raw))
-                break
-
     anchor_at = created_at
     anchor_id: str | None = None
     anchor_type = MemoryEventType.CREATED.value
@@ -257,9 +222,7 @@ def derive_lifecycle(
     period_days: set[date] = set()
     credited = 0
     last_credited_at: datetime | None = None
-    dormant_at = _dormancy_instant(
-        anchor_at, mode=mode, auto_long_until=None, from_time=anchor_at,
-    )
+    dormant_at = _dormancy_instant(anchor_at, auto_long_until=None)
 
     def _expire_auto_long(up_to: datetime) -> None:
         nonlocal promoted, long_until, period_days
@@ -277,27 +240,6 @@ def derive_lifecycle(
         # A renewal window that lapsed before this event demotes first, so a
         # later delivery starts fresh promotion evidence instead of renewing.
         _expire_auto_long(at)
-
-        if event.event_type is MemoryEventType.TIER_MODE_CHANGED:
-            raw = event.metadata.get('tier_mode')
-            if raw is None:
-                continue
-            new_mode = TierMode(str(raw))
-            if new_mode is mode:
-                continue
-            mode = new_mode
-            if at < dormant_at:
-                # Active: the new trajectory applies immediately from the
-                # change instant. A shorter deadline already in the past makes
-                # the revision dormant AT the change; a longer one extends it.
-                dormant_at = _dormancy_instant(
-                    anchor_at,
-                    mode=mode,
-                    auto_long_until=long_until if promoted else None,
-                    from_time=at,
-                )
-            # Dormant: changing tier never revives — dormant_at stays put.
-            continue
 
         if not is_qualifying_event(event):
             continue
@@ -328,22 +270,16 @@ def derive_lifecycle(
             elif len(period_days) >= AUTO_PROMOTION_DISTINCT_DATES:
                 promoted = True
                 long_until = at + AUTO_LONG_RENEWAL
-        dormant_at = _dormancy_instant(
-            anchor_at,
-            mode=mode,
-            auto_long_until=long_until if promoted else None,
-            from_time=anchor_at,
-        )
+        dormant_at = _dormancy_instant(anchor_at, auto_long_until=long_until if promoted else None)
 
     _expire_auto_long(now)
 
     auto_long_now = (
         promoted and long_until is not None and now < long_until
     )
-    effective = tier_for_mode(mode, auto_long=auto_long_now)
+    effective = MemoryTier.LONG if auto_long_now else MemoryTier.SHORT
     attention = Attention.ACTIVE if now < dormant_at else Attention.DORMANT
     return LifecycleState(
-        tier_mode=mode,
         effective_tier=effective,
         attention=attention,
         dormant_at=dormant_at,
@@ -362,7 +298,7 @@ def derive_lifecycle(
 
 
 LIFECYCLE_RECORD_FIELDS = (
-    'tier_mode', 'dormant_at', 'auto_long_until', 'dormancy_basis_event_id',
+    'dormant_at', 'auto_long_until', 'dormancy_basis_event_id',
     'dormancy_basis_event_type', 'dormancy_basis_event_at', 'lifecycle_policy_id',
 )
 """Record fields owned by lifecycle materialization."""
@@ -417,5 +353,4 @@ __all__ = [
     'materialize_lifecycle',
     'stamp_lifecycle',
     'tier_for_mode',
-    'tier_mode_from_user_value',
 ]
