@@ -70,6 +70,7 @@ from daecore.transfer.request import (
 from daecore.transfer.wire import (
     FRAME_TYPES_FROM_SOURCE,
     PeerRefusal,
+    io_deadline,
     read_chunk_body,
     read_frame,
     refusal_frame_fields,
@@ -127,6 +128,7 @@ class _Session:
     session_fingerprint: str | None = None
     receive_lock: Any | None = None
     cleanup_incomplete: list[str] = field(default_factory=list)
+    hello_verified: bool = False
     sender_approved: bool = False
 
 
@@ -575,18 +577,20 @@ def _serve_connection(
     # handshake earns the longer per-frame patience.
     conn.settimeout(HANDSHAKE_TIMEOUT_SECONDS)
     try:
+        conn.settimeout(max(0.001, io_deadline(conn, request.expires_at) - time.monotonic()))
         tls = context.wrap_socket(conn, server_side=True)
-    except (ssl.SSLError, OSError) as exc:
+    except (ssl.SSLError, OSError, TransferRefusal) as exc:
         conn.close()
         session.report('rejected', f'a connection did not complete the TLS handshake ({type(exc).__name__})')
         return None
     tls.settimeout(FRAME_TIMEOUT_SECONDS)
+    session.hello_verified = False
     session.sender_approved = False
     try:
         try:
             _exchange(session, tls)
         except TransferRefusal as refusal:
-            _send_refusal(tls, rid, refusal)
+            _send_refusal(tls, rid if session.hello_verified else '0' * 64, refusal)
             if refusal.code in _ABANDON_CODES and session.sender_approved:
                 _abandon(session)
                 raise
@@ -616,16 +620,17 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
     assert state is not None and request is not None
     rid = request.request_id
 
-    hello = _read(tls, rid, {'hello'})
+    hello = _read(tls, request, {'hello'})
     session_tag = hello.get('session_tag')
     if not is_hex64(session_tag):
         raise TransferRefusal('frame_invalid', 'hello frame is invalid')
     if hello.get('recipient_fingerprint') != request.recipient_fingerprint:
         raise TransferRefusal('request_mismatch', 'the sender holds a different receive request')
-    write_frame(tls, 'welcome', rid, next_chunk=state.next_chunk_index())
+    session.hello_verified = True
+    write_frame(tls, 'welcome', rid, next_chunk=state.next_chunk_index(), deadline=io_deadline(tls, request.expires_at))
     session.report('connected', 'a sender proved it holds this receive request')
 
-    manifest_frame = _read(tls, rid, {'manifest'})
+    manifest_frame = _read(tls, request, {'manifest'})
     manifest = TransferManifest.from_dict(manifest_frame.get('manifest'))
     if manifest.request_id != rid or manifest.recipient_fingerprint != request.recipient_fingerprint:
         raise TransferRefusal('request_mismatch', 'the manifest names another receive request')
@@ -641,7 +646,6 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
             'this request is bound to a different snapshot; create a new receive '
             'request for a changed source',
         )
-    _check_disk(session, manifest)
     fingerprint = transfer_fingerprint(rid, session_tag, digest)
     session.session_fingerprint = fingerprint
     session.report(
@@ -665,19 +669,22 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
             'the destination operator did not confirm this transfer',
         )
     session.sender_approved = True
+    _require_unexpired(request)
+    _check_disk(session, manifest)
     if bound is None:
         state.bind_manifest(manifest)
     next_chunk = state.next_chunk_index()
-    write_frame(tls, 'accept', rid, next_chunk=next_chunk)
+    write_frame(tls, 'accept', rid, next_chunk=next_chunk, deadline=io_deadline(tls, request.expires_at))
 
     stream_started = time.perf_counter()
     first_frame: float | None = None
     for index in range(next_chunk, manifest.chunk_count):
         _require_unexpired(request)
-        frame = _read(tls, rid, {'chunk'})
+        deadline = io_deadline(tls, request.expires_at)
+        frame = _read(tls, request, {'chunk'}, deadline=deadline)
         if first_frame is None:
             first_frame = _elapsed(stream_started)
-        got_index, body = read_chunk_body(tls, frame)
+        got_index, body = read_chunk_body(tls, frame, deadline=deadline)
         entry = manifest.chunks[index]
         if got_index != index or frame.get('sha256') != entry.sha256 or len(body) != entry.bytes:
             raise TransferRefusal(
@@ -685,7 +692,7 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
                 f'chunk {got_index} is not chunk {index} of the bound manifest',
             )
         state.store_chunk(index, entry.sha256, body)
-        write_frame(tls, 'ack', rid, index=index)
+        write_frame(tls, 'ack', rid, index=index, deadline=io_deadline(tls, request.expires_at))
         if (index + 1) % 64 == 0:
             session.report('streaming', f'{index + 1}/{manifest.chunk_count} chunk(s) staged')
     if first_frame is not None:
@@ -693,7 +700,7 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
     session.timings['stream'] = _elapsed(stream_started)
 
     _require_unexpired(request)
-    complete = _read(tls, rid, {'complete'})
+    complete = _read(tls, request, {'complete'})
     _require_unexpired(request)
     if (
         complete.get('chunk_count') != manifest.chunk_count
@@ -710,11 +717,12 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
     crashpoint('transfer-received-pre-publish')
 
 
-def _read(tls: ssl.SSLSocket, rid: str, allowed: set[str]) -> dict[str, Any]:
+def _read(tls: ssl.SSLSocket, request: ReceiveRequest, allowed: set[str], *, deadline: float | None = None) -> dict[str, Any]:
     frame = read_frame(
         tls,
-        request_id=rid,
+        request_id=request.request_id,
         allowed=FRAME_TYPES_FROM_SOURCE & (frozenset(allowed) | {'refuse'}),
+        deadline=io_deadline(tls, request.expires_at) if deadline is None else deadline,
     )
     if frame['type'] == 'refuse':
         raise refusal_from_frame(frame)

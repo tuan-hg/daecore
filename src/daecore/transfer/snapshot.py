@@ -256,6 +256,7 @@ class SourceSnapshot:
     incarnations: dict[str, str]
     withheld_native_records: int
     """Native records kept back because this device permanently forgot that memory."""
+    native_identities: frozenset[str] = frozenset()
 
 
 def expected_publication_after_withholding(
@@ -543,6 +544,8 @@ def capture_source_snapshot(
             staging=staging,
             incarnations=dict(validator.incarnations),
             withheld_native_records=conversion.withheld_native_records,
+            native_identities=frozenset(target_id for target_id, native in conversion.natives.items()
+                                        if not native.owned_canonical and target_id not in conversion.withheld),
         )
     except BaseException as exc:
         # The caller owns the scratch lifetime; this function owns only its
@@ -601,9 +604,8 @@ def refuse_erasure_after_snapshot(
 ) -> None:
     """Refuse if source erasure authority advanced after staging.
 
-    This check runs immediately before streaming and again before the complete
-    frame. It prevents an approval delay or a slow sender from transmitting a
-    record whose permanent erasure was ordered after the snapshot read.
+    Each send window checks both owned incarnations and newly derived native
+    identities. Bytes already transmitted cannot be recalled.
     """
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
@@ -624,7 +626,8 @@ def refuse_erasure_after_snapshot(
             for record_id, incarnation_id in snapshot.incarnations.items()
             if admission.is_refused(record_id, incarnation_id)
         ]
-        if refused or admission.generation > floor:
+        if (refused or admission.generation > floor
+                or any(admission.is_identity_refused(identity) for identity in snapshot.native_identities)):
             raise TransferRefusal(
                 'source_erasure_pending',
                 'permanent erasure advanced after the source snapshot was prepared; '

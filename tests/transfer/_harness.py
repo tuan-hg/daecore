@@ -441,10 +441,10 @@ class TransferHomes:
         from daecore.time_utils import format_time
 
         at_base = base or datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
-        notes = self.root / 'old-device' / kind
-        notes.mkdir(parents=True, exist_ok=True)
         created: list[str] = []
         with self.as_source():
+            notes = Path(consent_state()[consent_key]['source_paths'][0])
+            notes.mkdir(parents=True, exist_ok=True)
             store = MemoryStore(load_config())
             try:
                 records = []

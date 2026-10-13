@@ -32,6 +32,7 @@ from daecore.transfer.contracts import (
     TransferError,
     TransferManifest,
     TransferRefusal,
+    bounded_json_loads,
     canonical_json,
     format_utc,
     is_hex64,
@@ -229,46 +230,23 @@ def publish_receive_file(path: Path, request: ReceiveRequest) -> str:
 
 def read_receive_file(path: Path) -> tuple[ReceiveRequest, str]:
     """Parse and strictly validate one receive file; returns it with its SHA-256."""
+    from daecore.file_read import FileChangedError, read_bounded_regular
+
     target = Path(path)
-    handle: int | None = None
     try:
-        before = target.lstat()
-        if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
-            raise TransferRefusal('receive_file_invalid', f'{target} is not a regular receive file')
-        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-        handle = os.open(target, flags)
-        opened = os.fstat(handle)
-        if not stat.S_ISREG(opened.st_mode):
-            raise TransferRefusal('receive_file_invalid', f'{target} is not a regular receive file')
-        if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
-            raise TransferRefusal('receive_file_modified', f'{target} changed while it was opened')
-        pieces: list[bytes] = []
-        remaining = _MAX_RECEIVE_FILE_BYTES + 1
-        while remaining:
-            piece = os.read(handle, remaining)
-            if not piece:
-                break
-            pieces.append(piece)
-            remaining -= len(piece)
-        raw = b''.join(pieces)
-        if len(raw) > _MAX_RECEIVE_FILE_BYTES:
-            raise TransferRefusal('receive_file_invalid', f'{target} is too large to be a receive file')
+        raw = read_bounded_regular(target, max_bytes=_MAX_RECEIVE_FILE_BYTES)
+    except FileChangedError as exc:
+        raise TransferRefusal('receive_file_modified', f'{target} changed while it was read') from exc
     except FileNotFoundError as exc:
         raise TransferRefusal('receive_file_missing', f'{target} does not exist') from exc
     except OSError as exc:
         raise TransferRefusal('receive_file_invalid', f'{target} cannot be read: {exc}') from exc
-    finally:
-        if handle is not None:
-            os.close(handle)
     digest = sha256_hex(raw)
     return parse_receive_request(raw), digest
 
 
 def parse_receive_request(raw: bytes) -> ReceiveRequest:
-    try:
-        payload = json.loads(raw.decode('utf-8'))
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise TransferRefusal('receive_file_invalid', 'receive file is not valid JSON') from exc
+    payload = bounded_json_loads(raw, code='receive_file_invalid', subject='receive file')
     expected_keys = {
         'format', 'version', 'request_id', 'expires_at', 'endpoint',
         'certificate', 'certificate_sha256', 'recipient_fingerprint',
@@ -294,6 +272,7 @@ def parse_receive_request(raw: bytes) -> ReceiveRequest:
         or set(endpoint_raw) != {'host', 'port'}
         or not isinstance(endpoint_raw['host'], str)
         or not endpoint_raw['host'].strip()
+        or any(not char.isprintable() or char.isspace() for char in endpoint_raw['host'])
         or type(endpoint_raw['port']) is not int
         or not 1 <= endpoint_raw['port'] <= 65535
     ):
@@ -761,12 +740,25 @@ def find_request_states(home: Path, *, on_error=None) -> list[str]:
 
 def remove_receive_file_if_owned(path: Path, expected_sha256: str) -> bool:
     """Remove the receive file only when it is still the exact published file."""
-    target = Path(path)
+    from daecore.private_files import control_descriptor, control_directory
+
+    target = Path(path).absolute()
     try:
-        _request, digest = read_receive_file(target)
-        if digest != expected_sha256:
-            return False
-        target.unlink()
+        with control_directory(target.parent) as parent:
+            with control_descriptor(target) as fd:
+                before = os.fstat(fd)
+                if before.st_size > _MAX_RECEIVE_FILE_BYTES:
+                    return False
+                with os.fdopen(fd, 'rb', closefd=False) as stream:
+                    raw = stream.read(_MAX_RECEIVE_FILE_BYTES + 1)
+                parse_receive_request(raw)
+                if sha256_hex(raw) != expected_sha256:
+                    return False
+            name = target if os.name == 'nt' else target.name
+            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if (current.st_dev, current.st_ino, current.st_size) != (before.st_dev, before.st_ino, len(raw)):
+                return False
+            os.unlink(name, dir_fd=parent)
     except (OSError, TransferRefusal):
         return False
     return True

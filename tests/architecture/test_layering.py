@@ -189,7 +189,7 @@ ALLOWED: dict[str, set[str]] = {
     # adapter binds the journal-bound rollback-snapshot primitives, while its
     # wire validator uses memory's canonical record/reference rules; its
     # fresh-process verifier runs without a window.
-    "transfer": {"memory", "operations", "subprocesses", "work"},
+    "transfer": {"_atomic_file", "memory", "operations", "subprocesses", "work"},
     # operations: canonical-store and recovery-artifact guards on writers.
     "storage": {"_atomic_file", "assurance", "operations", "work"},
     # Workspace identity reads git without a console window.

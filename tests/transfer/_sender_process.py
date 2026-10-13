@@ -21,13 +21,16 @@ def main() -> int:
 
     receive_file = Path(sys.argv[1])
     decision = sys.argv[2] if len(sys.argv) > 2 else 'approve'
+    if decision == 'approve-window-one':
+        from daecore.transfer import sender
+        sender.SEND_WINDOW = 1
     # Admitted exactly as the CLI dispatcher admits `daecore memory send`.
     (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES['memory send']
     with operation_scope(operation_type, initiator=Initiator.CLI):
         outcome = send_continuity(
             load_config(),
             receive_file=receive_file,
-            approve_recipient=lambda _request: decision == 'approve',
+            approve_recipient=lambda _request: decision in {'approve', 'approve-window-one'},
             progress=lambda stage, detail: print(f'[{stage}] {detail}', file=sys.stderr),
         )
     try:

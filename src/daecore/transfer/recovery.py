@@ -15,19 +15,22 @@ refusal, rollback, and crash recovery alike.
 from __future__ import annotations
 
 import json
-import shutil
+import os
 from pathlib import Path
 from typing import Any
 
+from daecore._atomic_file import atomic_copy_file
 from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
     rollback_journal_hash,
 )
+from daecore.private_files import control_directory, create_private_directory
 from daecore.transfer import verification
 from daecore.transfer.contracts import (
     PUBLICATION_JOURNAL_KIND,
     TransferError,
 )
+from daecore.tree_copy import copy_private_tree, remove_control_tree
 
 PUBLICATION_OPERATION_TYPE = 'daecore.internal.continuity.transfer.publication'
 
@@ -50,7 +53,8 @@ def _copy_existing(source: Path, target: Path) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
     if not source.exists():
         return False
-    shutil.copy2(source, target)
+    if not atomic_copy_file(source, target):
+        raise TransferError('could not capture index control for rollback')
     return True
 
 
@@ -116,7 +120,8 @@ def snapshot_publication_targets(
 
     if rollback_dir.exists():
         raise TransferError('transfer recovery snapshot already exists')
-    rollback_dir.mkdir(parents=True)
+    with control_directory(rollback_dir.parent, create=True, trusted=True):
+        create_private_directory(rollback_dir)
     manifest: dict[str, Any] = {
         'schema_version': 1,
         'operation_type': PUBLICATION_OPERATION_TYPE,
@@ -145,7 +150,8 @@ def snapshot_publication_targets(
     projects = Path(home) / 'projects'
     projects_existed = projects.exists()
     if projects_existed:
-        shutil.copytree(projects, rollback_dir / 'projects')
+        create_private_directory(rollback_dir / 'projects')
+        copy_private_tree(projects, rollback_dir / 'projects')
     manifest['projects'] = {'target': str(projects), 'existed': projects_existed}
     manifest['journal_hash'] = rollback_journal_hash(manifest)
     payload = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode('utf-8')
@@ -204,9 +210,9 @@ def restore_publication_targets(rollback_dir: Path, *, journal_id: str) -> None:
         current = [path for _number, path in numeric_generations(base)]
         for generation in current:
             for candidate in reversed(_index_sidecars(generation)):
-                candidate.unlink(missing_ok=True)
+                _unlink_control(candidate)
         for candidate in orphaned_generation_sidecars(base):
-            candidate.unlink(missing_ok=True)
+            _unlink_control(candidate)
     from daecore.storage.index.snapshots import restore_families
 
     for section in ('index_generations', 'index'):
@@ -216,15 +222,25 @@ def restore_publication_targets(rollback_dir: Path, *, journal_id: str) -> None:
         source = rollback_dir / 'index-control' / item['name']
         if item['existed']:
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+            if not atomic_copy_file(source, target):
+                raise TransferError('could not restore index control from rollback')
         else:
-            target.unlink(missing_ok=True)
+            _unlink_control(target)
     projects = manifest['projects']
     target = Path(projects['target'])
     if target.exists():
-        shutil.rmtree(target)
+        remove_control_tree(target)
     if projects['existed']:
-        shutil.copytree(rollback_dir / 'projects', target)
+        create_private_directory(target)
+        copy_private_tree(rollback_dir / 'projects', target)
+
+
+def _unlink_control(path: Path) -> None:
+    try:
+        with control_directory(path.parent, trusted=True) as parent:
+            os.unlink(path if parent is None else path.name, dir_fd=parent)
+    except FileNotFoundError:
+        pass
 
 
 def _publication_recorded(config: Any, home: Path, request_id: str) -> bool:

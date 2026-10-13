@@ -108,7 +108,8 @@ def decode_member(line: bytes) -> tuple[str, dict[str, Any]]:
         code='payload_invalid',
         subject='a member',
     )
-    if not isinstance(payload, dict) or set(payload) != {'member', payload.get('member')}:
+    if (not isinstance(payload, dict) or not isinstance(payload.get('member'), str)
+            or set(payload) != {'member', payload['member']}):
         raise TransferRefusal('payload_invalid', 'a member does not match the member envelope')
     kind = payload['member']
     if kind not in MEMBER_ORDER:

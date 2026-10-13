@@ -4,11 +4,10 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import no_window_kwargs, python_module_command
 from daecore.transfer.contracts import TransferError
 
 VERIFY_MIN_TIMEOUT_SECONDS = 600.0
@@ -36,7 +35,7 @@ def verify_in_fresh_process(
             ),
         )
         completed = subprocess.run(
-            [sys.executable, '-m', 'daecore.transfer._verify'],
+            python_module_command('daecore.transfer._verify'),
             input=payload.encode('utf-8'),
             capture_output=True,
             timeout=timeout,

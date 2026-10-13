@@ -778,7 +778,8 @@ def test_a_receipt_that_cannot_be_written_keeps_the_request_for_the_next_run(hom
     assert homes.pending_requests() == []
 
 
-def test_publication_rollback_restores_the_exact_generation_set(tmp_path) -> None:
+@pytest.mark.parametrize('linked_control', [False, True])
+def test_publication_rollback_restores_the_exact_generation_set(tmp_path, linked_control) -> None:
     from types import SimpleNamespace
 
     from daecore.storage.index.pointer import (
@@ -819,6 +820,13 @@ def test_publication_rollback_restores_the_exact_generation_set(tmp_path) -> Non
     pointer_path(base).write_text('pointer-after', encoding='utf-8')
     generation_activation_marker(base).write_text('activation-after', encoding='utf-8')
 
+    protected = tmp_path / 'private'
+    protected.write_bytes(b'protected original')
+    if linked_control:
+        for control in (pointer_path(base), generation_activation_marker(base)):
+            control.unlink()
+            control.hardlink_to(protected)
+
     restore_publication_targets(rollback, journal_id=journal_id)
 
     assert first.read_bytes() == b'first-generation'
@@ -826,3 +834,4 @@ def test_publication_rollback_restores_the_exact_generation_set(tmp_path) -> Non
     assert not third.exists()
     assert pointer_path(base).read_text(encoding='utf-8') == 'pointer-before'
     assert generation_activation_marker(base).read_text(encoding='utf-8') == 'activation-before'
+    assert protected.read_bytes() == b'protected original'

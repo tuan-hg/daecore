@@ -38,6 +38,7 @@ from daecore.transfer.snapshot import (
 from daecore.transfer.wire import (
     FRAME_TYPES_FROM_DESTINATION,
     client_context,
+    io_deadline,
     peer_certificate_sha256,
     read_frame,
     refusal_frame_fields,
@@ -245,6 +246,7 @@ def _send_snapshot(
             tls, 'hello', request.request_id,
             session_tag=session_tag,
             recipient_fingerprint=request.recipient_fingerprint,
+            deadline=io_deadline(tls, request.expires_at),
         )
         welcome = _read(tls, request, {'welcome', 'refuse'})
         next_chunk = welcome.get('next_chunk')
@@ -255,7 +257,7 @@ def _send_snapshot(
         fingerprint = transfer_fingerprint(request.request_id, session_tag, snapshot.digest)
         session['transfer_fingerprint'] = fingerprint
         session['manifest_digest'] = snapshot.digest
-        write_frame(tls, 'manifest', request.request_id, manifest=manifest.as_dict())
+        write_frame(tls, 'manifest', request.request_id, manifest=manifest.as_dict(), deadline=io_deadline(tls, request.expires_at))
         report('transfer_fingerprint', fingerprint)
         tls.settimeout(min(APPROVAL_WAIT_SECONDS, _seconds_until(request.expires_at)))
         accept = _read(tls, request, {'accept', 'refuse'})
@@ -269,7 +271,8 @@ def _send_snapshot(
         )
         tls.settimeout(FRAME_TIMEOUT_SECONDS)
         first_frame = time.perf_counter()
-        _stream_chunks(tls, request, manifest, snapshot, resume_from, report)
+        _stream_chunks(tls, request, manifest, snapshot, resume_from, report,
+                       before_send=lambda: refuse_erasure_after_snapshot(config, snapshot, master_key=master_key))
         timings['stream'] = _elapsed(first_frame)
         refuse_erasure_after_snapshot(
             config,
@@ -282,12 +285,13 @@ def _send_snapshot(
             total_bytes=manifest.total_bytes,
             payload_sha256=manifest.payload_sha256,
             manifest_digest=str(session['manifest_digest']),
+            deadline=io_deadline(tls, request.expires_at),
         )
         report('complete', 'waiting for the destination to publish and verify')
         # Once the destination has the complete payload, publication is an
         # offline operation. The invitation expiry no longer cancels it.
         tls.settimeout(RECEIPT_WAIT_SECONDS)
-        receipt = _read(tls, request, {'receipt', 'refuse'})
+        receipt = _read(tls, request, {'receipt', 'refuse'}, after_publication=True)
         timings['total'] = _elapsed(started)
         summary = parse_wire_receipt(
             receipt.get('summary'),
@@ -368,10 +372,14 @@ def _connect(request: ReceiveRequest) -> ssl.SSLSocket:
     # Transmitting canonical content is the source's network mutation; only an
     # admitted `memory send` operation may open the connection.
     require_operation_authority(Authority.NETWORK, Effect.MUTATE)
+    seconds = (request.expires_at - datetime.now(UTC)).total_seconds()
+    if seconds <= 0:
+        raise TransferRefusal('request_expired', 'the receive request expired before connecting')
+    deadline = time.monotonic() + min(CONNECT_TIMEOUT_SECONDS, seconds)
     try:
         raw = socket.create_connection(
             (request.endpoint.host, request.endpoint.port),
-            timeout=CONNECT_TIMEOUT_SECONDS,
+            timeout=max(0.001, deadline - time.monotonic()),
         )
     except OSError as exc:
         raise TransferRefusal(
@@ -380,6 +388,7 @@ def _connect(request: ReceiveRequest) -> ssl.SSLSocket:
         ) from exc
     context = client_context(certificate_pem(request.certificate_der))
     try:
+        raw.settimeout(max(0.001, deadline - time.monotonic()))
         tls = context.wrap_socket(raw, server_hostname=None)
     except ssl.SSLError as exc:
         raw.close()
@@ -405,11 +414,12 @@ def _connect(request: ReceiveRequest) -> ssl.SSLSocket:
     return tls
 
 
-def _read(tls: ssl.SSLSocket, request: ReceiveRequest, allowed: set[str]) -> dict[str, Any]:
+def _read(tls: ssl.SSLSocket, request: ReceiveRequest, allowed: set[str], *, after_publication: bool = False) -> dict[str, Any]:
     frame = read_frame(
         tls,
         request_id=request.request_id,
         allowed=FRAME_TYPES_FROM_DESTINATION & frozenset(allowed),
+        deadline=io_deadline(tls, None if after_publication else request.expires_at),
     )
     if frame['type'] == 'refuse':
         raise refusal_from_frame(frame)
@@ -423,6 +433,8 @@ def _stream_chunks(
     snapshot: Any,
     resume_from: int,
     report: Progress,
+    *,
+    before_send: Callable[[], None],
 ) -> None:
     total = manifest.chunk_count
     in_flight: list[int] = []
@@ -434,7 +446,8 @@ def _stream_chunks(
             index, body = next(chunk_source)
             if index != next_index:
                 raise TransferRefusal('payload_invalid', 'staged chunks are not contiguous')
-            write_chunk(tls, request.request_id, index, body)
+            before_send()
+            write_chunk(tls, request.request_id, index, body, deadline=io_deadline(tls, request.expires_at))
             in_flight.append(index)
             next_index += 1
             sent += 1

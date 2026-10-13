@@ -11,6 +11,8 @@ import re
 import socket
 import ssl
 import struct
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -109,40 +111,69 @@ def peer_certificate_sha256(tls_socket: ssl.SSLSocket) -> str:
 # ---------------------------------------------------------------------------
 
 
-def read_exact(sock: socket.socket, length: int) -> bytes:
+def io_deadline(sock: socket.socket, expires_at: datetime | None = None) -> float:
+    """One finite elapsed budget; successful fragments never renew it."""
+    seconds = sock.gettimeout()
+    seconds = 60.0 if seconds is None else seconds
+    if expires_at is not None:
+        remaining = (expires_at - datetime.now(UTC)).total_seconds()
+        if remaining <= 0:
+            raise TransferRefusal('request_expired', 'the receive request expired during the transfer')
+        seconds = min(seconds, remaining)
+    return time.monotonic() + seconds
+
+
+def _remaining_timeout(timeout: float | None, deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TransferRefusal('network_error', 'the peer exceeded the total I/O deadline')
+    return remaining if timeout is None else min(timeout, remaining)
+
+
+def read_exact(sock: socket.socket, length: int, *, deadline: float | None = None) -> bytes:
     if length < 0:
         raise TransferRefusal('frame_invalid', 'negative frame length')
     chunks: list[bytes] = []
     remaining = length
-    while remaining:
-        try:
+    deadline = io_deadline(sock) if deadline is None else deadline
+    timeout = sock.gettimeout()
+    try:
+        while remaining:
+            sock.settimeout(_remaining_timeout(timeout, deadline))
             piece = sock.recv(min(remaining, _IO_CHUNK))
-        except TimeoutError as exc:
-            raise TransferRefusal('network_error', 'the peer stopped responding') from exc
-        except (ssl.SSLError, OSError) as exc:
-            raise TransferRefusal('network_error', f'connection failed: {type(exc).__name__}') from exc
-        if not piece:
-            raise WireClosed()
-        chunks.append(piece)
-        remaining -= len(piece)
+            if not piece:
+                raise WireClosed()
+            chunks.append(piece)
+            remaining -= len(piece)
+    except TimeoutError as exc:
+        raise TransferRefusal('network_error', 'the peer stopped responding') from exc
+    except (ssl.SSLError, OSError) as exc:
+        raise TransferRefusal('network_error', f'connection failed: {type(exc).__name__}') from exc
+    finally:
+        sock.settimeout(timeout)
     return b''.join(chunks)
 
 
-def write_all(sock: socket.socket, payload: bytes) -> None:
+def write_all(sock: socket.socket, payload: bytes, *, deadline: float | None = None) -> None:
+    deadline = io_deadline(sock) if deadline is None else deadline
+    timeout = sock.gettimeout()
     try:
+        sock.settimeout(_remaining_timeout(timeout, deadline))
         sock.sendall(payload)
     except TimeoutError as exc:
         raise TransferRefusal('network_error', 'the peer stopped reading') from exc
     except (ssl.SSLError, OSError) as exc:
         raise TransferRefusal('network_error', f'connection failed: {type(exc).__name__}') from exc
+    finally:
+        sock.settimeout(timeout)
 
 
-def write_frame(sock: socket.socket, frame_type: str, request_id: str, **fields: Any) -> None:
+def write_frame(sock: socket.socket, frame_type: str, request_id: str, *, deadline: float | None = None, **fields: Any) -> None:
     body = {'v': TRANSFER_WIRE_VERSION, 'type': frame_type, 'request_id': request_id, **fields}
     encoded = canonical_json(body)
     if len(encoded) > MAX_FRAME_BYTES:
         raise TransferRefusal('frame_oversized', f'{frame_type} frame exceeds the frame limit')
-    write_all(sock, _LENGTH.pack(len(encoded)) + encoded)
+    write_all(sock, _LENGTH.pack(len(encoded)) + encoded, deadline=deadline)
 
 
 def read_frame(
@@ -150,13 +181,15 @@ def read_frame(
     *,
     request_id: str,
     allowed: frozenset[str],
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     """Read one frame, enforcing version, request binding, and type."""
-    header = read_exact(sock, _LENGTH.size)
+    deadline = io_deadline(sock) if deadline is None else deadline
+    header = read_exact(sock, _LENGTH.size, deadline=deadline)
     (length,) = _LENGTH.unpack(header)
     if length == 0 or length > MAX_FRAME_BYTES:
         raise TransferRefusal('frame_oversized', 'frame length is outside the contract')
-    raw = read_exact(sock, length)
+    raw = read_exact(sock, length, deadline=deadline)
     frame = bounded_json_loads(raw, code='frame_invalid', subject='frame')
     if not isinstance(frame, dict):
         raise TransferRefusal('frame_invalid', 'frame is not an object')
@@ -182,7 +215,7 @@ def read_frame(
     return frame
 
 
-def read_chunk_body(sock: socket.socket, frame: dict[str, Any]) -> tuple[int, bytes]:
+def read_chunk_body(sock: socket.socket, frame: dict[str, Any], *, deadline: float | None = None) -> tuple[int, bytes]:
     """Read the body announced by one ``chunk`` frame and check its digest."""
     index = frame.get('index')
     length = frame.get('bytes')
@@ -193,15 +226,16 @@ def read_chunk_body(sock: socket.socket, frame: dict[str, Any]) -> tuple[int, by
         raise TransferRefusal('frame_oversized', 'chunk length is outside the contract')
     if not is_hex64(digest):
         raise TransferRefusal('frame_invalid', 'chunk digest is malformed')
-    body = read_exact(sock, length)
+    body = read_exact(sock, length, deadline=deadline)
     if sha256_hex(body) != digest:
         raise TransferRefusal('chunk_digest_mismatch', f'chunk {index} did not match its digest')
     return index, body
 
 
-def write_chunk(sock: socket.socket, request_id: str, index: int, body: bytes) -> None:
-    write_frame(sock, 'chunk', request_id, index=index, bytes=len(body), sha256=sha256_hex(body))
-    write_all(sock, body)
+def write_chunk(sock: socket.socket, request_id: str, index: int, body: bytes, *, deadline: float | None = None) -> None:
+    deadline = io_deadline(sock) if deadline is None else deadline
+    write_frame(sock, 'chunk', request_id, index=index, bytes=len(body), sha256=sha256_hex(body), deadline=deadline)
+    write_all(sock, body, deadline=deadline)
 
 
 def refusal_frame_fields(refusal: TransferRefusal) -> dict[str, Any]:
@@ -246,6 +280,7 @@ __all__ = [
     'PeerRefusal',
     'WireClosed',
     'client_context',
+    'io_deadline',
     'peer_certificate_sha256',
     'read_chunk_body',
     'read_exact',

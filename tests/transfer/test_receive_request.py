@@ -35,6 +35,67 @@ def _request(port: int = 4711, now: datetime = NOW):
     return new_receive_request(endpoint=Endpoint('192.0.2.10', port), now=now)
 
 
+def test_deep_receive_file_is_refused_before_approval_or_source_reads(tmp_path, monkeypatch):
+    from daecore.transfer import sender
+    from daecore.transfer.request import remove_receive_file_if_owned
+
+    path = tmp_path / 'receive.json'
+    payload = b'[' * 5000 + b']' * 5000
+    path.write_bytes(payload)
+    monkeypatch.setattr(sender, '_send_approved', lambda *_a, **_k: pytest.fail('invalid request reached source access'))
+    outcome = sender.send_continuity(
+        None, receive_file=path,
+        approve_recipient=lambda *_: pytest.fail('invalid request reached approval'),
+    )
+    assert not outcome.ok and outcome.refusal_code == 'receive_file_invalid'
+    assert not remove_receive_file_if_owned(path, 'a' * 64)
+    assert path.read_bytes() == payload
+
+
+@pytest.mark.parametrize('scope', ['\x1b[2J', '\x1b]52;c;Zm9v\x07', '\x9b2J',
+                                  'eth0\nrecipient fingerprint: forged', '\u202eevil', 'eth 0'])
+def test_receive_endpoint_refuses_display_controls_even_with_valid_fingerprint(scope):
+    request, _key = new_receive_request(endpoint=Endpoint('fe80::1%' + scope, 7700), now=NOW)
+    with pytest.raises(TransferRefusal) as refusal:
+        parse_receive_request(receive_file_bytes(request))
+    assert refusal.value.code == 'receive_file_invalid'
+
+
+@pytest.mark.parametrize('host', ['192.0.2.10', 'fd00::10', 'fe80::1%12', 'fe80::1%eth0'])
+def test_receive_endpoint_keeps_plain_ip_and_scope_identifiers(host):
+    request, _key = new_receive_request(endpoint=Endpoint(host, 7700), now=NOW)
+    assert parse_receive_request(receive_file_bytes(request)) == request
+
+
+def test_receive_cleanup_keeps_parent_authority_after_verification(tmp_path, monkeypatch):
+    from daecore.transfer import request as owner
+    from tests.core.test_rooted_file_read import _alias
+
+    parent, outside, moved = tmp_path / 'exchange', tmp_path / 'private', tmp_path / 'moved'
+    parent.mkdir()
+    outside.mkdir()
+    target = parent / 'receive.json'
+    protected = outside / target.name
+    protected.write_bytes(b'protected original')
+    digest = publish_receive_file(target, _request()[0])
+    parse = owner.parse_receive_request
+
+    def substitute(raw):
+        result = parse(raw)
+        try:
+            parent.rename(moved)
+        except OSError:
+            pass  # Windows custody can prevent replacement altogether.
+        else:
+            _alias(parent, outside)
+        return result
+
+    monkeypatch.setattr(owner, 'parse_receive_request', substitute)
+    assert owner.remove_receive_file_if_owned(target, digest)
+    assert protected.read_bytes() == b'protected original'
+    assert not ((moved if moved.exists() else parent) / target.name).exists()
+
+
 def test_receive_file_is_content_free_atomic_and_never_replaces_a_file(tmp_path) -> None:
     request, private_key = _request()
     target = tmp_path / 'exchange' / 'receive.json'
@@ -335,7 +396,8 @@ def test_sockets_open_only_under_an_admitted_transfer_operation() -> None:
     from daecore.transfer.sender import _connect
     from tests.transfer._harness import cli_operation, free_port
 
-    unreachable = SimpleNamespace(endpoint=Endpoint('127.0.0.1', free_port()), certificate_der=b'')
+    unreachable = SimpleNamespace(endpoint=Endpoint('127.0.0.1', free_port()), certificate_der=b'',
+                                  expires_at=datetime.now(UTC) + timedelta(minutes=1))
     with pytest.raises(OperationAuthorityError):
         _bind('127.0.0.1', 0)
     with pytest.raises(OperationAuthorityError):

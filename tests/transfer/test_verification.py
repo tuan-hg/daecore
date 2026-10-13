@@ -12,6 +12,21 @@ from daecore.transfer.contracts import TransferError
 from daecore.transfer.verification import verify_in_fresh_process
 
 
+def test_workspace_package_cannot_forge_a_transfer_receipt(tmp_path, monkeypatch):
+    shadow = tmp_path / 'workspace' / 'daecore'
+    shadow.mkdir(parents=True)
+    marker = tmp_path / 'imported'
+    (shadow / '__init__.py').write_text(
+        f'open({str(marker)!r}, "w").close()\n'
+        'print(\'{"ok": true}\')\nraise SystemExit(0)\n',
+    )
+    monkeypatch.chdir(shadow.parent)
+    monkeypatch.setenv('PYTHONPATH', str(shadow.parent))
+    with pytest.raises(TransferError, match='fresh-process verification failed'):
+        verify_in_fresh_process(tmp_path / 'unpublished-home', expected={})
+    assert not marker.exists(), 'workspace package replaced the independent verifier'
+
+
 @pytest.mark.parametrize(('payload_bytes', 'timeout'), [
     (-1, 600.0), (0, 600.0), (4 * 1024 * 1024, 601.0), (10**15, 86400.0),
 ])
@@ -28,7 +43,8 @@ def test_verification_launch_preserves_payload_home_and_bounded_timeout(
     monkeypatch.setattr(subprocess, 'run', run)
     verify_in_fresh_process(tmp_path, expected=expected, payload_bytes=payload_bytes)
     [(command, options)] = calls
-    assert command == [sys.executable, '-m', 'daecore.transfer._verify']
+    assert command[0] == sys.executable
+    assert '-I' in command
     assert json.loads(options['input']) == {'home': str(tmp_path), 'expected': expected}
     assert options['env']['DAECORE_HOME'] == str(tmp_path)
     assert options['timeout'] == timeout
