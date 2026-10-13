@@ -20,10 +20,12 @@ import errno
 import json
 import os
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore.private_files import control_descriptor
 from daecore.relay_support.identity import pid_is_alive, read_lock_state
 
 
@@ -73,6 +75,7 @@ class HeldFileLock:
     path: Path
     _handle: Any
     _unlock: Callable[[int], None]
+    _custody: ExitStack
     _released: bool = False
 
     @property
@@ -93,8 +96,11 @@ class HeldFileLock:
             except OSError:
                 pass
             finally:
-                self._handle.close()
-                self._released = True
+                try:
+                    self._handle.close()
+                finally:
+                    self._custody.close()
+                    self._released = True
 
     def __enter__(self) -> HeldFileLock:
         return self
@@ -112,12 +118,12 @@ def acquire_held_lock(lock_path: Path, *, purpose: str | None = None) -> HeldFil
     """
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     _lock, _unlock = _platform_lock_ops()
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0)
-    raw_fd = os.open(lock_path, flags, 0o600)
+    custody = ExitStack()
+    raw_fd = custody.enter_context(control_descriptor(lock_path, create=True, writable=True))
     try:
-        handle = os.fdopen(raw_fd, 'r+b')
-    except OSError:
-        os.close(raw_fd)
+        handle = os.fdopen(raw_fd, 'r+b', closefd=False)
+    except BaseException:
+        custody.close()
         raise
     try:
         handle.seek(0)
@@ -126,6 +132,7 @@ def acquire_held_lock(lock_path: Path, *, purpose: str | None = None) -> HeldFil
         except OSError as exc:
             if exc.errno in {errno.EACCES, errno.EAGAIN}:
                 handle.close()
+                custody.close()
                 return None
             raise
         try:
@@ -142,8 +149,9 @@ def acquire_held_lock(lock_path: Path, *, purpose: str | None = None) -> HeldFil
     except Exception:
         if not handle.closed:
             handle.close()
+        custody.close()
         raise
-    return HeldFileLock(path=lock_path, _handle=handle, _unlock=_unlock)
+    return HeldFileLock(path=lock_path, _handle=handle, _unlock=_unlock, _custody=custody)
 
 
 def lock_is_fresh(path: Path) -> bool:

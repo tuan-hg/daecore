@@ -100,24 +100,29 @@ def lock_operations(*, exclusive: bool, offset: int = 0, blocking: bool = False)
 
 @contextlib.contextmanager
 def acquire_lease(lock_path: Path, *, exclusive: bool, create: bool = True,
-                  offset: int = _WIN32_LOCK_BYTE) -> Iterator[IO]:
+                  offset: int = _WIN32_LOCK_BYTE, descriptor: int | None = None) -> Iterator[IO]:
     """Lease a handle without changing file data.
 
     Windows supports separate byte ranges in one control file. POSIX leases
     cover the whole file; callers needing ranges must select that platform.
+    A supplied descriptor transfers ownership and leases the already-created
+    file instead of reopening its mutable pathname.
     """
+    from daecore.private_files import control_descriptor
+
     writable = exclusive or create
-    flags = (os.O_RDWR if writable else os.O_RDONLY) | getattr(os, 'O_BINARY', 0)
-    if create:
-        flags |= os.O_CREAT
-    lock, _unlock = lock_operations(exclusive=exclusive, offset=offset)
-    descriptor = os.open(lock_path, flags, 0o600)
+    custody = contextlib.ExitStack()
+    if descriptor is None:
+        descriptor = custody.enter_context(control_descriptor(lock_path, create=create, writable=writable))
+    else:
+        custody.callback(os.close, descriptor)
     try:
-        handle = os.fdopen(descriptor, 'r+b' if writable else 'rb')
+        handle = os.fdopen(descriptor, 'r+b' if writable else 'rb', closefd=False)
     except BaseException:
-        os.close(descriptor)
+        custody.close()
         raise
     try:
+        lock, _unlock = lock_operations(exclusive=exclusive, offset=offset)
         try:
             lock(handle.fileno())
         except OSError as exc:
@@ -129,7 +134,10 @@ def acquire_lease(lock_path: Path, *, exclusive: bool, create: bool = True,
         # Closing the owning handle releases the OS lease on both platforms,
         # including after a failed acquisition. No second unlock can obscure
         # the operation's exception or leave a descriptor open on setup failure.
-        handle.close()
+        try:
+            handle.close()
+        finally:
+            custody.close()
 
 
 @contextlib.contextmanager
@@ -144,8 +152,16 @@ def acquire_exclusive(
     ``lock`` replaces the platform lock with a caller's kernel that takes a descriptor and returns
     whether it won; the record and the release stay the same.
     """
+    from daecore.private_files import control_descriptor
+
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fh = open(lock_path, "a+")
+    custody = contextlib.ExitStack()
+    descriptor = custody.enter_context(control_descriptor(lock_path, create=True, writable=True))
+    try:
+        fh = os.fdopen(descriptor, 'r+', encoding='utf-8', closefd=False)
+    except BaseException:
+        custody.close()
+        raise
     try:
         if lock is not None:
             if not lock(fh.fileno()):
@@ -191,6 +207,7 @@ def acquire_exclusive(
     finally:
         with contextlib.suppress(Exception):
             fh.close()
+        custody.close()
 
 
 def probe_lock_held(fh) -> bool:
@@ -244,11 +261,17 @@ def exclusive_lock_held(lock_path: Path) -> bool:
     process owns the stage. The probe's own unlock is best-effort: closing the
     handle releases the momentary lock on both platforms.
     """
+    from daecore.private_files import control_descriptor
+
+    custody = contextlib.ExitStack()
     try:
-        fh = open(lock_path, "r+b")
+        descriptor = custody.enter_context(control_descriptor(lock_path, writable=True))
+        fh = os.fdopen(descriptor, 'r+b', closefd=False)
     except FileNotFoundError:
+        custody.close()
         return False
     except OSError:
+        custody.close()
         return True
     try:
         if sys.platform == "win32":
@@ -275,6 +298,7 @@ def exclusive_lock_held(lock_path: Path) -> bool:
     finally:
         with contextlib.suppress(Exception):
             fh.close()
+        custody.close()
 
 
 __all__ = [

@@ -19,6 +19,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from daecore.private_files import control_descriptor
 from daecore.relay_support import protocol, startup
 
 _SCHEMA_VERSION = 1
@@ -176,9 +177,7 @@ def _probe_held(path: Path) -> bool:
     if not path.exists():
         return False
     lock, unlock = _platform_lock_ops()
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0)
-    fd = os.open(path, flags, 0o600)
-    try:
+    with control_descriptor(path, writable=True) as fd:
         try:
             lock(fd)
         except OSError as exc:
@@ -187,8 +186,6 @@ def _probe_held(path: Path) -> bool:
             raise
         unlock(fd)
         return False
-    finally:
-        os.close(fd)
 
 
 def _read_lease_decision(path: Path, *, label: str) -> MaintenanceDecision:
@@ -274,6 +271,7 @@ class LifecycleLease:
     _handle: BinaryIO
     _unlock: Callable[[int], None]
     _payload: dict[str, Any]
+    _custody: ExitStack
     _released: bool = False
     _write_guard: threading.Lock = field(default_factory=threading.Lock)
     _stop_heartbeat: threading.Event = field(default_factory=threading.Event)
@@ -337,7 +335,10 @@ class LifecycleLease:
                     self._unlock(self._handle.fileno())
                 except OSError:
                     pass
-                self._handle.close()
+                try:
+                    self._handle.close()
+                finally:
+                    self._custody.close()
 
     def __enter__(self) -> LifecycleLease:
         return self
@@ -353,15 +354,20 @@ def _try_acquire(
 ) -> LifecycleLease | None:
     path.parent.mkdir(parents=True, exist_ok=True)
     lock, unlock = _platform_lock_ops()
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0)
-    fd = os.open(path, flags, 0o600)
-    handle = os.fdopen(fd, 'r+b')
+    custody = ExitStack()
+    fd = custody.enter_context(control_descriptor(path, create=True, writable=True))
+    try:
+        handle = os.fdopen(fd, 'r+b', closefd=False)
+    except BaseException:
+        custody.close()
+        raise
     try:
         try:
             lock(handle.fileno())
         except OSError as exc:
             if _is_contention(exc):
                 handle.close()
+                custody.close()
                 return None
             raise
         now = time.time()
@@ -390,12 +396,14 @@ def _try_acquire(
             _handle=handle,
             _unlock=unlock,
             _payload=payload,
+            _custody=custody,
         )
         lease.start_heartbeat()
         return lease
     except Exception:
         if not handle.closed:
             handle.close()
+        custody.close()
         raise
 
 

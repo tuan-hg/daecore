@@ -92,8 +92,8 @@ class TestHomeIdentity:
         path = home_id_path()
         real_fdopen = os.fdopen
 
-        def failing_fdopen(fd, mode):
-            stream = real_fdopen(fd, mode)
+        def failing_fdopen(fd, mode, **kwargs):
+            stream = real_fdopen(fd, mode, **kwargs)
 
             def failing_write(_data):
                 raise OSError('simulated write failure')

@@ -34,6 +34,7 @@ from daecore._exclusive_lock import (
 )
 from daecore.file_hash import sha256_file
 from daecore.filesystem_walk import physical_path
+from daecore.private_files import control_directory, open_private, restrict_owned_directory
 
 Retention = Literal["resumable", "retained", "ready"]
 _WORK_SCHEMA_VERSION = 1
@@ -127,12 +128,43 @@ class PreimageChanged(OSError):
 
 def require_preimage(path: Path, sha256: str) -> None:
     """Raise :class:`PreimageChanged` unless ``path`` holds bytes with this SHA-256."""
+    path = Path(path).absolute()
     try:
-        current = path.read_bytes()
+        with control_directory(path.parent) as parent:
+            _require_preimage(path, sha256, parent)
     except FileNotFoundError:
         raise PreimageChanged('existence') from None
-    if hashlib.sha256(current).hexdigest() != sha256:
-        raise PreimageChanged('content')
+
+
+def _require_preimage(path: Path, sha256: str, parent: int | None) -> None:
+    """Compare the same parent entry that the following rename will replace."""
+    from daecore.file_read import open_checked_regular
+
+    try:
+        with contextlib.ExitStack() as held:
+            if os.name == 'nt':
+                fd = held.enter_context(open_checked_regular(path))
+            else:
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                held.callback(os.close, fd)
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise PreimageChanged('content')
+            digest = hashlib.sha256()
+            remaining = before.st_size
+            while remaining:
+                block = os.read(fd, min(remaining, 64 * 1024))
+                if not block:
+                    raise PreimageChanged('content')
+                digest.update(block)
+                remaining -= len(block)
+            current = os.stat(path if os.name == 'nt' else path.name, dir_fd=parent, follow_symlinks=False)
+            if ((current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
+                    != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+                    or digest.hexdigest() != sha256):
+                raise PreimageChanged('content')
+    except FileNotFoundError:
+        raise PreimageChanged('existence') from None
 
 
 def replace_file(source: Path, destination: Path, *, replaces: str | None = None) -> None:
@@ -143,17 +175,22 @@ def replace_file(source: Path, destination: Path, *, replaces: str | None = None
     save. No filesystem offers a compare-and-swap rename: the comparison narrows
     that window to the rename itself rather than closing it.
     """
-    delays = (0.01, 0.02, 0.04, 0.08)
-    for attempt in range(len(delays) + 1):
-        if replaces is not None:
-            require_preimage(destination, replaces)
-        try:
-            os.replace(source, destination)
-            return
-        except OSError as exc:
-            if attempt >= len(delays) or not _is_transient_replace_error(exc):
-                raise
-            time.sleep(delays[attempt])
+    source, destination = Path(source).absolute(), Path(destination).absolute()
+    with control_directory(source.parent, trusted=True) as source_parent, control_directory(destination.parent) as destination_parent:
+        delays = (0.01, 0.02, 0.04, 0.08)
+        for attempt in range(len(delays) + 1):
+            if replaces is not None:
+                _require_preimage(destination, replaces, destination_parent)
+            try:
+                if os.name == 'nt':
+                    os.replace(source, destination)
+                else:
+                    os.replace(source.name, destination.name, src_dir_fd=source_parent, dst_dir_fd=destination_parent)
+                return
+            except OSError as exc:
+                if attempt >= len(delays) or not _is_transient_replace_error(exc):
+                    raise
+                time.sleep(delays[attempt])
 
 def _write_bytes(dest: Path, payload: bytes) -> bool:
     """The publication kernel; work metadata uses a sibling temporary directly."""
@@ -397,6 +434,13 @@ class WorkGroup:
                               entries_removed=budget.entries_removed - before_entries)
 
 
+def _regular_identity(path: Path) -> tuple[int, int]:
+    info = path.lstat()
+    if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise WorkError('publication file was replaced or linked')
+    return info.st_dev, info.st_ino
+
+
 class _PublicationFile:
     """A leased byte stream whose final move stays protected from collection."""
 
@@ -404,6 +448,8 @@ class _PublicationFile:
         self.area, self.path, self.handle = area, path, handle
         self.dependencies = dependencies
         self.attempted = False
+        info = os.fstat(handle.fileno())
+        self.identity = (info.st_dev, info.st_ino)
 
     def write(self, payload: bytes) -> None:
         self.handle.write(payload)
@@ -414,6 +460,8 @@ class _PublicationFile:
     def publication(self, *, timeout: float = 10.0):
         deadline = time.monotonic() + max(0.0, timeout)
         with self.area._publication_guard(deadline=deadline):
+            if _regular_identity(self.path) != self.identity:
+                raise WorkError('publication file identity changed')
             self.dependencies.close()
             self.attempted = True
             try:
@@ -436,7 +484,7 @@ class WorkArea:
 
     def __init__(self, home: Path, *, root: Path | None = None):
         self.home = Path(home).resolve()
-        self.root = self.home / "work" if root is None else Path(root).parent.resolve() / Path(root).name
+        self.root = self.home / "work" if root is None else Path(root).absolute()
         self._root_identity: tuple[int, int] | None = None
 
     @classmethod
@@ -462,7 +510,8 @@ class WorkArea:
         return '.daecore-work-' + hashlib.sha256(identity).hexdigest()[:16]
 
     def _check_root(self) -> None:
-        identity = _directory_identity(self.root)
+        with control_directory(self.root, private=True):
+            identity = _directory_identity(self.root)
         if self._root_identity is not None and identity != self._root_identity:
             raise WorkError("work root identity changed")
         self._root_identity = identity
@@ -470,9 +519,10 @@ class WorkArea:
     def _ensure_root(self) -> None:
         # Resolve the caller's physical boundary once, before creating children.
         # Within it, neither the work root nor any group may be a link/junction.
-        self.root.parent.mkdir(parents=True, exist_ok=True)
-        self.root.mkdir(mode=0o700, exist_ok=True)
-        self._check_root()
+        with control_directory(self.root.parent, create=True):
+            self.root.mkdir(mode=0o700, exist_ok=True)
+            restrict_owned_directory(self.root)
+            self._check_root()
 
     def _publication_records(self) -> dict[str, list[int] | None]:
         """Read the bounded directory registry, never a payload-supplied path."""
@@ -565,8 +615,7 @@ class WorkArea:
                     coordinator._write_publications(roots)
                 expected = None
             self._root_identity = None
-        self.root.parent.mkdir(parents=True, exist_ok=True)
-        self.root.mkdir(mode=0o700, exist_ok=True)
+        self._ensure_root()
         identity = list(_directory_identity(self.root))
         if expected is None:
             if next(self.root.iterdir(), None) is not None:
@@ -813,6 +862,7 @@ class WorkArea:
         _directory_identity(self.root / name)
         return self._lock(f"{name}/.lease.lock", shared=not exclusive)
 
+    @contextlib.contextmanager
     def _lock(self, name: str, *, shared: bool = False):
         path = self.root / name
         try:
@@ -822,10 +872,17 @@ class WorkArea:
         else:
             if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise WorkError("work lock was replaced or linked")
-        return acquire_lease(path, exclusive=not shared)
+        with acquire_lease(path, exclusive=not shared) as handle:
+            # The lease retains the physical parent chain while these checks
+            # bind the opened group to this area's private root.
+            self._check_root()
+            if path.parent != self.root:
+                with control_directory(path.parent, private=True):
+                    pass
+            yield handle
 
     @contextlib.contextmanager
-    def atomic_file(self, *, mode: int = 0o600):
+    def atomic_file(self, *, mode: int = 0o600, readers=()):
         """Stage one leased file without scanning or allocating an operation.
 
         Its generated name in the registered root is the complete control
@@ -838,10 +895,19 @@ class WorkArea:
         path = self.root / f'atomic-file-{uuid.uuid4().hex}.tmp'
         with contextlib.ExitStack() as dependencies:
             staged = None
+            created_identity = None
             try:
                 with self._publication_guard(create=True):
-                    path.touch(mode=mode, exist_ok=False)
-                    handle = dependencies.enter_context(acquire_lease(path, exclusive=True, create=False))
+                    fd = open_private(path, mode=mode, readers=readers, read_write=True)
+                    try:
+                        info = os.fstat(fd)
+                    except BaseException:
+                        os.close(fd)
+                        raise
+                    created_identity = (info.st_dev, info.st_ino)
+                    handle = dependencies.enter_context(acquire_lease(
+                        path, exclusive=True, create=False, descriptor=fd,
+                    ))
                 staged = _PublicationFile(self, path, handle, dependencies)
                 yield staged
             finally:
@@ -850,13 +916,14 @@ class WorkArea:
                         deadline = time.monotonic()
                         with self._publication_guard(deadline=deadline):
                             dependencies.close()
-                            path.unlink(missing_ok=True)
+                            if created_identity is not None and _regular_identity(path) == created_identity:
+                                path.unlink()
                             self._retire_publication_root(deadline=deadline)
                 except (OSError, WorkError, LockHeldError):
                     pass
 
     def publish_bytes(self, destination: Path, payload: bytes, *, overwrite: bool = True, mode: int = 0o600,
-                      replaces: str | None = None) -> bool:
+                      replaces: str | None = None, readers=()) -> bool:
         """Publish one leased file independently of operation allocation.
 
         ``replaces`` publishes only over a destination that still holds bytes
@@ -864,7 +931,8 @@ class WorkArea:
         """
         if replaces is not None and not overwrite:
             raise ValueError('a publication that must not overwrite cannot replace an expected file')
-        with self.atomic_file(mode=mode) as staged:
+        destination = Path(destination).absolute()
+        with self.atomic_file(mode=mode, readers=readers) as staged:
             staged.write(payload)
             with staged.publication() as path:
                 try:
@@ -872,10 +940,13 @@ class WorkArea:
                         replace_file(path, destination, replaces=replaces)
                     else:
                         try:
-                            if os.name == 'nt':
-                                os.rename(path, destination)
-                            else:
-                                os.link(path, destination)
+                            with (control_directory(path.parent, trusted=True) as source_parent,
+                                  control_directory(destination.parent) as parent):
+                                if os.name == 'nt':
+                                    os.rename(path, destination)
+                                else:
+                                    os.link(path.name, destination.name, src_dir_fd=source_parent,
+                                            dst_dir_fd=parent, follow_symlinks=False)
                         except FileExistsError:
                             return False
                         except OSError as exc:

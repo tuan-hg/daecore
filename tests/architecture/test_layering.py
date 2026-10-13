@@ -43,7 +43,7 @@ ROOT_LEAVES = _census.ROOT_LEAVES
 # Leaves other leaves may import at module level. Each must itself import no
 # daecore code at all, so leaf-to-leaf edges cannot form a cycle.
 LEAF_IMPORTABLE_LEAVES = {
-    "_exclusive_lock", "document_formats", "evidence_identity", "exit_codes", "relay_support",
+    "_exclusive_lock", "document_formats", "evidence_identity", "exit_codes", "file_read", "private_files", "relay_support",
 }
 
 # package -> non-leaf packages it may import at module level. Every entry is

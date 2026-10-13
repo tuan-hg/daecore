@@ -60,6 +60,21 @@ from daecore.storage.index.pointer import (
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
+def test_preplaced_control_temporaries_cannot_redirect_pointer_or_activation_writes(tmp_path):
+    base = tmp_path / 'index.db'
+    protected = tmp_path / 'private'
+    protected.write_bytes(b'private original')
+    controls = [pointer_path(base), _pointer.generation_activation_marker(base)]
+    for control in controls:
+        control.with_name(control.name + f'.tmp.{os.getpid()}').hardlink_to(protected)
+    built = _valid_db(generation_path(base, 1))
+    commit_generation(base, built)
+    assert read_pointer(base).generation == 1
+    assert protected.read_bytes() == b'private original'
+    for control in controls:
+        assert control.with_name(control.name + f'.tmp.{os.getpid()}').read_bytes() == b'private original'
+
+
 def test_generation_discovery_helpers_share_prune_and_doctor_predicates(tmp_path):
     base = tmp_path / 'index.db'
     first = _pointer.generation_path(base, 1)
@@ -334,7 +349,6 @@ def test_commit_generation_aborts_when_pointer_flush_fails(tmp_path, monkeypatch
 
     second = _valid_db(generation_path(base, 2))
     pp = pointer_path(base)
-    aborted_tmp = pp.with_name(pp.name + f'.tmp.{os.getpid()}')
 
     def _flush_fails(_fd):
         raise OSError(28, 'no space left on device')
@@ -354,7 +368,7 @@ def test_commit_generation_aborts_when_pointer_flush_fails(tmp_path, monkeypatch
     assert ig.generation_may_be_referenced(excinfo.value) is False
     assert read_pointer(base).generation == 1, 'served pointer survives a failed publish'
     assert resolve_index_path(base) == generation_path(base, 1)
-    assert not aborted_tmp.exists(), 'the aborted temp pointer is cleaned up'
+    assert not list(pp.parent.glob(pp.name + '.tmp.*')), 'no pointer temp is published beside the index'
 
 
 def test_commit_generation_rejects_torn_pointer_readback(tmp_path, monkeypatch):

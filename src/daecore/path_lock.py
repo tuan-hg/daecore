@@ -12,8 +12,10 @@ import os
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+
+from daecore.private_files import control_descriptor
 
 DEFAULT_LOCK_TIMEOUT_SECONDS = 5.0
 
@@ -74,7 +76,13 @@ def _thread_lock_for(key: str) -> threading.RLock:
 
 @contextmanager
 def _cross_process_lock(path: Path, *, deadline: float) -> Iterator[None]:
-    handle = path.open('a+b')
+    custody = ExitStack()
+    fd = custody.enter_context(control_descriptor(path, create=True, writable=True))
+    try:
+        handle = os.fdopen(fd, 'r+b', closefd=False)
+    except BaseException:
+        custody.close()
+        raise
     locked = False
     try:
         handle.seek(0, os.SEEK_END)
@@ -98,10 +106,15 @@ def _cross_process_lock(path: Path, *, deadline: float) -> Iterator[None]:
                 time.sleep(0.01)
         yield
     finally:
-        if locked:
-            handle.seek(0)
-            _unlock_one_byte(handle)
-        handle.close()
+        try:
+            if locked:
+                handle.seek(0)
+                _unlock_one_byte(handle)
+        finally:
+            try:
+                handle.close()
+            finally:
+                custody.close()
 
 
 def _lock_one_byte(handle) -> None:

@@ -30,6 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore._atomic_file import publication_area
 from daecore._durable_file import durable_replace
 from daecore.storage.index import pointer as _pointer
 from daecore.storage.index.pointer import (
@@ -495,7 +496,7 @@ def commit_generation(
 ) -> Pointer:
     """Verify the built file, then install it with one durable pointer write.
 
-    The pointer is staged to a ``.tmp.<pid>`` file that is flushed to stable
+    The pointer is staged in private owned work, flushed to stable
     storage, atomically renamed over the live pointer, and read back to confirm
     the committed bytes reached disk. On NTFS the rename is issued write-through,
     so a crash leaves the pointer either wholly the previous one or wholly the
@@ -552,43 +553,26 @@ def commit_generation(
         'created_at': time.time(),
     })
     data = payload.encode('utf-8')
-    tmp = pp.with_name(pp.name + f'.tmp.{os.getpid()}')
     # Stage the pointer durably BEFORE the rename. A flush failure here (a full
     # or failing device) aborts publication rather than renaming a pointer whose
     # bytes may never reach disk: the activation marker already forbids base-file
     # fallback, so a half-published pointer must fail closed, not silently
     # install. The tmp is cleaned up so a retry starts from a clean slate.
+    replacement_attempted = False
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
+        with publication_area(pp).atomic_file() as staged:
             crashpoint('pointer-stage-open')
-            os.write(fd, data)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+            staged.write(data)
+            crashpoint('pointer-tmp-fsynced')
+            # A filesystem may apply the rename before its flush fails. From
+            # that attempt onward, callers must preserve the named generation.
+            with staged.publication() as tmp:
+                replacement_attempted = True
+                durable_replace(tmp, pp)
     except OSError as exc:
-        _unlink_quietly(tmp)
         raise PointerDurabilityError(
-            f'could not durably stage the generation pointer for {base}: {exc}'
-        ) from exc
-    crashpoint('pointer-tmp-fsynced')
-
-    # A non-transient rename failure (the bounded transient-sharing-violation
-    # retries inside durable_replace are already exhausted) most likely leaves
-    # the previously served pointer untouched — but only most likely: a
-    # filesystem may apply the rename and then fail its write-through flush, so
-    # this arm is already at the commit point and marks the error committed.
-    # Surface it as the durability error callers already handle rather than
-    # leaking a raw OSError, and clear the staged tmp so a retry starts clean.
-    # The activation marker's own durable_replace is deliberately left
-    # unwrapped.
-    try:
-        durable_replace(tmp, pp)
-    except OSError as exc:
-        _unlink_quietly(tmp)
-        raise PointerDurabilityError(
-            f'could not durably install the generation pointer for {base}: {exc}',
-            committed=True,
+            f'could not durably publish the generation pointer for {base}: {exc}',
+            committed=replacement_attempted,
         ) from exc
     crashpoint('pointer-replace-mid')
 
@@ -617,24 +601,14 @@ def _write_activation_marker(base: Path) -> None:
     marker = generation_activation_marker(base)
     if _generation_activation_enabled(base):
         return
-    temp = marker.with_name(marker.name + f'.tmp.{os.getpid()}')
     payload = json.dumps({
         'schema': _ACTIVATION_MARKER_SCHEMA,
         'activated_at': time.time(),
     }, sort_keys=True)
-    with temp.open('w', encoding='utf-8', newline='\n') as handle:
-        handle.write(payload)
-        handle.flush()
-        os.fsync(handle.fileno())
-    durable_replace(temp, marker)
-
-
-def _unlink_quietly(path: Path) -> None:
-    """Best-effort removal of a temp artifact; absence is success."""
-    try:
-        path.unlink()
-    except OSError:
-        pass
+    with publication_area(marker).atomic_file() as staged:
+        staged.write(payload.encode('utf-8'))
+        with staged.publication() as temp:
+            durable_replace(temp, marker)
 
 
 def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:

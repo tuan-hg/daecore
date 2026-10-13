@@ -14,14 +14,31 @@ def atomic_copy_file(source: Path, dest: Path) -> bool:
     cleanup. The existing destination is left unchanged unless the fully
     written and fsynced temp file reaches the final ``os.replace``.
     """
+    from daecore.file_read import open_checked_regular
+    from daecore.work import replace_file, sync_parent
+
     try:
-        payload = source.read_bytes()
-    except OSError:
+        dest = Path(dest).absolute()
+        with publication_area(dest).atomic_file() as staged:
+            with open_checked_regular(source) as fd:
+                remaining = os.fstat(fd).st_size
+                while remaining:
+                    block = os.read(fd, min(remaining, 64 * 1024))
+                    if not block:
+                        raise OSError('copy source changed while it was read')
+                    staged.handle.write(block)
+                    remaining -= len(block)
+                staged.handle.flush()
+                os.fsync(staged.handle.fileno())
+            with staged.publication() as path:
+                replace_file(path, dest)
+                sync_parent(dest)
+        return True
+    except (OSError, RuntimeError):
         return False
-    return atomic_write_bytes(dest, payload)
 
 
-def atomic_write_bytes(dest: Path, payload: bytes) -> bool:
+def atomic_write_bytes(dest: Path, payload: bytes, *, readers=()) -> bool:
     """Publish bytes atomically; interrupted publication remains collectable.
 
     Home-owned files share home/work. External control/host files use a private
@@ -29,13 +46,13 @@ def atomic_write_bytes(dest: Path, payload: bytes) -> bool:
     the removed home. Cross-volume work retains the same atomic rename contract.
     """
     try:
-        return publish_bytes(dest, payload)
+        return publish_bytes(dest, payload, readers=readers)
     except OSError:
         return False
 
 
 def publish_bytes(dest: Path, payload: bytes, *, overwrite: bool = True, mode: int = 0o600,
-                  owner_home: Path | None = None, replaces: str | None = None) -> bool:
+                  owner_home: Path | None = None, replaces: str | None = None, readers=()) -> bool:
     """Publish or create bytes atomically; False means another creator won.
 
     Failures raise OSError. The caller chooses the required creation mode;
@@ -44,11 +61,10 @@ def publish_bytes(dest: Path, payload: bytes, *, overwrite: bool = True, mode: i
     that SHA-256, raising ``daecore.work.PreimageChanged`` otherwise.
     """
     try:
-        # Resolve the parent, not a final symlink which replace must replace itself.
-        dest = Path(dest)
-        dest = dest.parent.resolve() / dest.name
+        # Keep the selected namespace; publication refuses directory aliases.
+        dest = Path(dest).absolute()
         return publication_area(dest, owner_home=owner_home).publish_bytes(
-            dest, payload, overwrite=overwrite, mode=mode, replaces=replaces,
+            dest, payload, overwrite=overwrite, mode=mode, replaces=replaces, readers=readers,
         )
     except RuntimeError as exc:
         raise OSError(str(exc)) from exc

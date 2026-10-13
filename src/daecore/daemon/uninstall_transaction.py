@@ -26,6 +26,7 @@ from daecore.lifecycle_gate import (
     acquire_lifecycle_lease,
     lifecycle_state_dir,
 )
+from daecore.private_files import control_directory
 from daecore.relay_support import protocol
 from daecore.relay_support.protocol import (
     UNINSTALL_JOURNAL_SCHEMA_VERSION as JOURNAL_SCHEMA_VERSION,
@@ -139,13 +140,16 @@ def _fsync_parent(path: Path) -> None:
 
 def _write_transaction(record: UninstallTransaction) -> None:
     path = uninstall_journal_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = protocol.canonical_json_bytes(record.as_dict()) + b'\n'
-    if not atomic_write_bytes(path, payload):
+    try:
+        with control_directory(path.parent, create=True, trusted=True):
+            if not atomic_write_bytes(path, payload):
+                raise OSError('private journal publication failed')
+            _fsync_parent(path)
+    except OSError as exc:
         raise UninstallTransactionError(
             f'could not durably publish uninstall transaction {path}',
-        )
-    _fsync_parent(path)
+        ) from exc
 
 
 def _record_from_dict(value: Any) -> UninstallTransaction:
@@ -302,7 +306,9 @@ def read_uninstall_transaction() -> UninstallTransaction | None:
             f'cannot resolve uninstall journal: {type(exc).__name__}: {exc}',
         ) from exc
     try:
-        raw = path.read_text(encoding='utf-8')
+        from daecore.private_files import read_control_bytes
+
+        raw = read_control_bytes(path, max_bytes=4 * 1024 * 1024)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -311,7 +317,7 @@ def read_uninstall_transaction() -> UninstallTransaction | None:
         ) from exc
     try:
         value = json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise TransactionIntegrityError('uninstall journal is not valid JSON') from exc
     return _record_from_dict(value)
 

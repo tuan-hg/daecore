@@ -277,14 +277,14 @@ def test_activation_marker_crash_forbids_pointer_publication(
         conn.close()
 
     marker = pointer.generation_activation_marker(base)
-    open_path = Path.open
+    replace = gens.durable_replace
 
-    def fail_before_pointer(path, *args, **kwargs):
-        if path.parent == marker.parent and path.name.startswith(marker.name + '.tmp.'):
+    def fail_before_pointer(source, destination):
+        if destination == marker:
             raise RuntimeError('simulated crash before pointer publication')
-        return open_path(path, *args, **kwargs)
+        return replace(source, destination)
 
-    monkeypatch.setattr(Path, 'open', fail_before_pointer)
+    monkeypatch.setattr(gens, 'durable_replace', fail_before_pointer)
     with pytest.raises(RuntimeError, match='simulated crash'):
         gens.commit_generation(base, built)
 

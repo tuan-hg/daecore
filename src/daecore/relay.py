@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import sys
 import threading
 import time
@@ -1974,7 +1975,7 @@ _MAX_WAIT_SEC = 1e6
 # --------------------------------------------------------------------------- #
 
 class UnsafeControlPathError(RuntimeError):
-    """The external control path resolves inside a removable Daecore home."""
+    """The external control path cannot provide independent physical custody."""
 
 
 def validate_external_control_dir(control: Path, removable_homes) -> Path:
@@ -1984,7 +1985,18 @@ def validate_external_control_dir(control: Path, removable_homes) -> Path:
     outlive the home they govern: a control file inside the home would vanish
     with a purge and lose the barrier that refuses the next spawn.
     """
-    resolved = control.expanduser().resolve(strict=False)
+    lexical = control.expanduser().absolute()
+    directory = Path(lexical.anchor)
+    for name in lexical.parts[1:]:
+        directory /= name
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            break
+        if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
+                or getattr(info, 'st_file_attributes', 0) & 0x400):
+            raise UnsafeControlPathError(f'lifecycle control directory is linked or nonphysical: {directory}')
+    resolved = lexical.resolve(strict=False)
     for home in removable_homes:
         removable = Path(home).expanduser().resolve(strict=False)
         if resolved == removable or resolved.is_relative_to(removable):
@@ -1992,17 +2004,19 @@ def validate_external_control_dir(control: Path, removable_homes) -> Path:
                 f'lifecycle control path {resolved} is inside removable '
                 f'Daecore home {removable}'
             )
-    return resolved
+    # Writers open this spelling without following links. Returning the resolved
+    # path would turn a substituted directory into fresh write authority.
+    return lexical
 
 
 def _external_state_root() -> Path:
     if os.name == 'nt':
         base = os.environ.get('LOCALAPPDATA')
         root = Path(base) if base else Path.home() / 'AppData' / 'Local'
-        return root / 'DaecoreControl' / 'control'
+        return root.expanduser().resolve(strict=False) / 'DaecoreControl' / 'control'
     state = os.environ.get('XDG_STATE_HOME')
     root = Path(state) if state else Path.home() / '.local' / 'state'
-    return root / 'daecore-control' / 'control'
+    return root.expanduser().resolve(strict=False) / 'daecore-control' / 'control'
 
 
 def lifecycle_control_dir(home: Path) -> Path:
@@ -2014,7 +2028,7 @@ def lifecycle_control_dir(home: Path) -> Path:
     if os.name != 'nt':
         runtime = os.environ.get('XDG_RUNTIME_DIR')
         if runtime:
-            control = Path(runtime) / 'daecore-control' / 'control'
+            control = Path(runtime).expanduser().resolve(strict=False) / 'daecore-control' / 'control'
             return validate_external_control_dir(control, (home,))
     return validate_external_control_dir(_external_state_root(), (home,))
 

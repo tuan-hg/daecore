@@ -649,7 +649,8 @@ def test_crash_after_the_pointer_is_durable_but_before_the_flip(
     )
     assert_crashed(crashed, 'pointer-tmp-fsynced')
 
-    staged = list(served_home.glob('index.db' + _POINTER_SUFFIX + '.tmp.*'))
+    staged = [path for path in (served_home / 'work').glob('atomic-file-*.tmp')
+              if json.loads(path.read_bytes()).get('generation') == 2]
     assert staged, 'the staged pointer should have survived the crash'
     _assert_serving_survived(base, expected_generation=1)
 
