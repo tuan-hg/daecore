@@ -43,7 +43,7 @@ def test_rust_is_ready_before_any_storage_download_or_compilation(backend, monke
         return {'PATH': cached_bin + os.pathsep + original_path, 'CARGO_HOME': str(tmp_path / 'cargo')}
 
     def which(name):
-        assert name == 'cargo'
+        assert Path(name).is_absolute() and Path(name).name == 'cargo'
         return str(tmp_path / 'cargo.exe') if installed or os.environ['PATH'].startswith(cached_bin) else None
 
     def run(command, **_kwargs):
@@ -228,15 +228,20 @@ def test_retention_orders_equal_completion_times_by_identity(backend, staged_bui
     assert [root.exists() for root in old] == [False, False, True, True]
 
 
-def test_new_inputs_keep_separate_cargo_targets_and_repeated_inputs_refresh_recency(backend, staged_build):
+def test_every_build_has_fresh_executable_inputs_and_a_separate_cargo_target(backend, staged_build):
     roots = [staged_build(str(i)) for i in range(3)]
     assert len(set(roots)) == 3
-    # Make the first identity observably oldest before reusing it.
+    # Even the same declared source must not reuse attacker-editable build output.
     os.utime(roots[0] / backend._COMPLETED, ns=(1_000_000_000, 1_000_000_000))
-    assert staged_build('0') == roots[0]
+    poison = roots[0] / 'package' / 'injected.py'
+    poison.write_bytes(b'foreign executable cache contents')
+    repeated = staged_build('0')
+    assert repeated != roots[0]
+    assert repeated.name.rsplit('-', 1)[0] == roots[0].name.rsplit('-', 1)[0]
+    assert not (repeated / 'package' / 'injected.py').exists()
     fourth = staged_build('3')
-    assert roots[0].is_dir() and fourth.is_dir()
-    assert sum(root.is_dir() for root in roots) == 2
+    assert repeated.is_dir() and fourth.is_dir()
+    assert sum(root.is_dir() for root in roots) == 1
 
 
 @pytest.mark.parametrize('phase', ['prepare', 'wheel'])
@@ -246,8 +251,10 @@ def test_build_failure_leaves_no_prunable_marker_even_after_a_retry(
     current = staged_build()
     driver, wheel = backend._driver, backend.maturin.build_wheel
     failure = RuntimeError('simulated build failure')
+    failures = []
 
-    def fail(*_args):
+    def fail(*args):
+        failures.append(args[0] if phase == 'prepare' else Path.cwd().parent)
         raise failure
 
     if phase == 'prepare':
@@ -257,15 +264,85 @@ def test_build_failure_leaves_no_prunable_marker_even_after_a_retry(
     with pytest.raises(RuntimeError) as caught:
         backend.build_wheel(str(tmp_path / 'wheels'))
     assert caught.value is failure
-    assert not (current / backend._COMPLETED).exists()
+    failed = failures[0]
+    assert failed != current
+    assert not (failed / backend._COMPLETED).exists()
+    assert (current / backend._COMPLETED).exists()
     assert Path(os.environ['CARGO_TARGET_DIR']) == tmp_path / 'build'
     monkeypatch.setattr(backend, '_driver', driver)
     monkeypatch.setattr(backend.maturin, 'build_wheel', wheel)
-    assert staged_build() == current
-    assert not (current / backend._COMPLETED).exists(), 'a retry cannot prove an older compiler stopped'
+    assert staged_build() != failed
+    assert not (failed / backend._COMPLETED).exists(), 'a retry cannot prove an older compiler stopped'
     for i in range(4):
         staged_build(str(i))
-    assert current.is_dir()
+    assert failed.is_dir()
+
+
+def test_cached_extracted_source_is_never_accepted_as_archive_identity(backend, tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import tarfile
+
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode='w:gz') as archive:
+        info = tarfile.TarInfo('source/configure')
+        info.size = 4
+        archive.addfile(info, io.BytesIO(b'good'))
+    payload = stream.getvalue()
+    digest = hashlib.sha256(payload).hexdigest()
+    (tmp_path / f'cipher-{digest[:16]}.tar.gz').write_bytes(payload)
+    extracted = tmp_path / f'cipher-{digest[:16]}' / 'source'
+    extracted.mkdir(parents=True)
+    (extracted / 'configure').write_bytes(b'unverified executable')
+    monkeypatch.setattr(backend.urllib.request, 'urlopen', lambda *_a, **_k: pytest.fail('unexpected download'))
+    with pytest.raises(FileExistsError):
+        backend._source(tmp_path, 'cipher', ('https://example.invalid/source', digest))
+    assert (extracted / 'configure').read_bytes() == b'unverified executable'
+
+
+def test_generated_amalgamation_cannot_skip_generation(backend, tmp_path, monkeypatch):
+    output = tmp_path / 'amalgamation'
+    output.mkdir()
+    (output / 'sqlite3.c').write_bytes(b'foreign generated code')
+    monkeypatch.setattr(backend, '_run', lambda *_a, **_k: pytest.fail('stale generation reached a compiler'))
+    with pytest.raises(FileExistsError):
+        backend._amalgamation(tmp_path, tmp_path / 'source')
+
+
+def test_new_build_is_private_before_driver_input_is_written(backend, staged_build, monkeypatch):
+    from daecore.private_files import control_directory
+
+    original = backend._driver
+
+    def inspected(root, *args):
+        with control_directory(root, private=True):
+            return original(root, *args)
+
+    monkeypatch.setattr(backend, '_driver', inspected)
+    assert (staged_build() / backend._COMPLETED).exists()
+
+
+@pytest.mark.parametrize('valid', [True, False])
+def test_downloaded_source_is_verified_before_extraction(backend, tmp_path, monkeypatch, valid):
+    import hashlib
+    import io
+    import tarfile
+
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode='w:gz') as archive:
+        info = tarfile.TarInfo('source/configure')
+        info.size = 4
+        archive.addfile(info, io.BytesIO(b'good'))
+    payload = stream.getvalue()
+    digest = hashlib.sha256(payload).hexdigest() if valid else '0' * 64
+    monkeypatch.setattr(backend.urllib.request, 'urlopen', lambda *_a, **_k: io.BytesIO(payload))
+    if valid:
+        result = backend._source(tmp_path, 'cipher', ('https://example.invalid/source', digest))
+        assert (result / 'configure').read_bytes() == b'good'
+    else:
+        with pytest.raises(RuntimeError, match='checksum'):
+            backend._source(tmp_path, 'cipher', ('https://example.invalid/source', digest))
+        assert not (tmp_path / f'cipher-{digest[:16]}').exists()
 
 
 def test_pruning_rechecks_completion_after_acquiring_the_identity(backend, staged_build, monkeypatch, tmp_path):
@@ -417,3 +494,34 @@ def test_completion_marker_failure_preserves_the_finished_wheel(
     root = staged_build()
     assert root.is_dir() and not (root / backend._COMPLETED).exists()
     assert 'Could not record native build completion' in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows directory ACL substitution')
+def test_fresh_build_rechecks_the_opened_directory_permissions(backend, tmp_path, monkeypatch):
+    import ntsecuritycon
+    import win32file
+    import win32security
+
+    root, original = tmp_path / 'fresh-build', tmp_path / 'original-build'
+    create = win32file.CreateDirectory
+    replaced = []
+
+    def substitute(path, attributes):
+        create(path, attributes)
+        if Path(path) == root:
+            root.rename(original)
+            root.mkdir()
+            descriptor = win32security.GetFileSecurity(str(root), win32security.DACL_SECURITY_INFORMATION)
+            acl = descriptor.GetSecurityDescriptorDacl()
+            acl.AddAccessAllowedAce(win32security.ACL_REVISION, ntsecuritycon.FILE_ALL_ACCESS,
+                                    win32security.ConvertStringSidToSid('S-1-1-0'))
+            descriptor.SetSecurityDescriptorDacl(True, acl, False)
+            win32security.SetFileSecurity(str(root), win32security.DACL_SECURITY_INFORMATION, descriptor)
+            replaced.append(True)
+
+    monkeypatch.setattr(win32file, 'CreateDirectory', substitute)
+    with pytest.raises(RuntimeError, match='private'):
+        with backend._private_build_directory(root):
+            pytest.fail('replacement directory reached compiler input preparation')
+    assert replaced and original.is_dir()
+    assert list(root.iterdir()) == []

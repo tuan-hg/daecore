@@ -1153,3 +1153,22 @@ def test_malformed_manifest_json_fails_without_a_traceback(
 
     assert exit_code == 1
     assert 'Traceback' not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('surface', ['api', 'cli'])
+def test_archive_size_refusal_is_reported_without_a_traceback(build_release, tmp_path, monkeypatch, capsys, surface):
+    import archive_safety
+
+    packages, manifest = make_bundle(build_release, tmp_path)
+    for name in ('MAX_EXPANDED_BYTES', 'MAX_ARCHIVE_ENTRIES', 'MAX_METADATA_BYTES'):
+        monkeypatch.setattr(archive_safety, name, 0)
+    if surface == 'api':
+        problems = build_release.verify_bundle(manifest, packages)
+        assert any('byte budget' in problem for problem in problems)
+    else:
+        manifest_path = tmp_path / build_release.MANIFEST_FILENAME
+        manifest_path.write_text(build_release.serialize_manifest(manifest), encoding='utf-8')
+        assert build_release.main(['--verify-manifest', str(manifest_path), '--packages-dir', str(packages)]) == 1
+        captured = capsys.readouterr()
+        assert 'byte budget' in captured.out + captured.err
+        assert 'Traceback' not in captured.err

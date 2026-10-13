@@ -141,6 +141,44 @@ def test_release_checks_actual_source_members(release, damage):
         module.check(directory, '0.1.0')
 
 
+@pytest.mark.parametrize('extra', ['maturin.py', 'setuptools/__init__.py', 'python/extra.pth', '../escape.py'])
+def test_release_refuses_unbound_source_archive_members(release, extra):
+    module, directory = release
+    path = next(directory.glob('*.tar.gz'))
+    with tarfile.open(path) as archive:
+        entries = [(member, archive.extractfile(member).read()) for member in archive.getmembers()]
+    with tarfile.open(path, 'w:gz') as archive:
+        for member, body in entries:
+            archive.addfile(member, io.BytesIO(body))
+        added = tarfile.TarInfo('daecore_core-0.1.0/' + extra)
+        body = b'executable input outside the approved source inventory'
+        added.size = len(body)
+        archive.addfile(added, io.BytesIO(body))
+    with pytest.raises(ValueError, match='unexpected source archive'):
+        module.check(directory, '0.1.0')
+
+
+def test_release_accepts_bound_optional_source_metadata_and_directories(release):
+    module, directory = release
+    path = next(directory.glob('*.tar.gz'))
+    with tarfile.open(path) as archive:
+        entries = [(member, archive.extractfile(member).read()) for member in archive.getmembers()]
+    prefix = 'daecore_core-0.1.0/'
+    with tarfile.open(path, 'w:gz') as archive:
+        for name in (prefix, prefix + 'src/'):
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.DIRTYPE
+            archive.addfile(info)
+        for member, body in entries:
+            archive.addfile(member, io.BytesIO(body))
+        for name, body in {'.gitignore': (ROOT / '.gitignore').read_bytes(),
+                           'PKG-INFO': b'Metadata-Version: 2.4\nName: daecore-core\nVersion: 0.1.0\n'}.items():
+            info = tarfile.TarInfo(prefix + name)
+            info.size = len(body)
+            archive.addfile(info, io.BytesIO(body))
+    module.check(directory, '0.1.0')
+
+
 def test_native_ci_builds_the_same_wheels_consumed_by_source_ci():
     import yaml
 

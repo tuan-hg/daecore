@@ -4,13 +4,15 @@ from __future__ import annotations
 import argparse
 import re
 import subprocess
-import tarfile
+import sys
 import tomllib
 from email.parser import BytesParser
 from pathlib import Path
-from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+from archive_safety import bounded_tar, bounded_zip, read_member  # noqa: E402
+
 PLATFORMS = ('manylinux', 'win_amd64', 'macosx_x86_64', 'macosx_arm64')
 PYTHONS = ('cp312', 'cp313', 'cp314')
 
@@ -21,14 +23,18 @@ def check(directory: Path, version: str) -> None:
     expected = {(python, platform) for python in PYTHONS for platform in PLATFORMS}
     found = set()
     for path in wheels:
-        with ZipFile(path) as archive:
+        with bounded_zip(path) as archive:
             names = archive.namelist()
             if len(names) != len(set(names)) or archive.testzip() is not None:
                 raise ValueError(f'wheel has duplicate or damaged members: {path.name}')
             metadata = [name for name in names if name.endswith('.dist-info/METADATA')]
             if len(metadata) != 1:
                 raise ValueError(f'wheel metadata is ambiguous: {path.name}')
-            info = BytesParser().parsebytes(archive.read(metadata[0]))
+            entry = archive.getinfo(metadata[0])
+            if entry.file_size > 1024 * 1024:
+                raise ValueError('wheel metadata exceeds its byte budget')
+            with archive.open(entry) as stream:
+                info = BytesParser().parsebytes(read_member(stream, entry.file_size))
             if info['Name'] != 'daecore-core' or info['Version'] != version:
                 raise ValueError(f'wheel identity differs from the release: {path.name}')
             pieces = path.name.split('-')
@@ -40,7 +46,11 @@ def check(directory: Path, version: str) -> None:
             wheel_metadata = [name for name in names if name.endswith('.dist-info/WHEEL')]
             if len(wheel_metadata) != 1:
                 raise ValueError(f'wheel tags are missing or ambiguous: {path.name}')
-            wheel_info = BytesParser().parsebytes(archive.read(wheel_metadata[0]))
+            entry = archive.getinfo(wheel_metadata[0])
+            if entry.file_size > 1024 * 1024:
+                raise ValueError('wheel metadata exceeds its byte budget')
+            with archive.open(entry) as stream:
+                wheel_info = BytesParser().parsebytes(read_member(stream, entry.file_size))
             tags = {f'{python}-{abi}-{tag}' for tag in platform.removesuffix('.whl').split('.')}
             if set(wheel_info.get_all('Tag', [])) != tags:
                 raise ValueError(f'wheel tags differ from its filename: {path.name}')
@@ -64,30 +74,54 @@ def check(directory: Path, version: str) -> None:
         raise ValueError(
             f'release needs all {len(expected)} platform wheels and one source archive; missing={sorted(expected-found)}'
         )
-    source = sources[0]
+    check_source(sources[0], version)
+
+
+def check_source(source: Path, version: str) -> None:
+    """Validate a produced source archive against this exact build inventory."""
     prefix = f'daecore_core-{version}/'
     if source.name != f'daecore_core-{version}.tar.gz':
         raise ValueError('source archive name differs from the release')
-    with tarfile.open(source) as archive:
-        names = archive.getnames()
-        if len(names) != len(set(names)):
-            raise ValueError('source archive has duplicate members')
-        inputs = [ROOT / name for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'LICENSE', 'NOTICE', 'README.md')]
-        inputs.extend(ROOT.glob('*.py'))
-        inputs.extend((ROOT / 'src').rglob('*.rs'))
-        inputs.extend((ROOT / 'python').rglob('*.py'))
-        for path in inputs:
-            name = path.relative_to(ROOT).as_posix()
-            try:
-                member = archive.getmember(prefix + name)
-            except KeyError as exc:
-                raise ValueError(f'source archive is missing a build input: {name}') from exc
-            if not member.isfile():
-                raise ValueError(f'source archive build input is not a regular file: {name}')
+    inputs = [ROOT / name for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'LICENSE', 'NOTICE', 'README.md')]
+    inputs.extend(ROOT.glob('*.py'))
+    inputs.extend((ROOT / 'src').rglob('*.rs'))
+    inputs.extend((ROOT / 'python').rglob('*.py'))
+    expected_inputs = {prefix + path.relative_to(ROOT).as_posix(): path for path in inputs}
+    required_names = set(expected_inputs)
+    if (ROOT / '.gitignore').is_file():
+        expected_inputs[prefix + '.gitignore'] = ROOT / '.gitignore'
+    allowed = set(expected_inputs) | {prefix + 'PKG-INFO'}
+    directories = {prefix.rstrip('/')}
+    for name in allowed:
+        directories.update(str(parent).replace('\\', '/') for parent in Path(name).parents if str(parent) != '.')
+    names = set()
+    with bounded_tar(source) as archive:
+        for member in archive:
+            name = member.name.rstrip('/') if member.isdir() else member.name
+            if name in names:
+                raise ValueError('source archive has duplicate members')
+            names.add(name)
+            if member.isdir() and name in directories:
+                continue
+            if not member.isfile() or name not in allowed:
+                raise ValueError(f'unexpected source archive member: {name}')
+            if name == prefix + 'PKG-INFO':
+                if member.size > 1024 * 1024:
+                    raise ValueError('source archive metadata exceeds its byte budget')
+                with archive.extractfile(member) as stream:
+                    metadata = BytesParser().parsebytes(read_member(stream, member.size))
+                if metadata.get_all('Name') != ['daecore-core'] or metadata.get_all('Version') != [version]:
+                    raise ValueError('source archive metadata differs from the release')
+                continue
+            path = expected_inputs[name]
+            if member.size != path.stat().st_size:
+                raise ValueError(f'source archive differs from this release: {name}')
             with archive.extractfile(member) as stream:
-                matches = stream.read() == path.read_bytes()
+                matches = read_member(stream, member.size) == path.read_bytes()
             if not matches:
                 raise ValueError(f'source archive differs from this release: {name}')
+    if missing := required_names - names:
+        raise ValueError(f'source archive is missing a build input: {sorted(missing)[0]}')
 
 
 def main():

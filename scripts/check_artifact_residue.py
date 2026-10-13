@@ -33,6 +33,10 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'native'))
+from archive_safety import ArchiveLimitError, bounded_tar, bounded_zip, read_member  # noqa: E402
+
+MAX_SCAN_HITS = 1024
 # Each entry: (pattern, description). Patterns match against single lines.
 OLD_BRAND = "me" + "mex"
 
@@ -179,10 +183,20 @@ def forbidden_path_reason(name: str, *, layout: bool = True) -> str | None:
 def scan_text(name: str, content: str) -> list[Hit]:
     """Return list of (file, line_no, description, line_snippet) hits."""
     hits: list[Hit] = []
-    for line_no, line in enumerate(content.splitlines(), 1):
+    def lines():
+        start = 0
+        for end in re.finditer(r'\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]', content):
+            yield content[start:end.start()]
+            start = end.end()
+        if start < len(content):
+            yield content[start:]
+
+    for line_no, line in enumerate(lines(), 1):
         for pat, desc in FORBIDDEN:
             if pat.search(line):
                 hits.append((name, line_no, desc, line.strip()[:140]))
+                if len(hits) > MAX_SCAN_HITS:
+                    raise ArchiveError('residue report exceeds its result budget')
                 break  # one issue per line is enough
     return hits
 
@@ -207,14 +221,16 @@ def scan_members(
         reason = forbidden_path_reason(name) if check_paths else None
         if reason:
             hits.append((name, 0, f"forbidden path: {reason}", name))
-        if is_binary(name):
-            continue
-        try:
-            content = data.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
-        text_members += 1
-        hits.extend(scan_text(name, content))
+        if not is_binary(name):
+            try:
+                content = data.decode("utf-8")
+            except UnicodeDecodeError:
+                pass  # The path result still counts toward the report budget.
+            else:
+                text_members += 1
+                hits.extend(scan_text(name, content))
+        if len(hits) > MAX_SCAN_HITS:
+            raise ArchiveError('residue report exceeds its result budget')
     return ScanResult(target, tuple(hits), total, text_members)
 
 
@@ -242,8 +258,11 @@ def _member_names(members: Iterable[tarfile.TarInfo]) -> list[str]:
 
 def sdist_archive_root(sdist: Path) -> str:
     """Return the generated root directory name of a source archive."""
-    with tarfile.open(sdist) as tf:
-        return sdist_root(_member_names(tf.getmembers()))
+    try:
+        with bounded_tar(sdist) as tf:
+            return sdist_root(_member_names(tf))
+    except ArchiveLimitError as exc:
+        raise ArchiveError(str(exc)) from exc
 
 
 def _tar_entry_kind(member: tarfile.TarInfo) -> str:
@@ -267,45 +286,57 @@ def _zip_is_symlink(info: zipfile.ZipInfo) -> bool:
 def wheel_members(wheel: Path) -> Iterator[tuple[str, bytes]]:
     """Yield (member path, bytes) for every validated file in a wheel."""
     seen: set[str] = set()
-    with zipfile.ZipFile(wheel) as zf:
-        for info in zf.infolist():
-            name = info.filename
-            if info.is_dir():
-                validate_member_name(name.rstrip("/"))
-                continue
-            if _zip_is_symlink(info):
-                raise ArchiveError(f"wheel member is a symlink: {name!r}")
-            validate_member_name(name)
-            if name in seen:
-                raise ArchiveError(f"duplicate wheel member: {name!r}")
-            seen.add(name)
-            yield name, zf.read(info)
+    try:
+        with bounded_zip(wheel) as zf:
+            for info in zf.infolist():
+                name = info.filename
+                if info.is_dir():
+                    validate_member_name(name.rstrip("/"))
+                    continue
+                if _zip_is_symlink(info):
+                    raise ArchiveError(f"wheel member is a symlink: {name!r}")
+                validate_member_name(name)
+                if name in seen:
+                    raise ArchiveError(f"duplicate wheel member: {name!r}")
+                seen.add(name)
+                with zf.open(info) as stream:
+                    yield name, read_member(stream, info.file_size)
+    except ArchiveLimitError as exc:
+        raise ArchiveError(str(exc)) from exc
 
 
 def sdist_members(sdist: Path) -> Iterator[tuple[str, bytes]]:
     """Yield (root-relative member path, bytes) for every validated file."""
-    with tarfile.open(sdist) as tf:
-        entries = tf.getmembers()
-        for member in entries:
-            if not (member.isfile() or member.isdir()):
-                raise ArchiveError(
-                    f"source archive member {member.name!r} is a "
-                    f"{_tar_entry_kind(member)}, not a regular file or directory"
-                )
-            validate_member_name(member.name.rstrip("/"))
-        prefix = f"{sdist_root(_member_names(entries))}/"
-        seen: set[str] = set()
-        for member in entries:
-            if not member.isfile():
-                continue
-            relative = member.name[len(prefix):]
-            if relative in seen:
-                raise ArchiveError(f"duplicate source archive member: {member.name!r}")
-            seen.add(relative)
-            handle = tf.extractfile(member)
-            if handle is None:  # pragma: no cover - isfile() members always open
-                raise ArchiveError(f"unreadable source archive member: {member.name!r}")
-            yield relative, handle.read()
+    try:
+        with bounded_tar(sdist) as tf:
+            prefix = None
+            seen: set[str] = set()
+            for member in tf:
+                if not (member.isfile() or member.isdir()):
+                    raise ArchiveError(
+                        f"source archive member {member.name!r} is a "
+                        f"{_tar_entry_kind(member)}, not a regular file or directory"
+                    )
+                validate_member_name(member.name.rstrip("/"))
+                current = member.name.split('/', 1)[0] + '/'
+                if prefix is None:
+                    prefix = current
+                elif prefix != current:
+                    raise ArchiveError('source archive must have exactly one root directory')
+                if not member.isfile():
+                    continue
+                if not member.name.startswith(prefix):
+                    raise ArchiveError('source archive file is outside its generated root')
+                relative = member.name[len(prefix):]
+                if relative in seen:
+                    raise ArchiveError(f"duplicate source archive member: {member.name!r}")
+                seen.add(relative)
+                with tf.extractfile(member) as handle:
+                    yield relative, read_member(handle, member.size)
+            if prefix is None:
+                raise ArchiveError('source archive must have exactly one root directory')
+    except ArchiveLimitError as exc:
+        raise ArchiveError(str(exc)) from exc
 
 
 def scan_wheel(wheel: Path) -> ScanResult:

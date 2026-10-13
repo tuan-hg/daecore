@@ -48,6 +48,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import re
@@ -57,7 +58,6 @@ import sys
 import tarfile
 import tomllib
 import zipfile
-from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -338,17 +338,30 @@ def _digest(data: bytes) -> str:
 
 
 def _artifact_identity(path: Path) -> tuple[int, str]:
-    data = path.read_bytes()
-    return len(data), _digest(data)
+    from archive_safety import ArchiveLimitError, archive_identity
+
+    try:
+        return archive_identity(path)
+    except ArchiveLimitError as exc:
+        raise ReleaseError(f'{path.name}: {exc}') from exc
 
 
-def _require_unique_paths(label: str, members: Sequence[Member]) -> None:
-    """Prove uniqueness before a member sequence ever becomes a mapping."""
-    duplicates = sorted(
-        path for path, count in Counter(member.path for member in members).items() if count > 1
-    )
-    if duplicates:
-        raise ReleaseError(f'{label} carries duplicate member paths: {duplicates[:5]}')
+@contextlib.contextmanager
+def _archive_members(path: Path, kind: str):
+    iterator = residue.wheel_members(path) if kind == 'wheel' else residue.sdist_members(path)
+    try:
+        with contextlib.closing(iterator):
+            yield iterator
+    except (zipfile.BadZipFile, tarfile.TarError) as exc:
+        raise ReleaseError(f'{path.name} is not a readable {kind} archive: {exc}') from exc
+
+
+def _scan_member(target, name, data, hits):
+    scanned = residue.scan_members(target, [(name, data)])
+    hits.extend(scanned.hits)
+    if len(hits) > residue.MAX_SCAN_HITS:
+        raise residue.ArchiveError('residue report exceeds its result budget')
+    return scanned.text_members
 
 
 def read_wheel(wheel: Path, version: str) -> ArchiveContents:
@@ -357,37 +370,34 @@ def read_wheel(wheel: Path, version: str) -> ArchiveContents:
     members: list[Member] = []
     runtime: list[Member] = []
     metadata_members: list[str] = []
-    scanned: list[tuple[str, bytes]] = []
+    hits = []
+    text_members = 0
     core_metadata: str | None = None
 
-    try:
-        entries = list(residue.wheel_members(wheel))
-    except zipfile.BadZipFile as exc:
-        raise ReleaseError(f'{wheel.name} is not a readable wheel archive: {exc}') from exc
+    with _archive_members(wheel, 'wheel') as entries:
+        for name, data in entries:
+            text_members += _scan_member(wheel.name, name, data, hits)
+            member = Member(name, _digest(data))
+            members.append(member)
+            if name.startswith(dist_info):
+                tail = name[len(dist_info):]
+                if tail not in WHEEL_METADATA_MEMBERS:
+                    raise ReleaseError(f'unexpected wheel distribution-metadata member: {name}')
+                metadata_members.append(name)
+                if tail == 'METADATA':
+                    if len(data) > 1024 * 1024:
+                        raise ReleaseError('wheel metadata exceeds its byte budget')
+                    core_metadata = data.decode('utf-8', errors='replace')
+                continue
+            if '.dist-info/' in name:
+                raise ReleaseError(
+                    f'wheel carries distribution metadata for another version: {name} '
+                    f'(expected {dist_info})'
+                )
+            if name != RUNTIME_ENTRY and not name.startswith(RUNTIME_PACKAGE_PREFIX):
+                raise ReleaseError(f'unexpected wheel member outside the runtime payload: {name}')
+            runtime.append(member)
 
-    for name, data in entries:
-        scanned.append((name, data))
-        member = Member(name, _digest(data))
-        members.append(member)
-        if name.startswith(dist_info):
-            tail = name[len(dist_info):]
-            if tail not in WHEEL_METADATA_MEMBERS:
-                raise ReleaseError(f'unexpected wheel distribution-metadata member: {name}')
-            metadata_members.append(name)
-            if tail == 'METADATA':
-                core_metadata = data.decode('utf-8', errors='replace')
-            continue
-        if '.dist-info/' in name:
-            raise ReleaseError(
-                f'wheel carries distribution metadata for another version: {name} '
-                f'(expected {dist_info})'
-            )
-        if name != RUNTIME_ENTRY and not name.startswith(RUNTIME_PACKAGE_PREFIX):
-            raise ReleaseError(f'unexpected wheel member outside the runtime payload: {name}')
-        runtime.append(member)
-
-    _require_unique_paths('wheel', members)
-    _require_unique_paths('wheel runtime payload', runtime)
     size, sha256 = _artifact_identity(wheel)
     return ArchiveContents(
         path=wheel,
@@ -398,7 +408,7 @@ def read_wheel(wheel: Path, version: str) -> ArchiveContents:
         runtime=tuple(sorted(runtime, key=lambda item: item.path)),
         metadata_members=tuple(sorted(metadata_members)),
         core_metadata=core_metadata,
-        residue=residue.scan_members(wheel.name, scanned),
+        residue=residue.ScanResult(wheel.name, tuple(hits), len(members), text_members),
     )
 
 
@@ -407,7 +417,6 @@ def read_sdist(sdist: Path, version: str) -> ArchiveContents:
     expected_root = f'{PACKAGE_NAME}-{version}'
     try:
         actual_root = residue.sdist_archive_root(sdist)
-        entries = list(residue.sdist_members(sdist))
     except tarfile.TarError as exc:
         raise ReleaseError(f'{sdist.name} is not a readable source archive: {exc}') from exc
     if actual_root != expected_root:
@@ -418,28 +427,30 @@ def read_sdist(sdist: Path, version: str) -> ArchiveContents:
     members: list[Member] = []
     runtime: list[Member] = []
     metadata_members: list[str] = []
-    scanned: list[tuple[str, bytes]] = []
+    hits = []
+    text_members = 0
     core_metadata: str | None = None
 
-    for name, data in entries:
-        scanned.append((name, data))
-        member = Member(name, _digest(data))
-        members.append(member)
-        if name.startswith(SDIST_RUNTIME_PACKAGE_PREFIX):
-            runtime.append(Member(_runtime_path(name), member.sha256))
-        elif name == SDIST_RUNTIME_ENTRY:
-            runtime.append(Member(RUNTIME_ENTRY, member.sha256))
-        elif name in SDIST_METADATA_FILES or name.startswith(SDIST_METADATA_PREFIXES):
-            metadata_members.append(name)
-            if name == 'PKG-INFO':
-                core_metadata = data.decode('utf-8', errors='replace')
-        else:
-            raise ReleaseError(
-                f'unexpected source-archive member outside the named packaging set: {name}'
-            )
+    with _archive_members(sdist, 'source') as entries:
+        for name, data in entries:
+            text_members += _scan_member(sdist.name, name, data, hits)
+            member = Member(name, _digest(data))
+            members.append(member)
+            if name.startswith(SDIST_RUNTIME_PACKAGE_PREFIX):
+                runtime.append(Member(_runtime_path(name), member.sha256))
+            elif name == SDIST_RUNTIME_ENTRY:
+                runtime.append(Member(RUNTIME_ENTRY, member.sha256))
+            elif name in SDIST_METADATA_FILES or name.startswith(SDIST_METADATA_PREFIXES):
+                metadata_members.append(name)
+                if name == 'PKG-INFO':
+                    if len(data) > 1024 * 1024:
+                        raise ReleaseError('source archive metadata exceeds its byte budget')
+                    core_metadata = data.decode('utf-8', errors='replace')
+            else:
+                raise ReleaseError(
+                    f'unexpected source-archive member outside the named packaging set: {name}'
+                )
 
-    _require_unique_paths('source archive', members)
-    _require_unique_paths('source archive runtime payload', runtime)
     size, sha256 = _artifact_identity(sdist)
     return ArchiveContents(
         path=sdist,
@@ -450,7 +461,7 @@ def read_sdist(sdist: Path, version: str) -> ArchiveContents:
         runtime=tuple(sorted(runtime, key=lambda item: item.path)),
         metadata_members=tuple(sorted(metadata_members)),
         core_metadata=core_metadata,
-        residue=residue.scan_members(sdist.name, scanned),
+        residue=residue.ScanResult(sdist.name, tuple(hits), len(members), text_members),
     )
 
 
@@ -969,16 +980,16 @@ def verify_bundle(manifest: dict, packages_dir: Path, *, require_contents: bool 
         if not path.is_file():
             problems.append(f'{kind} named by the manifest is missing: {entry["filename"]}')
             continue
-        size, sha256 = _artifact_identity(path)
-        if size != entry['size']:
-            problems.append(
-                f'{kind} {entry["filename"]} is {size} bytes, manifest records {entry["size"]}'
-            )
-        if sha256 != entry['sha256']:
-            problems.append(
-                f'{kind} {entry["filename"]} SHA-256 {sha256} does not match the manifest'
-            )
         try:
+            size, sha256 = _artifact_identity(path)
+            if size != entry['size']:
+                problems.append(
+                    f'{kind} {entry["filename"]} is {size} bytes, manifest records {entry["size"]}'
+                )
+            if sha256 != entry['sha256']:
+                problems.append(
+                    f'{kind} {entry["filename"]} SHA-256 {sha256} does not match the manifest'
+                )
             reread[kind] = readers[kind](path, version)
         except (ReleaseError, residue.ArchiveError, OSError) as exc:
             problems.append(f'{kind} {entry["filename"]} could not be re-read: {exc}')

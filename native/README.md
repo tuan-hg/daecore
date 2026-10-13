@@ -30,8 +30,13 @@ python -m pip install --no-index --find-links core-wheels daecore-core
 python native/smoke.py
 ```
 
-Build artifacts go under `CARGO_TARGET_DIR`, or `native/target` if unset. Downloaded
-sources are checksum checked before reuse. Set `CONAN_HOME` to select a build cache;
+Build artifacts go under `CARGO_TARGET_DIR`, or `native/target` if unset. Each invocation
+creates a fresh private build directory. Downloaded sources are checksum checked on
+the same descriptor used for extraction; extracted sources, generated C, driver objects
+and Rust output from earlier builds are never executable inputs to the next build.
+This adds compilation work to source builds. Three completed builds per interpreter and
+architecture are retained; interrupted builds remain available for diagnosis because a
+compiler may outlive its backend. Set `CONAN_HOME` to select a build cache;
 otherwise the backend uses one cache per architecture inside its build directory, shared
 by every source revision so an ordinary change never recompiles OpenSSL. No build tools or
 downloaded source trees are shipped in the wheel. License notices accompany both
@@ -49,7 +54,7 @@ from `native/`, with `PYO3_PYTHON` naming the development interpreter and
 `daecore update --source <checkout>` builds both local packages and installs their
 wheels together. It does not need a published `daecore-core` when its source is
 present under `native/`. The same source-build tools listed above must be available.
-Third-party dependencies still resolve normally. Compiler caches remain reusable;
+Third-party dependencies still resolve normally. The pinned OpenSSL cache remains reusable;
 temporary wheels are removed when the update finishes or fails. Native source
 changes affect update currency; generated files under `native/target/` do not.
 

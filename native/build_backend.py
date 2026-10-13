@@ -19,11 +19,9 @@ import subprocess
 import sys
 import sysconfig
 import tarfile
-import time
 import urllib.request
-from contextlib import chdir, contextmanager
+from contextlib import ExitStack, chdir, contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import maturin
 from maturin import get_requires_for_build_wheel as get_requires_for_build_wheel
@@ -42,39 +40,45 @@ OPENSSL = 'openssl/3.5.8#19f279813c32a9d544795e4a7853cf09'
 
 
 def _run(command, *, cwd=None, capture=False):
+    command = [_executable(command[0]), *command[1:]]
     return subprocess.run(command, cwd=cwd or ROOT, check=True, text=True,
                           stdout=subprocess.PIPE if capture else None).stdout
+
+
+def _executable(name):
+    """Resolve tools through explicit absolute PATH entries, never implicit cwd."""
+    if Path(name).is_absolute():
+        return str(name)
+    for directory in os.get_exec_path():
+        if Path(directory).is_absolute():
+            found = shutil.which(str(Path(directory) / name))
+            if found is not None:
+                return found
+    raise RuntimeError(f'required native build tool is unavailable: {name}')
 
 
 def _source(root, label, declaration):
     url, digest = declaration
     archive = root / f'{label}-{digest[:16]}.tar.gz'
-    if not archive.exists():
-        partial = archive.with_suffix('.download')
-        with urllib.request.urlopen(url, timeout=120) as response, partial.open('wb') as output:
-            shutil.copyfileobj(response, output)
-        with partial.open('rb') as handle:
-            if hashlib.file_digest(handle, 'sha256').hexdigest() != digest:
-                raise RuntimeError(f'{label} download checksum differs from its declared source')
-        partial.replace(archive)
-    with archive.open('rb') as handle:
-        if hashlib.file_digest(handle, 'sha256').hexdigest() != digest:
-            raise RuntimeError(f'{label} cached source checksum differs from its declaration')
     destination = root / f'{label}-{digest[:16]}'
-    if not destination.exists():
-        # A cancelled extraction must never become a reusable source tree.
-        with TemporaryDirectory(prefix=f'{label}-extract-', dir=root) as temporary:
-            with tarfile.open(archive) as source:
-                source.extractall(temporary, filter='data')
-            for attempt in range(7):
-                try:
-                    Path(temporary).rename(destination)
-                    break
-                except PermissionError:
-                    if attempt == 6:
-                        raise
-                    # Windows scanners can briefly retain the extracted directory.
-                    time.sleep(0.1 * 2**attempt)
+    # Only this invocation's bytes may become executable inputs. Hash and
+    # extract through the same private descriptor; old extracted trees and
+    # generated C files carry no source authority.
+    with archive.open('x+b') as handle:
+        with urllib.request.urlopen(url, timeout=120) as response:
+            remaining = 128 * 1024 * 1024
+            while block := response.read(min(64 * 1024, remaining + 1)):
+                remaining -= len(block)
+                if remaining < 0:
+                    raise RuntimeError(f'{label} source archive exceeds its download budget')
+                handle.write(block)
+        handle.seek(0)
+        if hashlib.file_digest(handle, 'sha256').hexdigest() != digest:
+            raise RuntimeError(f'{label} download checksum differs from its declared source')
+        destination.mkdir()
+        handle.seek(0)
+        with tarfile.open(fileobj=handle) as source:
+            source.extractall(destination, filter='data')
     children = list(destination.iterdir())
     if len(children) != 1 or not children[0].is_dir():
         raise RuntimeError(f'{label} source has an unexpected archive root')
@@ -109,7 +113,10 @@ def _compiler_environment():
 
 def _rust_environment():
     """Activate the PEP 517 toolchain for our own Cargo calls as well."""
-    cargo = shutil.which('cargo')
+    try:
+        cargo = _executable('cargo')
+    except RuntimeError:
+        cargo = None
     if cargo is None:
         if os.environ.get('MATURIN_NO_INSTALL_RUST'):
             raise RuntimeError('Rust is unavailable and MATURIN_NO_INSTALL_RUST disables its build-cache setup.')
@@ -119,7 +126,7 @@ def _rust_environment():
         from puccinialin import setup_rust
 
         os.environ.update(setup_rust())
-        cargo = shutil.which('cargo')
+        cargo = _executable('cargo')
     if cargo is None:
         raise RuntimeError('Rust build-cache setup did not provide Cargo.')
     # Resolve the pinned toolchain now, so an unusable installation fails before
@@ -158,13 +165,12 @@ def _crypto(root):
 
 def _amalgamation(root, source):
     output = root / 'amalgamation'
-    output.mkdir(exist_ok=True)
-    if not (output / 'sqlite3.c').exists():
-        if sys.platform == 'win32':
-            _run(['nmake', '/nologo', '/f', str(source / 'Makefile.msc'), f'TOP={source}', 'sqlite3.c'], cwd=output)
-        else:
-            _run(['sh', str(source / 'configure'), '--disable-tcl'], cwd=output)
-            _run(['make', '-j2', 'sqlite3.c'], cwd=output)
+    output.mkdir()
+    if sys.platform == 'win32':
+        _run(['nmake', '/nologo', '/f', str(source / 'Makefile.msc'), f'TOP={source}', 'sqlite3.c'], cwd=output)
+    else:
+        _run(['sh', str(source / 'configure'), '--disable-tcl'], cwd=output)
+        _run(['make', '-j2', 'sqlite3.c'], cwd=output)
     return output
 
 
@@ -180,7 +186,7 @@ def _driver(root, wrapper, amalgamation, crypto, package):
         text += b'\n# Imports relocated by Daecore; upstream behavior is unchanged.\n'
         (destination / name).write_bytes(text)
     sources = root / 'driver'
-    (sources / 'src').mkdir(parents=True, exist_ok=True)
+    (sources / 'src').mkdir(parents=True)
     (sources / 'vendor').mkdir(exist_ok=True)
     for path in (wrapper / 'src').iterdir():
         if path.suffix in ('.c', '.h'):
@@ -322,7 +328,7 @@ def _prune_builds(cache):
     for root in entries:
         if root.name.startswith(_TOMBSTONE) and _real_directory(root):
             _remove(root)  # proven idle when it was renamed; an earlier removal stopped partway
-        elif (match := re.fullmatch(r'(.+)-[0-9a-f]{16}', root.name)) and (stamp := _completed_at(root)) is not None:
+        elif (match := re.fullmatch(r'(.+?)-[0-9a-f]{16}(?:-[0-9a-f]{16})?', root.name)) and (stamp := _completed_at(root)) is not None:
             completed.setdefault(match.group(1), []).append((stamp, root.name, root))
     for builds in completed.values():
         for stamp, _name, root in sorted(builds, reverse=True)[_RETAIN_BUILDS:]:
@@ -357,6 +363,61 @@ def _remove(tombstone):
 
 
 @contextmanager
+def _private_build_directory(root):
+    """Create a fresh private build and retain its physical Windows namespace."""
+    with ExitStack() as held:
+        if sys.platform != 'win32':
+            for parent in (root.parent, *root.parent.parents):
+                info = parent.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in {0, os.getuid()}
+                        or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+                    raise RuntimeError(f'native build parent is not trusted: {parent}')
+            root.mkdir(mode=0o700)
+        else:
+            import win32api
+            import win32con
+            import win32file
+            import win32security
+
+            token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+            try:
+                user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+            finally:
+                token.Close()
+            acl = win32security.ACL()
+            for sid in (user, win32security.ConvertStringSidToSid('S-1-5-18'),
+                        win32security.ConvertStringSidToSid('S-1-5-32-544')):
+                acl.AddAccessAllowedAceEx(win32security.ACL_REVISION, 3, 0x1F01FF, sid)
+            descriptor = win32security.SECURITY_DESCRIPTOR()
+            descriptor.SetSecurityDescriptorOwner(user, False)
+            descriptor.SetSecurityDescriptorDacl(True, acl, False)
+            descriptor.SetSecurityDescriptorControl(0x1000, 0x1000)
+            attributes = win32security.SECURITY_ATTRIBUTES()
+            attributes.SECURITY_DESCRIPTOR = descriptor
+            for directory in (*reversed(root.parents), root):
+                if directory == root:
+                    win32file.CreateDirectory(str(root), attributes)
+                access = 1 | (win32con.READ_CONTROL if directory == root else 0)
+                handle = win32file.CreateFile(str(directory), access, 3, None, 3, 0x02200000, None)
+                held.callback(handle.Close)
+                if win32file.GetFileInformationByHandle(handle)[0] & 0x400:
+                    raise RuntimeError(f'native build directory is an alias: {directory}')
+                if directory == root:
+                    actual = win32security.GetSecurityInfo(
+                        handle, win32security.SE_FILE_OBJECT,
+                        win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION,
+                    )
+                    actual_acl = actual.GetSecurityDescriptorDacl()
+                    if (actual.GetSecurityDescriptorOwner() != user
+                            or not actual.GetSecurityDescriptorControl()[0] & 0x1000
+                            or actual_acl is None
+                            or [actual_acl.GetAce(i) for i in range(actual_acl.GetAceCount())]
+                            != [acl.GetAce(i) for i in range(acl.GetAceCount())]):
+                        raise RuntimeError(f'native build directory is not private: {directory}')
+        yield
+
+
+@contextmanager
 def _build_stage(root):
     root.parent.mkdir(parents=True, exist_ok=True)
     with _build_lock(root) as acquired:
@@ -364,13 +425,8 @@ def _build_stage(root):
             raise RuntimeError(f'A native build is already using {root}.')
         if root.is_symlink() or root.is_junction() or root.resolve().parent != root.parent.resolve():
             raise RuntimeError(f'Native build staging must be a direct directory: {root}')
-        # Do not adopt an old/unproven directory into automatic cleanup, even
-        # after a retry: work from an interrupted attempt could still be alive.
-        managed = not root.exists() or _completed_at(root) is not None
-        root.mkdir(exist_ok=True)
-        (root / _COMPLETED).unlink(missing_ok=True)
-        yield
-        if managed:
+        with _private_build_directory(root):
+            yield
             try:
                 (root / _COMPLETED).touch()
             except OSError as exc:
@@ -390,8 +446,8 @@ def _prepare():
     for name, body in inputs:
         digest.update(name.encode() + b'\0' + hashlib.sha256(body).digest())
     identity = digest.hexdigest()[:16]
-    root = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve() / 'storage-build'
-    root = root / f'{sys.implementation.cache_tag}-{platform.machine()}-{identity}'
+    root = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).absolute() / 'storage-build'
+    root = root / f'{sys.implementation.cache_tag}-{platform.machine()}-{identity}-{os.urandom(8).hex()}'
     with _build_stage(root):
         stage = root / 'package'
         stage.mkdir(exist_ok=True)
