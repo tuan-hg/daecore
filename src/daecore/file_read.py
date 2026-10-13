@@ -191,8 +191,14 @@ def read_bounded_regular(path: Path | str, *, max_bytes: int, root: Path | None 
 def copy_bounded_regular(source: Path | str, target: Path | str, *, max_bytes: int,
                          root: Path | None = None) -> str:
     """Copy into an exclusively created private file and hash the copied bytes."""
-    with open_checked_regular(source, max_bytes=max_bytes, root=root) as fd:
-        output = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+    from daecore.private_files import control_directory, open_private
+
+    target = lexical_path(target)
+    with control_directory(target.parent, trusted=True) as parent, open_checked_regular(
+        source, max_bytes=max_bytes, root=root,
+    ) as fd:
+        output = (open_private(target) if os.name == 'nt' else
+                  os.open(target.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent))
         with os.fdopen(output, 'wb') as stream:
             digest = hashlib.sha256()
             for chunk in _bounded_chunks(fd, max_bytes):

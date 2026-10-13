@@ -100,3 +100,46 @@ def test_fifo_swapped_at_open_does_not_wait_for_a_writer(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, 'lstat', replace)
     with pytest.raises(OSError, match='regular file'):
         file_read.read_bounded_regular(path, max_bytes=64)
+
+
+def test_copy_refuses_redirected_output_parent_before_writing(tmp_path):
+    from tests.core.test_rooted_file_read import _alias
+
+    source, outside, alias = tmp_path / 'source', tmp_path / 'outside', tmp_path / 'alias'
+    source.write_bytes(b'approved source bytes')
+    outside.mkdir()
+    _alias(alias, outside)
+    with pytest.raises(OSError):
+        file_read.copy_bounded_regular(source, alias / 'output', max_bytes=64)
+    assert list(outside.iterdir()) == []
+
+
+def test_copy_keeps_its_output_directory_until_finished(tmp_path, monkeypatch):
+    import hashlib
+    from tests.core.test_rooted_file_read import _alias
+
+    source = tmp_path / 'source'
+    content = b'copied bytes'
+    source.write_bytes(content)
+    selected, moved, outside = tmp_path / 'selected', tmp_path / 'moved', tmp_path / 'outside'
+    selected.mkdir()
+    outside.mkdir()
+    read = os.read
+    changed = []
+
+    def swap(fd, size):
+        if not changed:
+            changed.append(True)
+            if os.name == 'nt':
+                with pytest.raises(OSError):
+                    selected.rename(moved)
+            else:
+                selected.rename(moved)
+                _alias(selected, outside)
+        return read(fd, size)
+
+    monkeypatch.setattr(os, 'read', swap)
+    assert file_read.copy_bounded_regular(source, selected / 'output', max_bytes=64) == hashlib.sha256(content).hexdigest()
+    assert changed
+    assert ((selected if os.name == 'nt' else moved) / 'output').read_bytes() == content
+    assert list(outside.iterdir()) == []

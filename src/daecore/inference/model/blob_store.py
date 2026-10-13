@@ -7,6 +7,7 @@ verification receipts are retained only for collection of legacy residue.
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import threading
 import uuid
@@ -18,6 +19,7 @@ from daecore.file_read import copy_bounded_regular
 from daecore.inference.model._file_identity import FileStamp, file_stamp
 from daecore.inference.model._locking import retry_exclusive
 from daecore.paths import models_home
+from daecore.private_files import control_directory
 from daecore.work import replace_file
 
 _BLOB_LOCK_TIMEOUT = 60.0
@@ -99,21 +101,23 @@ def _copy_verified(source: Path, target: Path, digest: str, size: int) -> bool:
     before = file_stamp(source)
     if before is None or before[2] != size:
         return False
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.link-{uuid.uuid4().hex}")
+    target = target.absolute()
     try:
-        if copy_bounded_regular(source, temporary, max_bytes=size) != digest:
-            return False
-        copied = file_stamp(temporary)
-        if copied is None or copied[2] != size:
-            return False
-        replace_file(temporary, target)
-        return file_stamp(target) == copied
+        with control_directory(target.parent, create=True, trusted=True) as parent:
+            temporary = target.with_name(f".{target.name}.link-{uuid.uuid4().hex}")
+            try:
+                if copy_bounded_regular(source, temporary, max_bytes=size) != digest:
+                    return False
+                copied = file_stamp(temporary)
+                if copied is None or copied[2] != size:
+                    return False
+                replace_file(temporary, target)
+                return file_stamp(target) == copied
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(temporary if os.name == 'nt' else temporary.name, dir_fd=parent)
     except OSError:
         return False
-    finally:
-        with contextlib.suppress(OSError):
-            temporary.unlink()
 
 
 def remember_verified_artifact(path: Path, sha256: str, size: int, verified_stamp: FileStamp) -> bool:

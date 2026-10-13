@@ -121,3 +121,29 @@ def test_collection_acquires_one_lock_per_blob_stripe(
     assert report.deleted_blobs == 2
     assert not blob_path(first).exists()
     assert not blob_path(second).exists()
+
+
+def test_cache_publication_refuses_redirected_parent_before_copy(models_home, tmp_path, monkeypatch):
+    from tests.core.test_rooted_file_read import _alias
+
+    content = b'verified model bytes'
+    source = tmp_path / 'source'
+    source.write_bytes(content)
+    digest = hashlib.sha256(content).hexdigest()
+    target = blob_path(digest)
+    target.parent.parent.mkdir(parents=True)
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    _alias(target.parent, outside)
+    copied = []
+    original = blob_store.copy_bounded_regular
+
+    def observe(*args, **kwargs):
+        result = original(*args, **kwargs)
+        copied.extend(path.read_bytes() for path in outside.iterdir())
+        return result
+
+    monkeypatch.setattr(blob_store, 'copy_bounded_regular', observe)
+    assert not blob_store.remember_verified_artifact(source, digest, len(content), file_stamp(source))
+    assert copied == [], 'publication wrote bytes outside the cache before refusing the directory'
+    assert list(outside.iterdir()) == []
