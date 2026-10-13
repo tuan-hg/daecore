@@ -145,6 +145,27 @@ def test_disk_preflight_waits_for_source_approval(homes, monkeypatch):
     assert outcome.refusal_code == sent['refusal_code'] == 'insufficient_space'
 
 
+def test_the_full_erasure_proof_repeats_only_after_the_ledger_changes(monkeypatch):
+    from daecore.transfer import snapshot as module
+
+    stamps = iter([1, 1, 1, 2, 2, 3])
+    monkeypatch.setattr('daecore.memory.forget.erasure_ledger_stamp', lambda _config: next(stamps))
+    proofs = []
+
+    def prove(*_args, **_kwargs):
+        proofs.append(len(proofs))
+        if len(proofs) == 3:
+            raise TransferRefusal('source_erasure_pending', 'erasure advanced')
+
+    monkeypatch.setattr(module, 'refuse_erasure_after_snapshot', prove)
+    check = module.erasure_guard(object(), object(), master_key=b'k' * 32)
+    for _ in range(5):
+        check()
+    assert len(proofs) == 2  # one store proof per ledger state, not one per chunk
+    with pytest.raises(TransferRefusal):
+        check()
+
+
 def test_erasure_after_an_ack_stops_the_next_send_window(homes, monkeypatch):
     from daecore.transfer import receiver
 

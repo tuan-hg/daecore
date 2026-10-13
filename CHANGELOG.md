@@ -11,6 +11,10 @@ Notable changes to Daecore are recorded here. The format follows
   short never leaves a partial file that a retry rejects as a conflict, and no
   existing file is removed to make room.
 
+- **Fixed: memory transfers stay fast on large stores (2026-10-13).** The
+  sender repeats its full erasure proof only after the erasure ledger changes,
+  instead of reopening and checking the whole store before every chunk.
+
 - **Changed: simpler CLI commands (2026-10-11).** Use `add` and `remove`
   for workspaces, `memory backup`, `memory send` and `memory receive` for
   memory custody, and `memory revert` for corrections. These replace `absorb`,

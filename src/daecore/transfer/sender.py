@@ -32,6 +32,7 @@ from daecore.transfer.receipt import identity_sha256, parse_wire_receipt
 from daecore.transfer.request import certificate_pem, read_receive_file
 from daecore.transfer.snapshot import (
     capture_source_snapshot,
+    erasure_guard,
     expected_publication_after_withholding,
     refuse_erasure_after_snapshot,
 )
@@ -264,15 +265,12 @@ def _send_snapshot(
         resume_from = accept.get('next_chunk')
         if type(resume_from) is not int or not 0 <= resume_from <= manifest.chunk_count:
             raise TransferRefusal('frame_invalid', 'accept frame is invalid')
-        refuse_erasure_after_snapshot(
-            config,
-            snapshot,
-            master_key=master_key,
-        )
+        erasure_unchanged = erasure_guard(config, snapshot, master_key=master_key)
+        erasure_unchanged()
         tls.settimeout(FRAME_TIMEOUT_SECONDS)
         first_frame = time.perf_counter()
         _stream_chunks(tls, request, manifest, snapshot, resume_from, report,
-                       before_send=lambda: refuse_erasure_after_snapshot(config, snapshot, master_key=master_key))
+                       before_send=erasure_unchanged)
         timings['stream'] = _elapsed(first_frame)
         refuse_erasure_after_snapshot(
             config,

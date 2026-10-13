@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -596,6 +596,29 @@ def _require_source_staging_space(config: Any, parent: Path) -> None:
         )
 
 
+def erasure_guard(config: Any, snapshot: SourceSnapshot, *, master_key: bytes) -> Callable[[], None]:
+    """Prove erasure has not advanced, repeating the full proof only after the ledger changes.
+
+    Every scheduled request and every completed erasure rewrites the erasure
+    ledger, so an unchanged ledger cannot have advanced. The full proof opens
+    and integrity-checks the whole source store, which per chunk made a
+    transfer's cost grow with chunk count times store size.
+    """
+    from daecore.memory.forget import erasure_ledger_stamp
+
+    proven = None
+
+    def check() -> None:
+        nonlocal proven
+        stamp = erasure_ledger_stamp(config)
+        if stamp == proven:
+            return
+        refuse_erasure_after_snapshot(config, snapshot, master_key=master_key)
+        proven = stamp
+
+    return check
+
+
 def refuse_erasure_after_snapshot(
     config: Any,
     snapshot: SourceSnapshot,
@@ -930,6 +953,7 @@ __all__ = [
     'SenderStaging',
     'SourceSnapshot',
     'capture_source_snapshot',
+    'erasure_guard',
     'expected_publication_after_withholding',
     'refuse_erasure_after_snapshot',
 ]
