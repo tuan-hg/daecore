@@ -42,7 +42,7 @@ def test_deep_receive_file_is_refused_before_approval_or_source_reads(tmp_path, 
     path = tmp_path / 'receive.json'
     payload = b'[' * 5000 + b']' * 5000
     path.write_bytes(payload)
-    monkeypatch.setattr(sender, '_send_approved', lambda *_a, **_k: pytest.fail('invalid request reached source access'))
+    monkeypatch.setattr(sender, 'capture_source_snapshot', lambda *_a, **_k: pytest.fail('invalid request reached source access'))
     outcome = sender.send_continuity(
         None, receive_file=path,
         approve_recipient=lambda *_: pytest.fail('invalid request reached approval'),

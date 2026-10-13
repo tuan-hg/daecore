@@ -97,6 +97,23 @@ def interrupted_move(tmp_path: Path):
 
 
 class HomeRelocationRecoveryTests:
+    @pytest.mark.skipif(os.name == 'nt', reason='POSIX runtime executable permissions')
+    def test_rollback_restores_private_executables(self, interrupted_move, relocate_authority):
+        import stat
+
+        config, source, backup, _target = interrupted_move
+        runtime = backup / 'runtime/bin'
+        runtime.mkdir(parents=True)
+        for name, mode in [('python', 0o700), ('settings', 0o600)]:
+            (runtime / name).write_bytes(b'runtime payload')
+            (runtime / name).chmod(mode)
+        plan = ADAPTER.inspect(config, _request())
+        ADAPTER.apply(config, plan, operation_context=current_operation_context())
+        for name, mode in [('python', 0o700), ('settings', 0o600)]:
+            path = source / 'runtime/bin' / name
+            assert stat.S_IMODE(path.stat().st_mode) == mode
+            assert path.read_bytes() == b'runtime payload'
+
     def test_rollback_refuses_a_subdirectory_redirected_after_inspection(
         self, interrupted_move, relocate_authority, tmp_path, monkeypatch,
     ):

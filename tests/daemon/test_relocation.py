@@ -358,12 +358,10 @@ def test_cross_filesystem_relocation_keeps_the_sealed_copy_path(
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX runtime executable permissions')
-def test_cross_filesystem_move_and_rollback_keep_private_executables(tmp_path, monkeypatch):
+def test_cross_filesystem_move_and_backup_keep_private_executables(tmp_path, monkeypatch):
     import stat
 
     from daecore.daemon import relocation
-    from daecore.daemon.relocation_recovery import _restore_backup_if_absent
-    from daecore.private_files import create_private_directory
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     runtime = source / 'runtime/bin'
@@ -374,10 +372,7 @@ def test_cross_filesystem_move_and_rollback_keep_private_executables(tmp_path, m
     monkeypatch.setattr(relocation, '_same_filesystem', lambda *_args: False)
     result = relocation.move_home_payload(relocation.plan_relocate_home(source, target))
     assert result.moved and result.backup is not None
-    restored = tmp_path / 'restored'
-    create_private_directory(restored)
-    _restore_backup_if_absent(result.backup, restored)
-    for root in (target, result.backup, restored):
+    for root in (target, result.backup):
         for name, mode in [('python', 0o700), ('settings', 0o600)]:
             path = root / 'runtime/bin' / name
             assert stat.S_IMODE(path.stat().st_mode) == mode

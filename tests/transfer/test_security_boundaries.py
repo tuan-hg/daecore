@@ -16,51 +16,79 @@ def test_malformed_member_kind_is_a_payload_refusal(kind):
     assert caught.value.code == 'payload_invalid'
 
 
-@pytest.mark.parametrize('opening', ['empty', 'json', 'version', 'type', 'request-id', 'valid'])
-def test_refusal_only_names_the_request_after_this_connection_proves_it(tmp_path, opening):
+def test_refusal_only_names_the_request_after_this_connection_proves_it(homes):
     import socket
-    import time
-    from datetime import UTC, datetime, timedelta
-    from types import SimpleNamespace
+    import threading
 
-    from daecore.transfer import receiver
+    from daecore.transfer.request import certificate_pem
 
-    rid = 'a' * 64
-    request = SimpleNamespace(request_id=rid, recipient_fingerprint='b' * 64,
-                              expires_at=datetime.now(UTC) + timedelta(minutes=1))
-    session = receiver._Session(
-        config=None, home=tmp_path, master_key=b'', transfer_key=b'',
-        receive_file=tmp_path / 'receive.json', report=lambda *_: None,
-        approve_transfer=lambda *_: pytest.fail('invalid offer reached approval'),
-        started=time.perf_counter(), request=request,
-        state=SimpleNamespace(next_chunk_index=lambda: 0),
-    )
-    # A preceding connection must not grant a new peer permission to learn it.
-    session.hello_verified = True
-    hello = dict(v=TRANSFER_WIRE_VERSION, type='hello', request_id=rid,
-                 session_tag='c' * 64, recipient_fingerprint=request.recipient_fingerprint)
-    if opening == 'version':
-        hello['v'] = -1
-    elif opening == 'type':
-        hello['type'] = 'unknown'
-    elif opening == 'request-id':
-        hello['request_id'] = 'd' * 64
-    body = b'' if opening == 'empty' else b'{' if opening == 'json' else json.dumps(hello).encode()
-    packet = struct.pack('>I', len(body)) + body
-    if opening == 'valid':
-        packet += struct.pack('>I', 0)  # A proven peer then sends a malformed manifest.
-    server, peer = socket.socketpair()
-    with server, peer:
-        peer.settimeout(2)
-        peer.sendall(packet)
-        # TLS proves the server, not this peer's knowledge of the invitation.
-        context = SimpleNamespace(wrap_socket=lambda conn, **_kwargs: conn)
-        assert receiver._serve_connection(session, server, context) is None
-        if opening == 'valid':
-            wire.read_frame(peer, request_id=rid, allowed=frozenset({'welcome'}))
-        reply = wire.read_frame(peer, request_id=rid if opening == 'valid' else '0' * 64,
-                                allowed=frozenset({'refuse'}))
-    assert reply['code'] in {'frame_oversized', 'frame_invalid', 'protocol_version_unsupported', 'request_mismatch'}
+    homes.seed_source(imported=False)
+    homes.prepare_destination()
+    failures, observed, threads = [], [], []
+    sender = {}
+
+    def exercise(request):
+        try:
+            # Prove one connection first, then ensure later peers gain nothing.
+            for opening in ('valid', 'empty', 'json', 'version', 'type', 'request-id'):
+                rid = request.request_id
+                hello = dict(v=TRANSFER_WIRE_VERSION, type='hello', request_id=rid,
+                             session_tag='c' * 64, recipient_fingerprint=request.recipient_fingerprint)
+                if opening == 'version':
+                    hello['v'] = -1
+                elif opening == 'type':
+                    hello['type'] = 'unknown'
+                elif opening == 'request-id':
+                    hello['request_id'] = 'd' * 64
+                body = b'' if opening == 'empty' else b'{' if opening == 'json' else json.dumps(hello).encode()
+                packet = struct.pack('>I', len(body)) + body
+                if opening == 'valid':
+                    packet += struct.pack('>I', 0)  # Malformed manifest after a valid hello.
+                context = wire.client_context(certificate_pem(request.certificate_der))
+                with socket.create_connection((request.endpoint.host, request.endpoint.port), timeout=5) as raw:
+                    with context.wrap_socket(raw, server_hostname=None) as tls:
+                        tls.sendall(packet)
+                        if opening == 'valid':
+                            wire.read_frame(tls, request_id=rid, allowed=frozenset({'welcome'}))
+                        reply = wire.read_frame(tls, request_id=rid if opening == 'valid' else '0' * 64,
+                                                allowed=frozenset({'refuse'}))
+                        observed.append((opening, reply['code']))
+            sender['process'] = homes.start_sender(homes.receive_file)
+        except BaseException as exc:
+            failures.append(exc)
+
+    def launch(request, _path, _resumed):
+        thread = threading.Thread(target=exercise, args=(request,), daemon=True)
+        threads.append(thread)
+        thread.start()
+
+    def check_peer():
+        if failures:
+            raise failures[0]
+        process = sender.get('process')
+        if process is not None and process.poll() not in {None, 0}:
+            raise AssertionError(homes.finish_sender(process))
+
+    def approve_peer(_presentation):
+        assert len(observed) == 6, 'an invalid offer reached approval'
+
+    try:
+        outcome, _ = homes.receive(start_sender=False, on_ready=launch, on_wait=check_peer,
+                                   on_approval=approve_peer)
+        threads[0].join(timeout=10)
+        assert not threads[0].is_alive() and not failures
+        assert outcome.ok and homes.finish_sender(sender['process'])['ok']
+    finally:
+        for thread in threads:
+            thread.join(timeout=10)
+        process = sender.get('process')
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.communicate(timeout=10)
+        assert all(not thread.is_alive() for thread in threads)
+    assert observed == [('valid', 'frame_oversized'), ('empty', 'frame_oversized'),
+                        ('json', 'frame_invalid'), ('version', 'protocol_version_unsupported'),
+                        ('type', 'frame_invalid'), ('request-id', 'request_mismatch')]
 
 
 class FragmentedSocket:
