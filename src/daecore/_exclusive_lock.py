@@ -152,9 +152,10 @@ def acquire_exclusive(
     ``lock`` replaces the platform lock with a caller's kernel that takes a descriptor and returns
     whether it won; the record and the release stay the same.
     """
-    from daecore.private_files import control_descriptor
+    from daecore.private_files import control_descriptor, control_directory
 
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with control_directory(lock_path.parent, create=True):
+        pass
     custody = contextlib.ExitStack()
     descriptor = custody.enter_context(control_descriptor(lock_path, create=True, writable=True))
     try:

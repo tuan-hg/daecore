@@ -11,6 +11,7 @@ import pytest
 
 from daecore.status.snapshot import build_status_snapshot
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from tests._helpers.access import grant_others_write
 
 
 def _tree_digest(root: Path) -> tuple[tuple[str, str], ...]:
@@ -323,6 +324,90 @@ def test_status_dispatch_creates_no_product_state(
     output = capsys.readouterr().out
     assert "daemon_events.jsonl" not in output
     assert json.loads(output)['degradation'][0] == 'not_set_up'
+
+
+def test_an_unsafe_home_is_explained_without_raw_logging_notes(tmp_path, monkeypatch, capsys) -> None:
+    """Control writes refuse a home other accounts can change; both commands say so plainly."""
+    import daecore.cli.dispatch as cli_dispatch
+    from daecore.config import packaged_authority_template_bytes
+
+    home = _isolate_dispatch_control(tmp_path, monkeypatch)
+    _bound_owners(monkeypatch)
+    home.mkdir()
+    (home / 'daecore.toml').write_bytes(packaged_authority_template_bytes())
+    grant_others_write(home)
+
+    monkeypatch.setattr(sys, "argv", ["daecore", "status", "--json"])
+    assert cli_dispatch._dispatch() == 0
+    assert 'home_unsafe' in json.loads(capsys.readouterr().out)['degradation']
+
+    monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--json"])
+    assert cli_dispatch._dispatch() == 1
+    captured = capsys.readouterr()
+    checks = [check for area in json.loads(captured.out)['areas'] for check in area['checks']]
+    assert 'home_unsafe' in {check['reason_code'] for check in checks}
+    assert 'event_log' not in captured.err
+
+
+@pytest.mark.parametrize('initiator', ['cli', 'scheduler'])
+def test_a_refusal_trace_keeps_raw_logging_notes_out_of_command_output(tmp_path, monkeypatch, capsys, initiator) -> None:
+    """A refused command reports the refusal itself; only a daemon-side trace leaves a logging note."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.errors import OperationRefusal
+    from daecore.operations.trace import emit_operation_refusal
+
+    home = _isolate_dispatch_control(tmp_path, monkeypatch)
+    home.mkdir()
+    grant_others_write(home)
+    refusal = OperationRefusal(
+        code='maintenance_active', requested_operation='daecore.cli.doctor', blocked_by=None, posture='read',
+        retryable=True, retry_after_class=None, recovery_action=None, correlation_id=None, reason='test refusal',
+    )
+
+    emit_operation_refusal(refusal, initiator=Initiator(initiator))
+    assert ('event_log' in capsys.readouterr().err) is (initiator != 'cli')
+
+
+@pytest.mark.parametrize('command', ['daecore.cli.remember', 'daecore.cli.serve'])
+def test_internal_work_a_command_starts_keeps_raw_logging_notes_out_of_its_output(
+    tmp_path, monkeypatch, capsys, command,
+) -> None:
+    """A command reports its own state, internal work included; the daemon's notes reach its log."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    home = _isolate_dispatch_control(tmp_path, monkeypatch)
+    home.mkdir()
+    grant_others_write(home)
+
+    with operation_scope(command, initiator=Initiator.CLI):
+        with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
+            pass
+    assert ('event_log' in capsys.readouterr().err) is (command == 'daecore.cli.serve')
+
+
+def test_a_home_the_custody_walk_cannot_open_is_reported_unsafe(tmp_path, monkeypatch, capsys) -> None:
+    """Another owner's private home or a denied listing refuses every control write; status says so."""
+    import daecore.cli.dispatch as cli_dispatch
+    from daecore import private_files
+    from daecore.config import packaged_authority_template_bytes
+
+    home = _isolate_dispatch_control(tmp_path, monkeypatch)
+    _bound_owners(monkeypatch)
+    home.mkdir()
+    (home / 'daecore.toml').write_bytes(packaged_authority_template_bytes())
+    walk = private_files.control_directory
+
+    def unopenable(path, **kwargs):
+        if Path(path) == home:
+            raise PermissionError(13, 'Permission denied', str(path))
+        return walk(path, **kwargs)
+
+    monkeypatch.setattr(private_files, 'control_directory', unopenable)
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'status', '--json'])
+    cli_dispatch._dispatch()
+    assert 'home_unsafe' in json.loads(capsys.readouterr().out)['degradation']
 
 
 def test_status_and_doctor_name_setup_before_anything_is_set_up(tmp_path, monkeypatch, capsys) -> None:

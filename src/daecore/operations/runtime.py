@@ -19,7 +19,7 @@ from daecore.operations.context import (
 )
 from daecore.operations.contract import Authority, Effect, Initiator, Posture
 from daecore.operations.errors import OperationAuthorityError
-from daecore.operations.trace import emit_operation_event
+from daecore.operations.trace import command_reports, emit_operation_event
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,8 @@ def _activate_scope(
         _active_operations[context.correlation_id] = active
     try:
         try:
-            with activate_operation_context(context), read_posture.observation_read(context.read_only):
+            with (activate_operation_context(context), read_posture.observation_read(context.read_only),
+                  command_reports(context)):
                 if trace_routine_lifecycle:
                     emit_operation_event("operation.started", context)
                 yield context

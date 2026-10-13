@@ -238,8 +238,8 @@ def _write_crash_log(exc: BaseException) -> str | None:
         from daecore.observability.rotate import append_with_rotation
         from daecore.paths import home
 
+        # Appending creates a missing home through its control path, private from the start.
         path = home() / 'cli-crash.log'
-        path.parent.mkdir(parents=True, exist_ok=True)
         argv = list(sys.argv[1:])
         raw_command = argv[0] if argv else ''
         command = (

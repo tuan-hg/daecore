@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore.private_files import control_descriptor
+from daecore.private_files import control_descriptor, control_directory
 from daecore.relay_support.identity import pid_is_alive, read_lock_state
 
 
@@ -116,7 +116,8 @@ def acquire_held_lock(lock_path: Path, *, purpose: str | None = None) -> HeldFil
     written ``{"pid", "state": "active"}`` body is what a reader keys on via
     :func:`lock_is_fresh`.
     """
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with control_directory(lock_path.parent, create=True):
+        pass
     _lock, _unlock = _platform_lock_ops()
     custody = ExitStack()
     raw_fd = custody.enter_context(control_descriptor(lock_path, create=True, writable=True))

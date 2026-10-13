@@ -139,6 +139,12 @@ it never overrides a network, cloud-tagged, unknown, or indeterminate
 filesystem. Doctor keeps reporting the persistent
 `fs_virtualization_acknowledged` warning after an advisory override.
 
+The home holds models and managed runtimes as well as memory, so it can grow
+to several gigabytes. To keep it elsewhere, such as another local drive or,
+on a Windows roaming profile, `%LOCALAPPDATA%\daecore` (which does not roam
+at sign-in), run `daecore store relocate --to <local path>`. It moves the
+existing home and points `DAECORE_HOME` at the new location.
+
 </details>
 
 <details>

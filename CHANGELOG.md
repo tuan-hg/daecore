@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a new Daecore home is private, and an unsafe one is named
+  (2026-10-13).** Folders Daecore creates for its home, locks and logs are
+  owner-only wherever they would otherwise inherit write access for other
+  accounts. Status and Doctor report `home_unsafe` when other accounts can
+  change the home, it is reached through a link, or Daecore cannot open it,
+  and Doctor names the repair. Commands no longer print raw logging notes
+  about it.
+
 - **Fixed: status and Doctor before setup (2026-10-13).** Before this account
   is set up, both name the one prerequisite, `daecore setup`, instead of its
   symptoms, and status writes nothing.

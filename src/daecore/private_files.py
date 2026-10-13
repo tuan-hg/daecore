@@ -1,6 +1,8 @@
 """Create owned private files without a permissive Windows inheritance window."""
 from __future__ import annotations
 
+import errno
+import functools
 import os
 import stat
 from contextlib import ExitStack, contextmanager
@@ -9,16 +11,28 @@ from pathlib import Path
 _FILE_READ_ATTRIBUTES = 0x0080
 
 
-def _windows_descriptor(readers, *, directory=False):
-    import ntsecuritycon
+@functools.cache
+def _windows_user():
+    """The process token's user, which cannot change for this process."""
     import win32api
     import win32security
 
     token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
     try:
-        user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+        return win32security.GetTokenInformation(token, win32security.TokenUser)[0]
     finally:
         token.Close()
+
+
+class ControlCustodyError(OSError):
+    """A control path is linked, or other accounts can change it."""
+
+
+def _windows_descriptor(readers, *, directory=False):
+    import ntsecuritycon
+    import win32security
+
+    user = _windows_user()
     descriptor = win32security.SECURITY_DESCRIPTOR()
     descriptor.SetSecurityDescriptorOwner(user, False)
     dacl = win32security.ACL()
@@ -79,17 +93,21 @@ def create_private_directory(path: Path) -> None:
         if os.name != 'nt':
             os.mkdir(path.name, 0o700, dir_fd=parent)
         else:
-            import win32file
-            import win32security
+            _create_windows_private_directory(path)
 
-            attributes = win32security.SECURITY_ATTRIBUTES()
-            attributes.SECURITY_DESCRIPTOR = _windows_descriptor((), directory=True)
-            try:
-                win32file.CreateDirectory(str(path), attributes)
-            except Exception as exc:
-                if getattr(exc, 'winerror', None) in {80, 183}:
-                    raise FileExistsError(str(path)) from exc
-                raise OSError(f'could not create a private directory: {path}: {exc}') from exc
+
+def _create_windows_private_directory(path: Path) -> None:
+    import win32file
+    import win32security
+
+    attributes = win32security.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = _windows_descriptor((), directory=True)
+    try:
+        win32file.CreateDirectory(str(path), attributes)
+    except Exception as exc:
+        if getattr(exc, 'winerror', None) in {80, 183}:
+            raise FileExistsError(str(path)) from exc
+        raise OSError(f'could not create a private directory: {path}: {exc}') from exc
 
 
 @contextmanager
@@ -113,18 +131,24 @@ def control_directory(path: Path, *, create: bool = False, trusted: bool = False
                         ancestor = os.fstat(fd)
                         if (ancestor.st_uid not in {0, os.getuid()}
                                 or ancestor.st_mode & 0o022 and not ancestor.st_mode & stat.S_ISVTX):
-                            raise OSError(f'control directory has an untrusted ancestor: {path}')
+                            raise ControlCustodyError(f'control directory has an untrusted ancestor: {path}')
                     if create:
                         try:
                             os.mkdir(name, 0o700, dir_fd=fd)
                         except FileExistsError:
                             pass
-                    fd = os.open(name, flags, dir_fd=fd)
+                    try:
+                        fd = os.open(name, flags, dir_fd=fd)
+                    except OSError as exc:
+                        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                            # As on Windows, a linked component is a custody refusal.
+                            raise ControlCustodyError(f'control directory is linked or not a directory: {path}') from exc
+                        raise
                     held.callback(os.close, fd)
                 if trusted:
                     info = os.fstat(fd)
                     if info.st_uid != os.getuid() or info.st_mode & (0o077 if private else 0o022):
-                        raise OSError(f'control directory has untrusted write access: {path}')
+                        raise ControlCustodyError(f'control directory has untrusted write access: {path}')
                 yield fd
             else:
                 import ntsecuritycon
@@ -135,9 +159,17 @@ def control_directory(path: Path, *, create: bool = False, trusted: bool = False
                 for name in (None, *path.parts[1:]):
                     if name is not None:
                         current /= name
-                        if create:
+                        # Lock and log paths pass through here on every use, so
+                        # only a missing directory pays for the parent's ACL read.
+                        if create and not os.path.lexists(current):
+                            # POSIX creates 0o700. Here benign inherited grants
+                            # stay; a directory that would inherit write access
+                            # for others is created private, so it never has it.
                             try:
-                                current.mkdir()
+                                if _inherits_others_change(current.parent):
+                                    _create_windows_private_directory(current)
+                                else:
+                                    current.mkdir()
                             except FileExistsError:
                                 pass
                     # Attribute-only handles do not enforce sharing restrictions.
@@ -151,7 +183,7 @@ def control_directory(path: Path, *, create: bool = False, trusted: bool = False
                     held.callback(handle.Close)
                     info = win32file.GetFileInformationByHandle(handle)
                     if info[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT or not info[0] & win32con.FILE_ATTRIBUTE_DIRECTORY:
-                        raise OSError(f'control directory is linked or not a directory: {current}')
+                        raise ControlCustodyError(f'control directory is linked or not a directory: {current}')
                 if trusted:
                     _require_windows_control_custody(handle, path, directory=True, private=private)
                 yield None
@@ -164,6 +196,19 @@ def control_directory(path: Path, *, create: bool = False, trusted: bool = False
                     raise FileNotFoundError(str(path)) from exc
                 raise OSError(f'could not hold control directory: {path}: {exc}') from exc
         raise
+
+
+def control_writes_refused(path: Path) -> bool:
+    """True when control writes would refuse this directory, for whatever reason the walk fails.
+
+    A walk that cannot even open the path (another owner's 0700 home, a denied
+    listing) refuses every control write just as a link or a shared grant does.
+    """
+    try:
+        with control_directory(path, trusted=True):
+            return False
+    except OSError:
+        return True
 
 
 @contextmanager
@@ -192,7 +237,7 @@ def control_descriptor(path: Path, *, create: bool = False, writable: bool = Fal
                 raise OSError(f'control file is not a single regular file: {path}')
             if os.name != 'nt':
                 if info.st_uid != os.getuid() or info.st_mode & (0o077 if private else 0o022):
-                    raise OSError(f'control file has untrusted write access: {path}')
+                    raise ControlCustodyError(f'control file has untrusted write access: {path}')
             else:
                 import msvcrt
 
@@ -243,18 +288,19 @@ def _open_windows_control(path: Path, *, create: bool, writable: bool, append: b
     raise OSError(f'control file was replaced while it was being created: {path}')
 
 
-def _require_windows_control_custody(handle, path: Path, *, directory: bool = False, private: bool = False) -> None:
+def _custody_accounts() -> set[str]:
+    """Accounts whose control of a path is this user's own: the user, SYSTEM, Administrators, owner aliases."""
+    import win32security
+
+    return {win32security.ConvertSidToStringSid(_windows_user()), 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4'}
+
+
+def _grants_others_change(dacl, *, directory: bool, private: bool = False, inherited: bool = False) -> bool:
+    """Whether *dacl* lets other accounts change its path or, with ``inherited``, a new subdirectory."""
     import ntsecuritycon
     import win32security
 
-    desired = _windows_descriptor(())
-    allowed = {win32security.ConvertSidToStringSid(desired.GetSecurityDescriptorOwner()),
-               'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4'}
-    sd = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT,
-                                     win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION)
-    dacl = sd.GetSecurityDescriptorDacl()
-    if win32security.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner()) not in allowed or dacl is None:
-        raise OSError(f'control path has untrusted ownership: {path}')
+    allowed = _custody_accounts()
     dangerous = (ntsecuritycon.FILE_WRITE_DATA | ntsecuritycon.FILE_APPEND_DATA
                  | ntsecuritycon.WRITE_DAC | ntsecuritycon.WRITE_OWNER | ntsecuritycon.DELETE
                  | ntsecuritycon.GENERIC_WRITE | ntsecuritycon.GENERIC_ALL)
@@ -265,10 +311,42 @@ def _require_windows_control_custody(handle, path: Path, *, directory: bool = Fa
     for index in range(dacl.GetAceCount()):
         ace = dacl.GetAce(index)
         (kind, flags), mask, sid = ace[0], ace[1], ace[-1]
+        applies = (flags & ntsecuritycon.CONTAINER_INHERIT_ACE if inherited
+                   else not flags & ntsecuritycon.INHERIT_ONLY_ACE)
         # Object/callback grants cannot silently bypass the same write policy.
-        if (kind in {0, 5, 9, 11} and not flags & ntsecuritycon.INHERIT_ONLY_ACE
-                and mask & dangerous and win32security.ConvertSidToStringSid(sid) not in allowed):
-            raise OSError(f'control path has untrusted write access: {path}')
+        if (kind in {0, 5, 9, 11} and applies and mask & dangerous
+                and win32security.ConvertSidToStringSid(sid) not in allowed):
+            return True
+    return False
+
+
+def _inherits_others_change(parent: Path) -> bool:
+    """Whether a directory created in *parent* would inherit a grant letting other accounts change it.
+
+    Inheritance that cannot be read counts as such a grant.
+    """
+    import win32security
+
+    try:
+        dacl = win32security.GetNamedSecurityInfo(
+            str(parent), win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION,
+        ).GetSecurityDescriptorDacl()
+    except Exception:  # noqa: BLE001 - unknown inheritance creates the directory private
+        return True
+    return dacl is None or _grants_others_change(dacl, directory=True, inherited=True)
+
+
+def _require_windows_control_custody(handle, path: Path, *, directory: bool = False, private: bool = False) -> None:
+    import win32security
+
+    sd = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT,
+                                     win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION)
+    if win32security.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner()) not in _custody_accounts():
+        raise ControlCustodyError(f'control path has untrusted ownership: {path}')
+    dacl = sd.GetSecurityDescriptorDacl()
+    # A null DACL grants every account full access.
+    if dacl is None or _grants_others_change(dacl, directory=directory, private=private):
+        raise ControlCustodyError(f'control path has untrusted write access: {path}')
 
 
 def read_control_bytes(path: Path, *, max_bytes: int) -> bytes:
@@ -355,5 +433,5 @@ def restrict_owned_directory(path: Path) -> None:
         raise OSError(f'could not protect private work directory: {path}: {exc}') from exc
 
 
-__all__ = ['control_descriptor', 'control_directory', 'open_private', 'read_control_bytes',
-           'restrict_owned_directory']
+__all__ = ['ControlCustodyError', 'control_descriptor', 'control_directory', 'control_writes_refused',
+           'open_private', 'read_control_bytes', 'restrict_owned_directory']

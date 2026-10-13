@@ -700,6 +700,15 @@ class RuntimeConfigurationProvider:
     def observe(self, health: HealthContract) -> ProviderResult:
         if health.provider_id != self.provider_id:
             raise ValueError("runtime provider received the wrong health contract")
+        from daecore.private_files import control_writes_refused
+
+        # The same check every control write makes before writing here.
+        if self._home.is_dir() and control_writes_refused(self._home):
+            return self._result(
+                ObservationVerdict.FAIL,
+                "home_unsafe",
+                {"configuration_files": 0, "runtime_pointer": 0},
+            )
         config_path = self._home / "daecore.toml"
         try:
             stat = config_path.stat()

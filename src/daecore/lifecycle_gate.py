@@ -19,7 +19,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from daecore.private_files import control_descriptor
+from daecore.private_files import control_descriptor, control_directory
 from daecore.relay_support import protocol, startup
 
 _SCHEMA_VERSION = 1
@@ -352,7 +352,8 @@ def _try_acquire(
     mode: LifecycleMode,
     operation: str,
 ) -> LifecycleLease | None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    with control_directory(path.parent, create=True):
+        pass
     lock, unlock = _platform_lock_ops()
     custody = ExitStack()
     fd = custody.enter_context(control_descriptor(path, create=True, writable=True))

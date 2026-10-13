@@ -1,11 +1,35 @@
 """Content-free operation lifecycle telemetry."""
 from __future__ import annotations
 
+import contextvars
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 from daecore.operations.context import OperationContext
 from daecore.operations.contract import Initiator
 from daecore.operations.errors import OperationRefusal
+
+# A command reports its own state; a raw logging note would only interrupt its
+# output, including one from internal work the command starts. The daemon's own
+# command is the exception: its stderr is the daemon log.
+_COMMAND_REPORTS = contextvars.ContextVar('daecore_command_reports', default=False)
+
+
+@contextmanager
+def command_reports(context: OperationContext):
+    """Hold trace notes for the rest of this operation when it is a command's."""
+    token = _COMMAND_REPORTS.set(_COMMAND_REPORTS.get() or (
+        context.initiator is Initiator.CLI and context.descriptor.operation_type != 'daecore.cli.serve'))
+    try:
+        yield
+    finally:
+        _COMMAND_REPORTS.reset(token)
+
+
+def _held_notes(initiator: Initiator):
+    from daecore.relay_support.diagnostics import suppress_notes
+
+    return suppress_notes() if initiator is Initiator.CLI or _COMMAND_REPORTS.get() else nullcontext()
 
 
 def emit_operation_event(
@@ -35,15 +59,16 @@ def emit_operation_event(
             safe_fields['owner_pid'] = os.getpid()
             safe_fields['owner_start_identity'] = process_start_identity(os.getpid())
 
-        append_daemon_event(
-            kind,
-            level,
-            operation_type=context.descriptor.operation_type,
-            operation_correlation_id=context.correlation_id,
-            operation_initiator=context.initiator.value,
-            operation_posture=context.effective_posture.value,
-            **safe_fields,
-        )
+        with _held_notes(context.initiator):
+            append_daemon_event(
+                kind,
+                level,
+                operation_type=context.descriptor.operation_type,
+                operation_correlation_id=context.correlation_id,
+                operation_initiator=context.initiator.value,
+                operation_posture=context.effective_posture.value,
+                **safe_fields,
+            )
     except Exception:  # noqa: BLE001 - observability must not change execution
         pass
 
@@ -66,9 +91,10 @@ def emit_operation_refusal(
     try:
         from daecore.observability.event_log import append_daemon_event
 
-        append_daemon_event("operation.refused", "warn", **fields)
+        with _held_notes(initiator):
+            append_daemon_event("operation.refused", "warn", **fields)
     except Exception:  # noqa: BLE001 - observability must not change admission
         pass
 
 
-__all__ = ["emit_operation_event", "emit_operation_refusal"]
+__all__ = ["command_reports", "emit_operation_event", "emit_operation_refusal"]

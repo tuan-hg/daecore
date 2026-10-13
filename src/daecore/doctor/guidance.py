@@ -88,6 +88,10 @@ _REASON_ACTIONS = {
     "runtime_provider_unavailable": _ACCELERATOR_ACTION,
     "runtime_provider_unsupported": _ACCELERATOR_ACTION,
     "service_identity_missing": "Run `daecore restart`.",
+    "home_unsafe": (
+        "Give only your account write access to the Daecore home and open it by its real path, "
+        "not through a link, then rerun `daecore doctor`."
+    ),
     "home_posture_exposed": (
         "Restrict the Daecore home, its `relay` directory, and `daemon.pid` to "
         "the owning user, then run `daecore restart`."
