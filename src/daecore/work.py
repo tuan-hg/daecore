@@ -900,6 +900,10 @@ class WorkArea:
                 with self._publication_guard(create=True):
                     fd = open_private(path, mode=mode, readers=readers, read_write=True)
                     try:
+                        if os.name != 'nt':
+                            # Publication mode is explicit, including preserved
+                            # executable/group bits; process umask must not alter it.
+                            os.fchmod(fd, mode)
                         info = os.fstat(fd)
                     except BaseException:
                         os.close(fd)

@@ -12,10 +12,9 @@ Publication contract, matching what the engines did before and what
   normalise newlines while planning, and the old ``write_text(...,
   newline='\\n')`` performed no translation on the way out, so this is
   byte-identical rather than a second normalisation pass;
-- a new file is created with the process default mode. This deliberately does
-  not use :func:`tempfile.mkstemp`, whose 0600 would quietly make every managed
-  hook owner-only on POSIX, and deliberately does not copy a predecessor's
-  mode, which the previous implementation also did not do;
+- a new file is private to the user. Replacements preserve the predecessor's
+  POSIX access mode, including executable hook bits, without temporarily
+  exposing retained host configuration under a broader staging mode;
 - failure raises ``OSError``. ``apply_plans`` turns that into a ``failed``
   outcome, so a boolean-returning helper would report a failed publication as
   success;
@@ -30,6 +29,8 @@ Publication contract, matching what the engines did before and what
 from __future__ import annotations
 
 import difflib
+import os
+import stat
 from pathlib import Path
 
 from daecore._atomic_file import publish_bytes
@@ -61,11 +62,20 @@ def publish_text(path: Path, payload: str, *, preimage: str | None) -> None:
     data = payload.encode('utf-8')
     if preimage is None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        if not publish_bytes(path, data, overwrite=False, mode=0o666):
+        if not publish_bytes(path, data, overwrite=False, mode=0o600):
             raise _stale('existence')
         return
     try:
-        publish_bytes(path, data, mode=0o666, replaces=preimage)
+        mode = 0o600
+        if os.name != 'nt':
+            try:
+                info = path.lstat()
+            except FileNotFoundError as exc:
+                raise _stale('existence') from exc
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError('setup target is not a regular file')
+            mode = stat.S_IMODE(info.st_mode) & 0o777
+        publish_bytes(path, data, mode=mode, replaces=preimage)
     except PreimageChanged as exc:
         raise _stale(exc.subject) from exc
 

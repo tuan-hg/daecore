@@ -422,22 +422,28 @@ def test_a_target_deleted_as_setup_probes_it_stays_deleted(predecessor, tmp_path
     sys.platform == 'win32',
     reason='POSIX permission bits are not meaningful on Windows',
 )
-def test_publication_uses_the_same_mode_as_an_ordinary_write(tmp_path):
-    """A hook published owner-only would stop the host from running it.
-
-    `tempfile.mkstemp` creates 0600, so adopting a generic atomic-write helper
-    would silently narrow every managed file. The control file is written the
-    way the engines used to write, in the same directory under the same umask.
-    """
-    control = tmp_path / 'control.js'
-    control.write_text('body\n', encoding='utf-8', newline='\n')
+def test_new_publication_is_private_even_with_a_permissive_umask(tmp_path):
     published = tmp_path / 'published.js'
+    previous = os.umask(0)
+    try:
+        publish_text(published, 'body\n', preimage=on_disk(published))
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(published.stat().st_mode) == 0o600
 
-    publish_text(published, 'body\n', preimage=on_disk(published))
 
-    assert stat.S_IMODE(os.stat(published).st_mode) == stat.S_IMODE(
-        os.stat(control).st_mode
-    )
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX permissions')
+@pytest.mark.parametrize('mode', [0o600, 0o640, 0o700, 0o750])
+def test_replacement_preserves_private_configuration_and_executable_modes(tmp_path, mode):
+    target = tmp_path / 'host-file'
+    target.write_text('private predecessor')
+    target.chmod(mode)
+    previous = os.umask(0o077)
+    try:
+        publish_text(target, 'private replacement', preimage=on_disk(target))
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(target.stat().st_mode) == mode
 
 
 def test_publication_preserves_legacy_files_without_a_lifetime_proof(tmp_path):
@@ -458,3 +464,12 @@ def test_publication_preserves_legacy_files_without_a_lifetime_proof(tmp_path):
     assert legacy.read_text() == 'scratch'
     assert active.exists()
     assert unrelated.exists()
+
+
+def test_missing_predecessor_is_reported_as_a_stale_plan(tmp_path):
+    from daecore.setup.merge.types import SetupError
+
+    target = tmp_path / 'removed-host-file'
+    with pytest.raises(SetupError, match='target existence changed after setup plan resolution'):
+        publish_text(target, 'replacement', preimage=hashlib.sha256(b'original').hexdigest())
+    assert not target.exists()

@@ -75,6 +75,29 @@ def _host_plan(items: list[PlanItem]) -> list[HostPlan]:
 
 
 class SidecarBehaviorTests:
+    @pytest.mark.parametrize('kind', ['file', 'hardlink', 'symlink'])
+    def test_existing_sidecar_is_never_followed_or_overwritten(self, tmp_path, kind):
+        target = tmp_path / 'config.json'
+        target.write_text('customized')
+        protected = tmp_path / 'private'
+        protected.write_text('keep private bytes')
+        sidecar = target.with_name(target.name + '.new')
+        if kind == 'file':
+            sidecar.write_text('earlier review')
+        elif kind == 'hardlink':
+            sidecar.hardlink_to(protected)
+        else:
+            try:
+                sidecar.symlink_to(protected)
+            except OSError as exc:
+                pytest.skip(f'symlink unavailable: {exc}')
+        before = sidecar.read_bytes()
+        report = apply_plans(_host_plan([_customized_item(target, 'new private config')]), sidecar_customized=True)
+        assert report.failed == 1 and report.sidecars == 0
+        assert sidecar.read_bytes() == before
+        assert target.read_text() == 'customized'
+        assert protected.read_text() == 'keep private bytes'
+
     def test_sidecar_writes_new_file_alongside_customized(self, tmp_path):
         target = tmp_path / 'config.json'
         target.write_text('{"user_edits": true}', encoding='utf-8')

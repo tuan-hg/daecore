@@ -237,8 +237,11 @@ def _write_sidecar(item: PlanItem) -> ApplyOutcome:
         )
     sidecar_path = item.target_path.with_name(item.target_path.name + '.new')
     try:
+        from daecore._atomic_file import publish_bytes
+
         sidecar_path.parent.mkdir(parents=True, exist_ok=True)
-        sidecar_path.write_text(payload, encoding='utf-8', newline='\n')
+        if not publish_bytes(sidecar_path, payload.encode('utf-8'), overwrite=False):
+            raise OSError('sidecar already exists; preserve or remove it before retrying')
     except OSError as exc:
         return ApplyOutcome(item=item, status='failed', error=f'sidecar I/O: {exc}')
     return ApplyOutcome(item=item, status='sidecar')
