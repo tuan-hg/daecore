@@ -63,6 +63,55 @@ def test_small_inputs_cannot_expand_past_the_shared_parser_budget(tmp_path, monk
     assert peak < 12 * 1024 * 1024
 
 
+_GUIDE = '# Guide\n\n' + ''.join(f'## Part {n}\n\nEvidence for part {n} of the café guide.\n\n' for n in range(40))
+
+
+def _markdown_workspace(root, files):
+    from daecore.config import (
+        DEFAULT_EMBED_MODEL,
+        DEFAULT_RERANKER_MODEL,
+        Config,
+        LiveReindexConfig,
+        SourceConfig,
+    )
+
+    (root / 'docs').mkdir(parents=True)
+    for index in range(files):
+        (root / 'docs' / f'{index:04}.md').write_text(_GUIDE, encoding='utf-8')
+    return Config(
+        repo_root=root, config_path=None, index_path=root / 'index.db',
+        embedder_model=DEFAULT_EMBED_MODEL, reranker_model=DEFAULT_RERANKER_MODEL,
+        sources=(SourceConfig(name='docs', path_glob='docs/**/*.md', parser='auto', recursive=True),),
+        live_reindex=LiveReindexConfig(), workspace_id='budget-workspace',
+    )
+
+
+def test_each_file_of_a_complete_list_build_parses_under_its_own_budget(tmp_path, monkeypatch):
+    """Files that each fit the parser budget are not refused for fitting it only one at a time."""
+    from daecore.retrieval.build.ingest import collect_chunks
+
+    config = _markdown_workspace(tmp_path, 6)
+    with input_budget.parsing_budget(tmp_path / 'docs' / '0000.md') as budget:
+        single = auto.parse_auto_outcome(tmp_path / 'docs' / '0000.md', 'docs', {}, tmp_path)
+    objects = input_budget.PARSE_OBJECTS - budget.objects
+    monkeypatch.setattr(input_budget, 'PARSE_OBJECTS', 2 * objects)
+
+    chunks = collect_chunks(config)
+    assert len(chunks) == 6 * len(single.chunks)
+
+
+def test_a_complete_list_build_bounds_the_utf8_text_it_retains(tmp_path, monkeypatch):
+    """The list holds every chunk until publication, so its retained text is bounded and refused, not truncated."""
+    from daecore.retrieval.build.ingest import collect_chunks
+
+    config = _markdown_workspace(tmp_path, 3)
+    characters = sum(len(chunk['content']) for chunk in collect_chunks(config))
+    # The text fits as characters; its UTF-8 bytes, which the budget counts, do not.
+    monkeypatch.setattr(input_budget, 'RETAINED_OUTPUT_BYTES', characters)
+    with pytest.raises(InputBudgetExceeded, match='retained chunk text budget'):
+        collect_chunks(config)
+
+
 def test_numeric_unicode_and_long_authored_labels_do_not_crash_geometry():
     from daecore.chunking.geometry import HybridChunkGeometry
     from tests.chunking.test_geometry import _CharacterCounter

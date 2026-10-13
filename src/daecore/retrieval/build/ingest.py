@@ -7,11 +7,11 @@ import hashlib
 import os
 from pathlib import Path
 
+from daecore import input_budget
 from daecore.chunk_identity import canonical_json
 from daecore.config import Config
 from daecore.file_read import open_checked_regular
 from daecore.filesystem_walk import logical_relative_path, resolved_logical_path
-from daecore.input_budget import parsing_budget
 from daecore.retrieval import embedders
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
@@ -19,7 +19,12 @@ from daecore.retrieval.workspace_resolution import sources_to_manifest_data
 
 
 def collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
-    """Walk every [[sources]] entry and return the flat chunk list."""
+    """Walk every [[sources]] entry and return the flat chunk list.
+
+    Each file parses under its own budget, as in the streaming build. The list
+    holds every chunk until publication, so the text it retains has a separate
+    bound; exceeding either refuses the build instead of publishing part of it.
+    """
     from daecore.parsers import source_text_overrides
 
     raw: list[dict] = []
@@ -44,18 +49,15 @@ def collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
         if snapshot_store is not None
         else None
     )
-    with parsing_budget(config.repo_root), source_text_overrides(source_overrides):
+    retained = 0
+    with source_text_overrides(source_overrides):
         for source in config.sources:
-            chunks = (
-                _collect_source_chunks(config, source)
-                if on_parsed is None
-                else _collect_source_chunks(
-                    config,
-                    source,
-                    on_parsed=on_parsed,
-                )
-            )
-            raw.extend(chunks)
+            for parsed in _parse_source_files(config, source, on_parsed=on_parsed):
+                retained += sum(len((chunk.get('content') or '').encode('utf-8')) for chunk in parsed)
+                if retained > input_budget.RETAINED_OUTPUT_BYTES:
+                    raise input_budget.InputBudgetExceeded(
+                        f'{config.repo_root}: retained chunk text budget exhausted')
+                raw.extend(parsed)
     return raw
 
 
@@ -418,21 +420,19 @@ def ingestion_entries_for_parse(config, source, path, outcome, chunks):
     return [entry for entry in (admission, parser) if entry is not None]
 
 
-def _collect_source_chunks(config: Config, source, *, on_parsed=None) -> list[dict]:
-    """Parse one source from its frozen membership when a build plan exists."""
+def _parse_source_files(config: Config, source, *, on_parsed=None):
+    """Yield each file's chunks for one source, from its frozen membership when a build plan exists."""
     snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
     paths = (
         snapshot_store.planned_source_paths(config.repo_root, source.name)
         if snapshot_store is not None
         else discovery.paths_for_source(config, source)
     )
-    chunks: list[dict] = []
     for path in paths:
         parsed, outcome = build_source.parse_source_path(source, path, config.repo_root)
         if on_parsed is not None:
             on_parsed(source, path, outcome, parsed)
-        chunks.extend(parsed)
-    return chunks
+        yield parsed
 
 
 def doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tuple[dict, str]:

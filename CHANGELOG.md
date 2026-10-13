@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: large workspace builds (2026-10-13).** A complete workspace build
+  parses each file under its own parser budget instead of one budget shared by
+  every file, which had refused ordinary workspaces, and refuses, rather than
+  truncates, more than 256 MiB of chunk text.
+
 - **Changed: telemetry costs tool calls less (2026-10-13).** Usage counts keep
   one open writer instead of reopening their database for every call, and find
   their retention boundary by row id: 1.46 ms per call at 100,000 rows before,

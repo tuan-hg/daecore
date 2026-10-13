@@ -16,6 +16,9 @@ PARSE_WORK_UNITS = 32_000_000
 PARSE_OUTPUT_BYTES = 32 * 1024 * 1024
 PARSE_OBJECTS = 250_000
 PARSE_SECONDS = 60.0
+# A complete-list build holds every chunk until publication, so the text it
+# retains is bounded apart from each file's own parser budget.
+RETAINED_OUTPUT_BYTES = 256 * 1024 * 1024
 CAPTURE_BYTES = 32 * 1024 * 1024 * 1024
 CAPTURE_SECONDS = 30 * 60.0
 JSON_MAX_INPUT_BYTES = 16 * 1024 * 1024
