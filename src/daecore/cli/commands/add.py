@@ -112,8 +112,11 @@ def _apply_reattach(plan, flow) -> tuple[int, str, dict]:
     except ReattachRefused as exc:
         return exit_codes.FAILED, str(exc), {}
     except Exception as exc:  # noqa: BLE001 - report whether the root move actually landed
+        from daecore.workspace.identity import root_key
+
         current = load_registry().get(plan.workspace_id)
-        moved = current is not None and current.root_path == plan.new_root
+        # The registry stores forward slashes; the plan holds the native spelling.
+        moved = current is not None and root_key(current.root_path) == root_key(plan.new_root)
         term.step('fail', 'reattachment did not complete', detail=str(exc), stream=sys.stderr)
         return (exit_codes.PARTIAL if moved else exit_codes.FAILED,
                 'workspace root moved; corpus rebuild pending' if moved else 'workspace root was not moved', {'root_moved': moved})

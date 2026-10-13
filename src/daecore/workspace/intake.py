@@ -365,7 +365,13 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
 
         raise WorkspaceIntakeDisabled(f'Workspace is disabled: {registered.display_name}; run daecore enable {selector_argument(registered, registry)}')
     if registered and workspace_has_published_manifest(registered):
-        yield UnchangedIntake(registered, f'{display_label(registered, registry)} is already registered')
+        # An older publication does not make a workspace that is still catching up complete.
+        complete = registered.availability == 'available'
+        yield UnchangedIntake(
+            registered,
+            f'{display_label(registered, registry)} is already registered' if complete else 'corpus catch-up is pending',
+            complete,
+        )
         return
     if registered is None:
         container = workspace_owning_path(registry, root)

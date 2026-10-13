@@ -730,3 +730,34 @@ def test_add_residency_escalation_keeps_registration_and_refuses_neutrally(
     # NOT the generic build-failure branch, and never a raw traceback.
     assert "indexing failed" not in err
     assert "Traceback" not in err
+
+
+def test_a_failed_rebuild_after_a_root_move_reports_the_move_and_a_retry_stays_incomplete(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    """A moved root whose rebuild failed is partial, and repeating `add` does not call it complete."""
+    import json
+
+    old_root = tmp_path / 'original'
+    _make_workspace(old_root, doc_name='guide.md', body='# Guide\n\nUse this guide to configure the workspace.\n')
+    assert _add(old_root) == exit_codes.OK
+    capsys.readouterr()
+    entry = load_registry().by_root(str(old_root))
+    new_root = tmp_path / 'moved'
+    old_root.rename(new_root)
+
+    def unavailable(_workspace_id):
+        raise OSError('corpus build unavailable')
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr('daecore.workspace.intake.rebuild_registered_workspace', unavailable)
+        moved = cmd_add(SimpleNamespace(path=str(new_root), reattach=entry.workspace_id, yes=True, json=True))
+    result = json.loads(capsys.readouterr().out)
+    # The registry stores forward slashes; the move landed whatever the spelling.
+    assert moved == exit_codes.PARTIAL and result['root_moved'] is True
+    assert load_registry().get(entry.workspace_id).availability == 'catchup'
+
+    retry = cmd_add(SimpleNamespace(path=str(new_root), yes=True, json=True))
+    result = json.loads(capsys.readouterr().out)
+    assert retry == exit_codes.PARTIAL
+    assert result['complete'] is False and result['detail'] == 'corpus catch-up is pending'
