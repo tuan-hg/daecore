@@ -42,6 +42,8 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
 
     if plan.action not in ('record', 'activate', 'unfinished'):
         return None
+    # Repeating the request this plan resolved is the exact repair.
+    repair = f'daecore setup --accelerator {plan.requested_mode}'
 
     def _record(profile, *, reason: str, unfinished: dict | None = None) -> str | None:
         try:
@@ -54,7 +56,7 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
                 if unfinished is None:
                     return (
                         f'active ONNX runtime could not be verified ({exc}); '
-                        'run `daecore setup --accelerator auto`'
+                        f'run `{repair}`'
                     )
                 runtime_version = 'unverified'
             else:
@@ -62,7 +64,7 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
                     return (
                         f'active runtime realizes {realized_mode!r}, not the '
                         f'resolved {profile.mode!r} profile; run '
-                        '`daecore setup --accelerator auto`'
+                        f'`{repair}`'
                     )
             execution_profile.write_activation(
                 requested_mode=plan.requested_mode,
@@ -81,7 +83,7 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
         except Exception as exc:  # noqa: BLE001 - the note carries the repair
             return (
                 f'execution-profile record was not written ({exc}); run '
-                '`daecore setup --accelerator auto`'
+                f'`{repair}`'
             )
         return None
 
@@ -90,7 +92,7 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
         if profile is None:
             return (
                 f'resolved profile {plan.profile_id!r} is not registered; run '
-                '`daecore setup --accelerator auto`'
+                f'`{repair}`'
             )
         return _record(profile, reason=plan.selection_reason)
 
@@ -99,7 +101,7 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
 
         note = (
             f'acceleration unfinished: {reason}; the installation kept its '
-            'safe active profile. Repair: `daecore setup --accelerator auto`'
+            f'safe active profile. Repair: `{repair}`'
         )
         current = execution_profile.active_profile()
         safe_profile = (
@@ -113,7 +115,7 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
             unfinished={
                 'profile': plan.profile_id,
                 'reason': reason[:500],
-                'repair': 'daecore setup --accelerator auto',
+                'repair': repair,
                 'recorded_at': _dt.datetime.now(_dt.UTC).isoformat(),
             },
         )

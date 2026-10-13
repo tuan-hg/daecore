@@ -425,9 +425,9 @@ def _verify_install_readiness(
 
 def _unfinished_acceleration_repair() -> str:
     """Return the exact next action for the recorded unfinished state."""
-    try:
-        from daecore.inference import profile as execution_profile
+    from daecore.inference import profile as execution_profile
 
+    try:
         record = execution_profile.load_state().record
     except Exception:  # noqa: BLE001 - readiness still has the safe default
         record = None
@@ -438,11 +438,11 @@ def _unfinished_acceleration_repair() -> str:
         if isinstance(repair, str) and repair:
             return repair
     if record is not None:
-        # Acceleration is already active; only the rest of update convergence
-        # failed. Preserve the recorded operator choice instead of re-running
-        # automatic hardware selection and possibly switching profiles.
-        return 'daecore update'
-    return 'daecore setup --accelerator auto'
+        # Acceleration is active, but its launcher or health registration
+        # did not finish. Repeating the recorded request redoes that work
+        # without switching profiles; `update` could install a newer release.
+        return f'daecore setup --accelerator {record.requested_mode}'
+    return execution_profile.PROFILE_STATE_REPAIR
 
 
 def _check_install_convergence(config) -> tuple[bool, str]:

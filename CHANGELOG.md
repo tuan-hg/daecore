@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: repair hints name exact values (2026-10-13).** A hint that
+  repeats a value Daecore already knows, such as the accelerator mode just
+  requested, names it exactly. Where you choose, the hint lists the accepted
+  values in angle brackets, as in `daecore setup --accelerator
+  <auto|cpu|cuda|vulkan>`; pasted unchanged, it fails to parse rather than
+  running the first choice.
+
 - **Fixed: large workspace builds (2026-10-13).** A complete workspace build
   parses each file under its own parser budget instead of one budget shared by
   every file, which had refused ordinary workspaces, and refuses, rather than

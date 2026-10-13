@@ -25,6 +25,18 @@ def test_accelerator_mode_is_hidden_and_has_runtime_authority():
     assert descriptor_for(operation).permits(Authority.RUNTIME, Effect.REPLACE)
 
 
+def test_accelerator_hints_name_every_accepted_mode():
+    """The flag is hidden from help, so its hints are where people learn the modes."""
+    from daecore.doctor.guidance import action_for_reason
+
+    listed = profile.PROFILE_STATE_REPAIR.removeprefix('daecore setup --accelerator <')
+    listed = listed.removesuffix('>').split('|')
+    assert sorted(listed) == sorted(profile.SUPPORTED_MODES)
+    for mode in listed:
+        assert parse_args(['--accelerator', mode]).accelerator == mode
+    assert action_for_reason('acceleration_not_active') == f'Run `{profile.PROFILE_STATE_REPAIR}`.'
+
+
 @pytest.mark.parametrize('options', [
     ['--host', 'codex'], ['--plan', 'plan.yaml'], ['--yes'], ['--check'],
     ['--force'], ['--refresh-templates'], ['--emit-plan'],

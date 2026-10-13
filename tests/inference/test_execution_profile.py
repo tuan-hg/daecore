@@ -120,7 +120,7 @@ class TestPersistedState:
         active = profile.active_profile(tmp_path)
         assert active.profile.profile_id == 'cpu.r3'
         assert active.provenance == 'unconfigured'
-        assert active.repair == 'daecore setup --accelerator auto'
+        assert active.repair == profile.PROFILE_STATE_REPAIR
         assert profile.load_state_strict(tmp_path) is None
 
     def test_corrupt_state_fails_safe_and_strict_readers_raise(self, tmp_path):

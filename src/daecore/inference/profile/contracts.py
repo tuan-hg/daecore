@@ -176,7 +176,8 @@ class ProfileStateError(ProfileError):
         super().__init__(f"{detail}; repair: {repair}")
 
 
-PROFILE_STATE_REPAIR = "daecore setup --accelerator auto"
+# `--accelerator` is hidden from help, so the hint lists every accepted mode.
+PROFILE_STATE_REPAIR = "daecore setup --accelerator <auto|cpu|cuda|vulkan>"
 PROFILE_STATE_DIAGNOSIS = "daecore doctor --verbose"
 
 

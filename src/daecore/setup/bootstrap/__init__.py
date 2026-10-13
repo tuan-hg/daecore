@@ -35,7 +35,9 @@ def run_from_args(args, *, commands: InstallCommands) -> int:
             ),
             stream=sys.stderr,
         )
-        term.fix_hint('daecore setup --host detected --yes', stream=sys.stderr)
+        from daecore.setup.cli import HOST_SELECTION_HINT
+
+        term.fix_hint(HOST_SELECTION_HINT, stream=sys.stderr)
         return 2
     opts = InstallOptions(
         skip=frozenset(args.skip),

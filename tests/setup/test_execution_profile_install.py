@@ -143,7 +143,7 @@ def test_unfinished_acceleration_keeps_cpu_and_still_runs_independent_doctor(
         monkeypatch.setattr('daecore.daemon.process_control.daemon_trusted', lambda *_a, **_kw: False)
         monkeypatch.setattr('daecore.relay_support.identity.tcp_alive', lambda *_a: False)
         monkeypatch.setattr('daecore.daemon.process_control.spawn_and_wait', lambda *_a, **_kw: False)
-    _, result = apply_install_plan()
+    plan, result = apply_install_plan()
     active = profile.active_profile()
     assert active.profile.profile_id == 'cpu.r3'
     assert active.record.acceleration_unfinished['profile'] == 'vulkan.r1'
@@ -151,7 +151,38 @@ def test_unfinished_acceleration_keeps_cpu_and_still_runs_independent_doctor(
     assert result.readiness.verified is (mode != 'dead-daemon')
     assert ('doctor' in [call[0] for call in install_commands['calls']]) is (mode != 'dead-daemon')
     if mode != 'dead-daemon':
-        assert result.readiness.retry_command == 'daecore setup --accelerator auto'
+        # The repair repeats the request that did not finish, exactly.
+        assert result.readiness.retry_command == f'daecore setup --accelerator {plan.accelerator.requested_mode}'
+
+
+@pytest.mark.parametrize('explicit', [False, True])
+def test_active_acceleration_with_unfinished_registration_repeats_the_recorded_request(
+    apply_install_plan, install_commands, monkeypatch, explicit,
+):
+    """The final repair hint must redo the failed registration without
+    switching profiles or upgrading the release."""
+    if explicit:
+        record(profile.FLOOR_PROFILE)
+    selected = select(monkeypatch, 'vulkan.r1') if not explicit else profile.FLOOR_PROFILE
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_a, **_kw: (False, 'replacement required'))
+
+    def configure(mode, *, expected_profile, requested_source):
+        # The runtime change committed; publishing its health registration failed.
+        profile.write_activation(
+            requested_mode=mode, requested_source=requested_source, profile=selected,
+            runtime_target=None, onnx_runtime_version='test-runtime',
+            selection_reason='controlled update owner', verification_detail='controlled provider proof',
+        )
+        return 1
+
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
+    _, result = apply_install_plan()
+    expected = 'daecore setup --accelerator cpu' if explicit else 'daecore setup --accelerator auto'
+    assert result.exit_code == 4, result.readiness
+    assert result.readiness.verified
+    assert result.readiness.retry_command == expected
+    assert f'`{expected}`' in result.readiness.detail
 
 
 def test_resolution_fault_reports_unfinished_cpu_instead_of_hiding_it(
@@ -199,7 +230,7 @@ def test_a_transition_left_pending_after_update_is_reported_unfinished(
     _, result = apply_install_plan()
     assert commands == ["auto"]
     assert result.exit_code == 4, result.readiness
-    assert result.readiness.retry_command == "daecore setup --accelerator auto"
+    assert result.readiness.retry_command == 'daecore setup --accelerator auto'
 
 
 def test_skipped_models_do_not_resolve_or_record_a_profile(

@@ -872,11 +872,10 @@ def _cmd_update(
             detail=f'{exc}; the active runtime is unchanged',
             stream=sys.stderr,
         )
-        for supported_mode in exc.supported_modes:
-            term.fix_hint(
-                f'daecore setup --accelerator {supported_mode}',
-                stream=sys.stderr,
-            )
+        term.fix_hint(
+            f"daecore setup --accelerator <{'|'.join(exc.supported_modes)}>",
+            stream=sys.stderr,
+        )
         term.summary('update request refused', ok=False, stream=sys.stderr)
         return exit_codes.USAGE
     except RuntimeError as exc:
@@ -886,8 +885,7 @@ def _cmd_update(
             detail=f'{exc}; the active runtime is unchanged',
             stream=sys.stderr,
         )
-        term.fix_hint('daecore setup --accelerator auto', stream=sys.stderr)
-        term.fix_hint('daecore setup --accelerator cpu', stream=sys.stderr)
+        term.fix_hint('daecore setup --accelerator <auto|cpu>', stream=sys.stderr)
         return exit_codes.FAILED
     target_accelerator_mode = target_profile.mode
     target_runtime_plan = runtime_install_plan(target_accelerator_mode)

@@ -120,6 +120,10 @@ class ResolvedSetupPlan:
         )
 
 
+# Hosts are selected by exact name, so the hint lists every accepted one.
+HOST_SELECTION_HINT = f"daecore setup --host <{'|'.join(('detected', *HOST_KEYS))}> --yes"
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Return the `daecore setup` argparse parser.
 
@@ -313,7 +317,7 @@ def resolve_setup_plan(
             ),
             stream=sys.stderr,
         )
-        term.fix_hint('daecore setup --host detected --yes', stream=sys.stderr)
+        term.fix_hint(HOST_SELECTION_HINT, stream=sys.stderr)
         return 2
     from daecore import __version__
 

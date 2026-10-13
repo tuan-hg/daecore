@@ -548,7 +548,9 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
             detail=accelerator_plan.notice or '',
             stream=sys.stderr,
         )
-        term.fix_hint('daecore setup --accelerator auto', stream=sys.stderr)
+        from daecore.inference.profile import PROFILE_STATE_REPAIR
+
+        term.fix_hint(PROFILE_STATE_REPAIR, stream=sys.stderr)
         raise InstallPreparationError(2)
     flow.stage(
         'preflight',

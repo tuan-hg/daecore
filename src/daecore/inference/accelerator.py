@@ -493,13 +493,15 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
 def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
     """Short warning shown before long indexing work."""
 
+    from daecore.inference.profile import PROFILE_STATE_REPAIR
+
     status = status or detect_accelerator_status()
     if discovery_unproven(status):
         return f"ONNX Runtime {status.import_error}, so acceleration is unverified for now."
     plan = choose_runtime_install(status)
     repair = (
         format_runtime_install_hint(plan) if plan is not None
-        else "run `daecore setup --accelerator auto`"
+        else f"run `{PROFILE_STATE_REPAIR}`"
     )
     if status.import_error:
         return f"ONNX Runtime is not importable ({status.import_error}), so refresh will fail; {repair}."
