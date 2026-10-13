@@ -220,3 +220,47 @@ def test_deep_recovery_provider_plans_space_and_defers_verified_receipt(tmp_path
     assert progress == [plan.work_units]
     assert result.verdict.value == "pass"
     assert result.deferred_events[0].payload["evidence_digest"] == "c" * 64
+
+
+@pytest.mark.parametrize("failure", ["scratch", "checkpoint"])
+def test_deep_recovery_provider_separates_missing_scratch_from_a_failed_checkpoint(tmp_path, failure) -> None:
+    from types import SimpleNamespace
+
+    from daecore.assurance.providers import ObservationUnavailable
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.backup.checkpoint.contracts import (
+        CheckpointError,
+        CheckpointInventoryEntry,
+        CheckpointScratchUnavailable,
+    )
+    from daecore.backup.checkpoint.provider import RecoverySemanticProvider
+
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    now = datetime(2026, 8, 14, tzinfo=UTC)
+    entry = CheckpointInventoryEntry(
+        checkpoint_id="checkpoint-1", path=checkpoint, created_at=now,
+        manifest_digest="a" * 64, source_digest="b" * 64, expires_at=None,
+    )
+
+    def verifier(*_args, **_kwargs):
+        if failure == "scratch":
+            raise CheckpointScratchUnavailable("another checkpoint scratch verification is active")
+        raise CheckpointError("checkpoint payload failed its integrity check")
+
+    ledger = SimpleNamespace(verify_integrity=lambda: None, recovery_policy=lambda: {"state": "applicable"})
+    provider = RecoverySemanticProvider(
+        ledger, SimpleNamespace(managed_inventory=lambda: (entry,)),
+        master_key=b"k" * 32, verifier=verifier, clock=lambda: now,
+    )
+    health = next(item for item in build_builtin_catalog().health_contracts.values()
+                  if item.provider_id == provider.provider_id)
+    plan = provider.plan(health)
+    if failure == "scratch":
+        with pytest.raises(ObservationUnavailable) as caught:
+            provider.observe_deep(health, plan, lambda *_args: None)
+        assert caught.value.reason_code == "checkpoint_scratch_unavailable"
+    else:
+        result = provider.observe_deep(health, plan, lambda *_args: None)
+        assert result.verdict.value == "fail"
+        assert result.reason_code == "recovery_checkpoint_restore_failed"

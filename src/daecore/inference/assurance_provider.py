@@ -225,7 +225,7 @@ def verify_active_runtime_route(status: Any) -> bool:
     except DaemonRuntimeError:
         return False
     try:
-        verified, _detail = verify_runtime_provider(
+        verified, detail = verify_runtime_provider(
             runtime_install_plan(mode),
             python_executable=python,
         )
@@ -233,6 +233,9 @@ def verify_active_runtime_route(status: Any) -> bool:
         if exc.temporary:
             raise ObservationUnavailable('model_probe_unavailable', details=(exc.user_message,)) from exc
         return False
+    if verified is None:
+        # A probe that ran out of time proves neither a working nor a broken route.
+        raise ObservationUnavailable('model_probe_unavailable', details=(detail,))
     return verified
 
 
@@ -503,8 +506,12 @@ class AccelerationProvider:
         return self._result(base.verdict, base.reason_code, counts)
 
     def _result_for(self, status: Any) -> ProviderResult:
-        from daecore.inference.accelerator import accelerated_provider_names
+        from daecore.inference.accelerator import accelerated_provider_names, discovery_unproven
         from daecore.inference.profile import active_profile, effective_suspect
+
+        if discovery_unproven(status):
+            # A discovery that ran out of time proves neither a working nor a missing runtime.
+            raise ObservationUnavailable('model_probe_unavailable', details=(status.import_error,))
 
         providers = tuple(str(value) for value in status.providers)
         # Whitelisted local-compute providers only: ONNX Runtime ships

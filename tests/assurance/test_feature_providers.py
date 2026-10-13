@@ -193,6 +193,28 @@ def test_acceleration_provider_distinguishes_absence_from_broken_runtime() -> No
     assert broken_result.reason_code == "runtime_provider_unavailable"
 
 
+def test_acceleration_provider_does_not_judge_a_discovery_that_ran_out_of_time() -> None:
+    """A slow cold start proves neither a working nor a broken runtime, as a slow route probe does not."""
+    from types import SimpleNamespace
+
+    from daecore.assurance.providers import ObservationUnavailable
+    from daecore.inference.assurance_provider import AccelerationProvider
+
+    timed_out = AccelerationProvider(
+        status_supplier=lambda: SimpleNamespace(
+            providers=(),
+            gpu_hardware_detected=True,
+            import_error="provider discovery did not finish within 30 s",
+            shadowed_provider_package=False,
+            platform="test",
+        )
+    )
+
+    with pytest.raises(ObservationUnavailable) as caught:
+        timed_out.observe(_health(timed_out.provider_id))
+    assert caught.value.reason_code == "model_probe_unavailable"
+
+
 def test_acceleration_deep_provider_executes_the_selected_route() -> None:
     from types import SimpleNamespace
 

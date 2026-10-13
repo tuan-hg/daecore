@@ -22,6 +22,10 @@ _REASON_ACTIONS = {
         "Preserve the affected state and restore a "
         "trusted checkpoint with `daecore memory restore CHECKPOINT`."
     ),
+    "checkpoint_scratch_unavailable": (
+        "Free disk space, wait for the other verification to finish, or make sure the verification "
+        "scratch folder belongs to your account and no program holds its files, then rerun `daecore doctor`."
+    ),
     "classifier_model_unavailable": "Run `daecore models prepare`.",
     "native_memory_items_skipped": (
         "Run `daecore sources` to see which items were skipped; they mirror once smaller."

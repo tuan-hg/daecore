@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.backup.checkpoint.contracts import CheckpointError
+from daecore.backup.checkpoint.contracts import CheckpointError, CheckpointScratchUnavailable
 from daecore.backup.checkpoint.verify import (
     checkpoint_access,
     collect_verification_scratch,
@@ -109,12 +109,54 @@ def test_verification_reports_failed_scratch_removal_and_the_collector_retries(t
 
     with monkeypatch.context() as busy:
         busy.setattr(Path, 'rmdir', held)
-        with pytest.raises(CheckpointError, match='scratch cleanup remains pending'):
+        # The checkpoint verified; leftover scratch must not read as a failed checkpoint.
+        with pytest.raises(CheckpointScratchUnavailable, match='scratch cleanup remains pending'):
             verify_checkpoint(checkpoint, master_key=MASTER_KEY, scratch_root=scratch)
     assert list((scratch / 'work').glob('checkpoint-verify-*'))
     outcomes = collect_verification_scratch(scratch_root=scratch)
     assert [item.status for item in outcomes] == ['removed']
     assert not list((scratch / 'work').glob('checkpoint-verify-*'))
+
+
+@pytest.mark.parametrize('location', ['explicit', 'default'])
+def test_an_occupied_scratch_path_is_unavailable_scratch_not_a_failed_checkpoint(tmp_path, monkeypatch, location):
+    """Scratch that cannot be prepared says nothing about the checkpoint itself."""
+    checkpoint = tmp_path / 'checkpoint'
+    write_empty_managed_checkpoint(checkpoint, 'cp-test', datetime.now(UTC), 'a' * 64)
+    if location == 'explicit':
+        scratch = tmp_path / 'scratch'
+    else:
+        monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path / 'temp'))
+        (tmp_path / 'temp').mkdir()
+        name = 'daecore-checkpoint-verification'
+        scratch = tmp_path / 'temp' / (name if not hasattr(os, 'getuid') else f'{name}-{os.getuid()}')
+    scratch.write_bytes(b'a file where the scratch directory belongs')
+
+    with pytest.raises(CheckpointScratchUnavailable):
+        verify_checkpoint(checkpoint, master_key=MASTER_KEY, scratch_root=scratch if location == 'explicit' else None)
+
+
+def test_scratch_that_runs_out_of_space_mid_copy_is_unavailable_scratch(tmp_path, monkeypatch):
+    """Every declared file was just read and hashed, so a failing scratch copy says nothing about the checkpoint."""
+    import errno
+    import shutil
+
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from tests.backup.checkpoint._restore_fixtures import MASTER_KEY as SEEDED_KEY
+    from tests.backup.checkpoint._restore_fixtures import _canonical_mutation, _seed_project
+
+    home, checkpoint = tmp_path / 'home', tmp_path / 'checkpoint'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    with _canonical_mutation():
+        _seed_project(home, 'first', 'backed up memory')
+        CanonicalCheckpointEngine(home, SEEDED_KEY).create_explicit(checkpoint)
+
+    def _disk_full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, 'No space left on device')
+
+    monkeypatch.setattr(shutil, 'copy2', _disk_full)
+    with pytest.raises(CheckpointScratchUnavailable, match='No space left'):
+        verify_checkpoint(checkpoint, master_key=SEEDED_KEY, scratch_root=tmp_path / 'scratch')
 
 
 @pytest.mark.parametrize('payload', [b'', b'x'])

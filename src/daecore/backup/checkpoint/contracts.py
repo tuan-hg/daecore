@@ -31,6 +31,10 @@ class CheckpointError(RuntimeError):
     """A checkpoint could not be created or trusted."""
 
 
+class CheckpointScratchUnavailable(CheckpointError):
+    """Verification could not obtain its scratch space; nothing was learned about the checkpoint."""
+
+
 class UnsupportedCheckpointFormat(CheckpointError):
     """Retain this artifact for explicit recovery with its matching format."""
 
@@ -236,6 +240,7 @@ __all__ = [
     "RECOVERY_GRACE_AGE",
     "RECOVERY_PASS_AGE",
     "CheckpointError",
+    "CheckpointScratchUnavailable",
     "UnsupportedCheckpointFormat",
     "CheckpointInventoryEntry",
     "CheckpointResult",

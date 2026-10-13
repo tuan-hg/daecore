@@ -163,6 +163,14 @@ def available_provider_names() -> tuple[str, ...]:
     return tuple(providers)
 
 
+_DISCOVERY_TIMEOUT = "provider discovery did not finish within"
+
+
+def discovery_unproven(status) -> bool:
+    """Provider discovery ran out of time: the runtime is unverified, not missing."""
+    return bool(status.import_error) and status.import_error.startswith(_DISCOVERY_TIMEOUT)
+
+
 def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
     if "onnxruntime" not in sys.modules:
         try:
@@ -183,6 +191,9 @@ def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
             if err:
                 return (), err[-1][:300]
             return (), f"provider probe exited {probe.returncode}"
+        except subprocess.TimeoutExpired as exc:
+            # The same native discovery in this process would hang without a bound.
+            return (), f"{_DISCOVERY_TIMEOUT} {exc.timeout:g} s"
         except (OSError, subprocess.SubprocessError, ValueError):
             pass  # fall through to the in-process read
     try:
@@ -319,7 +330,7 @@ def verify_runtime_provider(
     plan: RuntimeInstallPlan,
     *,
     python_executable: str | None = None,
-) -> tuple[bool, str]:
+) -> tuple[bool | None, str]:
     """Prove the fixed runtime can create a provider-only session and execute.
 
     Runs in a fresh subprocess of ``python_executable`` (default: this
@@ -327,6 +338,9 @@ def verify_runtime_provider(
     process's already-loaded DLLs. CUDA preloads the NVIDIA wheel DLL
     directories first — the same step serving performs — so a green verdict
     here matches what a daemon in that environment will actually realize.
+
+    ``None`` means the probe ran out of time: the route is unproven, not
+    failed. Callers that only need a proven route treat it as ``False``.
     """
     expected_distributions = {}
     for requirement in plan.install_requirements:
@@ -385,6 +399,8 @@ def verify_runtime_provider(
         from daecore.inference.probe import run_python_probe
 
         verified = run_python_probe(script, python=python_executable)
+    except subprocess.TimeoutExpired as exc:
+        return None, f"runtime verification did not finish within {exc.timeout:g} s"
     except (OSError, subprocess.SubprocessError) as exc:
         return False, str(exc)
     if verified.returncode == 0:
@@ -478,6 +494,8 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
     """Short warning shown before long indexing work."""
 
     status = status or detect_accelerator_status()
+    if discovery_unproven(status):
+        return f"ONNX Runtime {status.import_error}, so acceleration is unverified for now."
     plan = choose_runtime_install(status)
     repair = (
         format_runtime_install_hint(plan) if plan is not None

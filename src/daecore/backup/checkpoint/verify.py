@@ -25,6 +25,7 @@ from daecore.backup.checkpoint.contracts import (
     MAX_ENVELOPE_BYTES,
     MAX_MANIFEST_BYTES,
     CheckpointError,
+    CheckpointScratchUnavailable,
     ScratchVerification,
     UnsupportedCheckpointFormat,
     canonical_json_bytes,
@@ -39,6 +40,7 @@ from daecore.file_read import read_bounded_regular
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
+from daecore.private_files import restrict_owned_directory
 from daecore.security.key_material import derive_meta_key
 from daecore.sqlite_identity import require_database_integrity, semantic_database_digest
 from daecore.storage.database import open_encrypted_db, verify_page_integrity
@@ -69,7 +71,8 @@ def checkpoint_access(checkpoint: Path | str, *, removing: bool = False):
         except LockHeldError as exc:
             raise CheckpointInUse('checkpoint is being read or restored') from exc
         except (OSError, WorkError) as exc:
-            raise CheckpointError(f'checkpoint read ownership is not verifiable: {exc}') from exc
+            # The reader record lives in the verification scratch area, not the checkpoint.
+            raise CheckpointScratchUnavailable(f'checkpoint read ownership is not verifiable: {exc}') from exc
         yield
 
 
@@ -514,7 +517,15 @@ def _scratch_parent(scratch_root: Path | str | None, *, create: bool = False) ->
         return parent
     if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
             or uid is not None and (info.st_uid != uid or info.st_mode & 0o022)):
-        raise CheckpointError('checkpoint verification directory is not owned and protected')
+        raise CheckpointScratchUnavailable('checkpoint verification directory is not owned and protected')
+    if create and uid is None:
+        # The shared temp folder may grant other principals write access
+        # (host sandboxes do); this owned folder must not inherit it.
+        try:
+            restrict_owned_directory(parent)
+        except OSError as exc:
+            raise CheckpointScratchUnavailable(
+                f'checkpoint verification directory cannot be protected: {exc}') from exc
     if uid is not None and info.st_mode & 0o077:
         # Tighten an owned root without following a replacement link or
         # moving live locks.
@@ -522,7 +533,7 @@ def _scratch_parent(scratch_root: Path | str | None, *, create: bool = False) ->
         try:
             current = os.fstat(descriptor)
             if (current.st_dev, current.st_ino, current.st_uid) != (info.st_dev, info.st_ino, uid):
-                raise CheckpointError('checkpoint verification directory changed')
+                raise CheckpointScratchUnavailable('checkpoint verification directory changed')
             os.fchmod(descriptor, 0o700)
         finally:
             os.close(descriptor)
@@ -609,6 +620,10 @@ def _verify_checkpoint(
         if has_encrypted_state and (master_key is None or len(master_key) != 32):
             raise CheckpointError("a 32-byte master key is required to verify this checkpoint")
 
+        # Every declared file was just read and hashed, so until the scratch
+        # copy is in place a failure is about the scratch space, not the
+        # checkpoint, and must not read as a failed checkpoint.
+        preparing_scratch = False
         try:
             identity = manifest["identity"]
             if immutable:
@@ -621,6 +636,7 @@ def _verify_checkpoint(
                 if _file_stamps(root) != stamps:
                     raise CheckpointError("checkpoint files changed during verification")
                 return result
+            preparing_scratch = True
             parent = _scratch_parent(scratch_root, create=True)
             parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             lock_path = parent / ".verify.lock"
@@ -631,12 +647,13 @@ def _verify_checkpoint(
             with lock_context:
                 required_free = max(1024 * 1024, total_size * 2)
                 if shutil.disk_usage(parent).free < required_free:
-                    raise CheckpointError("checkpoint scratch verification has insufficient space")
+                    raise CheckpointScratchUnavailable("checkpoint scratch verification has insufficient space")
                 area = WorkArea(parent)
                 with area.allocate('checkpoint-verify', reason='independent verification finished') as work:
                     scratch = work.payload
                     scratch.mkdir(mode=0o700)
                     _copy_to_scratch(root, scratch, manifest)
+                    preparing_scratch = False
                     result = _verify_payload(scratch, manifest, master_key, immutable=False)
                     if identity["included"]:
                         _validate_identity(root / identity["path"], identity["home_id"])
@@ -652,7 +669,9 @@ def _verify_checkpoint(
                 removed = cleanup is not None and cleanup.status in {'removed', 'absent'}
                 if not removed:
                     reason = cleanup.reason if cleanup is not None else 'cleanup produced no result'
-                    raise CheckpointError(f'checkpoint scratch cleanup remains pending: {work.path} ({reason})')
+                    # The checkpoint verified; only its scratch could not be removed yet.
+                    raise CheckpointScratchUnavailable(
+                        f'checkpoint scratch cleanup remains pending: {work.path} ({reason})')
                 return ScratchVerification(
                     checkpoint_id=result.checkpoint_id,
                     evidence_digest=result.evidence_digest,
@@ -663,10 +682,12 @@ def _verify_checkpoint(
                     scratch_removed=removed,
                 )
         except LockHeldError as exc:
-            raise CheckpointError(str(exc)) from exc
+            raise CheckpointScratchUnavailable(str(exc)) from exc
         except CheckpointError:
             raise
         except Exception as exc:
+            if preparing_scratch:
+                raise CheckpointScratchUnavailable(f"checkpoint scratch is unavailable: {exc}") from exc
             raise CheckpointError(f"checkpoint scratch verification failed: {exc}") from exc
 
 

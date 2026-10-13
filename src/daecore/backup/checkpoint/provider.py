@@ -16,6 +16,7 @@ from daecore.assurance.events import AssuranceEventType
 from daecore.assurance.ledger import AssuranceLedger
 from daecore.assurance.providers import (
     DeferredAssuranceEvent,
+    ObservationUnavailable,
     ObservationVerdict,
     ProviderResult,
     digest_evidence,
@@ -24,6 +25,7 @@ from daecore.backup.checkpoint.contracts import (
     RECOVERY_GRACE_AGE,
     RECOVERY_PASS_AGE,
     CheckpointError,
+    CheckpointScratchUnavailable,
 )
 from daecore.time_utils import parse_time, utc_now
 
@@ -269,6 +271,9 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
                 master_key=self._master_key,
                 scratch_root=self._scratch_root,
             )
+        except CheckpointScratchUnavailable as exc:
+            # Space, contention or scratch custody says nothing about the checkpoint.
+            raise ObservationUnavailable('checkpoint_scratch_unavailable', details=(str(exc),)) from exc
         except Exception:  # noqa: BLE001 - any verification failure is this provider's FAIL verdict
             advance(plan.work_units)
             result = self._result(

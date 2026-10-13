@@ -15,6 +15,13 @@ Notable changes to Daecore are recorded here. The format follows
   root move that happened even when the rebuild after it fails, and a retried
   `add` no longer reports a pending catch-up as complete.
 
+- **Fixed: Doctor separates real faults from unavailable resources
+  (2026-10-13).** A recovery checkpoint is no longer reported as failed when
+  only its temporary verification space was full, busy or owned by another
+  account, and the runtime check no longer reports a missing runtime when
+  provider discovery ran out of time on a slow start. Both are reported as not
+  judged.
+
 - **Changed: telemetry costs tool calls less (2026-10-13).** Usage counts keep
   one open writer instead of reopening their database for every call, and find
   their retention boundary by row id: 1.46 ms per call at 100,000 rows before,

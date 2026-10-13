@@ -135,6 +135,9 @@ _REASON_MESSAGES = {
     "background_state_unavailable": "Background-service state could not be read.",
     "background_work_degraded": "One or more background workers are degraded.",
     "breach_active": "An unresolved integrity breach is active.",
+    "checkpoint_scratch_unavailable": (
+        "The recovery checkpoint could not be verified without temporary space; it was not judged."
+    ),
     "classifier_model_unavailable": "The optional memory classifier is not installed.",
     "configuration_authority_invalid": "The Daecore configuration is invalid.",
     "configuration_authority_missing": "The Daecore configuration file is missing.",
