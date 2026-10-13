@@ -211,10 +211,12 @@ def test_unreadable_intent_is_not_treated_as_absent(
     def fail_read(_path: Path) -> bytes:
         raise PermissionError("denied")
 
-    read_bytes = Path.read_bytes
+    from daecore import private_files
+    read_bytes = private_files.read_control_bytes
     target = maintenance_intent_path()
     monkeypatch.setattr(
-        Path, "read_bytes", lambda path: fail_read(path) if path == target else read_bytes(path),
+        private_files, "read_control_bytes",
+        lambda path, **kwargs: fail_read(path) if path == target else read_bytes(path, **kwargs),
     )
 
     with pytest.raises(MaintenanceIntentIntegrityError, match="cannot read"):

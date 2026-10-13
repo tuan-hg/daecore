@@ -16,6 +16,7 @@ from daecore.lifecycle_gate import (
     lifecycle_state_dir,
     process_start_identity,
 )
+from daecore.private_files import control_directory
 from daecore.relay_support import protocol
 from daecore.relay_support.protocol import (
     MAINTENANCE_INTENT_SCHEMA_VERSION,
@@ -77,7 +78,9 @@ def _record_from_dict(value: Any) -> MaintenanceIntent:
 
 
 def _read_path(path: Path) -> bytes:
-    return path.read_bytes()
+    from daecore.private_files import read_control_bytes
+
+    return read_control_bytes(path, max_bytes=4 * 1024 * 1024)
 
 
 def read_maintenance_intent() -> MaintenanceIntent | None:
@@ -93,7 +96,7 @@ def read_maintenance_intent() -> MaintenanceIntent | None:
         ) from exc
     try:
         value = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise MaintenanceIntentIntegrityError("maintenance intent is not valid JSON") from exc
     try:
         return _record_from_dict(value)
@@ -193,14 +196,14 @@ def begin_maintenance_intent(*, lease: LifecycleLease) -> MaintenanceIntent:
     )
     path = maintenance_intent_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        with control_directory(path.parent, create=True, trusted=True):
+            if not atomic_write_bytes(path, canonical_json_bytes(record.as_dict()) + b"\n"):
+                raise MaintenanceIntentError("cannot durably publish maintenance intent")
+            published = read_maintenance_intent()
     except OSError as exc:
         raise MaintenanceIntentError(
             f"cannot prepare maintenance intent storage: {type(exc).__name__}: {exc}"
         ) from exc
-    if not atomic_write_bytes(path, canonical_json_bytes(record.as_dict()) + b"\n"):
-        raise MaintenanceIntentError("cannot durably publish maintenance intent")
-    published = read_maintenance_intent()
     if published != record:
         raise MaintenanceIntentIntegrityError(
             "published maintenance intent does not match the requested identity"

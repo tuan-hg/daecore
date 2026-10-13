@@ -63,6 +63,14 @@ def test_background_unit_is_counted_until_it_exits() -> None:
     assert controller.wait_for_quiescence(timeout_sec=0.01) is True
 
 
+@pytest.mark.parametrize('state', ['disabled', 'indeterminate'])
+def test_background_refusal_does_not_register_work(monkeypatch, state):
+    monkeypatch.setattr('daecore.enablement.sentinel_state', lambda **_kw: state)
+    with background_mutation_unit('projection-outbox') as admitted:
+        assert admitted is False
+        assert get_quiescence_controller().snapshot().active_units == ()
+
+
 def test_user_disable_sentinel_refuses_new_background_mutation(
     tmp_path, monkeypatch,
 ) -> None:

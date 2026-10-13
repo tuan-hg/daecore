@@ -38,6 +38,70 @@ def _await_released_slots():
     assert tool_runtime._active_worker_count() == 0
 
 
+@pytest.mark.parametrize('timeout', ['0', '5'])
+@pytest.mark.parametrize('tool', ['annotate_memory', 'recall'])
+@pytest.mark.parametrize('state', ['enabled', 'disabled', 'indeterminate', 'unreadable'])
+def test_fresh_content_admission_requires_readable_enabled_state(monkeypatch, timeout, tool, state):
+    from daecore.daemon.quiescence import get_quiescence_controller
+    from daecore.operations.context import current_operation_context
+    from daecore.operations.contract import Authority, Effect
+
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', timeout)
+    calls = []
+
+    def sentinel_state(*, scope):
+        assert scope == 'user'
+        if state == 'unreadable':
+            raise OSError('cannot read lifecycle marker')
+        return state
+
+    monkeypatch.setattr('daecore.enablement.sentinel_state', sentinel_state)
+
+    def body():
+        context = current_operation_context()
+        assert context is not None
+        if tool == 'annotate_memory':
+            context.require(Authority.CANONICAL_STORE, Effect.MUTATE)
+        calls.append(tool)
+        return 'completed'
+
+    assert current_operation_context() is None
+    if state == 'enabled':
+        assert tool_runtime.run_mcp_tool(tool, None, body) == 'completed'
+        assert calls == [tool]
+    else:
+        with pytest.raises(MCPError) as raised:
+            tool_runtime.run_mcp_tool(tool, None, body)
+        assert calls == []
+        assert raised.value.data == (
+            {'disabled': True, 'retryable': False} if state == 'disabled'
+            else {'lifecycle_indeterminate': True, 'retryable': True}
+        )
+        assert 'maintenance' not in raised.value.message.lower()
+    assert tool_runtime.run_mcp_tool('health', None, lambda: 'diagnostic') == 'diagnostic'
+    _await_released_slots()
+    assert current_operation_context() is None
+    assert get_quiescence_controller().snapshot().active_units == ()
+
+
+def test_lifecycle_read_failure_does_not_interrupt_an_admitted_operation(monkeypatch):
+    from daecore.operations.context import current_operation_context
+    from daecore.operations.contract import Authority, Effect
+
+    state = ['enabled']
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
+    monkeypatch.setattr('daecore.enablement.sentinel_state', lambda **_kw: state[0])
+
+    def body():
+        state[0] = 'indeterminate'
+        current_operation_context().require(Authority.CANONICAL_STORE, Effect.MUTATE)
+        return 'completed'
+
+    assert tool_runtime.run_mcp_tool('annotate_memory', None, body) == 'completed'
+    with pytest.raises(MCPError):
+        tool_runtime.run_mcp_tool('annotate_memory', None, lambda: pytest.fail('fresh work ran'))
+
+
 def _wait_for_worker_entry(monkeypatch, entered):
     from concurrent.futures import ThreadPoolExecutor
 

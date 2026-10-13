@@ -162,17 +162,12 @@ class BreachWatcher:
 
     @staticmethod
     def _write_state(path: Path, state: BreachState) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(state.to_payload(), indent=2, sort_keys=True)
-        temporary = path.with_name(path.name + '.tmp')
-        try:
-            temporary.write_text(payload, encoding='utf-8')
-            os.replace(temporary, path)
-        finally:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+        from daecore._atomic_file import publish_bytes
+        from daecore.private_files import control_directory
+
+        payload = json.dumps(state.to_payload(), indent=2, sort_keys=True).encode('utf-8')
+        with control_directory(path.parent, create=True):
+            publish_bytes(path, payload)
 
     def _persist_state(self, state: BreachState) -> bool:
         """Write or clear the breach sentinel atomically.

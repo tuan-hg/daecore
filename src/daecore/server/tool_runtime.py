@@ -383,8 +383,8 @@ def run_mcp_tool(
 def _mcp_admission_refused_error() -> MCPError:
     """Name the actual cause of a refused MCP admission.
 
-    The mutation unit yields a bare False for two distinct causes: the
-    operator's durable kill switch, and a genuine maintenance fence. The
+    The mutation unit yields a bare False for a disabled or unreadable
+    lifecycle sentinel, or a genuine maintenance fence. The
     re-probe is advisory (a race can misattribute one message), but telling
     an operator who ran `daecore disable` that "maintenance is in progress"
     sends them chasing a maintenance run that does not exist.
@@ -392,10 +392,16 @@ def _mcp_admission_refused_error() -> MCPError:
     try:
         from daecore.enablement import sentinel_state
 
-        disabled = sentinel_state(scope='user') == 'disabled'
+        lifecycle_state = sentinel_state(scope='user')
     except Exception:  # noqa: BLE001 - the message probe must not mask the refusal
-        disabled = False
-    if disabled:
+        lifecycle_state = 'indeterminate'
+    if lifecycle_state == 'indeterminate':
+        return MCPError(
+            code=protocol.MCP_TOOL_MAINTENANCE_ERROR_CODE,
+            message='Daecore cannot read its enable/disable state; repair access and retry',
+            data={'lifecycle_indeterminate': True, 'retryable': True},
+        )
+    if lifecycle_state == 'disabled':
         return MCPError(
             code=protocol.MCP_TOOL_MAINTENANCE_ERROR_CODE,
             message=(

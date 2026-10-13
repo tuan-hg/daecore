@@ -204,6 +204,49 @@ def _sentinel_body(reason: str | None) -> str:
     return json.dumps(payload, indent=2) + '\n'
 
 
+def _change_sentinel(target: Path, *, disabled: bool, reason: str | None = None) -> str:
+    """Mutate only the selected physical directory entry, without following links."""
+    import os
+    import stat
+
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+    from daecore.private_files import control_directory, open_private
+
+    if disabled:
+        require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
+    try:
+        with control_directory(target.parent, create=disabled) as parent:
+            name = target if os.name == 'nt' else target.name
+            if disabled:
+                try:
+                    fd = (open_private(target) if os.name == 'nt' else os.open(
+                        name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                        0o600, dir_fd=parent,
+                    ))
+                except FileExistsError:
+                    pass
+                else:
+                    with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                        stream.write(_sentinel_body(reason))
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    return 'created'
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or getattr(info, 'st_file_attributes', 0) & 0x400):
+                raise OSError(f'sentinel is not a single regular file: {target}')
+            if disabled:
+                return 'noop'
+            require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
+            os.unlink(name, dir_fd=parent)
+            return 'removed'
+    except FileNotFoundError:
+        if disabled:
+            raise
+        return 'noop'
+
+
 def disable(
     *,
     scope: ScopeOrAll,
@@ -224,30 +267,14 @@ def disable(
 
     for sc in scopes:
         target = sentinel_path(sc, project_root)
-        if target.exists():
-            results.append(
-                SentinelResult(
-                    scope=sc,
-                    target_path=target,
-                    status='noop',
-                    detail='sentinel already present',
-                )
-            )
-            continue
-
         try:
-            from daecore.operations.context import require_operation_authority
-            from daecore.operations.contract import Authority, Effect
-
-            require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(_sentinel_body(reason), encoding='utf-8')
+            changed = _change_sentinel(target, disabled=True, reason=reason)
             results.append(
                 SentinelResult(
                     scope=sc,
                     target_path=target,
-                    status='created',
-                    detail='sentinel written',
+                    status=changed,
+                    detail='sentinel written' if changed == 'created' else 'sentinel already present',
                 )
             )
         except OSError as exc:
@@ -280,29 +307,14 @@ def enable(
 
     for sc in scopes:
         target = sentinel_path(sc, project_root)
-        if not target.exists():
-            results.append(
-                SentinelResult(
-                    scope=sc,
-                    target_path=target,
-                    status='noop',
-                    detail='no sentinel present',
-                )
-            )
-            continue
-
         try:
-            from daecore.operations.context import require_operation_authority
-            from daecore.operations.contract import Authority, Effect
-
-            require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
-            target.unlink()
+            changed = _change_sentinel(target, disabled=False)
             results.append(
                 SentinelResult(
                     scope=sc,
                     target_path=target,
-                    status='removed',
-                    detail='sentinel removed',
+                    status=changed,
+                    detail='sentinel removed' if changed == 'removed' else 'no sentinel present',
                 )
             )
         except OSError as exc:

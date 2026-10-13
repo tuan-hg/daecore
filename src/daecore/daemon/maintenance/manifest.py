@@ -37,6 +37,7 @@ from daecore.daemon.maintenance.records import (
 )
 from daecore.lifecycle_gate import LifecycleLease, lifecycle_state_dir
 from daecore.operations.contract import OperationPolicyBinding, Posture
+from daecore.private_files import control_directory
 from daecore.relay_support import protocol
 from daecore.relay_support.protocol import canonical_json_bytes as _canonical_bytes
 from daecore.relay_support.protocol import canonical_sha256
@@ -366,7 +367,7 @@ def read_maintenance_manifest(path: Path | None = None) -> MaintenanceManifest |
         ) from exc
     try:
         value = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise MaintenanceManifestIntegrityError("maintenance manifest is not valid JSON") from exc
     try:
         return _manifest_from_dict(value)
@@ -388,14 +389,15 @@ def _with_hash(fields: dict[str, Any]) -> MaintenanceManifest:
 def _publish(record: MaintenanceManifest) -> None:
     path = maintenance_manifest_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        with control_directory(path.parent, create=True, trusted=True):
+            if not atomic_write_bytes(path, _canonical_bytes(record.as_dict()) + b"\n"):
+                raise MaintenanceManifestError("cannot durably publish maintenance manifest")
+            published = read_maintenance_manifest()
     except OSError as exc:
         raise MaintenanceManifestError(
             f"cannot prepare maintenance manifest storage: {type(exc).__name__}: {exc}"
         ) from exc
-    if not atomic_write_bytes(path, _canonical_bytes(record.as_dict()) + b"\n"):
-        raise MaintenanceManifestError("cannot durably publish maintenance manifest")
-    if read_maintenance_manifest() != record:
+    if published != record:
         raise MaintenanceManifestIntegrityError(
             "published maintenance manifest does not match the requested state"
         )

@@ -207,23 +207,15 @@ def background_mutation_unit(
     except Exception:  # noqa: BLE001 - an unreadable kill switch reads as indeterminate
         lifecycle_state = 'indeterminate'
 
-    # The MCP execution unit is quiescence accounting around an already
-    # admitted tool operation. Replacing that tool context with a generic
-    # wrapper would erase its store/index authority at low-level checks.
-    # Its kill-switch posture also differs from the resident background
-    # units: only a positively observed disable refuses an interactive tool
-    # call (the daemon is exiting anyway), while an indeterminate sentinel
-    # read must not turn every recall into a false maintenance error.
-    if name == "mcp-tool-execution" and current_operation_context() is not None:
-        if lifecycle_state == 'disabled':
-            yield False
-            return
-        with get_quiescence_controller().mutation_unit(name) as admitted:
-            yield admitted
-        return
-
     if lifecycle_state != 'enabled':
         yield False
+        return
+
+    # Retain the registered tool's context for store/index authority. A new
+    # context alone does not establish that the lifecycle gate admitted it.
+    if name == "mcp-tool-execution" and current_operation_context() is not None:
+        with get_quiescence_controller().mutation_unit(name) as admitted:
+            yield admitted
         return
 
     descriptor = descriptor_for(operation_type)

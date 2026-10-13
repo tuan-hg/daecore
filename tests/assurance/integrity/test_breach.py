@@ -126,6 +126,19 @@ def test_breach_state_round_trips_through_atomic_sentinel(tmp_path: Path) -> Non
     assert not watcher.sentinel_path.with_name(watcher.sentinel_path.name + ".tmp").exists()
 
 
+def test_breach_publication_preserves_a_preplaced_temporary_hardlink(tmp_path):
+    from daecore.assurance.integrity.breach import BREACH_SENTINEL_FILENAME
+
+    protected = tmp_path / 'private'
+    protected.write_bytes(b'protected original')
+    temporary = tmp_path / (BREACH_SENTINEL_FILENAME + '.tmp')
+    temporary.hardlink_to(protected)
+    watcher, _state = _seed_breach(tmp_path)
+    assert watcher.current_state().active
+    assert protected.read_bytes() == b'protected original'
+    assert temporary.exists()
+
+
 def test_unwritable_sentinel_latches_the_process_gate(tmp_path: Path) -> None:
     from daecore.assurance.integrity.breach import (
         _VOLATILE_BREACH_LOCK,
@@ -136,14 +149,15 @@ def test_unwritable_sentinel_latches_the_process_gate(tmp_path: Path) -> None:
 
     fallback = tmp_path.parent / "control" / "breach.json"
     watcher = BreachWatcher(tmp_path, fallback_path=fallback)
-    original_write = Path.write_text
+    from daecore import _atomic_file
+    original_write = _atomic_file.publish_bytes
 
     def refuse_sentinel(path: Path, *args, **kwargs):
-        if path.name == ".breach_active.tmp":
+        if path.name == ".breach_active":
             raise PermissionError("sentinel is unwritable")
         return original_write(path, *args, **kwargs)
 
-    with patch("pathlib.Path.write_text", refuse_sentinel):
+    with patch("daecore._atomic_file.publish_bytes", refuse_sentinel):
         with pytest.raises(PermissionError, match="sentinel is unwritable"):
             watcher.record_integrity_failure("assurance_integrity_failed")
 

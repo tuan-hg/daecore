@@ -214,7 +214,14 @@ class ServingPathFailClosedTests(_SentinelTestBase):
     """
 
     def _unreadable(self):
-        return mock.patch.object(Path, 'stat', side_effect=PermissionError('locked'))
+        original = Path.stat
+
+        def sentinel_fault(path, *args, **kwargs):
+            if path.name == 'disabled':
+                raise PermissionError('locked')
+            return original(path, *args, **kwargs)
+
+        return mock.patch.object(Path, 'stat', sentinel_fault)
 
     def test_spawn_guard_refuses_retryably_on_unreadable_sentinel(self) -> None:
         from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
@@ -366,3 +373,56 @@ class StatusReportTests(_SentinelTestBase):
 
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()
+
+
+@pytest.mark.parametrize('disabled', [True, False])
+def test_linked_sentinel_never_modifies_another_file(tmp_path, disabled):
+    target = lifecycle.sentinel_path('project', tmp_path)
+    target.parent.mkdir()
+    protected = tmp_path / 'private'
+    protected.write_bytes(b'protected original')
+    target.hardlink_to(protected)
+    action = lifecycle.disable if disabled else lifecycle.enable
+    [result] = action(scope='project', project_root=tmp_path)
+    assert result.status == 'error'
+    assert protected.read_bytes() == b'protected original'
+    assert target.exists()
+
+
+@pytest.mark.parametrize('disabled', [True, False])
+def test_sentinel_operation_retains_selected_parent(tmp_path, monkeypatch, disabled):
+    import os
+    from contextlib import contextmanager
+
+    from daecore import private_files
+    from tests.core.test_rooted_file_read import _alias
+
+    target = lifecycle.sentinel_path('project', tmp_path)
+    target.parent.mkdir()
+    if not disabled:
+        lifecycle.disable(scope='project', project_root=tmp_path)
+    outside = tmp_path / 'private'
+    outside.mkdir()
+    protected = outside / 'disabled'
+    protected.write_bytes(b'protected original')
+    moved = tmp_path / 'moved'
+    original = private_files.control_directory
+
+    @contextmanager
+    def substitute(path, **kwargs):
+        with original(path, **kwargs) as fd:
+            if path == target.parent:
+                if os.name == 'nt':
+                    with pytest.raises(OSError):
+                        path.rename(moved)
+                else:
+                    path.rename(moved)
+                    _alias(path, outside)
+            yield fd
+
+    monkeypatch.setattr(private_files, 'control_directory', substitute)
+    action = lifecycle.disable if disabled else lifecycle.enable
+    [result] = action(scope='project', project_root=tmp_path)
+    assert result.status == ('created' if disabled else 'removed')
+    assert protected.read_bytes() == b'protected original'
+    assert ((target.parent if os.name == 'nt' else moved) / 'disabled').exists() is disabled

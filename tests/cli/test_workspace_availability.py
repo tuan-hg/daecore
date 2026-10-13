@@ -125,17 +125,17 @@ def test_mirror_write_failure_exits_drift_with_the_registry_flip_standing(
     if not disable:
         assert cmd_disable(_args(entry.display_name)) == exit_codes.OK
     mirror = Path(entry.root_path) / '.daecore' / 'disabled'
-    method = 'write_text' if disable else 'unlink'
-    original = getattr(Path, method)
+    from daecore import private_files
+    original = private_files.control_directory
 
     def fail_mirror(path, *args, **kwargs):
-        if path == mirror:
+        if path == mirror.parent:
             raise fault
         return original(path, *args, **kwargs)
 
     command = cmd_disable if disable else cmd_enable
     with monkeypatch.context() as patched:
-        patched.setattr(Path, method, fail_mirror)
+        patched.setattr(private_files, 'control_directory', fail_mirror)
         rc = command(_args(entry.display_name))
 
     assert rc == exit_codes.DRIFT
@@ -194,3 +194,39 @@ def test_bare_disable_still_reaches_the_installation_path(tmp_path, monkeypatch)
     rc = cmd_disable(SimpleNamespace(workspace=None, reason=None))
     assert sentinel.get("called") is True
     assert rc == exit_codes.OK
+
+
+@pytest.mark.parametrize('verb', ['disable', 'enable'])
+def test_lifecycle_parser_has_one_optional_workspace_and_no_all(verb):
+    from daecore.cli.parser import build_parser
+
+    parser = build_parser()
+    assert parser.parse_args([verb]).workspace is None
+    assert parser.parse_args([verb, 'repo-a']).workspace == 'repo-a'
+    with pytest.raises(SystemExit) as rejected:
+        parser.parse_args([verb, '--all'])
+    assert rejected.value.code == 2
+
+
+@pytest.mark.parametrize('disable', [True, False])
+def test_workspace_directory_alias_cannot_toggle_the_installation(tmp_path, disable):
+    from daecore import enablement
+    from tests.core.test_rooted_file_read import _alias
+
+    entry = _register(tmp_path)
+    home = enablement.user_daecore_home()
+    if not disable:
+        assert cmd_disable(_args(entry.display_name)) == exit_codes.OK
+        mirror = Path(entry.root_path) / '.daecore' / 'disabled'
+        mirror.unlink()
+        mirror.parent.rmdir()
+        enablement.disable(scope='user')
+    global_sentinel = home / 'disabled'
+    before = global_sentinel.read_bytes() if global_sentinel.exists() else None
+    _alias(Path(entry.root_path) / '.daecore', home)
+
+    command = cmd_disable if disable else cmd_enable
+    assert command(_args(entry.display_name)) == exit_codes.DRIFT
+    assert load_registry().get(entry.workspace_id).disabled is disable
+    after = global_sentinel.read_bytes() if global_sentinel.exists() else None
+    assert after == before
