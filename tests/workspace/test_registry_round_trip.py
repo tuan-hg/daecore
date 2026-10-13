@@ -22,6 +22,45 @@ def _entry(pid="ws-aaa", name="repo-a", root=None, **kw):
     )
 
 
+@pytest.mark.parametrize('value', ['repo\n#[injected]', 'repo\rname', 'repo\x00\x01\x08\x0b\x0c\x1b\x7f', 'café 😀 "quoted" \\ path'])
+def test_workspace_metadata_controls_roundtrip_as_data(tmp_path, value):
+    entry = _entry(name=value, root=str(tmp_path / 'source'), git_remote=value)
+    registry = Registry(workspaces=(entry,))
+    save_registry(registry)
+    assert load_registry() == registry
+
+
+def test_invalid_serialized_registry_cannot_replace_valid_state(monkeypatch):
+    import json
+
+    original = Registry(workspaces=(_entry(),))
+    save_registry(original)
+    before = registry_path().read_bytes()
+    dumps = json.dumps
+    monkeypatch.setattr(json, 'dumps', lambda value, *args, **kwargs:
+                        '"broken\nstring"' if value == 'repo-a' else dumps(value, *args, **kwargs))
+    with pytest.raises(ValueError):
+        save_registry(original)
+    assert registry_path().read_bytes() == before
+
+
+def test_multiline_evidence_selector_stays_inside_its_authority_comment(tmp_path):
+    import tomllib
+    from types import SimpleNamespace
+
+    from daecore.workspace.intake import preview_workspace_intake
+
+    entry = _entry(name='repo\n#[injected]\r\x1b', root=str(tmp_path / 'source'))
+    rendered = preview_workspace_intake(
+        entry, declared_config=SimpleNamespace(sources=(), discovery=None),
+        registry=Registry(workspaces=(entry,)), ignore_patterns=(),
+    ).payload.decode('utf-8')
+    payload = tomllib.loads(rendered)
+    assert set(payload['workspace']) == {entry.workspace_id}
+    assert f'# Evidence: daecore sources --workspace {entry.workspace_id}' in rendered
+    assert '\x1b' not in rendered and '\r' not in rendered
+
+
 @pytest.fixture(autouse=True)
 def _home(tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))

@@ -483,7 +483,9 @@ def save_registry_unlocked(registry: Registry) -> Path:
 
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = _emit_registry(registry).encode('utf-8')
+    rendered = _emit_registry(registry)
+    tomllib.loads(rendered)  # Refuse an invalid exact payload before publication.
+    payload = rendered.encode('utf-8')
     if not atomic_write_bytes(path, payload):
         raise OSError(f'could not durably publish workspace registry {path}')
     return path
@@ -613,9 +615,10 @@ def register_workspace(
 
 
 def _toml_str(value: str) -> str:
-    """Emit a TOML basic string with the two mandatory escapes (`\\` and `"`)."""
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
+    """Encode a TOML basic string, including control characters and Unicode."""
+    import json
+
+    return json.dumps(value, ensure_ascii=False).replace('\x7f', '\\u007f')
 
 
 def _emit_registry(registry: Registry) -> str:

@@ -212,9 +212,11 @@ def inspect_root(root: str, identity: str = '', *, discover_moves: bool = True) 
             except OSError as exc:
                 return RootObservation('inaccessible', root, detail=str(exc))
     if replaced:
+        from daecore.workspace.scope import command_argument
+
         return RootObservation('replaced', root, actual, detail=(
             'a different directory occupies the registered path; '
-            f'run `daecore add "{root}"` to adopt it'
+            f'run `daecore add {command_argument(root)}` to adopt it'
         ))
     try:
         if _original_storage_accessible(path, identity):

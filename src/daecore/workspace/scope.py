@@ -224,9 +224,15 @@ def resolve_request_scope(registry, request_root) -> WorkspaceScope:
         # the CLI's own Path.cwd(), a relative value has no trustworthy base;
         # resolving it against the daemon cwd could select an unrelated
         # checkout served by the same singleton daemon.
-        if not Path(str(request_root)).expanduser().is_absolute():
+        expanded = Path(str(request_root)).expanduser()
+        if not expanded.is_absolute():
             return WorkspaceScope.unresolved("unusable_request_root")
-        lexical = _deepest_owner(registry, root_key(Path(str(request_root)).expanduser().absolute()))
+        spelling = str(expanded).replace('\\', '/')
+        if os.name == 'nt' and spelling.startswith(('//?/', '//./', '/??/')):
+            return WorkspaceScope.unresolved('unusable_request_root')
+        lexical = _deepest_owner(registry, root_key(os.path.abspath(expanded)))
+        if os.name == 'nt' and spelling.startswith('//') and lexical is None:
+            return WorkspaceScope.unresolved('outside_registered_roots')
         if lexical is not None and (lexical.disabled or lexical.availability != 'available'):
             return WorkspaceScope.unresolved(
                 'workspace_disabled' if lexical.disabled else 'workspace_unavailable',

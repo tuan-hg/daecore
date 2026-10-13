@@ -92,7 +92,11 @@ def _render_workspace_stanza(
 ) -> str:
     """Render one workspace stanza block, comment-labeled for the operator."""
     workspace_id = entry.workspace_id
-    label = f'{entry.display_name} — {entry.root_path}'.replace('\n', ' ')
+    import json
+
+    label = json.dumps(f'{entry.display_name} — {entry.root_path}', ensure_ascii=False)[1:-1].replace('\x7f', '\\u007f')
+    if any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in selector_label):
+        selector_label = workspace_id
     lines = [
         '',
         f'# {label}',
@@ -357,7 +361,9 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
     if not root.is_dir():
         raise ValueError(f'{root} is not a directory; choose an existing workspace directory')
     if registered and registered.disabled:
-        raise WorkspaceIntakeDisabled(f'Workspace is disabled: {registered.display_name}; run daecore enable {registered.display_name}')
+        from daecore.workspace.scope import selector_argument
+
+        raise WorkspaceIntakeDisabled(f'Workspace is disabled: {registered.display_name}; run daecore enable {selector_argument(registered, registry)}')
     if registered and workspace_has_published_manifest(registered):
         yield UnchangedIntake(registered, f'{display_label(registered, registry)} is already registered')
         return

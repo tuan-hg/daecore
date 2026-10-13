@@ -54,7 +54,6 @@ def _apply_intake(plan, flow) -> tuple[int, str, dict]:
     from daecore.config import load_config
     from daecore.inference.residency import ResidencyEscalationRequired
     from daecore.retrieval.rebuild import rebuild_index
-    from daecore.workspace.scope import display_label
 
     stale = intake.validate_intake_plan(plan)
     if stale:
@@ -94,7 +93,9 @@ def _apply_intake(plan, flow) -> tuple[int, str, dict]:
         term.step('warn', 'publication did not complete', detail=str(pending), stream=sys.stderr)
         term.fix_hint('daecore refresh', stream=sys.stderr)
         return exit_codes.PARTIAL, 'workspace registered; index publication remains incomplete', {'registered': True, 'publication_complete': False}
-    term.step('info', 'ingestion evidence', detail=f'daecore sources --workspace {display_label(entry, registry)}', stream=sys.stderr)
+    from daecore.workspace.scope import selector_argument
+
+    term.step('info', 'ingestion evidence', detail=f'daecore sources --workspace {selector_argument(entry, registry)}', stream=sys.stderr)
     return exit_codes.OK, f"{stats['chunk_count']} chunks in workspace '{entry.display_name}'", {
         'registered': True, 'publication_complete': True, 'chunk_count': stats['chunk_count'],
     }

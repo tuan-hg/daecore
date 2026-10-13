@@ -63,6 +63,36 @@ def test_unavailable_tilde_root_never_touches_its_filesystem(tmp_path, monkeypat
     assert result.reason == 'workspace_unavailable'
 
 
+@pytest.mark.skipif(__import__('os').name != 'nt', reason='Windows request paths')
+@pytest.mark.parametrize('root', [r'\\unapproved\share\dir', r'\\?\UNC\unapproved\share',
+                                  r'\\.\pipe\unapproved', r'\\?\C:\work'])
+def test_unapproved_network_or_device_root_never_resolves(tmp_path, monkeypatch, root):
+    from daecore.workspace import scope
+    from daecore.workspace.registry import Registry
+
+    entry = _entry('ws-abcdefgh', tmp_path / 'local', 'local')
+    def forbidden(_root):
+        raise AssertionError('unapproved path reached the filesystem')
+    monkeypatch.setattr(scope, 'normalize_root', forbidden)
+    result = resolve_request_scope(Registry(workspaces=(entry,)), root)
+    assert not result.resolved
+
+
+@pytest.mark.skipif(__import__('os').name != 'nt', reason='Windows request paths')
+def test_registered_network_root_is_still_resolved(monkeypatch):
+    from daecore.workspace import scope
+    from daecore.workspace.registry import Registry
+
+    entry = WorkspaceEntry('ws-abcdefgh', 'approved', r'\\approved\share')
+    observed = []
+    def resolve(root):
+        observed.append(root)
+        return Path(root)
+    monkeypatch.setattr(scope, 'normalize_root', resolve)
+    result = resolve_request_scope(Registry(workspaces=(entry,)), r'\\approved\share\dir')
+    assert result.resolved and observed == [r'\\approved\share\dir']
+
+
 # ---------------------------------------------------------------------------
 # The typed outcome
 # ---------------------------------------------------------------------------
