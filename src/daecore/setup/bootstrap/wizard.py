@@ -21,9 +21,9 @@ from daecore.term.wizard import literal_transcript_line
 
 
 def available(opts) -> bool:
-    """Pipes, unattended approvals and dumb terminals keep the text workflow."""
+    """Pipes, unattended approvals, dumb terminals and NO_COLOR keep the text workflow."""
     return (not opts.yes and sys.stdin.isatty() and sys.stdout.isatty() and term.use_unicode(sys.stdout)
-            and os.environ.get('TERM', '').lower() != 'dumb')
+            and term.use_color(sys.stdout) and os.environ.get('TERM', '').lower() != 'dumb')
 
 
 class Transcript(io.TextIOBase):

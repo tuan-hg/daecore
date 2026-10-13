@@ -52,6 +52,11 @@ Notable changes to Daecore are recorded here. The format follows
   about 1.4 µs now. Log lines are appended through one write-only open, which
   Windows does not rescan.
 
+- **Fixed: setup's wizard follows NO_COLOR and reports refusals
+  (2026-10-13).** With `NO_COLOR` set, setup keeps its plain text workflow
+  instead of the animated wizard, and a setup refused before its plan is
+  shown ends as failed rather than cancelled.
+
 - **Fixed: an interrupted relocation recovery can resume (2026-10-13).**
   Recovery copies land under a private temporary name first, so a copy cut
   short never leaves a partial file that a retry rejects as a conflict, and no

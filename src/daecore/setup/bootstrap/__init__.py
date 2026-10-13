@@ -64,6 +64,11 @@ def run_install(opts: InstallOptions) -> int:
         try:
             with wizard.display() as flow:
                 rc = _run_install(opts, flow=flow, wizard=wizard)
+                if not flow.finished:
+                    flow.finish(
+                        'complete' if rc == 0 else 'failed',
+                        detail='install exited before final readiness verification',
+                    )
         except KeyboardInterrupt:
             term.aborted('Installation interrupted. Completed work is retained; rerun `daecore setup` to continue.',
                          stream=sys.stderr)

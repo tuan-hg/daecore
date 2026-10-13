@@ -23,14 +23,10 @@ class TerminalBuffer(io.StringIO):
 
 
 @pytest.mark.parametrize('width', [28, 48, 100])
-@pytest.mark.parametrize('no_color', [False, True])
-def test_real_keyboard_selection_survives_resize_and_restores_terminal(monkeypatch, width, no_color):
+def test_real_keyboard_selection_survives_resize_and_restores_terminal(monkeypatch, width):
     import prompt_toolkit.application
 
-    if no_color:
-        monkeypatch.setenv('NO_COLOR', '1')
-    else:
-        monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.delenv('NO_COLOR', raising=False)
     raw = TerminalBuffer()
     size = [Size(rows=14, columns=width)]
     output = Vt100_Output(raw, lambda: size[0], term='xterm-256color')
@@ -65,8 +61,7 @@ def test_real_keyboard_selection_survives_resize_and_restores_terminal(monkeypat
     assert '\x1b[?1049h' in raw.getvalue()
     assert '\x1b[?1049l' in raw.getvalue()
     assert '\x1b[?25h' in raw.getvalue()
-    colored = bool(re.search(r'\x1b\[[0-9;]*(?:36|90)[0-9;]*m', raw.getvalue()))
-    assert colored is not no_color
+    assert re.search(r'\x1b\[[0-9;]*(?:36|90)[0-9;]*m', raw.getvalue())
 
 
 @pytest.mark.parametrize(('keys', 'exception'), [('\x1b', InstallBack), ('\x03', KeyboardInterrupt)])
@@ -388,6 +383,42 @@ def test_back_rebuilds_the_actual_plan_before_the_only_apply(install_project, mo
         assert bootstrap.run_install(options) == 4
     assert len(applied) == 1
     assert '\x1b[?1049l' in raw.getvalue()
+
+
+def test_no_color_keeps_the_animation_free_text_workflow(monkeypatch):
+    from daecore.setup.bootstrap import wizard as ui
+
+    monkeypatch.setattr(ui.sys, 'stdin', TerminalBuffer())
+    monkeypatch.setattr(ui.sys, 'stdout', TerminalBuffer())
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    monkeypatch.delenv('FORCE_COLOR', raising=False)
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    options = SimpleNamespace(yes=False)
+    assert ui.available(options)
+    monkeypatch.setenv('NO_COLOR', '1')
+    assert not ui.available(options)
+
+
+def test_a_preflight_refusal_replays_a_failed_verdict(install_project, monkeypatch):
+    """A refused preparation exits 1; the replayed verdict must not say Cancelled."""
+    from daecore.setup import bootstrap
+    from daecore.setup.bootstrap.types import InstallOptions, InstallPreparationError
+    from tests._helpers.install_commands import unreachable_install_commands
+
+    def refuse(_opts, **_kwargs):
+        raise InstallPreparationError(1)
+
+    wizard = InstallWizard(stream=TerminalBuffer())
+    monkeypatch.setattr(bootstrap, 'prepare_install', refuse)
+    monkeypatch.setattr('daecore.setup.bootstrap.wizard.available', lambda _: True)
+    monkeypatch.setattr('daecore.setup.bootstrap.wizard.InstallWizard', lambda: wizard)
+    options = InstallOptions(skip=frozenset(), yes=False, refresh_templates=False, host=('codex',),
+                             allow_editable_runtime=True, commands=unreachable_install_commands())
+
+    assert bootstrap.run_install(options) == 1
+    replay = wizard.stream.getvalue()
+    assert 'Failed' in replay
+    assert 'Cancelled' not in replay
 
 
 def test_display_restores_streams_when_work_raises():
