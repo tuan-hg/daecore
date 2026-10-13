@@ -255,15 +255,28 @@ class TextMatcher:
         if not native:
             return None
         every = query.mode == 'phrase'
+        if every and not query.has_identifiers:
+            span = _word_phrase(query, native)
+            if span is None:
+                return None
+            start, end = span
+            if not body.isascii():
+                encoded = body.encode('utf-8')
+                start, end = len(encoded[:start].decode('utf-8')), len(encoded[:end].decode('utf-8'))
+            return MatchSpan(start, end)
         literals = _literals(query, body, native, every=every) if query.has_identifiers else {}
         words = list(map(itemgetter(0), native))
+        word_occurrences = {}
         occurrences = []
         for part in query.parts:
             if part.identifier:
                 found = literals.get(part.text.casefold(), [])
             else:
-                found = [(index, index + 1, native[index][1], native[index][2])
-                         for index in islice(_indices(words, part.words[0]), None if every else 1)]
+                word = part.words[0]
+                if word not in word_occurrences:
+                    word_occurrences[word] = [(index, index + 1, native[index][1], native[index][2])
+                                             for index in islice(_indices(words, word), None if every else 1)]
+                found = word_occurrences[word]
             occurrences.append(found)
         span = _first_occurrence(query.mode, occurrences)
         if span is None:
@@ -273,6 +286,28 @@ class TextMatcher:
             encoded = body.encode('utf-8')
             start, end = len(encoded[:start].decode('utf-8')), len(encoded[:end].decode('utf-8'))
         return MatchSpan(start, end)
+
+
+def _word_phrase(query, native):
+    """KMP finds repeated-word phrases in linear time and query-sized memory."""
+    pattern = [part.words[0] for part in query.parts]
+    fallback = [0] * len(pattern)
+    matched = 0
+    for index in range(1, len(pattern)):
+        while matched and pattern[index] != pattern[matched]:
+            matched = fallback[matched - 1]
+        if pattern[index] == pattern[matched]:
+            matched += 1
+        fallback[index] = matched
+    matched = 0
+    for index, (word, _start, end) in enumerate(native):
+        while matched and word != pattern[matched]:
+            matched = fallback[matched - 1]
+        if word == pattern[matched]:
+            matched += 1
+        if matched == len(pattern):
+            return native[index + 1 - matched][1], end
+    return None
 
 
 def _literals(query: CompiledQuery, body: str, native, *, every: bool) -> dict[str, list[tuple[int, int, int, int]]]:
@@ -312,11 +347,15 @@ def _first_occurrence(mode: MatchMode, occurrences) -> tuple[int, int] | None:
     # elsewhere in a document that contains a punctuation-free phrase. Each
     # later part is found by the token it must start at.
     following = []
+    indexed = {}
     for found in occurrences[1:]:
-        starting: dict[int, tuple[int, int]] = {}
-        for first, stop, _, end in found:
-            starting.setdefault(first, (stop, end))
-        following.append(starting)
+        identity = id(found)
+        if identity not in indexed:
+            starting: dict[int, tuple[int, int]] = {}
+            for first, stop, _, end in found:
+                starting.setdefault(first, (stop, end))
+            indexed[identity] = starting
+        following.append(indexed[identity])
     for _, stop, start, end in occurrences[0]:
         for starting in following:
             step = starting.get(stop)

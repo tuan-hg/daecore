@@ -1,5 +1,6 @@
 """Literal identifiers and native words share one confirmation contract."""
 import time
+import tracemalloc
 
 import pytest
 
@@ -10,6 +11,28 @@ from daecore.storage.index.text_match import (
     compile_query,
     identifier_terms,
 )
+
+
+def test_long_repeated_phrase_uses_query_sized_matching_state():
+    query = compile_query(' '.join(['word'] * 400 + ['end']), mode='phrase', limits=QueryLimits(3000))
+    body = 'word ' * 10000 + 'end'
+    tracemalloc.start()
+    try:
+        with TextMatcher() as matcher:
+            span = matcher.first_span(query, body)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert span is not None and body[span.start:span.end] == query.text
+    assert peak < 12 * 1024 * 1024
+
+
+def test_repeated_phrase_prefix_mismatch_keeps_overlapping_candidates():
+    query = compile_query('a a b a a c', mode='phrase', limits=QueryLimits(100))
+    body = 'a a b a a b a a c'
+    with TextMatcher() as matcher:
+        span = matcher.first_span(query, body)
+    assert span is not None and body[span.start:span.end] == query.text
 
 
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
