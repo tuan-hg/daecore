@@ -141,3 +141,12 @@ def derive_transfer_key(master_key: bytes) -> bytes:
         salt=b'daecore-installation-transfer-v1',
         info=b'daecore-continuity-transfer-state-key-v1',
     )
+
+
+def derive_checkpoint_key(master_key: bytes) -> bytes:
+    """Authenticate a complete recovery point independently of its store keys."""
+    return _derive_key32(
+        master_key,
+        salt=b'daecore-installation-checkpoint-v2',
+        info=b'daecore-checkpoint-manifest-authentication-v2',
+    )

@@ -311,7 +311,7 @@ def test_restore_preview_refuses_damaged_custody_on_a_partial_home(tmp_path, mon
     from tests._authority_fixtures import write_authority
 
     home, checkpoint = tmp_path / 'destination', tmp_path / 'empty-backup'
-    CanonicalCheckpointEngine(home, None).create_explicit(checkpoint)
+    CanonicalCheckpointEngine(home, MASTER_KEY).create_explicit(checkpoint)
     write_authority(home)
     (home / '.keystore' / 'provider.json').write_bytes(b'\xff')
     before = {p.relative_to(tmp_path): p.read_bytes() for parent in (home, checkpoint)
@@ -520,6 +520,58 @@ def test_checkpoint_restore_cannot_resurrect_completed_erasures(
         backend.close()
 
 
+@pytest.mark.parametrize('ledger_damage', ['missing', 'older'])
+def test_empty_restore_preserves_erasure_floor_for_later_restores(
+    tmp_path, monkeypatch, ledger_damage,
+) -> None:
+    from contextlib import closing
+    from datetime import UTC, datetime
+
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
+    from daecore.memory.store import MemoryStore
+    from daecore.security.key_material import bootstrap_master, derive_memory_key
+    from tests._helpers.erasure import seal_erasure
+
+    home = tmp_path / 'destination'
+    master_key = bootstrap_master(home=home).key
+    monkeypatch.setattr('tests.backup.checkpoint._restore_fixtures.MASTER_KEY', master_key)
+    config = _config(home)
+    engine = CanonicalCheckpointEngine(home, master_key)
+    empty, historical = tmp_path / 'empty', tmp_path / 'historical'
+    engine.create_explicit(empty)
+    with _canonical_mutation():
+        _seed_project(home, 'erased', 'must stay erased')
+        engine.create_explicit(historical)
+        record = _read_project(home)[seeded_reference('must stay erased')]
+        with ErasureAuthority.open(home, master_key=master_key, create=True):
+            pass
+        ledger = home / 'erasure.enc'
+        older_ledger = ledger.read_bytes()
+        with ErasureAuthority.open(home, master_key=master_key) as authority:
+            generation = seal_erasure(
+                authority, [ErasureTarget(record.id, record.incarnation_id)],
+                request_id='fg_' + 'd' * 32, at=datetime(2026, 8, 20, tzinfo=UTC),
+            )
+        with closing(MemoryStore(config, encryption_key=derive_memory_key(master_key))) as store:
+            store.backend.commit_erasure(
+                {record.id: record.incarnation_id}, erasure_generation=generation,
+            )
+
+    _project_with(monkeypatch, tmp_path)
+    result = _restore(engine, config, empty)
+    assert result.record_count == 0
+    assert result.erasure_refused_count == 0
+    if ledger_damage == 'missing':
+        ledger.unlink()
+    else:
+        ledger.write_bytes(older_ledger)
+    with pytest.raises(CheckpointError, match='erasure authority'):
+        _restore(engine, config, historical)
+    assert _read_project(home) == {}
+
+
 def test_restore_uses_incarnation_identity_not_creation_time(
     tmp_path,
     monkeypatch,
@@ -602,6 +654,32 @@ def test_checkpoint_restore_fails_closed_when_the_erasure_ledger_is_unreadable(
     # Planning refused before mutation, so the predecessor remains coherent.
     records = _read_project(destination_home)
     assert seeded_reference("restore fail closed") in records
+
+
+@pytest.mark.parametrize('ledger_present', [False, True])
+def test_restore_refuses_authority_older_than_the_live_store_floor(tmp_path, ledger_present):
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.restore import plan_restore
+    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority
+    from daecore.security.key_material import derive_project_key
+
+    home, checkpoint = tmp_path / 'home', tmp_path / 'checkpoint'
+    with _canonical_mutation():
+        _seed_project(home, 'old', 'historical memory')
+        CanonicalCheckpointEngine(home, MASTER_KEY).create_explicit(checkpoint)
+        backend = SqlcipherBackend(home / 'projects' / 'default', derive_project_key(MASTER_KEY, 'default'))
+        try:
+            backend.commit_erasure({}, erasure_generation=2)
+        finally:
+            backend.close()
+        if ledger_present:
+            with ErasureAuthority.open(home, master_key=MASTER_KEY, create=True):
+                pass
+    with pytest.raises(CheckpointError, match='erasure'):
+        plan_restore(_config(home), checkpoint, home=home, master_key=MASTER_KEY)
+    assert seeded_reference('historical memory') in _read_project(home)
 
 
 def test_trusted_restore_boundary_clears_a_stale_external_breach(

@@ -267,7 +267,7 @@ def test_project_identity_and_counts_use_one_snapshot_during_a_concurrent_commit
         writer.close()
 
 
-def test_explicit_empty_genesis_binds_identity_without_provisioning_a_key_or_store(
+def test_explicit_empty_checkpoint_binds_identity_without_provisioning_a_store(
     tmp_path,
 ) -> None:
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
@@ -275,7 +275,7 @@ def test_explicit_empty_genesis_binds_identity_without_provisioning_a_key_or_sto
 
     home = tmp_path / "absent-home"
     target = tmp_path / "empty-checkpoint"
-    result = CanonicalCheckpointEngine(home, None).create_explicit(target)
+    result = CanonicalCheckpointEngine(home, MASTER_KEY).create_explicit(target)
 
     files = sorted(
         path.relative_to(home).as_posix()
@@ -301,7 +301,7 @@ def test_explicit_empty_genesis_binds_identity_without_provisioning_a_key_or_sto
         "manifest.sha256",
     ]
 
-    verification = verify_checkpoint(target, home=home, master_key=None)
+    verification = verify_checkpoint(target, home=home, master_key=MASTER_KEY)
     assert verification.empty is True
     assert verification.index_rebuild_plannable is True
     assert verification.scratch_removed is True
@@ -506,6 +506,9 @@ def test_schema_cut_replaces_unrestorable_checkpoint_inside_six_hours(tmp_path) 
     manifest["canonical"]["projects"][0]["schema_version"] = str(
         ENCRYPTED_SCHEMA_VERSION - 1
     )
+    from daecore.backup.checkpoint.contracts import manifest_authentication
+
+    manifest['authentication'] = manifest_authentication(manifest, MASTER_KEY)
     body = canonical_json_bytes(manifest)
     manifest_path.write_bytes(body)
     (first.path / "manifest.sha256").write_text(
@@ -722,11 +725,11 @@ def test_verifier_rejects_an_undeclared_derived_file(tmp_path) -> None:
     from daecore.backup.checkpoint.verify import verify_checkpoint
 
     target = tmp_path / "checkpoint"
-    CanonicalCheckpointEngine(tmp_path / "home", None).create_explicit(target)
+    CanonicalCheckpointEngine(tmp_path / "home", MASTER_KEY).create_explicit(target)
     (target / "index.db").write_bytes(b"derived")
 
     with pytest.raises(CheckpointError, match="sealed manifest"):
-        verify_checkpoint(target, master_key=None)
+        verify_checkpoint(target, master_key=MASTER_KEY)
 
 
 def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
@@ -750,7 +753,7 @@ def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
         )
     engine = CanonicalCheckpointEngine(
         tmp_path / "home",
-        None,
+        MASTER_KEY,
         managed_root=managed_root,
     )
     before = {item.checkpoint_id: item.manifest_digest for item in engine.managed_inventory()}
@@ -779,7 +782,7 @@ def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
 def test_managed_retention_never_adopts_an_explicit_copy(tmp_path):
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
-    engine = CanonicalCheckpointEngine(tmp_path / 'home', None)
+    engine = CanonicalCheckpointEngine(tmp_path / 'home', MASTER_KEY)
     explicit = engine.managed_root / 'manual-copy'
     engine.create_explicit(explicit)
     before = (explicit / 'manifest.sha256').read_bytes()
@@ -797,7 +800,7 @@ def test_an_actual_verifier_blocks_retention_until_its_last_read(tmp_path):
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
-    engine = CanonicalCheckpointEngine(tmp_path / 'home', None)
+    engine = CanonicalCheckpointEngine(tmp_path / 'home', MASTER_KEY)
     for index, age in enumerate((0, 1, 2, 8, 40, 70)):
         checkpoint_id = f'cp-{index}'
         write_empty_managed_checkpoint(
@@ -814,7 +817,7 @@ def pause(*args, **kwargs):
     input()
     return original(*args, **kwargs)
 verify._copy_to_scratch = pause
-assert verify.verify_checkpoint(sys.argv[1], master_key=None).scratch_removed
+assert verify.verify_checkpoint(sys.argv[1], master_key=b'c' * 32).scratch_removed
 '''
     child = subprocess.Popen(
         [sys.executable, '-c', code, str(engine.managed_root / 'cp-5')],
@@ -842,7 +845,7 @@ def test_a_nested_reader_cannot_upgrade_to_checkpoint_removal(tmp_path):
     from daecore.backup.checkpoint.verify import checkpoint_access
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
-    engine = CanonicalCheckpointEngine(tmp_path / 'home', None)
+    engine = CanonicalCheckpointEngine(tmp_path / 'home', MASTER_KEY)
     for index, age in enumerate((0, 1, 2, 8, 40, 70)):
         checkpoint_id = f'cp-{index}'
         write_empty_managed_checkpoint(

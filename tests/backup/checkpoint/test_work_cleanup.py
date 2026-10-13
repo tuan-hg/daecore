@@ -22,13 +22,13 @@ def test_checkpoint_crash_cleanup_preserves_published_artifacts(tmp_path, bounda
     home = tmp_path / 'home'
     first = tmp_path / 'first'
     target = tmp_path / 'second'
-    CanonicalCheckpointEngine(home, None).create_explicit(first)
+    CanonicalCheckpointEngine(home, b'c' * 32).create_explicit(first)
     before = {p.relative_to(first): hashlib.sha256(p.read_bytes()).digest()
               for p in first.rglob('*') if p.is_file()}
     child = subprocess.run(
         [sys.executable, '-c',
          'import sys; from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine; '
-         'CanonicalCheckpointEngine(sys.argv[1], None).create_explicit(sys.argv[2])',
+         'CanonicalCheckpointEngine(sys.argv[1], b"c" * 32).create_explicit(sys.argv[2])',
          str(home), str(target)],
         env={**os.environ, 'DAECORE_HOME': str(home),
              'LOCALAPPDATA': str(tmp_path / 'child-control'),
@@ -44,7 +44,7 @@ def test_checkpoint_crash_cleanup_preserves_published_artifacts(tmp_path, bounda
     assert all(not group.exists() for group in groups)
     assert before == {p.relative_to(first): hashlib.sha256(p.read_bytes()).digest()
                       for p in first.rglob('*') if p.is_file()}
-    assert verify_checkpoint(first, master_key=None).scratch_removed
+    assert verify_checkpoint(first, master_key=b'c' * 32).scratch_removed
     assert target.exists() == (boundary == 'checkpoint-published-pre-event')
 
 
@@ -85,7 +85,9 @@ def test_prune_process_death_converges_without_creating_another_checkpoint(tmp_p
     from tests._helpers.checkpoints import aged_managed_checkpoint
 
     home = tmp_path / 'home'
-    engine = CanonicalCheckpointEngine(home, None)
+    from daecore.security.key_material import resolve_master
+
+    engine = CanonicalCheckpointEngine(home, resolve_master(home=home).key)
     now = datetime.now(UTC)
     for age in (0, 1, 2, 8, 40, 70):
         aged_managed_checkpoint(home, now - timedelta(days=age))

@@ -19,6 +19,7 @@ import secrets
 import stat
 from pathlib import Path
 
+from daecore.file_read import read_bounded_regular
 from daecore.security.key_material._records import (
     RecordPublicationError,
     _publish_bytes_no_clobber,
@@ -32,6 +33,7 @@ DESCRIPTION = 'Windows OS-sealed storage (DPAPI, user-bound)'
 KEY_BYTES = 32
 DPAPI_DESCRIPTION = 'daecore-master-key'
 SEALED_FILENAME = 'windows-dpapi.sealed'
+MAX_SEALED_BYTES = 4 * 1024 * 1024
 
 
 def _keystore_dir(home: Path | None = None) -> Path:
@@ -107,7 +109,7 @@ def unseal(sealed_blob: bytes) -> bytes | None:
 
 def _read_sealed(path: Path) -> bytes | None:
     try:
-        blob = path.read_bytes()
+        blob = read_bounded_regular(path, max_bytes=MAX_SEALED_BYTES)
     except FileNotFoundError:
         return None
     except OSError:

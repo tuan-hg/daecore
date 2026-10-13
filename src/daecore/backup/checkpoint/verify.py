@@ -22,15 +22,20 @@ from daecore.backup.checkpoint.contracts import (
     CHECKPOINT_SCHEMA_VERSION,
     MANIFEST_DIGEST_NAME,
     MANIFEST_NAME,
+    MAX_ENVELOPE_BYTES,
+    MAX_MANIFEST_BYTES,
     CheckpointError,
     ScratchVerification,
+    UnsupportedCheckpointFormat,
     canonical_json_bytes,
     digest_json,
+    manifest_authentication,
     parse_timestamp,
     require_digest,
     validate_checkpoint_id,
 )
 from daecore.file_hash import sha256_file
+from daecore.file_read import read_bounded_regular
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
@@ -97,6 +102,7 @@ _MANIFEST_TOP_LEVEL = frozenset(
         "canonical",
         "key_envelopes",
         "identity",
+        "authentication",
     }
 )
 
@@ -113,12 +119,12 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def _read_json_object(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(
-            path.read_text(encoding="utf-8"),
+            read_bounded_regular(path, max_bytes=MAX_MANIFEST_BYTES).decode('utf-8'),
             object_pairs_hook=_reject_duplicate_keys,
         )
     except CheckpointError:
         raise
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, ValueError, RecursionError) as exc:
         raise CheckpointError(f"checkpoint JSON is unreadable: {path.name}") from exc
     if not isinstance(value, dict):
         raise CheckpointError(f"checkpoint JSON must be an object: {path.name}")
@@ -183,6 +189,8 @@ def load_manifest(checkpoint: Path | str) -> tuple[dict[str, Any], str]:
     manifest_path = root / MANIFEST_NAME
     digest_path = root / MANIFEST_DIGEST_NAME
     manifest = _read_json_object(manifest_path)
+    if manifest.get('schema_version') != CHECKPOINT_SCHEMA_VERSION:
+        raise UnsupportedCheckpointFormat('checkpoint schema version is unsupported; preserve this backup for explicit offline recovery or conversion')
     _require_exact_keys(manifest, _MANIFEST_TOP_LEVEL, field="manifest")
     if manifest["kind"] != CHECKPOINT_KIND:
         raise CheckpointError("checkpoint kind is unsupported")
@@ -195,10 +203,11 @@ def load_manifest(checkpoint: Path | str) -> tuple[dict[str, Any], str]:
     if manifest["trigger"] not in {"explicit", "managed", "pre-mutation"}:
         raise CheckpointError("checkpoint trigger is unsupported")
     require_digest(manifest["source_digest"], field="source_digest")
+    require_digest(manifest['authentication'], field='manifest authentication')
 
     actual_digest = hashlib.sha256(canonical_json_bytes(manifest)).hexdigest()
     try:
-        declared_digest = digest_path.read_text(encoding="ascii").strip()
+        declared_digest = read_bounded_regular(digest_path, max_bytes=66).decode('ascii').strip()
     except (OSError, UnicodeError) as exc:
         raise CheckpointError("checkpoint manifest digest is unreadable") from exc
     require_digest(declared_digest, field="manifest_digest")
@@ -294,6 +303,8 @@ def load_manifest(checkpoint: Path | str) -> tuple[dict[str, Any], str]:
             field=f"key envelope {index}",
             extra_keys=frozenset({"name"}),
         )
+        if envelope['size_bytes'] > MAX_ENVELOPE_BYTES:
+            raise CheckpointError('checkpoint key envelope exceeds the bounded checkpoint size')
 
     identity = manifest["identity"]
     if not isinstance(identity, dict) or not isinstance(identity.get("included"), bool):
@@ -315,6 +326,11 @@ def load_manifest(checkpoint: Path | str) -> tuple[dict[str, Any], str]:
     else:
         _require_exact_keys(identity, frozenset({"included"}), field="identity")
     return manifest, declared_digest
+
+
+def authenticate_manifest(manifest: dict[str, Any], master_key: bytes | None) -> None:
+    if not hmac.compare_digest(manifest_authentication(manifest, master_key), manifest['authentication']):
+        raise CheckpointError('checkpoint manifest authentication failed')
 
 
 def _declared_files(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -573,6 +589,7 @@ def _verify_checkpoint(
     master_key: bytes | None,
     scratch_root: Path | str | None,
     immutable: bool = False,
+    expected_manifest_digest: str | None = None,
 ) -> ScratchVerification:
     """Read a checkpoint independently; only its creator may avoid a scratch copy."""
     with checkpoint_access(checkpoint):
@@ -581,6 +598,9 @@ def _verify_checkpoint(
             raise CheckpointError("checkpoint directory does not exist")
         stamps = _file_stamps(root) if immutable else None
         manifest, _manifest_digest = load_manifest(root)
+        if expected_manifest_digest is not None and _manifest_digest != expected_manifest_digest:
+            raise CheckpointError('checkpoint changed during verification')
+        authenticate_manifest(manifest, master_key)
         total_size = _verify_declared_files(root, manifest)
         has_encrypted_state = bool(
             manifest["canonical"]["meta"]["included"]

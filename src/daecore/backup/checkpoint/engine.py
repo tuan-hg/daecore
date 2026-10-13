@@ -24,9 +24,11 @@ from daecore.backup.checkpoint.contracts import (
     CheckpointInventoryEntry,
     CheckpointResult,
     CheckpointTrigger,
+    UnsupportedCheckpointFormat,
     canonical_json_bytes,
     digest_json,
     format_timestamp,
+    manifest_authentication,
     parse_timestamp,
     require_aware,
     retained_checkpoint_ids,
@@ -58,14 +60,19 @@ _CREATE_OPERATION = INTERNAL_OPERATION_TYPES["recovery-checkpoint-create"]
 _MAX_CHECKPOINT_CENSUS = 4096
 _CLEANUP_SECONDS = 2.0
 def collect_checkpoint_artifacts(home: Path) -> tuple[WorkResult, ...]:
-    """Key-free retention of the managed ring and collection of owned work."""
+    """Authenticate managed retention choices; collect independently owned work."""
     from daecore.operations.context import require_operation_authority
+    from daecore.security.key_material import KeyMaterialUnavailableError, resolve_master
 
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
     engine = CanonicalCheckpointEngine(home, None)
     results = []
     try:
         if engine._managed_boundary() is not None:
+            try:
+                engine.master_key = bytes(resolve_master(home=home).key)
+            except KeyMaterialUnavailableError as exc:
+                raise CheckpointError(f'checkpoint retention needs initialized key custody: {exc}') from exc
             with store_access(home, operation='checkpoint cleanup', timeout_seconds=0):
                 results.extend(engine._prune_managed(now=utc_now()))
     except StoreAccessBusyError:
@@ -508,6 +515,7 @@ class CanonicalCheckpointEngine:
             "key_envelopes": envelope_manifests,
             "identity": identity_manifest,
         }
+        manifest['authentication'] = manifest_authentication(manifest, self.master_key)
         body = canonical_json_bytes(manifest)
         manifest_digest = hashlib.sha256(body).hexdigest()
         _write_private_file(stage / MANIFEST_NAME, body)
@@ -652,6 +660,8 @@ class CanonicalCheckpointEngine:
         verified copy of the state it captured at the moment a person is most
         likely to need it.
         """
+        if self.master_key is None:
+            raise CheckpointError('initialized key custody is required to create a checkpoint; run `daecore setup` first')
         with domain_authority_scope(
             internal_operation_type=_CREATE_OPERATION,
             authority=Authority.CANONICAL_STORE,
@@ -708,6 +718,9 @@ class CanonicalCheckpointEngine:
                 if not (candidate / MANIFEST_NAME).is_file():
                     continue
                 manifest, manifest_digest = load_manifest(candidate)
+                from .verify import authenticate_manifest
+
+                authenticate_manifest(manifest, self.master_key)
                 if (manifest['trigger'] not in {CheckpointTrigger.MANAGED.value, CheckpointTrigger.PRE_MUTATION.value}
                         or candidate.name != manifest['checkpoint_id']):
                     outcomes.append(WorkResult(candidate, 'retained', 'checkpoint does not belong to the managed ring'))
@@ -723,6 +736,8 @@ class CanonicalCheckpointEngine:
                                     parse_timestamp(manifest['expires_at'], field='expires_at')),
                     )
                 )
+            except UnsupportedCheckpointFormat as exc:
+                outcomes.append(WorkResult(candidate, 'retained', str(exc)))
             except FileNotFoundError:
                 outcomes.append(WorkResult(candidate, 'absent', 'checkpoint was already removed'))
             except (OSError, CheckpointError, ValueError) as exc:
@@ -900,6 +915,7 @@ class CanonicalCheckpointEngine:
                         target,
                         master_key=self.master_key,
                         scratch_root=None,
+                        expected_manifest_digest=digest,
                     )
                     return CheckpointResult(
                         path=target,

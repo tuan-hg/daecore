@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from daecore.assurance.ledger import AssuranceLedger
-from daecore.backup.checkpoint.contracts import CheckpointError, digest_json
+from daecore.backup.checkpoint.contracts import MAX_ENVELOPE_BYTES, CheckpointError, digest_json
+from daecore.file_read import read_bounded_regular
 from daecore.security.key_material import derive_meta_key
 from daecore.sqlite_identity import require_database_integrity, semantic_database_digest
 from daecore.storage.database import open_encrypted_db, verify_page_integrity
@@ -24,7 +25,6 @@ from .verify import (
 _PROJECT_CHANGE_EXCLUSIONS = frozenset(
     {"daecore_meta", "projection_outbox", "runtime_state"}
 )
-_MAX_ENVELOPE_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +50,7 @@ class _ProjectIdentity:
     canonical_row_count: int
     projection_outbox_count: int
     projection_outbox_max_seq: int
+    erasure_generation_floor: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +221,10 @@ def inspect_project(path: Path, project_id: str, master_key: bytes) -> _ProjectI
         identity = read_encrypted_store_identity(conn)
         canonical_count = _canonical_project_row_count(conn)
         change_digest = _project_change_identity(conn)
+        row = conn.execute("SELECT value FROM daecore_meta WHERE key='erasure_generation_floor'").fetchone()
+        floor = 0 if row is None else int(row[0])
+        if floor < 0:
+            raise CheckpointError('live erasure-generation floor is invalid')
     return _ProjectIdentity(
         project_id=project_id,
         source_path=path,
@@ -230,15 +235,13 @@ def inspect_project(path: Path, project_id: str, master_key: bytes) -> _ProjectI
         canonical_row_count=canonical_count,
         projection_outbox_count=int(identity["projection_outbox_count"]),
         projection_outbox_max_seq=int(identity["projection_outbox_max_seq"]),
+        erasure_generation_floor=floor,
     )
 
 
 def _read_small_file(path: Path, *, description: str) -> bytes:
     try:
-        stat = path.stat()
-        if stat.st_size > _MAX_ENVELOPE_BYTES:
-            raise CheckpointError(f"{description} exceeds the bounded checkpoint size")
-        return path.read_bytes()
+        return read_bounded_regular(path, max_bytes=MAX_ENVELOPE_BYTES)
     except CheckpointError:
         raise
     except OSError as exc:

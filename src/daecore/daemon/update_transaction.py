@@ -385,7 +385,7 @@ def _capture_predecessor(directory, state, fence) -> None:
 def _capture_preimage(config, request, directory, state, fence, *, next_phase) -> None:
     from daecore.backup import core
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.security.key_material import encrypted_artifacts_present, resolve_master
+    from daecore.security.key_material import resolve_master
     from daecore.testing.crashpoints import crashpoint
 
     if state.get("preimage_sha256"):
@@ -398,7 +398,7 @@ def _capture_preimage(config, request, directory, state, fence, *, next_phase) -
     _capture_predecessor(directory, state, fence)
     _progress_stage("Backing up memories and settings")
     crashpoint("update-before-checkpoint")
-    key = resolve_master(config=config).key if encrypted_artifacts_present() else None
+    key = resolve_master(config=config).key
     checkpoint = CanonicalCheckpointEngine(
         paths.home(), key,
         on_manifest_sealed=lambda: next_phase('manifest_to_cutover'),

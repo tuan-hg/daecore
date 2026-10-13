@@ -603,6 +603,17 @@ Include the full output of `daecore doctor`, the relevant redacted stanza from
 
 ## Restoring from a checkpoint
 
+Ordinary restore requires an authenticated version-2 checkpoint. Its manifest
+binds the complete inventory, capture metadata, installation identity, and key
+envelopes to the installation key. Even empty backups require initialized key
+custody; run `daecore setup` before creating the first backup.
+
+Before installing this format change, preserve existing backups and the runtime
+that can recover them. Create and verify a new authenticated checkpoint from the
+intact installation before relying on ordinary restore. Older checkpoints remain
+untouched and require explicit offline recovery or conversion in a separate
+trusted environment; ordinary restore does not convert them automatically.
+
 Use restore only for necessary recovery, such as integrity damage. It is hidden
 from ordinary help but remains callable when Doctor cannot run. Preview a trusted
 same-installation backup first:

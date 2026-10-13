@@ -24,7 +24,7 @@ from .contracts import (
     RestorePlan,
     digest_json,
 )
-from .verify import _verify_checkpoint, checkpoint_access, load_manifest
+from .verify import _verify_checkpoint, authenticate_manifest, checkpoint_access, load_manifest
 
 
 def _canonical_state_exists(home: Path) -> bool:
@@ -56,14 +56,14 @@ def _same_home_identity(home: Path, manifest: dict[str, Any]) -> None:
         )
 
 
-def _erasure_state(home: Path, master_key: bytes | None) -> tuple[int, int]:
+def _erasure_state(home: Path, master_key: bytes | None, *, generation_floor: int = 0) -> tuple[int, int]:
     from daecore.memory.canonical.erasure_ledger import (
         ErasureAuthority,
         erasure_ledger_path,
     )
 
     if master_key is None:
-        if erasure_ledger_path(home).exists():
+        if generation_floor or erasure_ledger_path(home).exists():
             raise CheckpointError(
                 'the live erasure ledger exists but its key is unavailable'
             )
@@ -75,7 +75,10 @@ def _erasure_state(home: Path, master_key: bytes | None) -> tuple[int, int]:
             create=False,
             read_only=True,
         ) as authority:
-            return authority.generation(), authority.marker_count()
+            generation = authority.generation()
+            if generation < generation_floor:
+                raise CheckpointError('the live erasure authority is older than the canonical generation floor')
+            return generation, authority.marker_count()
     except Exception as exc:
         raise CheckpointError(
             f'the live erasure authority cannot be proved: {exc}'
@@ -103,7 +106,10 @@ def _live_preimage(
 ) -> tuple[str, int, int]:
     try:
         source = inspection.inspect_source(home, master_key)
-        generation, marker_count = _erasure_state(home, master_key)
+        generation, marker_count = _erasure_state(
+            home, master_key,
+            generation_floor=max((project.erasure_generation_floor for project in source.projects), default=0),
+        )
         return (
             digest_json({
                 'canonical_and_custody': source.source_digest,
@@ -127,18 +133,14 @@ def _checkpoint_master(
     manifest: dict[str, Any],
     current_master: bytes | None,
 ) -> bytes | None:
-    canonical = manifest['canonical']
-    needs_key = bool(canonical['meta']['included'] or canonical['projects'])
-    if not needs_key:
-        return current_master
     if current_master is not None:
-        _verify_checkpoint(checkpoint, master_key=current_master, scratch_root=None)
+        authenticate_manifest(manifest, current_master)
         return current_master
 
     identity = manifest['identity']
     if not identity['included']:
         raise CheckpointError(
-            'checkpoint holds encrypted canonical state but no installation '
+            'checkpoint has no installation '
             'identity that can resolve its recovery key'
         )
     from daecore.security.key_material import recovery_master_candidates
@@ -152,11 +154,7 @@ def _checkpoint_master(
         sealed_files=envelopes,
     ):
         try:
-            _verify_checkpoint(
-                checkpoint,
-                master_key=candidate.key,
-                scratch_root=None,
-            )
+            authenticate_manifest(manifest, candidate.key)
         except CheckpointError:
             continue
         accepted.append(candidate.key)
@@ -164,7 +162,7 @@ def _checkpoint_master(
     if len(unique) != 1:
         raise CheckpointError(
             'checkpoint recovery key could not be proved uniquely against '
-            'its encrypted canonical state'
+            'its authenticated manifest and canonical state'
         )
     return unique.pop()
 
@@ -187,6 +185,7 @@ def plan_restore(
             source,
             master_key=resolved_master,
             scratch_root=None,
+            expected_manifest_digest=manifest_digest,
         )
         preimage, generation, marker_count = _live_preimage(root, master_key)
         identity = manifest['identity']
@@ -219,6 +218,7 @@ def _revalidate_plan(plan: RestorePlan) -> dict[str, Any]:
         plan.path,
         master_key=plan.master_key,
         scratch_root=None,
+        expected_manifest_digest=plan.manifest_digest,
     )
     _same_home_identity(plan.destination_home, manifest)
     preimage, generation, marker_count = _live_preimage(
@@ -499,6 +499,8 @@ def _enforce_erasure_authority(
     config: Any,
     home: Path,
     master_key: bytes | None,
+    *,
+    generation_floor: int,
 ) -> int:
     """Delete restored records the permanent erasure authority fences.
 
@@ -518,14 +520,16 @@ def _enforce_erasure_authority(
         store = MemoryStore(
             config,
             encryption_key=derive_memory_key(master_key),
-            create=False,
+            # An empty restore still needs the existing canonical floor to
+            # detect a missing or rolled-back erasure ledger on the next use.
+            create=generation_floor > 0,
         )
     except StoreNotProvisionedError:
         return 0
     try:
         snapshot = erasure_admission(
             home,
-            generation_floor=store.backend.erasure_generation_floor(),
+            generation_floor=max(generation_floor, store.backend.erasure_generation_floor()),
             master_key=master_key,
         )
         if snapshot.marker_count == 0:
@@ -686,6 +690,7 @@ def _restore_checkpoint_owned(
                         Effect.REPLACE,
                     )
                     fence.operation_context.require(Authority.KEY_MATERIAL, Effect.MUTATE)
+                    _erasure_state(home, master_key, generation_floor=plan.erasure_generation)
                     _publish_stage(home, stage, manifest)
                     # Every declared file is in place but nothing has verified the
                     # live result. Dying here must not present an unverified home
@@ -695,7 +700,7 @@ def _restore_checkpoint_owned(
                         _bind_restored_custody(config, home, master_key)
                     record_count = _verify_live_state(home, manifest, master_key)
                     erasure_refused_count = _enforce_erasure_authority(
-                        config, home, master_key,
+                        config, home, master_key, generation_floor=plan.erasure_generation,
                     )
                     record_count -= erasure_refused_count
                     index_chunk_count = _rebuild_derived_index(

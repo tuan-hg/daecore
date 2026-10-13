@@ -28,6 +28,8 @@ DOMAINS = (
     'derive_erasure_ledger_key',
     'derive_erasure_fingerprint_key',
     'derive_telemetry_key',
+    'derive_transfer_key',
+    'derive_checkpoint_key',
 )
 
 

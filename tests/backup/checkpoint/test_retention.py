@@ -115,6 +115,7 @@ def test_an_inventory_extension_cannot_rescue_an_excluded_checkpoint() -> None:
 def test_automatic_snapshots_share_retention_only_after_update_recovery_releases_them(tmp_path, evidence):
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.backup.checkpoint.verify import checkpoint_access
+    from daecore.security.key_material import resolve_master
     from tests._helpers.checkpoints import aged_managed_checkpoint
 
     home = tmp_path / 'home'
@@ -126,7 +127,7 @@ def test_automatic_snapshots_share_retention_only_after_update_recovery_releases
     active.write_text('{"schema":1}' if evidence == 'active' else '{')
     snapshots = []
     for age in (70, 40, 8, 2, 1, 0):
-        engine = CanonicalCheckpointEngine(home, None, clock=lambda age=age: now - timedelta(days=age))
+        engine = CanonicalCheckpointEngine(home, resolve_master(home=home).key, clock=lambda age=age: now - timedelta(days=age))
         snapshots.append(engine.ensure_pre_mutation())
     managed = aged_managed_checkpoint(home, now - timedelta(days=3))
     explicit = engine.create_explicit(engine.managed_root / 'explicit-backup')

@@ -129,6 +129,15 @@ def _checkpoint_engine(config) -> CanonicalCheckpointEngine:
         if encrypted_artifacts_present(checkpoint_home)
         else None
     )
+    if master_key is None:
+        from daecore.security.key_material import KeyMaterialUnavailableError, resolve_master
+
+        try:
+            master_key = bytes(resolve_master(config=config, home=checkpoint_home).key)
+        except KeyMaterialUnavailableError:
+            pass  # Restore may recover custody from an authenticated checkpoint.
+        except (UnicodeError, ValueError) as exc:
+            raise BackupRestoreError(f'live key custody could not be verified: {exc}') from exc
     return CanonicalCheckpointEngine(checkpoint_home, master_key)
 
 

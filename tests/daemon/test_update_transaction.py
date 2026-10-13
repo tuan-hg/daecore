@@ -138,6 +138,17 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
     assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
 
 
+def test_update_without_initialized_key_refuses_before_cutover(installation, monkeypatch):
+    item = installation
+    monkeypatch.delenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK')
+    transaction._execute(item.payload, item.directory)
+    result = json.loads((item.directory / 'result.json').read_text())
+    assert result['status'] == 'failed-restored'
+    assert 'no key material' in result['detail']
+    assert runtime.current_target() == item.old
+    assert not (item.home / 'keys').exists()
+
+
 @pytest.mark.parametrize('fault', [None, 'unfinished', 'receipt_changed', 'child_failed', 'missing_phase', 'duplicate_phase'])
 def test_read_window_measurement_requires_the_matching_successful_local_receipt(installation, fault, monkeypatch):
     from daecore.daemon import fence

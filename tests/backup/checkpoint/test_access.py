@@ -18,7 +18,7 @@ from daecore.backup.checkpoint.verify import (
     verify_checkpoint,
 )
 from daecore.filesystem_walk import logical_path
-from tests._helpers.checkpoints import write_empty_managed_checkpoint
+from tests._helpers.checkpoints import MASTER_KEY, write_empty_managed_checkpoint
 
 
 def test_checkpoint_access_preserves_errors_from_the_caller(tmp_path):
@@ -40,7 +40,7 @@ def test_checkpoint_creation_reports_work_contention_through_its_error_contract(
     monkeypatch.setattr(WorkArea, 'allocate', busy)
     target = tmp_path / 'checkpoint'
     with pytest.raises(CheckpointError, match='checkpoint work is busy'):
-        CanonicalCheckpointEngine(tmp_path / 'home', None).create_explicit(target)
+        CanonicalCheckpointEngine(tmp_path / 'home', MASTER_KEY).create_explicit(target)
     assert not target.exists()
 
 
@@ -110,7 +110,7 @@ def test_verification_reports_failed_scratch_removal_and_the_collector_retries(t
     with monkeypatch.context() as busy:
         busy.setattr(Path, 'rmdir', held)
         with pytest.raises(CheckpointError, match='scratch cleanup remains pending'):
-            verify_checkpoint(checkpoint, master_key=None, scratch_root=scratch)
+            verify_checkpoint(checkpoint, master_key=MASTER_KEY, scratch_root=scratch)
     assert list((scratch / 'work').glob('checkpoint-verify-*'))
     outcomes = collect_verification_scratch(scratch_root=scratch)
     assert [item.status for item in outcomes] == ['removed']
@@ -131,7 +131,7 @@ def test_verification_finishes_scratch_larger_than_a_background_cleanup_page(tmp
         return result
 
     monkeypatch.setattr(Path, 'mkdir', large_scratch)
-    assert verify_checkpoint(checkpoint, master_key=None, scratch_root=scratch).scratch_removed
+    assert verify_checkpoint(checkpoint, master_key=MASTER_KEY, scratch_root=scratch).scratch_removed
     assert not list((scratch / 'work').glob('checkpoint-verify-*'))
 
 
@@ -170,12 +170,14 @@ def test_managed_cleanup_refuses_a_linked_recovery_parent(tmp_path):
 @pytest.mark.usefixtures('artifact_prune_authority')
 def test_incomplete_inventory_keeps_known_and_unseen_recovery_choices(tmp_path, monkeypatch):
     from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.security.key_material import resolve_master
 
-    engine = checkpoint_engine.CanonicalCheckpointEngine(tmp_path / 'home', None)
+    owner = tmp_path / 'home'
+    engine = checkpoint_engine.CanonicalCheckpointEngine(owner, resolve_master(home=owner).key)
     now = datetime.now(UTC)
     for index in range(8):
         write_empty_managed_checkpoint(engine.managed_root / f'cp-{index}', f'cp-{index}',
-                                       now - timedelta(days=index * 10), f'{index + 1:064x}')
+                                       now - timedelta(days=index * 10), f'{index + 1:064x}', master_key=engine.master_key)
     monkeypatch.setattr(checkpoint_engine, '_MAX_CHECKPOINT_CENSUS', 3)
     results = checkpoint_engine.collect_checkpoint_artifacts(engine.home)
     assert any(item.status == 'deferred' for item in results)
@@ -188,12 +190,14 @@ def test_incomplete_inventory_keeps_known_and_unseen_recovery_choices(tmp_path, 
 def test_uncertain_checkpoint_does_not_block_proven_excess_removal(tmp_path, monkeypatch, fault):
     from daecore.backup.checkpoint import engine as checkpoint_engine
     from daecore.backup.checkpoint.contracts import retained_checkpoint_ids
+    from daecore.security.key_material import resolve_master
 
-    engine = checkpoint_engine.CanonicalCheckpointEngine(tmp_path / 'home', None)
+    owner = tmp_path / 'home'
+    engine = checkpoint_engine.CanonicalCheckpointEngine(owner, resolve_master(home=owner).key)
     now = datetime.now(UTC)
     for index in range(8):
         write_empty_managed_checkpoint(engine.managed_root / f'cp-{index}', f'cp-{index}',
-                                       now - timedelta(days=index * 10), f'{index + 1:064x}')
+                                       now - timedelta(days=index * 10), f'{index + 1:064x}', master_key=engine.master_key)
     complete = engine.managed_inventory()
     protected = retained_checkpoint_ids(complete, now=now)
     before = {entry.path: (entry.path / 'manifest.json').read_bytes() for entry in complete
@@ -202,7 +206,7 @@ def test_uncertain_checkpoint_does_not_block_proven_excess_removal(tmp_path, mon
         monkeypatch.setattr(checkpoint_engine, '_MAX_CHECKPOINT_CENSUS', 7)
     else:
         broken = engine.managed_root / 'cp-broken'
-        write_empty_managed_checkpoint(broken, 'cp-broken', now, 'f' * 64)
+        write_empty_managed_checkpoint(broken, 'cp-broken', now, 'f' * 64, master_key=engine.master_key)
         (broken / 'manifest.json').write_bytes(b'not a checkpoint manifest')
     results = checkpoint_engine.collect_checkpoint_artifacts(engine.home)
     assert any(item.status == ('deferred' if fault == 'census-limit' else 'failed') for item in results)

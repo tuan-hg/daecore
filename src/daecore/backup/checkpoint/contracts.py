@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 from dataclasses import dataclass, field
@@ -11,9 +12,11 @@ from pathlib import Path
 from typing import Any
 
 CHECKPOINT_KIND = "daecore_canonical_checkpoint"
-CHECKPOINT_SCHEMA_VERSION = 1
+CHECKPOINT_SCHEMA_VERSION = 2
 MANIFEST_NAME = "manifest.json"
 MANIFEST_DIGEST_NAME = "manifest.sha256"
+MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+MAX_ENVELOPE_BYTES = 4 * 1024 * 1024
 MANAGED_CHECKPOINT_DIRNAME = "checkpoints"
 MAX_MANAGED_CHECKPOINTS = 5
 MANAGED_MIN_INTERVAL = timedelta(hours=6)
@@ -26,6 +29,10 @@ _CHECKPOINT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 class CheckpointError(RuntimeError):
     """A checkpoint could not be created or trusted."""
+
+
+class UnsupportedCheckpointFormat(CheckpointError):
+    """Retain this artifact for explicit recovery with its matching format."""
 
 
 class CheckpointTrigger(str, Enum):
@@ -165,6 +172,16 @@ def digest_json(value: Any) -> str:
     return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
 
 
+def manifest_authentication(manifest: dict[str, Any], master_key: bytes | None) -> str:
+    """Bind every declaration, including omissions and identity, to this key."""
+    from daecore.security.key_material import derive_checkpoint_key
+
+    if master_key is None or len(master_key) != 32:
+        raise CheckpointError('initialized key custody is required to authenticate a checkpoint; run `daecore setup` first')
+    body = canonical_json_bytes({key: value for key, value in manifest.items() if key != 'authentication'})
+    return hmac.new(derive_checkpoint_key(master_key), body, hashlib.sha256).hexdigest()
+
+
 def retained_checkpoint_ids(
     entries: tuple[CheckpointInventoryEntry, ...],
     *,
@@ -213,10 +230,13 @@ __all__ = [
     "MANAGED_MIN_INTERVAL",
     "MANIFEST_DIGEST_NAME",
     "MANIFEST_NAME",
+    "MAX_MANIFEST_BYTES",
+    "MAX_ENVELOPE_BYTES",
     "MAX_MANAGED_CHECKPOINTS",
     "RECOVERY_GRACE_AGE",
     "RECOVERY_PASS_AGE",
     "CheckpointError",
+    "UnsupportedCheckpointFormat",
     "CheckpointInventoryEntry",
     "CheckpointResult",
     "CheckpointRestoreResult",
@@ -225,6 +245,7 @@ __all__ = [
     "ScratchVerification",
     "canonical_json_bytes",
     "digest_json",
+    "manifest_authentication",
     "format_timestamp",
     "parse_timestamp",
     "require_digest",
