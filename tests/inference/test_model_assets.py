@@ -156,6 +156,7 @@ def test_bundle_dir_carries_revision_and_manifest_identity(model_home) -> None:
     assert len(dirs) == 3, 'revision and manifest changes must address new directories'
     assert all(d.parent == base.dir().parent for d in dirs)
     assert base.dir().name.startswith(_REV[:12] + '-')
+    assert base.dir().name.endswith('-private')
     assert str(base.dir()).startswith(str(model_home / 'models' / 'managed'))
 
 
@@ -521,7 +522,7 @@ def test_the_engine_serves_from_the_stamp_but_repairs_on_drift(
     ma._VERIFIED_MEMO.clear()
     calls.clear()
     stage_managed_bundle(bundle, quiet=True)
-    assert calls == ['model.onnx'], 'drift must be re-proven and repaired'
+    assert calls == [], 'the independently verified pool copy repairs serving-file drift without network'
     assert (bundle.dir() / 'model.onnx').read_bytes() == b'graph'
 
 

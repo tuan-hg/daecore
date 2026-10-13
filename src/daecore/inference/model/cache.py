@@ -40,7 +40,7 @@ _ABSENCE_SCHEMA = "daecore.model-runtime-absence.v1"
 _CACHE_LOCK_TIMEOUT = 60.0
 _CACHE_LOCK_POLL = 0.05
 MODEL_CACHE_GRACE_SECONDS = 7 * 86400.0
-_ADDRESSED_BUNDLE_RE = re.compile(r"^[0-9a-f]{12}-[0-9a-f]{12}$")
+_ADDRESSED_BUNDLE_RE = re.compile(r"^[0-9a-f]{12}-[0-9a-f]{12}(?:-private)?$")
 
 _CACHE_THREAD_LOCK = threading.Lock()
 

@@ -372,13 +372,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
-        test_owner='tests/inference/test_model_cache_integrity.py', rows={
-            'src/daecore/inference/model/blob_store.py:_BLOB_RECEIPT_SCHEMA':
-                'model.blob-verification-receipt',
-        },
-    ),
-    **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/inference/test_model_cache_ownership.py', rows={
             'src/daecore/inference/model/cache.py:_LEASE_SCHEMA': 'model.runtime-lease',
             'src/daecore/inference/model/cache.py:_ABSENCE_SCHEMA':

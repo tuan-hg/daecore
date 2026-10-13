@@ -167,6 +167,15 @@ previous runtime and its bundles automatically. If that automatic restoration
 itself cannot finish, the update says so distinctly and preserves its
 transition journal — re-run `daecore update` to resume recovery.
 
+### Preparing models after the cache isolation update
+
+Newly prepared model bundles use private copies of verified cache bytes. Their
+storage identity differs from older bundles that shared hard links. Before
+activating a runtime with this contract, prepare its models through the normal
+update preparation or `daecore models prepare` path and allow enough free space
+for the separate copies. Keep the previous runtime and its bundles until the
+update is verified; existing model files are not converted in place.
+
 ### Doctor says model cache collection is constrained
 
 **Cause:** collection cannot prove that an installed runtime has stopped using

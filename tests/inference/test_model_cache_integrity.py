@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -33,7 +34,7 @@ def test_pool_adoption_requires_the_callers_verified_file_identity(
     assert not blob_path(hashlib.sha256(good).hexdigest()).exists()
 
 
-def test_verified_blob_remains_usable_when_receipt_refresh_fails(
+def test_verified_blob_remains_usable_with_an_untrusted_legacy_receipt(
     models_home, monkeypatch, tmp_path,
 ) -> None:
     content = b"verified-without-receipt"
@@ -41,13 +42,13 @@ def test_verified_blob_remains_usable_when_receipt_refresh_fails(
     pooled = blob_path(digest)
     pooled.parent.mkdir(parents=True)
     pooled.write_bytes(content)
-    monkeypatch.setattr(blob_store, "atomic_write_bytes", lambda *_args: False)
+    blob_store.blob_receipt_path(digest).write_text('untrusted metadata')
     destination = tmp_path / "materialized.onnx"
     assert blob_store.materialize_verified_blob(digest, len(content), destination) is True
     assert destination.read_bytes() == content
 
 
-def test_materialization_never_reports_success_after_its_target_is_removed(
+def test_cache_mutation_after_publication_cannot_change_the_verified_copy(
     models_home, monkeypatch, tmp_path,
 ) -> None:
     content = b"stable-payload"
@@ -71,8 +72,23 @@ def test_materialization_never_reports_success_after_its_target_is_removed(
 
     assert blob_store.materialize_verified_blob(
         digest, len(content), destination,
-    ) is False
-    assert not destination.exists()
+    ) is True
+    assert destination.read_bytes() == content
+
+
+def test_forged_stat_receipt_cannot_replace_registered_digest_verification(models_home, tmp_path):
+    good, bad = b'good-model', b'evil-model'
+    digest = hashlib.sha256(good).hexdigest()
+    pooled = blob_path(digest)
+    pooled.parent.mkdir(parents=True)
+    pooled.write_bytes(bad)
+    blob_store.blob_receipt_path(digest).write_text(json.dumps({
+        'schema': 'daecore.model-blob-verified.v2', 'sha256': digest,
+        'bytes': len(bad), 'stamp': list(file_stamp(pooled)),
+    }, sort_keys=True, separators=(',', ':')))
+    target = tmp_path / 'model.onnx'
+    assert not blob_store.materialize_verified_blob(digest, len(good), target)
+    assert not target.exists()
 
 
 def test_collection_acquires_one_lock_per_blob_stripe(

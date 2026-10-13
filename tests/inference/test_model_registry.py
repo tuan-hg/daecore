@@ -129,7 +129,7 @@ class StageModelTests:
             ):
                 dest = mr._stage_model(spec)
                 # config.json and special_tokens_map.json are identical in
-                # this fixture; the second path is hard-linked from the
+                # this fixture; the second path is copied and verified from the
                 # content-addressed pool instead of downloaded again.
                 assert sorted(calls) == sorted(set(contents) - {'special_tokens_map.json'})
                 assert (dest / 'special_tokens_map.json').is_file()

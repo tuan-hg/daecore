@@ -303,10 +303,12 @@ class ManagedBundle:
         return str(artifact_manifest_identity(self.artifacts)["sha256"])
 
     def dir(self) -> Path:
+        # Materialization changes storage ownership, not model bytes or their
+        # measured calibration identity. Keep older hardlinked bundles intact.
         return (
             managed_bundle_root()
             / self.bundle
-            / f"{self.revision[:12]}-{self.manifest_sha256[:12]}"
+            / f"{self.revision[:12]}-{self.manifest_sha256[:12]}-private"
         )
 
     def sentinel_payload(self) -> dict[str, object]:
@@ -977,11 +979,9 @@ def stage_managed_bundle(
             remember_verified_artifact,
         )
 
-        # Every entry is an exact byte proof plus the stat identity observed
-        # immediately after publication.  Revalidating these identities at
-        # the end removes the former whole-bundle second hash: a 600 MB graph
-        # is streamed once on first install, not once as a download and again
-        # as ceremony after the same bytes were atomically published.
+        # Every entry binds verified bytes to their identity after publication.
+        # Final stamp checks avoid another whole-bundle read. Optional cache
+        # adoption separately copies and verifies its own independent bytes.
         proofs: dict[str, FileStamp] = {}
         import warnings
         with progress, warnings.catch_warnings():

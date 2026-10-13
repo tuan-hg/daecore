@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import threading
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from daecore.inference.model.assets import (
+    BUNDLE_SENTINEL,
     ArtifactFile,
     ManagedBundle,
     bundle_staging_dir,
@@ -67,7 +69,7 @@ def _age_tree(path: Path, when: float) -> None:
     os.utime(path, (when, when))
 
 
-def test_new_revision_reuses_identical_payload_without_network_or_copy(
+def test_new_revision_reuses_verified_bytes_without_sharing_mutable_files(
     models_home, monkeypatch,
 ) -> None:
     content = b"shared-model-payload"
@@ -86,14 +88,59 @@ def test_new_revision_reuses_identical_payload_without_network_or_copy(
     )
     stage_managed_bundle(second, quiet=True)
     digest = hashlib.sha256(content).hexdigest()
-    assert os.path.samefile(first.dir() / "model.onnx", second.dir() / "model.onnx")
+    assert not os.path.samefile(first.dir() / "model.onnx", second.dir() / "model.onnx")
     pooled = _pooled(models_home, digest)
-    assert len(pooled) == 1 and os.path.samefile(first.dir() / "model.onnx", pooled[0])
+    assert len(pooled) == 1 and not os.path.samefile(first.dir() / "model.onnx", pooled[0])
+    pooled[0].write_bytes(b'cache writer changed this object')
+    assert (first.dir() / 'model.onnx').read_bytes() == content
+    assert (second.dir() / 'model.onnx').read_bytes() == content
 
     inventory = inspect_model_cache(grace_seconds=10**9)
     assert inventory.logical_bundle_bytes == len(content) * 2
-    assert inventory.unique_bundle_bytes == len(content)
-    assert inventory.hardlink_savings_bytes == len(content)
+    assert inventory.unique_bundle_bytes == len(content) * 2
+    assert inventory.hardlink_savings_bytes == 0
+
+
+def test_private_materialization_and_collection_preserve_the_legacy_rollback_bundle(models_home, tmp_path, monkeypatch):
+    content = b'legacy model bytes'
+    bundle = _bundle('role', _REV_A, content)
+    legacy_manifest = {'schema': 'daecore.model-artifact-manifest.v1',
+                       'files': [item.identity() for item in bundle.artifacts]}
+    legacy_sha = hashlib.sha256(json.dumps(legacy_manifest, ensure_ascii=False,
+        sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    legacy = models_home / 'managed/role' / f'{_REV_A[:12]}-{legacy_sha[:12]}'
+    legacy.mkdir(parents=True)
+    digest = hashlib.sha256(content).hexdigest()
+    pooled = models_home / 'blobs/sha256' / digest[:2] / digest
+    pooled.parent.mkdir(parents=True)
+    pooled.write_bytes(content)
+    os.link(pooled, legacy / 'model.onnx')
+    sentinel = {**bundle.sentinel_payload(), 'manifest_sha256': legacy_sha}
+    sentinel_bytes = json.dumps(sentinel).encode()
+    (legacy / BUNDLE_SENTINEL).write_bytes(sentinel_bytes)
+    original_inode = (legacy / 'model.onnx').stat().st_ino
+    current, rollback = tmp_path / 'runtime-current', tmp_path / 'runtime-rollback'
+    current.mkdir()
+    rollback.mkdir()
+    lease_path = record_runtime_lease((), runtime_path=rollback)
+    lease = json.loads(lease_path.read_bytes())
+    lease.pop('self_sha256')
+    lease['bundles'] = [{'path': legacy.relative_to(models_home / 'managed').as_posix(), 'manifest_sha256': legacy_sha}]
+    lease['self_sha256'] = hashlib.sha256(json.dumps(lease, ensure_ascii=False,
+        sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    lease_path.write_text(json.dumps(lease), encoding='utf-8')
+    monkeypatch.setattr('huggingface_hub.hf_hub_download', lambda *_a, **_kw: pytest.fail('verified legacy bytes were not reused'))
+    fresh = stage_managed_bundle(bundle, quiet=True)
+    assert fresh != legacy
+    assert not os.path.samefile(fresh / 'model.onnx', pooled)
+    record_runtime_lease((bundle,), runtime_path=current)
+    protect_runtimes(monkeypatch, current.resolve(), rollback.resolve())
+    report = collect_model_cache(now=10**10, grace_seconds=0)
+    assert report.deleted_bundles == 0
+    assert (legacy / 'model.onnx').read_bytes() == content
+    assert (legacy / 'model.onnx').stat().st_ino == original_inode
+    assert (legacy / BUNDLE_SENTINEL).read_bytes() == sentinel_bytes
+    assert (fresh / 'model.onnx').read_bytes() == content
 
 
 def test_filesystem_without_hardlinks_keeps_one_complete_bundle_per_revision(
@@ -109,8 +156,8 @@ def test_filesystem_without_hardlinks_keeps_one_complete_bundle_per_revision(
     )
     stage_managed_bundle(first, quiet=True)
     stage_managed_bundle(second, quiet=True)
-    assert calls == ["model.onnx", "model.onnx"]
-    assert _pooled(models_home, hashlib.sha256(content).hexdigest()) == []
+    assert calls == ["model.onnx"]
+    assert len(_pooled(models_home, hashlib.sha256(content).hexdigest())) == 1
 
 
 def test_collection_keeps_current_and_rollback_leases_only(

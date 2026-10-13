@@ -1,21 +1,12 @@
-"""Content-addressed storage for immutable managed-model payloads.
+"""Verified cache copies for managed models.
 
-Bundle directories remain the serving interface.  This module only removes
-duplicate bytes underneath them: a verified artifact is hard-linked into a
-SHA-256 pool, and a later bundle may materialize the same immutable payload
-from that pool without a network request or a byte copy.
-
-Hard links are an optimization, never a requirement.  Filesystems that do not
-support them keep the ordinary complete bundle and skip the pool; Daecore does
-not create a second copied cache that would make disk use worse.  Every pool
-entry has a stat-bound verification receipt.  A changed entry is re-hashed
-before reuse, and publication/collection serialize on one bounded lock stripe.
+Serving bundles and pooled payloads have independent inodes. Every cache reuse
+hashes the exact bytes copied into private serving storage. Earlier writable
+verification receipts are retained only for collection of legacy residue.
 """
 from __future__ import annotations
 
 import contextlib
-import json
-import os
 import re
 import threading
 import uuid
@@ -23,14 +14,12 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import IO
 
-from daecore._atomic_file import atomic_write_bytes
-from daecore.file_hash import sha256_file
+from daecore.file_read import copy_bounded_regular
 from daecore.inference.model._file_identity import FileStamp, file_stamp
 from daecore.inference.model._locking import retry_exclusive
 from daecore.paths import models_home
 from daecore.work import replace_file
 
-_BLOB_RECEIPT_SCHEMA = "daecore.model-blob-verified.v2"
 _BLOB_LOCK_TIMEOUT = 60.0
 _BLOB_LOCK_POLL = 0.05
 _LINK_RESIDUE_RE = re.compile(r"^\.([0-9a-f]{64})\.link-[0-9a-f]{32}$")
@@ -88,7 +77,7 @@ def blob_guard(sha256: str) -> Iterator[IO]:
     """Serialize publication, reuse, and collection for one payload.
 
     A blocked cache optimization must not hang model preparation forever.  A
-    minute is long enough to cover a concurrent link/publication operation;
+    minute bounds waiting for a concurrent copy/publication operation;
     callers may treat timeout as a cache miss and continue through the normal
     download path.
     """
@@ -106,164 +95,49 @@ def blob_guard(sha256: str) -> Iterator[IO]:
         yield handle
 
 
-def _receipt_bytes(
-    sha256: str,
-    size: int,
-    stamp: FileStamp,
-) -> bytes:
-    return json.dumps(
-        {
-            "schema": _BLOB_RECEIPT_SCHEMA,
-            "sha256": _digest(sha256),
-            "bytes": int(size),
-            "stamp": list(stamp),
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode("utf-8")
-
-
-def _write_receipt(
-    sha256: str,
-    size: int,
-    stamp: FileStamp,
-) -> bool:
-    return atomic_write_bytes(
-        blob_receipt_path(sha256),
-        _receipt_bytes(sha256, size, stamp),
-    )
-
-
-def _verified_under_guard(sha256: str, size: int) -> bool:
-    """Exact-or-stamp verification.  The caller holds ``blob_guard``."""
-
-    digest = _digest(sha256)
-    path = blob_path(digest)
-    stamp = file_stamp(path)
-    if stamp is None or stamp[2] != size:
+def _copy_verified(source: Path, target: Path, digest: str, size: int) -> bool:
+    before = file_stamp(source)
+    if before is None or before[2] != size:
         return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.link-{uuid.uuid4().hex}")
     try:
-        receipt = blob_receipt_path(digest).read_bytes()
-    except OSError:
-        receipt = b""
-    if receipt == _receipt_bytes(digest, size, stamp):
-        return True
-    try:
-        if sha256_file(path) != digest:
+        if copy_bounded_regular(source, temporary, max_bytes=size) != digest:
             return False
+        copied = file_stamp(temporary)
+        if copied is None or copied[2] != size:
+            return False
+        replace_file(temporary, target)
+        return file_stamp(target) == copied
     except OSError:
         return False
-    after = file_stamp(path)
-    if after is None or after != stamp:
-        return False
-    # The bytes are verified even when the optional receipt cannot be
-    # refreshed. A later reuse will hash again rather than trusting stale
-    # metadata; receipt persistence is an optimization, not content truth.
-    _write_receipt(digest, size, stamp)
-    return True
+    finally:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
 
 
-def remember_verified_artifact(
-    path: Path,
-    sha256: str,
-    size: int,
-    verified_stamp: FileStamp,
-) -> bool:
-    """Hard-link one already-verified bundle artifact into the blob pool.
-
-    No digest is streamed here.  The staging engine has just proved ``path``;
-    this function binds that proof to an unchanged inode before and after the
-    link.  Failure is a clean ``False`` because the complete bundle remains
-    authoritative and usable without this optimization.
-    """
-
+def remember_verified_artifact(path: Path, sha256: str, size: int, verified_stamp: FileStamp) -> bool:
+    """Copy verified serving bytes into the cache without sharing mutable files."""
     digest = _digest(sha256)
     source = Path(path)
-    # The caller supplies the stat identity observed immediately after it
-    # streamed and verified the digest. Re-statting here without comparing to
-    # that proof could bind ``sha256`` to replacement bytes that arrived in
-    # the gap between verification and pool adoption.
-    before = file_stamp(source)
-    if before is None or before != verified_stamp or before[2] != size:
+    if file_stamp(source) != verified_stamp:
         return False
     try:
         with blob_guard(digest):
-            if _verified_under_guard(digest, size):
-                return True
-            target = blob_path(digest)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temp = target.with_name(f".{target.name}.link-{uuid.uuid4().hex}")
-            try:
-                os.link(source, temp)
-                if (
-                    file_stamp(source) != verified_stamp
-                    or not os.path.samefile(source, temp)
-                ):
-                    return False
-                replace_file(temp, target)
-                after = file_stamp(target)
-                if after is None or after != verified_stamp:
-                    return False
-                return _write_receipt(digest, size, after)
-            except OSError:
-                return False
-            finally:
-                with contextlib.suppress(OSError):
-                    temp.unlink()
+            # Refresh even an existing pool object: an older pool entry can
+            # still share an inode with an old serving bundle.
+            return _copy_verified(source, blob_path(digest), digest, size)
     except (OSError, TimeoutError):
         return False
 
 
 def materialize_verified_blob(sha256: str, size: int, target: Path) -> bool:
-    """Hard-link a verified blob to ``target`` without copying or downloading.
-
-    The link is created under a temporary name and atomically replaces the
-    bundle file.  A stamp recheck closes the verification-to-link race.  On a
-    filesystem without hard-link support this returns ``False`` and leaves the
-    caller to use its ordinary download path.
-    """
-
+    """Copy and independently verify a cached artifact before publication."""
     digest = _digest(sha256)
-    destination = Path(target)
     try:
         with blob_guard(digest):
-            if not _verified_under_guard(digest, size):
-                return False
-            source = blob_path(digest)
-            before = file_stamp(source)
-            if before is None:
-                return False
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            temp = destination.with_name(
-                f".{destination.name}.link-{uuid.uuid4().hex}"
-            )
-            try:
-                os.link(source, temp)
-                if file_stamp(source) != before or not os.path.samefile(source, temp):
-                    return False
-                replace_file(temp, destination)
-            except OSError:
-                return False
-            finally:
-                with contextlib.suppress(OSError):
-                    temp.unlink()
-            if (
-                file_stamp(source) != before
-                or not _same_file(source, destination)
-            ):
-                with contextlib.suppress(OSError):
-                    destination.unlink()
-                return False
-            return True
+            return _copy_verified(blob_path(digest), Path(target), digest, size)
     except (OSError, TimeoutError):
-        return False
-
-
-def _same_file(first: Path, second: Path) -> bool:
-    try:
-        return os.path.samefile(first, second)
-    except OSError:
         return False
 
 
@@ -303,7 +177,7 @@ def iter_blob_paths() -> Iterator[Path]:
 def iter_blob_residue_paths() -> Iterator[tuple[Path, str]]:
     """Yield pool-side crash residue with the digest whose stripe owns it.
 
-    A hard-killed publication can strand a hidden hard link or an atomic-write
+    A hard-killed publication can strand a private copy or an earlier hard link/atomic-write
     temporary. A receipt whose payload disappeared in a prior interrupted
     collection is residue too. Exact names keep unrelated operator files out
     of the collector.
