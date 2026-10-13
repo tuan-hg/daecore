@@ -151,6 +151,7 @@ class TestLifecycleRail:
         assert '\x1b[34' not in text and '\x1b[35' not in text
 
     def test_ascii_tty_has_safe_connected_fallback(self, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "80")
         monkeypatch.setenv("NO_COLOR", "1")
         monkeypatch.setattr(time, "monotonic", lambda: 100.0)
         out = self._AsciiTTY()
@@ -161,8 +162,8 @@ class TestLifecycleRail:
 
         text = out.getvalue()
         assert text.splitlines() == [
-            "  lifecycle: uninstall",
-            "  Success!  [0.0s]",
+            "  uninstall",
+            "  Complete".ljust(75) + "0.0s",
         ]
         text.encode("ascii")
 
@@ -175,7 +176,7 @@ class TestLifecycleRail:
             flow.finish("partial", detail="warm skipped")
 
         assert out.getvalue().splitlines() == [
-            "  lifecycle: install",
+            "  install",
             "  Needs attention -- warm skipped  [0.0s]",
         ]
         assert "\x1b[" not in out.getvalue()
@@ -203,7 +204,7 @@ class TestLifecycleRail:
                 flow.finish("complete", detail="Daecore is updated")
 
         assert flow.finished is True
-        assert "Success! -- Daecore is updated" in out.getvalue()
+        assert "Complete -- Daecore is updated" in out.getvalue()
 
     def test_static_render_final_flush_cannot_replace_the_command_result(self, monkeypatch):
         class FlushFails(io.StringIO):
@@ -227,6 +228,7 @@ class TestLifecycleRail:
             term.block("diagnosis complete", stream=FlushFails())
 
     def test_context_without_finish_closes_as_interrupted(self, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "80")
         monkeypatch.setenv("NO_COLOR", "1")
         monkeypatch.setattr(time, "monotonic", lambda: 100.0)
         out = self._TTY()
@@ -234,9 +236,10 @@ class TestLifecycleRail:
         with term.lifecycle("install", stream=out):
             pass
 
-        assert out.getvalue().splitlines()[-1] == "  Cancelled  [0.0s]"
+        assert out.getvalue().splitlines()[-1] == "  Cancelled".ljust(75) + "0.0s"
 
     def test_keyboard_interrupt_closes_as_interrupted(self, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "80")
         monkeypatch.setenv("NO_COLOR", "1")
         monkeypatch.setattr(time, "monotonic", lambda: 100.0)
         out = self._TTY()
@@ -245,7 +248,7 @@ class TestLifecycleRail:
             with term.lifecycle("install", stream=out):
                 raise KeyboardInterrupt
 
-        assert out.getvalue().splitlines()[-1] == "  Cancelled  [0.0s]"
+        assert out.getvalue().splitlines()[-1] == "  Cancelled".ljust(75) + "0.0s"
 
     def test_narrow_tty_wraps_detail_inside_the_rail(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
@@ -273,6 +276,7 @@ class TestLifecycleRail:
         assert all(line.startswith(("┌", "│", "└")) for line in lines)
 
     def test_terminal_verdict_reports_deterministic_elapsed_time(self, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "80")
         monkeypatch.setenv("NO_COLOR", "1")
         ticks = iter((100.0, 102.5))
         monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
@@ -281,7 +285,7 @@ class TestLifecycleRail:
         with term.lifecycle("install", stream=out) as flow:
             flow.finish("ready")
 
-        assert out.getvalue().splitlines()[-1] == "  Ready  [2.5s]"
+        assert out.getvalue().splitlines()[-1] == "  Ready".ljust(75) + "2.5s"
 
     def test_failure_close_uses_red_failure_glyph(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
