@@ -11,6 +11,7 @@ import sys
 
 from .capabilities import glyph, style
 from .rendering import _emit_text, fix_hint, step
+from .safety import safe_text
 
 
 def _err_stream(stream):
@@ -41,7 +42,7 @@ def aborted(state_note: str = '', *, stream=None) -> None:
     mark = style(glyph('‒', s), 'dim', stream=s)
     line = f'\n  {mark} aborted'
     if state_note:
-        line += '  ' + style(state_note, 'dim', stream=s)
+        line += '  ' + style(safe_text(state_note), 'dim', stream=s)
     _emit_text(s, line + '\n')
 
 
@@ -55,12 +56,12 @@ def crash_frame(exc: BaseException, *, log_pointer: str | None = None, stream=No
     s = _err_stream(stream)
     mark = style(glyph('✗', s), 'red', 'bold', stream=s)
     dash = glyph('—', s)
-    kind = type(exc).__name__
-    msg = str(exc) or '(no message)'
+    kind = safe_text(type(exc).__name__)
+    msg = safe_text(exc) or '(no message)'
     text = (f'\n  {mark} {style("unexpected error", "red", "bold", stream=s)} '
             f'{dash} {kind}: {msg}\n')
     if log_pointer:
-        text += '    ' + style(f'log: {log_pointer}', 'dim', stream=s) + '\n'
+        text += '    ' + style(f'log: {safe_text(log_pointer)}', 'dim', stream=s) + '\n'
     text += '    ' + style('re-run with --debug (or DAECORE_DEBUG=1) for the full traceback',
                            'dim', stream=s) + '\n'
     _emit_text(s, text)

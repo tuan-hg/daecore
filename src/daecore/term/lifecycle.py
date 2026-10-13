@@ -11,6 +11,8 @@ import time
 from contextlib import suppress
 from contextvars import ContextVar
 
+from daecore.term.safety import safe_text
+
 from daecore.term.capabilities import (
     _resolve,
     glyph,
@@ -145,7 +147,7 @@ class LifecycleRail:
     """
 
     def __init__(self, title: str, *, stream=None) -> None:
-        self.title = str(title)
+        self.title = safe_text(title)
         self._s = _resolve(stream)
         try:
             self._tty = bool(self._s.isatty())
@@ -199,8 +201,10 @@ class LifecycleRail:
         Only a successful advance or terminal success settles that label.
         Failure and cancellation never turn an unfinished stage into success.
         """
-        kind = str(kind)
-        label = str(label)
+        kind = safe_text(kind)
+        label = safe_text(label)
+        detail = safe_text(detail) if detail is not None else None
+        settled = safe_text(settled) if settled is not None else None
         self._transient = None
         if self._active is not None:
             if kind not in {'failed', 'partial', 'interrupted', 'skip'} and self._settled:
@@ -228,7 +232,7 @@ class LifecycleRail:
         if self._active is None or self._active[0] != 'approval':
             raise RuntimeError('no active approval stage to settle')
         kind, label, _prospective_detail = self._active
-        self._active = (kind, label, str(detail))
+        self._active = (kind, label, safe_text(detail))
         self._persist_active()
 
     @staticmethod
@@ -386,7 +390,7 @@ class LifecycleRail:
         """Temporarily replace the active lifecycle description."""
         previous = self._transient
         self._transient = None
-        self._activities.append((str(label), detail))
+        self._activities.append((safe_text(label), safe_text(detail) if detail is not None else None))
         try:
             self._set_live_state(reset_clock=True)
         except BaseException:
@@ -409,12 +413,12 @@ class LifecycleRail:
         if not self._activities:
             return
         label, _ = self._activities[-1]
-        self._activities[-1] = (label, detail)
+        self._activities[-1] = (label, safe_text(detail) if detail is not None else None)
         self._set_live_state()
 
     def _show_transient(self, label: str, detail: str | None = None) -> None:
         """Show a routine success/info event until the next lifecycle event."""
-        self._transient = (str(label), detail)
+        self._transient = (safe_text(label), safe_text(detail) if detail is not None else None)
         self._set_live_state(reset_clock=True)
 
     def _lend_live_region(self) -> bool:
@@ -443,7 +447,9 @@ class LifecycleRail:
             return
         self._finished = True
         try:
-            status = str(status)
+            status = safe_text(status)
+            detail = safe_text(detail) if detail is not None else None
+            title = safe_text(title) if title is not None else None
             if status in {'complete', 'ready', 'memory-ready'}:
                 self.complete_stage()
             verdict_text = title or _LIFECYCLE_VERDICTS.get(status, status.replace('-', ' ').capitalize())
@@ -558,12 +564,12 @@ class ChildFlow:
         if self._parent is not None:
             self._parent._show_transient(label, detail)
             return
-        self._current = (str(label), detail)
+        self._current = (safe_text(label), safe_text(detail) if detail is not None else None)
         self._set_live_state(reset_clock=True)
         if not self._live and self._tty:
             # A renderer that cannot start or has failed still announces work
             # through the ordinary terminal boundary, respecting other output.
-            _emit_text(self._s, f'  {label}' + (f' {glyph("—", self._s)} {detail}' if detail else '') + '\n')
+            _emit_text(self._s, f'  {safe_text(label)}' + (f' {glyph("—", self._s)} {safe_text(detail)}' if detail else '') + '\n')
 
     def complete_stage(self) -> None:
         """The parent owns completed major stages, not composed child work."""
@@ -655,7 +661,7 @@ class ChildFlow:
         self._set_live_state()
 
     def _begin_activity(self, label: str, detail: str | None = None) -> None:
-        self._activities.append((str(label), detail))
+        self._activities.append((safe_text(label), safe_text(detail) if detail is not None else None))
         try:
             self._set_live_state(reset_clock=True)
         except BaseException:
@@ -673,7 +679,7 @@ class ChildFlow:
         if not self._activities:
             return
         label, _ = self._activities[-1]
-        self._activities[-1] = (label, detail)
+        self._activities[-1] = (label, safe_text(detail) if detail is not None else None)
         self._set_live_state()
 
     def _lend_live_region(self) -> bool:

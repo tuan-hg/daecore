@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 
 from daecore.term.lifecycle import suspend_live_output
+from daecore.term.safety import safe_text
 
 
 def confirm(
@@ -43,7 +44,7 @@ def confirm(
         input_fn = input
     suffix = '[Y/n]' if default else '[y/N]'
     with suspend_live_output(stream=out):
-        out.write(f'{prompt} {suffix} ')
+        out.write(f'{safe_text(prompt)} {suffix} ')
         out.flush()
         try:
             raw = (input_fn() or '').strip().lower()

@@ -9,6 +9,8 @@ import logging
 import sys
 from contextlib import contextmanager, suppress
 
+from daecore.term.safety import safe_text
+
 # One live region (spinner, bar, phase row, or lifecycle rail) per stream.
 # Lifecycle rails also register here so ordinary term output can suspend and
 # redraw the active row instead of writing through it.
@@ -126,15 +128,15 @@ class _LiveLogBridge(logging.Handler):
             renderer = _active_live_renderer(sys.stderr)
             label = getattr(record, 'live_aggregate', None)
             if label and (renderer is not None or id(sys.stderr) in _LIVE_STREAMS):
-                label = str(label)
+                label = safe_text(label)
                 self._aggregate_counts[label] = self._aggregate_counts.get(label, 0) + 1
                 hint = getattr(record, 'live_aggregate_hint', None)
                 if hint:
-                    self._aggregate_hints[label] = str(hint)
+                    self._aggregate_hints[label] = safe_text(hint)
                 return
-            message = self.format(record)
+            message = safe_text(self.format(record))
             if renderer is not None:
-                renderer.console.print(message)
+                renderer.console.print(message, markup=False, highlight=False)
             else:
                 sys.stderr.write(message + '\n')
                 sys.stderr.flush()

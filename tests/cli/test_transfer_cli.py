@@ -307,7 +307,8 @@ def test_a_refused_transfer_exits_failed_and_names_the_repair(monkeypatch, capsy
     assert json.loads(captured.out)['refusal_code'] == 'request_expired'
 
 
-def test_recipient_approval_is_the_interactive_confirm_prompt(monkeypatch, capsys) -> None:
+@pytest.mark.parametrize('host', ['192.0.2.10', 'fe80::1%\x1b[2J', 'fe80::1%\u202espoof'])
+def test_recipient_approval_is_the_interactive_confirm_prompt(monkeypatch, capsys, host) -> None:
     from datetime import UTC, datetime
 
     from daecore.cli.commands.memory import transfer as transfer_commands
@@ -316,7 +317,7 @@ def test_recipient_approval_is_the_interactive_confirm_prompt(monkeypatch, capsy
     request = ReceiveRequest(
         request_id='b' * 64,
         expires_at=datetime(2030, 1, 1, tzinfo=UTC),
-        endpoint=Endpoint('192.0.2.10', 7700),
+        endpoint=Endpoint(host, 7700),
         certificate_der=b'\x30\x00',
         certificate_sha256='c' * 64,
         recipient_fingerprint='d' * 64,
@@ -343,3 +344,8 @@ def test_recipient_approval_is_the_interactive_confirm_prompt(monkeypatch, capsy
     assert 'dddd dddd' in captured.out
     assert 'becomes ordinary owned memory' in captured.out
     assert 'corpus files are not moved' in captured.out
+    assert '\x1b[2J' not in captured.out and '\u202e' not in captured.out
+    if '\x1b' in host:
+        assert '\\x1b[2J' in captured.out
+    if '\u202e' in host:
+        assert '\\u202e' in captured.out

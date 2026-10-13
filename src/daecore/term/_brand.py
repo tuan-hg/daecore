@@ -11,6 +11,7 @@ import sys
 
 from .capabilities import style, use_unicode
 from .rendering import block, paragraph
+from .safety import safe_text
 
 
 def _version() -> str:
@@ -37,11 +38,11 @@ def brand_banner(
     except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
         return
 
-    ver = version if version is not None else _version()
+    ver = safe_text(version if version is not None else _version())
     ver_part = ('   ' + style(f'v{ver}', 'dim', stream=s)) if ver else ''
     block('', stream=s)
-    paragraph(_wordmark(s) + ver_part, indent=2, stream=s)
-    paragraph(style(tagline, 'dim', stream=s), indent=2, stream=s)
+    paragraph(_wordmark(s) + ver_part, indent=2, stream=s, styled=True)
+    paragraph(style(safe_text(tagline), 'dim', stream=s), indent=2, stream=s, styled=True)
     block('', stream=s)
 
 

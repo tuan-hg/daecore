@@ -34,20 +34,20 @@ def render_completion(plan, result, *, outcome_shown=False, stream=None):
     if count:
         term.paragraph(f'{count} agent-memory source{"s" if count != 1 else ""} connected', indent=4, stream=stream)
     term.brand_banner(stream=stream)
-    term.paragraph(term.style('Continue with your agents' if repeat else 'Start using Daecore', 'bold', stream=stream), indent=2, stream=stream)
+    term.paragraph(term.style('Continue with your agents' if repeat else 'Start using Daecore', 'bold', stream=stream), indent=2, stream=stream, styled=True)
     if plan.setup_hosts:
         term.paragraph('Open a new agent session to load configuration changes.' if repeat
                        else 'Open a new session in your configured AI agent.', indent=4, stream=stream)
         term.paragraph('To connect another MCP-compatible agent:', indent=4, stream=stream)
     else:
         term.paragraph('Connect your MCP-compatible AI agent:', indent=4, stream=stream)
-    term.paragraph(term.style('daecore setup --guide', 'cyan', stream=stream), indent=6, stream=stream)
+    term.paragraph(term.style('daecore setup --guide', 'cyan', stream=stream), indent=6, stream=stream, styled=True)
     if repeat:
         return
     term.paragraph('', stream=stream)
     existing = plan.refresh is not None and bool(plan.refresh.registry.workspaces)
     title = 'Add another workspace' if existing else 'To get started, add your first workspace'
-    term.paragraph(term.style(title, 'bold', stream=stream), indent=2, stream=stream)
-    term.paragraph(term.style('daecore add "PATH"', 'cyan', stream=stream), indent=4, stream=stream)
+    term.paragraph(term.style(title, 'bold', stream=stream), indent=2, stream=stream, styled=True)
+    term.paragraph(term.style('daecore add "PATH"', 'cyan', stream=stream), indent=4, stream=stream, styled=True)
     term.paragraph('Or run daecore add from your workspace folder.', indent=4, stream=stream)
     term.paragraph('Agents can already save and recall memories without workspace files.', indent=4, stream=stream)

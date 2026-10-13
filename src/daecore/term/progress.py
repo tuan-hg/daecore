@@ -11,6 +11,8 @@ import sys
 import time
 from contextlib import suppress
 
+from daecore.term.safety import safe_text
+
 from daecore.term.capabilities import LiveWidth, _resolve, glyph, style, use_color, use_unicode
 from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
 from daecore.term.live_region import (
@@ -47,7 +49,7 @@ class _Task:
     """
 
     def __init__(self, label: str, *, stream=None) -> None:
-        self.label = label
+        self.label = safe_text(label)
         self._s = _resolve(stream)
         self._t0 = 0.0
         self._done = False
@@ -109,7 +111,7 @@ class _Task:
 
     def set_note(self, text: str) -> None:
         """Update transient activity detail without creating another line."""
-        text = (text or '').strip()
+        text = safe_text(text or '').strip()
         if text == self._note or self._done:
             return
         self._note = text
@@ -163,8 +165,8 @@ class _Phase:
 
     def __init__(self, owner: _PhaseStream, label: str, settled: str | None) -> None:
         self._o = owner
-        self.label = label
-        self._settled = settled or label
+        self.label = safe_text(label)
+        self._settled = safe_text(settled or label)
         self._t0 = 0.0
         self._rich = None
         self._mode = 'plain'
@@ -174,7 +176,7 @@ class _Phase:
     def detail(self, text: str) -> None:
         """Queue a sub-step detail line — rendered dim under the settled line,
         and only with the stream's ``verbose`` flag on."""
-        self._details.append(str(text))
+        self._details.append(safe_text(text))
 
     def settle(self, text: str) -> None:
         """Replace the success label after the phase resolves its action.
@@ -184,12 +186,12 @@ class _Phase:
         the phase preserves one action path while still rendering the action
         that actually occurred.
         """
-        self._settled = str(text)
+        self._settled = safe_text(text)
 
     def fail(self, reason: str = '', *, tail=(), fix: str | None = None) -> None:
         """Mark this phase failed: ``reason`` on the ✗ line, ``tail`` as the
         dim captured output excerpt, ``fix`` as the next-action command."""
-        self._failed = (reason, [str(t) for t in tail], fix)
+        self._failed = (reason, [safe_text(t) for t in tail], fix)
 
     def __enter__(self) -> _Phase:
         self._t0 = time.monotonic()
@@ -486,7 +488,7 @@ class Progress:
         # owns the margin, so normalize once and every tier renders the same
         # label — including the non-TTY milestone lines, which used to carry a
         # call site's stray indent into otherwise machine-readable output.
-        self.label = str(label).strip()
+        self.label = safe_text(label).strip()
         self.total = max(0, int(total))
         self.stream = stream if stream is not None else sys.stderr
         # Fit the bar to the terminal so the whole line (label+bar+pct+eta)
@@ -760,7 +762,7 @@ class Progress:
         (hundreds per second) must read as a smooth ticker, not a strobing
         line. The newest text always lands — a skipped repaint is carried by
         the next one or by the next ``update``."""
-        text = (text or '').strip()
+        text = safe_text(text or '').strip()
         if text == self._note:
             return
         self._note = text

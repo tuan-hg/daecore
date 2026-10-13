@@ -24,6 +24,7 @@ from daecore.term.live_region import (
     _resume_lifecycle_rail,
     _suspend_lifecycle_rail,
 )
+from daecore.term.safety import safe_text
 
 _ANSI_RE = re.compile('\x1b\\[[0-9;]*m')  # strip SGR codes when measuring width
 
@@ -150,7 +151,7 @@ def emit_line(text: str, *, stream=None) -> None:
     suspends the rail, writes exactly one newline-terminated line, and
     resumes. Behaves like a plain print when no rail is live.
     """
-    _emit_text(_resolve(stream), str(text).rstrip('\n') + '\n')
+    _emit_text(_resolve(stream), safe_text(text).rstrip('\n') + '\n')
 
 
 def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
@@ -161,9 +162,9 @@ def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
     moments); everyday verbs stay typographic.
     """
     s = _resolve(stream)
-    left = style(title, 'bold', stream=s)
+    left = style(safe_text(title), 'bold', stream=s)
     if subtitle:
-        line = _align_right(left, style(subtitle, 'dim', stream=s), s)
+        line = _align_right(left, style(safe_text(subtitle), 'dim', stream=s), s)
     else:
         line = left
     _emit_text(s, '\n' + line + '\n')
@@ -183,7 +184,7 @@ def section(title: str, *, stream=None) -> None:
     """
     s = _resolve(stream)
     mark = style(glyph('◆', s), 'cyan', stream=s)
-    body = f'  {mark} ' + style(str(title), 'bold', stream=s)
+    body = f'  {mark} ' + style(safe_text(title), 'bold', stream=s)
     # One space between title and rule, and the row's final cell left unused —
     # a line that exactly fills the terminal can trigger an implicit auto-wrap
     # and cost a phantom blank row. Skip the rule when a narrow terminal leaves
@@ -193,26 +194,26 @@ def section(title: str, *, stream=None) -> None:
     _emit_text(s, '\n' + (f'{body} {rule}' if rule else body) + '\n')
 
 
-def block(text: str, *, stream=None) -> None:
+def block(text: str, *, stream=None, styled: bool = False) -> None:
     """Emit a complete human-rendered block without adding terminal chrome.
 
     Use this for specialist renderers that already own their internal headings,
     blank lines, indentation, and status marks. The terminal boundary preserves
-    that hierarchy byte-for-byte and only supplies a final newline when the
-    rendered block does not already have one.
+    that hierarchy and supplies a final newline. ``styled`` is reserved for
+    text assembled from trusted renderer output; ordinary data is escaped.
     """
     s = _resolve(stream)
-    rendered = str(text)
+    rendered = str(text) if styled else safe_text(text)
     _emit_text(s, rendered if rendered.endswith('\n') else rendered + '\n')
 
 
-def paragraph(text: str, *, indent: int = 0, preserve_whitespace: bool = False, stream=None) -> None:
+def paragraph(text: str, *, indent: int = 0, preserve_whitespace: bool = False, stream=None, styled: bool = False) -> None:
     """Wrap complete prose or quoted evidence; preserve lines through a pipe."""
     s = _resolve(stream)
     margin = ' ' * indent
     width = max(1, term_width(s) - indent) if s.isatty() else 0
     lines = []
-    for line in str(text).split('\n'):
+    for line in (str(text) if styled else safe_text(text)).split('\n'):
         # Source indentation is evidence too. Keep it on continuation rows,
         # and retain interior spaces even when they fall at a wrap boundary.
         leading = line[:len(line) - len(line.lstrip(' '))] if width and preserve_whitespace else ''
@@ -248,6 +249,9 @@ def step(
     approvals, undo commands, and required recovery/next-action guidance.
     """
     s = _resolve(stream)
+    label = safe_text(label)
+    detail = safe_text(detail) if detail is not None else None
+    elapsed = safe_text(elapsed) if elapsed is not None else None
     rail = _active_lifecycle_rail(s)
     if rail is not None and status in {'ok', 'info'} and not persistent:
         rail._show_transient(label, detail)
@@ -275,7 +279,7 @@ def fix_hint(command: str, *, stream=None) -> None:
     _emit_text(
         s,
         '    ' + style('fix:', 'cyan', stream=s) + ' '
-        + style(command, 'dim', stream=s) + '\n',
+        + style(safe_text(command), 'dim', stream=s) + '\n',
     )
 
 
@@ -298,10 +302,10 @@ def state_notice(
     mark = style(glyph('◇', s), 'cyan', stream=s)
     _emit_text(
         s,
-        f'  {mark} {style(str(title), "bold", stream=s)}\n'
-        f'    {style(str(detail), "dim", stream=s)}\n'
-        f'    {style(str(action_label) + ":", "cyan", stream=s)} '
-        f'{style(str(action), "dim", stream=s)}\n',
+        f'  {mark} {style(safe_text(title), "bold", stream=s)}\n'
+        f'    {style(safe_text(detail), "dim", stream=s)}\n'
+        f'    {style(safe_text(action_label) + ":", "cyan", stream=s)} '
+        f'{style(safe_text(action), "dim", stream=s)}\n',
     )
 
 
@@ -369,7 +373,7 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
     """
     s = _resolve(stream)
     norm = [
-        (st, str(label), '' if detail is None else str(detail))
+        (st, safe_text(label), '' if detail is None else safe_text(detail))
         for st, label, detail in rows
     ]
     if not norm:
@@ -442,8 +446,8 @@ def summary(
     else:
         mark = glyph('✗', s)
         codes = ('red', 'bold')
-    body = style(f'{mark} {text}', *codes, stream=s)
-    line = _align_right(body, style(elapsed, 'dim', stream=s), s)
+    body = style(f'{mark} {safe_text(text)}', *codes, stream=s)
+    line = _align_right(body, style(safe_text(elapsed), 'dim', stream=s), s)
     _emit_text(s, '\n' + line + '\n')
 
 
@@ -481,7 +485,7 @@ def panel(
     """
     s = _resolve(stream)
     norm = [
-        (str(r[0]), str(r[1]), tuple(r[2]) if len(r) >= 3 and r[2] else ())
+        (safe_text(r[0]), safe_text(r[1]), tuple(r[2]) if len(r) >= 3 and r[2] else ())
         for r in rows
     ]
     label_w = max((_visible_len(k) for k, _, _ in norm), default=0)
@@ -493,7 +497,7 @@ def panel(
         is_tty = bool(s.isatty())
     except Exception:  # noqa: BLE001 - unknown streams keep complete captured rows
         is_tty = False
-    titles = (_wrap_text(str(title), tw - 1) if is_tty else [str(title)]) if title else []
+    titles = (_wrap_text(safe_text(title), tw - 1) if is_tty else [safe_text(title)]) if title else []
     out = ['', *(style(t, *title_styles, stream=s) for t in titles)]
     for k, v, vstyles in norm:
         prefix = '  ' + ' ' * (label_w - _visible_len(k)) + k + '  '

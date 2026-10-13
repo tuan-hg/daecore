@@ -88,6 +88,7 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
     rendered = stream.getvalue()
     assert rendered.startswith("\n\x1b[1mDaecore Doctor\x1b[0m\n")
     assert 'Runtime & configuration' in rendered and 'Runtime configuration:' in rendered
+    assert r'\x1b[' not in rendered, 'Doctor must preserve its own styling'
     assert '....' not in rendered and 'FAILED' not in rendered
     assert 'Proof 1' not in rendered  # passing checks expand only in verbose
     assert "\x1b[32m✓\x1b[0m" in rendered
@@ -129,3 +130,22 @@ def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
     assert "✗" in output.getvalue().splitlines()[-1]
     if blocked:
         assert "Restore access." in output.getvalue()
+
+
+def test_doctor_check_data_is_escaped_before_styling(monkeypatch):
+    import re
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.contracts import CheckResult, DoctorVerdict
+    from daecore.doctor.render import check_lines
+
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setenv('FORCE_COLOR', '1')
+    payload = 'detail\x1b[2J\u202e hidden'
+    check = CheckResult('test', payload, next(iter(AssuranceArea)), DoctorVerdict.FAILED,
+                        message=payload, action=payload, observed_at=payload,
+                        evidence_digest=payload, details=('detail\u202e hidden',))
+    rendered = '\n'.join(check_lines(check, width=100, verbose=True, stream=_Tty()))
+    assert '\x1b[' in rendered
+    plain = re.sub(r'\x1b\[[0-9;]*m', '', rendered)
+    assert '\x1b' not in plain and '\u202e' not in plain
+    assert r'\x1b[2J' in plain

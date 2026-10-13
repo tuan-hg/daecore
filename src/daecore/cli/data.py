@@ -124,7 +124,9 @@ def emit(
     flush: bool = False,
 ) -> None:
     """Write one plain value with print-compatible stream controls."""
-    print(value, file=stream if stream is not None else sys.stdout, end=end, flush=flush)
+    from daecore.term.safety import safe_text
+
+    print(safe_text(value), file=stream if stream is not None else sys.stdout, end=end, flush=flush)
 
 
 def emit_json(value: Any, *, stream: TextIO | None = None) -> None:

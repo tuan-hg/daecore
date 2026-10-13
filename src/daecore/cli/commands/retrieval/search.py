@@ -87,8 +87,8 @@ def _render_search(response, *, verbose: bool) -> None:
                         else 'usefulness estimate unavailable')
             term.block('', stream=sys.stdout)
             # Keep operands on one emitted line; terminals may soft-wrap them.
-            term.block('  ' + term.style(f"{int(item['rank'])}.", 'cyan', 'bold') + f' {label}', stream=sys.stdout)
-            term.paragraph(term.style(f'{kind} {dot} {estimate}', 'dim'), indent=4, stream=sys.stdout)
+            term.block('  ' + term.style(f"{int(item['rank'])}.", 'cyan', 'bold') + f' {label}', stream=sys.stdout, styled=True)
+            term.paragraph(term.style(f'{kind} {dot} {estimate}', 'dim'), indent=4, stream=sys.stdout, styled=True)
             location = item.get('source_path')
             section = item.get('section_path')
             if location:

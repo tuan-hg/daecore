@@ -7,6 +7,7 @@ import sys
 from daecore import exit_codes
 from daecore.term.capabilities import glyph, style, term_width
 from daecore.term.rendering import _emit_text, _visible_len, _wrap_text
+from daecore.term.safety import safe_text
 
 
 def heading(text: str, *, stream) -> str:
@@ -15,7 +16,7 @@ def heading(text: str, *, stream) -> str:
 
 def _help_chars(text: str, stream) -> str:
     # Only interface-authored punctuation; quoted result bodies use their own path.
-    return text.translate(str.maketrans({ch: glyph(ch, stream) for ch in set(text) if ord(ch) > 127}))
+    return safe_text(text).translate(str.maketrans({ch: glyph(ch, stream) for ch in set(text) if ord(ch) > 127}))
 
 
 def help_text(text: str, *, stream, indent: int = 0) -> str:
@@ -25,7 +26,7 @@ def help_text(text: str, *, stream, indent: int = 0) -> str:
                      for row in _wrap_text(line, width))
 
 
-def help_rows(rows, *, stream) -> str:
+def help_rows(rows, *, stream, accented_labels=()) -> str:
     """Aligned labels at ordinary widths; stacked labels on narrow screens."""
     rows = [(_help_chars(label, stream), _help_chars(detail, stream)) for label, detail in rows]
     if not rows:
@@ -36,12 +37,14 @@ def help_rows(rows, *, stream) -> str:
     lines = []
     for label, detail in rows:
         if stacked:
-            lines.append(help_text(label, stream=stream, indent=2))
+            rendered_label = help_text(label, stream=stream, indent=2)
+            lines.append(style(rendered_label, 'cyan', stream=stream) if label in accented_labels else rendered_label)
             if detail:
                 lines.append(style(help_text(detail, stream=stream, indent=4), 'dim', stream=stream))
         else:
             chunks = [row for line in detail.split('\n') for row in _wrap_text(line, width - column)]
-            lines.append('  ' + label + ' ' * (column - 2 - _visible_len(label))
+            rendered_label = style(label, 'cyan', stream=stream) if label in accented_labels else label
+            lines.append('  ' + rendered_label + ' ' * (column - 2 - _visible_len(label))
                          + style(chunks[0], 'dim', stream=stream))
             lines.extend(' ' * column + style(row, 'dim', stream=stream) for row in chunks[1:])
     return '\n'.join(lines)

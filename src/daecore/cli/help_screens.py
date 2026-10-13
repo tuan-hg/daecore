@@ -35,7 +35,7 @@ def render_front_door(*, stream=None) -> None:
                  ('daecore search "..."', "Search your agents' memory"),
              ], stream=s), '',
              term.style(help_text("'daecore --help' lists all commands", stream=s), 'dim', stream=s)]
-    term.block('\n'.join(lines), stream=s)
+    term.block('\n'.join(lines), stream=s, styled=True)
 
 
 def render_bare_usage(*, stream=None) -> None:
@@ -56,17 +56,17 @@ def render_root_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
         # Visible developer additions remain discoverable in Installation.
         if title == 'Installation':
             names = (*names, *(name for name in help_map if name not in placed and name not in names))
-        rows = [(term.style(name, 'cyan', stream=s) if name in groups else name, help_map[name])
+        rows = [(name, help_map[name])
                 for name in names if name in help_map]
         if rows:
-            lines += ['', heading(title, stream=s), help_rows(rows, stream=s)]
+            lines += ['', heading(title, stream=s), help_rows(rows, stream=s, accented_labels=groups)]
         placed.update(names)
     lines += ['', heading('Options', stream=s), help_rows([
         ('--version', 'Print the active version'),
         ('--debug', 'Show full tracebacks on unexpected errors'),
         ('-h, --help', 'Show help'),
     ], stream=s), '', term.style(help_text("'daecore <command> --help' for details", stream=s), 'dim', stream=s)]
-    term.block('\n'.join(lines), stream=s)
+    term.block('\n'.join(lines), stream=s, styled=True)
 
 
 def render_group_help(group: str, parser: argparse.ArgumentParser, *, bare=False, stream=None) -> None:
@@ -77,4 +77,4 @@ def render_group_help(group: str, parser: argparse.ArgumentParser, *, bare=False
              help_text(description, stream=s), '',
              help_rows(sorted(help_map.items()), stream=s), '',
              term.style(help_text(f"'daecore {group} <subcommand> --help' for details", stream=s), 'dim', stream=s)]
-    term.block('\n'.join(lines), stream=s)
+    term.block('\n'.join(lines), stream=s, styled=True)

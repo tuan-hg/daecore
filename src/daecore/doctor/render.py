@@ -6,6 +6,7 @@ import sys
 from collections.abc import Iterable, Mapping
 
 from daecore import term
+from daecore.term.safety import safe_text
 from daecore.doctor.contracts import (
     AreaPresentation,
     AreaResult,
@@ -298,25 +299,25 @@ def check_lines(
     )
     message = check.message or message_for_reason(check.reason_code)
     label = check.name if check.verdict is DoctorVerdict.PASS else f'{check.name}: {message}'
-    wrapped = term._wrap_text(label, max(1, width - 6))
+    wrapped = term._wrap_text(safe_text(label), max(1, width - 6))
     lines = [f'    {mark} {wrapped[0]}', *('      ' + line for line in wrapped[1:])]
     if check.verdict is not DoctorVerdict.PASS:
         count_detail = detail_for_counts(check.reason_code, check.counts)
         if count_detail:
             lines.extend(
                 "    " + term.style(line, "dim", stream=stream)
-                for line in term._wrap_text(count_detail, max(12, width - 4))
+                for line in term._wrap_text(safe_text(count_detail), max(12, width - 4))
             )
         if check.action:
             lines.extend(
                 "    " + term.style(line, "cyan", stream=stream)
                 for line in term._wrap_text(
-                    f"Action: {check.action}",
+                    safe_text(f"Action: {check.action}"),
                     max(12, width - 4),
                 )
             )
     for detail in check.details:
-        lines.extend('      ' + line for line in term._wrap_text(detail, max(1, width - 6)))
+        lines.extend('      ' + line for line in term._wrap_text(safe_text(detail), max(1, width - 6)))
     if verbose:
         evidence: list[str] = []
         if check.observed_at:
@@ -325,7 +326,7 @@ def check_lines(
             evidence.append(f"evidence {check.evidence_digest[:12]}")
         if evidence:
             lines.extend("    " + term.style(line, "dim", stream=stream)
-                         for line in term._wrap_text("; ".join(evidence), max(1, width - 4)))
+                         for line in term._wrap_text(safe_text("; ".join(evidence)), max(1, width - 4)))
     return lines
 
 
@@ -393,7 +394,7 @@ def render_human(result: DoctorResult, *, verbose: bool = False, stream=None) ->
             lines = check_lines(check, width=width, verbose=verbose,
                                 stream=output)
             if lines:
-                term.block('\n'.join(lines), stream=output)
+                term.block('\n'.join(lines), stream=output, styled=True)
     if verbose and result.diagnostics:
         for name in ('findings', 'repairs', 'breaches'):
             for item in result.diagnostics.get(name, ()):
