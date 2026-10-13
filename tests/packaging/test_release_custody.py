@@ -38,7 +38,6 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/relay_support/identity.py': b'def tcp_alive():\n    return False\n',
     'daecore/relay_support/startup.py': b'def relay_artifact_path():\n    return None\n',
     'daecore/relay_support/transport.py': b'def main():\n    return 0\n',
-    'daecore/setup/canonical_source_paths.json': b'{"paths": []}\n',
     'daecore/setup/templates/constitution-section.md.tmpl': b'# template\n',
     'daecore/scripts/mcp_launcher.py': b'def main():\n    return 0\n',
     'daecore/data/admission_prototypes.jsonl': b'{"id": 1}\n',
@@ -379,7 +378,6 @@ def test_removing_a_package_data_declaration_fails_the_build(build_release) -> N
         'tool': {'hatch': {'build': {'targets': {'wheel': {
             'packages': ['src/daecore'],
             'artifacts': [
-                'src/daecore/setup/canonical_source_paths.json',
                 'src/daecore/setup/templates/**',
                 'src/daecore/scripts/**',
                 'src/daecore/data/admission_prototypes.jsonl',
@@ -404,7 +402,7 @@ def test_package_declaration_alone_does_not_cover_data_assets(build_release) -> 
         }}}}},
     }
 
-    with pytest.raises(build_release.ReleaseError, match='canonical_source_paths.json'):
+    with pytest.raises(build_release.ReleaseError, match='admission_prototypes.jsonl'):
         build_release.require_declarations_cover_required_payload(pyproject)
 
 

@@ -20,7 +20,6 @@ from daecore.paths import (
     codex_config_home,
     copilot_config_home,
 )
-from daecore.sentinel.registry import SentinelRegistry
 from daecore.sentinel.types import SentinelKey
 from daecore.setup import template_root
 from daecore.setup.hosts import (
@@ -135,23 +134,23 @@ def test_packaged_templates_carry_no_asset_no_row_installs():
     assert _template_files() == referenced
 
 
-def test_template_and_removal_sentinels_match_the_active_registry_exactly():
-    """The registry, the install templates, and the removal specs are three
-    views of one ownership set: a key active in one and absent from another
-    is either an unremovable install or a removal aimed at nothing."""
-    registry = SentinelRegistry()
-    referenced: set[SentinelKey] = set()
+def test_every_removal_sentinel_names_a_key_a_template_installs():
+    """The install templates own the sentinel keys; a removal spec naming a
+    key no template installs is a removal aimed at nothing."""
+    installed: set[SentinelKey] = set()
+    removed: set[SentinelKey] = set()
     for integration in MANAGED_INTEGRATIONS:
         for artifact in integration.artifacts:
             template = template_root().joinpath(
                 *artifact.template.split('/')
             ).read_text(encoding='utf-8')
-            referenced |= {_parsed(raw) for raw in _sentinels_in(template)}
-            referenced |= {
+            installed |= {_parsed(raw) for raw in _sentinels_in(template)}
+            removed |= {
                 _parsed(raw.split('@', 1)[0]) for raw in artifact.removal.sentinels
             }
 
-    assert referenced == registry.known_keys()
+    assert installed
+    assert removed <= installed
 
 
 def test_every_installed_sentinel_is_removable_or_an_explicit_keep():

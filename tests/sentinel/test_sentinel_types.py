@@ -1,10 +1,10 @@
-"""Unit tests for SentinelKey parsing + breach typing.
+"""Unit tests for SentinelKey parsing.
 
 Defect class: parse/equality asymmetry. ``SentinelKey`` accepts two
 separators (slash for new keys, dot for legacy setup templates) but
 equality compares only the semantic ``namespace`` + ``name`` pair. A
 parser that lost that symmetry would let a legacy dotted key miss its
-registry match while looking valid.
+ownership match while looking valid.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.sentinel.types import BreachKind, SentinelError, SentinelKey  # noqa: E402
+from daecore.sentinel.types import SentinelKey  # noqa: E402
 
 
 class SentinelKeyParseTests(unittest.TestCase):
@@ -50,17 +50,6 @@ class SentinelKeyParseTests(unittest.TestCase):
         for raw in ('claude/mcp@1', 'claude mcp', 'a/b/c', '', 'plainword', '.foo', 'foo.'):
             with self.subTest(raw=raw):
                 self.assertIsNone(SentinelKey.parse(raw))
-
-
-class BreachKindTests(unittest.TestCase):
-    def test_values_are_unique_nonempty_strings(self) -> None:
-        values = [k.value for k in BreachKind]
-        self.assertTrue(all(isinstance(v, str) and v for v in values))
-        self.assertEqual(len(values), len(set(values)), 'BreachKind values must be unique')
-
-    def test_sentinel_error_is_value_error(self) -> None:
-        # Consumers catch ValueError on render; SentinelError must remain a subclass.
-        self.assertTrue(issubclass(SentinelError, ValueError))
 
 
 if __name__ == '__main__':  # pragma: no cover

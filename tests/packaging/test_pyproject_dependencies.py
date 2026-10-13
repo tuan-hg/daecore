@@ -119,19 +119,11 @@ def test_retired_optional_runtime_surfaces_are_absent() -> None:
     assert {'gpu-vulkan', 'gpu-cuda', 'ui', 'training'}.isdisjoint(extras)
 
 
-def test_canonical_source_paths_json_is_included_in_wheel_artifacts() -> None:
-    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
-
-    artifacts = data['tool']['hatch']['build']['targets']['wheel']['artifacts']
-    assert 'src/daecore/setup/canonical_source_paths.json' in artifacts
-
-
 def test_release_wheel_artifacts_cover_setup_and_launcher() -> None:
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
     artifacts = set(data['tool']['hatch']['build']['targets']['wheel']['artifacts'])
     assert {
-        'src/daecore/setup/canonical_source_paths.json',
         'src/daecore/setup/templates/**',
         'src/daecore/scripts/**',
     } <= artifacts
@@ -163,7 +155,6 @@ def test_release_sdist_selects_public_roots_without_nested_namesakes(
     public = {
         'src/daecore/__init__.py': '',
         'src/daecore/_version.py': "__version__ = '0.2.0'\n",
-        'src/daecore/setup/canonical_source_paths.json': '{}',
         'src/daecore/setup/templates/agent.md': 'Public agent template',
         'src/_daecore_entry.py': '',
         'pyproject.toml': (ROOT / 'pyproject.toml').read_text(encoding='utf-8'),

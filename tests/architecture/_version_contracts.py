@@ -454,8 +454,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
             'src/daecore/retrieval/workspace_resolution.py:_WORKSPACE_MANIFEST_SCHEMA':
                 'retrieval.workspace-source-manifest',
             'src/daecore/corpus_pause.py:SCHEMA_VERSION': 'server.watcher-state',
-            'src/daecore/setup/canonical_paths.py:CANONICAL_SOURCE_PATHS_VERSION':
-                'setup.canonical-source-paths',
             'src/daecore/setup/refresh_snapshot.py:_SCHEMA_VERSION':
                 'setup.refresh-snapshot',
         },

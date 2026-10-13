@@ -1,9 +1,9 @@
-"""Parser and renderer for ``_daecore_owned: <key>@<version>`` lines."""
+"""Parser for ``_daecore_owned: <key>@<version>`` lines."""
 from __future__ import annotations
 
 import re
 
-from daecore.sentinel.types import SentinelError, SentinelKey
+from daecore.sentinel.types import SentinelKey
 
 _KEY_FRAGMENT = r'[A-Za-z0-9_./-]+'
 _VERSION_FRAGMENT = r'[A-Za-z0-9_.-]+'
@@ -32,17 +32,3 @@ def parse_ownership_line(text: str, *, comment_prefix: str) -> tuple[SentinelKey
     if key is None:
         return None
     return key, match.group('version')
-
-
-def render_ownership_line(
-    key: SentinelKey,
-    version: str,
-    *,
-    comment_prefix: str,
-) -> str:
-    """Render a canonical ownership line and verify it round-trips."""
-    line = f'{comment_prefix} _daecore_owned: {key}@{version}'
-    parsed = parse_ownership_line(line, comment_prefix=comment_prefix)
-    if parsed != (key, version):
-        raise SentinelError(f'ownership line does not round-trip: {line!r}')
-    return line

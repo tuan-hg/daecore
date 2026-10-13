@@ -237,7 +237,6 @@ packages = ["src/daecore"]
 # calibration, and `daecore/templates/global-config.toml` the configuration
 # template whose ignore rules discovery applies by default.
 artifacts = [
-    "src/daecore/setup/canonical_source_paths.json",
     "src/daecore/setup/templates/**",
     "src/daecore/scripts/**",
     "src/daecore/data/admission_prototypes.jsonl",

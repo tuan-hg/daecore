@@ -148,7 +148,6 @@ REQUIRED_RUNTIME_FILES = (
     'daecore/relay_support/identity.py',
     'daecore/relay_support/startup.py',
     'daecore/relay_support/transport.py',
-    'daecore/setup/canonical_source_paths.json',
     'daecore/scripts/mcp_launcher.py',
     'daecore/data/admission_prototypes.jsonl',
     'daecore/data/admission_student.json',

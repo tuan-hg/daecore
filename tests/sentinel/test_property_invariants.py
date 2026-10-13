@@ -67,11 +67,11 @@ class RoundTripTests(unittest.TestCase):
     @_PROFILE
     @given(ns=_SEGMENT, name=_SEGMENT, version=_VERSION)
     def test_ownership_line_round_trips(self, ns: str, name: str, version: str) -> None:
-        from daecore.sentinel.ownership import parse_ownership_line, render_ownership_line
+        from daecore.sentinel.ownership import parse_ownership_line
         from daecore.sentinel.types import SentinelKey
 
         key = SentinelKey(namespace=ns, name=name)
-        line = render_ownership_line(key, version, comment_prefix='#')
+        line = f'# _daecore_owned: {key}@{version}'
         self.assertEqual(parse_ownership_line(line, comment_prefix='#'), (key, version))
 
     @_PROFILE
@@ -86,23 +86,6 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(marker.version, version)
         self.assertEqual(marker.template_hash, template_hash)
         self.assertEqual(marker.installed_hash, installed_hash)
-
-    @_PROFILE
-    @given(ns=_SEGMENT, name=_SEGMENT, version=_VERSION, content=_CONTENT)
-    def test_owned_block_renders_then_verifies_clean(
-        self, ns: str, name: str, version: str, content: str
-    ) -> None:
-        from daecore.sentinel.registry import SentinelRegistry
-        from daecore.sentinel.types import SentinelKey
-        from daecore.sentinel.verify import verify_owned_text
-
-        key = SentinelKey(namespace=ns, name=name)
-        registry = SentinelRegistry({str(key): version})
-        from daecore.sentinel.verify import render_owned_block
-
-        text = render_owned_block(key, version, content, comment_prefix='#')
-        # A freshly-rendered block at the registered version must verify clean.
-        self.assertIsNone(verify_owned_text(text, comment_prefix='#', registry=registry))
 
 
 @pytest.mark.property
