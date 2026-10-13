@@ -248,6 +248,30 @@ def test_merge_is_all_or_nothing_and_revert_restores_every_target(store) -> None
     assert store.get(winner.id).superseded_by is None
 
 
+def test_merge_event_references_grow_linearly_and_whole_group_remains_reversible(store):
+    targets = [_remember(store, f'Fragment number {index}.') for index in range(32)]
+    target_ids = [target.id for target in targets]
+    winner = _hidden_winner(store, 'One consolidated fact.', targets[0].id)
+    result = merge_records(store, target_ids, reason='Consolidate duplicate fragments.',
+                           winner=winner, winner_created=True, activate_winner=True, now=NOW)
+    events = store.backend.correction_events(result['correction_id'])
+    event_ids = [event.event_id for event in events]
+    references = store.backend._connection().execute(
+        'SELECT COUNT(*) FROM durable_reference_index WHERE owner_kind = ? AND owner_id IN ('
+        + ','.join('?' for _ in event_ids) + ')', ('event', *event_ids),
+    ).fetchone()[0]
+    assert len(events) == len(targets)
+    assert references <= 8 * len(targets), 'merge history replicated the full group in every target'
+    assert store.get(winner.id).linked_memory_ids == sorted(target_ids)
+    assert correction_summary(store.get(winner.id))['corrected_memory_ids'] == sorted(target_ids)
+
+    reverted = revert_correction(store, result['correction_id'], now=NOW + timedelta(minutes=1))
+    assert set(reverted['target_ids']) == set(target_ids)
+    assert all(store.get(target.id).is_current and store.get(target.id).content == target.content
+               for target in targets)
+    assert not store.get(winner.id).is_current
+
+
 @pytest.mark.parametrize('held_index', [0, 1])
 def test_revert_does_not_partially_restore_a_merge_with_a_held_target(store, held_index):
     from daecore.memory.canonical.record_holds import (

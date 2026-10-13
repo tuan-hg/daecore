@@ -52,6 +52,43 @@ def _schedule(config, record):
     )
 
 
+def test_one_history_larger_than_sql_parameter_limit_can_be_forgotten(tmp_path):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    target = _remember(store, 'target with a long history')
+    survivor = _remember(store, 'surviving referenced memory')
+    conn = store.backend._connection()
+    variable_limit = next(int(row[0].split('=')[1]) for row in conn.execute('PRAGMA compile_options')
+                          if row[0].startswith('MAX_VARIABLE_NUMBER='))
+    count = variable_limit + 1
+    with store._locked():
+        # Generate valid event identities inside the real encrypted driver so
+        # the regression itself never constructs an unbounded Python list.
+        conn.execute(
+            "WITH RECURSIVE sequence(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM sequence WHERE n < ?) "
+            "INSERT INTO events(event_id, record_id, event_type, created_at, reason, schema_version, payload) "
+            "SELECT 'evt_' || printf('%064x', n), record_id, event_type, created_at, reason, schema_version, "
+            "json_set(payload, '$.event_id', 'evt_' || printf('%064x', n), '$.metadata.peer', ?) "
+            "FROM sequence CROSS JOIN (SELECT * FROM events WHERE record_id=? LIMIT 1)",
+            (count, survivor.id, target.id),
+        )
+        conn.execute(
+            "INSERT INTO durable_reference_index(owner_kind, owner_id, owner, target_id) "
+            "SELECT 'event', event_id, 'structure', ? FROM events WHERE record_id=?",
+            (survivor.id, target.id),
+        )
+        conn.commit()
+    assert conn.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (target.id,)).fetchone()[0] > variable_limit
+    _schedule(config, target)
+    result = execute_due_forgets(config, now=_DUE, store=store)
+    assert len(result) == 1
+    assert conn.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (target.id,)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM durable_reference_index WHERE owner_kind='event' AND target_id=?",
+                        (survivor.id,)).fetchone()[0] == 0
+    assert store.get(target.id) is None and store.get(survivor.id) is not None
+    store.close()
+
+
 def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)

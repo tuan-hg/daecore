@@ -258,12 +258,12 @@ def _matches_correction_revision(
 # --------------------------------------------------------------------------
 
 def apply_supersession_fields(
-    target: MemoryRecord,
+    targets: list[MemoryRecord],
     winner: MemoryRecord | None,
     *,
     now: datetime,
 ) -> None:
-    """Close ``target``'s validity interval and link an optional successor.
+    """Close the targets' validity intervals and link an optional successor.
 
     Mutates in place; does NOT persist and does NOT emit events — callers own
     persistence and event semantics. The lifecycle fields are deliberately
@@ -273,11 +273,12 @@ def apply_supersession_fields(
     ``winner=None`` is a pure retire: the interval closes without claiming a
     successor. A replacement sets both successor fields.
     """
-    target.invalid_at = now
-    target.superseded_by = winner.id if winner is not None else None
-    target.updated_at = now
+    for target in targets:
+        target.invalid_at = now
+        target.superseded_by = winner.id if winner is not None else None
+        target.updated_at = now
     if winner is not None:
-        winner.linked_memory_ids = sorted(set(winner.linked_memory_ids).union([target.id]))
+        winner.linked_memory_ids = sorted(set(winner.linked_memory_ids).union(target.id for target in targets))
         winner.updated_at = now
 
 
@@ -438,7 +439,7 @@ def supersede_record(
                                        target_ids={target.id}, activate=activate_winner)
             if winner is not None else None
         )
-        apply_supersession_fields(target, fresh_winner, now=now)
+        apply_supersession_fields([target], fresh_winner, now=now)
         winner_activated = False
         if fresh_winner is not None:
             wmeta = dict(fresh_winner.metadata or {})
@@ -559,7 +560,7 @@ def merge_records(
 
     Refuses missing / already-retired / source-anchored targets. Emits one
     ``SUPERSEDED`` event per target (all sharing ``correction_id`` and carrying
-    ``merge=True`` + the full ``merge_targets`` list + that target's revert
+    ``merge=True`` + the shared correction id + that target's revert
     snapshot). Returns ``{correction_id, target_ids, winner_id, mode='merge'}``.
     """
     reason = (reason or '').strip()
@@ -649,7 +650,6 @@ def merge_records(
         events: list[MemoryEvent] = []
         for target in resolved:
             snapshot = capture_snapshot(target)
-            apply_supersession_fields(target, fresh_winner, now=now)
             append_author(target, build_author_entry(
                 runtime=runtime, session=session, model=model, action='superseded',
                 now=now, correction_id=correction_id,
@@ -664,7 +664,6 @@ def merge_records(
                     'target_id': target.id,
                     'winner_id': winner_id,
                     'merge': True,
-                    'merge_targets': list(targets),
                     'replacement_created': bool(winner_created),
                     'winner_activated': winner_activated,
                     'snapshot': snapshot,
@@ -674,6 +673,7 @@ def merge_records(
                     'session': session,
                 },
             ))
+        apply_supersession_fields(resolved, fresh_winner, now=now)
         events.extend(_cite_winner(
             fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
             correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
@@ -806,7 +806,7 @@ def revert_correction(
         ):
             # Cycle the authored replacement back out of recall, pointing at the
             # restored original (lossless — the replacement is retired, not deleted).
-            apply_supersession_fields(winner, target, now=now)
+            apply_supersession_fields([winner], target, now=now)
             append_author(winner, build_author_entry(
                 runtime=runtime, session=session, model=model, action='reverted',
                 now=now, correction_id=correction_id,
@@ -964,7 +964,7 @@ def _revert_merge(
                 and prov is not None
                 and prov.get('correction_id') == correction_id
             ):
-                apply_supersession_fields(winner, None, now=now)
+                apply_supersession_fields([winner], None, now=now)
                 append_author(winner, build_author_entry(
                     runtime=runtime, session=session, model=model, action='reverted',
                     now=now, correction_id=correction_id,

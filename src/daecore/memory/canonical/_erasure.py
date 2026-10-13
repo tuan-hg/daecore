@@ -207,13 +207,14 @@ def remove(conn, target_map, *, erasure_generation):
         if not batch:
             continue
         placeholders = ','.join('?' for _ in batch)
-        event_ids = [
-            str(row['event_id'])
-            for row in conn.execute(
-                f'SELECT event_id FROM events WHERE record_id IN ({placeholders})',
-                batch,
-            ).fetchall()
-        ]
+        # Select in SQLite before removing the events: history length must
+        # never expand a bounded record batch into an unbounded parameter list.
+        conn.execute(
+            "DELETE FROM durable_reference_index WHERE owner_kind = 'event' "
+            'AND owner_id IN (SELECT event_id FROM events '
+            f'WHERE record_id IN ({placeholders}))',
+            batch,
+        )
         for table in (
             'events',
             'mirror_reconcile_state',
@@ -226,14 +227,6 @@ def remove(conn, target_map, *, erasure_generation):
             )
             if table == 'events':
                 counts.events_deleted += max(0, cursor.rowcount)
-        if event_ids:
-            event_placeholders = ','.join('?' for _ in event_ids)
-            conn.execute(
-                "DELETE FROM durable_reference_index "
-                "WHERE owner_kind = 'event' "
-                f'AND owner_id IN ({event_placeholders})',
-                event_ids,
-            )
         present_batch = [value for value in batch if value in present]
         if present_batch:
             present_placeholders = ','.join('?' for _ in present_batch)

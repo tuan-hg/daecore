@@ -327,7 +327,11 @@ def forget_watermark(config, *, now: datetime | None = None) -> bool:
             next_deadline is not None and next_deadline <= at
         )
     try:
-        with _open_authority(config) as authority:
+        with ErasureAuthority.open(_home(config), key_config=config, read_only=True) as authority:
+            # Opening or closing SQLite readers can change WAL bookkeeping.
+            # Bind the observation while this reader remains open, so its own
+            # lifetime is not mistaken for a newly requested erasure.
+            observed_stamp = _ledger_stamp(path)
             requests = authority.requests()
             executing = any(request.status == 'executing' for request in requests)
             deadlines = [
@@ -336,10 +340,13 @@ def forget_watermark(config, *, now: datetime | None = None) -> bool:
                 if request.status == 'pending'
             ]
             next_deadline = min(deadlines) if deadlines else None
-        fresh_stamp = _ledger_stamp(path)
+            if _ledger_stamp(path) != observed_stamp:
+                # A concurrent authority write invalidates this observation.
+                # Never label stale rows with a newer ledger stamp.
+                return True
         with _watermark_lock:
             _watermark_cache[str(path)] = (
-                fresh_stamp, next_deadline, executing,
+                observed_stamp, next_deadline, executing,
             )
         return executing or (
             next_deadline is not None and next_deadline <= at

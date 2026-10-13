@@ -90,6 +90,40 @@ def test_due_execution_deletes_the_exact_incarnation(tmp_path):
     assert store.backend.erasure_generation_floor() == 1
 
 
+def test_watermark_does_not_cache_a_stale_snapshot_under_a_newer_ledger(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    request, _record = _schedule(config, store)
+    requests = ErasureAuthority.requests
+    changed = []
+
+    def race(authority, **kwargs):
+        result = requests(authority, **kwargs)
+        if not changed:
+            changed.append(True)
+            with ErasureAuthority.open(config.memory_root.parent, key_config=config) as writer:
+                writer.begin_execution(request.request_id, at=_DUE)
+        return result
+
+    monkeypatch.setattr(ErasureAuthority, 'requests', race)
+    # The captured pending request is not due at _NOW; the newer executing
+    # state must nevertheless force convergence now and on the next lookup.
+    assert forget_watermark(config, now=_NOW)
+    assert forget_watermark(config, now=_NOW)
+    assert find_request(config, request.request_id).status == 'executing'
+    store.close()
+
+
+def test_completed_ledger_read_does_not_request_another_mutation(tmp_path):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    _schedule(config, store)
+    assert execute_due_forgets(config, now=_DUE, store=store)
+    store.close()
+    assert not forget_watermark(config, now=_DUE)
+    assert not forget_watermark(config, now=_DUE)
+
+
 def test_retry_cannot_delete_a_new_incarnation_with_the_same_content(
     tmp_path, monkeypatch,
 ):
