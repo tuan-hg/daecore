@@ -26,7 +26,7 @@ from daecore.storage.encrypted_snapshot import BackupRestoreError
 BACKUP_SCHEMA_VERSION = 1
 """Stable machine contract for `memory backup`."""
 
-RESTORE_SCHEMA_VERSION = 2
+RESTORE_SCHEMA_VERSION = 3
 """Stable machine contract for `memory restore`."""
 
 EXCLUDED_SURFACES = (
@@ -96,6 +96,7 @@ class RestoreOutcome:
     erasure_refused_count: int = 0
     meta_restored: bool = False
     recovery_command: str | None = None
+    kept_aside: Path | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -115,6 +116,7 @@ class RestoreOutcome:
             'index_rebuilt': self.index_rebuilt,
             'index_chunk_count': self.index_chunk_count,
             'erasure_refused_count': self.erasure_refused_count,
+            'kept_aside': str(self.kept_aside) if self.kept_aside else None,
             'recovery_command': self.recovery_command,
         }
 
@@ -245,17 +247,27 @@ def _restore_plan_lines(plan) -> list[str]:
     if not plan.record_count:
         contents += ' — this checkpoint holds no memory; restoring it leaves '
         contents += 'this installation empty'
+    erasure = ('memory erased after the checkpoint stays erased only if the erasure ledger still records it'
+               if _erasure_floor_unknown(plan) else 'permanently erased memory stays erased')
     return [
         f'checkpoint: {plan.path}',
         f'captured: {plan.created_at} ({plan.checkpoint_id})',
         f'contains: {contents}',
         f'installation: {plan.destination_home}',
+        *(f'damaged: {store.path} could not be verified ({store.reason}); what it holds '
+          'when it is replaced is kept aside, not deleted'
+          + ('; its erasure record cannot be read either' if store.erasure_floor_unknown else '')
+          for store in plan.damaged_live_stores),
         'replaces: the complete checkpointed canonical state of this '
         'installation, as one unit',
         'rebuilds: the derived search index, verified before success',
-        'preserves: permanently erased memory stays erased; the checkpoint '
-        'itself is left byte-identical',
+        f'preserves: {erasure}; the checkpoint itself is left byte-identical',
     ]
+
+
+def _erasure_floor_unknown(plan) -> bool:
+    """Whether a damaged store's erasure floor is unreadable, leaving the erasure ledger as the only guard."""
+    return any(store.erasure_floor_unknown for store in plan.damaged_live_stores)
 
 
 def _plan_restore(config, checkpoint: Path):
@@ -295,6 +307,7 @@ def _run_restore(config, engine, plan) -> RestoreOutcome:
         index_rebuilt=result.index_rebuilt,
         index_chunk_count=result.index_chunk_count,
         erasure_refused_count=result.erasure_refused_count,
+        kept_aside=result.kept_aside,
     )
 
 
@@ -339,7 +352,12 @@ def cmd_restore(args) -> int:
                         'destination_home': str(plan.destination_home),
                         'contains': {'canonical_meta': plan.meta_included, 'canonical_stores': plan.project_count,
                                      'records': plan.record_count, 'key_envelopes': plan.key_envelope_count},
-                        'permanent_erasure_preserved': True, 'index_rebuild_required': True,
+                        'damaged_live_stores': [{'path': store.path, 'reason': store.reason,
+                                                 'erasure_floor_unknown': store.erasure_floor_unknown}
+                                                for store in plan.damaged_live_stores],
+                        # Unconditional only while every store discloses its erasure floor.
+                        'permanent_erasure_preserved': not _erasure_floor_unknown(plan),
+                        'index_rebuild_required': True,
                     })
                 else:
                     term.header('Restore preview', stream=sys.stdout)
@@ -443,6 +461,14 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
                     f'{outcome.erasure_refused_count} checkpoint record(s) '
                     'matched completed erasures and were not restored'
                 ),
+                persistent=True,
+                stream=sys.stdout,
+            )
+        if outcome.kept_aside:
+            term.step(
+                'info',
+                'Damaged store kept aside',
+                detail=f'{outcome.kept_aside} (delete it once you no longer need it)',
                 persistent=True,
                 stream=sys.stdout,
             )

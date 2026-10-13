@@ -179,7 +179,7 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
     ('add', 1), ('remember', 2), ('forget', 2),
     ('memory reclassify', 1), ('status', 10), ('sources', 2), ('sync', 2),
     ('remove', 2), ('doctor', 5), ('search', 5), ('memory backup', 1),
-    ('memory restore', 2), ('store relocate', 1), ('memory send', 1), ('memory receive', 1),
+    ('memory restore', 3), ('store relocate', 1), ('memory send', 1), ('memory receive', 1),
 ])
 @pytest.mark.parametrize('failure', [RuntimeError('preflight failed'), KeyboardInterrupt()])
 def test_every_machine_surface_keeps_its_schema_before_admission(

@@ -95,10 +95,16 @@ def format_key_pragma(key: bytes) -> str:
 
 
 def is_database_interruption(exc: BaseException) -> bool:
-    """Contention or cancellation does not establish database corruption."""
-    return (getattr(exc, 'sqlite_errorcode', 0) or 0) & 0xff in {
-        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT,
-    }
+    """Contention or cancellation does not establish database corruption, even once wrapped."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if (getattr(exc, 'sqlite_errorcode', 0) or 0) & 0xff in {
+            sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT,
+        }:
+            return True
+        exc = exc.__cause__
+    return False
 
 
 def _apply_pragma_chain(

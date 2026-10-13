@@ -6,6 +6,21 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: restore repairs a damaged memory store (2026-10-13).** Doctor sends
+  people to `memory restore` when a store is damaged, but restore refused to
+  plan over a live store it could not verify. The preview now lists each damaged
+  store and why, restore replaces it, and what the store holds once restore
+  stops Daecore is copied to `~/.daecore/recovery/damaged-<id>/` rather than
+  deleted. Checkpoint, identity and key checks are unchanged, and a busy
+  database or exhausted memory is still a refusal, not damage. A store that
+  verifies again, or whose erasure floor stops reading, after the preview
+  needs a new preview. The erasure ledger is still checked
+  against any erasure floor a damaged store can disclose. When a store is too
+  damaged to disclose it, the preview says that memory erased after the
+  checkpoint stays erased only if the erasure ledger still records it. The
+  `--json` result is schema version 3: the preview adds `damaged_live_stores`
+  (with `erasure_floor_unknown`) and the result adds `kept_aside`.
+
 - **Removed: manual tier pins (2026-10-13).** Automatic promotion alone now
   decides whether a memory is short- or long-term. The developer-hidden
   `memory tier` command is removed without an alias, and inspection and search

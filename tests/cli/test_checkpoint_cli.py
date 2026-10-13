@@ -268,7 +268,20 @@ def test_restore_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):
         "records": 2,
     }
     assert payload["index_rebuilt"] is True
+    assert payload["kept_aside"] is None
     assert captured.err == ""
+
+
+def test_restore_names_where_a_replaced_damaged_store_was_kept(monkeypatch, tmp_path, capsys):
+    kept = tmp_path / "home" / "recovery" / "damaged-0"
+    _engine_stub(
+        monkeypatch,
+        restore_explicit=lambda _c, plan_arg: replace(_restore_result(plan_arg.path), kept_aside=kept),
+    )
+
+    assert backup_commands.cmd_restore(_restore_args(tmp_path)) == exit_codes.OK
+
+    assert f"Damaged store kept aside — {kept}" in capsys.readouterr().out
 
 
 def test_restore_unreadable_checkpoint_refuses_before_the_prompt(

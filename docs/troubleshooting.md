@@ -636,8 +636,15 @@ Daecore verifies the backup and reports its identity, contents and destination.
 Preview replaces nothing, starts no daemon and takes no maintenance fence. Full
 verification uses temporary scratch; read-only SQLite may create empty WAL/SHM
 coordination files. Installation content and backup bytes stay unchanged.
-If the backup or live state cannot be verified, preview reports a refusal and
-leaves both untouched.
+If the backup cannot be verified, or the live installation's key, identity or
+erasure record cannot be proved, preview reports a refusal and leaves both
+untouched. A live store whose content is damaged is listed with the reason
+instead: restore replaces it and keeps what it holds once restore stops
+Daecore in `~/.daecore/recovery/damaged-<id>/`, which you can delete once you
+no longer need it. Forgetting memory later does not reach that copy. If the
+store is too damaged to show which erasures it recorded, the preview says so:
+memory erased after the checkpoint then stays erased only if the erasure ledger
+still records it.
 
 Run without `--dry-run` to review and approve the replacement. JSON application
 requires `--yes`; there is no `--force`. Restore rechecks the backup and live state,

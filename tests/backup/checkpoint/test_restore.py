@@ -249,6 +249,22 @@ def test_restore_refuses_if_the_live_preimage_changes_after_approval(
         engine.restore_explicit(config, plan)
 
 
+def _damage_live_store(live_store, damage) -> None:
+    """Make the live project store fail verification the way a real fault would."""
+    if damage == 'schema':
+        from daecore.security.key_material import derive_project_key
+        from daecore.storage.database import open_encrypted_db
+
+        conn = open_encrypted_db(live_store, derive_project_key(MASTER_KEY, 'default'))
+        try:
+            conn.execute("UPDATE daecore_meta SET value='999' WHERE key='encrypted_schema_version'")
+            conn.commit()
+        finally:
+            conn.close()
+    elif damage == 'unreadable':
+        live_store.write_bytes(b'not an encrypted database')
+
+
 @pytest.mark.parametrize('damage', [None, 'schema', 'unreadable'])
 def test_cli_restore_preview_verifies_real_backup_without_changing_home_or_fencing(tmp_path, monkeypatch, capsys, damage):
     import json
@@ -263,19 +279,7 @@ def test_cli_restore_preview_verifies_real_backup_without_changing_home_or_fenci
         engine = CanonicalCheckpointEngine(home, MASTER_KEY)
         engine.create_explicit(checkpoint)
         _seed_project(home, 'later', 'keep until approval')
-        live_store = home / 'projects' / 'default' / 'store.enc'
-        if damage == 'schema':
-            from daecore.security.key_material import derive_project_key
-            from daecore.storage.database import open_encrypted_db
-
-            conn = open_encrypted_db(live_store, derive_project_key(MASTER_KEY, 'default'))
-            try:
-                conn.execute("UPDATE daecore_meta SET value='999' WHERE key='encrypted_schema_version'")
-                conn.commit()
-            finally:
-                conn.close()
-        elif damage == 'unreadable':
-            live_store.write_bytes(b'not an encrypted database')
+        _damage_live_store(home / 'projects' / 'default' / 'store.enc', damage)
     monkeypatch.setattr(backup, 'load_config', lambda: _config(home))
     monkeypatch.setattr(backup, '_checkpoint_engine', lambda _config: engine)
     before = {p.relative_to(tmp_path): p.read_bytes() for parent in (home, checkpoint)
@@ -283,15 +287,24 @@ def test_cli_restore_preview_verifies_real_backup_without_changing_home_or_fenci
     monkeypatch.setattr(sys, 'argv', ['daecore', 'memory', 'restore', str(checkpoint), '--dry-run', '--json'])
     with pytest.raises(SystemExit) as stopped:
         main()
-    assert stopped.value.code == (1 if damage else 0)
+    assert stopped.value.code == 0
     payload = json.loads(capsys.readouterr().out)
     assert not payload['approved']
+    assert payload['ok'] and payload['action'] == 'preview'
+    assert payload['schema_version'] == backup.RESTORE_SCHEMA_VERSION
+    assert payload['contains']['records'] == 1
+    assert payload['checkpoint_id'] and payload['manifest_digest']
+    # A damaged store is what restore repairs: the preview names it and why, before approval.
+    damaged = payload['damaged_live_stores']
     if damage:
-        assert not payload['ok'] and payload['schema_version'] == backup.RESTORE_SCHEMA_VERSION
+        assert [entry['path'] for entry in damaged] == ['projects/default/store.enc']
+        assert ('store=999' if damage == 'schema' else 'not a database') in damaged[0]['reason']
+        # Schema damage still discloses the erasure floor; an unreadable store cannot, and the
+        # preview says that only the erasure ledger then keeps later erasures erased.
+        assert damaged[0]['erasure_floor_unknown'] is (damage == 'unreadable')
     else:
-        assert payload['ok'] and payload['action'] == 'preview'
-        assert payload['contains']['records'] == 1
-        assert payload['checkpoint_id'] and payload['manifest_digest'] and payload['permanent_erasure_preserved']
+        assert damaged == []
+    assert payload['permanent_erasure_preserved'] is (damage != 'unreadable')
     after = {p.relative_to(tmp_path): p.read_bytes() for parent in (home, checkpoint)
              for p in parent.rglob('*') if p.is_file() and not p.name.endswith('-shm')}
     # Read-only SQLite coordinates with live writers through empty WAL sidecars.
@@ -301,6 +314,196 @@ def test_cli_restore_preview_verifies_real_backup_without_changing_home_or_fenci
     assert after == {**before, **created}
     if not damage:
         assert set(_read_project(home)) == {seeded_reference('backed up memory'), seeded_reference('keep until approval')}
+
+
+def _damaged_home(tmp_path, damage):
+    """One installation whose live store broke after its checkpoint was taken."""
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+
+    home, checkpoint = tmp_path / 'destination', tmp_path / 'checkpoint'
+    with _canonical_mutation():
+        _seed_project(home, 'first', 'backed up memory')
+        engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+        engine.create_explicit(checkpoint)
+        live_store = home / 'projects' / 'default' / 'store.enc'
+        _damage_live_store(live_store, damage)
+    return home, checkpoint, engine, live_store
+
+
+@pytest.mark.parametrize('damage', ['schema', 'unreadable'])
+def test_restore_replaces_a_damaged_store_and_keeps_its_exact_bytes(tmp_path, monkeypatch, damage):
+    """Repairing a damaged store is what restore is for; the damaged bytes are not deleted."""
+    home, checkpoint, engine, live_store = _damaged_home(tmp_path, damage)
+    damaged_bytes = live_store.read_bytes()
+    _project_with(monkeypatch, tmp_path)
+
+    plan = engine.plan_explicit_restore(_config(home), checkpoint)
+    assert [store.path for store in plan.damaged_live_stores] == ['projects/default/store.enc']
+    result = engine.restore_explicit(_config(home), plan)
+
+    assert set(_read_project(home)) == {seeded_reference('backed up memory')}
+    assert result.kept_aside is not None and result.kept_aside.parent == home / 'recovery'
+    assert (result.kept_aside / 'projects' / 'default' / 'store.enc').read_bytes() == damaged_bytes
+
+
+def test_a_damaged_store_written_after_approval_is_kept_aside_as_replaced(tmp_path, monkeypatch):
+    """Damage can still let Daecore write until restore stops it; those bytes are kept, not refused."""
+    home, checkpoint, engine, live_store = _damaged_home(tmp_path, 'unreadable')
+    plan = engine.plan_explicit_restore(_config(home), checkpoint)
+    live_store.write_bytes(b'damaged differently after approval')
+    _project_with(monkeypatch, tmp_path)
+
+    result = engine.restore_explicit(_config(home), plan)
+
+    assert set(_read_project(home)) == {seeded_reference('backed up memory')}
+    kept = result.kept_aside / 'projects' / 'default' / 'store.enc'
+    assert kept.read_bytes() == b'damaged differently after approval'
+
+
+def test_restore_refuses_if_a_damaged_store_recovers_after_approval(tmp_path):
+    """Approval covered replacing a damaged store, not one that verifies again."""
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+
+    home, checkpoint = tmp_path / 'destination', tmp_path / 'checkpoint'
+    with _canonical_mutation():
+        _seed_project(home, 'first', 'backed up memory')
+        engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+        engine.create_explicit(checkpoint)
+    live_store = home / 'projects' / 'default' / 'store.enc'
+    healthy = live_store.read_bytes()
+    live_store.write_bytes(b'not an encrypted database')
+    plan = engine.plan_explicit_restore(_config(home), checkpoint)
+    assert [store.path for store in plan.damaged_live_stores] == ['projects/default/store.enc']
+    live_store.write_bytes(healthy)
+
+    with pytest.raises(CheckpointError, match='live installation changed'):
+        engine.restore_explicit(_config(home), plan)
+    assert live_store.read_bytes() == healthy
+
+
+def test_restore_refuses_if_a_damaged_store_stops_disclosing_its_erasure_floor(tmp_path):
+    """Approval promised erasure on a floor that still read; once it no longer reads, that promise changed."""
+    from daecore.backup.checkpoint.contracts import CheckpointError
+
+    home, checkpoint, engine, live_store = _damaged_home(tmp_path, 'schema')
+    plan = engine.plan_explicit_restore(_config(home), checkpoint)
+    assert [store.erasure_floor_unknown for store in plan.damaged_live_stores] == [False]
+    live_store.write_bytes(b'not an encrypted database')
+
+    with pytest.raises(CheckpointError, match='live installation changed'):
+        engine.restore_explicit(_config(home), plan)
+    assert live_store.read_bytes() == b'not an encrypted database'
+
+
+def test_a_failed_restore_returns_the_exact_damaged_store(tmp_path, monkeypatch):
+    from daecore.backup.checkpoint.contracts import CheckpointError
+
+    home, checkpoint, engine, live_store = _damaged_home(tmp_path, 'unreadable')
+
+    def _fail_rebuild(_config):
+        raise RuntimeError('rebuild failed')
+
+    _project_with(monkeypatch, tmp_path, _fail_rebuild)
+    with pytest.raises(CheckpointError, match='rebuild failed'):
+        _restore(engine, _config(home), checkpoint)
+
+    assert live_store.read_bytes() == b'not an encrypted database'
+    assert not list(home.glob('recovery/damaged-*'))
+
+
+def test_a_failed_copy_aside_leaves_an_active_breach_gate_in_place(tmp_path, monkeypatch):
+    """A rollback restores the damaged store but not the breach gate, so nothing may fail after the gate clears."""
+    from daecore import private_files
+    from daecore.assurance.integrity.breach import BreachWatcher
+    from daecore.backup.checkpoint.contracts import CheckpointError
+
+    home, checkpoint, engine, live_store = _damaged_home(tmp_path, 'unreadable')
+    watcher = BreachWatcher(home)
+    watcher.record_integrity_failure('assurance_integrity_failed')
+    _project_with(monkeypatch, tmp_path)
+    open_private = private_files.open_private
+
+    def _disk_full(path, *args, **kwargs):
+        if 'recovery' in Path(path).parts:
+            raise OSError(28, 'No space left on device')
+        return open_private(path, *args, **kwargs)
+
+    monkeypatch.setattr(private_files, 'open_private', _disk_full)
+    with pytest.raises(CheckpointError, match='No space left'):
+        _restore(engine, _config(home), checkpoint)
+
+    assert watcher.current_state().active
+    assert live_store.read_bytes() == b'not an encrypted database'
+    assert not list(home.glob('recovery/damaged-*'))
+
+
+def test_a_restore_failing_after_the_copy_aside_keeps_no_second_copy(tmp_path, monkeypatch):
+    """The rollback puts the damaged store itself back, so its kept copy is removed."""
+    from daecore.assurance.integrity.breach import BreachWatcher
+    from daecore.backup.checkpoint.contracts import CheckpointError
+
+    home, checkpoint, engine, live_store = _damaged_home(tmp_path, 'unreadable')
+    # This checkpoint carries no signed assurance boundary, so the gate cannot
+    # clear: restore fails right after the copy aside.
+    BreachWatcher(home).record_integrity_failure('assurance_integrity_failed')
+    _project_with(monkeypatch, tmp_path)
+    with pytest.raises(CheckpointError, match='complete integrity proof'):
+        _restore(engine, _config(home), checkpoint)
+
+    assert BreachWatcher(home).current_state().active
+    assert live_store.read_bytes() == b'not an encrypted database'
+    assert not list(home.glob('recovery/damaged-*'))
+
+
+@pytest.mark.parametrize('read', ['inspection', 'floor'])
+@pytest.mark.parametrize('failure', ['busy', 'wrapped-busy', 'memory'])
+def test_contention_or_exhausted_memory_refuses_the_plan_rather_than_reading_as_damage(
+    tmp_path, monkeypatch, failure, read,
+):
+    """A busy, interrupted or memory-starved read says nothing about the database's content."""
+    import sqlite3
+
+    from daecore.backup.checkpoint import inspection, restore
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.storage.database import EncryptedDbUnavailable
+
+    class Busy(Exception):
+        sqlite_errorcode = sqlite3.SQLITE_BUSY
+
+    message = 'out of memory' if failure == 'memory' else 'database is locked'
+
+    def _unreadable(*_args, **_kwargs):
+        if failure == 'memory':
+            raise MemoryError(message)
+        if failure == 'wrapped-busy':
+            # The driver wraps some failures, such as the cipher integrity check's.
+            raise EncryptedDbUnavailable(f'cipher_integrity_check failed: {message}') from Busy(message)
+        raise Busy(message)
+
+    def _damaged(*_args, **_kwargs):
+        raise ValueError('content damaged')
+
+    home, checkpoint, engine, _live_store = _damaged_home(tmp_path, None)
+    monkeypatch.setattr(inspection, 'inspect_project', _unreadable if read == 'inspection' else _damaged)
+    if read == 'floor':
+        monkeypatch.setattr(restore, 'open_encrypted_db', _unreadable)
+    with pytest.raises(CheckpointError, match=f'could not be verified: .*{message}'):
+        engine.plan_explicit_restore(_config(home), checkpoint)
+
+
+def test_a_damaged_store_does_not_relax_the_installation_identity_check(tmp_path):
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+
+    foreign, checkpoint = tmp_path / 'other-installation', tmp_path / 'foreign-checkpoint'
+    with _canonical_mutation():
+        _seed_project(foreign, 'foreign', 'another installation')
+        CanonicalCheckpointEngine(foreign, MASTER_KEY).create_explicit(checkpoint)
+    home, _own_checkpoint, engine, _live_store = _damaged_home(tmp_path, 'unreadable')
+
+    with pytest.raises(CheckpointError, match='different installation identity'):
+        engine.plan_explicit_restore(_config(home), checkpoint)
 
 
 def test_restore_preview_refuses_damaged_custody_on_a_partial_home(tmp_path, monkeypatch, capsys):
@@ -656,8 +859,10 @@ def test_checkpoint_restore_fails_closed_when_the_erasure_ledger_is_unreadable(
     assert seeded_reference("restore fail closed") in records
 
 
+@pytest.mark.parametrize('damage', [None, 'schema'])
 @pytest.mark.parametrize('ledger_present', [False, True])
-def test_restore_refuses_authority_older_than_the_live_store_floor(tmp_path, ledger_present):
+def test_restore_refuses_authority_older_than_the_live_store_floor(tmp_path, ledger_present, damage):
+    """A store damaged elsewhere still bounds the ledger with the floor it can disclose."""
     from daecore.backup.checkpoint.contracts import CheckpointError
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.backup.checkpoint.restore import plan_restore
@@ -677,9 +882,11 @@ def test_restore_refuses_authority_older_than_the_live_store_floor(tmp_path, led
         if ledger_present:
             with ErasureAuthority.open(home, master_key=MASTER_KEY, create=True):
                 pass
+        _damage_live_store(home / 'projects' / 'default' / 'store.enc', damage)
     with pytest.raises(CheckpointError, match='erasure'):
         plan_restore(_config(home), checkpoint, home=home, master_key=MASTER_KEY)
-    assert seeded_reference('historical memory') in _read_project(home)
+    if damage is None:
+        assert seeded_reference('historical memory') in _read_project(home)
 
 
 def test_trusted_restore_boundary_clears_a_stale_external_breach(

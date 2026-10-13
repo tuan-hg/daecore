@@ -73,6 +73,23 @@ class CheckpointRestoreResult:
     # Records the permanent erasure authority removed after verification:
     # checkpoint history predating a completed erasure cannot republish it.
     erasure_refused_count: int = 0
+    # Where the exact bytes of damaged replaced stores were kept, if any.
+    kept_aside: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DamagedLiveStore:
+    """One live database a restore replaces although its content cannot be verified.
+
+    Approval binds it by path, not bytes: damage can still let Daecore write to
+    it until restore stops Daecore, and whatever it then holds is kept aside.
+    """
+
+    path: str  # relative to the Daecore home
+    reason: str
+    # Its erasure floor cannot be read, so memory erased since the checkpoint
+    # stays erased only as far as the erasure ledger still records it.
+    erasure_floor_unknown: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +111,7 @@ class RestorePlan:
     key_envelope_count: int
     custody_binding_required: bool
     master_key: bytes | None = field(repr=False)
+    damaged_live_stores: tuple[DamagedLiveStore, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,6 +263,7 @@ __all__ = [
     "CheckpointInventoryEntry",
     "CheckpointResult",
     "CheckpointRestoreResult",
+    "DamagedLiveStore",
     "RestorePlan",
     "CheckpointTrigger",
     "ScratchVerification",

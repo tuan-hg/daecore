@@ -7,6 +7,7 @@ import shutil
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +16,14 @@ from daecore.daemon.maintenance.records import MaintenancePhase
 from daecore.file_hash import sha256_file
 from daecore.operations.contract import Authority, Effect
 from daecore.security.key_material import derive_meta_key
+from daecore.storage.database import is_database_interruption, open_encrypted_db
 from daecore.storage.encrypted_snapshot import BackupRestoreError, backup_encrypted_store
 
 from . import inspection
 from .contracts import (
     CheckpointError,
     CheckpointRestoreResult,
+    DamagedLiveStore,
     RestorePlan,
     digest_json,
 )
@@ -101,30 +104,124 @@ def _provider_record_digest(home: Path) -> str | None:
         raise CheckpointError('live provider record is unreadable') from exc
 
 
+def _durable_bytes_sha256(path: Path) -> str:
+    """Digest a database and its write-ahead log exactly as stored.
+
+    The ``-shm`` index beside them is rebuilt from the log and rewritten by every
+    reader, so binding it would make an untouched store look changed. An empty
+    log counts as absent because a read-only open may create one.
+    """
+    wal = path.with_name(path.name + '-wal')
+    return digest_json({
+        'database': sha256_file(path),
+        'wal': sha256_file(wal) if wal.is_file() and wal.stat().st_size else None,
+    })
+
+
+def _verified_or_damaged(home: Path, path: Path, inspect, *args) -> tuple[Any, DamagedLiveStore | None]:
+    """Verify one live database, or disclose it as damaged with its reason.
+
+    Replacing damaged state is what restore is for. A file whose bytes cannot
+    even be read stays a refusal, since they could not be kept aside.
+    """
+    try:
+        return inspect(*args), None
+    except Exception as exc:  # noqa: BLE001 - every content failure is shown before approval
+        if isinstance(exc, MemoryError) or is_database_interruption(exc):
+            # Contention, cancellation or exhausted memory says nothing about the content.
+            raise
+        reason = f'{type(exc).__name__}: {exc}'
+        try:
+            _durable_bytes_sha256(path)
+        except OSError as read_exc:
+            raise CheckpointError(f'live canonical state could not be verified: {reason}') from read_exc
+        return None, DamagedLiveStore(path.relative_to(home).as_posix(), reason)
+
+
+def _disclosed_floor(path: Path, project_id: str, master_key: bytes) -> int | None:
+    """The erasure floor a damaged project store still discloses; None when it cannot.
+
+    Damage elsewhere in the store must not hide a floor that still reads: the
+    floor is what exposes a lost or rolled-back erasure ledger. No recorded
+    floor means no erasure reached the store.
+    """
+    from daecore.security.key_material import derive_project_key
+
+    try:
+        conn = open_encrypted_db(path, derive_project_key(master_key, project_id), mode='recovery-ro')
+        try:
+            row = conn.execute("SELECT value FROM daecore_meta WHERE key='erasure_generation_floor'").fetchone()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - a floor that cannot be read is unknown
+        if isinstance(exc, MemoryError) or is_database_interruption(exc):
+            raise
+        return None
+    if row is None:
+        return 0
+    try:
+        floor = int(row[0])
+    except (TypeError, ValueError):
+        return None
+    return floor if floor >= 0 else None
+
+
 def _live_preimage(
     home: Path, master_key: bytes | None,
-) -> tuple[str, int, int]:
+) -> tuple[str, int, int, tuple[DamagedLiveStore, ...]]:
     try:
-        source = inspection.inspect_source(home, master_key)
-        generation, marker_count = _erasure_state(
-            home, master_key,
-            generation_floor=max((project.erasure_generation_floor for project in source.projects), default=0),
-        )
+        # Custody, key and trusted-file refusals stay refusals.
+        files = inspection._source_files(home, master_key)
+        damaged: list[DamagedLiveStore] = []
+        meta_state = None
+        if files.meta is not None:
+            meta, damage = _verified_or_damaged(home, files.meta, inspection.inspect_meta, files.meta, master_key)
+            # A damaged store is bound by path; a recovered or newly damaged one still changes the plan.
+            meta_state = meta.change_sha256 if damage is None else 'damaged'
+            if damage is not None:
+                damaged.append(damage)
+        projects: list[dict[str, str]] = []
+        # The ledger itself must still open. Every floor a store still discloses
+        # bounds it; only a floor the damage made unreadable cannot.
+        floor = 0
+        for project_id, path in files.projects:
+            project, damage = _verified_or_damaged(
+                home, path, inspection.inspect_project, path, project_id, master_key,
+            )
+            if damage is None:
+                projects.append({'id': project_id, 'schema_version': project.schema_version,
+                                 'change_sha256': project.change_sha256})
+                floor = max(floor, project.erasure_generation_floor)
+            else:
+                disclosed = _disclosed_floor(path, project_id, master_key)
+                damage = replace(damage, erasure_floor_unknown=disclosed is None)
+                # Whether the floor still reads decides what approval promises about erasure.
+                projects.append({'id': project_id, 'damaged': True,
+                                 'erasure_floor_unknown': damage.erasure_floor_unknown})
+                damaged.append(damage)
+                floor = max(floor, disclosed or 0)
+        generation, marker_count = _erasure_state(home, master_key, generation_floor=floor)
         return (
             digest_json({
-                'canonical_and_custody': source.source_digest,
+                'canonical_and_custody': {
+                    'meta': meta_state,
+                    'projects': projects,
+                    'key_envelopes': [{'name': item.name, 'sha256': item.sha256} for item in files.envelopes],
+                    'identity': None if files.identity is None else files.identity.sha256,
+                },
                 'provider_record': _provider_record_digest(home),
                 'erasure_generation': generation,
                 'erasure_marker_count': marker_count,
             }),
             generation,
             marker_count,
+            tuple(damaged),
         )
     except CheckpointError:
         raise
     except Exception as exc:
-        # Like checkpoint verification, live-state proof may fail at the SQL,
-        # schema, integrity or custody boundary. Never turn that into an approvable plan.
+        # Custody, erasure-authority and provider proof may fail at any boundary.
+        # Never turn that into an approvable plan.
         raise CheckpointError(f'live canonical state could not be verified: {exc}') from exc
 
 
@@ -187,7 +284,7 @@ def plan_restore(
             scratch_root=None,
             expected_manifest_digest=manifest_digest,
         )
-        preimage, generation, marker_count = _live_preimage(root, master_key)
+        preimage, generation, marker_count, damaged = _live_preimage(root, master_key)
         identity = manifest['identity']
         return RestorePlan(
             path=source,
@@ -207,6 +304,7 @@ def plan_restore(
             key_envelope_count=len(manifest['key_envelopes']),
             custody_binding_required=(master_key is None and resolved_master is not None),
             master_key=resolved_master,
+            damaged_live_stores=damaged,
         )
 
 
@@ -221,7 +319,7 @@ def _revalidate_plan(plan: RestorePlan) -> dict[str, Any]:
         expected_manifest_digest=plan.manifest_digest,
     )
     _same_home_identity(plan.destination_home, manifest)
-    preimage, generation, marker_count = _live_preimage(
+    preimage, generation, marker_count, _damaged = _live_preimage(
         plan.destination_home,
         plan.master_key,
     )
@@ -604,6 +702,55 @@ def _rebuild_derived_index(config: Any, *, required: bool) -> int | None:
     return int(result.get("chunk_count", 0) or 0)
 
 
+def _keep_damaged_aside(
+    home: Path, rollback_dir: Path, damaged: tuple[DamagedLiveStore, ...], journal_id: str,
+) -> Path | None:
+    """Copy each replaced damaged database out of the rollback snapshot, byte for byte.
+
+    The snapshot holds the store as it was once restore stopped Daecore, and it
+    is released once the restore completes; this copy stays for the person to
+    inspect or delete. A copy that differs from the snapshot fails the restore,
+    which then rolls back to the damaged state rather than lose it. Each copy
+    and directory entry reaches the disk before the snapshot can be released.
+    """
+    if not damaged:
+        return None
+    from daecore.private_files import control_directory, create_private_directory, open_private
+    from daecore.work import sync_parent
+
+    kept = home / 'recovery' / f'damaged-{journal_id}'
+    with control_directory(kept.parent, create=True):
+        pass
+    create_private_directory(kept)
+    try:
+        for store in damaged:
+            relative = Path(store.path)
+            # The snapshot keeps the meta family under canonical-files/ and copies projects/ whole.
+            snapshot = rollback_dir / 'canonical-files' / relative if len(relative.parts) == 1 else rollback_dir / relative
+            target = kept / relative
+            with control_directory(target.parent, create=True):
+                pass
+            for suffix in ('', '-wal'):
+                member = snapshot.with_name(snapshot.name + suffix)
+                if member.is_file():
+                    copied = target.with_name(target.name + suffix)
+                    with member.open('rb') as source, open(open_private(copied), 'wb') as copy:
+                        shutil.copyfileobj(source, copy, 1 << 20)
+                        copy.flush()
+                        os.fsync(copy.fileno())
+            if _durable_bytes_sha256(target) != _durable_bytes_sha256(snapshot):
+                raise CheckpointError(f'the damaged store {store.path} could not be kept aside unchanged')
+            directory = target
+            while directory != home:
+                sync_parent(directory)
+                directory = directory.parent
+    except BaseException:
+        # Rollback returns the damaged state itself, so a partial copy has no use.
+        shutil.rmtree(kept, ignore_errors=True)
+        raise
+    return kept
+
+
 def _clear_breach_after_trusted_restore(home: Path, master_key: bytes | None) -> None:
     """Resolve the external gate only when the restored ledger proves clean."""
     from daecore.assurance.integrity.breach import BreachWatcher
@@ -675,6 +822,7 @@ def _restore_checkpoint_owned(
             rollback_dir = rollback_work.payload
             rollback_dir.mkdir()
             stage = stage_work.payload
+            kept_aside = None
             with backup_core._store_access_for(config, operation="memory restore"):
                 try:
                     backup_core.snapshot_restore_targets(
@@ -709,6 +857,11 @@ def _restore_checkpoint_owned(
                             record_count > 0 or _derived_index_artifacts_exist(config)
                         ),
                     )
+                    # After every verification, so a failure rolls back to the
+                    # damaged state instead of losing it, and before the breach
+                    # gate is cleared, which a rollback would not restore.
+                    fence.operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
+                    kept_aside = _keep_damaged_aside(home, rollback_dir, plan.damaged_live_stores, journal_id)
                     _clear_breach_after_trusted_restore(home, master_key)
                 except BaseException as exc:
                     try:
@@ -732,6 +885,9 @@ def _restore_checkpoint_owned(
                                 rollback_dir,
                             )
                         ) from rollback_exc
+                    if kept_aside is not None:
+                        # The rollback put the damaged store itself back.
+                        shutil.rmtree(kept_aside, ignore_errors=True)
                     if not isinstance(exc, Exception):
                         raise
                     if isinstance(exc, CheckpointError):
@@ -750,6 +906,7 @@ def _restore_checkpoint_owned(
             index_rebuilt=index_chunk_count is not None,
             index_chunk_count=index_chunk_count or 0,
             erasure_refused_count=erasure_refused_count,
+            kept_aside=kept_aside,
         )
 
 
