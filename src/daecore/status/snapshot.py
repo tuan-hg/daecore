@@ -143,6 +143,14 @@ def _managed_runtime_status() -> tuple[RuntimeStatus, str | None]:
     ), None
 
 
+def setup_absent() -> bool:
+    """True before setup created this account's configuration or memory store."""
+    from daecore.config import authority_config_path
+    from daecore.paths import home, memory_store_present
+
+    return not authority_config_path().exists() and not memory_store_present(home())
+
+
 def build_status_snapshot(
     *,
     requested_root: Path | str | None = None,
@@ -263,7 +271,7 @@ def build_status_snapshot(
     except Exception:  # noqa: BLE001 - status leaves out a model summary it cannot read
         models = None
 
-    degradation: list[str] = []
+    degradation: list[str] = ['not_set_up'] if setup_absent() else []
     if registry_error:
         degradation.append("workspace_registry_unreadable")
     if sync.error:
@@ -346,4 +354,5 @@ __all__ = [
     "RuntimeStatus",
     "SystemStatusSnapshot",
     "build_status_snapshot",
+    "setup_absent",
 ]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -319,7 +320,30 @@ def test_status_dispatch_creates_no_product_state(
     assert cli_dispatch._dispatch() == 0
 
     assert _tree_digest(home) == ()
-    assert "daemon_events.jsonl" not in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "daemon_events.jsonl" not in output
+    assert json.loads(output)['degradation'][0] == 'not_set_up'
+
+
+def test_status_and_doctor_name_setup_before_anything_is_set_up(tmp_path, monkeypatch, capsys) -> None:
+    """Before setup, both commands name the one prerequisite instead of symptoms."""
+    import daecore.cli.dispatch as cli_dispatch
+
+    _isolate_dispatch_control(tmp_path, monkeypatch)
+    _bound_owners(monkeypatch)
+    monkeypatch.setattr('daecore.doctor.session.run_doctor',
+                        lambda **_kwargs: pytest.fail('no check runs before setup'))
+    monkeypatch.setattr(sys, "argv", ["daecore", "status"])
+    assert cli_dispatch._dispatch() == 0
+    status = capsys.readouterr().out
+    assert 'Daecore is not set up for this account yet' in status
+    assert 'daecore setup' in status and 'daecore doctor' not in status
+
+    monkeypatch.setattr(sys, "argv", ["daecore", "doctor"])
+    assert cli_dispatch._dispatch() == 1
+    doctor = capsys.readouterr().out
+    assert 'Daecore is not set up for this account yet' in doctor
+    assert 'fix: daecore setup' in doctor
 
 
 def test_full_doctor_dispatch_does_not_provision_missing_authorities(
@@ -344,4 +368,4 @@ def test_full_doctor_dispatch_does_not_provision_missing_authorities(
     payload = json.loads(capsys.readouterr().out)
     assert payload['verdict'] == 'failed'
     assert payload['evidence_persisted'] is False
-    assert payload['blocker']['reason_code'] == 'authority_absent'
+    assert payload['blocker'] == {'reason_code': 'not_set_up', 'owner': 'setup', 'action': 'daecore setup'}

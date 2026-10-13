@@ -268,10 +268,16 @@ def render_status(snapshot, *, verbose=False, stream=None):
             (name.replace('_', ' '), f"last run failed ({failure['error_type']}); automatic retry planned")
             for name, failure in snapshot.background_tasks['failed_tasks'].items()
         ], stream=stream)
-    if snapshot.degradation:
-        term.step('warn', 'Needs attention', detail=', '.join(item.replace('_', ' ') for item in snapshot.degradation), stream=stream)
-    if snapshot.degradation or _incomplete(snapshot):
-        term.fix_hint('daecore doctor', stream=stream)
+    if 'not_set_up' in snapshot.degradation:
+        # Everything else follows from the missing setup; name the one prerequisite.
+        term.step('warn', 'Daecore is not set up for this account yet', stream=stream)
+        term.fix_hint('daecore setup', stream=stream)
+    else:
+        if snapshot.degradation:
+            term.step('warn', 'Needs attention', detail=', '.join(item.replace('_', ' ') for item in snapshot.degradation),
+                      stream=stream)
+        if snapshot.degradation or _incomplete(snapshot):
+            term.fix_hint('daecore doctor', stream=stream)
     workspace_count = len(snapshot.workspaces)
     summary = ('workspace total unavailable' if 'workspace_registry_unreadable' in snapshot.degradation else
                f"{workspace_count:,} {'workspace' if workspace_count == 1 else 'workspaces'}")

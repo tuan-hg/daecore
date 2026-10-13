@@ -12,6 +12,12 @@ from daecore.doctor.contracts import DoctorVerdict, ScanCompleteness
 from tests._helpers.doctor import doctor_result
 
 
+@pytest.fixture(autouse=True)
+def _installed(monkeypatch):
+    """These results come from a set-up installation; zero-state has its own test."""
+    monkeypatch.setattr('daecore.status.snapshot.setup_absent', lambda: False)
+
+
 @pytest.mark.parametrize('verdict,code', [(DoctorVerdict.PASS, 0), (DoctorVerdict.ATTENTION, 0),
                                         (DoctorVerdict.FAILED, 1), (DoctorVerdict.NOT_APPLICABLE, 0)])
 def test_full_result_keeps_health_separate_from_completion(monkeypatch, capsys, verdict, code):

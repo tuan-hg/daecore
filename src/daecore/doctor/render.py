@@ -158,11 +158,11 @@ _REASON_MESSAGES = {
     ),
     "host_plan_failed": "The managed host-file plan could not be resolved safely.",
     "insufficient_scratch_space": "There is not enough temporary space for the complete scan.",
-    "invalid_intent": "A saved feature-intent record is invalid.",
+    "invalid_intent": "The saved record of which features this installation uses is invalid.",
     "memory_consistency_failed": "Stored memory links reference data that no longer exists.",
     "memory_not_initialized": "The generated-memory store has not been created yet.",
     "memory_projection_pending": "Generated-memory changes are still waiting to reach retrieval.",
-    "missing_intent": "A required feature-intent record is missing.",
+    "missing_intent": "Setup has not recorded which features this installation uses.",
     "model_functional_probe_failed": "A configured model could not execute a test inference.",
     "model_probe_unavailable": "Model verification could not finish while accelerator resources were unavailable.",
     "native_memory_items_skipped": (

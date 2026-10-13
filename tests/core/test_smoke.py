@@ -126,12 +126,18 @@ class DoctorSmokeTests:
         and using the bool return directly.
         """
         # The retired --config selector is gone: doctor resolves the
-        # isolated DAECORE_HOME's configuration authority (fresh home →
-        # packaged template).
+        # isolated DAECORE_HOME's configuration authority. The packaged
+        # template stands in for setup, so the real provider campaign runs
+        # instead of the not-set-up precondition.
+        from daecore.config import packaged_authority_template_bytes
+
+        home = self.tmpdir / ".daecore-smoke"
+        home.mkdir()
+        (home / "daecore.toml").write_bytes(packaged_authority_template_bytes())
         result = _run(
             "doctor",
             timeout=30,
-            env_extra={"DAECORE_HOME": str(self.tmpdir / ".daecore-smoke")},
+            env_extra={"DAECORE_HOME": str(home)},
         )
         stderr = result.stderr
         assert "AttributeError" not in stderr, f"AttributeError means lifecycle envconf bool regression. stderr={stderr!r}"

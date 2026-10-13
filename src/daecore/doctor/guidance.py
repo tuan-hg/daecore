@@ -8,6 +8,7 @@ _ACCELERATOR_ACTION = "Run `daecore setup --accelerator <auto|cpu|cuda|vulkan>`.
 _REASON_ACTIONS = {
     "background_tasks_failed": "Run `daecore status` for failed tasks and their planned retries.",
     "acceleration_not_active": _ACCELERATOR_ACTION,
+    "authority_absent": "Run `daecore setup`.",
     "assurance_integrity_failed": (
         "Preserve the affected state and restore a "
         "trusted checkpoint with `daecore memory restore CHECKPOINT`."
@@ -53,6 +54,7 @@ _REASON_ACTIONS = {
     "host_plan_failed": "Run `daecore setup --check`.",
     "memory_consistency_failed": "Preserve the affected memory store and restore a verified backup if repair is needed.",
     "memory_projection_pending": "Run `daecore sync`.",
+    "missing_intent": "Run `daecore setup`.",
     "model_functional_probe_failed": "Run `daecore models prepare`.",
     "model_probe_unavailable": "Wait for GPU work or memory pressure to clear, then rerun `daecore doctor`.",
     "profile_activation_unfinished": _ACCELERATOR_ACTION,

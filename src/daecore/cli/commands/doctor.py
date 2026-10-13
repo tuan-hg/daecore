@@ -85,8 +85,19 @@ def cmd_doctor(args, *, config_override=None) -> int:
     from daecore.doctor.contracts import ScanCompleteness
     from daecore.doctor.render import render_human
     from daecore.doctor.session import run_doctor
+    from daecore.status.snapshot import setup_absent
 
     machine = bool(getattr(args, 'json', False))
+    if setup_absent():
+        # Every check would only restate that setup has not run.
+        missing = 'Daecore is not set up for this account yet'
+        if machine:
+            emit_failure(RuntimeError(missing), duration_ms=0, reason_code='not_set_up',
+                         owner='setup', action='daecore setup')
+        else:
+            term.header('Daecore Doctor', stream=sys.stdout)
+            term.precondition(missing, 'setup', stream=sys.stdout)
+        return exit_codes.FAILED
     started = time.monotonic()
     try:
         result = run_doctor(config_override=config_override, show_progress=not machine)

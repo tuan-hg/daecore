@@ -6,6 +6,10 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: status and Doctor before setup (2026-10-13).** Before this account
+  is set up, both name the one prerequisite, `daecore setup`, instead of its
+  symptoms, and status writes nothing.
+
 - **Changed: repair hints name exact values (2026-10-13).** A hint that
   repeats a value Daecore already knows, such as the accelerator mode just
   requested, names it exactly. Where you choose, the hint lists the accepted

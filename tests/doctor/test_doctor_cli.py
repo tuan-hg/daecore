@@ -6,6 +6,12 @@ import json
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _installed(monkeypatch):
+    """These results come from a set-up installation; zero-state has its own test."""
+    monkeypatch.setattr('daecore.status.snapshot.setup_absent', lambda: False)
+
+
 def test_doctor_keeps_the_existing_full_campaign_operation_identity():
     from daecore.cli.parser.builder import build_parser
     from daecore.operations.registry import operation_type_for_cli
