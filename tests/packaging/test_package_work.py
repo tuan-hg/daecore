@@ -4,7 +4,10 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import sysconfig
 import time
+import venv
+from pathlib import Path
 
 import pytest
 
@@ -12,10 +15,27 @@ from daecore.package_install import pip_command
 from daecore.work import WorkArea
 
 
+@pytest.fixture
+def pip_runtime(tmp_path):
+    """A selected installed pip double, independent of ambient import paths."""
+    root = tmp_path / 'runtime'
+    venv.EnvBuilder(with_pip=False).create(root)
+    python = root / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    result = subprocess.run([str(python), '-I', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'],
+                            capture_output=True, text=True, check=True, timeout=15)
+    modules = Path(result.stdout.strip())
+    # Production leased builds use the prepared current Daecore runtime. Pin
+    # that runtime's installed dependencies here, including Windows file ACLs,
+    # instead of inheriting the unrelated base interpreter's packages.
+    (modules / 'prepared-runtime.pth').write_text(
+        f'import site; site.addsitedir({sysconfig.get_path("purelib")!r})\n', encoding='utf-8',
+    )
+    return str(python), modules
+
+
 @pytest.mark.parametrize('operation', ['wheel', 'install'])
-def test_pip_keeps_work_alive_after_its_creator_releases_it(tmp_path, operation):
-    source = tmp_path / 'modules'
-    source.mkdir()
+def test_pip_keeps_work_alive_after_its_creator_releases_it(tmp_path, operation, pip_runtime):
+    python, source = pip_runtime
     (source / 'pip.py').write_text('''import sys
 from pathlib import Path
 operation, payload = sys.argv[1:]
@@ -36,11 +56,11 @@ print('completed', flush=True)
             if operation == 'install':
                 (work.payload / 'candidate.whl').write_bytes(b'complete wheel')
             child = subprocess.Popen(
-                pip_command(sys.executable, (operation, str(work.payload)), work_path=work.path),
+                pip_command(python, (operation, str(work.payload)), work_path=work.path),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                env={**os.environ, 'PYTHONPATH': str(source)},
             )
-            assert child.stdout.readline().strip() == 'ready'
+            line = child.stdout.readline().strip()
+            assert line == 'ready', child.stderr.read() if not line else line
         assert work.cleanup.status == 'deferred'
         assert work.payload.is_dir()
         assert any(item.status == 'deferred' for item in area.collect())
@@ -54,25 +74,22 @@ print('completed', flush=True)
             child.communicate(timeout=5)
 
 
-def test_a_late_pip_process_cannot_recreate_released_work(tmp_path):
-    modules = tmp_path / 'modules'
-    modules.mkdir()
+def test_a_late_pip_process_cannot_recreate_released_work(tmp_path, pip_runtime):
+    python, modules = pip_runtime
     marker = tmp_path / 'pip-started'
     (modules / 'pip.py').write_text(f'from pathlib import Path; Path({str(marker)!r}).touch()')
     area = WorkArea(tmp_path / 'home')
     with area.allocate('source-wheels', reason='local installation finished') as work:
         work.payload.mkdir()
-        command = pip_command(sys.executable, ('wheel',), work_path=work.path)
-    child = subprocess.run(command, env={**os.environ, 'PYTHONPATH': str(modules)},
-                           capture_output=True, text=True, timeout=15)
+        command = pip_command(python, ('wheel',), work_path=work.path)
+    child = subprocess.run(command, capture_output=True, text=True, timeout=15)
     assert child.returncode != 0
     assert not marker.exists()
     assert not work.path.exists()
 
 
-def test_pip_outlives_a_killed_parent_without_losing_its_wheel_directory(tmp_path):
-    modules = tmp_path / 'modules'
-    modules.mkdir()
+def test_pip_outlives_a_killed_parent_without_losing_its_wheel_directory(tmp_path, pip_runtime):
+    python, modules = pip_runtime
     ready, release, finished = (tmp_path / name for name in ('ready', 'release', 'finished'))
     (modules / 'pip.py').write_text('''import sys, time
 from pathlib import Path
@@ -91,15 +108,14 @@ finished.touch()
 from pathlib import Path
 from daecore.package_install import pip_command
 from daecore.work import WorkArea
-home, modules, ready, release, finished = map(Path, sys.argv[1:])
+home, python, ready, release, finished = map(Path, sys.argv[1:])
 with WorkArea(home).allocate('source-wheels', work_id='a' * 32, reason='build finished') as work:
     work.payload.mkdir()
-    subprocess.Popen(pip_command(sys.executable, tuple(map(str, (work.payload, ready, release, finished))), work_path=work.path),
-                     env={**os.environ, 'PYTHONPATH': str(modules)},
+    subprocess.Popen(pip_command(str(python), tuple(map(str, (work.payload, ready, release, finished))), work_path=work.path),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     sys.stdin.readline()
 '''
-    parent = subprocess.Popen([sys.executable, '-c', code, str(owner), str(modules), str(ready), str(release), str(finished)],
+    parent = subprocess.Popen([sys.executable, '-c', code, str(owner), python, str(ready), str(release), str(finished)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     work = owner / 'work' / ('source-wheels-' + 'a' * 32)
     try:

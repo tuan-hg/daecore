@@ -5,9 +5,11 @@ import os
 import shutil
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
+from daecore.relay_support.startup import find_executable
 from daecore.subprocesses import failure_output, no_window_kwargs
 
 
@@ -20,7 +22,7 @@ def pip_command(python_executable: str, arguments: tuple[str, ...], *, work_path
     the same process that holds this reader.
     """
     if work_path is None:
-        return [python_executable, '-m', 'pip', *arguments]
+        return [python_executable, '-I', '-X', 'utf8', '-m', 'pip', *arguments]
     bootstrap = '''import runpy, sys
 from pathlib import Path
 source_root, work_path, *arguments = sys.argv[1:]
@@ -32,10 +34,10 @@ with WorkArea(work.parent.parent).read_payload(work):
     sys.argv = ['pip', *arguments]
     runpy.run_module('pip', run_name='__main__', alter_sys=True)
 '''
-    # The fresh target may not contain Daecore yet. Only the custody imports
-    # use this source root; pip and its dependencies still resolve in the target.
+    # Leased wheel builds run in a prepared Daecore runtime. Only the custody
+    # imports borrow this source root; pip still resolves in that selected runtime.
     source_root = Path(__file__).resolve().parent.parent
-    return [python_executable, '-c', bootstrap, str(source_root), str(work_path), *arguments]
+    return [python_executable, '-I', '-X', 'utf8', '-c', bootstrap, str(source_root), str(work_path), *arguments]
 
 
 def runtime_executable(venv_root: Path, name: str) -> Path:
@@ -63,7 +65,7 @@ def uv_executable(python_executable: str) -> str | None:
         candidate = Path(python).parent / name
         if candidate.is_file():
             return str(candidate)
-    return shutil.which('uv')
+    return find_executable('uv')
 
 
 def install_packages(python_executable: str, requirements: tuple[str, ...], *,
@@ -74,7 +76,8 @@ def install_packages(python_executable: str, requirements: tuple[str, ...], *,
     Every runtime install prefers uv when a runtime carries one: it links
     unchanged distributions from its cache, compiles bytecode as pip would when
     ``compile`` asks for it, and resolves against its own index settings
-    (``UV_INDEX_URL``, ``uv.toml``) rather than pip's. Local wheels arrive as
+    (``UV_INDEX_URL``, explicit and user/system ``uv.toml``) rather than pip's.
+    Workspace discovery is anchored in a private empty project. Local wheels arrive as
     the caller's private copies, so neither installer reads a shared file.
     Accelerator preparation uses its own shorter bound. An installer failure
     never retries with different resolution semantics.
@@ -86,11 +89,23 @@ def install_packages(python_executable: str, requirements: tuple[str, ...], *,
     )
     if uv:
         command.extend(requirements)
-    with TemporaryFile() as transcript:
+    with (TemporaryDirectory(prefix='daecore-installer-') if uv else nullcontext()) as directory, TemporaryFile() as transcript:
+        env = None
+        if directory is not None:
+            # Pin uv project discovery to owned input without changing cwd:
+            # explicit relative installer policy still belongs to the caller.
+            staging = Path(directory)
+            (staging / 'uv.toml').write_text('', encoding='utf-8')
+            (staging / 'pyproject.toml').write_text(
+                '[project]\nname = "daecore-installer"\nversion = "0"\n[tool.uv.workspace]\nmembers = []\n',
+                encoding='utf-8',
+            )
+            env = dict(os.environ)
+            env['UV_PROJECT'] = str(staging)
         try:
             result = subprocess.run(
                 command, stdout=transcript, stderr=subprocess.STDOUT,
-                timeout=timeout, check=False, **no_window_kwargs(),
+                timeout=timeout, check=False, env=env, **no_window_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:
             detail = failure_output(transcript)

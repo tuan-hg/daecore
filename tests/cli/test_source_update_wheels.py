@@ -95,7 +95,7 @@ def test_runtime_installs_both_local_wheels_in_one_resolution(tmp_path, monkeypa
     assert all(isinstance(item, str) for item in commands[0]), 'the installer receives every argument as text'
     python = str(package_install.runtime_executable(venv, 'python'))
     if uv is None:
-        assert commands[0][:4] == [python, '-m', 'pip', 'install'], 'without uv, pip installs the same copies'
+        assert commands[0][:7] == [python, '-I', '-X', 'utf8', '-m', 'pip', 'install'], 'without uv, isolated pip installs the same copies'
     else:
         assert commands[0][:6] == [uv, 'pip', 'install', '--compile-bytecode', '--python', python]
     copies = [Path(item) for item in commands[0][-2:]]

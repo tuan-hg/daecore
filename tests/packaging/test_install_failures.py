@@ -22,7 +22,7 @@ def test_full_runtime_install_preserves_pip_policy_and_has_no_accelerator_deadli
 
     monkeypatch.setattr(package_install.subprocess, 'run', run)
     package_install.install_packages('/target/python', ('daecore==0.2.0',))
-    assert commands == [['/target/python', '-m', 'pip', 'install', 'daecore==0.2.0']]
+    assert commands == [['/target/python', '-I', '-X', 'utf8', '-m', 'pip', 'install', 'daecore==0.2.0']]
 
 
 def test_failed_steps_keep_distinct_complete_logs(tmp_path, monkeypatch, capsys):
