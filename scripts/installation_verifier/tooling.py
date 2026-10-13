@@ -162,6 +162,24 @@ def _require_root_custody(root: Path, user_sid: str | None) -> None:
             raise ToolingError(f'verifier tooling root is not private to its owner: {root}')
 
 
+def _restrict_staged_tree(root: Path) -> None:
+    """Drop group and other write from code this verifier just staged itself.
+
+    The stdlib venv copies its templates' modes and pip honours the caller's
+    umask, so a group-writable Python installation or a 002 umask would
+    otherwise leave the verifier's own cache untrusted. The staged tree sits
+    inside the private tooling root, so no other user can change it first.
+    Links are never followed; Windows custody is governed by ACLs instead.
+    """
+    if os.name == 'nt':
+        return
+    for directory, dirs, files in os.walk(root, followlinks=False):
+        for path in (Path(directory), *(Path(directory) / name for name in (*dirs, *files))):
+            info = path.lstat()
+            if not stat.S_ISLNK(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o022:
+                os.chmod(path, stat.S_IMODE(info.st_mode) & ~0o022)
+
+
 def _require_executable_tree(root: Path, *, descendants: bool = True) -> None:
     """Refuse unsafe cached code before asking that code to report its identity."""
     if os.name == 'nt':
@@ -333,7 +351,8 @@ def ensure_pipx(root: Path, explicit: Path | None = None) -> Iterator[PipxRuntim
         held.enter_context(_held_directory(root))
         _require_root_custody(root, sandbox._windows_user_sid() if os.name == 'nt' else None)
         for directory in (parent.parent, parent):
-            directory.mkdir(exist_ok=True)
+            # Owner-only, as the custody check below requires under any umask.
+            directory.mkdir(mode=0o700, exist_ok=True)
             held.enter_context(_held_directory(directory))
             _require_executable_tree(directory, descendants=False)
         runtime = _prepare_pipx(root)
@@ -387,6 +406,7 @@ def _prepare_pipx(root: Path, explicit: Path | None = None) -> PipxRuntime:
         _inside(root, staged)
         try:
             venv.EnvBuilder(with_pip=True, clear=False).create(staged)
+            _restrict_staged_tree(staged)
             _require_executable_tree(staged)
             staged_python = _python_in(staged)
             env = {
@@ -422,6 +442,9 @@ def _prepare_pipx(root: Path, explicit: Path | None = None) -> PipxRuntime:
                     "could not provision the pinned verifier pipx; "
                     f"pip exited {done.returncode}"
                 )
+            # Later runs refuse a cached tree with group-writable files.
+            _restrict_staged_tree(staged)
+            _require_executable_tree(staged)
             if _pipx_version(staged_python) != PIPX_VERSION:
                 raise ToolingError("provisioned pipx did not match its pin")
             os.replace(staged, target)

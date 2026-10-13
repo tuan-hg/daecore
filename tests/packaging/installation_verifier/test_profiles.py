@@ -497,7 +497,8 @@ def test_missing_required_scenario_prevents_a_passing_receipt(tmp_path) -> None:
 
 def test_tooling_root_refuses_an_unowned_existing_directory(tmp_path) -> None:
     root = tmp_path / "foreign"
-    root.mkdir()
+    # Private, so the missing sentinel (not the POSIX mode) is what refuses it.
+    root.mkdir(mode=0o700)
     (root / "operator.txt").write_text("keep", encoding="utf-8")
 
     with pytest.raises(tooling.ToolingError, match="without its sentinel"):
@@ -643,6 +644,30 @@ def test_managed_pipx_reaps_a_killed_provisioner_staging_tree(
 
         assert result.python == python
         assert not orphan.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX umask; Windows custody is governed by ACLs")
+def test_managed_pipx_provisions_under_a_group_writable_umask(tmp_path, monkeypatch) -> None:
+    """A 002 umask must not make the verifier refuse directories it just created itself."""
+    expected_python = f"{sys.version_info.major}.{sys.version_info.minor}"
+
+    def create(_builder, staged):
+        python = tooling._python_in(Path(staged))
+        python.parent.mkdir(parents=True)
+        python.touch()
+
+    monkeypatch.setattr(tooling.venv.EnvBuilder, "create", create)
+    monkeypatch.setattr(tooling.subprocess, "run",
+                        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(tooling, "_pipx_version", lambda _python: tooling.PIPX_VERSION)
+    monkeypatch.setattr(tooling, "_python_version", lambda _python: expected_python)
+    previous = os.umask(0o002)
+    try:
+        root = tooling.ensure_root(tmp_path / "tooling")
+        with tooling.ensure_pipx(root) as result:
+            assert result.managed is True
+    finally:
+        os.umask(previous)
 
 
 def test_package_cache_is_disposable_with_each_run(box) -> None:

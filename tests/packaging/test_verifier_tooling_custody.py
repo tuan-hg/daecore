@@ -103,6 +103,7 @@ def test_stdlib_venv_internal_lib64_alias_is_supported_but_escape_is_refused(tmp
 
     root = tmp_path / 'venv'
     venv.EnvBuilder(with_pip=False, symlinks=False).create(root)
+    tooling._restrict_staged_tree(root)
     tooling._require_executable_tree(root)
     alias = root / 'lib64'
     if alias.is_symlink():
@@ -110,6 +111,22 @@ def test_stdlib_venv_internal_lib64_alias_is_supported_but_escape_is_refused(tmp
     alias.symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(tooling.ToolingError, match='custody'):
         tooling._require_executable_tree(root)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX modes')
+def test_staged_tree_drops_group_write_before_its_custody_check(tmp_path):
+    # The stdlib venv copies template modes; a group-writable Python install
+    # or a 002 umask must not leave the verifier's own staged cache untrusted.
+    root = tmp_path / 'staged'
+    script = root / 'bin' / 'Activate.ps1'
+    script.parent.mkdir(parents=True)
+    script.write_text('x')
+    script.chmod(0o664)
+    with pytest.raises(tooling.ToolingError, match='custody'):
+        tooling._require_executable_tree(root)
+    tooling._restrict_staged_tree(root)
+    tooling._require_executable_tree(root)
+    assert script.stat().st_mode & 0o777 == 0o644
 
 
 @pytest.mark.parametrize('level', ['pipx', 'python'])
