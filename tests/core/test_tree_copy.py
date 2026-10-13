@@ -50,6 +50,43 @@ def test_copy_file_refuses_existing_hardlink_and_tree_copy_preserves_bytes(tmp_p
     assert sentinel.read_bytes() == b'keep'
 
 
+def test_an_interrupted_copy_resumes_instead_of_leaving_a_partial_target(tmp_path, monkeypatch):
+    """A copy killed before publication must not occupy the final name."""
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    payload = b'private contents' * 10000
+    (source / 'store.enc').write_bytes(payload)
+    create_private_directory(target)
+
+    def crash(_fd):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'fsync', crash)
+        with pytest.raises(KeyboardInterrupt):
+            copy_private_file(source / 'store.enc', target / 'store.enc')
+    assert not (target / 'store.enc').exists()
+    copy_private_file(source / 'store.enc', target / 'store.enc')
+    assert (target / 'store.enc').read_bytes() == payload
+    assert [path.name for path in target.iterdir()] == ['store.enc']
+
+
+def test_a_copy_never_removes_a_restored_entry_named_like_its_staging(tmp_path):
+    """A restored payload may carry any name, another copy's staging name included."""
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    for name, body in [('.data.recovering', b'restored first'), ('data', b'restored second')]:
+        (source / name).write_bytes(body)
+    create_private_directory(target)
+
+    for name in ('.data.recovering', 'data'):
+        copy_private_file(source / name, target / name)
+
+    assert {path.name: path.read_bytes() for path in target.iterdir()} == {
+        '.data.recovering': b'restored first', 'data': b'restored second',
+    }
+
+
 def test_remove_tree_does_not_descend_a_directory_alias(tmp_path):
     target, outside = tmp_path / 'target', tmp_path / 'outside'
     create_private_directory(target)

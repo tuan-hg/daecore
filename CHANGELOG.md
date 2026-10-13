@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: an interrupted relocation recovery can resume (2026-10-13).**
+  Recovery copies land under a private temporary name first, so a copy cut
+  short never leaves a partial file that a retry rejects as a conflict, and no
+  existing file is removed to make room.
+
 - **Changed: simpler CLI commands (2026-10-11).** Use `add` and `remove`
   for workspaces, `memory backup`, `memory send` and `memory receive` for
   memory custody, and `memory revert` for corrections. These replace `absorb`,
