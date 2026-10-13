@@ -5,7 +5,6 @@ import filecmp
 import hashlib
 import json
 import os
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,11 +16,15 @@ from daecore.daemon.relocation_state import (
     payload_tree_sha256,
     publish_relocation_marker,
     read_final_receipt,
+    read_relocation_backup_marker,
     read_relocation_marker,
+    read_relocation_metadata,
     relocation_paths_equal,
     relocation_staging_path,
     remove_relocation_residual,
 )
+from daecore.private_files import control_directory, create_private_directory
+from daecore.tree_copy import copy_private_file
 
 
 def _journal_bound_backups(source: Path, journal_id: str) -> list[Path]:
@@ -32,8 +35,8 @@ def _journal_bound_backups(source: Path, journal_id: str) -> list[Path]:
         if not candidate.is_dir() or not marker.is_file():
             continue
         try:
-            payload = json.loads(marker.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+            payload = read_relocation_backup_marker(candidate)
+        except RelocationStateError:
             continue
         if (
             isinstance(payload, dict)
@@ -77,8 +80,8 @@ def _backup_relocation_target(
     from daecore.operations.recovery_contracts import OperationRecoveryError
 
     try:
-        value = json.loads((backup / "daecore.retired.json").read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        value = read_relocation_backup_marker(backup)
+    except RelocationStateError as exc:
         raise OperationRecoveryError("relocation recovery backup marker is unreadable") from exc
     target = value.get("target") if isinstance(value, dict) else None
     if (
@@ -100,17 +103,11 @@ def _legacy_receipt_matches(target: Path, source: Path) -> bool:
 
     path = target / "relocation.json"
     try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        return False
-    except OSError as exc:
-        raise OperationRecoveryError("relocation target receipt is unreadable") from exc
-    try:
-        value = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
+        value = read_relocation_metadata(path, label='relocation target receipt')
+    except RelocationStateError as exc:
         raise OperationRecoveryError("relocation target receipt is corrupt") from exc
-    if not isinstance(value, dict):
-        raise OperationRecoveryError("relocation target receipt is invalid")
+    if value is None:
+        return False
     if value.get("schema_version") == 1:
         return False
     if (
@@ -193,7 +190,7 @@ def _recovery_target_state(
             False,
             preserve=True,
         )
-    if path.is_symlink() or not path.is_dir():
+    if path.is_symlink() or path.is_junction() or not path.is_dir():
         return _RelocationRecoveryTarget(
             location,
             path,
@@ -237,8 +234,8 @@ def _recovery_target_state(
         receipt_path = path / "relocation.json"
         if receipt_path.exists():
             try:
-                value = json.loads(receipt_path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, json.JSONDecodeError):
+                value = read_relocation_metadata(receipt_path, label='relocation target receipt')
+            except RelocationStateError:
                 return _RelocationRecoveryTarget(
                     location,
                     path,
@@ -293,8 +290,8 @@ def _recovery_target_state(
     receipt_path = path / "relocation.json"
     if receipt_path.exists():
         try:
-            value = json.loads(receipt_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+            value = read_relocation_metadata(receipt_path, label='relocation target receipt')
+        except RelocationStateError:
             return _RelocationRecoveryTarget(
                 location,
                 path,
@@ -411,8 +408,9 @@ def _restore_backup_if_absent(backup: Path, source: Path) -> None:
                         f"relocation recovery path conflicts with the sealed backup: {relative}"
                     )
                 continue
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            os.symlink(target, destination, target_is_directory=path.is_dir())
+            with control_directory(destination.parent, trusted=True) as parent:
+                os.symlink(target, destination if parent is None else destination.name, dir_fd=parent,
+                           target_is_directory=bool(getattr(path.lstat(), 'st_file_attributes', 0) & 0x10))
             continue
         if path.is_dir():
             if destination_present:
@@ -420,8 +418,10 @@ def _restore_backup_if_absent(backup: Path, source: Path) -> None:
                     raise RuntimeError(
                         f"relocation recovery path conflicts with the sealed backup: {relative}"
                     )
+                with control_directory(destination, trusted=True):
+                    pass
                 continue
-            destination.mkdir(parents=True, exist_ok=True)
+            create_private_directory(destination)
             continue
         if not path.is_file():
             raise RuntimeError(
@@ -440,8 +440,7 @@ def _restore_backup_if_absent(backup: Path, source: Path) -> None:
                     f"relocation recovery path conflicts with the sealed backup: {relative}"
                 )
             continue
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, destination)
+        copy_private_file(path, destination)
 
 
 def _reactivate_restored_source(
@@ -691,7 +690,12 @@ class _HomeRelocationRecoveryAdapter:
                 )
             from daecore import home_activation
 
-            marker = json.loads((backup / 'daecore.retired.json').read_text(encoding='utf-8'))
+            try:
+                marker = read_relocation_backup_marker(backup)
+            except RelocationStateError as exc:
+                raise OperationRecoveryError('relocation recovery backup marker is unreadable') from exc
+            if marker is None:
+                raise OperationRecoveryError('relocation recovery backup marker is missing')
             activation = (
                 home_activation.activation_plan_from_payload(marker['activation'], target=target)
                 if 'activation' in marker else None
@@ -733,7 +737,12 @@ class _HomeRelocationRecoveryAdapter:
                 # Any later rollback failure emits events too. Rebind as soon
                 # as the target is retired, before locks or profile writes.
                 os.environ['DAECORE_HOME'] = str(source)
-            source.mkdir(parents=True, exist_ok=True)
+            with control_directory(source.parent, create=True, trusted=True):
+                try:
+                    create_private_directory(source)
+                except FileExistsError:
+                    with control_directory(source, trusted=True):
+                        pass
             from daecore.memory.canonical.access_lock import store_access
 
             with store_access(source, operation="store relocate recovery"):
@@ -779,13 +788,14 @@ class _HomeRelocationRecoveryAdapter:
                     source=source,
                     journal_id=plan.request.journal_id,
                 )
-                residual = classify_relocation_residual(source, target)
+                residual = classify_relocation_residual(source, target, journal_id=plan.request.journal_id)
                 if residual is None or residual.path != target_state.path:
                     raise OperationRecoveryError("relocation target is not inert at finalize")
                 remove_relocation_residual(
                     residual,
                     source=source,
                     target=target,
+                    journal_id=plan.request.journal_id,
                 )
         except (OperationAuthorityError, OSError, RuntimeError) as exc:
             raise OperationRecoveryError(

@@ -53,6 +53,10 @@ def _copy_file(source: Path, target: Path, source_parent: int | None, target_par
                 stream.write(block)
                 remaining -= len(block)
             stream.flush()
+            if os.name != 'nt':
+                # Keep copied runtimes runnable without restoring broad or
+                # privileged permissions from the source.
+                os.fchmod(stream.fileno(), 0o600 | (before.st_mode & stat.S_IXUSR))
             os.fsync(stream.fileno())
         after = os.fstat(input_fd)
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):

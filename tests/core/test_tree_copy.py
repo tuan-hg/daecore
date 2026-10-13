@@ -1,5 +1,6 @@
 """Recovery copies preserve bytes while refusing mutable destination aliases."""
 import os
+import stat
 
 import pytest
 
@@ -58,6 +59,26 @@ def test_remove_tree_does_not_descend_a_directory_alias(tmp_path):
     remove_control_tree(target)
     assert not target.exists()
     assert (outside / 'keep').read_bytes() == b'keep'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX executable permissions')
+@pytest.mark.parametrize('copy_tree', [False, True])
+def test_private_copies_preserve_only_owner_execute(tmp_path, copy_tree):
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    create_private_directory(target)
+    for name, mode in [('program', 0o7755), ('data', 0o7644)]:
+        path = source / name
+        path.write_bytes(b'copied bytes')
+        path.chmod(mode)
+    if copy_tree:
+        copy_private_tree(source, target)
+    else:
+        for path in source.iterdir():
+            copy_private_file(path, target / path.name)
+    for name, expected in [('program', 0o700), ('data', 0o600)]:
+        assert stat.S_IMODE((target / name).stat().st_mode) == expected
+        assert (target / name).read_bytes() == b'copied bytes'
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX descriptor-relative namespace substitution')

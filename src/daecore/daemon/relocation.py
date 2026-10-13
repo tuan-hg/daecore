@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import uuid
@@ -39,8 +38,10 @@ from daecore.home_activation import (
     ActivationPlan,
 )
 from daecore.paths import home as daecore_home
+from daecore.private_files import control_directory, create_private_directory
 from daecore.storage import database
 from daecore.storage.database import invalidate_path
+from daecore.tree_copy import copy_private_tree, remove_control_tree
 
 RELOCATE_SCHEMA_VERSION = 1
 """Stable machine contract for `store relocate`.
@@ -156,7 +157,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             reason="source and target paths overlap",
             action_hint="Choose a target outside the current Daecore home tree.",
         )
-    if source.is_symlink() or not source.is_dir():
+    if source.is_symlink() or source.is_junction() or not source.is_dir():
         return RelocatePlan(
             source=source,
             target=target,
@@ -242,8 +243,8 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             target=target,
             allowed=True,
             reason=(
-                "target has one exact sealed relocation residual and can be "
-                "restarted under offline maintenance"
+                "target has an empty staging directory that can be "
+                "removed under offline maintenance"
             ),
             action_hint="The owned residual will be discarded and recopied.",
             residual=residual,
@@ -280,7 +281,9 @@ def restart_daemon(target: Path) -> bool:
 
     env = os.environ.copy()
     env["DAECORE_HOME"] = str(target)
-    cmd = [sys.executable, "-m", "daecore.scripts.mcp_launcher"]
+    from daecore.subprocesses import python_module_command
+
+    cmd = python_module_command('daecore.scripts.mcp_launcher')
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -372,7 +375,11 @@ def _write_retired_marker(
         payload["target"] = str(normalize_relocation_path(target))
     if activation is not None:
         payload['activation'] = home_activation.activation_plan_payload(activation)
-    _atomic_write_text(marker, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    encoded = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    if len(encoded.encode('utf-8')) > relocation_state.RELOCATION_BACKUP_METADATA_MAX_BYTES:
+        raise RelocationStateError('relocation activation backup exceeds its metadata budget; source and profiles are unchanged')
+    with control_directory(backup, private=True):
+        _atomic_write_text(marker, encoded)
     invalidate_path(backup)
     return marker
 
@@ -441,122 +448,115 @@ def move_home_payload(
             source, target, False, False, refusal.reason, plan=refusal,
         )
 
-    # Step 2: backup source. The backup dir is made inert from its FIRST
-    # byte — create it and publish the retired marker BEFORE any source
-    # content is copied in, so a crash mid-copy always leaves a
-    # marker-present (inert) backup rather than an active-looking
-    # duplicate store. `mkdir` (exist_ok=False) preserves the prior
-    # fail-loudly-on-name-collision behavior that `copytree(...,
-    # dirs_exist_ok=False)` used to provide. shutil.copytree is the
-    # default-safe choice for the content copy: disk peak doubles, but
-    # the operator gets a rollback artefact for free. Skipped when source
-    # has no payload.
-    backup: Path | None = None
-    if plan.activation is not None or (source.exists() and any(source.iterdir())):
-        backup = _backup_path(source)
-        backup.mkdir(parents=True)
-        _write_retired_marker(
-            backup,
-            source,
-            journal_id=journal_id,
-            target=plan.target,
-            activation=plan.activation,
-        )
-        shutil.copytree(source, backup, symlinks=True, dirs_exist_ok=True)
+    with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
+        # Step 2: backup source. The backup dir is made inert from its FIRST
+        # byte — create it and publish the retired marker BEFORE any source
+        # content is copied in, so a crash mid-copy always leaves a
+        # marker-present (inert) backup rather than an active-looking
+        # duplicate store. Private, exclusive creation refuses collisions before
+        # publication. Payload entries are copied without following destination
+        # aliases; the rollback copy survives failure.
+        backup: Path | None = None
+        if plan.activation is not None or (source.exists() and any(source.iterdir())):
+            backup = _backup_path(source)
+            create_private_directory(backup)
+            _write_retired_marker(
+                backup,
+                source,
+                journal_id=journal_id,
+                target=plan.target,
+                activation=plan.activation,
+            )
+            copy_private_tree(source, backup)
 
-    # Step 3: enter the mutation boundary, then discard only a residual whose
-    # exact sealed marker still matches the plan. Planning itself is read-only.
-    if before_move is not None:
-        before_move()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if plan.residual is not None:
-        relocation_state.remove_relocation_residual(
-            plan.residual,
-            source=source,
-            target=target,
-        )
-    if target.exists():
-        # Preflight permits only an empty existing target. Remove that shell so
-        # the verified staging directory can be renamed atomically into place.
-        target.rmdir()
+        # Step 3: enter the mutation boundary, then discard only a residual whose
+        # exact sealed marker still matches the plan. Planning itself is read-only.
+        if before_move is not None:
+            before_move()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if plan.residual is not None:
+            relocation_state.remove_relocation_residual(
+                plan.residual,
+                source=source,
+                target=target,
+            )
+        if target.exists():
+            # Preflight permits only an empty existing target. Remove that shell so
+            # the verified staging directory can be renamed atomically into place.
+            target.rmdir()
 
-    move_journal_id = journal_id or uuid.uuid4().hex
-    staging = relocation_staging_path(target)
-    same_filesystem = _same_filesystem(source, target.parent)
-    if same_filesystem:
-        publish_relocation_marker(
-            source,
-            source=source,
-            target=target,
-            journal_id=move_journal_id,
-            state="copying",
-            payload_sha256=None,
-            reason="relocate-staging",
-        )
-        os.replace(source, staging)
-        staged_payload_sha256 = payload_tree_sha256(staging)
-    else:
-        staging.mkdir(parents=False, exist_ok=False)
+        move_journal_id = journal_id or uuid.uuid4().hex
+        staging = relocation_staging_path(target)
+        same_filesystem = _same_filesystem(source, target.parent)
+        if same_filesystem:
+            publish_relocation_marker(
+                source,
+                source=source,
+                target=target,
+                journal_id=move_journal_id,
+                state="copying",
+                payload_sha256=None,
+                reason="relocate-staging",
+            )
+            os.replace(source, staging)
+            staged_payload_sha256 = payload_tree_sha256(staging)
+        else:
+            create_private_directory(staging)
+            publish_relocation_marker(
+                staging,
+                source=source,
+                target=target,
+                journal_id=move_journal_id,
+                state="copying",
+                payload_sha256=None,
+            )
+            source_payload_sha256 = payload_tree_sha256(source)
+            relocation_state.copy_relocation_payload(source, staging)
+            staged_payload_sha256 = payload_tree_sha256(staging)
+            if staged_payload_sha256 != source_payload_sha256:
+                raise RelocationStateError("relocation staging payload does not match the source")
         publish_relocation_marker(
             staging,
             source=source,
             target=target,
             journal_id=move_journal_id,
-            state="copying",
-            payload_sha256=None,
+            state="verified",
+            payload_sha256=staged_payload_sha256,
         )
-        source_payload_sha256 = payload_tree_sha256(source)
-        relocation_state.copy_relocation_payload(source, staging)
-        staged_payload_sha256 = payload_tree_sha256(staging)
-        if staged_payload_sha256 != source_payload_sha256:
-            raise RelocationStateError("relocation staging payload does not match the source")
-    publish_relocation_marker(
-        staging,
-        source=source,
-        target=target,
-        journal_id=move_journal_id,
-        state="verified",
-        payload_sha256=staged_payload_sha256,
-    )
-    os.replace(staging, target)
+        os.replace(staging, target)
 
-    # The promoted target remains inert while the source is removed. Only the
-    # sealed receipt plus final marker removal activates the new home.
-    if source.exists():
-        shutil.rmtree(source)
-    receipt = publish_final_receipt(
-        target,
-        source=source,
-        target=target,
-        journal_id=move_journal_id,
-        payload_sha256=staged_payload_sha256,
-        set_env=True,
-    )
-    (target / "daecore.retired.json").unlink()
-    invalidate_path(target)
-    marker = target / "relocation.json"
-    if not marker.is_file() or receipt != read_final_receipt(target):
-        raise RelocationStateError("relocation receipt was not durably activated")
+        # The promoted target remains inert while the source is removed. Only the
+        # sealed receipt plus final marker removal activates the new home.
+        if source.exists():
+            remove_control_tree(source)
+        receipt = publish_final_receipt(
+            target,
+            source=source,
+            target=target,
+            journal_id=move_journal_id,
+            payload_sha256=staged_payload_sha256,
+            set_env=True,
+        )
+        (target / "daecore.retired.json").unlink()
+        invalidate_path(target)
+        marker = target / "relocation.json"
+        if not marker.is_file() or receipt != read_final_receipt(target):
+            raise RelocationStateError("relocation receipt was not durably activated")
 
-    # Persisting the home authority belongs to the fenced coordinator, after
-    # the relocated identity verifies. This low-level primitive only records
-    # the intent in the receipt.
-    detail = f"moved {source} → {target}; backup at {backup}; DAECORE_HOME={target}"
-    return RelocateResult(
-        source=source,
-        target=target,
-        moved=True,
-        dry_run=False,
-        detail=detail,
-        backup=backup,
-        marker=marker,
-        plan=plan,
-        superseded_journal_id=(
-            plan.residual.marker.journal_id
-            if plan.residual is not None and plan.residual.marker is not None
-            else None
-        ),
-    )
+        # Persisting the home authority belongs to the fenced coordinator, after
+        # the relocated identity verifies. This low-level primitive only records
+        # the intent in the receipt.
+        detail = f"moved {source} → {target}; backup at {backup}; DAECORE_HOME={target}"
+        return RelocateResult(
+            source=source,
+            target=target,
+            moved=True,
+            dry_run=False,
+            detail=detail,
+            backup=backup,
+            marker=marker,
+            plan=plan,
+        )
 
 
 def maintenance_recovery_pending() -> bool:

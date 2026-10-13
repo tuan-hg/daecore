@@ -5,23 +5,29 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
 
 from daecore._atomic_file import atomic_write_bytes
+from daecore.file_read import read_bounded_regular
 from daecore.operations.rollback_snapshot import tree_snapshot_sha256
+from daecore.private_files import control_directory, read_control_bytes
 from daecore.relay_support.protocol import (
     canonical_json_bytes,
     is_lower_hex,
     is_unicode_scalar_text,
 )
 from daecore.time_utils import format_time, parse_time, utc_now
+from daecore.tree_copy import copy_private_tree, remove_control_tree
 
 RELOCATION_STATE_SCHEMA_VERSION: Final[int] = 1
 RELOCATION_MARKER_NAME: Final[str] = "daecore.retired.json"
 RELOCATION_RECEIPT_NAME: Final[str] = "relocation.json"
+RELOCATION_METADATA_MAX_BYTES: Final[int] = 1024 * 1024
+# Backup markers include exact profile preimages. This budget is checked by
+# their producer before any move, and by recovery before reading JSON.
+RELOCATION_BACKUP_METADATA_MAX_BYTES: Final[int] = 32 * 1024 * 1024
 RELOCATION_CONTROL_PATHS: Final[frozenset[str]] = frozenset(
     {RELOCATION_MARKER_NAME, RELOCATION_RECEIPT_NAME}
 )
@@ -142,16 +148,33 @@ def _sealed_hash(fields: dict[str, Any]) -> str:
         raise RelocationStateError("relocation record contains invalid text") from exc
 
 
-def _read_json_object(path: Path, *, label: str) -> dict[str, Any] | None:
+def read_relocation_metadata(path: Path, *, label: str) -> dict[str, Any] | None:
+    """Read one bounded regular metadata file; absence is distinct from corruption."""
     try:
-        raw = path.read_bytes()
+        raw = read_bounded_regular(path, max_bytes=RELOCATION_METADATA_MAX_BYTES)
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise RelocationStateError(f"cannot read {label}: {exc}") from exc
+    return _metadata_object(raw, label)
+
+
+def read_relocation_backup_marker(backup: Path) -> dict[str, Any] | None:
+    """Read recovery authority from its private, owned backup namespace."""
+    try:
+        with control_directory(backup, private=True):
+            raw = read_control_bytes(backup / RELOCATION_MARKER_NAME, max_bytes=RELOCATION_BACKUP_METADATA_MAX_BYTES)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RelocationStateError(f'cannot read relocation backup marker: {exc}') from exc
+    return _metadata_object(raw, 'relocation backup marker')
+
+
+def _metadata_object(raw: bytes, label: str) -> dict[str, Any]:
     try:
         value = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
+    except (UnicodeError, ValueError, RecursionError) as exc:
         raise RelocationStateError(f"{label} is not valid JSON") from exc
     if not isinstance(value, dict):
         raise RelocationStateError(f"{label} root is not an object")
@@ -159,7 +182,7 @@ def _read_json_object(path: Path, *, label: str) -> dict[str, Any] | None:
 
 
 def _require_real_directory(root: Path, *, label: str) -> None:
-    if root.is_symlink() or not root.is_dir():
+    if root.is_symlink() or root.is_junction() or not root.is_dir():
         raise RelocationStateError(f"{label} root is not a real directory")
 
 
@@ -185,18 +208,7 @@ def copy_relocation_payload(source: Path, staging: Path) -> None:
     _require_real_directory(source, label="relocation source")
     _require_real_directory(staging, label="relocation staging")
 
-    def ignore(directory: str, names: list[str]) -> set[str]:
-        if Path(directory) == source:
-            return set(names).intersection(RELOCATION_CONTROL_PATHS)
-        return set()
-
-    shutil.copytree(
-        source,
-        staging,
-        symlinks=True,
-        dirs_exist_ok=True,
-        ignore=ignore,
-    )
+    copy_private_tree(source, staging, excluded=RELOCATION_CONTROL_PATHS)
 
 
 def _marker_from_dict(value: dict[str, Any]) -> RelocationMarker:
@@ -234,9 +246,9 @@ def _marker_from_dict(value: dict[str, Any]) -> RelocationMarker:
 
 def read_relocation_marker(root: Path) -> RelocationMarker | None:
     root = Path(root)
-    if root.is_symlink():
+    if root.is_symlink() or root.is_junction():
         raise RelocationStateError("relocation marker root is not a real directory")
-    value = _read_json_object(root / RELOCATION_MARKER_NAME, label="relocation marker")
+    value = read_relocation_metadata(root / RELOCATION_MARKER_NAME, label="relocation marker")
     return None if value is None else _marker_from_dict(value)
 
 
@@ -310,9 +322,9 @@ def _receipt_from_dict(value: dict[str, Any]) -> RelocationReceipt:
 
 def read_final_receipt(root: Path) -> RelocationReceipt | None:
     root = Path(root)
-    if root.is_symlink():
+    if root.is_symlink() or root.is_junction():
         raise RelocationStateError("relocation receipt root is not a real directory")
-    value = _read_json_object(root / RELOCATION_RECEIPT_NAME, label="relocation receipt")
+    value = read_relocation_metadata(root / RELOCATION_RECEIPT_NAME, label="relocation receipt")
     return None if value is None else _receipt_from_dict(value)
 
 
@@ -375,6 +387,8 @@ def _matching_marker(
 def classify_relocation_residual(
     source: Path,
     target: Path,
+    *,
+    journal_id: str | None = None,
 ) -> RelocationResidual | None:
     """Classify one exact owned residual without changing the filesystem."""
     source = Path(source).expanduser()
@@ -382,7 +396,7 @@ def classify_relocation_residual(
     staging = relocation_staging_path(target)
     found: list[RelocationResidual] = []
     for location, root in (("staging", staging), ("target", target)):
-        if root.is_symlink():
+        if root.is_symlink() or root.is_junction():
             raise RelocationStateError(f"relocation {location} root is a symlink")
         if not root.exists():
             continue
@@ -390,6 +404,10 @@ def classify_relocation_residual(
             raise RelocationStateError(f"relocation {location} path is not a directory")
         marker = _matching_marker(root, source=source, target=target)
         if marker is not None:
+            if journal_id is None or marker.journal_id != journal_id:
+                raise RelocationStateError(
+                    'non-empty relocation state requires its original maintenance recovery journal'
+                )
             observed_payload_sha256 = payload_tree_sha256(root)
             if (
                 marker.payload_sha256 is not None
@@ -434,6 +452,7 @@ def remove_relocation_residual(
     *,
     source: Path,
     target: Path,
+    journal_id: str | None = None,
 ) -> None:
     """Delete one owned residual after immediate exact revalidation."""
     expected_path = (
@@ -454,11 +473,13 @@ def remove_relocation_residual(
             raise RelocationStateError("relocation staging could not be removed") from exc
         return
     current = _matching_marker(residual.path, source=source, target=target)
+    if journal_id is None or current is None or current.journal_id != journal_id:
+        raise RelocationStateError('relocation cleanup requires its original recovery journal')
     if current != residual.marker:
         raise RelocationStateError("relocation residual marker changed before cleanup")
     if payload_tree_sha256(residual.path) != residual.observed_payload_sha256:
         raise RelocationStateError("relocation residual payload changed before cleanup")
-    shutil.rmtree(residual.path)
+    remove_control_tree(residual.path)
 
 
 __all__ = [
@@ -477,6 +498,7 @@ __all__ = [
     "publish_relocation_marker",
     "read_final_receipt",
     "read_relocation_marker",
+    "read_relocation_metadata",
     "relocation_staging_path",
     "relocation_paths_equal",
     "remove_relocation_residual",

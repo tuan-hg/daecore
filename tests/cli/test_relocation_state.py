@@ -166,7 +166,7 @@ def test_classification_accepts_one_exact_sealed_residual(tmp_path: Path) -> Non
         payload_sha256=None,
     )
 
-    residual = classify_relocation_residual(source, target)
+    residual = classify_relocation_residual(source, target, journal_id=_JOURNAL_ID)
     assert residual is not None
     assert residual.location == "staging"
     assert residual.path == staging
@@ -182,13 +182,13 @@ def test_classification_adopts_empty_markerless_staging_for_exact_cleanup(
     _payload(source)
     staging.mkdir(parents=True)
 
-    residual = classify_relocation_residual(source, target)
+    residual = classify_relocation_residual(source, target, journal_id=_JOURNAL_ID)
 
     assert residual is not None
     assert residual.location == "staging"
     assert residual.path == staging
     assert residual.marker is None
-    remove_relocation_residual(residual, source=source, target=target)
+    remove_relocation_residual(residual, source=source, target=target, journal_id=_JOURNAL_ID)
     assert not staging.exists()
 
 
@@ -216,7 +216,7 @@ def test_classification_refuses_unowned_or_invalid_target(
         (target / "daecore.retired.json").write_text("{", encoding="utf-8")
 
     with pytest.raises(RelocationStateError):
-        classify_relocation_residual(source, target)
+        classify_relocation_residual(source, target, journal_id=_JOURNAL_ID)
 
 
 def test_classification_refuses_staging_and_target_together(tmp_path: Path) -> None:
@@ -236,7 +236,7 @@ def test_classification_refuses_staging_and_target_together(tmp_path: Path) -> N
         )
 
     with pytest.raises(RelocationStateError, match="multiple"):
-        classify_relocation_residual(source, target)
+        classify_relocation_residual(source, target, journal_id=_JOURNAL_ID)
 
 
 def test_recursive_cleanup_revalidates_marker_before_delete(tmp_path: Path) -> None:
@@ -253,7 +253,7 @@ def test_recursive_cleanup_revalidates_marker_before_delete(tmp_path: Path) -> N
         payload_sha256=None,
     )
     (target / "partial.bin").write_bytes(b"partial")
-    residual = classify_relocation_residual(source, target)
+    residual = classify_relocation_residual(source, target, journal_id=_JOURNAL_ID)
     assert residual is not None
 
     marker_path = target / "daecore.retired.json"
@@ -262,7 +262,7 @@ def test_recursive_cleanup_revalidates_marker_before_delete(tmp_path: Path) -> N
     marker_path.write_text(json.dumps(marker), encoding="utf-8")
 
     with pytest.raises(RelocationStateError):
-        remove_relocation_residual(residual, source=source, target=target)
+        remove_relocation_residual(residual, source=source, target=target, journal_id=_JOURNAL_ID)
     assert target.is_dir()
     assert (target / "partial.bin").is_file()
 
@@ -282,10 +282,10 @@ def test_recursive_cleanup_revalidates_payload_before_delete(tmp_path: Path) -> 
     )
     partial = target / "partial.bin"
     partial.write_bytes(b"first")
-    residual = classify_relocation_residual(source, target)
+    residual = classify_relocation_residual(source, target, journal_id=_JOURNAL_ID)
     assert residual is not None
 
     partial.write_bytes(b"changed after planning")
     with pytest.raises(RelocationStateError, match="payload changed"):
-        remove_relocation_residual(residual, source=source, target=target)
+        remove_relocation_residual(residual, source=source, target=target, journal_id=_JOURNAL_ID)
     assert partial.read_bytes() == b"changed after planning"

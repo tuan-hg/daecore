@@ -76,7 +76,8 @@ def interrupted_move(tmp_path: Path):
     (source / "config.toml").write_text("schema_version = 1\n", encoding="utf-8")
 
     backup = tmp_path / "daecore-home.backup-20260718T000000Z"
-    backup.mkdir()
+    from daecore.private_files import create_private_directory
+    create_private_directory(backup)
     _write_retired_marker(
         backup,
         source,
@@ -96,6 +97,53 @@ def interrupted_move(tmp_path: Path):
 
 
 class HomeRelocationRecoveryTests:
+    def test_rollback_refuses_a_subdirectory_redirected_after_inspection(
+        self, interrupted_move, relocate_authority, tmp_path, monkeypatch,
+    ):
+        from daecore.daemon import relocation_recovery
+        from daecore.tree_copy import copy_private_file
+
+        config, source, backup, target = interrupted_move
+        outside = tmp_path / 'unrelated'
+        outside.mkdir()
+        plan = ADAPTER.inspect(config, _request())
+
+        def copy_then_redirect(origin, destination):
+            copy_private_file(origin, destination)
+            if destination == source / 'config.toml':
+                (source / 'memory').rename(source / 'saved-memory')
+                if os.name == 'nt':
+                    import _winapi
+                    _winapi.CreateJunction(str(outside), str(source / 'memory'))
+                else:
+                    (source / 'memory').symlink_to(outside, target_is_directory=True)
+
+        monkeypatch.setattr(relocation_recovery, 'copy_private_file', copy_then_redirect)
+        with pytest.raises((OSError, RuntimeError)):
+            ADAPTER.apply(config, plan, operation_context=current_operation_context())
+        assert list(outside.iterdir()) == []
+        assert (source / 'saved-memory/records.jsonl').read_bytes() == (backup / 'memory/records.jsonl').read_bytes()
+
+    @pytest.mark.parametrize('damage', ['size', 'depth', 'integer'])
+    def test_untrusted_backup_metadata_has_bounded_typed_refusal(self, interrupted_move, damage):
+        from daecore.daemon.relocation_state import RELOCATION_BACKUP_METADATA_MAX_BYTES
+
+        config, source, backup, target = interrupted_move
+        marker = backup / 'daecore.retired.json'
+        if damage == 'size':
+            payload = json.loads(marker.read_bytes())
+            payload['padding'] = 'x' * RELOCATION_BACKUP_METADATA_MAX_BYTES
+            marker.write_text(json.dumps(payload), encoding='utf-8')
+        elif damage == 'depth':
+            marker.write_bytes(b'[' * 50000 + b']' * 50000)
+        else:
+            marker.write_bytes(b'{"n":' + b'9' * 5000 + b'}')
+        before = marker.read_bytes()
+        with pytest.raises(OperationRecoveryError):
+            ADAPTER.inspect(config, _request())
+        assert marker.read_bytes() == before
+        assert source.is_dir() and target.is_dir()
+
     def test_backup_binding_uses_platform_path_identity(
         self,
         tmp_path: Path,
@@ -159,7 +207,8 @@ class HomeRelocationRecoveryTests:
 
         config, source, backup, target = interrupted_move
         plan = ADAPTER.inspect(config, _request())
-        real_copy = shutil.copy2
+        from daecore.daemon import relocation_recovery
+        real_copy = relocation_recovery.copy_private_file
         restores = []
 
         def observe_copy(src, dest, *args, **kwargs):
@@ -169,7 +218,7 @@ class HomeRelocationRecoveryTests:
                 assert marker is not None and marker.state == "residual"
             return real_copy(src, dest, *args, **kwargs)
 
-        monkeypatch.setattr(shutil, "copy2", observe_copy)
+        monkeypatch.setattr(relocation_recovery, "copy_private_file", observe_copy)
         ADAPTER.apply(config, plan, operation_context=current_operation_context())
 
         assert restores == [source / "config.toml"]

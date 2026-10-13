@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -81,7 +80,7 @@ def test_relocate_plan_refuses_indeterminate_target(monkeypatch, tmp_path):
     assert "resolve-failed" in plan.reason
 
 
-def test_relocate_plan_reports_exact_sealed_residual_without_deleting_it(
+def test_relocate_plan_requires_original_recovery_for_a_sealed_residual(
     monkeypatch,
     tmp_path,
 ):
@@ -114,10 +113,8 @@ def test_relocate_plan_reports_exact_sealed_residual_without_deleting_it(
 
     plan = relocation.plan_relocate_home(source, target)
 
-    assert plan.allowed is True
-    assert plan.residual is not None
-    assert plan.residual.path == staging
-    assert "restart" in plan.reason
+    assert plan.allowed is False
+    assert 'original maintenance recovery journal' in plan.reason
     assert (staging / "partial.bin").is_file()
 
 
@@ -259,7 +256,7 @@ def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
     (source / "memory" / "records.jsonl").write_text('{"id":"m1"}\n', encoding="utf-8")
     # Mock a running daemon by writing a current-schema pidfile.
     (source / "daemon.pid").write_text(
-        json.dumps({"schema": 2, "state": "running", "pid": 12345,
+        json.dumps({"schema": 3, "state": "running", "pid": 12345,
                     "host": "127.0.0.1", "port": 7424}),
         encoding="utf-8",
     )
@@ -360,7 +357,34 @@ def test_cross_filesystem_relocation_keeps_the_sealed_copy_path(
     assert (target / "records.jsonl").is_file()
 
 
-def test_sealed_residual_cleanup_runs_after_cutover_callback(
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX runtime executable permissions')
+def test_cross_filesystem_move_and_rollback_keep_private_executables(tmp_path, monkeypatch):
+    import stat
+
+    from daecore.daemon import relocation
+    from daecore.daemon.relocation_recovery import _restore_backup_if_absent
+    from daecore.private_files import create_private_directory
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    runtime = source / 'runtime/bin'
+    runtime.mkdir(parents=True)
+    for name, mode in [('python', 0o755), ('settings', 0o644)]:
+        (runtime / name).write_bytes(b'runtime payload')
+        (runtime / name).chmod(mode)
+    monkeypatch.setattr(relocation, '_same_filesystem', lambda *_args: False)
+    result = relocation.move_home_payload(relocation.plan_relocate_home(source, target))
+    assert result.moved and result.backup is not None
+    restored = tmp_path / 'restored'
+    create_private_directory(restored)
+    _restore_backup_if_absent(result.backup, restored)
+    for root in (target, result.backup, restored):
+        for name, mode in [('python', 0o700), ('settings', 0o600)]:
+            path = root / 'runtime/bin' / name
+            assert stat.S_IMODE(path.stat().st_mode) == mode
+            assert path.read_bytes() == b'runtime payload'
+
+
+def test_new_maintenance_cannot_delete_a_forged_copying_marker(
     monkeypatch,
     tmp_path,
 ):
@@ -407,11 +431,12 @@ def test_sealed_residual_cleanup_runs_after_cutover_callback(
         journal_id="b" * 32,
     )
 
-    assert result.moved is True
-    assert result.superseded_journal_id == "a" * 32
-    assert events == ["cutover", "cleanup"]
-    assert (target / "records.jsonl").is_file()
-    assert not (target / "partial.bin").exists()
+    assert result.moved is False
+    assert result.superseded_journal_id is None
+    assert events == []
+    assert (source / "records.jsonl").read_text(encoding='utf-8') == '{}\n'
+    assert (target / "partial.bin").read_bytes() == b'partial'
+    assert not list(tmp_path.glob('source.backup-*'))
 
 
 def test_relative_target_rerun_uses_the_normalized_plan_path(
@@ -420,7 +445,6 @@ def test_relative_target_rerun_uses_the_normalized_plan_path(
 ):
     from daecore.daemon import relocation
     from daecore.daemon.relocation_state import (
-        publish_relocation_marker,
         relocation_staging_path,
     )
     from daecore.storage.database import FsSafetyVerdict
@@ -432,14 +456,6 @@ def test_relative_target_rerun_uses_the_normalized_plan_path(
     (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
     staging = relocation_staging_path(target)
     staging.mkdir()
-    publish_relocation_marker(
-        staging,
-        source=source,
-        target=target,
-        journal_id="a" * 32,
-        state="copying",
-        payload_sha256=None,
-    )
     monkeypatch.setattr(
         database,
         "probe_path_safety",
@@ -464,7 +480,6 @@ def test_staging_residual_rerun_removes_an_allowed_empty_target_shell(
 ):
     from daecore.daemon import relocation
     from daecore.daemon.relocation_state import (
-        publish_relocation_marker,
         relocation_staging_path,
     )
     from daecore.storage.database import FsSafetyVerdict
@@ -476,14 +491,6 @@ def test_staging_residual_rerun_removes_an_allowed_empty_target_shell(
     (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
     target.mkdir()
     staging.mkdir()
-    publish_relocation_marker(
-        staging,
-        source=source,
-        target=target,
-        journal_id="a" * 32,
-        state="copying",
-        payload_sha256=None,
-    )
     monkeypatch.setattr(
         database,
         "probe_path_safety",
@@ -530,11 +537,10 @@ def test_empty_markerless_staging_rerun_completes_without_a_superseded_journal(
     assert (target / "records.jsonl").is_file()
 
 
-def test_sealed_residual_changed_at_cutover_is_preserved(
+def test_recovery_residual_changed_after_classification_is_preserved(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
     from daecore.daemon.relocation_state import (
         RelocationStateError,
         publish_relocation_marker,
@@ -572,12 +578,10 @@ def test_sealed_residual_changed_at_cutover_is_preserved(
             payload_sha256=None,
         )
 
-    with pytest.raises(RelocationStateError, match="changed"):
-        relocation.move_home_payload(
-            relocation.plan_relocate_home(source, target),
-            before_move=change_marker,
-            journal_id="b" * 32,
-        )
+    residual = relocation_state.classify_relocation_residual(source, target, journal_id='a' * 32)
+    change_marker()
+    with pytest.raises(RelocationStateError, match='journal|changed'):
+        relocation_state.remove_relocation_residual(residual, source=source, target=target, journal_id='a' * 32)
 
     assert source.is_dir()
     assert partial.is_file()
@@ -965,7 +969,7 @@ def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path)
     def crashing_copytree(_src, _dst, **_kwargs):
         raise OSError("simulated crash mid-copy")
 
-    monkeypatch.setattr(shutil, "copytree", crashing_copytree)
+    monkeypatch.setattr(relocation, "copy_private_tree", crashing_copytree)
 
     with pytest.raises(OSError, match="simulated crash"):
         relocation.move_home_payload(
