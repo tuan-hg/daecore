@@ -65,6 +65,30 @@ def test_evicted_recent_detail_does_not_reduce_lifetime_and_discloses_gap(tmp_pa
     assert result['recent']['calls'] == 0 and result['recent']['complete_window']
 
 
+def test_a_clock_correction_after_expiry_reports_the_missing_rows(tmp_path, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(usage.time, 'time', lambda: clock[0])
+    for moment in (0.0, 200_000.0, 290_000.0):  # the last call expires the 200,000 row
+        clock[0] = moment
+        _call(tmp_path)
+    clock[0] = 282_800.0  # back inside the expired row's 24 hours
+    result = usage.read_usage(tmp_path)
+    assert result['recent']['calls'] == 0 and not result['recent']['complete_window']
+    assert result['all_time']['calls'] == 3
+
+
+def test_a_linked_usage_database_is_neither_written_nor_read(tmp_path):
+    outside, home = tmp_path / 'outside', tmp_path / 'home'
+    outside.mkdir()
+    home.mkdir()
+    _call(outside)
+    os.link(outside / usage.FILENAME, home / usage.FILENAME)
+    _call(home)
+    assert usage.read_usage(home)['state'] == 'unavailable'
+    (home / usage.FILENAME).unlink()
+    assert usage.read_usage(outside)['all_time']['calls'] == 1
+
+
 def test_concurrent_calls_and_interrupted_transaction_never_split_or_replay_counts(tmp_path):
     _call(tmp_path)
     with ThreadPoolExecutor(max_workers=3) as workers:

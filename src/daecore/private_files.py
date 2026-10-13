@@ -6,6 +6,8 @@ import stat
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+_FILE_READ_ATTRIBUTES = 0x0080
+
 
 def _windows_descriptor(readers, *, directory=False):
     import ntsecuritycon
@@ -165,45 +167,24 @@ def control_directory(path: Path, *, create: bool = False, trusted: bool = False
 
 
 @contextmanager
-def control_descriptor(path: Path, *, create: bool = False, writable: bool = False, private: bool = False):
-    """Open a single-owner regular control file without a truncation or alias race."""
+def control_descriptor(path: Path, *, create: bool = False, writable: bool = False, private: bool = False,
+                       append: bool = False):
+    """Open a single-owner regular control file without a truncation or alias race.
+
+    ``append`` opens write-only at the end of the file. Windows scans a
+    just-written file synchronously whenever it is reopened with read access,
+    which made every log append pay milliseconds for data it never reads.
+    """
     path = Path(os.path.abspath(path))
     with control_directory(path.parent, trusted=True) as parent:
         if os.name != 'nt':
-            flags = (os.O_RDWR if writable else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK
+            access = (os.O_WRONLY | os.O_APPEND) if append else (os.O_RDWR if writable else os.O_RDONLY)
+            flags = access | os.O_NOFOLLOW | os.O_NONBLOCK
             if create:
                 flags |= os.O_CREAT
             fd = os.open(path.name, flags, 0o600, dir_fd=parent)
         else:
-            import msvcrt
-
-            import win32con
-            import win32file
-
-            fd = None
-            if create:
-                try:
-                    fd = open_private(path, read_write=True, share_delete=False)
-                except FileExistsError:
-                    pass
-            if fd is None:
-                try:
-                    handle = win32file.CreateFile(
-                        str(path), win32con.GENERIC_READ | win32con.READ_CONTROL
-                        | (win32con.GENERIC_WRITE if writable else 0),
-                        win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE, None, win32con.OPEN_EXISTING,
-                        win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
-                    )
-                except Exception as exc:
-                    if getattr(exc, 'winerror', None) in {2, 3}:
-                        raise FileNotFoundError(str(path)) from exc
-                    raise OSError(f'could not open control file: {path}: {exc}') from exc
-                try:
-                    fd = msvcrt.open_osfhandle(int(handle), (os.O_RDWR if writable else os.O_RDONLY) | os.O_BINARY)
-                except BaseException:
-                    handle.Close()
-                    raise
-                handle.Detach()
+            fd = _open_windows_control(path, create=create, writable=writable, append=append)
         try:
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
@@ -213,10 +194,53 @@ def control_descriptor(path: Path, *, create: bool = False, writable: bool = Fal
                 if info.st_uid != os.getuid() or info.st_mode & (0o077 if private else 0o022):
                     raise OSError(f'control file has untrusted write access: {path}')
             else:
+                import msvcrt
+
                 _require_windows_control_custody(msvcrt.get_osfhandle(fd), path, private=private)
             yield fd
         finally:
             os.close(fd)
+
+
+def _open_windows_control(path: Path, *, create: bool, writable: bool, append: bool) -> int:
+    """Open an existing control file, or create it privately; never follow a final link."""
+    import msvcrt
+
+    import win32con
+    import win32file
+
+    if append:
+        # GENERIC_WRITE carries READ_CONTROL for the custody check; attributes serve fstat.
+        access = win32con.GENERIC_WRITE | _FILE_READ_ATTRIBUTES
+        mode = os.O_WRONLY | os.O_APPEND
+    else:
+        access = win32con.GENERIC_READ | win32con.READ_CONTROL | (win32con.GENERIC_WRITE if writable else 0)
+        mode = os.O_RDWR if writable else os.O_RDONLY
+    # Opening first keeps the common existing-file case to one CreateFile; a
+    # creator that loses the race to another writer opens the winner instead.
+    for _attempt in range(2):
+        try:
+            handle = win32file.CreateFile(
+                str(path), access, win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE, None,
+                win32con.OPEN_EXISTING, win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
+            )
+        except Exception as exc:
+            if getattr(exc, 'winerror', None) not in {2, 3}:
+                raise OSError(f'could not open control file: {path}: {exc}') from exc
+            if not create:
+                raise FileNotFoundError(str(path)) from exc
+            try:
+                return open_private(path, read_write=True, share_delete=False)
+            except FileExistsError:
+                continue
+        try:
+            fd = msvcrt.open_osfhandle(int(handle), mode | os.O_BINARY)
+        except BaseException:
+            handle.Close()
+            raise
+        handle.Detach()
+        return fd
+    raise OSError(f'control file was replaced while it was being created: {path}')
 
 
 def _require_windows_control_custody(handle, path: Path, *, directory: bool = False, private: bool = False) -> None:

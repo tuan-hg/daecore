@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: telemetry costs tool calls less (2026-10-13).** Usage counts keep
+  one open writer instead of reopening their database for every call, and find
+  their retention boundary by row id: 1.46 ms per call at 100,000 rows before,
+  about 1.4 µs now. Log lines are appended through one write-only open, which
+  Windows does not rescan.
+
 - **Fixed: an interrupted relocation recovery can resume (2026-10-13).**
   Recovery copies land under a private temporary name first, so a copy cut
   short never leaves a partial file that a retry rejects as a conflict, and no

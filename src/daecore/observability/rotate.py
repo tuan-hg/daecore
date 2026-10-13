@@ -81,11 +81,17 @@ def _append_with_rotation_locked(
 
     path = path.absolute()
     encoded = line.encode('utf-8', errors='replace')
+    # The common case is one held directory walk and one write-only open; the
+    # rotation path below holds the directory again for its renames.
+    try:
+        if _append_unless_full(path, encoded, max_bytes):
+            return
+    except FileNotFoundError:
+        with control_directory(path.parent, create=True):
+            pass
+        if _append_unless_full(path, encoded, max_bytes):
+            return
     with control_directory(path.parent, create=True) as parent:
-        with control_descriptor(path, create=True, writable=True) as fd:
-            if os.fstat(fd).st_size + len(encoded) <= max_bytes:
-                _append(fd, encoded)
-                return
         try:
             _rotate(path, max_rolls, on_evict=on_evict, parent=parent)
         except _EvictionFailed as exc:
@@ -94,8 +100,17 @@ def _append_with_rotation_locked(
                 f'(archival failed: {exc.__cause__})',
                 bounded=True,
             )
-        with control_descriptor(path, create=True, writable=True) as fd:
+        with control_descriptor(path, create=True, append=True) as fd:
             _append(fd, encoded)
+
+
+def _append_unless_full(path: Path, encoded: bytes, max_bytes: int) -> bool:
+    """Append when the line fits; False leaves the file untouched for rotation."""
+    with control_descriptor(path, create=True, append=True) as fd:
+        if os.fstat(fd).st_size + len(encoded) > max_bytes:
+            return False
+        _append(fd, encoded)
+        return True
 
 
 def _append(fd: int, encoded: bytes) -> None:
