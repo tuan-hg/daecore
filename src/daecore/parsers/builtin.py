@@ -46,6 +46,8 @@ from daecore.chunking.structural import (
 from daecore.chunking.structural import (
     split_plain_value as _split_plain_value,
 )
+from daecore.file_read import open_checked_regular
+from daecore.input_budget import JSON_MAX_INPUT_BYTES, admit_json, bounded_parse, charge
 from daecore.json_records import iter_json_record_fields
 from daecore.parsers import (
     ChunkDict,
@@ -63,6 +65,14 @@ from daecore.time_utils import leading_instant
 
 
 def _to_chunk(*, source: str, source_path: str, content: str, **extra) -> ChunkDict:
+    # Metadata strings (notably the file title) are shared references here.
+    # Their repeated serialization counts toward output, not retained copies.
+    charge(allocation=1024 + len(content) * 4, objects=1)
+    output_bytes = len(content.encode('utf-8'))
+    for value in extra.values():
+        if isinstance(value, str):
+            output_bytes += len(value.encode('utf-8'))
+    charge(output=output_bytes)
     out: ChunkDict = {
         "source": source,
         "source_path": source_path,
@@ -83,8 +93,12 @@ _MAX_HEADING_SPLIT_LEVEL = 4
 def _headings_at_level(content: str, level: int, spans):
     """Real ATX headings at `level`, skipping any inside an atomic span (a fake
     heading in a fenced example or a table cell is not a section boundary)."""
-    return [m for m in _HEADING_RES[level].finditer(content)
-            if _atomic_at(m.start(), spans) is None]
+    matches = []
+    for match in _HEADING_RES[level].finditer(content):
+        charge(allocation=256, objects=1, work=1)
+        if _atomic_at(match.start(), spans) is None:
+            matches.append(match)
+    return matches
 
 
 def _split_heading_level(content: str, level: int):
@@ -447,6 +461,7 @@ def _label_re(labels: tuple[str, ...]):
     return re.compile(rf'^- ({pattern})')
 
 
+@bounded_parse
 def parse_dated_entries(
     filepath: Path,
     source_name: str,
@@ -468,7 +483,10 @@ def parse_dated_entries(
     rel = relpath(filepath, repo_root)
 
     try:
-        lines = read_source_text(filepath).splitlines()
+        content = read_source_text(filepath)
+        line_count = 1 + sum(content.count(char) for char in '\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029')
+        charge(allocation=len(content) * 4 + line_count * 96, objects=line_count, work=len(content))
+        lines = content.splitlines()
     except OSError:
         return []
     for line in lines:
@@ -497,6 +515,7 @@ def parse_dated_entries(
 # dated_incidents — `## YYYY-MM-DD - Title` + `- **Label:**` bullets
 # ----------------------------------------------------------------------------
 
+@bounded_parse
 def parse_dated_incidents(
     filepath: Path,
     source_name: str,
@@ -537,7 +556,10 @@ def parse_dated_incidents(
     lead_dash_re = re.compile(r'^[-–—]\s*')  # one leading decoration dash only
 
     try:
-        lines = read_source_text(filepath).splitlines()
+        content = read_source_text(filepath)
+        line_count = 1 + sum(content.count(char) for char in '\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029')
+        charge(allocation=len(content) * 4 + line_count * 96, objects=line_count, work=len(content))
+        lines = content.splitlines()
     except OSError:
         return []
     for line in lines:
@@ -609,6 +631,7 @@ def parse_dated_incidents(
 # sections — H2 chunker, no doc-title prefix
 # ----------------------------------------------------------------------------
 
+@bounded_parse
 def parse_sections(
     filepath: Path,
     source_name: str,
@@ -644,6 +667,7 @@ def parse_sections(
 # titled_sections — title + section + optional YAML frontmatter
 # ----------------------------------------------------------------------------
 
+@bounded_parse
 def parse_titled_sections(
     filepath: Path,
     source_name: str,
@@ -788,6 +812,7 @@ def _render_oversized_jsonl_record(
     return rendered
 
 
+@bounded_parse
 def parse_jsonl_records_outcome(
     filepath: Path,
     source_name: str,
@@ -821,9 +846,10 @@ def parse_jsonl_records_outcome(
                 if not stripped:
                     continue
                 records_seen += 1
+                admit_json(stripped)
                 try:
                     record = json.loads(stripped)
-                except (json.JSONDecodeError, RecursionError):
+                except (ValueError, RecursionError):
                     malformed_records += 1
                     continue
                 if not isinstance(record, dict):
@@ -916,6 +942,18 @@ _CSV_MAX_ROWS_PER_CHUNK = 1_000
 _CSV_MAX_COLUMNS = 128
 
 
+def _csv_input_lines(lines):
+    """Reserve worst-case cell storage before the standard CSV parser runs.
+
+    Quotes can reduce the number of fields, so counting every comma is a
+    conservative bound. Line storage is charged by open_source_text; only
+    field-object/list overhead remains. csv.reader owns all quoting rules.
+    """
+    for line in lines:
+        charge(allocation=(line.count(',') + 1) * 96)
+        yield line
+
+
 def _csv_rows_per_chunk(options: dict[str, Any]) -> int:
     raw = options.get('csv_rows_per_chunk', _CSV_DEFAULT_ROWS_PER_CHUNK)
     if isinstance(raw, bool) or not isinstance(raw, int):
@@ -986,6 +1024,7 @@ def _render_oversized_csv_row(
     return rendered
 
 
+@bounded_parse
 def parse_csv_records_outcome(
     filepath: Path,
     source_name: str,
@@ -1030,7 +1069,7 @@ def parse_csv_records_outcome(
     header: list[str] | None = None
     try:
         with open_source_text(filepath, newline='') as handle:
-            reader = csv.reader(handle, strict=True)
+            reader = csv.reader(_csv_input_lines(handle), strict=True)
             for row in reader:
                 if not any(cell.strip() for cell in row):
                     skipped_records += 1
@@ -1157,9 +1196,6 @@ def parse_csv_records(
 # json_document — ordinary JSON as deterministic JSON-pointer units.
 # ----------------------------------------------------------------------------
 
-JSON_MAX_INPUT_BYTES = 16 * 1024 * 1024
-
-
 def _json_pointer_token(value: object) -> str:
     return str(value).replace('~', '~0').replace('/', '~1')
 
@@ -1169,6 +1205,7 @@ class _JsonPointerTooLong(ValueError):
 
 
 def _json_child_pointer(pointer: str, token: object) -> str:
+    charge(allocation=256 + (len(pointer) + len(str(token)) * 2 + 1) * 4, objects=1)
     return f'{pointer.rstrip("/")}/{_json_pointer_token(token)}'
 
 
@@ -1188,6 +1225,8 @@ def _json_scalar_lines(pointer: str, value: Any) -> list[str]:
     value_budget = MAX_SECTION_CHARS - len(prefix) - 32
     if value_budget < 1:
         raise _JsonPointerTooLong(pointer)
+    count = (len(rendered) + value_budget - 1) // value_budget
+    charge(allocation=4 * (len(rendered) + count * (len(prefix) + 96)), objects=count)
     parts = _split_plain_value(rendered, value_budget)
     return [
         prefix + part + f'\nsegment: {index}/{len(parts)}'
@@ -1270,6 +1309,7 @@ def _pack_json_lines(lines: list[str]) -> list[str]:
     return parts
 
 
+@bounded_parse
 def parse_json_document_outcome(
     filepath: Path,
     source_name: str,
@@ -1284,10 +1324,13 @@ def parse_json_document_outcome(
     """
     del options
     try:
-        with resolve_source_path(filepath).open('rb') as handle:
-            if os.fstat(handle.fileno()).st_size > JSON_MAX_INPUT_BYTES:
+        with open_checked_regular(resolve_source_path(filepath)) as fd:
+            size = os.fstat(fd).st_size
+            if size > JSON_MAX_INPUT_BYTES:
                 return ExtractionOutcome([], 'unsupported', 'json_input_too_large')
-            raw = handle.read(JSON_MAX_INPUT_BYTES + 1)
+            charge(allocation=size * 12)
+            with os.fdopen(os.dup(fd), 'rb') as handle:
+                raw = handle.read(size + 1)
     except OSError:
         return ExtractionOutcome([], 'unreadable', 'input_unreadable')
     if len(raw) > JSON_MAX_INPUT_BYTES:
@@ -1295,9 +1338,10 @@ def parse_json_document_outcome(
     content = raw.decode('utf-8', errors='replace')
     if not content.strip():
         return ExtractionOutcome([], 'empty', 'empty_input')
+    admit_json(content)
     try:
         document = json.loads(content)
-    except (json.JSONDecodeError, UnicodeError, RecursionError):
+    except (ValueError, UnicodeError, RecursionError):
         return ExtractionOutcome([], 'malformed', 'json_malformed', malformed_records=1)
     if not isinstance(document, dict | list):
         return ExtractionOutcome([], 'unsupported', 'json_scalar_root')
@@ -1360,6 +1404,7 @@ def parse_json_document(
 # plaintext_blocks — fixed-size + overlap blocks.
 # ----------------------------------------------------------------------------
 
+@bounded_parse
 def parse_plaintext_blocks(
     filepath: Path,
     source_name: str,

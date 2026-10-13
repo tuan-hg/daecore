@@ -29,15 +29,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from daecore.parsers import expand_paths
+from daecore.file_read import FileChangedError
+from daecore.input_budget import CaptureBudget
 from daecore.retrieval.build.contract import SourceSnapshotItem
+from daecore.retrieval.build.discovery import paths_for_source
+from daecore.source_capture import capture_source
 
-_HASH_BLOCK_BYTES = 1024 * 1024
 _STABILITY_RETRIES = 3
 
 
@@ -120,7 +121,7 @@ class InventoryDiff:
         return not (self.created or self.changed or self.deleted)
 
 
-def _stable_file_sha256(path: Path) -> str:
+def _stable_file_sha256(path: Path, *, root: Path, budget) -> str:
     """Stream a raw-bytes SHA-256, re-checking the file did not move mid-hash.
 
     Mirrors the admission snapshot's stability guard (size + mtime observed on
@@ -129,25 +130,14 @@ def _stable_file_sha256(path: Path) -> str:
     bounded retries fails closed rather than sealing a torn read.
     """
     for _attempt in range(_STABILITY_RETRIES + 1):
-        digest = hashlib.sha256()
         try:
-            with open(path, "rb") as handle:
-                before = os.fstat(handle.fileno())
-                position = 0
-                while block := handle.read(_HASH_BLOCK_BYTES):
-                    digest.update(block)
-                    position += len(block)
-                after = os.fstat(handle.fileno())
+            return capture_source(path, root=root, budget=budget).sha256
+        except FileChangedError:
+            continue
         except OSError as exc:
             raise InventoryUnreadableError(
                 f"source file is not readable: {path}: {exc}"
             ) from exc
-        if (
-            position == before.st_size
-            and after.st_size == before.st_size
-            and after.st_mtime_ns == before.st_mtime_ns
-        ):
-            return digest.hexdigest()
     raise InventoryUnstableError(
         f"source file kept changing while being hashed: {path}"
     )
@@ -183,6 +173,7 @@ def capture_current_inventory(
 
     source_key = DiscoveryContentSnapshotStore.source_key
     items: list[InventoryItem] = []
+    budget = CaptureBudget()
     for config in configs:
         workspace_id = str(getattr(config, "workspace_id", "") or "")
         if not workspace_id:
@@ -220,14 +211,7 @@ def capture_current_inventory(
                         f"{workspace_id!r})"
                     )
             try:
-                paths = expand_paths(
-                    getattr(source, "path", None),
-                    getattr(source, "path_glob", None),
-                    getattr(source, "glob", None),
-                    bool(getattr(source, "recursive", False)),
-                    repo_root,
-                    exclude_globs=getattr(source, "exclude_globs", ()),
-                )
+                paths = paths_for_source(config, source)
             except OSError as exc:
                 raise InventoryUnreadableError(
                     f"source {source_name!r} in workspace {workspace_id!r} could not "
@@ -240,7 +224,7 @@ def capture_current_inventory(
                         workspace_id=workspace_id,
                         source_name=source_name,
                         normalized_path=normalized_path,
-                        content_sha256=_stable_file_sha256(Path(path)),
+                        content_sha256=_stable_file_sha256(Path(path), root=repo_root, budget=budget),
                     )
                 )
     return SourceInventory.from_items(items)

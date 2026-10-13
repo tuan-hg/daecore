@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import nullcontext
+import os
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import pytest
 
+from daecore import source_capture
 from daecore.parsers import auto, builtin, source_text_overrides
 
 
@@ -30,12 +32,11 @@ def test_a_text_document_is_parsed_from_the_bytes_that_were_hashed(
         path.write_bytes(original.replace('Original', 'Replacement').encode('utf-8'))
     reads = []
     edits = []
-    original_open = Path.open
+    original_open = source_capture.open_checked_regular
 
-    def counted(source, *args, **kwargs):
-        if args and args[0] == 'rb':
-            reads.append(source)
-        return original_open(source, *args, **kwargs)
+    def counted(source, **kwargs):
+        reads.append(source)
+        return original_open(source, **kwargs)
 
     def _edit_then_extract(*args, **kwargs):
         # The file changes after it was hashed and before it is chunked.
@@ -44,7 +45,7 @@ def test_a_text_document_is_parsed_from_the_bytes_that_were_hashed(
         return extract(*args, **kwargs)
 
     monkeypatch.setattr(builtin, extractor, _edit_then_extract)
-    monkeypatch.setattr(Path, 'open', counted)
+    monkeypatch.setattr(source_capture, 'open_checked_regular', counted)
     with source_text_overrides({path.resolve(): snapshot}) if frozen else nullcontext():
         outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
 
@@ -135,34 +136,31 @@ def test_record_copy_reads_the_source_once_in_bounded_blocks_and_reuses_frozen_i
     data = b'{"body":"Original evidence in this record."}\n' * 2000
     path.write_bytes(data)
     opened, blocks = [], []
-    original_open = Path.open
+    original_open = source_capture.open_checked_regular
+    original_read = os.read
+    active = set()
 
-    class Counted:
-        def __init__(self, handle):
-            self.handle = handle
+    @contextmanager
+    def counted(source, **kwargs):
+        opened.append((source, 'rb'))
+        with original_open(source, **kwargs) as fd:
+            active.add(fd)
+            try:
+                yield fd
+            finally:
+                active.remove(fd)
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return self.handle.__exit__(*exc)
-
-        def fileno(self):
-            return self.handle.fileno()
-
-        def read(self, size=-1):
+    def counted_read(fd, size):
+        if fd in active:
             assert 0 < size <= 64 * 1024
-            data = self.handle.read(size)
+        data = original_read(fd, size)
+        if fd in active:
             blocks.append(len(data))
-            return data
-
-    def counted(source, *args, **kwargs):
-        opened.append((source, args[0] if args else kwargs.get('mode', 'r')))
-        handle = original_open(source, *args, **kwargs)
-        return Counted(handle) if source == path else handle
+        return data
 
     with monkeypatch.context() as observing:
-        observing.setattr(Path, 'open', counted)
+        observing.setattr(source_capture, 'open_checked_regular', counted)
+        observing.setattr(os, 'read', counted_read)
         outcome = auto.parse_auto_outcome(path, 'data', {}, tmp_path)
     assert outcome.records_emitted == 2000 and outcome.input_bytes == len(data)
     assert [mode for source, mode in opened if source == path] == ['rb']
@@ -174,7 +172,8 @@ def test_record_copy_reads_the_source_once_in_bounded_blocks_and_reuses_frozen_i
     path.write_bytes(b'{"body":"Different live bytes."}\n')
     opened.clear()
     with monkeypatch.context() as observing, source_text_overrides({path.resolve(): frozen}):
-        observing.setattr(Path, 'open', counted)
+        observing.setattr(source_capture, 'open_checked_regular', counted)
+        observing.setattr(os, 'read', counted_read)
         outcome = auto.parse_auto_outcome(path, 'data', {}, tmp_path)
     assert outcome.input_content_hash == hashlib.sha256(data).hexdigest()
     assert outcome.records_emitted == 2000 and frozen.read_bytes() == data
@@ -228,6 +227,7 @@ def test_a_partial_copy_failure_rejects_the_input_and_releases_the_copy(tmp_path
     class FailedWrite:
         def __init__(self, handle):
             self.handle = handle
+            self.name = handle.name
 
         def __enter__(self):
             return self
@@ -303,36 +303,22 @@ def test_editing_a_record_during_capture_rejects_the_copy_and_allows_a_retry(tmp
     path.write_bytes(data)
     original_open = Path.open
 
-    class EditingRead:
-        def __init__(self, handle):
-            self.handle = handle
-            self.changed = False
+    original_read = os.read
+    changed = False
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return self.handle.__exit__(*exc)
-
-        def fileno(self):
-            return self.handle.fileno()
-
-        def read(self, size):
-            block = self.handle.read(size)
-            if not self.changed:
-                self.changed = True
-                stamp = path.stat()
-                with original_open(path, 'ab' if edit == 'append' else 'r+b') as writer:
-                    writer.write(b'{"body":"Replaced evidence in this record."}\n')
-                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
-            return block
-
-    def editing_open(source, *args, **kwargs):
-        handle = original_open(source, *args, **kwargs)
-        return EditingRead(handle) if source == path and args == ('rb',) else handle
+    def editing_read(fd, size):
+        nonlocal changed
+        block = original_read(fd, size)
+        if not changed:
+            changed = True
+            stamp = path.stat()
+            with original_open(path, 'ab' if edit == 'append' else 'r+b') as writer:
+                writer.write(b'{"body":"Replaced evidence in this record."}\n')
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
+        return block
 
     with monkeypatch.context() as fault:
-        fault.setattr(Path, 'open', editing_open)
+        fault.setattr(os, 'read', editing_read)
         outcome = auto.parse_auto_outcome(path, 'data', {}, tmp_path)
     assert outcome.disposition == 'unreadable'
     assert outcome.chunks == [] and outcome.input_content_hash is None and outcome.input_bytes is None

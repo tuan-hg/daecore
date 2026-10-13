@@ -2,9 +2,10 @@
 plan, collection and preimage checks, and the declared-source data-loss guard."""
 from __future__ import annotations
 
-import hashlib
 import json
+import os
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 from daecore import term
@@ -421,20 +422,30 @@ def config_revision_gate(
     return None
 
 
+def paths_for_source(config: Config, source) -> Iterable[Path]:
+    """Expand a declared source or the exact admitted members of discovery."""
+    from daecore.filesystem_walk import logical_relative_path
+
+    paths = expand_paths(getattr(source, 'path', None), getattr(source, 'path_glob', None),
+                         getattr(source, 'glob', None), bool(getattr(source, 'recursive', False)),
+                         config.repo_root, exclude_globs=getattr(source, 'exclude_globs', ()))
+    if getattr(source, 'origin', 'declared') != 'discovered':
+        return paths
+    report = getattr(config, 'admission_report', None)
+    if report is None:
+        raise DiscoveryInputsChangedError('discovered source has no admission receipt')
+    admitted = {os.path.normcase(path) for path in report.admitted_paths}
+    return [path for path in paths
+            if os.path.normcase(logical_relative_path(path, config.repo_root)) in admitted]
+
+
 def freeze_build_source_plan(config: Config) -> Config:
     """Freeze exact per-source path membership and any non-walker bytes."""
     snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
     if snapshot_store is None or snapshot_store.has_source_plan:
         return config
     paths_by_source = {
-        source.name: tuple(expand_paths(
-            source.path,
-            source.path_glob,
-            source.glob,
-            source.recursive,
-            config.repo_root,
-            exclude_globs=source.exclude_globs,
-        ))
+        source.name: tuple(paths_for_source(config, source))
         for source in config.sources
     }
     snapshot_store.freeze_source_plan(config.repo_root, paths_by_source)
@@ -447,8 +458,10 @@ def validated_build_source_plan(config: Config) -> None:
     if snapshot_store is None:
         return
     from daecore.admission.discovery import CandidateFingerprint
-    from daecore.file_hash import sha256_file
+    from daecore.input_budget import CaptureBudget
+    from daecore.source_capture import capture_source
 
+    budget = CaptureBudget()
     try:
         snapshot_store.validate_snapshots()
         current_paths = tuple(sorted(set(collect_source_files(config))))
@@ -456,7 +469,7 @@ def validated_build_source_plan(config: Config) -> None:
             (
                 CandidateFingerprint(
                     rel_path=snapshot_store.source_key(config.repo_root, path),
-                    sha256=sha256_file(path),
+                    sha256=capture_source(path, root=config.repo_root, budget=budget).sha256,
                 )
                 for path in current_paths
             ),
@@ -486,14 +499,7 @@ def collect_source_files(config: Config) -> list[Path]:
     """All resolved file paths backing the configured sources."""
     out: list[Path] = []
     for source in config.sources:
-        for src in expand_paths(
-            source.path,
-            source.path_glob,
-            source.glob,
-            source.recursive,
-            config.repo_root,
-            exclude_globs=source.exclude_globs,
-        ):
+        for src in paths_for_source(config, source):
             if src.is_file():
                 out.append(src.resolve())
     return out
@@ -501,14 +507,19 @@ def collect_source_files(config: Config) -> list[Path]:
 
 def validate_source_preimages(
     preimages: tuple[tuple[Path, str], ...] | None,
+    *, root: Path,
 ) -> None:
     """Refuse an approved build when its exact source bytes have changed."""
     if preimages is None:
         return
 
+    from daecore.input_budget import CaptureBudget
+    from daecore.source_capture import capture_source
+
+    budget = CaptureBudget()
     for path, expected_hash in preimages:
         try:
-            actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+            actual_hash = capture_source(path, root=root, budget=budget).sha256
         except OSError as exc:
             raise RuntimeError(
                 f'approved source file is no longer readable: {path}: {exc}'
@@ -586,11 +597,7 @@ def _sources_matching_zero_files(cfg: Config) -> set[str]:
                 )
             else:
                 has_file = any(
-                    p.is_file() for p in expand_paths(
-                        source.path, source.path_glob, source.glob,
-                        source.recursive, cfg.repo_root,
-                        exclude_globs=source.exclude_globs,
-                    )
+                    p.is_file() for p in paths_for_source(cfg, source)
                 )
         except Exception:  # noqa: BLE001 — a resolution error is not a zero-match.
             has_file = True

@@ -396,12 +396,12 @@ def test_scoped_workspace_build_rechecks_the_revision(tmp_path):
 
     real_validate = discovery.validate_source_preimages
 
-    def validate_then_edit_config(expected):
+    def validate_then_edit_config(expected, *, root):
         sync_authority_with_registry({
             'ws-a': _docs_stanza('ws-a', ignore='drafts/'),
             'ws-b': _docs_stanza('ws-b'),
         })
-        return real_validate(expected)
+        return real_validate(expected, root=root)
 
     with mock.patch.dict(os.environ), mock.patch.object(
         embedders, 'make_embedder', return_value=_FakeEmbedder(),

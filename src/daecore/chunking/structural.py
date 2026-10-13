@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from itertools import accumulate
 from operator import attrgetter
 
+from daecore.input_budget import bounded_parse, charge
+
 # Canonical parser parents retain the context-preserving 6,000-character cap.
 MAX_SECTION_CHARS = 6000
 SECTION_SPLIT_OVERLAP_CHARS = 200
@@ -31,7 +33,12 @@ class TextPart:
     text: str
     header_length: int = 0
 
+    def __post_init__(self):
+        charge(allocation=128, objects=1)
+
     def slice(self, start: int, end: int | None = None) -> TextPart:
+        first, last, _ = slice(start, end).indices(len(self.text))
+        charge(allocation=max(0, last - first) * 4 + 64)
         text = self.text[start:end]
         return TextPart(text, min(max(self.header_length - start, 0), len(text)))
 
@@ -40,6 +47,7 @@ class TextPart:
         return self.slice(start, len(self.text.rstrip(chars)))
 
     def lines(self) -> list[TextPart]:
+        _charge_lines(self.text)
         lines = []
         start = 0
         for raw in self.text.splitlines(keepends=True):
@@ -49,6 +57,7 @@ class TextPart:
         return lines
 
     def framed(self, prefix: str = '', suffix: str = '') -> TextPart:
+        charge(allocation=(len(prefix) + len(self.text) + len(suffix)) * 4 + 64)
         text = prefix + self.text + suffix
         header = self.header_length + len(prefix) if self.header_length else 0
         if self.header_length and self.header_length == len(self.text):
@@ -57,6 +66,7 @@ class TextPart:
 
     @staticmethod
     def join(parts: list[TextPart], separator: str) -> TextPart:
+        charge(allocation=(sum(len(part.text) for part in parts) + len(separator) * len(parts)) * 4 + 64)
         header = 0
         if any(part.header_length for part in parts):
             for index, part in enumerate(parts):
@@ -80,6 +90,7 @@ def split_plain_value(value: str, max_chars: int) -> list[str]:
         raise ValueError("scalar split budget must be positive")
     if not value:
         return [""]
+    charge(allocation=len(value) * 4 + 96 * ((len(value) + max_chars - 1) // max_chars), work=len(value))
     return [value[start : start + max_chars] for start in range(0, len(value), max_chars)]
 
 
@@ -159,6 +170,12 @@ def _content_end(line: str, line_end: int) -> int:
     return line_end - 1 if line.endswith(("\n", "\r")) else line_end
 
 
+def _charge_lines(body: str):
+    count = 1 + sum(body.count(char) for char in '\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029')
+    charge(allocation=count * 384 + len(body) * 8, objects=count, work=len(body))
+
+
+@bounded_parse
 def atomic_spans(body: str) -> list[AtomicSpan]:
     """Char spans `[start, end)` of blocks that must not be split across chunks:
     fenced code blocks and valid markdown tables. Non-overlapping, ascending by
@@ -168,6 +185,7 @@ def atomic_spans(body: str) -> list[AtomicSpan]:
     new document, so later headings and structures remain discoverable instead
     of being hidden by one stray opener. One pass reads every line once.
     """
+    _charge_lines(body)
     lines = body.splitlines(keepends=True)
     starts = list(accumulate((len(line) for line in lines), initial=0))
     closers = _fence_closers(lines)
@@ -376,6 +394,7 @@ def _markdown_table_cells(row: str) -> list[str]:
 
 
 def _table_cells(row: TextPart) -> list[TextPart]:
+    charge(allocation=row.text.count('|') * 256 + len(row.text) * 4, work=len(row.text))
     row = row.stripped()
     text = row.text
     if text.startswith("|"):
@@ -447,6 +466,7 @@ def _split_table_cell_value(part: TextPart, max_rendered_chars: int) -> list[Tex
 
 
 def _render_table_cell_row(cell_count: int, cell_index: int, value: TextPart) -> TextPart:
+    charge(allocation=cell_count * 32 + len(value.text) * 8 + 128, work=cell_count)
     cells = [""] * max(1, cell_count)
     cells[cell_index] = _escape_table_cell_fragment(value.text)
     text = "| " + " | ".join(cells) + " |"
@@ -669,6 +689,7 @@ def split_long_body(
     )]
 
 
+@bounded_parse
 def split_body_parts(
     part: TextPart,
     *,

@@ -3,7 +3,6 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import pytest
 
@@ -14,6 +13,8 @@ from tests.admission._support import _AbstainingStudent
 
 
 def test_snapshot_capture_parallelizes_without_reordering(tmp_path, monkeypatch):
+    from daecore import source_capture
+
     names = [f"{index:02d}.md" for index in range(40)]
     for name in names:
         (tmp_path / name).write_text(
@@ -21,17 +22,17 @@ def test_snapshot_capture_parallelizes_without_reordering(tmp_path, monkeypatch)
         )
     thread_ids: set[int] = set()
     lock = threading.Lock()
-    real_open = Path.open
+    real_open = source_capture.open_checked_regular
 
-    def recording_open(self, mode="r", *args, **kwargs):
+    def recording_open(self, **kwargs):
         # Snapshot capture reads each candidate once in binary mode.
-        if mode == "rb" and self.name in names:
+        if self.name in names:
             with lock:
                 thread_ids.add(threading.get_ident())
             time.sleep(0.002)
-        return real_open(self, mode, *args, **kwargs)
+        return real_open(self, **kwargs)
 
-    monkeypatch.setattr(Path, "open", recording_open)
+    monkeypatch.setattr(source_capture, 'open_checked_regular', recording_open)
     monkeypatch.setattr(cascade, "available_cpu_count", lambda: 12)
 
     report = cascade.classify_workspace(

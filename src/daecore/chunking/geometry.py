@@ -151,10 +151,10 @@ def _is_fraction(value: str) -> bool:
     numerator, separator, denominator = value.partition("/")
     return bool(
         separator
-        and numerator.isdigit()
-        and denominator.isdigit()
-        and int(numerator) > 0
-        and int(denominator) > 0
+        and numerator.isascii() and numerator.isdecimal()
+        and denominator.isascii() and denominator.isdecimal()
+        and any(char != '0' for char in numerator)
+        and any(char != '0' for char in denominator)
     )
 
 

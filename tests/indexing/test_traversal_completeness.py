@@ -48,6 +48,37 @@ def test_convention_file_limit_returns_an_incomplete_counted_receipt(tmp_path):
     assert any('file safety limit exceeded' in item.reason for item in excluded)
 
 
+def test_directory_enumeration_is_bounded_before_sorting(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from daecore import filesystem_walk
+
+    consumed = []
+
+    @contextmanager
+    def many_entries(_path):
+        def entries():
+            for number in range(10000):
+                consumed.append(number)
+                yield SimpleNamespace(name=f'file-{number}')
+        yield entries()
+
+    monkeypatch.setattr(filesystem_walk.os, 'scandir', many_entries)
+    result = walk_files(tmp_path, recursive=True, limits=TraversalLimits(files=2, directories=2))
+    assert not result.report.complete
+    assert result.report.error == 'TraversalEntryLimitExceeded'
+    assert len(consumed) == 5
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX non-UTF8 filename')
+def test_unencodable_source_name_is_an_explicit_incomplete_walk(tmp_path):
+    fd = os.open(os.fsencode(tmp_path) + b'/invalid-\xff.md', os.O_CREAT | os.O_WRONLY, 0o600)
+    os.close(fd)
+    result = walk_files(tmp_path, recursive=True)
+    assert not result.report.complete
+    assert result.report.error == 'TraversalNameEncodingError'
+
+
 def test_convention_directory_limit_is_not_reported_as_a_complete_empty_tree(tmp_path):
     nested = tmp_path / 'one' / 'two'
     nested.mkdir(parents=True)

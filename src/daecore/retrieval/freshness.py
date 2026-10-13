@@ -13,7 +13,6 @@ from pathlib import Path
 from daecore import term
 from daecore.config import Config
 from daecore.file_hash import sha256_file
-from daecore.parsers import expand_paths
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
 from daecore.storage.database import DB_ERRORS
@@ -147,14 +146,7 @@ def index_is_stale(config: Config) -> bool:
             )
         return True
     for source in config.sources:
-        for src in expand_paths(
-            source.path,
-            source.path_glob,
-            source.glob,
-            source.recursive,
-            config.repo_root,
-            exclude_globs=source.exclude_globs,
-        ):
+        for src in discovery.paths_for_source(config, source):
             try:
                 if src.is_file() and src.stat().st_mtime > index_epoch:
                     return True
@@ -179,14 +171,7 @@ def _walk_source_files(
     ``stat_ms`` so a sweep can tell enumeration cost from per-file stat cost.
     """
     for source in config.sources:
-        for src in expand_paths(
-            source.path,
-            source.path_glob,
-            source.glob,
-            source.recursive,
-            config.repo_root,
-            exclude_globs=source.exclude_globs,
-        ):
+        for src in discovery.paths_for_source(config, source):
             try:
                 if timings is None:
                     observed = src.stat()

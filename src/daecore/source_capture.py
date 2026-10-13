@@ -1,0 +1,64 @@
+"""One authorized byte stream for admission, parsing, copying, and provenance."""
+from __future__ import annotations
+
+import hashlib
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from daecore.file_read import FileChangedError, open_checked_regular
+from daecore.input_budget import JSON_MAX_INPUT_BYTES, CaptureBudget, InputBudgetExceeded, charge
+
+
+@dataclass(frozen=True)
+class SourceCapture:
+    sha256: str
+    size: int
+    head: bytes
+    data: bytes | None
+
+
+def capture_source(path, *, root, budget=None, destination=None, retain=False, observe=None,
+                   max_bytes=None) -> SourceCapture:
+    """Bound work before reading and never follow growth beyond the opened size.
+
+    A destination is an already exclusively created, caller-owned private file.
+    The observer receives bounded blocks from the same handle that is hashed.
+    """
+    with open_checked_regular(path, root=root) as fd:
+        info = os.fstat(fd)
+        if max_bytes is None and Path(path).suffix.lower() == '.json':
+            max_bytes = JSON_MAX_INPUT_BYTES
+        if max_bytes is not None and info.st_size > max_bytes:
+            raise InputBudgetExceeded(f'{path}: format input byte budget exhausted')
+        budget = budget or CaptureBudget(Path(destination.name).parent if destination is not None else None)
+        budget.reserve(info.st_size, path, copied=destination is not None)
+        if retain:
+            charge(allocation=info.st_size * 12)
+        digest = hashlib.sha256()
+        head = bytearray()
+        kept = bytearray() if retain else None
+        position = 0
+        while position < info.st_size:
+            budget.check(path)
+            block = os.read(fd, min(64 * 1024, info.st_size - position))
+            if not block:
+                raise FileChangedError(f'{path}: source changed during capture')
+            digest.update(block)
+            if len(head) < 32768:
+                head.extend(block[:32768 - len(head)])
+            if kept is not None:
+                kept.extend(block)
+            if destination is not None:
+                destination.write(block)
+            if observe is not None:
+                observe(block, position, info.st_size)
+            position += len(block)
+        if destination is not None:
+            destination.flush()
+        result = SourceCapture(digest.hexdigest(), info.st_size, bytes(head),
+                               bytes(kept) if kept is not None else None)
+    return result
+
+
+__all__ = ['SourceCapture', 'capture_source']

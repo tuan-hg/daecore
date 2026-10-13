@@ -583,7 +583,7 @@ def _prepare_workspaces(
             if workspace_source_preimages is not None
             else None
         )
-        discovery.validate_source_preimages(expected_preimages)
+        discovery.validate_source_preimages(expected_preimages, root=pcfg.repo_root)
         prepared.append(PreparedWorkspace(
             entry=entry,
             config=pcfg,
@@ -782,8 +782,10 @@ def _verify_before_commit(
     from daecore.retrieval.build.identity import BuildIdentityError
 
     if workspace_source_preimages is not None:
-        for preimages in workspace_source_preimages.values():
-            discovery.validate_source_preimages(preimages)
+        for workspace_id, preimages in workspace_source_preimages.items():
+            if workspace_id not in resolved_workspace_configs:
+                raise BuildIdentityError('approved source workspace is absent from the resolved build')
+            discovery.validate_source_preimages(preimages, root=resolved_workspace_configs[workspace_id].repo_root)
     drift_notes: list[str] = []
     for entry in registry.enabled_workspaces():
         pcfg = resolved_workspace_configs.get(entry.workspace_id)

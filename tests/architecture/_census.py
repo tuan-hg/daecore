@@ -711,6 +711,7 @@ ROOT_LEAVES = frozenset({
     '_durable_file', '_error_mode', '_exclusive_lock', '_version',
     'chunk_identity', 'classifier_facets', 'cpu_capacity', 'daemon_lock', 'document_formats',
     'documents', 'envconf', 'evidence_identity', 'exit_codes', 'file_hash', 'file_read', 'filesystem_walk',
+    'input_budget', 'source_capture',
     'health_readiness', 'held_lock', 'ignore_policy', 'json_records', 'lifecycle_gate', 'model_ids',
     'path_lock', 'paths', 'private_files', 'read_posture', 'relay_support', 'schema_versions', 'source_identity', 'sqlite_identity',
     'term', 'time_utils', 'tree_copy',

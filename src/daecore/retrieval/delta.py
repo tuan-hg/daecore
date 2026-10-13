@@ -8,9 +8,7 @@ import time
 from pathlib import Path
 
 from daecore.config import Config
-from daecore.file_hash import sha256_file
 from daecore.inference import profile as execution_profile
-from daecore.parsers import expand_paths
 from daecore.retrieval import embedders, freshness, workspace_resolution
 from daecore.retrieval.build import discovery, facets
 from daecore.retrieval.build import ingest as build_ingest
@@ -103,14 +101,7 @@ def matching_source(
     """
     abs_path = abs_path.resolve()
     for source in config.sources:
-        for resolved in expand_paths(
-            source.path,
-            source.path_glob,
-            source.glob,
-            source.recursive,
-            config.repo_root,
-            exclude_globs=source.exclude_globs,
-        ):
+        for resolved in discovery.paths_for_source(config, source):
             try:
                 if resolved.resolve() == abs_path:
                     return source, build_source.normalize_source_path(abs_path, config.repo_root)
@@ -198,7 +189,10 @@ def delta_update_for_file(
                 config, source_path_str,
             )
         if admission_allows_projection:
-            match = matching_source(config, abs_path)
+            try:
+                match = matching_source(config, abs_path)
+            except discovery.DiscoveryInputsChangedError as exc:
+                raise ingestion_reports.IngestionReportIntegrityError(str(exc)) from exc
             if match is None:
                 return {
                     'action': 'no_match',
@@ -877,7 +871,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     if match is None:
         return None
     source, source_path = match
-    digest = _file_sha256_for_delta(abs_path)
+    digest = _file_sha256_for_delta(abs_path, root=config.repo_root)
     if digest is None:
         return None
     from daecore.storage.index.pointer import resolve_index_path
@@ -993,10 +987,12 @@ def delta_update_discovered_file(
     return result, updated
 
 
-def _file_sha256_for_delta(path: Path) -> str | None:
+def _file_sha256_for_delta(path: Path, *, root: Path | None = None) -> str | None:
     """Raw-bytes digest for the delta sandwich, or ``None`` when unreadable."""
 
     try:
-        return sha256_file(path)
+        from daecore.source_capture import capture_source
+
+        return capture_source(path, root=root).sha256
     except OSError:
         return None

@@ -227,6 +227,24 @@ def test_giant_quoted_csv_cell_repeats_row_and_column_identity(tmp_path):
     assert all(chunk["section_path"].startswith("row_1") for chunk in outcome.chunks)
 
 
+def test_csv_quoted_commas_escaped_quotes_and_multiline_text_keep_their_values(tmp_path):
+    import csv
+    import io
+
+    value = ('commas,' * 200) + '"quoted"\nsecond line'
+    content = io.StringIO(newline='')
+    writer = csv.writer(content)
+    writer.writerow(['id', 'detail'])
+    writer.writerow(['A-17', value])
+    outcome = _outcome(_write(tmp_path / 'quoted.csv', content.getvalue()))
+
+    assert outcome.disposition == 'parsed'
+    assert outcome.records_seen == outcome.records_emitted == 1
+    assert len(outcome.chunks) == 1
+    assert 'id: A-17' in outcome.chunks[0]['content']
+    assert f'detail: {value}' in outcome.chunks[0]['content']
+
+
 def test_large_csv_peak_memory_excludes_full_row_materialization(tmp_path):
     path = tmp_path / "large.csv"
     with path.open("w", encoding="utf-8", newline="") as handle:
@@ -314,7 +332,8 @@ def test_long_json_scalar_repeats_exact_pointer_in_every_continuation(tmp_path):
     assert "TAIL-SENTINEL" in rendered
 
 
-def test_oversized_json_is_hashable_but_rejected_before_decode(tmp_path):
+def test_oversized_json_is_refused_before_capture_or_decode(tmp_path):
+    from daecore.input_budget import InputBudgetExceeded
     max_bytes = 16 * 1024 * 1024
     path = tmp_path / "oversized.json"
     with path.open("w", encoding="utf-8", newline="") as handle:
@@ -327,12 +346,11 @@ def test_oversized_json_is_hashable_but_rejected_before_decode(tmp_path):
             remaining -= len(piece)
         handle.write('"}')
 
-    outcome, peak = _peak_bytes(lambda: _outcome(path))
+    def refused():
+        with pytest.raises(InputBudgetExceeded, match='format input byte budget'):
+            _outcome(path)
 
-    assert outcome.chunks == []
-    assert outcome.disposition == "unsupported"
-    assert outcome.reason == "json_input_too_large"
-    assert outcome.input_content_hash == hashlib.sha256(path.read_bytes()).hexdigest()
+    _, peak = _peak_bytes(refused)
     assert peak < 4 * 1024 * 1024
 
 

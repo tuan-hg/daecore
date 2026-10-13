@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import builtins
-from pathlib import Path
 
 import pytest
 
@@ -95,16 +94,18 @@ def test_fallback_requires_the_head_but_tolerates_a_missing_interior(tmp_path, m
 
 
 def test_snapshot_io_failure_cannot_reuse_partial_samples(tmp_path, monkeypatch, sampled):
+    from daecore import source_capture
+
     path = tmp_path / 'record.md'
     path.write_text('An operational decision worth retaining.\n' * 200, encoding='utf-8')
-    original = Path.open
+    original = source_capture.open_checked_regular
 
-    def faulting_open(file, mode='r', *args, **kwargs):
-        if file == path and mode == 'rb':
+    def faulting_open(file, **kwargs):
+        if file == path:
             raise OSError('snapshot unavailable')
-        return original(file, mode, *args, **kwargs)
+        return original(file, **kwargs)
 
-    monkeypatch.setattr(Path, 'open', faulting_open)
+    monkeypatch.setattr(source_capture, 'open_checked_regular', faulting_open)
     samples, report = sampled(path, snapshot=True)
     assert samples == []
     assert report.discovery_inventory.complete is False

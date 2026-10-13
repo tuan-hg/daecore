@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from daecore.config import Config
-from daecore.parsers import expand_paths
+from daecore.retrieval.build.discovery import paths_for_source
 
 
 def logical_windows(chunks: list[dict], *, max_groups: int):
@@ -27,16 +27,7 @@ def _planned_paths(config, source):
     snapshot_store = getattr(config, "discovery_content_snapshot_store", None)
     if snapshot_store is not None:
         return snapshot_store.planned_source_paths(config.repo_root, source.name)
-    return tuple(
-        expand_paths(
-            source.path,
-            source.path_glob,
-            source.glob,
-            source.recursive,
-            config.repo_root,
-            exclude_globs=source.exclude_globs,
-        )
-    )
+    return tuple(paths_for_source(config, source))
 
 
 def plan_workspace_source_files(config):
@@ -76,7 +67,7 @@ def iter_workspace_chunk_windows(
     source_overrides = (
         snapshot_store.source_mapping(config.repo_root)
         if snapshot_store is not None
-        else {}
+        else None
     )
     plan = source_plan or plan_workspace_source_files(config)
     with source_text_overrides(source_overrides):
@@ -216,7 +207,9 @@ def _part_order_key(section_path: str | None) -> int:
     (no suffix) sorts to 0 — it is its own group anyway.
     """
     sp = section_path or ''
-    m = re.search(r'part (\d+)/\d+', sp)
+    # Generated partitions fit the parser's bounded object count. Authored
+    # labels are untrusted and must not trigger arbitrary-size integer parsing.
+    m = re.search(r'(?:^|\()part ([0-9]{1,6})/[0-9]{1,6}\)?$', sp)
     return int(m.group(1)) if m else 0
 
 

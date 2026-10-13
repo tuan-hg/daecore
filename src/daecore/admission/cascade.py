@@ -320,24 +320,6 @@ def _read_sample(path: Path, n_bytes: int, *, offset: int = 0) -> str | None:
     return raw.decode('utf-8', errors='replace')
 
 
-def _snapshot_candidate(candidate: Candidate, destination: Path | None) -> Candidate:
-    """Capture samples, a full hash, and parser bytes from one stream."""
-    max_chars = ADMISSION_SAMPLE_MAX_CHARS
-    with candidate.path.open('rb') as stream:
-        snapshot = destination.open('xb') if destination is not None else None
-        try:
-            captured_candidate = _snapshot_candidate_stream(
-                candidate,
-                stream,
-                snapshot,
-                max_chars=max_chars,
-            )
-        finally:
-            if snapshot is not None:
-                snapshot.close()
-    return captured_candidate
-
-
 def _admission_windows(size: int, max_chars: int) -> dict[str, tuple[int, int]]:
     """Byte offsets and read lengths; decoding still uses a character envelope."""
     if size <= max_chars:
@@ -358,45 +340,32 @@ def _assemble_admission_sample(parts: Iterable[str | None], max_chars: int) -> s
     return '\n[...]\n'.join([head, *(sample for sample in samples if sample)])[:max_chars]
 
 
-def _snapshot_candidate_stream(
-    candidate: Candidate,
-    stream,
-    snapshot,
-    *,
-    max_chars: int,
-) -> Candidate:
-    """Read one already-open candidate stream exactly once."""
-    before = os.fstat(stream.fileno())
-    size = before.st_size
-    ranges: dict[str, tuple[int, int]] = {
-        'sniff': (0, min(size, SNIFF_SAMPLE_BYTES)),
-    }
-    windows = _admission_windows(size, max_chars)
-    ranges.update({name: (offset, min(size, offset + length))
-                   for name, (offset, length) in windows.items()})
-    captured = {name: bytearray() for name in ranges}
-    digest = hashlib.sha256()
-    position = 0
-    while block := stream.read(1024 * 1024):
-        digest.update(block)
-        if snapshot is not None:
-            snapshot.write(block)
+def _snapshot_candidate(candidate: Candidate, destination: Path | None, root: Path, budget) -> Candidate:
+    """Take samples and the parser copy from the one authorized capture."""
+    from contextlib import nullcontext
+
+    from daecore.source_capture import capture_source
+
+    max_chars = ADMISSION_SAMPLE_MAX_CHARS
+    captured = {}
+
+    def observe(block, position, size):
+        windows = _admission_windows(size, max_chars)
+        ranges = {'sniff': (0, min(size, SNIFF_SAMPLE_BYTES)),
+                  **{name: (offset, min(size, offset + length))
+                     for name, (offset, length) in windows.items()}}
         block_end = position + len(block)
         for name, (start, end) in ranges.items():
             overlap_start = max(start, position)
             overlap_end = min(end, block_end)
             if overlap_start < overlap_end:
-                captured[name].extend(
+                captured.setdefault(name, bytearray()).extend(
                     block[overlap_start - position:overlap_end - position]
                 )
-        position = block_end
-    after = os.fstat(stream.fileno())
-    if (
-        position != size
-        or after.st_size != before.st_size
-        or after.st_mtime_ns != before.st_mtime_ns
-    ):
-        raise OSError('candidate changed while admission snapshot was being captured')
+
+    with destination.open('xb') if destination is not None else nullcontext() as output:
+        capture = capture_source(candidate.path, root=root, budget=budget, destination=output, observe=observe)
+    windows = _admission_windows(capture.size, max_chars)
 
     def _decode(name: str) -> str:
         return bytes(captured.get(name, b'')).decode('utf-8', errors='replace')
@@ -405,8 +374,8 @@ def _snapshot_candidate_stream(
     admission_sample = _assemble_admission_sample((_decode(name) for name in windows), max_chars)
     return replace(
         candidate,
-        size_bytes=size,
-        snapshot_sha256=digest.hexdigest(),
+        size_bytes=capture.size,
+        snapshot_sha256=capture.sha256,
         snapshot_sniff_sample=sniff_sample,
         snapshot_admission_sample=admission_sample,
     )
@@ -421,9 +390,9 @@ def _snapshot_worker_count(candidate_count: int) -> int:
 
 
 def _capture_snapshot_job(job):
-    candidate, destination = job
+    candidate, destination, root, budget = job
     try:
-        return candidate, destination, _snapshot_candidate(candidate, destination), None
+        return candidate, destination, _snapshot_candidate(candidate, destination, root, budget), None
     except OSError as exc:
         return candidate, destination, None, exc
 
@@ -431,6 +400,8 @@ def _capture_snapshot_job(job):
 def _snapshot_job_windows(
     candidates: Sequence[Candidate],
     content_store: DiscoveryContentSnapshotStore | None,
+    root: Path,
+    budget,
 ):
     iterator = iter(candidates)
     while batch := tuple(islice(iterator, _SNAPSHOT_TASK_WINDOW)):
@@ -442,6 +413,8 @@ def _snapshot_job_windows(
                     if content_store is not None
                     else None
                 ),
+                root,
+                budget,
             )
             for candidate in batch
         )
@@ -476,7 +449,10 @@ def _snapshot_admission_inputs(
     )
     complete = True
     error: str | None = None
-    job_windows = _snapshot_job_windows(candidates, content_store)
+    from daecore.input_budget import CaptureBudget
+
+    budget = content_store.capture_budget if content_store is not None else CaptureBudget()
+    job_windows = _snapshot_job_windows(candidates, content_store, root, budget)
     workers = _snapshot_worker_count(len(candidates))
     executor: ThreadPoolExecutor | None = None
     if workers == 1:
@@ -522,6 +498,12 @@ def _snapshot_admission_inputs(
                     rel_path=snapshot.rel_path,
                     sha256=snapshot.snapshot_sha256,
                 ))
+    except BaseException:
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
+        if content_store is not None:
+            content_store.close()
+        raise
     finally:
         if executor is not None:
             executor.shutdown(wait=True)
@@ -1447,19 +1429,11 @@ def build_config_data(report: AdmissionReport) -> dict:
 
     One `[[sources]]` per admitted (directory, extension) pair: `path=<dir>`,
     `glob='*.<ext>'` (non-recursive; the auto parser shape-detects per file),
-    plus `exclude_globs` that pin the resolved set to exactly the admitted
-    files. The set identity that makes this exact:
-
-        glob('*.<ext>', dir) == admitted ∪ rejected ∪ walker_excluded   (for that dir+ext)
-
-    -- the walker saw every file of that extension in `dir`; each became either
-    a candidate (admit/reject in the cascade) or a FILE-LEVEL walker exclusion
-    (empty file, oversize CHANGELOG.md). `expand_paths` does NOT honor the
-    walker's skip-dirs, so the source's own glob would re-discover the rejected
-    AND the file-level-excluded files. Excluding BOTH closes the leak that would
-    otherwise silently re-admit, e.g., a >100 KB CHANGELOG.md the walker
-    deliberately dropped. (Directory-level skip-dirs live in pruned subtrees a
-    NON-recursive glob never reaches, so they need no exclude.)
+    plus `exclude_globs` describing known rejected and walker-excluded files.
+    These patterns describe a source group; they cannot prove membership when
+    a sibling arrives after admission or an alias crosses a pruned directory.
+    Discovery consumers therefore intersect expansion with the exact admitted
+    paths from the generation's receipt (`build.discovery.paths_for_source`).
 
     A `.md` group keeps the clean `decisions`/`rules`/`design` source name (so
     the indexer's source-name facet tier fires). Other groups use a

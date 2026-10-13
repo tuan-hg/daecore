@@ -14,6 +14,72 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+@pytest.mark.parametrize('alias_kind', ['file', 'directory'])
+def test_automatic_discovery_checks_the_resolved_alias_destination(tmp_path, alias_kind):
+    from daecore.admission.discovery import consider_discovery_file
+
+    root = tmp_path / 'workspace'
+    secret = root / 'eval/private/secret.md'
+    _write(secret, '# Private evaluation material\n\nMust stay outside automatic discovery.')
+    _write(root / 'eval/private/sibling.md', '# A sibling that was never admitted.')
+    public = root / 'docs/public.md'
+    _write(public, '# Public documentation\n\nThis remains eligible.')
+    if alias_kind == 'directory':
+        from tests.core.test_rooted_file_read import _alias
+
+        directory = root / 'docs/alias'
+        _alias(directory, secret.parent)
+        alias = directory / secret.name
+    else:
+        alias = root / 'docs/alias.md'
+        try:
+            alias.symlink_to(secret)
+            (root / 'docs/public-alias.md').symlink_to(public)
+        except OSError as exc:
+            pytest.skip(f'file symlink unavailable: {exc}')
+    candidates, excluded, report = discover_candidates_with_report(root)
+    assert report.complete
+    assert candidates and {item.rel_path for item in candidates} == {'docs/public.md'}
+    assert all('private' not in item.rel_path for item in candidates)
+    assert any('protected evaluation subtree' in item.reason for item in excluded)
+    candidate, exclusion = consider_discovery_file(root, alias)
+    assert candidate is None and 'protected evaluation subtree' in exclusion.reason
+
+
+def test_discovered_source_glob_cannot_admit_an_unreviewed_sibling(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from daecore.admission.cascade import AdmissionReport, FileVerdict
+    from daecore.admission.discovery import DiscoveryContentSnapshotStore
+    from daecore.config import Config
+    from daecore.retrieval.build.discovery import collect_source_files, freeze_build_source_plan
+    from daecore.retrieval.build.source import plan_workspace_source_files
+    from daecore.retrieval.workspace_resolution import sources_from_admission_report
+
+    approved = tmp_path / 'docs/approved.md'
+    _write(approved, '# Approved\n\nKnown documentation.')
+    report = AdmissionReport(root=tmp_path, admitted=(FileVerdict('docs/approved.md', 'admit', 'stage1', 'test'),),
+                             rejected=(), unsure=())
+    config = Config(repo_root=tmp_path, config_path=tmp_path / 'config.toml', index_path=tmp_path / 'index.db',
+                    embedder_model='test', reranker_model='test',
+                    sources=sources_from_admission_report(tmp_path, report), admission_report=report)
+    _write(tmp_path / 'docs/unreviewed.md', '# Unreviewed\n\nArrived after admission.')
+    assert collect_source_files(config) == [approved]
+    assert [path for _source, paths in plan_workspace_source_files(config) for path in paths] == [approved]
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    store = DiscoveryContentSnapshotStore()
+    try:
+        frozen = freeze_build_source_plan(replace(config, discovery_content_snapshot_store=store))
+        assert [row.rel_path for row in store.source_inventory] == ['docs/approved.md']
+        assert [path for _source, paths in plan_workspace_source_files(frozen) for path in paths] == [approved]
+    finally:
+        store.close()
+    # An explicit declaration remains the operator's authority for its glob.
+    declared = replace(config, sources=tuple(replace(source, origin='declared', origin_subtype=None)
+                                             for source in config.sources), admission_report=None)
+    assert set(collect_source_files(declared)) == {approved, tmp_path / 'docs/unreviewed.md'}
+
+
 @pytest.mark.parametrize("root_name", ["eval", "evals", "evaluation", "benchmarks"])
 def test_evaluation_root_aliases_apply_the_same_privacy_policy(tmp_path, root_name):
     root = tmp_path / root_name

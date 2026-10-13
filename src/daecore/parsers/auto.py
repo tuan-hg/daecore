@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -26,6 +25,8 @@ from daecore.document_formats import (
     PLAINTEXT_DOCUMENT_SUFFIXES,
 )
 from daecore.documents.publication import document_is_sealed
+from daecore.file_read import lexical_path
+from daecore.input_budget import bounded_parse, charge
 from daecore.parsers import (
     ChunkDict,
     ExtractionOutcome,
@@ -37,6 +38,7 @@ from daecore.parsers import (
     resolve_source_path,
     source_text_overrides,
 )
+from daecore.source_capture import capture_source
 
 # Text documents are read whole by their extractors, so the one read that hashes
 # them is kept and becomes the document text an index stores. Record files
@@ -139,41 +141,24 @@ class _InputInspection:
     data: bytes | None = None
 
 
-def _inspect_input(filepath: Path, *, retain: bool, copy_to=None) -> _InputInspection:
+def _inspect_input(filepath: Path, *, retain: bool, copy_to=None, root=None) -> _InputInspection:
     """Hash an input, retaining its detector head and, for a text document, its bytes.
 
     A record file is hashed with bounded memory. A text document's extractor
     reads the whole file anyway, so its bytes are kept for that one read.
     """
-    digest = hashlib.sha256()
-    head = bytearray()
-    kept = bytearray() if retain else None
-    byte_count = 0
-    with resolve_source_path(filepath).open('rb') as handle:
-        before = os.fstat(handle.fileno()) if copy_to is not None else None
-        while block := handle.read(64 * 1024):
-            digest.update(block)
-            byte_count += len(block)
-            if copy_to is not None:
-                copy_to.write(block)
-            if kept is not None:
-                kept.extend(block)
-            if len(head) < _HEAD_BYTES:
-                head.extend(block[:_HEAD_BYTES - len(head)])
-        if before is not None:
-            after = os.fstat(handle.fileno())
-            if byte_count != before.st_size or (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
-                raise OSError('source changed while parser input was captured')
+    capture = capture_source(resolve_source_path(filepath), root=root, retain=retain, destination=copy_to,
+                             max_bytes=builtin.JSON_MAX_INPUT_BYTES if filepath.suffix.lower() == '.json' else None)
     return _InputInspection(
-        head=bytes(head).decode('utf-8', errors='replace'),
-        sha256=digest.hexdigest(),
-        byte_count=byte_count,
-        data=bytes(kept) if kept is not None else None,
+        head=capture.head.decode('utf-8', errors='replace'),
+        sha256=capture.sha256,
+        byte_count=capture.size,
+        data=capture.data,
     )
 
 
 @contextmanager
-def _input_snapshot(filepath: Path):
+def _input_snapshot(filepath: Path, repo_root: Path):
     """One hashed input for detection and extraction, with bounded copy memory.
 
     Text bytes are already retained for their whole-file extractors. Record
@@ -182,16 +167,17 @@ def _input_snapshot(filepath: Path):
     or failed immediate cleanup.
     """
     retain = Path(filepath).suffix.lower() in TEXT_DOCUMENT_SUFFIXES
-    logical = Path(filepath).resolve()
+    logical = lexical_path(filepath)
     if retain or resolve_source_path(filepath) != logical:
-        yield _inspect_input(filepath, retain=retain)
+        yield _inspect_input(filepath, retain=retain,
+                             root=repo_root if resolve_source_path(filepath) == logical else None)
         return
     from daecore.paths import home
     from daecore.work import WorkArea
 
     with WorkArea(home()).allocate('parser-input', reason='parser input copy is no longer in use') as work:
         with work.payload.open('xb') as target:
-            inspection = _inspect_input(filepath, retain=False, copy_to=target)
+            inspection = _inspect_input(filepath, retain=False, copy_to=target, root=repo_root)
         with source_text_overrides({logical: work.payload}):
             yield inspection
 
@@ -393,6 +379,7 @@ def _extract_for_verdict(
 
 
 @register_outcome('auto')
+@bounded_parse
 def parse_auto_outcome(
     filepath: Path,
     source_name: str,
@@ -405,8 +392,11 @@ def parse_auto_outcome(
     file has a stable identity without requiring whole-file materialization.
     """
     try:
-        with _input_snapshot(filepath) as inspection:
+        with _input_snapshot(filepath, repo_root) as inspection:
             return _parse_inspected(filepath, source_name, options, repo_root, inspection)
+    except UnicodeError:
+        return ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'malformed',
+                            'invalid_unicode', None, None, malformed_records=1)
     except OSError:
         verdict = ShapeVerdict(
             'unknown',
@@ -420,6 +410,7 @@ def parse_auto_outcome(
         )
 
 
+@bounded_parse
 def parse_auto_capture(
     filepath: Path,
     data: bytes,
@@ -434,6 +425,7 @@ def parse_auto_capture(
     """
     if Path(filepath).suffix.lower() not in TEXT_DOCUMENT_SUFFIXES:
         raise ValueError(f'{filepath} is not a text document; parse it from its file')
+    charge(allocation=len(data) * 12)
     inspection = _InputInspection(
         head=data[:_HEAD_BYTES].decode('utf-8', errors='replace'),
         sha256=hashlib.sha256(data).hexdigest(),

@@ -155,7 +155,7 @@ def build_workspace_index(
     build_started_micro = time.time()
     with gens.generation_lease(src_path):
         try:
-            discovery.validate_source_preimages(expected_source_preimages)
+            discovery.validate_source_preimages(expected_source_preimages, root=pcfg.repo_root)
             ingestion_entries = []
             parse_outcomes: dict[tuple[str, str], object] = {}
 
@@ -204,7 +204,7 @@ def build_workspace_index(
                 started_epoch=build_started_epoch,
                 started_micro=build_started_micro,
             )
-            discovery.validate_source_preimages(expected_source_preimages)
+            discovery.validate_source_preimages(expected_source_preimages, root=pcfg.repo_root)
             freshness._report_publication_drift(freshness.publication_drift_notes(
                 pcfg,
                 inventory=discovery._workspace_discovery_eligible(pcfg),

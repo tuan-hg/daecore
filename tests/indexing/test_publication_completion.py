@@ -301,6 +301,7 @@ def test_post_flip_deltas_are_pinned_to_the_served_generation(tmp_path, monkeypa
         return {
             "action": "modified", "source_path": "docs/a.md",
             "inserted": 1, "deleted": 0, "unchanged": 0, "chunk_count": 1,
+            "parse_outcome": {"input_content_hash": hashlib.sha256(body).hexdigest()},
         }
 
     monkeypatch.setattr(delta, "delta_update_for_file", _recording_delta)
@@ -328,11 +329,10 @@ def test_post_flip_deltas_are_pinned_to_the_served_generation(tmp_path, monkeypa
     assert application.content_sha256 == item.content_sha256
 
 
-def test_publication_delta_decodes_an_authorized_absolute_source(
+def test_publication_delta_refuses_a_legacy_external_source_identity(
     tmp_path, monkeypatch,
 ):
-    """The outside-repository escape hatch remains reconcilable at publication."""
-    import hashlib
+    """A persisted legacy name cannot grant authority outside the workspace."""
     from types import SimpleNamespace
 
     repo = tmp_path / "repo"
@@ -362,14 +362,11 @@ def test_publication_delta_decodes_an_authorized_absolute_source(
     )
 
     pcfg = load_config(repo_root=repo)
-    application = build_publication._apply_inventory_delta(
-        pcfg,
-        item,
-        index_path=tmp_path / "index.db.gen-0002",
-    )
-
-    assert received == [(external, False)]
-    assert application.content_sha256 == hashlib.sha256(body).hexdigest()
+    with pytest.raises(ValueError, match='outside the authorized workspace'):
+        build_publication._apply_inventory_delta(
+            pcfg, item, index_path=tmp_path / "index.db.gen-0002",
+        )
+    assert received == []
 
 
 # ---------------------------------------------------------------------------

@@ -525,15 +525,17 @@ def test_stage3_none_sample_admits_and_flags_without_embedding(tmp_path, monkeyp
     _inject_stub_prototypes(monkeypatch)
     _write(tmp_path, "RACY.md", _unsure_note("RACY_SAMPLE"))
 
-    real_open = Path.open
+    from daecore import source_capture
 
-    def racy_open(self, mode="r", *args, **kwargs):
+    real_open = source_capture.open_checked_regular
+
+    def racy_open(self, **kwargs):
         # The snapshot's binary read of this one candidate loses a race.
-        if self.name == "RACY.md" and mode == "rb":
+        if self.name == "RACY.md":
             raise OSError('simulated read race')
-        return real_open(self, mode, *args, **kwargs)
+        return real_open(self, **kwargs)
 
-    monkeypatch.setattr(Path, "open", racy_open)
+    monkeypatch.setattr(source_capture, 'open_checked_regular', racy_open)
 
     embedder = _MarkerEmbedder(
         {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "RACY_SAMPLE": _JUNK}, default=_JUNK,

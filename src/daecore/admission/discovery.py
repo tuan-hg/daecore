@@ -20,6 +20,7 @@ from daecore.document_formats import (
     EVALUATION_REPORT_SUFFIXES,
 )
 from daecore.file_hash import sha256_file
+from daecore.file_read import lexical_path
 from daecore.filesystem_walk import (
     INTRINSIC_SKIP_DIRS,
     TraversalLimits,
@@ -30,6 +31,8 @@ from daecore.filesystem_walk import (
     usable_path,
     walk_files,
 )
+from daecore.input_budget import CaptureBudget
+from daecore.source_capture import capture_source
 
 # Intrinsic safety boundaries (`filesystem_walk.INTRINSIC_SKIP_DIRS`, imported
 # above): never walked, never configurable, and a `!` negation in ignore
@@ -257,6 +260,7 @@ class DiscoveryContentSnapshotStore:
             context.__exit__(None, None, None)
             raise
         self._root = work.payload
+        self.capture_budget = CaptureBudget(self._root)
         self._paths: dict[str, Path] = {}
         self._hashes: dict[str, str] = {}
         self._original_paths: dict[str, Path] = {}
@@ -270,6 +274,7 @@ class DiscoveryContentSnapshotStore:
         store = cls.__new__(cls)
         store._cleanup = None  # The frozen install plan owns these copies.
         store._root = Path(root)
+        store.capture_budget = CaptureBudget(store._root)
         store._paths = {
             str(item['key']): store._root / str(item['snapshot'])
             for item in manifest['files']
@@ -304,13 +309,13 @@ class DiscoveryContentSnapshotStore:
 
     @staticmethod
     def source_key(repo_root: Path, source_path: Path) -> str:
-        """Return a stable key for an in-repo or explicitly external path."""
-        root = resolved_logical_path(repo_root)
-        absolute = resolved_logical_path(source_path)
+        """Return a stable name within the approved root, without resolving it again."""
+        root = lexical_path(repo_root)
+        absolute = lexical_path(source_path)
         try:
             return absolute.relative_to(root).as_posix()
         except ValueError:
-            return f'@absolute:{absolute.as_posix()}'
+            raise OSError('source is outside its authorized root') from None
 
     def destination_for(self, rel_path: str) -> Path:
         """Return the private destination for one candidate snapshot."""
@@ -335,38 +340,23 @@ class DiscoveryContentSnapshotStore:
         self._paths[normalized] = snapshot_path
         self._hashes[normalized] = sha256
         if original_path is not None:
-            self._original_paths[normalized] = usable_path(
-                resolved_logical_path(original_path)
-            )
+            self._original_paths[normalized] = lexical_path(original_path)
 
     def _capture_source(self, repo_root: Path, source_path: Path) -> str:
         """Add one declared source that the convention walker did not copy."""
-        absolute = usable_path(resolved_logical_path(source_path))
+        absolute = lexical_path(source_path)
         rel_path = self.source_key(repo_root, absolute)
         self._original_paths[rel_path] = absolute
         if rel_path in self._paths:
             return rel_path
         destination = self.destination_for(rel_path)
-        digest = hashlib.sha256()
         try:
-            with absolute.open('rb') as source, destination.open('xb') as target:
-                before = os.fstat(source.fileno())
-                position = 0
-                while block := source.read(1024 * 1024):
-                    digest.update(block)
-                    target.write(block)
-                    position += len(block)
-                after = os.fstat(source.fileno())
-            if (
-                position != before.st_size
-                or after.st_size != before.st_size
-                or after.st_mtime_ns != before.st_mtime_ns
-            ):
-                raise OSError('source changed while build snapshot was being captured')
+            with destination.open('xb') as target:
+                capture = capture_source(absolute, root=repo_root, budget=self.capture_budget, destination=target)
         except BaseException:
             destination.unlink(missing_ok=True)
             raise
-        self.register(rel_path, destination, digest.hexdigest())
+        self.register(rel_path, destination, capture.sha256)
         return rel_path
 
     def freeze_source_plan(
@@ -381,13 +371,17 @@ class DiscoveryContentSnapshotStore:
             return
         plan: dict[str, tuple[str, ...]] = {}
         all_paths: set[str] = set()
-        for source_name, paths in paths_by_source.items():
-            rel_paths = tuple(
-                self._capture_source(repo_root, path)
-                for path in paths
-            )
-            plan[source_name] = rel_paths
-            all_paths.update(rel_paths)
+        try:
+            for source_name, paths in paths_by_source.items():
+                rel_paths = tuple(
+                    self._capture_source(repo_root, path)
+                    for path in paths
+                )
+                plan[source_name] = rel_paths
+                all_paths.update(rel_paths)
+        except BaseException:
+            self.close()
+            raise
         self._source_plan = plan
         self._source_inventory = tuple(
             CandidateFingerprint(rel_path=rel_path, sha256=self._hashes[rel_path])
@@ -423,7 +417,7 @@ class DiscoveryContentSnapshotStore:
             raise RuntimeError('discovery content snapshot store is closed')
         if self._source_plan is None:
             raise RuntimeError('discovery source plan is unavailable')
-        root = resolved_logical_path(repo_root)
+        root = lexical_path(repo_root)
         return tuple(
             self._original_paths.get(rel_path, usable_path(root / rel_path))
             for rel_path in self._source_plan[source_name]
@@ -433,11 +427,11 @@ class DiscoveryContentSnapshotStore:
         """Map original absolute paths to their immutable snapshot copies."""
         if self._closed:
             return {}
-        root = resolved_logical_path(repo_root)
+        root = lexical_path(repo_root)
         return {
             self._original_paths.get(
                 rel_path,
-                usable_path(resolved_logical_path(root / rel_path)),
+                lexical_path(root / rel_path),
             ): snapshot_path
             for rel_path, snapshot_path in self._paths.items()
         }
@@ -484,12 +478,12 @@ class DiscoveryContentSnapshotStore:
         """Return the frozen copy for a source path, when the walker saw it."""
         if self._closed:
             return None
-        root = resolved_logical_path(repo_root)
+        root = lexical_path(repo_root)
         candidate = Path(source_path)
         absolute = (
-            usable_path(resolved_logical_path(candidate))
+            lexical_path(candidate)
             if candidate.is_absolute()
-            else usable_path(resolved_logical_path(root / candidate))
+            else lexical_path(root / candidate)
         )
         rel_path = self.source_key(root, absolute)
         return self._paths.get(rel_path)
@@ -520,13 +514,13 @@ def fingerprint_discovery_candidates(
     holds no policy files of its own. An unreadable candidate makes the
     snapshot incomplete rather than silently omitting an input.
     """
-    del repo_root
+    budget = CaptureBudget()
     fingerprints: list[CandidateFingerprint] = []
     try:
         for candidate in candidates:
             fingerprints.append(CandidateFingerprint(
                 rel_path=str(candidate.rel_path).replace('\\', '/'),
-                sha256=sha256_file(candidate.path),
+                sha256=capture_source(candidate.path, root=repo_root, budget=budget).sha256,
             ))
     except OSError as exc:
         return DiscoveryInventory(
@@ -654,7 +648,7 @@ def consider_discovery_file(
         if evaluation_parts is not None
         else INDEXABLE_SUFFIXES
     )
-    suffix = candidate_path.suffix.lower()
+    suffix = PurePosixPath(rel_path).suffix.lower()
     if suffix not in eligible_suffixes:
         scope = "evaluation report" if evaluation_parts is not None else "discovery"
         return None, ExcludedPath(
@@ -687,6 +681,7 @@ def discover_candidates_with_report(
     )
 
     repo_root = resolved_logical_path(repo_root)
+    extra_skip_dirs = tuple(extra_skip_dirs)
     root_is_evaluation = repo_root.name.casefold() in EVALUATION_ROOT_NAMES
     rules = (
         list(ignore_rules)
@@ -719,25 +714,15 @@ def discover_candidates_with_report(
         for issue in traversal.report.issues
     ]
     for item in traversal.files:
-        suffix = item.path.suffix.lower()
-        evaluation_parts = _evaluation_path_parts(
-            item.rel_path,
-            root_is_evaluation=root_is_evaluation,
-        )
-        eligible_suffixes = (
-            EVALUATION_REPORT_SUFFIXES
-            if evaluation_parts is not None
-            else INDEXABLE_SUFFIXES
-        )
-        if suffix not in eligible_suffixes:
+        if item.path.suffix.lower() not in INDEXABLE_SUFFIXES | EVALUATION_REPORT_SUFFIXES:
             continue
-        candidate = _consider_file(
-            item.path,
-            repo_root,
-            excluded,
+        candidate, exclusion = consider_discovery_file(
+            repo_root, item.path, extra_skip_dirs=extra_skip_dirs, ignore_rules=rules,
         )
         if candidate is not None:
             candidates.append(candidate)
+        elif exclusion is not None and not exclusion.reason.startswith('unsupported '):
+            excluded.append(exclusion)
 
     # Sort by rel_path so output is deterministic across OSes.
     candidates.sort(key=lambda c: c.rel_path)

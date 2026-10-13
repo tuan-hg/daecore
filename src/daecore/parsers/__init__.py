@@ -26,6 +26,7 @@ from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
+from daecore.file_read import lexical_path, open_checked_regular
 from daecore.filesystem_walk import (
     INTRINSIC_SKIP_DIRS,
     TraversalIncompleteError,
@@ -35,12 +36,13 @@ from daecore.filesystem_walk import (
     usable_path,
     walk_files,
 )
+from daecore.input_budget import bounded_text_lines, charge
 
 ChunkDict = dict[str, Any]
 Parser = Callable[[Path, str, dict[str, Any], Path], list[ChunkDict]]
 ParseDisposition = Literal['parsed', 'empty', 'unreadable', 'malformed', 'unsupported']
 OutcomeParser = Callable[[Path, str, dict[str, Any], Path], Any]
-PARSER_CONTRACT_VERSION = 7
+PARSER_CONTRACT_VERSION = 8
 
 _REGISTRY: dict[str, Parser] = {}
 _OUTCOME_REGISTRY: dict[str, OutcomeParser] = {}
@@ -55,9 +57,11 @@ _HELD_SOURCE_TEXT: ContextVar[tuple[Path, str] | None] = ContextVar(
 
 
 @contextmanager
-def source_text_overrides(mapping: Mapping[Path, Path]):
+def source_text_overrides(mapping: Mapping[Path, Path] | None):
     """Make disk-backed discovery copies authoritative for one parse pass."""
-    token = _SOURCE_PATH_OVERRIDES.set(mapping)
+    token = _SOURCE_PATH_OVERRIDES.set(
+        {lexical_path(key): value for key, value in mapping.items()} if mapping is not None else None
+    )
     try:
         yield
     finally:
@@ -80,10 +84,13 @@ class ExtractionOutcome:
 def resolve_source_path(filepath: Path) -> Path:
     """Resolve the bytes parsers must read for a logical source path."""
     overrides = _SOURCE_PATH_OVERRIDES.get()
-    resolved = Path(filepath).resolve()
-    if overrides is not None and resolved in overrides:
-        resolved = overrides[resolved]
-    return resolved
+    logical = lexical_path(filepath)
+    if overrides is None:
+        return logical
+    try:
+        return overrides[logical]
+    except KeyError:
+        raise OSError(f'source is absent from the frozen input plan: {logical}') from None
 
 
 @contextmanager
@@ -96,7 +103,7 @@ def held_source_text(filepath: Path, data: bytes):
     """
     with io.TextIOWrapper(io.BytesIO(data), encoding='utf-8', errors='replace') as handle:
         text = handle.read()
-    token = _HELD_SOURCE_TEXT.set((resolve_source_path(filepath), text))
+    token = _HELD_SOURCE_TEXT.set((lexical_path(filepath), text))
     try:
         yield text
     finally:
@@ -106,10 +113,15 @@ def held_source_text(filepath: Path, data: bytes):
 def read_source_text(filepath: Path) -> str:
     """Read parser input, preferring an admission-frozen content snapshot."""
     held = _HELD_SOURCE_TEXT.get()
-    if held is not None and held[0] == resolve_source_path(filepath):
+    if held is not None and held[0] == lexical_path(filepath):
         return held[1]
     resolved = resolve_source_path(filepath)
-    return resolved.read_text(encoding='utf-8', errors='replace')
+    with open_checked_regular(resolved) as fd:
+        size = os.fstat(fd).st_size
+        charge(allocation=size * 12)
+        with os.fdopen(os.dup(fd), 'rb') as binary:
+            with io.TextIOWrapper(binary, encoding='utf-8', errors='replace') as handle:
+                return handle.read(size + 1)
 
 
 @contextmanager
@@ -122,7 +134,7 @@ def open_source_text(filepath: Path, *, newline: str | None = None):
         errors='replace',
         newline=newline,
     ) as handle:
-        yield handle
+        yield bounded_text_lines(handle)
 
 
 def register(name: str):
@@ -182,9 +194,9 @@ def relpath(filepath: Path, repo_root: Path) -> str:
     branch should be unreachable — kept defensively.
     """
     try:
-        return logical_relative_path(filepath, repo_root)
+        return lexical_path(filepath).relative_to(lexical_path(repo_root)).as_posix()
     except (OSError, ValueError):
-        return resolved_logical_path(filepath).as_posix()
+        return lexical_path(filepath).as_posix()
 
 
 def _ensure_within_repo(p: Path, repo_root: Path) -> Path:

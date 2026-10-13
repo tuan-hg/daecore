@@ -406,12 +406,20 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
         yield WorkspaceIntakePlan(
             entry=entry, target_index=Path(cfg.index_path), is_update=registered is not None,
             source_count=len(cfg.sources) if files else 0, document_count=len(files), workspace_config=cfg,
-            resolved_files=files, source_preimages=tuple((file, hashlib.sha256(file.read_bytes()).hexdigest()) for file in files),
+            resolved_files=files, source_preimages=_source_preimages(files, cfg.repo_root),
             authority_path=authority_path, authority_exists=authority_payload is not None,
             authority_hash=hashlib.sha256(authority_payload).hexdigest() if authority_payload is not None else None,
             registry=registry,
             pending_admission_count=sum(v.stage == 'fail-open' for v in report.admitted) if preview and report else 0,
         )
+
+
+def _source_preimages(files, root):
+    from daecore.input_budget import CaptureBudget
+    from daecore.source_capture import capture_source
+
+    budget = CaptureBudget()
+    return tuple((path, capture_source(path, root=root, budget=budget).sha256) for path in files)
 
 
 def workspace_has_published_manifest(entry: Any) -> bool:
@@ -442,7 +450,10 @@ def workspace_has_published_manifest(entry: Any) -> bool:
 def validate_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
     """Revalidate the identity, registry, config, and exact source file set."""
     from daecore.config import authority_config_path
-    from daecore.retrieval.build.discovery import collect_source_files
+    from daecore.retrieval.build.discovery import (
+        collect_source_files,
+        validated_discovery_inventory,
+    )
     from daecore.workspace.filesystem import root_identity
     from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import workspace_at_root
@@ -474,15 +485,20 @@ def validate_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
     if actual_hash != plan.authority_hash:
         return 'workspace configuration changed after add plan resolution'
     try:
+        validated_discovery_inventory(plan.workspace_config)
         current_files = tuple(sorted(collect_source_files(plan.workspace_config)))
     except Exception as exc:  # noqa: BLE001 - source preflight fails closed
         return f'could not revalidate resolved source files: {exc}'
     if current_files != plan.resolved_files:
         return 'resolved source file set changed after add plan resolution'
+    from daecore.input_budget import CaptureBudget, InputBudgetExceeded
+    from daecore.source_capture import capture_source
+
+    budget = CaptureBudget()
     for path, expected_hash in plan.source_preimages:
         try:
-            actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError as exc:
+            actual_hash = capture_source(path, root=plan.workspace_config.repo_root, budget=budget).sha256
+        except (OSError, InputBudgetExceeded) as exc:
             return f'could not revalidate source file {path}: {exc}'
         if actual_hash != expected_hash:
             return f'source file content changed after add plan resolution: {path}'

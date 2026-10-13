@@ -192,7 +192,7 @@ def test_capture_fails_closed_on_unreadable_file(tmp_path, monkeypatch):
     (repo / "docs").mkdir(parents=True)
     config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
     ghost = repo / "docs" / "ghost.md"
-    monkeypatch.setattr(inv_mod, "expand_paths", lambda *a, **k: [ghost])
+    monkeypatch.setattr(inv_mod, "paths_for_source", lambda *a, **k: [ghost])
 
     with pytest.raises(InventoryUnreadableError, match="ghost.md"):
         capture_current_inventory([config])
@@ -207,22 +207,22 @@ def test_capture_errors_after_bounded_retries_on_persistently_unstable_file(
     (docs / "churny.md").write_text("in flux", encoding="utf-8")
     config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
 
-    real_fstat = os.fstat
+    from daecore import source_capture
+
+    real_read = os.read
     calls = {"n": 0}
 
-    def flaky_fstat(fd):
+    def changing_read(fd, size):
+        block = real_read(fd, size)
         calls["n"] += 1
-        st = real_fstat(fd)
-        # Perturb every 'after' stat (even calls) so no attempt ever settles.
-        bump = 999 if calls["n"] % 2 == 0 else 0
-        return SimpleNamespace(st_size=st.st_size, st_mtime_ns=st.st_mtime_ns + bump)
+        with (docs / 'churny.md').open('ab') as changed:
+            changed.write(b'x')
+        return block
 
-    monkeypatch.setattr(inv_mod.os, "fstat", flaky_fstat)
+    monkeypatch.setattr(source_capture.os, 'read', changing_read)
     with pytest.raises(InventoryUnstableError, match="churny.md"):
         capture_current_inventory([config])
-    # It retried rather than failing on the first instability (>1 attempt = >2
-    # fstat calls).
-    assert calls["n"] > 2
+    assert calls['n'] == inv_mod._STABILITY_RETRIES + 1
 
 
 def test_capture_retries_then_succeeds_when_file_settles(tmp_path, monkeypatch):
@@ -232,22 +232,24 @@ def test_capture_retries_then_succeeds_when_file_settles(tmp_path, monkeypatch):
     (docs / "settles.md").write_text("settled bytes", encoding="utf-8")
     config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
 
-    real_fstat = os.fstat
+    from daecore import source_capture
+
+    real_read = os.read
     calls = {"n": 0}
 
-    def flaky_fstat(fd):
+    def changing_read(fd, size):
+        block = real_read(fd, size)
         calls["n"] += 1
-        st = real_fstat(fd)
-        # Only the first attempt's 'after' stat (call #2) is perturbed; the
-        # retry settles.
-        bump = 999 if calls["n"] == 2 else 0
-        return SimpleNamespace(st_size=st.st_size, st_mtime_ns=st.st_mtime_ns + bump)
+        if calls['n'] == 1:
+            with (docs / 'settles.md').open('ab') as changed:
+                changed.write(b'x')
+        return block
 
-    monkeypatch.setattr(inv_mod.os, "fstat", flaky_fstat)
+    monkeypatch.setattr(source_capture.os, 'read', changing_read)
     captured = capture_current_inventory([config])
     assert not captured.is_empty
     assert {i.normalized_path for i in captured.items} == {"docs/settles.md"}
-    assert calls["n"] >= 4  # first attempt unstable, second attempt stable
+    assert calls['n'] == 2
 
 
 # ---------------------------------------------------------------------------

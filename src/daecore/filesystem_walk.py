@@ -90,9 +90,11 @@ class TraversalResult:
 class TraversalIncompleteError(OSError):
     """Raised when an authoritative declared-source traversal is incomplete."""
 
-    def __init__(self, report: TraversalReport):
+    def __init__(self, report: TraversalReport, *, source: Path | str | None = None):
         self.report = report
         detail = report.error or 'filesystem traversal incomplete'
+        if source is not None:
+            detail = f'{source}: {detail}'
         super().__init__(
             f'{detail}; directories={report.directories_seen:,}, '
             f'files={report.files_seen:,}, returned={report.files_returned:,}'
@@ -251,10 +253,24 @@ def walk_files(
 
         try:
             with os.scandir(current_physical) as iterator:
-                entries = sorted(
-                    iterator,
-                    key=lambda entry: (_normal_name(entry.name), entry.name),
-                )
+                entries = []
+                for entry in iterator:
+                    if len(entries) >= limits.files + limits.directories:
+                        error = 'TraversalEntryLimitExceeded'
+                        break
+                    try:
+                        entry.name.encode('utf-8')
+                    except UnicodeError:
+                        error = 'TraversalNameEncodingError'
+                        break
+                    entries.append(entry)
+                if error in {'TraversalEntryLimitExceeded', 'TraversalNameEncodingError'}:
+                    issues.append(TraversalIssue(
+                        rel_path=_rel_for_report(current_logical, root_logical),
+                        reason=error, affects_completeness=True,
+                    ))
+                    break
+                entries.sort(key=lambda entry: (_normal_name(entry.name), entry.name))
         except OSError as exc:
             error = error or type(exc).__name__
             issues.append(TraversalIssue(

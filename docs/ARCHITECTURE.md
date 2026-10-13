@@ -320,7 +320,8 @@ and removal conditions; the published interfaces of deep modules remain valid.
 
 ```
 root leaves   relay_support · paths · envconf · classifier_facets · cpu_capacity · document_formats · filesystem_walk
-              · documents · file_hash · json_records · evidence_identity · chunk_identity · health_readiness
+              · documents · file_hash · file_read · input_budget · source_capture · private_files · tree_copy
+              · json_records · evidence_identity · chunk_identity · health_readiness
               · model_ids · source_identity · sqlite_identity · time_utils · term · _version
               · schema_versions · _durable_file
               · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock · ignore_policy

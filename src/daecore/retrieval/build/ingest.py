@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import os
 from pathlib import Path
 
 from daecore.chunk_identity import canonical_json
 from daecore.config import Config
+from daecore.file_read import open_checked_regular
 from daecore.filesystem_walk import logical_relative_path, resolved_logical_path
-from daecore.parsers import expand_paths
+from daecore.input_budget import parsing_budget
 from daecore.retrieval import embedders
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
@@ -40,9 +42,9 @@ def collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
     source_overrides = (
         snapshot_store.source_mapping(config.repo_root)
         if snapshot_store is not None
-        else {}
+        else None
     )
-    with source_text_overrides(source_overrides):
+    with parsing_budget(config.repo_root), source_text_overrides(source_overrides):
         for source in config.sources:
             chunks = (
                 _collect_source_chunks(config, source)
@@ -422,14 +424,7 @@ def _collect_source_chunks(config: Config, source, *, on_parsed=None) -> list[di
     paths = (
         snapshot_store.planned_source_paths(config.repo_root, source.name)
         if snapshot_store is not None
-        else expand_paths(
-            source.path,
-            source.path_glob,
-            source.glob,
-            source.recursive,
-            config.repo_root,
-            exclude_globs=source.exclude_globs,
-        )
+        else discovery.paths_for_source(config, source)
     )
     chunks: list[dict] = []
     for path in paths:
@@ -460,9 +455,14 @@ def doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tup
         source = build_source.source_path_to_abs(config, source_path)
         snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
         if snapshot_store is not None:
-            source = snapshot_store.snapshot_for(config.repo_root, source) or source
-        with source.open(encoding='utf-8', errors='replace') as stream:
-            head = stream.read(4096)
+            source = snapshot_store.snapshot_for(config.repo_root, source)
+            if source is None:
+                raise OSError('source is absent from the frozen input plan')
+        with open_checked_regular(source, root=None if snapshot_store is not None else config.repo_root) as fd:
+            # Four bytes per UTF-8 character cover the former text prefix,
+            # without rejecting large regular documents or following an alias.
+            head = os.read(fd, min(os.fstat(fd).st_size, 4 * 4096)).decode('utf-8', errors='replace')
+            head = head.replace('\r\n', '\n').replace('\r', '\n')[:4096]
         fm = _fc.parse_frontmatter(head)
     except OSError:
         fm, head = {}, ''

@@ -73,11 +73,9 @@ def _apply_inventory_delta(
 ):
     """Apply one reconcile delta pinned to *index_path*; report what landed.
 
-    The digest sandwich brackets the engine's own read of the file: when the
-    bytes before and after the delta agree, that digest is (to the sandwich's
-    resolution) the content the parser consumed, and the reconcile loop can
-    hold it against the captured inventory item. Disagreement, or a file that
-    cannot be read, reports no digest and the item does not settle. The
+    The parser reports the digest of the bytes it actually consumed. A live
+    reread must still match that capture for this item to settle. A before/after
+    path digest alone cannot attest an intervening capture (an ABA swap). The
     freshness watermark is never bumped here: the build already stamped it
     before reading any source, and advancing it per file would claim currency
     for sources this pass never read.
@@ -92,10 +90,8 @@ def _apply_inventory_delta(
     )
     normalized = str(item.normalized_path)
     if normalized.startswith('@absolute:'):
-        abs_path = Path(normalized.removeprefix('@absolute:'))
-    else:
-        abs_path = Path(effective_config.repo_root) / normalized
-    before = delta._file_sha256_for_delta(abs_path)
+        raise ValueError('external source identities are outside the authorized workspace')
+    abs_path = Path(effective_config.repo_root) / normalized
     delta_config = effective_config
     refresh_discovered_admission = False
     if abs_path.is_file():
@@ -131,10 +127,12 @@ def _apply_inventory_delta(
     )
     if admission_state is not None and delta_config is not effective_config:
         admission_state[workspace_id] = delta_config
-    after = delta._file_sha256_for_delta(abs_path)
+    after = delta._file_sha256_for_delta(abs_path, root=effective_config.repo_root)
+    capture = result.get('parse_outcome') or {}
+    consumed = capture.get('input_content_hash')
     return DeltaApplication(
         action=str(result.get('action') or ''),
-        content_sha256=before if before is not None and before == after else None,
+        content_sha256=consumed if consumed is not None and consumed == after else None,
     )
 
 
