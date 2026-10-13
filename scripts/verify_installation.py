@@ -425,49 +425,49 @@ def main(argv: list[str] | None = None) -> int:
             args.baseline_dependency_wheel or args.dependency_wheel,
             artifact_role='baseline' if args.baseline_dependency_wheel else 'candidate',
         )
-        pipx_runtime = tooling.ensure_pipx(tooling_root, args.pipx_python)
-        leaked = sandbox.assert_no_ambient_leak()
-        receipt.environment_policy(
-            ambient_daecore_variables_dropped=leaked,
-            key_storage=(
-                'strong backend required; operator keychain blocked'
-                if not profile.allow_weak_encryption
-                else 'weak fallback allowed; operator keychain blocked'
-            ),
-            model_cache=(
-                'verifier-owned content-addressed warm cache'
-                if profile.use_model_blob_cache
-                else 'cold sandbox-owned'
-            ),
-            package_cache='cold sandbox-owned and removed with the run',
-            pipx_version=pipx_runtime.version,
-            pipx_python=pipx_runtime.python_version,
-            pipx_managed=pipx_runtime.managed,
-            daemon_port=box.port,
-            control_root_is_home_sibling=box.control.parent == box.home.parent,
-            pipx_shape_preserved=box.pipx_home.name == 'pipx',
-        )
-        if profile.use_model_blob_cache:
-            seeded = tooling.seed_model_blobs(tooling_root, box.models_home)
-            drive.record(
-                'model_blob_cache_seeded',
-                status=(
-                    STATUS_PASSED if seeded.rejected == 0 else STATUS_FAILED
+        with tooling.ensure_pipx(tooling_root, args.pipx_python) as pipx_runtime:
+            leaked = sandbox.assert_no_ambient_leak()
+            receipt.environment_policy(
+                ambient_daecore_variables_dropped=leaked,
+                key_storage=(
+                    'strong backend required; operator keychain blocked'
+                    if not profile.allow_weak_encryption
+                    else 'weak fallback allowed; operator keychain blocked'
                 ),
-                detail=(
-                    f'{seeded.files} digest-checked model blobs transferred; '
-                    'the candidate must hash them and mint fresh receipts'
+                model_cache=(
+                    'verifier-owned content-addressed warm cache'
+                    if profile.use_model_blob_cache
+                    else 'cold sandbox-owned'
                 ),
-                data=seeded.as_dict(),
+                package_cache='cold sandbox-owned and removed with the run',
+                pipx_version=pipx_runtime.version,
+                pipx_python=pipx_runtime.python_version,
+                pipx_managed=pipx_runtime.managed,
+                daemon_port=box.port,
+                control_root_is_home_sibling=box.control.parent == box.home.parent,
+                pipx_shape_preserved=box.pipx_home.name == 'pipx',
             )
-        install_wheel = baseline[0] if baseline is not None else wheel
-        install_payload = baseline[2] if baseline is not None else payload
-        installed_role = 'baseline' if baseline is not None else 'candidate'
-        installed = drive.install_exact_wheel(
-            install_wheel,
-            pipx_runtime.python,
-            artifact_role=installed_role,
-        )
+            if profile.use_model_blob_cache:
+                seeded = tooling.seed_model_blobs(tooling_root, box.models_home)
+                drive.record(
+                    'model_blob_cache_seeded',
+                    status=(
+                        STATUS_PASSED if seeded.rejected == 0 else STATUS_FAILED
+                    ),
+                    detail=(
+                        f'{seeded.files} digest-checked model blobs transferred; '
+                        'the candidate must hash them and mint fresh receipts'
+                    ),
+                    data=seeded.as_dict(),
+                )
+            install_wheel = baseline[0] if baseline is not None else wheel
+            install_payload = baseline[2] if baseline is not None else payload
+            installed_role = 'baseline' if baseline is not None else 'candidate'
+            installed = drive.install_exact_wheel(
+                install_wheel,
+                pipx_runtime.python,
+                artifact_role=installed_role,
+            )
         if installed.status != STATUS_PASSED:
             # Everything downstream needs the installed console script, so the
             # remaining obligations are declared open rather than attempted and

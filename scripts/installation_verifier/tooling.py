@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -84,42 +85,115 @@ def _sentinel_payload(root: Path) -> dict[str, object]:
 
 def ensure_root(path: Path | None = None) -> Path:
     """Create or validate the persistent verifier-owned root."""
-    root = Path(path or DEFAULT_ROOT).resolve()
+    root = Path(path or DEFAULT_ROOT).absolute()
     sentinel = root / SENTINEL_NAME
     created = False
     try:
-        root.mkdir(parents=True, exist_ok=False)
+        root.mkdir(parents=True, mode=0o700, exist_ok=False)
         created = True
     except FileExistsError:
         pass
-    if created:
-        staged = root / f".{SENTINEL_NAME}.{uuid.uuid4().hex}.staged"
-        staged.write_text(
-            json.dumps(_sentinel_payload(root), indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(staged, sentinel)
-    elif root.is_dir() and not sentinel.is_file():
-        # A peer may have created the directory but not yet published its
-        # sentinel. A crashed or foreign creator remains untrusted after this
-        # bounded wait; existence alone never adopts the root.
-        deadline = time.monotonic() + 2.0
-        while not sentinel.is_file() and time.monotonic() < deadline:
-            time.sleep(0.05)
-    if not root.is_dir() or not sentinel.is_file():
-        raise ToolingError(
-            f"refusing an existing verifier tooling root without its sentinel: {root}"
-        )
-    try:
-        payload = json.loads(sentinel.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ToolingError(f"verifier tooling sentinel is unreadable: {root}") from exc
-    if (
-        payload.get("schema") != SENTINEL_SCHEMA
-        or Path(str(payload.get("canonical_path", ""))) != root
-    ):
-        raise ToolingError(f"verifier tooling sentinel does not own {root}")
-    return root
+    with _held_directory(root):
+        user_sid = sandbox._windows_user_sid() if os.name == 'nt' else None
+        if created and user_sid is not None:
+            if sandbox._windows_path_security(root).get('owner_sid') != user_sid:
+                raise ToolingError(f'verifier tooling root has a foreign owner: {root}')
+            sandbox._restrict_windows_base(root, user_sid)
+        _require_root_custody(root, user_sid)
+        if created:
+            staged = root / f".{SENTINEL_NAME}.{uuid.uuid4().hex}.staged"
+            staged.write_text(
+                json.dumps(_sentinel_payload(root), indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(staged, sentinel)
+        elif root.is_dir() and not sentinel.is_file():
+            # A peer may have created the directory but not yet published its
+            # sentinel. A crashed or foreign creator remains untrusted after this
+            # bounded wait; existence alone never adopts the root.
+            deadline = time.monotonic() + 2.0
+            while not sentinel.is_file() and time.monotonic() < deadline:
+                time.sleep(0.05)
+        if not root.is_dir() or not sentinel.is_file():
+            raise ToolingError(
+                f"refusing an existing verifier tooling root without its sentinel: {root}"
+            )
+        try:
+            info = sentinel.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or getattr(info, 'st_file_attributes', 0) & 0x400 or info.st_size > 65536):
+                raise ToolingError('verifier tooling sentinel has unsafe custody or size')
+            payload = json.loads(sentinel.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ToolingError(f"verifier tooling sentinel is unreadable: {root}") from exc
+        if (
+            not isinstance(payload, dict) or payload.get("schema") != SENTINEL_SCHEMA
+            or Path(str(payload.get("canonical_path", ""))) != root
+        ):
+            raise ToolingError(f"verifier tooling sentinel does not own {root}")
+        return root
+
+
+@contextlib.contextmanager
+def _held_directory(path: Path):
+    """Keep executable-cache ancestors physical and stable while using them."""
+    with contextlib.ExitStack() as held:
+        for directory in (*reversed(path.parents), path):
+            if os.name == 'nt':
+                import _winapi
+
+                handle = _winapi.CreateFile(str(directory), 1, 3, 0, 3, 0x02200000, 0)
+                held.callback(_winapi.CloseHandle, handle)
+            info = directory.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
+                    or os.name != 'nt' and (info.st_uid not in {0, os.getuid()}
+                        or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)):
+                raise ToolingError(f'verifier tooling has an untrusted directory: {directory}')
+        yield
+
+
+def _require_root_custody(root: Path, user_sid: str | None) -> None:
+    if user_sid is not None:
+        if not sandbox._windows_base_acl_is_private(sandbox._windows_path_security(root), user_sid):
+            raise ToolingError(f'verifier tooling root is not private to its owner: {root}')
+    else:
+        info = root.lstat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ToolingError(f'verifier tooling root is not private to its owner: {root}')
+
+
+def _require_executable_tree(root: Path, *, descendants: bool = True) -> None:
+    """Refuse unsafe cached code before asking that code to report its identity."""
+    if os.name == 'nt':
+        owner = sandbox._windows_user_sid()
+        allowed = {owner, 'S-1-5-18', 'S-1-5-32-544'}
+        # File write/append, directory delete-child, delete, ownership/DACL
+        # changes and generic write/all. Read-only sandbox grants are harmless.
+        writes = 0x40000000 | 0x10000000 | 0xD0046
+        records = (sandbox._windows_path_security(root, descendants=True) if descendants
+                   else [sandbox._windows_path_security(root)])
+        for security in records:
+            if security.get('owner_sid') not in allowed or security.get('dacl_present') is not True:
+                raise ToolingError('verifier executable cache has a foreign owner')
+            for rule in security['rules']:
+                if (rule['type'] == 'Allow'
+                        and rule['rights'] & writes and rule['sid'] not in allowed | {'S-1-3-4'}):
+                    raise ToolingError(f'verifier executable cache permits an untrusted writer: {security.get("path", root)}')
+    tree = os.walk(root, followlinks=False) if descendants else ((root, (), ()),)
+    for directory, dirs, files in tree:
+        for path in (Path(directory), *(Path(directory) / name for name in (*dirs, *files))):
+            info = path.lstat()
+            # CPython's venv producer creates this exact internal alias on
+            # 64-bit Linux, even when interpreter symlinks are disabled.
+            if (os.name != 'nt' and path == root / 'lib64' and stat.S_ISLNK(info.st_mode)
+                    and info.st_uid == os.getuid() and os.readlink(path) == 'lib'
+                    and (root / 'lib').is_dir() and not (root / 'lib').is_symlink()):
+                continue
+            if (not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+                    or getattr(info, 'st_file_attributes', 0) & 0x400
+                    or stat.S_ISREG(info.st_mode) and info.st_nlink != 1
+                    or os.name != 'nt' and (info.st_uid != os.getuid() or info.st_mode & 0o022)):
+                raise ToolingError(f'verifier executable cache has unsafe custody: {path}')
 
 
 def _inside(root: Path, candidate: Path) -> Path:
@@ -147,59 +221,67 @@ def _exclusive_lock(
     name: str = ".tooling.lock",
 ) -> Iterator[IO[bytes]]:
     """Hold one cross-process byte-range lock for tooling mutations."""
-    if Path(name).name != name or not name:
-        raise ToolingError("verifier tooling lock name must be one filename")
-    path = root / name
-    handle = path.open("a+b")
-    # A Windows byte-range lock also blocks reading that byte. Inspect the
-    # length without reading it, then let the acquisition loop handle a busy
-    # owner. Append mode safely initializes an empty file before locking.
-    handle.seek(0, os.SEEK_END)
-    if handle.tell() == 0:
-        handle.write(b"0")
-        handle.flush()
-    deadline = time.monotonic() + timeout
-    locked = False
-    try:
-        while True:
+    with _held_directory(root):
+        _require_root_custody(root, sandbox._windows_user_sid() if os.name == 'nt' else None)
+        if Path(name).name != name or not name:
+            raise ToolingError("verifier tooling lock name must be one filename")
+        path = root / name
+        handle = path.open("a+b")
+        info = os.fstat(handle.fileno())
+        named = path.lstat()
+        if (not stat.S_ISREG(named.st_mode) or getattr(named, 'st_file_attributes', 0) & 0x400
+                or info.st_nlink != 1 or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)):
+            handle.close()
+            raise ToolingError('verifier tooling lock is not a single regular file')
+        # A Windows byte-range lock also blocks reading that byte. Inspect the
+        # length without reading it, then let the acquisition loop handle a busy
+        # owner. Append mode safely initializes an empty file before locking.
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"0")
+            handle.flush()
+        deadline = time.monotonic() + timeout
+        locked = False
+        try:
+            while True:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError as exc:
+                    if time.monotonic() >= deadline:
+                        raise ToolingError("verifier tooling lock timed out") from exc
+                    time.sleep(0.1)
+            yield handle
+        finally:
             try:
-                if os.name == "nt":
+                if not locked:
+                    pass
+                elif os.name == "nt":
                     import msvcrt
 
                     handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
                 else:
                     import fcntl
 
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                locked = True
-                break
-            except OSError as exc:
-                if time.monotonic() >= deadline:
-                    raise ToolingError("verifier tooling lock timed out") from exc
-                time.sleep(0.1)
-        yield handle
-    finally:
-        try:
-            if not locked:
-                pass
-            elif os.name == "nt":
-                import msvcrt
-
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        finally:
-            handle.close()
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            finally:
+                handle.close()
 
 
 def _pipx_version(python: Path) -> str:
     try:
         done = subprocess.run(
-            [str(python), "-m", "pipx", "--version"],
+            [str(python), "-I", "-X", "utf8", "-m", "pipx", "--version"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -220,6 +302,7 @@ def _python_version(python: Path) -> str:
         done = subprocess.run(
             [
                 str(python),
+                "-I", "-X", "utf8",
                 "-c",
                 "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')",
             ],
@@ -238,7 +321,27 @@ def _python_version(python: Path) -> str:
     return version
 
 
-def ensure_pipx(root: Path, explicit: Path | None = None) -> PipxRuntime:
+@contextlib.contextmanager
+def ensure_pipx(root: Path, explicit: Path | None = None) -> Iterator[PipxRuntime]:
+    """Keep a managed interpreter's directory authority through its last use."""
+    if explicit is not None:
+        yield _prepare_pipx(root, explicit)
+        return
+    root = ensure_root(root)
+    parent = root / 'pipx' / f'python-{sys.version_info.major}.{sys.version_info.minor}'
+    with contextlib.ExitStack() as held:
+        held.enter_context(_held_directory(root))
+        _require_root_custody(root, sandbox._windows_user_sid() if os.name == 'nt' else None)
+        for directory in (parent.parent, parent):
+            directory.mkdir(exist_ok=True)
+            held.enter_context(_held_directory(directory))
+            _require_executable_tree(directory, descendants=False)
+        runtime = _prepare_pipx(root)
+        held.enter_context(_held_directory(runtime.python.parent))
+        yield runtime
+
+
+def _prepare_pipx(root: Path, explicit: Path | None = None) -> PipxRuntime:
     """Resolve an explicit pipx interpreter or provision the pinned one once."""
     if explicit is not None:
         python = Path(explicit).resolve()
@@ -251,39 +354,32 @@ def ensure_pipx(root: Path, explicit: Path | None = None) -> PipxRuntime:
             managed=False,
         )
 
-    root = ensure_root(root)
     expected_python = f"{sys.version_info.major}.{sys.version_info.minor}"
     target = root / "pipx" / f"python-{expected_python}" / PIPX_VERSION
     python = _python_in(target)
     parent = target.parent
-    with _exclusive_lock(root):
-        parent.mkdir(parents=True, exist_ok=True)
-
     # The version lock is process-owned and survives only while provisioning.
     # It may legitimately guard a 900-second network install, so waiters use a
     # longer bound. The general tooling lock remains available to receipts,
     # caches, and other verifier runs throughout this slow section.
     lock_name = f".pipx-{expected_python}-{PIPX_VERSION}.lock"
     with _exclusive_lock(root, timeout=1200.0, name=lock_name):
+        if os.path.lexists(target):
+            _require_executable_tree(target)
         # A killed owner releases the OS lock but leaves its unique staged venv.
         # Once this lock is held, no same-version provisioner can still own one.
         for orphan in parent.glob(f".{PIPX_VERSION}-*.staged"):
             _remove_owned(root, orphan)
         if python.is_file():
-            try:
-                version = _pipx_version(python)
-                actual_python = _python_version(python)
-            except ToolingError:
-                _remove_owned(root, target)
-            else:
-                if version == PIPX_VERSION and actual_python == expected_python:
-                    return PipxRuntime(
-                        python=python,
-                        version=version,
-                        python_version=actual_python,
-                        managed=True,
-                    )
-                _remove_owned(root, target)
+            # Another run may still be using this interpreter. A failed probe
+            # or mismatched identity does not authorize deleting its code.
+            version = _pipx_version(python)
+            actual_python = _python_version(python)
+            if version != PIPX_VERSION or actual_python != expected_python:
+                raise ToolingError('cached pipx identity differs from its pin; use a new tooling root')
+            return PipxRuntime(
+                python=python, version=version, python_version=actual_python, managed=True,
+            )
         elif target.exists():
             _remove_owned(root, target)
 
@@ -291,6 +387,7 @@ def ensure_pipx(root: Path, explicit: Path | None = None) -> PipxRuntime:
         _inside(root, staged)
         try:
             venv.EnvBuilder(with_pip=True, clear=False).create(staged)
+            _require_executable_tree(staged)
             staged_python = _python_in(staged)
             env = {
                 name: os.environ[name]
@@ -308,7 +405,7 @@ def ensure_pipx(root: Path, explicit: Path | None = None) -> PipxRuntime:
             })
             done = subprocess.run(
                 [
-                    str(staged_python), "-m", "pip", "install",
+                    str(staged_python), "-I", "-X", "utf8", "-m", "pip", "install",
                     "--no-input", f"pipx=={PIPX_VERSION}",
                 ],
                 env=env,

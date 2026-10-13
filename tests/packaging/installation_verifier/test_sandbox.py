@@ -16,6 +16,11 @@ def test_tooling_contention_waits_on_the_lock_without_reading_a_locked_byte(tmp_
 
     from installation_verifier import tooling
 
+    from daecore.private_files import create_private_directory
+
+    root = tmp_path / 'tooling'
+    create_private_directory(root)
+
     probe = '''
 import sys
 from pathlib import Path
@@ -28,8 +33,8 @@ except tooling.ToolingError as exc:
     assert str(exc) == 'verifier tooling lock timed out'
     print('busy')
 '''
-    argv = [sys.executable, '-c', probe, str(Path(tooling.__file__).parents[1]), str(tmp_path)]
-    with tooling._exclusive_lock(tmp_path):
+    argv = [sys.executable, '-c', probe, str(Path(tooling.__file__).parents[1]), str(root)]
+    with tooling._exclusive_lock(root):
         blocked = subprocess.run(argv, capture_output=True, text=True, timeout=15)
         assert blocked.returncode == 0, blocked.stderr
         assert blocked.stdout.strip() == 'busy'

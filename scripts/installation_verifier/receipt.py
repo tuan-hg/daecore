@@ -29,6 +29,7 @@ import os
 import platform
 import re
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -518,15 +519,14 @@ class Receipt:
     def flush(self) -> None:
         """Write the receipt atomically so a killed run still leaves one."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        staged = self._path.with_name(
-            f'.{self._path.name}.{self._run_id}.staged'
-        )
-        staged.write_text(
-            json.dumps(self._payload, indent=2, sort_keys=True) + '\n',
-            encoding='utf-8',
-        )
+        descriptor, name = tempfile.mkstemp(prefix=f'.{self._path.name}.', suffix='.staged', dir=self._path.parent)
+        staged = Path(name)
         # This standalone verifier must not import the package under test.
         # Windows readers can briefly deny replacement while polling a receipt.
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+            handle.write(json.dumps(self._payload, indent=2, sort_keys=True) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
         for attempt in range(5):
             try:
                 os.replace(staged, self._path)
@@ -535,6 +535,7 @@ class Receipt:
                 if attempt == 4 or getattr(exc, 'winerror', None) not in {5, 32, 33}:
                     raise
                 time.sleep(0.025 * (attempt + 1))
+
 
 
 def percentile(samples: list[float], fraction: float) -> float | None:

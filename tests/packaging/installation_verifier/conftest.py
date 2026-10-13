@@ -15,12 +15,11 @@ def _unit_sandbox_acl(monkeypatch):
         '_restrict_windows_base',
         lambda _base, _sid: None,
     )
-    monkeypatch.setattr(
-        sandbox,
-        '_windows_path_security',
-        lambda _base: {
+    def security(_base, *, descendants=False):
+        value = {
             'owner_sid': 'S-1-5-21-verifier-test',
             'protected': True,
+            'dacl_present': True,
             'rules': [
                 {
                     'sid': sid,
@@ -36,5 +35,7 @@ def _unit_sandbox_acl(monkeypatch):
                     'S-1-5-32-544',
                 )
             ],
-        },
-    )
+        }
+        return [value] if descendants else value
+
+    monkeypatch.setattr(sandbox, '_windows_path_security', security)

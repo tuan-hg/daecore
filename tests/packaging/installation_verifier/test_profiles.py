@@ -1,6 +1,8 @@
 """Profile, tooling, and first-call contracts for installed verification."""
 from __future__ import annotations
 
+import contextlib
+
 import hashlib
 import json
 import os
@@ -395,12 +397,12 @@ def test_unexpected_harness_abort_retains_state_and_seals_the_receipt(
     monkeypatch.setattr(
         verify_installation.tooling,
         'ensure_pipx',
-        lambda *_args, **_kwargs: tooling.PipxRuntime(
+        lambda *_args, **_kwargs: contextlib.nullcontext(tooling.PipxRuntime(
             python=tmp_path / 'pipx-python',
             version=tooling.PIPX_VERSION,
             python_version='3.12',
             managed=True,
-        ),
+        )),
     )
     monkeypatch.setattr(
         runner.Runner,
@@ -576,13 +578,13 @@ def test_explicit_pipx_interpreter_is_validated(tmp_path, monkeypatch) -> None:
     )
     monkeypatch.setattr(tooling, "_python_version", lambda _selected: "3.12")
 
-    result = tooling.ensure_pipx(tmp_path / "unused", python)
+    with tooling.ensure_pipx(tmp_path / "unused", python) as result:
 
-    assert result.python == python.resolve()
-    assert result.version == "9.8.7"
-    assert result.python_version == "3.12"
-    assert result.managed is False
-    assert seen == [python.resolve()]
+        assert result.python == python.resolve()
+        assert result.version == "9.8.7"
+        assert result.python_version == "3.12"
+        assert result.managed is False
+        assert seen == [python.resolve()]
 
 
 def test_managed_pipx_rebuilds_an_incomplete_owned_target(
@@ -611,14 +613,14 @@ def test_managed_pipx_rebuilds_an_incomplete_owned_target(
     monkeypatch.setattr(tooling, "_pipx_version", lambda _python: tooling.PIPX_VERSION)
     monkeypatch.setattr(tooling, "_python_version", lambda _python: expected_python)
 
-    result = tooling.ensure_pipx(root)
+    with tooling.ensure_pipx(root) as result:
 
-    assert result.python == tooling._python_in(target)
-    assert result.managed is True
-    assert not (target / "incomplete.txt").exists()
-    assert install_call["env"]["PIP_NO_CACHE_DIR"] == "1"
-    assert "PIP_CACHE_DIR" not in install_call["env"]
-    assert Path(install_call["cwd"]).name.endswith(".staged")
+        assert result.python == tooling._python_in(target)
+        assert result.managed is True
+        assert not (target / "incomplete.txt").exists()
+        assert install_call["env"]["PIP_NO_CACHE_DIR"] == "1"
+        assert "PIP_CACHE_DIR" not in install_call["env"]
+        assert Path(install_call["cwd"]).name.endswith(".staged")
 
 
 def test_managed_pipx_reaps_a_killed_provisioner_staging_tree(
@@ -638,10 +640,10 @@ def test_managed_pipx_reaps_a_killed_provisioner_staging_tree(
     monkeypatch.setattr(tooling, "_pipx_version", lambda _python: tooling.PIPX_VERSION)
     monkeypatch.setattr(tooling, "_python_version", lambda _python: expected_python)
 
-    result = tooling.ensure_pipx(root)
+    with tooling.ensure_pipx(root) as result:
 
-    assert result.python == python
-    assert not orphan.exists()
+        assert result.python == python
+        assert not orphan.exists()
 
 
 def test_package_cache_is_disposable_with_each_run(box) -> None:

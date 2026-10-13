@@ -334,7 +334,8 @@ def test_receipt_replace_retries_brief_windows_readers_but_reports_denied_writes
             with pytest.raises(PermissionError):
                 book.finish(finished_at='2026-08-19T00:00:01Z')
             assert (tmp_path / 'receipt.json').read_bytes() == before
-            assert (tmp_path / '.receipt.json.r1.staged').is_file()
+            staged, = tmp_path.glob('.receipt.json.*.staged')
+            assert json.loads(staged.read_text())['finished_at'] == '2026-08-19T00:00:01Z'
         else:
             book.finish(finished_at='2026-08-19T00:00:01Z')
             assert json.loads((tmp_path / 'receipt.json').read_text(encoding='utf-8')) == book.payload

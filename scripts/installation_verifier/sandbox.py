@@ -289,8 +289,8 @@ def _windows_user_sid() -> str:
     return sid
 
 
-def _windows_path_security(path: Path) -> dict[str, object]:
-    """Read one directory's owner and DACL without walking descendants."""
+def _windows_path_security(path: Path, *, descendants: bool = False):
+    """Read filesystem ownership and DACLs in one system-shell invocation."""
     system_root = Path(os.environ.get('SystemRoot', r'C:\Windows'))
     powershell = (
         system_root / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'
@@ -302,6 +302,7 @@ def _windows_path_security(path: Path) -> dict[str, object]:
         "Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1');"
         "$path=[Environment]::GetEnvironmentVariable("
         "'DAECORE_VERIFIER_OWNER_PATH');"
+        "function Read-Security($path) {"
         "$acl=Get-Acl -LiteralPath $path;"
         "$owner=$acl.GetOwner("
         "[System.Security.Principal.SecurityIdentifier]).Value;"
@@ -313,12 +314,25 @@ def _windows_path_security(path: Path) -> dict[str, object]:
         "inherited=[bool]$_.IsInherited;"
         "inheritance=[int]$_.InheritanceFlags;"
         "propagation=[int]$_.PropagationFlags}});"
-        "[PSCustomObject]@{owner_sid=$owner;"
-        "protected=[bool]$acl.AreAccessRulesProtected;rules=$rules} | "
-        "ConvertTo-Json -Compress -Depth 4"
+        "[PSCustomObject]@{owner_sid=$owner;path=$path;"
+        "protected=[bool]$acl.AreAccessRulesProtected;"
+        "dacl_present=(-not $acl.Sddl.Contains('NO_ACCESS_CONTROL'));rules=$rules}};"
+        "$all=New-Object System.Collections.Generic.List[object];"
+        "$pending=New-Object System.Collections.Generic.Stack[string];$pending.Push($path);"
+        "while($pending.Count -gt 0){$item=$pending.Pop();"
+        "if((Get-Item -LiteralPath $item -Force).Attributes -band 1024){throw 'linked tooling path'};"
+        "$all.Add((Read-Security $item));if($all.Count -gt 50000){throw 'tooling entry budget'};"
+        "if($env:DAECORE_VERIFIER_OWNER_DESCENDANTS -eq '1' -and "
+        "(Get-Item -LiteralPath $item -Force).PSIsContainer){"
+        "Get-ChildItem -LiteralPath $item -Force | ForEach-Object {"
+        "if($pending.Count+$all.Count -ge 50000){throw 'tooling entry budget'};"
+        "$pending.Push($_.FullName)}}};"
+        "if($env:DAECORE_VERIFIER_OWNER_DESCENDANTS -eq '1'){ConvertTo-Json -InputObject @($all.ToArray()) -Compress -Depth 5}"
+        "else{$all[0] | ConvertTo-Json -Compress -Depth 4}"
     )
     child_env = dict(os.environ)
     child_env['DAECORE_VERIFIER_OWNER_PATH'] = str(path)
+    child_env['DAECORE_VERIFIER_OWNER_DESCENDANTS'] = '1' if descendants else '0'
     try:
         done = subprocess.run(
             [
@@ -343,11 +357,13 @@ def _windows_path_security(path: Path) -> dict[str, object]:
         parse_error = exc
     else:
         parse_error = None
+    records = payload if descendants and isinstance(payload, list) else [payload]
     if (
         done.returncode != 0
-        or not isinstance(payload, dict)
-        or not str(payload.get('owner_sid') or '').startswith('S-1-')
-        or not isinstance(payload.get('rules'), list)
+        or not records
+        or any(not isinstance(record, dict)
+               or not str(record.get('owner_sid') or '').startswith('S-1-')
+               or not isinstance(record.get('rules'), list) for record in records)
     ):
         detail = done.stderr.strip().replace('\r', ' ').replace('\n', ' ')
         raise SandboxError(
@@ -367,7 +383,10 @@ def _windows_base_acl_is_private(
     rules = security.get('rules')
     if not isinstance(rules, list):
         return False
-    allowed = {user_sid, 'S-1-5-18', 'S-1-5-32-544'}
+    required = {user_sid, 'S-1-5-18', 'S-1-5-32-544'}
+    # OWNER RIGHTS is bound to the owner SID already checked above; some
+    # Windows Python directory creators add it for mode 0700.
+    allowed = required | {'S-1-3-4'}
     seen: set[str] = set()
     full_control = 0x1F01FF
     for raw in rules:
@@ -386,7 +405,7 @@ def _windows_base_acl_is_private(
         ):
             return False
         seen.add(sid)
-    return seen == allowed
+    return seen - {'S-1-3-4'} == required
 
 
 def _restrict_windows_base(base: Path, user_sid: str) -> None:
