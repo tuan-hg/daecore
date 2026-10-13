@@ -116,6 +116,7 @@ def test_copy_refuses_redirected_output_parent_before_writing(tmp_path):
 
 def test_copy_keeps_its_output_directory_until_finished(tmp_path, monkeypatch):
     import hashlib
+
     from tests.core.test_rooted_file_read import _alias
 
     source = tmp_path / 'source'

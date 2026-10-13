@@ -255,9 +255,12 @@ def test_operation_teardown_enforces_the_resolved_home_boundary(tmp_path, locati
         '        pass\n',
         encoding='utf-8',
     )
+    # Collection starts at the scenario's own directory. Rooted at the repo, it
+    # walks the shared temp parent, where other processes' cleanup races it.
     child = subprocess.run(
         [sys.executable, '-m', 'pytest', '--noconftest', '-p', 'tests.conftest',
-         '-q', str(scenario), '--basetemp', str(tmp_path / 'child-sandbox')],
+         '-q', str(scenario), '--basetemp', str(tmp_path / 'child-sandbox'),
+         '--rootdir', str(tmp_path)],
         cwd=_census.REPO,
         env={**os.environ, 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1'},
         capture_output=True, text=True, timeout=30,

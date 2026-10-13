@@ -54,7 +54,7 @@ def test_refusal_only_names_the_request_after_this_connection_proves_it(homes):
                                                 allowed=frozenset({'refuse'}))
                         observed.append((opening, reply['code']))
             sender['process'] = homes.start_sender(homes.receive_file)
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 - the thread hands its failure to the test
             failures.append(exc)
 
     def launch(request, _path, _resumed):

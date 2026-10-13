@@ -259,8 +259,8 @@ class LiveLogBridgeTests(unittest.TestCase):
         printed: list[str] = []
 
         class _FakeConsole:
-            def print(self, message):
-                printed.append(message)
+            def print(self, message, **options):
+                printed.append((message, options))
 
         with mock.patch('sys.stderr', captured):
             live_region._acquire_live(captured)
@@ -270,7 +270,7 @@ class LiveLogBridgeTests(unittest.TestCase):
                     'shape-detection ABSTAIN for %s', 'x.md')
             finally:
                 live_region._release_live(captured)
-        self.assertEqual(printed, ['shape-detection ABSTAIN for x.md'])
+        self.assertEqual(printed, [('shape-detection ABSTAIN for x.md', {'markup': False, 'highlight': False})])
         self.assertEqual(captured.getvalue(), '')  # nothing hit the raw stream
 
     def test_fallback_matches_lastresort_when_no_console_is_live(self):
@@ -470,8 +470,8 @@ class LiveLogBridgeTests(unittest.TestCase):
         printed: list[str] = []
 
         class _FakeConsole:
-            def print(self, message):
-                printed.append(message)
+            def print(self, message, **options):
+                printed.append((message, options))
 
         with mock.patch('sys.stderr', captured):
             live_region._acquire_live(captured)
@@ -495,8 +495,8 @@ class LiveLogBridgeTests(unittest.TestCase):
         printed: list[str] = []
 
         class _FakeConsole:
-            def print(self, message):
-                printed.append(message)
+            def print(self, message, **options):
+                printed.append((message, options))
 
         with mock.patch('sys.stderr', captured):
             live_region._acquire_live(captured)
@@ -506,7 +506,7 @@ class LiveLogBridgeTests(unittest.TestCase):
                 logging.getLogger('daecore.other').warning('plain warning')
             finally:
                 live_region._release_live(captured)
-        self.assertEqual(printed, ['plain warning'])
+        self.assertEqual(printed, [('plain warning', {'markup': False, 'highlight': False})])
         self.assertIn('shape-detection non-confident files: 1', captured.getvalue())
 
     def test_summary_counts_reset_between_live_windows(self):

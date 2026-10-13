@@ -6,7 +6,6 @@ import sys
 from collections.abc import Iterable, Mapping
 
 from daecore import term
-from daecore.term.safety import safe_text
 from daecore.doctor.contracts import (
     AreaPresentation,
     AreaResult,
@@ -14,6 +13,7 @@ from daecore.doctor.contracts import (
     DoctorResult,
     DoctorVerdict,
 )
+from daecore.term.safety import safe_text
 
 _PRESENTATION = {
     AreaPresentation.PASS: ("✓", "PASS", ("green",)),

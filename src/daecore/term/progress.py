@@ -11,8 +11,6 @@ import sys
 import time
 from contextlib import suppress
 
-from daecore.term.safety import safe_text
-
 from daecore.term.capabilities import LiveWidth, _resolve, glyph, style, use_color, use_unicode
 from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
 from daecore.term.live_region import (
@@ -32,6 +30,7 @@ from daecore.term.rendering import (
     fix_hint,
     step,
 )
+from daecore.term.safety import safe_text
 
 
 class _Task:

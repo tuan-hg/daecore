@@ -61,6 +61,7 @@ def test_archival_refuses_linked_sources_and_duplicate_targets(tmp_path, linked)
 @pytest.mark.parametrize('suffix', ['', '.1'])
 def test_archive_inclusive_query_read_refuses_linked_ring_segment(tmp_path, monkeypatch, suffix):
     import json
+
     from daecore.observability import query_log
 
     log, protected = tmp_path / 'queries.jsonl', tmp_path / 'protected'
@@ -80,7 +81,10 @@ def test_archive_inclusive_query_read_refuses_linked_ring_segment(tmp_path, monk
 @pytest.mark.parametrize('after_plan', [False, True])
 def test_deep_event_identity_refuses_linked_segments(tmp_path, kind, after_plan):
     from daecore.assurance_runtime.builtin import build_builtin_catalog
-    from daecore.observability.assurance_provider import EventSchemaDeepProvider, EventSchemaProvider
+    from daecore.observability.assurance_provider import (
+        EventSchemaDeepProvider,
+        EventSchemaProvider,
+    )
 
     base = tmp_path / 'queries.jsonl'
     if kind == 'archive':

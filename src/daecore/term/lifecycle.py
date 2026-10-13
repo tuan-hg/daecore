@@ -11,8 +11,6 @@ import time
 from contextlib import suppress
 from contextvars import ContextVar
 
-from daecore.term.safety import safe_text
-
 from daecore.term.capabilities import (
     _resolve,
     glyph,
@@ -42,6 +40,7 @@ from daecore.term.rendering import (
     _visible_len,
     _wrap_text,
 )
+from daecore.term.safety import safe_text
 
 _LIFECYCLE_MARKS = {
     'resolved': ('◇', ('cyan',)),
