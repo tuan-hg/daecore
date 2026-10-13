@@ -18,6 +18,11 @@ Notable changes to Daecore are recorded here. The format follows
   is set up, both name the one prerequisite, `daecore setup`, instead of its
   symptoms, and status writes nothing.
 
+- **Changed: setup refuses a per-user pip installation (2026-10-13).** When
+  Daecore was installed with `pip install --user`, setup, `setup
+  --accelerator` included, stops before changing anything and names `pipx
+  install daecore` or a virtual environment instead.
+
 - **Changed: repair hints name exact values (2026-10-13).** A hint that
   repeats a value Daecore already knows, such as the accelerator mode just
   requested, names it exactly. Where you choose, the hint lists the accepted

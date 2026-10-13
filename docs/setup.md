@@ -15,6 +15,11 @@ the managed runtime from the same installed release, prepares its models and run
 live MCP verification and full diagnostics. Use `daecore update` later when you
 want a newer release; setup does not silently upgrade.
 
+If pip reports "Defaulting to user installation", it put Daecore in Python's
+per-user folder, which setup refuses because it cannot build the managed runtime
+from there. Uninstall that copy and use `pipx install daecore` or a virtual
+environment instead.
+
 The full-screen wizard presents System, Agents, Memory and Review pages. New
 memory sources are preselected, with their exact paths and sharing scope shown.
 Esc revisits choices; Ctrl-C cancels and retains completed work. Progress bars

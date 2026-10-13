@@ -21,6 +21,11 @@ Use `pipx install daecore` instead of `pip install daecore` if you prefer an
 isolated CLI environment. Both provide the same `daecore` command. There is no
 separate `daecore install` command.
 
+If pip reports "Defaulting to user installation", it put Daecore in Python's
+per-user folder, which setup refuses because it cannot build the managed runtime
+from there. Uninstall that copy and use `pipx install daecore` or a virtual
+environment instead.
+
 Setup prepares a managed runtime from the same installed release, downloads and
 verifies the release's model bundles, connects your selected agents and checks
 readiness. No first-use update is required. Download and verification time depend

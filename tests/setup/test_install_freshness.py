@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+from pathlib import Path
 
 import pytest
 
@@ -188,3 +189,46 @@ def test_changed_discovery_inputs_require_new_admission_despite_unchanged_timest
     assert len(called) == 1
     assert called[0][1] == ("ws-install",)
     assert install_commands["calls"] == []
+
+
+def test_a_per_user_pip_install_is_refused_before_any_change(install_project, monkeypatch, capsys):
+    """pip's per-user fallback cannot seed the managed runtime; say so first."""
+    import site
+
+    import daecore
+
+    user_site = install_project.parent / 'user-site'
+    (user_site / 'daecore').mkdir(parents=True)
+    monkeypatch.setattr(site, 'ENABLE_USER_SITE', True)
+    monkeypatch.setattr(site, 'getusersitepackages', lambda: str(user_site))
+    monkeypatch.setattr(daecore, '__file__', str(user_site / 'daecore' / '__init__.py'))
+    monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: None)
+
+    with pytest.raises(InstallPreparationError):
+        prepare(install_project)
+    errors = capsys.readouterr().err
+    assert "per-user folder" in errors and 'pipx install daecore' in errors
+    assert not (Path(os.environ['DAECORE_HOME']) / 'daecore.toml').exists()
+    assert not (install_project.parent / 'user' / '.codex' / 'AGENTS.md').exists()
+
+
+def test_focused_accelerator_setup_refuses_a_per_user_pip_install_first(tmp_path, monkeypatch, capsys):
+    """Repair hints lead to `setup --accelerator`; it refuses there too before any work."""
+    import site
+
+    import daecore
+    from daecore.cli.commands.setup import cmd_setup
+    from daecore.setup.cli import parse_args
+
+    user_site = tmp_path / 'user-site'
+    (user_site / 'daecore').mkdir(parents=True)
+    monkeypatch.setattr(site, 'ENABLE_USER_SITE', True)
+    monkeypatch.setattr(site, 'getusersitepackages', lambda: str(user_site))
+    monkeypatch.setattr(daecore, '__file__', str(user_site / 'daecore' / '__init__.py'))
+    monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: None)
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
+                        lambda *_args, **_kwargs: pytest.fail('profile setup ran from a per-user install'))
+
+    assert cmd_setup(parse_args(['--accelerator', 'cpu'])) == 1
+    errors = capsys.readouterr().err
+    assert "per-user folder" in errors and 'pipx install daecore' in errors

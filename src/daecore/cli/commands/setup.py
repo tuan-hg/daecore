@@ -20,6 +20,13 @@ def cmd_setup(args):
     """Route focused setup modes or the complete reviewed setup workflow."""
     from daecore.setup.cli import run
     if not args.bootstrap:
+        if args.accelerator:
+            # Repair hints lead here too; refuse a per-user install before any work.
+            from daecore import exit_codes
+            from daecore.setup.bootstrap.planning import refuse_user_site_install
+
+            if refuse_user_site_install():
+                return exit_codes.FAILED
         return run(args)
     from daecore.cli.commands.models import cmd_models_prepare
     from daecore.cli.commands.retrieval.refresh import cmd_refresh

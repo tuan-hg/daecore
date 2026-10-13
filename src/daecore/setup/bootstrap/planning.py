@@ -481,12 +481,44 @@ _INSTALL_NODE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
 }
 
 
+def refuse_user_site_install(flow=None) -> bool:
+    """Refuse, before any change, a package from pip's per-user folder with no managed runtime.
+
+    pip falls back there when the interpreter's own folder is not writable.
+    Setup builds the managed runtime from an interpreter's own installation,
+    so it cannot start from that copy. Returns whether setup must stop.
+    """
+    import site
+
+    import daecore
+    from daecore.daemon import runtime
+
+    if not site.ENABLE_USER_SITE or runtime.current_target() is not None:
+        return False
+    if not Path(daecore.__file__).resolve().is_relative_to(Path(site.getusersitepackages()).resolve()):
+        return False
+    if flow is not None:
+        flow.stage('preflight', 'Verifying the installed package', detail='refused')
+    term.step(
+        'fail',
+        "Daecore was installed into Python's per-user folder",
+        detail=('setup cannot build its managed runtime from there; remove it with '
+                '`pip uninstall daecore daecore-core`, then install with pipx or into a '
+                'virtual environment. Nothing was changed'),
+        stream=sys.stderr,
+    )
+    term.fix_hint('pipx install daecore', stream=sys.stderr)
+    return True
+
+
 def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     """Inspect and freeze one complete plan before any new approved mutation.
 
     Prior uninstall recovery belongs to the command before this interface.
     The returned source copies remain leased until application or plan.close().
     """
+    if refuse_user_site_install(flow):
+        raise InstallPreparationError(1)
     fs_plan = fs_safety._resolve_fs_install_plan(opts)
     if fs_plan.refusal:
         flow.stage('preflight', 'Verifying local storage', detail='refused')
