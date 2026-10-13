@@ -44,6 +44,16 @@ def test_render_mapping_carries_the_constitution_in_both_shapes():
     assert json.loads(mapping['constitution_json']) == render_constitution()
 
 
+def test_generic_connection_entry_passes_each_argument_as_a_string():
+    """The connect-any-host guide must give hosts the same flat argument list
+    the managed host files receive, not a list nested inside a list."""
+    params = build_render_params(daecore_version='0.0.0-test')
+    entry = json.loads(params.as_mapping()['mcp_entry_json'])
+
+    assert entry['args'] == json.loads(params.mcp_json_args)
+    assert all(isinstance(argument, str) for argument in entry['args'])
+
+
 def test_as_mapping_returns_an_isolated_copy():
     params = build_render_params(daecore_version='0.0.0-test')
     first = params.as_mapping()

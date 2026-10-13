@@ -58,7 +58,7 @@ class RenderParams:
             'mcp_command': _fwd(self.mcp_command),
             'mcp_json_args': self.mcp_json_args,
             'mcp_entry_json': json.dumps({'command': _fwd(self.mcp_command),
-                                          'args': json.loads('[' + self.mcp_json_args + ']')},
+                                          'args': json.loads(self.mcp_json_args)},
                                          ensure_ascii=False, indent=2),
             'daecore_command': _fwd(self.daecore_command),
             'continuity_constitution': render_constitution(),

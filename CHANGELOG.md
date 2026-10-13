@@ -52,6 +52,10 @@ Notable changes to Daecore are recorded here. The format follows
   about 1.4 µs now. Log lines are appended through one write-only open, which
   Windows does not rescan.
 
+- **Fixed: the any-host connection guide lists MCP arguments flat
+  (2026-10-13).** The `args` of the MCP entry it shows were nested in an extra
+  list.
+
 - **Fixed: setup's wizard follows NO_COLOR and reports refusals
   (2026-10-13).** With `NO_COLOR` set, setup keeps its plain text workflow
   instead of the animated wizard, and a setup refused before its plan is
