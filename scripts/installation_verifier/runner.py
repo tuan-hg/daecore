@@ -367,8 +367,13 @@ class Runner:
         if spawn_timeout is not None and type(spawn_timeout) is not int:
             raise TypeError('spawn_timeout is whole seconds')
         executable, *arguments = server or (str(self.box.mcp_exe),)
-        probe = self.box.root / "mcp-probe.py"
-        probe.write_bytes(_MCP_PROBE.read_bytes())
+        # The probe imports its pinned transport from its own package, so the
+        # sandbox copy keeps that package layout.
+        package = self.box.root / 'probe' / 'installation_verifier'
+        package.mkdir(parents=True, exist_ok=True)
+        for name in (_MCP_PROBE.name, 'daemon_transport.py'):
+            (package / name).write_bytes(_MCP_PROBE.with_name(name).read_bytes())
+        probe = package / _MCP_PROBE.name
         command = [
             str(self.box.venv_python),
             str(probe),

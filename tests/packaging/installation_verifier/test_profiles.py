@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -786,6 +787,33 @@ def test_managed_runtime_probe_returns_only_a_real_candidate_python(
     )
 
     assert drive.active_runtime_python() == python
+
+
+def test_the_sandbox_copy_of_the_probe_imports_its_transport(tmp_path, box, monkeypatch) -> None:
+    drive = runner.Runner(
+        box,
+        Receipt(
+            path=tmp_path / "receipt.json", profile="release", run_id="run-probe",
+            started_at="2026-09-03T00:00:00Z", roles=box.roles(),
+        ),
+    )
+    launched = []
+
+    def capture(command, **_kwargs):
+        launched.append(command)
+        return runner.Outcome(command=tuple(command), returncode=0, stdout="{}", stderr="", duration_ms=1.0)
+
+    monkeypatch.setattr(drive, "_launch", capture)
+    drive.probe_mcp()
+    staged = Path(launched[0][1])
+    assert staged.is_relative_to(box.root)
+    # Run the copy as the runner does, without the repository on any path.
+    environment = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    done = subprocess.run(
+        [sys.executable, str(staged), "--help"],
+        cwd=tmp_path, env=environment, capture_output=True, text=True, check=False,
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_the_probe_deadline_follows_the_first_call_it_measures(
