@@ -83,14 +83,15 @@ def assert_clean(text: str, *, tier: str) -> None:
         assert not non_ascii, f'non-ASCII leaked into an ASCII tier: {sorted(non_ascii)!r}'
 
 
-def terminal_screen(text: str) -> list[str]:
+def terminal_screen(text: str, *, blank_rows: bool = False) -> list[str]:
     """Apply the small ANSI cursor subset emitted by Rich live regions.
 
     Raw capture contains every repaint, so searching it mistakes transient
     frames for scrollback.  This tiny terminal model applies carriage return,
     line erase, cursor movement, and SGR before returning the visible screen.
     It intentionally rejects no unknown CSI command: unsupported decoration is
-    ignored while printable content remains testable.
+    ignored while printable content remains testable. Blank rows are dropped
+    unless ``blank_rows`` keeps them, as a screen's spacing must for snapshots.
     """
     rows: list[list[str]] = [[]]
     row = 0
@@ -144,4 +145,4 @@ def terminal_screen(text: str) -> list[str]:
             col += 1
         index += 1
 
-    return [''.join(line).rstrip() for line in rows if ''.join(line).strip()]
+    return [''.join(line).rstrip() for line in rows if blank_rows or ''.join(line).strip()]

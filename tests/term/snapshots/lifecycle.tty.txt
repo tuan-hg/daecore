@@ -1,0 +1,4 @@
+┌  Add workspace
+│  · Approve workspace intake — Fixture approval; no files are changed
+│  Workspace files indexed                                                 <t>
+└  ✓ Workspace ready — 986 file chunks indexed                             <t>

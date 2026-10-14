@@ -1,0 +1,235 @@
+"""Terminal copy and output-route guards.
+
+Every command renders through ``daecore.term``. These guards keep later work
+from drifting away from the shared design: labels and titles are sentence
+case, one-sentence labels carry no trailing period, copy names Daecore
+rather than its daemon process, modules that render to the terminal never
+format an exception class name into copy, and only the named data and
+protocol channels write to standard streams directly.
+"""
+from __future__ import annotations
+
+import ast
+import re
+from itertools import pairwise
+
+from tests.architecture import _census
+
+# Calls whose first positional argument is a label or title a person reads.
+_TERM_LABEL_CALLS = {'step': 1, 'summary': 0, 'header': 0, 'section': 0, 'panel': 0, 'task': 0,
+                     'lifecycle': 0, 'state_notice': 0, 'precondition': 0, 'Progress': 0}
+_FLOW_LABEL_CALLS = {'stage': 1}
+# Keyword arguments that carry copy a person reads beside the label.
+_COPY_KEYWORDS = {'detail', 'title', 'settled', 'fix'}
+
+# Standard-stream writers outside the facade, each a data or protocol channel.
+_RAW_OUTPUT_OWNERS = {
+    'cli/data.py': 'the plain data channel for records and search results',
+    'cli/machine.py': 'the versioned JSON channel and its error envelope',
+    'daemon/spawn_guard.py': 'the spawn handshake read by the parent process',
+    'daemon/update_transaction.py': 'the worker result line read by the update command',
+    'inference/probe.py': 'the probe result protocol read by its parent',
+    'relay.py': 'the MCP relay stdio protocol',
+    'relay_support/diagnostics.py': 'the relay diagnostics protocol',
+    'transfer/_verify.py': 'the transfer verifier result protocol',
+}
+
+# Exception class names belong to the crash frame and the crash log only.
+_EXCEPTION_NAME_OWNERS = {'term/_errors.py', 'cli/entry.py'}
+
+# The process is Daecore to the reader; file names such as daemon.pid and
+# DAECORE_DAEMON_* variables are identifiers, not copy.
+_DAEMON_WORD = re.compile(r'(?<![\w./\\-])daemons?(?![\w.+-])', re.IGNORECASE)
+
+# A number written beside its plural noun by hand; term.count agrees the two.
+_HAND_COUNT = re.compile(r'^ (?:[a-z]+ ){0,2}(?:[a-z]+\(s\)|(?:calls|changes|chunks|documents|entries|errors|events|'
+                         r'files|items|matches|memories|models|passages|records|results|rows|sessions|sources|'
+                         r'tools|vectors|warnings|workspaces)\b)')
+
+_LEADING_IDENTIFIER = re.compile(r'(?:daecore\b|--|[a-z]+_[a-z0-9_]*\b|[a-z]+:|mem_|imp_|corp_|[./\\~]|\d)')
+
+
+def _source_files():
+    for path in sorted(_census.SRC.rglob('*.py')):
+        rel = path.relative_to(_census.SRC).as_posix()
+        if rel.startswith('eval/'):
+            continue
+        yield rel, ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+
+
+def _literal(node) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr) and node.values and isinstance(node.values[0], ast.Constant):
+        return ''.join(part.value if isinstance(part, ast.Constant) else '{}' for part in node.values)
+    return None
+
+
+def _texts(node):
+    if isinstance(node, ast.IfExp):
+        yield from _texts(node.body)
+        yield from _texts(node.orelse)
+    else:
+        yield _literal(node)
+
+
+def _labels(tree, *, copy=False):
+    """Literal labels and titles; with ``copy``, also their detail text."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name) and node.func.id == 'notify' and len(node.args) > 1:
+            # Uninstall reports its steps through a notify() hook that renders term.step.
+            for text in _texts(node.args[1]):
+                yield node.lineno, text
+        if not isinstance(node.func, ast.Attribute):
+            continue
+        owner, name = node.func.value, node.func.attr
+        index = None
+        if isinstance(owner, ast.Name) and owner.id == 'term' and name in _TERM_LABEL_CALLS:
+            index = _TERM_LABEL_CALLS[name]
+        elif name in _FLOW_LABEL_CALLS and isinstance(owner, ast.Name) and owner.id in {'flow', 'rail', 'parent'}:
+            index = _FLOW_LABEL_CALLS[name]
+        if index is not None and len(node.args) > index:
+            for text in _texts(node.args[index]):
+                yield node.lineno, text
+        if copy and (index is not None or name == 'finish'):
+            for keyword in node.keywords:
+                if keyword.arg in _COPY_KEYWORDS:
+                    for text in _texts(keyword.value):
+                        yield node.lineno, text
+        if name == 'finish':
+            for keyword in node.keywords:
+                if keyword.arg == 'title':
+                    yield node.lineno, _literal(keyword.value)
+
+
+def _renders_to_terminal(tree) -> bool:
+    """Whether the module imports the terminal facade itself."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == 'daecore' and any(
+            alias.name == 'term' for alias in node.names
+        ):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module or '').startswith('daecore.term'):
+            return True
+        if isinstance(node, ast.Import) and any(alias.name.startswith('daecore.term') for alias in node.names):
+            return True
+    return False
+
+
+def test_terminal_labels_are_sentence_case_without_a_trailing_period():
+    offenders = []
+    for rel, tree in _source_files():
+        for line, text in _labels(tree):
+            if not text or text.startswith('{}'):
+                continue
+            stripped = text.strip()
+            first = stripped[:1]
+            if first.isalpha() and first.islower() and not _LEADING_IDENTIFIER.match(stripped):
+                offenders.append(f'{rel}:{line} lowercase: {stripped!r}')
+            if stripped.endswith('.') and not stripped.endswith('...') and '. ' not in stripped.rstrip('.'):
+                offenders.append(f'{rel}:{line} trailing period: {stripped!r}')
+    assert offenders == [], '\n'.join(offenders)
+
+
+def test_terminal_copy_names_daecore_not_its_daemon():
+    offenders = []
+    for rel, tree in _source_files():
+        for line, text in _labels(tree, copy=True):
+            if text and _DAEMON_WORD.search(text):
+                offenders.append(f'{rel}:{line} {text!r}')
+    assert offenders == [], '\n'.join(offenders)
+
+
+def test_help_text_follows_the_copy_rules():
+    """Command and option help reads like the rest of the terminal copy."""
+    offenders = []
+    for rel, tree in _source_files():
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not (
+                getattr(node.func, 'attr', None) in {'add_argument', 'add_parser'}
+                or getattr(node.func, 'id', None) == 'DesignedVerbParser'
+            ):
+                continue
+            for keyword in node.keywords:
+                text = _literal(keyword.value) if keyword.arg in {'help', 'description', 'epilog'} else None
+                if not text:
+                    continue
+                stripped = text.strip()
+                first = stripped[:1]
+                if first.isalpha() and first.islower() and not _LEADING_IDENTIFIER.match(stripped):
+                    offenders.append(f'{rel}:{node.lineno} lowercase {keyword.arg}: {stripped!r}')
+                single = '. ' not in stripped.rstrip('.')
+                if keyword.arg != 'description' or single:
+                    if stripped.endswith('.') and not stripped.endswith('...'):
+                        offenders.append(f'{rel}:{node.lineno} trailing period: {stripped!r}')
+                if keyword.arg == 'epilog' and 'exit' in stripped.lower() and not stripped.startswith('Exit codes: '):
+                    offenders.append(f'{rel}:{node.lineno} exit footer: {stripped!r}')
+                if _DAEMON_WORD.search(stripped):
+                    offenders.append(f'{rel}:{node.lineno} names the daemon: {stripped!r}')
+    assert offenders == [], '\n'.join(offenders)
+
+
+def test_terminal_copy_counts_through_term_count():
+    """A count beside its noun comes from term.count, so one reads "1 file"."""
+    offenders = []
+    for rel, tree in _source_files():
+        if not _renders_to_terminal(tree):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.JoinedStr):
+                continue
+            for before, part in pairwise(node.values):
+                if not (isinstance(before, ast.FormattedValue) and isinstance(part, ast.Constant)
+                        and isinstance(part.value, str) and _HAND_COUNT.match(part.value)):
+                    continue
+                func = getattr(before.value, 'func', None)
+                name = getattr(func, 'attr', None) or getattr(func, 'id', None) or ''
+                # term.count and the byte formatter already carry their unit.
+                if not name.endswith(('count', 'format_bytes')):
+                    offenders.append(f'{rel}:{node.lineno} {ast.unparse(node)[:100]}')
+    assert offenders == [], '\n'.join(offenders)
+
+
+def test_terminal_modules_never_format_exception_class_names():
+    offenders = []
+    for rel, tree in _source_files():
+        if rel in _EXCEPTION_NAME_OWNERS or not _renders_to_terminal(tree):
+            continue
+        # Names bound by ``except ... as name``; a type check on any other value is not copy.
+        caught = {node.name for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler) and node.name}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FormattedValue):
+                continue
+            value = node.value
+            if not (isinstance(value, ast.Attribute) and value.attr == '__name__'):
+                continue
+            owner = value.value
+            if isinstance(owner, ast.Call) and getattr(owner.func, 'id', None) == 'type' and owner.args:
+                owner = owner.args[0]
+            elif isinstance(owner, ast.Attribute) and owner.attr == '__class__':
+                owner = owner.value
+            elif not (isinstance(owner, ast.Name) and owner.id in {'exc_type', 'error_type'}):
+                continue
+            if isinstance(owner, ast.Name) and owner.id in caught | {'exc_type', 'error_type'}:
+                offenders.append(f'{rel}:{node.lineno}')
+    assert offenders == [], 'exception class names in terminal copy:\n' + '\n'.join(offenders)
+
+
+def test_only_named_channels_write_to_standard_streams():
+    offenders = []
+    for rel, tree in _source_files():
+        if rel.startswith('term/') or rel in _RAW_OUTPUT_OWNERS:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            raw_print = isinstance(func, ast.Name) and func.id == 'print'
+            raw_write = (isinstance(func, ast.Attribute) and func.attr == 'write'
+                         and isinstance(func.value, ast.Attribute) and func.value.attr in {'stdout', 'stderr'}
+                         and isinstance(func.value.value, ast.Name) and func.value.value.id == 'sys')
+            if raw_print or raw_write:
+                offenders.append(f'{rel}:{node.lineno}')
+    assert offenders == [], 'raw terminal output bypasses daecore.term:\n' + '\n'.join(offenders)

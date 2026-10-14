@@ -1,0 +1,5 @@
+┌  Add workspace
+│  Workspace files indexed                                                 <t>
+└  ✓ Workspace ready — 2,000 files indexed                                 <t>
+  Loading classifier                                                        <t>
+  Reclassifying memory — 4 / 4                                              <t>

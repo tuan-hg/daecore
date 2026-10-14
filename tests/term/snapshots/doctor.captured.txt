@@ -1,0 +1,12 @@
+Daecore Doctor
+  ✓ Runtime & configuration
+  ✓ Models & acceleration
+  ✓ Storage & encryption
+  ✓ Memory lifecycle
+  ✓ Index & retrieval
+  ✓ Background services
+  ✓ Monitoring & repair
+  ✓ Host integrations
+  ✓ Recovery
+
+✓ 13 passed                                                                 <t>

@@ -1,0 +1,9 @@
+Apply the previewed changes? [y/N] n
+Confirm permanent erasure
+  type 'FORGET' to proceed, anything else aborts
+> cancel
+
+Host checklist (static preview)
+  ● Codex     user   Detected
+  ○ Cursor    user   Available
+  ↑↓ move  ·  space toggle  ·  enter confirm

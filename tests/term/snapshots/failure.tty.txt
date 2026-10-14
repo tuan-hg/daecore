@@ -1,0 +1,9 @@
+┌  Update Daecore
+│  Update prepared                                                         <t>
+│  ✗ Preparing embedding model                                             <t>
+│    Another account can change files in Daecore's model folder
+│    C:/Users/person/.daecore/models/managed/example-embedding-model
+│    fix: remove other accounts' write access to that folder, then run daecore update
+│  Previous version restored · Daecore stays disabled until you run daecore
+│  enable
+└  ✗ Update failed                                                         <t>

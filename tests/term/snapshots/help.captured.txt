@@ -1,0 +1,29 @@
+daecore <command> [options]
+
+Memory
+  search    Search your agents' memory and workspace files
+  remember  Keep information available across future sessions
+  forget    Permanently erase owned memory after a 24-hour undo window
+  memory    Back up, transfer and correct saved memories
+
+Workspaces
+  add      Add a workspace's files to Daecore
+  remove   Remove a workspace's files from Daecore; keep saved memories
+  sources  Show connected sources and stored file decisions
+  sync     Catch up sources or control automatic syncing
+
+Installation
+  setup      Set up Daecore for your AI agents
+  update     Install, repair, or confirm the managed Daecore runtime
+  doctor     Check installation, workspace, and memory health
+  status     Show installation and workspace status
+  enable     Re-enable Daecore entirely, or enable one workspace
+  disable    Disable Daecore entirely, or disable one workspace
+  uninstall  Remove this Daecore installation while preserving memory
+
+Options
+  -h, --help  Show help
+  --version   Print the active version
+  --debug     Show full tracebacks on unexpected errors (or set DAECORE_DEBUG=1)
+
+'daecore <command> --help' for details

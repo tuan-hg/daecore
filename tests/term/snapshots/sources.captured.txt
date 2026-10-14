@@ -1,0 +1,12 @@
+Sources
+  · Automatic sync — on
+
+Workspaces
+  Atlas — connected · 124 files · 986 chunks · 3 kept for review
+  ▲ notes/scan.pdf — unsupported: no extractable text
+
+Agent memory
+  · codex:notes@example — needs your approval · 0 mirrored at last sync
+    fix: daecore sync connect codex:notes@example
+
+▲ 2 sources · needs attention                                               <t>

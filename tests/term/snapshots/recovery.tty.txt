@@ -1,0 +1,6 @@
+┌  Update Daecore
+│  Update prepared                                                         <t>
+│  ✗ Verifying the new version, models and stored data                    <t>
+│    the new version did not answer its health check
+│  Previous version restored · Daecore is serving the previous version
+└  ✗ Update failed                                                         <t>

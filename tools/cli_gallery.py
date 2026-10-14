@@ -46,11 +46,16 @@ def sources():
                      'availability': 'available', 'lifecycle': 'current' if kind == 'corpus' else 'pending',
                      'enabled': 'enabled', 'imported_count': count, 'decisions_error': None,
                      'repair': f'daecore sync connect {name}' if kind == 'native' else None,
-                     'decisions': {'summary': {'parser_files': 124, 'emitted_chunks': 986},
-                                   'entries': [], 'entries_truncated': False} if kind == 'corpus' else None})
+                     'indexed_count': 986 if kind == 'corpus' else count, 'searchable_files': 124,
+                     'decisions': {'summary': {'parser_files': 124, 'emitted_chunks': 986, 'flagged_files': 3},
+                                   'entries': [{'entry_kind': 'parser', 'source_path': 'notes/scan.pdf',
+                                                'verdict': None, 'stage': None, 'reason': 'no_extractable_text',
+                                                'parser_disposition': 'unsupported', 'flagged': False,
+                                                'chunk_count': None, 'margin': None, 'needs_attention': True}],
+                                   'entries_truncated': False} if kind == 'corpus' else None})
     render_sources({'policy': {'automatic': True}, 'sources': rows, 'sections': {},
                     'scope': {'workspace_id': None}, 'watcher': None, 'pending_unknown': False,
-                    'complete': True, 'needs_action': False})
+                    'complete': True, 'needs_action': True})
 
 
 def status():
@@ -64,14 +69,27 @@ def status():
     memory['saved']['retained'] = 982
     memory['saved']['active'] = 800
     memory['saved']['dormant'] = 182
+    memory['saved']['long_term'] = 24
+    memory['saved']['short_term'] = 958
     memory['imported']['usable'] = 266
     memory['imported']['retained'] = 266
+    memory['providers'] = {'claude': {'name': 'Claude Code', 'usable': 200, 'retained': 200},
+                           'codex': {'name': 'Codex', 'usable': 66, 'retained': 66}}
     memory['usable'] = 1248
+    # Relative times only, so the screen reads the same in every time zone.
+    usage = {'state': 'available', 'observed_at': 1_760_000_000.0, 'started_at': 1_759_000_000.0,
+             'coverage': 'Recorded MCP calls only.',
+             'recent': {'calls': 75, 'tools': 8, 'complete_window': True, 'errors': 0, 'recall_ms': None,
+                        'last_call': {'at': 1_760_000_000.0 - 120, 'tool': 'recall'}},
+             'all_time': {'calls': 75, 'duration_ms': 7500, 'by_tool': [], 'by_outcome': [], 'by_agent': []}}
+    operations = {'recent': [], 'gaps': False, 'active': None,
+                  'last': {'daecore.cli.update': {'outcome': 'succeeded', 'recorded_at': None}}}
     roles = tuple({'role': role, 'model_id': model_id, 'state': 'ready'} for role, model_id in (
         ('embedder', EMBEDDER_MODEL_ID), ('reranker', RERANKER_MODEL_ID),
         ('classifier', 'Daecore/gliclass-knowledge-classifier-v2')))
-    render_status(replace(snapshot, version='0.2.0',
-                          daemon=replace(snapshot.daemon, execution_profile={'mode': 'cuda'}, device='NVIDIA GeForce RTX 4080'),
+    render_status(replace(snapshot, version='0.2.0', tool_usage=usage, operations=operations,
+                          daemon=replace(snapshot.daemon, execution_profile={'mode': 'cuda'}, device='NVIDIA GeForce RTX 4080',
+                                         attachments={'attachments': {'conversation': 2, 'operation': 0}}),
                           models=replace(snapshot.models, posture='ready', roles=roles),
                           live_updates={'corpus': {'state': 'active', 'queue_depth': 2, 'inflight': 1}}))
 
@@ -138,11 +156,58 @@ def update():
 
 
 def recovery():
+    """A new version that failed its check: the worker's failing stage, then the restored verdict."""
+    from daecore.cli.commands.update import _restored_service, render_restored_failure
+
     with term.lifecycle('Update Daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing', settled='Update prepared')
         flow.stage('apply', 'Applying', settled='Update applied')
-        term.step('warn', 'Candidate could not start', detail='The previous runtime was restored.', persistent=True)
-        flow.finish('failed', title='Update failed; previous version restored', detail='Service verified')
+        term.step('fail', 'Verifying the new version, models and stored data',
+                  detail='the new version did not answer its health check', elapsed='12.4s')
+        service = _restored_service(SimpleNamespace(daemon_restarted=True), remains_disabled=False, no_restart=False)
+        render_restored_failure(SimpleNamespace(notes=()), flow=flow, service=service)
+
+
+def failure():
+    """A failure told once: the failing step with its path and fix, then the update's verdict."""
+    from daecore.cli.commands.update import _restored_service, render_restored_failure
+
+    with term.lifecycle('Update Daecore', stream=sys.stdout) as flow:
+        flow.stage('preflight', 'Preparing', settled='Update prepared')
+        flow.stage('apply', 'Applying')
+        term.step('fail', 'Preparing embedding model',
+                  detail="Another account can change files in Daecore's model folder",
+                  path='C:/Users/person/.daecore/models/managed/example-embedding-model',
+                  fix="remove other accounts' write access to that folder, then run daecore update",
+                  elapsed='0.3s')
+        service = _restored_service(SimpleNamespace(daemon_restarted=False), remains_disabled=True, no_restart=False)
+        render_restored_failure(SimpleNamespace(notes=()), flow=flow, service=service)
+
+
+def refused():
+    """A refusal before any change: the cause with its remedy, then an honest verdict."""
+    from daecore.cli.commands.update import render_not_applied
+
+    with term.lifecycle('Update Daecore', stream=sys.stdout) as flow:
+        flow.stage('preflight', 'Preparing', settled='Update prepared')
+        render_not_applied(SimpleNamespace(
+            notes=(), detail='Daecore could not be paused safely: Daecore did not confirm the pause and is accepting work again',
+            repair='daecore disable, then daecore update'), flow=flow)
+
+
+def progress():
+    """The shared loader and bar: transient inside a rail, one settled row outside."""
+    with term.lifecycle('Add workspace', stream=sys.stdout) as flow:
+        flow.stage('apply', 'Indexing files', settled='Workspace files indexed')
+        with term.task('Reading workspace files', stream=sys.stdout):
+            pass
+        with term.Progress('Indexing files', 2000, stream=sys.stdout) as bar:
+            bar.update(2000)
+        flow.finish('complete', title='Workspace ready', detail='2,000 files indexed')
+    with term.task('Loading classifier', stream=sys.stdout):
+        pass
+    with term.Progress('Reclassifying memory', 4, stream=sys.stdout) as bar:
+        bar.update(4)
 
 
 def setup():
@@ -161,8 +226,8 @@ SCREENS = {'front': render_front_door,
            'help': lambda: build_parser().print_help(), 'search': search,
            'sources': sources, 'status': status, 'doctor': doctor,
            'preview': preview, 'errors': errors, 'prompts': prompts,
-           'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'setup': setup,
-           'brand': term.brand_banner}
+           'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
+           'refused': refused, 'progress': progress, 'setup': setup, 'brand': term.brand_banner}
 
 
 def main():
