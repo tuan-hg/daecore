@@ -531,6 +531,8 @@ class ActivationOutcome:
     daemon_restarted: bool = False
     maintenance_payload: dict | None = None
     notes: tuple[str, ...] = ()
+    # The one command that clears a failure, shown as its fix: line.
+    repair: str | None = None
 
 
 def restart_runtime_daemon(exe: str) -> bool:

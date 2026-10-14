@@ -256,12 +256,37 @@ def verify_protocol(candidate: Path) -> None:
         raise RuntimeError("candidate does not support the required normal-update protocol")
 
 
+# The stage a failure belongs to; this single-use worker reports one at a time.
+_STAGE = ["Updating Daecore"]
+
+
+class _ShownFailure(RuntimeError):
+    """A failure the worker already showed where it happened."""
+
+
 def _progress_stage(label: str) -> None:
-    """Name actual work, preserving sparse stage records in redirected output."""
+    """Name actual work on the worker's live row; captured output keeps only
+    problems and the parent's settled stages, like the finished screen."""
     from daecore import term
 
+    _STAGE[0] = label
     with contextlib.suppress(OSError, ValueError):
-        term.step("info", label, stream=sys.stdout, persistent=not sys.stdout.isatty())
+        term.step("info", label, stream=sys.stdout)
+
+
+def _show_failure(exc: BaseException) -> None:
+    """Tell a failure once, on the stage it stopped, instead of a traceback.
+    ``DAECORE_DEBUG=1`` adds the traceback, as it does for any command."""
+    from daecore import envconf, term
+
+    if not isinstance(exc, _ShownFailure):
+        with contextlib.suppress(OSError, ValueError):
+            term.step("fail", _STAGE[0], detail=term.reason(exc), stream=sys.stdout)
+    if envconf.get("DAECORE_DEBUG") and exc.__traceback__ is not None:
+        import traceback
+
+        with contextlib.suppress(OSError, ValueError):
+            traceback.print_exception(exc, file=sys.stderr)
 
 
 def dispatch(*, update_lock, journal_id: str | None = None, restart_service: bool = True):
@@ -324,6 +349,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
         detail=result["detail"],
         target_dir=Path(request["candidate"]),
         daemon_restarted=result["daemon_restarted"],
+        repair=result.get("repair"),
     )
 
 
@@ -496,7 +522,7 @@ def _converge_data(config, fence) -> dict:
         with term.task("Updating searchable memories", stream=sys.stdout) as progress:
             result = converge_projection(
                 config, store, fence=fence, embed_fn=embed,
-                on_progress=lambda done: progress.set_note(f"{done:,} changes applied"),
+                on_progress=lambda done: progress.set_note(f"{term.count(done, 'change')} applied"),
             )
         _progress_stage("Verifying the rebuilt data")
         if plan_current(config, verify_stamps=True):
@@ -561,7 +587,7 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     from daecore.inference.hardware import detect_gpu_hardware
 
     _detected, gpu_detail = detect_gpu_hardware()
-    term.step("info", "model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
+    term.step("info", "Model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
     if not request["skip_models"]:
         _progress_stage("Preparing and verifying the models")
         prepared = prepare_models(config, observe=model_preparation_observer(config))
@@ -573,7 +599,8 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
                 for r in prepared.roles
             )
         ):
-            raise RuntimeError(
+            # Each failing model already showed its own row and cause.
+            raise _ShownFailure(
                 "required model preparation failed: "
                 + "; ".join(r.detail for r in prepared.roles if r.state != "ready")
             )
@@ -581,7 +608,7 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
         _write(directory / "state.json", state)
     state["projection"] = _converge_data(config, fence)
     crashpoint("update-projection-converged")
-    _progress_stage("Activating the updated runtime")
+    _progress_stage("Activating the new version")
     runtime.publish_relay(Path(request["candidate"]))
     if runtime.current_target() != Path(request["candidate"]):
         runtime.flip_to(Path(request["candidate"]))
@@ -589,7 +616,7 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     profile.restore_record(record)
     update_state.write_update_state(update_state.update_state_from_payload(request["new_update_state"]))
     update_state.clear_pending_update_state()
-    _progress_stage("Verifying runtime, models and stored data")
+    _progress_stage("Verifying the new version, models and stored data")
     _verify_candidate(config, request, state)
     state["data_verified"] = True
     _write(directory / "state.json", state)
@@ -634,7 +661,7 @@ def _verify_candidate(config, request, state, *, check_data: bool = True) -> Non
 
 
 def _rollback(config, request, directory, state, fence) -> None:
-    _progress_stage("Restoring the previous runtime and data")
+    _progress_stage("Restoring the previous version and data")
     from daecore.backup import core
     from daecore.daemon import runtime, update_state
     from daecore.daemon.maintenance.records import MaintenancePhase
@@ -1161,6 +1188,7 @@ UPDATE_RECOVERY_ADAPTER = _UpdateRecoveryAdapter()
 
 
 def _execute(request, directory, *, restart_service: bool = True):
+    from daecore import term
     from daecore.config import ConfigError, resolve_daemon_authority
     from daecore.daemon.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.status import read_maintenance_status
@@ -1205,6 +1233,9 @@ def _execute(request, directory, *, restart_service: bool = True):
                 failure=state.get("failure") or "update preparation was interrupted before mutation",
             )
             _write(directory / "state.json", state)
+        if state.get("decision") == "rollback" and state.get("failure"):
+            # The interrupted run's cause, told once on this run's screen.
+            _show_failure(RuntimeError(state["failure"]))
         # Already inside the selected candidate: call the central adoption
         # owner directly; automatic dispatch must never recursively spawn us.
         try:
@@ -1219,7 +1250,8 @@ def _execute(request, directory, *, restart_service: bool = True):
             # The first recovery fence has closed without reopening. Record
             # compensation, then obtain a NEW adjudication bound to rollback;
             # never change a disposition inside an already adjudicated plan.
-            failed.update(decision="rollback", failure=f"{type(exc).__name__}: {exc}")
+            _show_failure(exc)
+            failed.update(decision="rollback", failure=term.reason(exc))
             _write(directory / "state.json", failed)
             recover_offline_maintenance(config, apply=True, restart_daemon=False)
         if not _state(directory).get("decided"):
@@ -1234,13 +1266,29 @@ def _execute(request, directory, *, restart_service: bool = True):
             operation_scope(OPERATION, initiator=Initiator.INTERNAL) as operation,
             measure_update_phases('fence_entry', update_id=request['id']) as next_phase,
         ):
-            fence = enter_offline_maintenance(
-                config,
-                operation_context=operation,
-                operation_journal_kind=JOURNAL_KIND,
-                operation_journal_id=request["id"],
-                update_read_measurement=_update_read_measurement(paths.home()),
-            )
+            try:
+                fence = enter_offline_maintenance(
+                    config,
+                    operation_context=operation,
+                    operation_journal_kind=JOURNAL_KIND,
+                    operation_journal_id=request["id"],
+                    update_read_measurement=_update_read_measurement(paths.home()),
+                )
+            except Exception as exc:
+                if read_maintenance_status().active or _state(directory) != {
+                    "schema": PROTOCOL_VERSION, "decision": "forward",
+                }:
+                    raise
+                # Daecore refused to pause and nothing began: like a failure
+                # before maintenance, report it and leave no pending update.
+                _write(directory / "result.json", {
+                    "id": request["id"], "request_sha256": _sha(request), "status": "failed",
+                    "detail": f"Daecore could not be paused safely: {term.reason(exc)}",
+                    "repair": "daecore disable, then daecore update",
+                    "daemon_restarted": False,
+                })
+                active_path().unlink()
+                return
             fence.restart_on_reopen = False
             next_phase('checkpoint_revalidation' if state.get('preimage_sha256')
                        else 'fence_to_checkpoint_manifest')
@@ -1250,9 +1298,10 @@ def _execute(request, directory, *, restart_service: bool = True):
                         raise ConfigError('configuration changed during update preparation; retry the update')
                     _converge(config, request, directory, state, fence, next_phase=next_phase)
                 except Exception as exc:  # noqa: BLE001 - any convergence failure rolls the update back
+                    _show_failure(exc)
                     next_phase('rollback')
                     state = _state(directory)
-                    state.update(decision="rollback", failure=f"{type(exc).__name__}: {exc}")
+                    state.update(decision="rollback", failure=term.reason(exc))
                     _write(directory / "state.json", state)
                     _rollback(config, request, directory, state, fence)
                 # Persist the domain decision BEFORE selected identity can
@@ -1302,7 +1351,7 @@ def _execute(request, directory, *, restart_service: bool = True):
         _progress_stage("Finishing recovery records and cleanup")
         _cleanup_committed(request, directory, state)
     except Exception as exc:  # noqa: BLE001 - data is decided; a cleanup failure is reported, never undone
-        service_error = f"update data is decided, but cleanup failed: {type(exc).__name__}: {exc}"
+        service_error = f"update data is decided, but cleanup failed: {term.reason(exc)}"
     if (
         restart_service
         and (request["restart_daemon"] or state["decision"] == "rollback")
@@ -1314,7 +1363,7 @@ def _execute(request, directory, *, restart_service: bool = True):
         with measure_update_phases('restart', update_id=request['id']):
             restarted = restart_runtime_daemon(exe) and verify_activated_daemon(exe, profile_id)
         if not restarted:
-            service_error = "data update is complete, but daemon startup failed; retry update to restore service"
+            service_error = "data update is complete, but Daecore did not start; retry update to restore service"
     result = {
         "id": request["id"],
         "request_sha256": _sha(request),
@@ -1385,16 +1434,17 @@ def main(argv=None) -> int:
     with executor:
         # Indexing writes to stderr, while model preparation writes to stdout.
         # This dedicated CLI worker has no stdout data protocol: its result is
-        # journaled. Give both existing renderers one stream and one child row.
-        flow = (
-            term.ChildFlow(stream=sys.stderr)
-            if sys.stderr.isatty() and term.use_color(sys.stderr) and term.use_unicode(sys.stderr)
-            else contextlib.nullcontext()
-        )
+        # journaled. Give both existing renderers one stream and one child row;
+        # captured output uses the same child rail, so only problems print.
+        flow = term.ChildFlow(stream=sys.stderr)
         with contextlib.redirect_stdout(sys.stderr), flow:
-            _progress_stage("Verifying the prepared runtime")
-            request, directory = _read_request(journal_id, executing=True)
-            _execute(request, directory, restart_service=restart_service)
+            _progress_stage("Checking the prepared update")
+            try:
+                request, directory = _read_request(journal_id, executing=True)
+                _execute(request, directory, restart_service=restart_service)
+            except Exception as exc:  # noqa: BLE001 - the journal keeps recovery; the screen gets one cause
+                _show_failure(exc)
+                return 1
     return 0
 
 

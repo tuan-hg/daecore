@@ -103,11 +103,13 @@ class RenderedTransitionOutcomeTests:
         ))
 
         assert result.rc == exit_codes.FAILED
-        assert 'the previous version was restored' in result.stderr
-        assert 'never proved its profile' in result.stderr
+        # The update worker showed the cause where it happened; the verdict
+        # says what is running now.
+        assert 'Previous version restored' in result.stdout
+        assert 'never proved its profile' not in result.stdout + result.stderr
         # Cleanup notes are advisory next to a healthy predecessor, so they
         # ride the ordinary output stream, not the failure stream.
-        assert 'recovery' in result.stdout
+        assert 'Recovery' in result.stdout
         assert 'staged runtime directory' in result.stdout
 
     def test_incomplete_restoration_earns_its_own_lifecycle_verdict(self):
@@ -133,7 +135,7 @@ class RenderedTransitionOutcomeTests:
         rendered = result.stderr
         assert 'previous version was not fully restored' in rendered
         assert 'the previous version was restored' not in rendered
-        assert 'could not switch to the new version' not in rendered
+        assert 'Could not switch to the new version' not in rendered
         assert 'fix: daecore update' in rendered
         assert 'fix: daecore doctor' in rendered
 
@@ -146,7 +148,7 @@ class RenderedTransitionOutcomeTests:
         )
 
         assert result.rc == exit_codes.FAILED
-        assert 'configuration could not be loaded' in result.stderr
+        assert 'Configuration could not be loaded' in result.stderr
         assert 'daecore.toml is missing' in result.stderr
         result.transition.assert_not_called()
         result.receipt.assert_not_called()

@@ -39,7 +39,7 @@ def test_source_build_hash_is_hidden_from_the_human_receipt() -> None:
     assert 'D A E C' not in rendered
     assert rendered.count('Updated') == 1
     assert 'local source refreshed' in rendered
-    assert 'runtime verified' in rendered and 'recall ready' not in rendered
+    assert 'open agent sessions reconnect' in rendered and 'recall ready' not in rendered
 
 
 def test_model_preparation_names_the_work_after_download(monkeypatch):
@@ -84,7 +84,7 @@ def test_disabled_update_receipt_names_the_enable_boundary() -> None:
             host_rc=0, restarted=False, ok=True, remains_disabled=True,
         )
 
-    assert ('Service', 'Disabled · run `daecore enable` when ready') in (
+    assert ('Daecore', 'disabled · run `daecore enable` when ready') in (
         panel.call_args.args[1]
     )
 
@@ -163,7 +163,7 @@ def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
     def check(_args, *, activate_flow, **_kwargs):
         checking = _active_lifecycle_rail(output)
         assert checking._rich is not None
-        assert 'Verifying installed runtime' in checking._display_state()[0]
+        assert 'Checking the installed version' in checking._display_state()[0]
         flow = activate_flow()
         assert checking._finished and checking._rich is None
         flow.stage('apply', 'Installing the updated runtime')

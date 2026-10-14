@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a failed update explains itself without a traceback
+  (2026-10-14).** The update screen names the step that failed and its cause
+  once, then says whether anything changed and what to run next. An update
+  refused before any change says nothing changed; a rolled-back update says
+  the previous version was restored and whether Daecore is serving it.
+  `DAECORE_DEBUG=1` still adds the full traceback.
+
 - **Changed: plainer wording in command output and help (2026-10-14).**
   Messages call the background service Daecore, start with a capital letter,
   group large counts with thousands separators, and show an error's message

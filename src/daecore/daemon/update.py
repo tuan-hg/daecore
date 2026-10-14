@@ -1025,9 +1025,9 @@ def index_embedding_identity() -> ServedEmbeddingIdentity | None:
     try:
         config = load_config()
     except Exception as exc:  # noqa: BLE001 - the caller names the fault
-        raise ConfigUnavailableError(
-            f'{type(exc).__name__}: {exc}'
-        ) from exc
+        from daecore.term import reason
+
+        raise ConfigUnavailableError(reason(exc)) from exc
     try:
         from daecore.storage.index import connections, metadata
         from daecore.storage.index.generations import index_exists

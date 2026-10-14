@@ -193,8 +193,10 @@ def test_read_window_measurement_requires_the_matching_successful_local_receipt(
         raise RuntimeError('stop before the next maintenance entry')
 
     monkeypatch.setattr(fence, 'enter_offline_maintenance', observe_entry)
-    with pytest.raises(RuntimeError, match='stop before the next maintenance entry'):
-        transaction._execute(payload, directory)
+    # A maintenance entry refused before any change ends the update as not applied.
+    transaction._execute(payload, directory)
+    result = json.loads((directory / 'result.json').read_text(encoding='utf-8'))
+    assert (result['status'], result['repair']) == ('failed', 'daecore disable, then daecore update')
     measured, = measurements
     if fault is None:
         events, previous = measured
@@ -1183,3 +1185,22 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
         assert row["classifier_version"] == memory_after.classifier_version
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize('debug', [False, True])
+def test_worker_failure_is_one_plain_row_and_debug_adds_the_traceback(installation, monkeypatch, capsys, debug):
+    def fail(*args):
+        return {}['missing']
+
+    monkeypatch.setattr(transaction, '_converge_data', fail)
+    if debug:
+        monkeypatch.setenv('DAECORE_DEBUG', '1')
+    else:
+        monkeypatch.delenv('DAECORE_DEBUG', raising=False)
+    transaction._execute(installation.payload, installation.directory)
+    out, err = capsys.readouterr()
+    assert out.count("'missing'") == 1 and 'KeyError' not in out
+    if debug:
+        assert 'Traceback' in err and "KeyError: 'missing'" in err
+    else:
+        assert 'KeyError' not in err and 'Traceback' not in err

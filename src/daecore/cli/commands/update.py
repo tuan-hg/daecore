@@ -625,7 +625,7 @@ def _update_receipt(
             term.fix_hint('daecore setup', stream=sys.stdout)
         if flow is None:
             term.summary(
-                'update failed',
+                'Update failed',
                 elapsed=elapsed,
                 ok=False,
                 stream=sys.stdout,
@@ -644,14 +644,14 @@ def _update_receipt(
     if release_notes_url is not None:
         rows.append(('Release notes', release_notes_url))
     if remains_disabled:
-        daemon_state = 'Disabled · run `daecore enable` when ready'
+        daemon_state = 'disabled · run `daecore enable` when ready'
     else:
         daemon_state = (
-            'Online · runtime verified'
+            'online · open agent sessions reconnect on their next request'
             if restarted
-            else 'Starts on the next tool call'
+            else 'starts on the next tool call'
         )
-    rows.append(('Service', daemon_state.replace('·', term.glyph('·', sys.stdout))))
+    rows.append(('Daecore', daemon_state.replace('·', term.glyph('·', sys.stdout))))
     if flow is not None:
         flow.complete_stage()
     term.panel('' if flow is not None else 'Update Daecore', rows, stream=sys.stdout)
@@ -660,6 +660,38 @@ def _update_receipt(
             'Updated',
             elapsed=elapsed, stream=sys.stdout,
         )
+
+
+def render_not_applied(outcome, *, flow=None) -> None:
+    """An update that changed nothing: its cause once, then an honest verdict."""
+    for note in outcome.notes:
+        term.step('warn', 'Cleanup', detail=note, stream=sys.stderr)
+    term.step('fail', 'Could not switch to the new version', detail=outcome.detail,
+              fix=outcome.repair, stream=sys.stderr)
+    if flow is not None:
+        flow.finish('failed', title='Update not applied', detail='nothing changed')
+
+
+def render_restored_failure(outcome, *, service: str, flow=None) -> None:
+    """A failed update that restored the previous version. The update worker
+    already showed the failing step and its cause where it happened."""
+    for note in outcome.notes:
+        term.step('warn', 'Recovery', detail=note, stream=sys.stdout)
+    detail = f'Previous version restored {term.glyph("·", sys.stdout)} {service}'
+    if flow is not None:
+        flow.finish('failed', title='Update failed', detail=detail)
+    else:
+        term.step('fail', 'Update failed', detail=detail, stream=sys.stderr)
+
+
+def _restored_service(outcome, *, remains_disabled: bool, no_restart: bool) -> str:
+    if outcome.daemon_restarted:
+        return 'Daecore is serving the previous version'
+    if remains_disabled:
+        return 'Daecore stays disabled until you run daecore enable'
+    if no_restart:
+        return 'Daecore was left stopped; run daecore restart when ready'
+    return 'Daecore did not restart; run daecore restart'
 
 
 def _unfinished_update_detail(
@@ -735,7 +767,7 @@ def cmd_update(args) -> int:
     if update_lock is None:
         term.step(
             'fail',
-            'another daecore update is already in flight',
+            'Another daecore update is already in flight',
             detail='wait for it to finish, then re-run `daecore update`',
             stream=sys.stderr,
         )
@@ -752,12 +784,12 @@ def cmd_update(args) -> int:
     try:
         if sys.stdout.isatty():
             checking = preflight.enter_context(term.ChildFlow(stream=sys.stdout))
-            checking.stage('preflight', 'Verifying installed runtime and update requirements')
+            checking.stage('preflight', 'Checking the installed version and update requirements')
         from daecore.daemon.update_transaction import recover_pending
 
         recovered = recover_pending(update_lock=update_lock)
         if recovered is not None and recovered.status not in {'committed', 'failed-restored'}:
-            term.step('fail', 'update recovery', detail=recovered.detail, stream=sys.stderr)
+            term.step('fail', 'Update recovery', detail=recovered.detail, stream=sys.stderr)
             return exit_codes.FAILED
         with ExitStack() as build_resources:
             rc = _cmd_update(
@@ -813,12 +845,12 @@ def _cmd_update(
     except ValueError as exc:
         term.step(
             'fail',
-            'update source could not be resolved',
+            'Update source could not be resolved',
             detail=str(exc),
             stream=sys.stderr,
         )
         term.fix_hint('daecore update --help', stream=sys.stderr)
-        term.summary('update request refused', ok=False, stream=sys.stderr)
+        term.summary('Update request refused', ok=False, stream=sys.stderr)
         return exit_codes.USAGE
 
     from daecore.daemon import runtime, update, update_state
@@ -868,7 +900,7 @@ def _cmd_update(
     except execution_profile.ProfileNotSupported as exc:
         term.step(
             'fail',
-            'accelerator override is not supported on this machine',
+            'Accelerator override is not supported on this machine',
             detail=f'{exc}; the active runtime is unchanged',
             stream=sys.stderr,
         )
@@ -876,12 +908,12 @@ def _cmd_update(
             f"daecore setup --accelerator <{'|'.join(exc.supported_modes)}>",
             stream=sys.stderr,
         )
-        term.summary('update request refused', ok=False, stream=sys.stderr)
+        term.summary('Update request refused', ok=False, stream=sys.stderr)
         return exit_codes.USAGE
     except RuntimeError as exc:
         term.step(
             'fail',
-            'current accelerator could not be verified',
+            'Current accelerator could not be verified',
             detail=f'{exc}; the active runtime is unchanged',
             stream=sys.stderr,
         )
@@ -915,7 +947,7 @@ def _cmd_update(
     except update.ConfigUnavailableError as exc:
         term.step(
             'fail',
-            'configuration could not be loaded',
+            'Configuration could not be loaded',
             detail=(
                 f'{exc}; the update cannot prove embedding compatibility for '
                 'the served index. Candidate convergence needs the same '
@@ -936,7 +968,7 @@ def _cmd_update(
     )
     if skip_models_refusal is not None:
         term.step(
-            'fail', 'model preparation cannot be skipped',
+            'fail', 'Model preparation cannot be skipped',
             detail=skip_models_refusal, stream=sys.stderr,
         )
         term.fix_hint('daecore update', stream=sys.stderr)
@@ -950,7 +982,7 @@ def _cmd_update(
         if published_poll.error or published_poll.latest_version is None:
             term.step(
                 'fail',
-                'could not resolve the latest stable PyPI release',
+                'Could not resolve the latest stable PyPI release',
                 detail=(
                     f'{published_poll.error or "no stable version returned"}; '
                     'the active runtime is unchanged'
@@ -1058,7 +1090,7 @@ def _cmd_update(
         if not getattr(args, 'source', None) and os.path.isdir(plan.install_spec):
             term.step(
                 'info',
-                'using recorded source',
+                'Using recorded source',
                 detail=plan.install_spec,
                 stream=sys.stdout,
             )
@@ -1080,7 +1112,7 @@ def _cmd_update(
             if setup_rc != 0:
                 term.step(
                     'fail',
-                    'agent connection update',
+                    'Agent connection update',
                     detail=f'setup exited with code {setup_rc}',
                     stream=sys.stdout,
                 )
@@ -1119,14 +1151,14 @@ def _cmd_update(
             )
             if migration_error is not None:
                 term.step(
-                    'fail', 'stored data update', detail=migration_error,
+                    'fail', 'Stored data update', detail=migration_error,
                     stream=sys.stderr,
                 )
         intent_error = _reconcile_assurance_intents() if intent_pending else None
         if intent_error is not None:
             term.step(
                 'fail',
-                'health-check settings',
+                'Health-check settings',
                 detail=intent_error,
                 stream=sys.stderr,
             )
@@ -1159,7 +1191,7 @@ def _cmd_update(
 
     if adopting_runtime:
         term.step(
-            'info', 'preparing managed updates',
+            'info', 'Preparing managed updates',
             detail='creating the versioned install directory', stream=sys.stdout,
         )
 
@@ -1178,7 +1210,7 @@ def _cmd_update(
             raise RuntimeError('source files changed during the build; retry from a stable checkout')
     except RuntimeError as e:
         term.step(
-            'fail', 'could not build the update',
+            'fail', 'Could not build the update',
             detail=f'{e}; the current version is unchanged', stream=sys.stderr,
         )
         return exit_codes.FAILED
@@ -1195,7 +1227,7 @@ def _cmd_update(
         if published_target_version is None:
             term.step(
                 'fail',
-                'could not resolve a published update target',
+                'Could not resolve a published update target',
                 detail='the current version is unchanged',
                 stream=sys.stderr,
             )
@@ -1231,7 +1263,7 @@ def _cmd_update(
                 protected=protected,
             )
         except (OSError, RuntimeError) as exc:
-            term.step('fail', 'runtime staging stopped', detail=str(exc), stream=sys.stderr)
+            term.step('fail', 'Could not prepare the new version', detail=str(exc), stream=sys.stderr)
             return exit_codes.FAILED
         for level, label, detail in naming_notes:
             term.step(level, label, detail=detail, stream=sys.stdout)
@@ -1300,7 +1332,7 @@ def _cmd_update(
         # retry adopted it, or a recovered transition selected it.
         failure = package_build.store_core_wheel(core.identity, core.built)
         if failure is not None:
-            term.step('warn', 'compiled core not kept for reuse', detail=failure, stream=sys.stdout)
+            term.step('warn', 'Compiled core not kept for reuse', detail=failure, stream=sys.stdout)
 
     if outcome.status == 'refused-maintenance':
         payload = outcome.maintenance_payload or {
@@ -1316,12 +1348,12 @@ def _cmd_update(
         return exit_codes.FAILED
     if outcome.status in ('refused-state', 'refused-downgrade'):
         for note in outcome.notes:
-            term.step('warn', 'cleanup', detail=note, stream=sys.stderr)
+            term.step('warn', 'Cleanup', detail=note, stream=sys.stderr)
         term.step(
             'fail',
-            'could not switch to the new version'
+            'Could not switch to the new version'
             if outcome.status == 'refused-state'
-            else 'older version refused',
+            else 'Older version refused',
             detail=outcome.detail,
             stream=sys.stderr,
         )
@@ -1336,32 +1368,23 @@ def _cmd_update(
             )
         return exit_codes.FAILED
     if outcome.status == 'committed-incomplete':
-        term.step('fail', 'new version selected; update completion needs a retry', detail=outcome.detail, stream=sys.stderr)
+        term.step('fail', 'New version selected; update completion needs a retry', detail=outcome.detail, stream=sys.stderr)
         term.fix_hint('daecore update', stream=sys.stderr)
         if flow is not None:
             flow.finish('failed', title='Update applied; completion needs attention', detail='Startup or cleanup remains incomplete')
         return exit_codes.FAILED
     if outcome.status == 'failed':
-        for note in outcome.notes:
-            term.step('warn', 'cleanup', detail=note, stream=sys.stderr)
-        term.step(
-            'fail',
-            'could not switch to the new version',
-            detail=outcome.detail,
-            stream=sys.stderr,
-        )
-        if flow is not None:
-            flow.finish('failed', detail='the new version could not be installed safely')
+        render_not_applied(outcome, flow=flow)
         return exit_codes.FAILED
     if outcome.status == 'restoration-failed':
         # A failed restoration is never an ordinary update failure: the
         # transition journal still holds the exact predecessor, and the next
         # update resumes recovery rather than starting fresh.
         for note in outcome.notes:
-            term.step('warn', 'recovery', detail=note, stream=sys.stderr)
+            term.step('warn', 'Recovery', detail=note, stream=sys.stderr)
         term.step(
             'fail',
-            'update failed and the previous version was not fully restored',
+            'Update failed and the previous version was not fully restored',
             detail=outcome.detail,
             stream=sys.stderr,
         )
@@ -1376,22 +1399,14 @@ def _cmd_update(
             )
         return exit_codes.FAILED
     if outcome.status == 'failed-restored':
-        for note in outcome.notes:
-            term.step('warn', 'recovery', detail=note, stream=sys.stdout)
-        term.step(
-            'fail',
-            'update failed; the previous version was restored',
-            detail=outcome.detail,
-            stream=sys.stderr,
-        )
-        if flow is not None:
-            flow.finish('failed', title='Update failed; previous version restored',
-                        detail='Service verified' if outcome.daemon_restarted else 'Service has not been restarted')
+        render_restored_failure(outcome, flow=flow, service=_restored_service(
+            outcome, remains_disabled=remains_disabled, no_restart=bool(getattr(args, 'no_restart', False)),
+        ))
         return exit_codes.FAILED
     if outcome.status != 'committed':
         term.step(
             'fail',
-            'runtime activation returned an unrecognized outcome',
+            'Runtime activation returned an unrecognized outcome',
             detail=f'status {outcome.status!r}; the update did not converge',
             stream=sys.stderr,
         )
@@ -1404,7 +1419,7 @@ def _cmd_update(
     if outcome.reused_existing:
         term.step(
             'info',
-            'Prepared runtime reused',
+            'Prepared version reused',
             persistent=True,
             stream=sys.stdout,
         )
@@ -1419,7 +1434,7 @@ def _cmd_update(
     if host_rc != 0:
         term.step(
             'fail',
-            'agent connection update',
+            'Agent connection update',
             detail=f'setup exited with code {host_rc}',
             stream=sys.stdout,
         )
@@ -1450,7 +1465,7 @@ def _cmd_update(
     if intent_error is not None:
         term.step(
             'fail',
-            'health-check settings',
+            'Health-check settings',
             detail=intent_error,
             stream=sys.stderr,
         )
@@ -1483,7 +1498,7 @@ def _cmd_update(
     if state_error is not None:
         term.step(
             'fail',
-            'update receipt publication failed',
+            'Update receipt publication failed',
             detail=(
                 f'{state_error}; the runtime was installed, but its source '
                 'provenance was not recorded'

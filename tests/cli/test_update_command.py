@@ -594,7 +594,7 @@ class CmdUpdateFlowTests:
             rc, _calls = self._run_full(reused_existing=True)
 
         assert rc == 0
-        assert 'Prepared runtime reused' in output.getvalue()
+        assert 'Prepared version reused' in output.getvalue()
 
     def test_failed_transition_names_the_activation_failure_without_a_receipt(self):
         from daecore import exit_codes
@@ -607,7 +607,7 @@ class CmdUpdateFlowTests:
 
         assert rc == exit_codes.FAILED
         rendered = stderr.getvalue()
-        assert 'could not switch to the new version' in rendered
+        assert 'Could not switch to the new version' in rendered
         assert 'a staged candidate was left behind' in rendered
         assert self._marker_writes == 0
         assert calls == []
@@ -623,7 +623,7 @@ class CmdUpdateFlowTests:
         assert self._marker_writes == 0
         assert calls == []
         rendered = capsys.readouterr().out
-        assert 'Update failed; previous version restored' in rendered
+        assert 'Update failed \u2014 Previous version restored' in rendered
         assert 'Installation verified' not in rendered
 
     def test_restoration_failure_is_not_rendered_as_an_ordinary_failure(self):
@@ -638,7 +638,7 @@ class CmdUpdateFlowTests:
         assert 'previous version was not fully restored' in rendered
         assert 'fix: daecore update' in rendered
         assert 'fix: daecore doctor' in rendered
-        assert 'could not switch to the new version' not in rendered
+        assert 'Could not switch to the new version' not in rendered
         assert 'the previous version was restored' not in rendered
         assert self._marker_writes == 0
 
@@ -652,7 +652,7 @@ class CmdUpdateFlowTests:
 
         assert rc == exit_codes.FAILED
         rendered = stderr.getvalue()
-        assert 'older version refused' in rendered
+        assert 'Older version refused' in rendered
         assert 'the candidate runtime is 9.9.8' in rendered
         assert self._marker_writes == 0
 
@@ -664,7 +664,7 @@ class CmdUpdateFlowTests:
             rc, _calls = self._run_full(status='refused-state')
 
         assert rc == exit_codes.FAILED
-        assert 'could not switch to the new version' in stderr.getvalue()
+        assert 'Could not switch to the new version' in stderr.getvalue()
         assert 'downgrade' not in stderr.getvalue()
 
     def test_refused_maintenance_emits_the_owner_lifecycle_payload(self):
@@ -839,7 +839,7 @@ class CmdUpdateFlowTests:
 
         assert result.rc == exit_codes.FAILED
         assert result.order == ['lock']
-        assert 'another daecore update is already in flight' in result.stderr
+        assert 'Another daecore update is already in flight' in result.stderr
         result.transition.assert_not_called()
 
     # --- Currency: nothing to install, or nothing to do at all. ---
@@ -874,7 +874,7 @@ class CmdUpdateFlowTests:
         assert len(visible) == 1, visible
         assert 'already up to date (v1.2.3)' in visible[0]
         assert 'D A E C' not in rendered
-        assert 'Verifying installed runtime' not in '\n'.join(visible)
+        assert 'Checking the installed version' not in '\n'.join(visible)
 
     def _assert_bare_published_same_version(self, out):
         from daecore.daemon import update as au
