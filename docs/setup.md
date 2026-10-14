@@ -514,7 +514,7 @@ with OneDrive, Dropbox, or Google Drive provide a secondary advisory.
 
 Move `DAECORE_HOME` to a local-only path and rerun install. On Windows,
 use a path outside OneDrive, such as `%LOCALAPPDATA%\daecore`. Existing
-state can be moved with `daecore store relocate --to %LOCALAPPDATA%\daecore`.
+state can be moved with `daecore relocate --to %LOCALAPPDATA%\daecore`.
 `daecore setup --force-virtualized-fs` acknowledges only the folder-name
 advisory and writes a persistent `fs_virtualization_acknowledged` doctor
 warning. It cannot override network, cloud-tagged, unknown, or indeterminate

@@ -125,7 +125,7 @@ def _wire_workspace_verbs(sub):
 
 
 def _wire_lifecycle_verbs(sub):
-    """Installation lifecycle and host wiring: setup, uninstall, disable."""
+    """Installation lifecycle and host wiring: setup, uninstall, relocate, disable."""
     sub.add_parser(
         'setup',
         help='Set up Daecore for your AI agents',
@@ -162,6 +162,23 @@ def _wire_lifecycle_verbs(sub):
             'Typed purge intent for unattended use; valid only with --yes and '
             'the exact value PURGE'
         ),
+    )
+    relocate_p = sub.add_parser(
+        'relocate',
+        help='Move the active Daecore home to a local-only path',
+    )
+    relocate_p.add_argument('--to', required=True, help='New Daecore home path')
+    relocate_p.add_argument(
+        '--dry-run', action='store_true',
+        help='Render the resolved plan without moving or activating anything',
+    )
+    relocate_p.add_argument(
+        '--yes', action='store_true',
+        help='Approve the resolved changes without prompting',
+    )
+    relocate_p.add_argument(
+        '--json', action='store_true',
+        help='Emit a versioned JSON result; moving also requires --yes',
     )
     disable_p = sub.add_parser(
         'disable',

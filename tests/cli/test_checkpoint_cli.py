@@ -170,7 +170,7 @@ def test_backup_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, c
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
     assert "relocate first" in captured.err
-    assert "fix: daecore store relocate" in captured.err
+    assert "fix: daecore relocate" in captured.err
 
 
 # --- restore -----------------------------------------------------------------
@@ -326,7 +326,7 @@ def test_restore_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, 
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
     assert "relocate first" in captured.err
-    assert "fix: daecore store relocate" in captured.err
+    assert "fix: daecore relocate" in captured.err
 
 
 def test_restore_checkpoint_error_is_a_designed_failure(monkeypatch, tmp_path, capsys):

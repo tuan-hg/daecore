@@ -50,7 +50,7 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
     "memory receive": "daecore.cli.store.import",
     "memory backup": "daecore.cli.store.backup",
     "memory restore": "daecore.cli.store.restore",
-    "store relocate": "daecore.cli.store.relocate",
+    "relocate": "daecore.cli.store.relocate",
     "sources": "daecore.cli.reports.sources",
     "models prepare": "daecore.cli.models.prepare",
     "sync": "daecore.cli.sync",
@@ -79,7 +79,7 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "add": ("", "preview"),
     "remove": ("", "preview"),
     "memory restore": ("", "preview"),
-    "store relocate": ("preview", "apply"),
+    "relocate": ("preview", "apply"),
     "memory reclassify": ("preview", "apply"),
     "uninstall": ("preview", "system"),
     "sync": (
@@ -597,8 +597,10 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             "safe": True, "idempotency": Idempotency.READ_ONLY,
         },
     },
-    "store relocate": {
+    "relocate": {
         "preview": _READ,
+        # The recovery owner keeps the name it had as `store relocate`, like
+        # the operation identity; only the spelling moved.
         "apply": _offline_spec(
             "store relocate",
             claims=_claims(
@@ -1254,7 +1256,6 @@ def policy_binding_for(operation_type: str) -> OperationPolicyBinding:
 def cli_entrypoint_path(args: Any) -> str:
     cmd = str(getattr(args, "cmd", "") or "")
     if cmd in {
-        "store",
         "models",
         "memory",
     }:

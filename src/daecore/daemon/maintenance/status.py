@@ -71,7 +71,7 @@ def _owner_action(operation: str | None) -> str:
             "Retry the same `daecore memory restore` command with its trusted checkpoint."
         ),
         "daecore.cli.store.relocate.apply": (
-            "Retry `daecore store relocate --to TARGET` from the source installation."
+            "Retry `daecore relocate --to TARGET` from the source installation."
         ),
         "daecore.internal.continuity.transfer.publication": (
             "Run the same `daecore memory receive RECEIVE_FILE --listen HOST[:PORT]` "

@@ -308,7 +308,7 @@ def _macos_mount_kind(final: Path) -> Literal['network', 'local', 'unknown']:
     """statfs() the nearest existing ancestor of ``final``.
 
     A relocate/install target legitimately may not exist yet (the whole
-    point of `daecore store relocate` is a fresh destination), so this
+    point of `daecore relocate` is a fresh destination), so this
     walks up through parents exactly like the Windows reparse-tag probe
     does for the same reason — the local/network property of a
     not-yet-created leaf is that of its nearest existing ancestor's mount.
@@ -483,7 +483,7 @@ def ensure_active_store_fs(home: Path, *, ack_present: bool = False) -> None:
             'instead of serving from it'
         )
     else:
-        remediation = 'move it with `daecore store relocate --to <local path>`'
+        remediation = 'move it with `daecore relocate --to <local path>`'
     raise StoreFsUnsafeError(
         'Daecore store filesystem refused active use: '
         f'rule={verdict.rule}; detail={verdict.detail}; '

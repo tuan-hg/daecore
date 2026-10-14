@@ -126,7 +126,7 @@ DIRECT_CONTRACTED: frozenset[str] = frozenset({
     # was captured, replaced, moved, or refused.
     'memory backup',
     'memory restore',
-    'store relocate',
+    'relocate',
     # Continuity transfer renders the engine's typed outcome on both
     # terminals; it is one record of what was requested, sent, refused, or
     # published and verified.

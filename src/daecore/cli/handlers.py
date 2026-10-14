@@ -40,6 +40,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         # Install lifecycle & kill-switch
         'setup': LazyHandler('commands.setup', 'cmd_setup'),
         'uninstall': LazyHandler('commands.setup', 'cmd_uninstall'),
+        'relocate': LazyHandler('commands.relocate', 'cmd_relocate_home'),
         'enable': LazyHandler('commands.lifecycle', 'cmd_enable'),
         'disable': LazyHandler('commands.lifecycle', 'cmd_disable'),
         # Versioning, update & daemon
@@ -51,7 +52,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'doctor': LazyHandler('commands.doctor', 'cmd_doctor'),
         # Noun groups
         'memory': _dispatch_group,
-        'store': _dispatch_group,
         'models': _dispatch_group,
         # Host-internal, never advertised.
         '_drift-plan': LazyHandler('commands.drift', 'cmd_drift_plan'),

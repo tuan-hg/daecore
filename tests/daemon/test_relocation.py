@@ -26,7 +26,7 @@ def test_relocate_home_refuses_virtualized_target(tmp_path):
     plan = plan_relocate_home(current, target)
 
     assert plan.allowed is False
-    assert "store relocate" in plan.action_hint
+    assert "relocate" in plan.action_hint
 
 
 def test_relocate_plan_refuses_property_unsafe_target_with_rule(monkeypatch, tmp_path):

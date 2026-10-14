@@ -51,7 +51,7 @@ search box.
 - **Local query log** — MCP recall calls append local sealed NDJSON to `~/.daecore/queries.jsonl` for operator diagnostics and evaluation. Nothing is sent to a service. Disable writes with `DAECORE_QUERY_LOG=0` or override the path with `DAECORE_QUERY_LOG_PATH`. Doctor checks log integrity; there is no separate log or trend-report command.
 - **Agent continuity and capability discovery** — `daecore setup` installs one user-scoped, digest-identified Continuity Constitution into supported hosts (Claude Code, Cursor, Codex CLI, GitHub Copilot CLI). When MCP connects, a size-bounded instruction block repeats the Constitution's identity and procedure and adds a compact capability map compiled from each shipped feature's own declaration; `daecore://capabilities` exposes the stable digest-bound agent-use policy, the full content-free map, exact MCP delivery and effects, whether an operator-mediated path exists, and current explicit activation intent on demand. CLI spellings remain on the CLI/help boundary rather than becoming another model-facing command inventory. Adding or retiring a feature therefore changes the agent-facing map through the same capability and operation authorities that publish the product surface, not through another hand-written tool menu. Session start performs no retrieval, trivial self-contained tasks need no call, and the Constitution remains truthful without the daemon, MCP connection, or current host.
 - **Event and integrity assurance** — Operational JSONL logs and the encrypted assurance ledger have separate validators because they serve different purposes. Runtime writers reject unknown event names for known Daecore logs. One integrity owner provides three proof depths: bounded evidence for internal monitoring, complete ledger and projection replay for consistency verification, and the full event, checkpoint, Merkle, and inclusion proof for `daecore doctor`. Doctor runs all applicable checks, keeps memory reads available, and distinguishes failures from unavailable checks.
-- **Operational repair helpers** — `daecore setup --check` reports MCP host config drift read-only and `daecore setup` repairs it under review, `daecore store relocate --to PATH` moves Daecore state off virtualized filesystems, and each host connector enforces an overall daemon spawn budget so broken auto-spawns fail with an explicit action hint.
+- **Operational repair helpers** — `daecore setup --check` reports MCP host config drift read-only and `daecore setup` repairs it under review, `daecore relocate --to PATH` moves Daecore state off virtualized filesystems, and each host connector enforces an overall daemon spawn budget so broken auto-spawns fail with an explicit action hint.
 
 ## Why this exists
 
@@ -142,7 +142,7 @@ filesystem. Doctor keeps reporting the persistent
 The home holds models and managed runtimes as well as memory, so it can grow
 to several gigabytes. To keep it elsewhere, such as another local drive or,
 on a Windows roaming profile, `%LOCALAPPDATA%\daecore` (which does not roam
-at sign-in), run `daecore store relocate --to <local path>`. It moves the
+at sign-in), run `daecore relocate --to <local path>`. It moves the
 existing home and points `DAECORE_HOME` at the new location.
 
 </details>

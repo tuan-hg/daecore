@@ -54,7 +54,7 @@ class EncryptedStoreSnapshot:
             if isinstance(exc, StoreFsUnsafeError):
                 raise BackupRestoreError(
                     'source store filesystem is unsafe; relocate with '
-                    f'`daecore store relocate` before backing up: {exc}'
+                    f'`daecore relocate` before backing up: {exc}'
                 ) from exc
             raise BackupRestoreError(f'could not pin encrypted snapshot of {self.path}: {exc}') from exc
         return self

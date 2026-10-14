@@ -98,9 +98,8 @@ def test_internal_machine_bridges_never_appear_in_help() -> None:
         assert '_context-bind' not in commands
         # A hand-started `serve` bypasses the spawn guard and lifecycle lease.
         assert 'serve' not in commands
+        assert 'relocate' not in commands
 
-        store = _run_cli('store', '--help', env=env)
-        assert store.returncode == 0 and 'restore' not in _screen_commands(store.stdout)
         recovery = _run_cli('memory', 'restore', '--help', env=env)
         assert recovery.returncode == 0 and '--dry-run' in recovery.stdout
 
@@ -140,7 +139,7 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
     }
 
     command_result = _run_cli(
-        'store', 'attribute', '--help', env={'DAECORE_SHOW_DEV': '1'},
+        'memory', 'attribute', '--help', env={'DAECORE_SHOW_DEV': '1'},
     )
     assert command_result.returncode != 0
     assert "'attribute' is not a" in command_result.stderr

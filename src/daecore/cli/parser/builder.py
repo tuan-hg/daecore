@@ -15,7 +15,6 @@ from daecore.cli.parser.groups import (
     _wire_group_parents,
     _wire_memory,
     _wire_models,
-    _wire_store,
 )
 from daecore.cli.parser.suggest import (
     _SuggestiveParser,
@@ -67,16 +66,12 @@ def build_parser() -> argparse.ArgumentParser:
     # --- Noun-group parents ---------------------------------------------------
     # Members attach to these `<group>_sub` handles; each group parent is
     # itself a _SuggestiveParser (parser_class propagates from the top-level
-    # subparsers), so a grandchild typo (`daecore store bakup`) still routes
+    # subparsers), so a grandchild typo (`daecore memory bakup`) still routes
     # through the suggestion-aware error().
-    (
-        store_sub,
-        models_sub,
-    ) = _wire_group_parents(sub)
+    models_sub = _wire_group_parents(sub)
 
     # --- Standalone verbs + group members (top-level order lives here) --------
     _wire_workspace_verbs(sub)
-    _wire_store(store_sub)
     _wire_models(models_sub)
     _wire_lifecycle_verbs(sub)
     _wire_versioning_verbs(sub)

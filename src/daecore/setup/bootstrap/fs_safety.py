@@ -25,7 +25,7 @@ def _resolve_fs_install_plan(opts: InstallOptions) -> FsInstallPlan:
             '  Refusing install: could not verify the Daecore home filesystem. '
             f'rule={verdict.rule}; {verdict.detail}; final path: {verdict.final_path}. '
             '--force-virtualized-fs does not override an indeterminate probe. '
-            'Move it with `daecore store relocate --to <local path>`.'
+            'Move it with `daecore relocate --to <local path>`.'
         ))
 
     if not verdict.overridable:
@@ -35,7 +35,7 @@ def _resolve_fs_install_plan(opts: InstallOptions) -> FsInstallPlan:
             f'rule={verdict.rule}; {verdict.detail}; final path: {verdict.final_path}. '
             'The --force-virtualized-fs override does not apply to '
             'network/cloud-backed locations. Move it with '
-            '`daecore store relocate --to <local path>`.'
+            '`daecore relocate --to <local path>`.'
         ))
 
     finding = database.detect_virtualized_path(verdict.final_path)

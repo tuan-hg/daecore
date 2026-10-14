@@ -44,7 +44,7 @@ from daecore.storage.database import invalidate_path
 from daecore.tree_copy import copy_private_tree, remove_control_tree
 
 RELOCATE_SCHEMA_VERSION = 1
-"""Stable machine contract for `store relocate`.
+"""Stable machine contract for `relocate`.
 
 Bumped only when an existing field changes meaning, name, type, or
 nullability; new fields are additive.
@@ -216,7 +216,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
                 f"final path: {verdict.final_path}"
             ),
             action_hint=(
-                "Choose a local-only target and rerun `daecore store relocate "
+                "Choose a local-only target and rerun `daecore relocate "
                 f"--to {target}` with the corrected path."
             ),
         )

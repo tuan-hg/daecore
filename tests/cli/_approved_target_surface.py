@@ -51,7 +51,7 @@ APPROVED_WITHOUT_NORMAL_HELP: frozenset[str] = frozenset({
     'models prepare',
     'memory reclassify',
     'memory restore',
-    'store relocate',
+    'relocate',
 })
 """Callable by exact name. A finding that needs one must print it in full."""
 

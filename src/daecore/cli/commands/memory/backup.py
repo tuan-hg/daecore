@@ -159,7 +159,7 @@ def _run_backup(config, destination: Path) -> BackupOutcome:
     except StoreFsUnsafeError as exc:
         return BackupOutcome(
             False, destination, str(exc),
-            recovery_command='daecore store relocate --to <local path>',
+            recovery_command='daecore relocate --to <local path>',
         )
     except (BackupRestoreError, CheckpointError, OSError) as exc:
         return BackupOutcome(
@@ -283,7 +283,7 @@ def _run_restore(config, engine, plan) -> RestoreOutcome:
     except StoreFsUnsafeError as exc:
         return RestoreOutcome(
             False, plan.path, str(exc), approved=True,
-            recovery_command='daecore store relocate --to <local path>',
+            recovery_command='daecore relocate --to <local path>',
         )
     except (BackupRestoreError, CheckpointError, OSError) as exc:
         return RestoreOutcome(

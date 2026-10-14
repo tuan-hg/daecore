@@ -39,7 +39,7 @@ def detect_virtualized_path(path: Path) -> FsVirtualizationFinding | None:
             ),
             action_hint=(
                 'Move DAECORE_HOME to a local-only path with `daecore '
-                'store relocate --to <path>`, or rerun install with '
+                'relocate --to <path>`, or rerun install with '
                 '--force-virtualized-fs after accepting data-loss risk.'
             ),
         )
@@ -53,7 +53,7 @@ def detect_virtualized_path(path: Path) -> FsVirtualizationFinding | None:
             ),
             action_hint=(
                 'Move DAECORE_HOME to a local-only path with `daecore '
-                'store relocate --to <path>`, or rerun install with '
+                'relocate --to <path>`, or rerun install with '
                 '--force-virtualized-fs after accepting data-loss risk.'
             ),
         )
@@ -67,7 +67,7 @@ def detect_virtualized_path(path: Path) -> FsVirtualizationFinding | None:
             ),
             action_hint=(
                 'Move DAECORE_HOME to a local-only path with `daecore '
-                'store relocate --to <path>`, or rerun install with '
+                'relocate --to <path>`, or rerun install with '
                 '--force-virtualized-fs after accepting data-loss risk.'
             ),
         )

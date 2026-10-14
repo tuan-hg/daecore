@@ -750,7 +750,7 @@ class _HomeRelocationRecoveryAdapter:
                         pass
             from daecore.memory.canonical.access_lock import store_access
 
-            with store_access(source, operation="store relocate recovery"):
+            with store_access(source, operation="relocate recovery"):
                 _restore_backup_if_absent(backup, source)
                 _reactivate_restored_source(
                     source,

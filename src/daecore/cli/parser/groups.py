@@ -1,4 +1,4 @@
-"""Noun-group wiring: memory and hidden storage/model recovery.
+"""Noun-group wiring: memory and hidden model recovery.
 
 Each function attaches one group's subcommands to its subparsers handle in the
 group's canonical registration order (the order its help inventory renders in).
@@ -11,44 +11,12 @@ from daecore.cli.handlers import LazyHandler as lazy
 
 
 def _wire_group_parents(sub):
-    """Create the hidden storage and model recovery groups."""
-    store_p = sub.add_parser(
-        'store',
-        help='Recover storage space or move the installation',
-    )
-    store_sub = store_p.add_subparsers(dest='store_cmd', required=True)
+    """Create the hidden model recovery group."""
     models_p = sub.add_parser(
         'models',
         help='Recover the local model bundles',
     )
-    models_sub = models_p.add_subparsers(dest='models_cmd', required=True)
-    return store_sub, models_sub
-
-
-def _wire_store(store_sub):
-    """Exact recovery commands, disclosed only by relevant findings."""
-    relocate_p = store_sub.add_parser(
-        'relocate',
-        help='Move the active Daecore home to a local-only path',
-    )
-    relocate_p.add_argument('--to', required=True, help='New Daecore home path')
-    relocate_p.add_argument(
-        '--dry-run', action='store_true',
-        help='Render the resolved plan without moving or activating anything',
-    )
-    relocate_p.add_argument(
-        '--yes', action='store_true',
-        help='Approve the resolved changes without prompting',
-    )
-    relocate_p.add_argument(
-        '--json', action='store_true',
-        help=(
-            'Emit a versioned JSON result; moving also requires --yes'
-        ),
-    )
-    relocate_p.set_defaults(
-        store_func=lazy('commands.relocate', 'cmd_relocate_home'),
-    )
+    return models_p.add_subparsers(dest='models_cmd', required=True)
 
 
 def _wire_models(models_sub):

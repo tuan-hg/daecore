@@ -52,6 +52,11 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Install lifecycle & kill-switch
     'setup': VisibilityClass.OPERATOR,
     'uninstall': VisibilityClass.OPERATOR,
+    # Whole-home movement is a recovery operation, not routine storage
+    # management: nothing but a filesystem-safety refusal should move a home.
+    # It stays invocable by exact name; the refusal that establishes the need
+    # prints the complete runnable command.
+    'relocate': VisibilityClass.INTERNAL,
     'enable': VisibilityClass.OPERATOR,
     'disable': VisibilityClass.OPERATOR,
     # Versioning, update & daemon
@@ -67,7 +72,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'doctor': VisibilityClass.OPERATOR,
     # Noun groups
     'memory': VisibilityClass.OPERATOR,
-    'store': VisibilityClass.INTERNAL,
     # Model custody is automatic: install and update prepare bundles, status
     # summarizes serving readiness, and Doctor owns the evidence. The group
     # survives only to carry the exact hidden recovery leaf, so it never
@@ -80,14 +84,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Update probes this exact-runtime bridge. It is machinery, not an
     # operator or developer command, and never appears in help.
     '_drift-plan': VisibilityClass.INTERNAL,
-}
-
-_STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    # Whole-home movement is a recovery operation, not routine storage
-    # management: nothing but a filesystem-safety refusal should move a home.
-    # It stays invocable by exact name; the refusal that establishes the need
-    # prints the complete runnable command.
-    'relocate': VisibilityClass.INTERNAL,
 }
 
 _MODELS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -111,7 +107,6 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 # instead of publishing its members by default.
 _GROUP_VISIBILITY: Mapping[tuple[str, ...], Mapping[str, VisibilityClass]] = {
     (): _TOP_LEVEL_VISIBILITY,
-    ('store',): _STORE_COMMAND_VISIBILITY,
     ('models',): _MODELS_COMMAND_VISIBILITY,
     ('memory',): _MEMORY_COMMAND_VISIBILITY,
 }
@@ -185,12 +180,12 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         owner='server/readiness.py',
         evidence='daecore models prepare',
     ),
-    'store relocate': RecoveryDisclosure(
+    'relocate': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'Every filesystem-safety refusal that establishes the need prints the '
         'exact command, including install, backup, restore, import, and MCP.',
         owner='storage/database/fs_safety.py',
-        evidence='daecore store relocate',
+        evidence='daecore relocate',
     ),
     'memory restore': RecoveryDisclosure(
         DiscoveryKind.FINDING,

@@ -504,7 +504,7 @@ def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | 
                     'error_type': exception_text.type_name(exc),
                     'detail': detail,
                     'action_hint': (
-                        'Relocate the store with `daecore store relocate '
+                        'Relocate the store with `daecore relocate '
                         '--to <local path>`, then retry the tool.'
                     ),
                 },

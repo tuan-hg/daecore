@@ -429,7 +429,7 @@ def test_guard_converts_store_fs_refusal_when_timeout_is_disabled(monkeypatch, t
     def _unsafe(_ctx=None):
         raise StoreFsUnsafeError(
             'rule=drive-remote; remediation: move it with '
-            '`daecore store relocate --to <local path>`',
+            '`daecore relocate --to <local path>`',
         )
 
     wrapped = tool_runtime.mcp_tool_guard('remember')(_unsafe)
@@ -441,7 +441,7 @@ def test_guard_converts_store_fs_refusal_when_timeout_is_disabled(monkeypatch, t
     assert err.code == MCP_TOOL_CONFIG_ERROR_CODE
     assert err.data['error_type'] == 'StoreFsUnsafeError'
     assert 'drive-remote' in err.message
-    assert 'daecore store relocate' in err.data['action_hint']
+    assert 'daecore relocate' in err.data['action_hint']
 
 
 def test_guard_rechecks_active_filesystems_on_every_tool_operation(

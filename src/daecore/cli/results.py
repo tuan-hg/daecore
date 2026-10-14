@@ -58,7 +58,7 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
     from pathlib import Path
 
     route = args.cmd
-    if route in {'memory', 'store'}:
+    if route == 'memory':
         route += ' ' + getattr(args, route + '_cmd')
     message = str(error) or 'Command interrupted.'
     schema_version = _shared_version(route)
@@ -91,7 +91,7 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
 
         payload = TransferOutcome(False, 'source' if route == 'memory send' else 'destination', message,
                                   refusal_code=code, receive_file=str(args.receive_file)).to_dict()
-    elif route == 'store relocate':
+    elif route == 'relocate':
         from daecore.daemon.relocation import RelocateResult
         from daecore.paths import home
 

@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: `daecore store relocate` is now `daecore relocate`
+  (2026-10-14).** With `store prune` gone, the `store` group held only
+  this command, so it moved to the top level and the group was removed.
+  Refusals that need it print the new spelling.
+
 - **Changed: a memory holds at most four notes (2026-10-14).** The
   four-note limit now applies everywhere: stored memories, transfers and
   native imports, which kept up to 16 notes written before the limit.

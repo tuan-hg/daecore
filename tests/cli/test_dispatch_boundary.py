@@ -179,7 +179,7 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
     ('add', 1), ('remember', 2), ('forget', 2),
     ('memory reclassify', 1), ('status', 11), ('sources', 3), ('sync', 2),
     ('remove', 2), ('doctor', 5), ('search', 5), ('memory backup', 1),
-    ('memory restore', 3), ('store relocate', 1), ('memory send', 1), ('memory receive', 1),
+    ('memory restore', 3), ('relocate', 1), ('memory send', 1), ('memory receive', 1),
 ])
 @pytest.mark.parametrize('failure', [RuntimeError('preflight failed'), KeyboardInterrupt()])
 def test_every_machine_surface_keeps_its_schema_before_admission(
@@ -202,7 +202,7 @@ def test_every_machine_surface_keeps_its_schema_before_admission(
         assert payload['completed'] is False and payload['scan']['scan_id'] is None
     else:
         assert payload['ok'] is False
-    if route in {'memory backup', 'memory restore', 'store relocate', 'memory send', 'memory receive'}:
+    if route in {'memory backup', 'memory restore', 'relocate', 'memory send', 'memory receive'}:
         assert payload['detail'] == (str(failure) or 'Command interrupted.')
         assert 'outcome_unknown' not in payload  # the handler never started
 
@@ -349,7 +349,7 @@ def test_store_fs_refusal_is_clean_failed_precondition_without_crash_log(
     def _refuse(_args):
         raise StoreFsUnsafeError(
             'rule=cloud-tag; final_path=X; remediation: move it with '
-            '`daecore store relocate --to <local path>`',
+            '`daecore relocate --to <local path>`',
         )
 
     code = _run_main_with(
@@ -362,7 +362,7 @@ def test_store_fs_refusal_is_clean_failed_precondition_without_crash_log(
 
     assert code == 1
     assert 'cloud-tag' in err
-    assert 'daecore store relocate' in err
+    assert 'daecore relocate' in err
     assert 'unexpected error' not in err
     assert 'Traceback' not in err
     assert not (crash_home / 'cli-crash.log').exists()
@@ -397,7 +397,7 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
     def _refuse(_config, **_kwargs):
         raise StoreFsUnsafeError(
             'rule=drive-remote; final_path=X; remediation: move it with '
-            '`daecore store relocate --to <local path>`',
+            '`daecore relocate --to <local path>`',
         )
 
     monkeypatch.setattr(memory_store, 'MemoryStore', _refuse)
@@ -408,7 +408,7 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
     err = capsys.readouterr().err
     assert exc.value.code == 1
     assert 'drive-remote' in err
-    assert 'daecore store relocate' in err
+    assert 'daecore relocate' in err
     assert 'unexpected error' not in err
     assert 'Traceback' not in err
     assert not (crash_home / 'cli-crash.log').exists()
