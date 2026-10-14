@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: memories earn lifecycle credit more easily (2026-10-14).** A
+  memory returned among the first ten results of a written recall response
+  now earns lifecycle credit (it was the first five), and credited returns
+  on two distinct days in one active period make it long (it was three).
+  Returns at ranks 6 to 10 before this change stay uncredited.
+
 - **Removed: `daecore store prune` (2026-10-14).** When model preparation
   finds too little disk space, in `daecore models prepare` or during
   setup, it now runs the cleanup the daemon runs every day, recorded in

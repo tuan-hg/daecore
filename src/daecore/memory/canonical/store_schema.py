@@ -300,7 +300,7 @@ CREATE TABLE IF NOT EXISTS query_occurrences (
 # One row per actually delivered result of an occurrence: exact public
 # memory identity, kind, final visible rank, and score identity.
 # ``lifecycle_credit`` marks the rows that earned a qualifying RETURNED
-# lifecycle event (exact owned current revisions at ranks 1-5).
+# lifecycle event (exact owned current revisions at ranks 1-10).
 def query_result_links_ddl(
     table: str = "query_result_links", *, if_not_exists: bool = True
 ) -> str:

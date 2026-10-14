@@ -566,7 +566,7 @@ class TransferHomes:
     def credit_source_deliveries(self, record_id: str, *, days: int = 3) -> int:
         """Serve one owned record on ``days`` distinct days, the way recall does.
 
-        Credited top-five deliveries on three distinct days are exactly what
+        Credited top-rank deliveries on enough distinct days are exactly what
         earns automatic long retention, so this is the only honest way to set
         up a record whose long tier was earned.
         """

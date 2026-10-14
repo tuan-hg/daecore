@@ -820,7 +820,7 @@ class Engine:
                     and final_rank <= LIFECYCLE_CREDIT_RANK_MAX
                     and bool(revision_identity)
                 )
-                # Only top-five owned links need lifecycle event history.
+                # Only top-ten owned links need lifecycle event history.
                 earns = (
                     could_earn
                     and record is not None

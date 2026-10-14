@@ -95,9 +95,9 @@ def make_created_event(
 def remember_long(store, content: str, *, now=None, **kwargs):
     """Create through ``remember``, then earn long retention the product's way.
 
-    Automatic promotion needs credited top-rank deliveries on three distinct
-    UTC days, so the record is written before the first one and the last one
-    lands at ``now``.
+    Automatic promotion needs credited top-rank deliveries on
+    ``AUTO_PROMOTION_DISTINCT_DATES`` distinct UTC days, so the record is
+    written before the first one and the last one lands at ``now``.
     """
     from daecore.memory.records.lifecycle import AUTO_PROMOTION_DISTINCT_DATES
     from daecore.time_utils import format_time

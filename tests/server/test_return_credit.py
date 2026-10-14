@@ -67,7 +67,7 @@ def test_below_threshold_fill_is_recorded_without_lifecycle_credit(store):
     assert store.delivered_query_count_for(record.id) == 1
 
 
-def test_written_top_five_return_moves_lifecycle_once_and_records_atomic_history(store):
+def test_written_top_ten_return_moves_lifecycle_once_and_records_atomic_history(store):
     record = store.remember("one response is one event", now=NOW - timedelta(days=1)).record
     args = dict(response_id="resp_one", occurrence=_occurrence(), links=_links(record), now=NOW + timedelta(seconds=5))
     first = store.record_return(**args)
@@ -112,13 +112,13 @@ def test_recurrence_uses_elapsed_24_hours_not_a_calendar_boundary(store, elapsed
     "rank, revision, expected",
     [
         (1, "current", True),
-        (5, "current", True),
-        (6, "current", False),
+        (10, "current", True),
+        (11, "current", False),
         (1, None, False),
         (1, "old", False),
     ],
 )
-def test_only_exact_top_five_revisions_earn_credit(store, rank, revision, expected):
+def test_only_exact_top_ten_revisions_earn_credit(store, rank, revision, expected):
     record = store.remember(
         "revision and rank are independently enforced", now=NOW - timedelta(days=1)
     ).record

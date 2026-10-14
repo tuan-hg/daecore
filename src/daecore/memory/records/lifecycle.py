@@ -22,13 +22,13 @@ Exact rules (``owned-lifecycle``):
   effect; attention is ``active`` while ``now < dormant_at``.
 - current qualifying events: revision creation; arrival on this installation
   through a continuity transfer; a completed response returning
-  the exact revision at final rank 1-5, at least 24 hours after its last credit;
+  the exact revision at final rank 1-10, at least 24 hours after its last credit;
   or exact-duplicate reaffirmation through
   ``remember``. Each resets the dormancy anchor, including on a dormant
   revision, which thereby becomes active again. An annotation is additive
   context only and never changes lifecycle state.
-- an auto revision promotes to long after credited top-five deliveries on
-  three distinct UTC days inside one unbroken active period. Every qualifying
+- an auto revision promotes to long after credited top-ten deliveries on
+  two distinct UTC days inside one unbroken active period. Every qualifying
   event restarts the dormancy clock, so the count keeps accruing while the
   revision stays active; going dormant clears it, and a dormant revision
   revived by any qualifying event returns as short with a fresh count even
@@ -57,13 +57,13 @@ LIFECYCLE_POLICY_ID = 'owned-lifecycle'
 SHORT_DORMANCY = timedelta(days=30)
 LONG_DORMANCY = timedelta(days=180)
 AUTO_LONG_RENEWAL = timedelta(days=365)
-# Credited returns on three distinct UTC days inside one unbroken active
+# Credited returns on two distinct UTC days inside one unbroken active
 # period promote an auto revision. The period is the dormancy clock itself:
 # every qualifying event restarts it, so no separate window constant exists.
-AUTO_PROMOTION_DISTINCT_DATES = 3
-# Only written returns at final visible rank 1..5 earn lifecycle
+AUTO_PROMOTION_DISTINCT_DATES = 2
+# Only written returns at final visible rank 1..10 earn lifecycle
 # credit; lower ranks remain query-history evidence without credit.
-LIFECYCLE_CREDIT_RANK_MAX = 5
+LIFECYCLE_CREDIT_RANK_MAX = 10
 # The `RETURNED` event metadata key carrying that rank. Named once because
 # the writer lives in the engine and the reader lives in this derivation: a
 # silent disagreement between them does not fail, it just makes every delivery
@@ -126,7 +126,7 @@ class LifecycleState:
     dormancy_basis_event_type: str
     dormancy_basis_event_at: datetime
     policy_id: str = LIFECYCLE_POLICY_ID
-    # Use evidence. Recall renders the credited top-five deliveries over the
+    # Use evidence. Recall renders the credited top-ten deliveries over the
     # revision's whole life and the latest credited instant; inspection adds
     # the distinct credited days in the current active period, the count the
     # promotion rule reads. Labels only; nothing ranks on them.
@@ -149,10 +149,10 @@ def is_qualifying_event(event: MemoryEvent) -> bool:
 
 
 def _is_credited_return(event: MemoryEvent) -> bool:
-    """An exact revision returned in a written response at final rank 1-5."""
+    """An exact revision returned in a written response at final rank 1-10."""
     rank = event.metadata.get(RETURN_RANK_METADATA_KEY)
     # `type(...) is int`, not `isinstance`: bool subclasses int, so an
-    # `isinstance` check accepts `rank: true` and `True <= 5` is satisfied —
+    # `isinstance` check accepts `rank: true` and `True <= 10` is satisfied —
     # a hand-written event with no real rank would mint credit through the
     # very re-check that exists to stop it. JSON `true` decodes to `True`,
     # so this survives a round trip through the ledger.
