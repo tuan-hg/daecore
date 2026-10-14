@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from daecore.private_files import ControlCustodyError, control_directory
+from daecore.private_files import ControlCustodyError, control_directory, custody_refusal
 from tests._helpers.access import OTHER_ACCOUNT, grant_others_write
 
 
@@ -96,9 +96,10 @@ def test_a_directory_without_access_control_is_a_custody_refusal(tmp_path):
     home.mkdir()
     win32security.SetNamedSecurityInfo(str(home), win32security.SE_FILE_OBJECT,
                                        win32security.DACL_SECURITY_INFORMATION, None, None, None, None)
-    with pytest.raises(ControlCustodyError, match='untrusted write access'):
+    with pytest.raises(ControlCustodyError, match='untrusted write access') as refused:
         with control_directory(home, trusted=True):
             pass
+    assert (refused.value.kind, refused.value.path, refused.value.directory) == ('write', str(home), True)
 
 
 @pytest.mark.parametrize('component', ['linked', 'file'])
@@ -113,6 +114,34 @@ def test_a_linked_or_non_directory_component_is_a_custody_refusal(tmp_path, comp
         _winapi.CreateJunction(str(real), str(path))
     else:
         path.symlink_to(real, target_is_directory=True)
-    with pytest.raises(ControlCustodyError, match='linked or not a directory'):
+    with pytest.raises(ControlCustodyError, match='linked or not a directory') as refused:
         with control_directory(path / 'child', create=True):
             pass
+    assert refused.value.kind == 'linked'
+
+
+@pytest.mark.parametrize(('kind', 'where', 'directory', 'problem', 'remedy'), [
+    ('write', 'models/managed', True, "Another account can change files in Daecore's model folder",
+     "remove other accounts' write access to that folder"),
+    ('write', 'locks/update.lock', False, "Another account can change files in Daecore's home folder",
+     "remove other accounts' write access to that file"),
+    ('owner', '', True, "Another account owns Daecore's home folder",
+     'make your account the owner of that folder'),
+    ('owner', 'models/managed', True, "Another account owns part of Daecore's model folder",
+     'make your account the owner of that folder'),
+    ('linked', 'models', True, 'Daecore needs a real folder here, not a link or file',
+     'replace it with a real folder'),
+    ('ancestor', '', True, "Another account can change a folder that holds Daecore's home folder",
+     "remove other accounts' write access to the folders above it"),
+    ('write', None, True, 'Another account can change files in a folder Daecore uses',
+     "remove other accounts' write access to that folder"),
+])
+def test_a_custody_refusal_names_where_it_is_and_what_clears_it(
+        tmp_path, monkeypatch, kind, where, directory, problem, remedy):
+    from daecore.paths import home
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
+    path = tmp_path / 'elsewhere' if where is None else home() / where
+    refusal = ControlCustodyError('control path refused', path, kind, directory=directory)
+    assert custody_refusal(refusal) == (problem, remedy)

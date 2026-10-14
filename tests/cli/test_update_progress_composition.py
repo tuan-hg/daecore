@@ -68,7 +68,7 @@ def test_model_preparation_names_the_work_after_download(monkeypatch):
     monkeypatch.setattr(assets, 'expected_download_bytes', lambda _: 100)
     monkeypatch.setattr(assets, 'bundle_staging_dir', lambda _: 'unused')
     monkeypatch.setattr(assets, 'bundle_staging_bytes', lambda _: 100)
-    observe = model_preparation_observer(SimpleNamespace(embedder_model='test'))
+    observe = model_preparation_observer(SimpleNamespace(embedder_model='test'), rerun='daecore update')
     with observe('embedder', 'ready') as report:
         assert ready.wait(3), 'model preparation did not report staging progress'
         report(RolePrepareOutcome('embedder', 'ready', 'ready'))

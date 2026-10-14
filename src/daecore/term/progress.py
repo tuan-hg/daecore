@@ -75,8 +75,10 @@ class _Task:
             _emit_text(self._s, f'  {self.label} {glyph("…", self._s)}\n')
         return self
 
-    def stop(self, status: str = 'ok', *, detail: str | None = None) -> None:
-        """End the spinner and render the result line. Idempotent."""
+    def stop(self, status: str = 'ok', *, detail: str | None = None, path: str | None = None,
+             fix: str | None = None) -> None:
+        """End the spinner and render the result line, with a problem's
+        ``path`` and ``fix`` lines beneath it. Idempotent."""
         if self._done:
             return
         self._done = True
@@ -92,6 +94,8 @@ class _Task:
                     self.label,
                     detail=detail,
                     elapsed=(elapsed if status != 'skip' else None),
+                    path=path,
+                    fix=fix,
                     stream=self._s,
                 )
             return
@@ -105,7 +109,7 @@ class _Task:
         step('skip' if interrupted else status, self.label, detail=(
                   detail or 'cancelled' if interrupted else detail
               ),
-              elapsed=(elapsed if status != 'skip' else None), stream=self._s)
+              elapsed=(elapsed if status != 'skip' else None), path=path, fix=fix, stream=self._s)
         if interrupted:
             _mark_interrupt_receipt()
 

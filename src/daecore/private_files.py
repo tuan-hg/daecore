@@ -25,7 +25,44 @@ def _windows_user():
 
 
 class ControlCustodyError(OSError):
-    """A control path is linked, or other accounts can change it."""
+    """A control path is linked, or other accounts can change it.
+
+    ``kind`` names the refusal: ``write`` when other accounts can change the
+    path, ``owner`` when another account owns it, ``linked`` for a link or
+    file where a folder must be, and ``ancestor`` when other accounts can
+    change a folder above it. :func:`custody_refusal` words it for people.
+    """
+
+    def __init__(self, message: str, path, kind: str, *, directory: bool = True) -> None:
+        super().__init__(f'{message}: {path}')
+        self.path = str(path)
+        self.kind = kind
+        self.directory = directory
+
+
+def custody_refusal(exc: ControlCustodyError) -> tuple[str, str]:
+    """A custody refusal in plain words: the problem, naming where it is, and
+    the change that clears it, which a screen completes with the command to
+    run again."""
+    try:
+        from daecore.paths import home, models_home
+
+        roots = ((models_home(), "Daecore's model folder"), (home(), "Daecore's home folder"))
+    except (OSError, RuntimeError):  # an unresolvable home leaves the place unnamed
+        roots = ()
+    path = Path(exc.path)
+    root, area = next(((root, name) for root, name in roots if root == path or root in path.parents),
+                      (path, 'a folder Daecore uses'))
+    item = 'folder' if exc.directory else 'file'
+    if exc.kind == 'owner':
+        return (f'Another account owns {area}' if root == path else f'Another account owns part of {area}',
+                f'make your account the owner of that {item}')
+    if exc.kind == 'linked':
+        return 'Daecore needs a real folder here, not a link or file', 'replace it with a real folder'
+    if exc.kind == 'ancestor':
+        return (f'Another account can change a folder that holds {area}',
+                "remove other accounts' write access to the folders above it")
+    return f'Another account can change files in {area}', f"remove other accounts' write access to that {item}"
 
 
 def _windows_descriptor(readers, *, directory=False):
@@ -131,7 +168,7 @@ def control_directory(path: Path, *, create: bool = False, trusted: bool = False
                         ancestor = os.fstat(fd)
                         if (ancestor.st_uid not in {0, os.getuid()}
                                 or ancestor.st_mode & 0o022 and not ancestor.st_mode & stat.S_ISVTX):
-                            raise ControlCustodyError(f'control directory has an untrusted ancestor: {path}')
+                            raise ControlCustodyError('control directory has an untrusted ancestor', path, 'ancestor')
                     if create:
                         try:
                             os.mkdir(name, 0o700, dir_fd=fd)
@@ -142,13 +179,14 @@ def control_directory(path: Path, *, create: bool = False, trusted: bool = False
                     except OSError as exc:
                         if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
                             # As on Windows, a linked component is a custody refusal.
-                            raise ControlCustodyError(f'control directory is linked or not a directory: {path}') from exc
+                            raise ControlCustodyError('control directory is linked or not a directory', path,
+                                                      'linked') from exc
                         raise
                     held.callback(os.close, fd)
                 if trusted:
                     info = os.fstat(fd)
                     if info.st_uid != os.getuid() or info.st_mode & (0o077 if private else 0o022):
-                        raise ControlCustodyError(f'control directory has untrusted write access: {path}')
+                        raise ControlCustodyError('control directory has untrusted write access', path, 'write')
                 yield fd
             else:
                 import ntsecuritycon
@@ -183,7 +221,7 @@ def control_directory(path: Path, *, create: bool = False, trusted: bool = False
                     held.callback(handle.Close)
                     info = win32file.GetFileInformationByHandle(handle)
                     if info[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT or not info[0] & win32con.FILE_ATTRIBUTE_DIRECTORY:
-                        raise ControlCustodyError(f'control directory is linked or not a directory: {current}')
+                        raise ControlCustodyError('control directory is linked or not a directory', current, 'linked')
                 if trusted:
                     _require_windows_control_custody(handle, path, directory=True, private=private)
                 yield None
@@ -237,7 +275,7 @@ def control_descriptor(path: Path, *, create: bool = False, writable: bool = Fal
                 raise OSError(f'control file is not a single regular file: {path}')
             if os.name != 'nt':
                 if info.st_uid != os.getuid() or info.st_mode & (0o077 if private else 0o022):
-                    raise ControlCustodyError(f'control file has untrusted write access: {path}')
+                    raise ControlCustodyError('control file has untrusted write access', path, 'write', directory=False)
             else:
                 import msvcrt
 
@@ -342,11 +380,11 @@ def _require_windows_control_custody(handle, path: Path, *, directory: bool = Fa
     sd = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT,
                                      win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION)
     if win32security.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner()) not in _custody_accounts():
-        raise ControlCustodyError(f'control path has untrusted ownership: {path}')
+        raise ControlCustodyError('control path has untrusted ownership', path, 'owner', directory=directory)
     dacl = sd.GetSecurityDescriptorDacl()
     # A null DACL grants every account full access.
     if dacl is None or _grants_others_change(dacl, directory=directory, private=private):
-        raise ControlCustodyError(f'control path has untrusted write access: {path}')
+        raise ControlCustodyError('control path has untrusted write access', path, 'write', directory=directory)
 
 
 def read_control_bytes(path: Path, *, max_bytes: int) -> bytes:
@@ -433,5 +471,5 @@ def restrict_owned_directory(path: Path) -> None:
         raise OSError(f'could not protect private work directory: {path}: {exc}') from exc
 
 
-__all__ = ['ControlCustodyError', 'control_descriptor', 'control_directory', 'control_writes_refused',
+__all__ = ['ControlCustodyError', 'control_descriptor', 'control_directory', 'control_writes_refused', 'custody_refusal',
            'open_private', 'read_control_bytes', 'restrict_owned_directory']

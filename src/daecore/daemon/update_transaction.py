@@ -278,8 +278,14 @@ def _show_failure(exc: BaseException) -> None:
     """Tell a failure once, on the stage it stopped, instead of a traceback.
     ``DAECORE_DEBUG=1`` adds the traceback, as it does for any command."""
     from daecore import envconf, term
+    from daecore.private_files import ControlCustodyError, custody_refusal
 
-    if not isinstance(exc, _ShownFailure):
+    if isinstance(exc, ControlCustodyError):
+        problem, remedy = custody_refusal(exc)
+        with contextlib.suppress(OSError, ValueError):
+            term.step("fail", _STAGE[0], detail=problem, path=exc.path,
+                      fix=f"{remedy}, then run daecore update", stream=sys.stdout)
+    elif not isinstance(exc, _ShownFailure):
         with contextlib.suppress(OSError, ValueError):
             term.step("fail", _STAGE[0], detail=term.reason(exc), stream=sys.stdout)
     if envconf.get("DAECORE_DEBUG") and exc.__traceback__ is not None:
@@ -590,7 +596,7 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     term.step("info", "Model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
     if not request["skip_models"]:
         _progress_stage("Preparing and verifying the models")
-        prepared = prepare_models(config, observe=model_preparation_observer(config))
+        prepared = prepare_models(config, observe=model_preparation_observer(config, rerun="daecore update"))
         if (
             len(prepared.roles) != 3
             or {r.role for r in prepared.roles} != {"embedder", "reranker", "classifier"}

@@ -546,6 +546,24 @@ def test_a_refused_pause_names_daecore_once_and_leaves_no_pending_update(install
     assert not transaction.active_path().exists()
 
 
+def test_a_refused_folder_stops_the_update_with_its_path_and_fix(installation, monkeypatch, capsys):
+    from daecore.paths import models_home
+    from daecore.private_files import ControlCustodyError
+
+    managed = models_home() / 'managed'
+
+    def refuse(*_args, **_kwargs):
+        raise ControlCustodyError('control path has untrusted write access', managed, 'write')
+
+    monkeypatch.setattr(transaction, '_converge', refuse)
+    transaction._execute(installation.payload, installation.directory)
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert any(line.endswith("Another account can change files in Daecore's model folder") for line in lines)
+    assert str(managed) in lines
+    assert "fix: remove other accounts' write access to that folder, then run daecore update" in lines
+    assert json.loads((installation.directory / 'result.json').read_text())['status'] == 'failed-restored'
+
+
 def test_update_keeps_current_configuration_and_a_lagging_recovery_copy(installation):
     item = installation
     active = item.home / 'daecore.toml'

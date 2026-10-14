@@ -38,6 +38,10 @@ class RolePrepareOutcome:
     role: str
     state: str
     detail: str
+    # A refused folder and the change that clears it, shown on their own lines;
+    # the screen adds the command to run again.
+    path: str | None = None
+    remedy: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,6 +366,7 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
     exit. No exception escapes into the observer — classification into
     outcomes happens here, once."""
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
+    from daecore.private_files import ControlCustodyError, custody_refusal
     from daecore.storage.index import model_policy
 
     observe = observe or _null_observe
@@ -388,6 +393,9 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
                     outcome = RolePrepareOutcome(
                         role, PREPARE_FAILED, f'{detail}: {exc}'
                     )
+                if isinstance(exc, ControlCustodyError):
+                    problem, remedy = custody_refusal(exc)
+                    outcome = RolePrepareOutcome(role, outcome.state, problem, exc.path, remedy)
             report(outcome)
         outcomes.append(outcome)
         return outcome

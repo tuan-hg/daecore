@@ -49,6 +49,24 @@ def test_embedder_failure_fails_the_run_and_stops(model_home, config, monkeypatc
     assert touched == [], 'a failed required embedder must stop the run'
 
 
+def test_a_refused_model_folder_carries_its_path_and_remedy(model_home, config, monkeypatch):
+    from daecore.paths import models_home
+    from daecore.private_files import ControlCustodyError
+
+    managed = models_home() / 'managed'
+
+    def refuse(model_id):
+        raise ControlCustodyError('control path has untrusted write access', managed, 'write')
+
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', refuse)
+    result = prepare_models(config)
+    assert result.state == PREPARE_FAILED
+    [outcome] = result.roles
+    assert outcome.detail == "Another account can change files in Daecore's model folder"
+    assert outcome.path == str(managed)
+    assert outcome.remedy == "remove other accounts' write access to that folder"
+
+
 def test_provider_unavailable_reranker_is_supported_degradation(
     model_home, config, monkeypatch, prepared_model_ownership,
 ):

@@ -43,6 +43,14 @@ class ToolingError(RuntimeError):
     """Verifier tooling is unavailable or cannot be trusted."""
 
 
+class ToolingCustodyError(ToolingError):
+    """Other accounts can open or change the verifier's tooling folder."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f'verifier tooling root is not private to its owner: {path}')
+        self.path = str(path)
+
+
 @dataclass(frozen=True)
 class PipxRuntime:
     python: Path
@@ -155,11 +163,11 @@ def _held_directory(path: Path):
 def _require_root_custody(root: Path, user_sid: str | None) -> None:
     if user_sid is not None:
         if not sandbox._windows_base_acl_is_private(sandbox._windows_path_security(root), user_sid):
-            raise ToolingError(f'verifier tooling root is not private to its owner: {root}')
+            raise ToolingCustodyError(root)
     else:
         info = root.lstat()
         if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ToolingError(f'verifier tooling root is not private to its owner: {root}')
+            raise ToolingCustodyError(root)
 
 
 def _restrict_staged_tree(root: Path) -> None:
@@ -647,6 +655,7 @@ __all__ = [
     "MODEL_CACHE_MAX_BYTES",
     "PIPX_VERSION",
     "PipxRuntime",
+    "ToolingCustodyError",
     "ToolingError",
     "ensure_pipx",
     "ensure_root",

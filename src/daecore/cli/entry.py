@@ -66,6 +66,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         )
         from daecore.memory.store import EcsRequiredButUnavailableError
         from daecore.operations.errors import OperationRefusedError
+        from daecore.private_files import ControlCustodyError, custody_refusal
         from daecore.security.key_material import KeyMaterialUnavailableError
         from daecore.security.lock_state import StoreLockedError
         from daecore.storage.database import StoreFsUnsafeError
@@ -78,7 +79,11 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         from daecore.storage.index.pointer import GenerationActivationError, GenerationSchemaError
     except Exception:  # noqa: BLE001 - never replace the original exception
         return False
-    if isinstance(exc, AuthorityMissingError):
+    if isinstance(exc, ControlCustodyError):
+        problem, remedy = custody_refusal(exc)
+        term.step('fail', problem, path=exc.path, fix=f'{remedy}, then run the command again',
+                  stream=sys.stderr)
+    elif isinstance(exc, AuthorityMissingError):
         term.step(
             'fail',
             'Configuration authority missing',

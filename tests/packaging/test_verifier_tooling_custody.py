@@ -41,9 +41,10 @@ def test_forged_marker_cannot_adopt_a_writable_tooling_root(tmp_path, monkeypatc
     (root / tooling.SENTINEL_NAME).write_text(json.dumps(tooling._sentinel_payload(root)), encoding='utf-8')
     _grant_write(root)
     monkeypatch.setattr(tooling, '_pipx_version', lambda *_: pytest.fail('untrusted interpreter was invoked'))
-    with pytest.raises(tooling.ToolingError, match='private|untrusted'):
+    with pytest.raises(tooling.ToolingCustodyError, match='private') as refused:
         with tooling.ensure_pipx(root):
             pytest.fail('untrusted runtime was admitted')
+    assert refused.value.path == str(root)
 
 
 def test_tooling_directory_alias_is_refused_before_any_probe(tmp_path, monkeypatch):
@@ -199,3 +200,17 @@ def test_failed_peer_identity_check_preserves_an_in_use_runtime(tmp_path, monkey
             with tooling.ensure_pipx(root):
                 pytest.fail('a failed identity check was accepted')
         assert first.python.read_bytes() == content
+
+
+def test_a_shared_tooling_folder_exit_names_the_folder_and_fix(verify_installation, tmp_path, monkeypatch):
+    def refuse(_path):
+        raise tooling.ToolingCustodyError(tmp_path)
+
+    monkeypatch.setattr(verify_installation.tooling, 'ensure_root', refuse)
+    with pytest.raises(SystemExit) as refused:
+        verify_installation._tooling_root(None)
+    assert str(refused.value).splitlines() == [
+        "Other accounts can open the verifier's tooling folder",
+        f'  {tmp_path}',
+        "  fix: remove other accounts' access to that folder, then run the verifier again",
+    ]

@@ -153,10 +153,13 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
                 ),
             )
         t0 = time.perf_counter()
-        result = prepare_models(config, observe=model_preparation_observer(config))
+        result = prepare_models(
+            config, observe=model_preparation_observer(config, rerun='daecore models prepare'),
+        )
         failed = [o for o in result.roles if o.state == PREPARE_FAILED]
         degraded = [o.role for o in result.roles if o.state == PREPARE_DEGRADED]
-        if failed or degraded:
+        # A refused folder already closed its row with the fix that names this command.
+        if (failed or degraded) and not any(o.remedy for o in result.roles):
             term.fix_hint('daecore models prepare', stream=sys.stdout)
         elapsed = term._fmt_secs(time.perf_counter() - t0)
         cache = result.cache

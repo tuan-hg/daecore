@@ -171,17 +171,30 @@ def recovery():
 
 
 def failure():
-    """A failure told once: the failing step with its path and fix, then the update's verdict."""
-    from daecore.cli.commands.update import _restored_service, render_restored_failure
+    """A failure told once: the failing step with its path and fix, then the update's verdict.
 
+    The model row comes from the real refusal wording and model observer.
+    """
+    from unittest import mock
+
+    from daecore import paths
+    from daecore.cli.commands.update import _restored_service, render_restored_failure
+    from daecore.inference.model_preparation import RolePrepareOutcome
+    from daecore.inference.model_progress import model_preparation_observer
+    from daecore.private_files import ControlCustodyError, custody_refusal
+
+    home = Path('C:/Users/person/.daecore')
+    # A string path keeps one spelling on every platform.
+    refusal = ControlCustodyError('control path has untrusted write access',
+                                  'C:/Users/person/.daecore/models/managed', 'write')
+    with mock.patch.object(paths, 'home', lambda: home), mock.patch.object(paths, 'models_home', lambda: home / 'models'):
+        problem, remedy = custody_refusal(refusal)
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
         term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
-        term.step('fail', 'Preparing embedding model',
-                  detail="Another account can change files in Daecore's model folder",
-                  path='C:/Users/person/.daecore/models/managed/example-embedding-model',
-                  fix="remove other accounts' write access to that folder, then run daecore update",
-                  elapsed='0.3s')
+        observe = model_preparation_observer(SimpleNamespace(embedder_model='example'), rerun='daecore update')
+        with observe('embedder', 'example') as report:
+            report(RolePrepareOutcome('embedder', 'failed', problem, refusal.path, remedy))
         service = _restored_service(SimpleNamespace(daemon_restarted=False), remains_disabled=True, no_restart=False)
         render_restored_failure(SimpleNamespace(notes=()), flow=flow, service=service)
 

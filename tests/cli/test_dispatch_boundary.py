@@ -368,6 +368,26 @@ def test_store_fs_refusal_is_clean_failed_precondition_without_crash_log(
     assert not (crash_home / 'cli-crash.log').exists()
 
 
+def test_custody_refusal_names_the_folder_and_its_fix_without_a_crash_log(
+        crash_home, monkeypatch, capsys):
+    from daecore.private_files import ControlCustodyError
+
+    locks = crash_home.resolve() / 'locks'
+
+    def _refuse(_args):
+        raise ControlCustodyError('control path has untrusted write access', locks, 'write')
+
+    code = _run_main_with(_refuse, ['daecore', 'remember', 'durable fact'], monkeypatch, command='remember')
+    lines = [line.strip() for line in capsys.readouterr().err.splitlines()]
+
+    assert code == 1
+    assert any(line.endswith("Another account can change files in Daecore's home folder") for line in lines)
+    assert str(locks) in lines
+    assert "fix: remove other accounts' write access to that folder, then run the command again" in lines
+    assert not any('untrusted' in line or 'unexpected error' in line for line in lines)
+    assert not (crash_home / 'cli-crash.log').exists()
+
+
 def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
         crash_home, monkeypatch, capsys):
     """A real store verb must reach the centralized precondition boundary."""

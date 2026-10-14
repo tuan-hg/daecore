@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: permission refusals say what to change (2026-10-14).** When
+  another account can change or owns a folder Daecore keeps private,
+  Daecore says so in plain words, shows the folder on its own line, and
+  ends with the fix: remove that access, then run the command again. This
+  covers the model folder during `update` and `models prepare` and any
+  command that stops on such a folder. Before, the message read "control
+  path has untrusted write access" and named no fix.
+
 - **Changed: tidier closing screens (2026-10-14).** A failed update that
   restored the previous version puts the command that brings Daecore back
   on its own `fix:` line. In a colour terminal, commands inside messages

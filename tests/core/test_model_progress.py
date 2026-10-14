@@ -12,7 +12,7 @@ from daecore.inference.model_progress import model_preparation_observer
 
 @pytest.mark.parametrize('failure', [None, RuntimeError('interrupted preparation')])
 def test_missing_preparation_outcome_never_renders_ready(capsys, failure):
-    observer = model_preparation_observer(SimpleNamespace(reranker_model='unregistered'))
+    observer = model_preparation_observer(SimpleNamespace(reranker_model='unregistered'), rerun='daecore update')
     if failure is None:
         with observer('reranker', 'ready detail'):
             pass
@@ -39,7 +39,7 @@ def test_final_output_failure_preserves_work_failure(monkeypatch, failure):
 
     stream = BrokenVerdict()
     monkeypatch.setattr(sys, 'stdout', stream)
-    observer = model_preparation_observer(SimpleNamespace(reranker_model='unregistered'))
+    observer = model_preparation_observer(SimpleNamespace(reranker_model='unregistered'), rerun='daecore update')
     expected = type(failure) if failure is not None else OSError
     with pytest.raises(expected) as result:
         with observer('reranker', 'ready detail') as report:
@@ -51,3 +51,15 @@ def test_final_output_failure_preserves_work_failure(monkeypatch, failure):
         assert result.value is failure
     else:
         assert str(result.value) == 'terminal failed'
+
+
+def test_a_refused_folder_closes_its_row_with_the_path_and_fix(capsys):
+    observer = model_preparation_observer(SimpleNamespace(embedder_model='unregistered'),
+                                          rerun='daecore models prepare')
+    with observer('embedder', 'ready detail') as report:
+        report(RolePrepareOutcome('embedder', 'failed', "Another account can change files in Daecore's model folder",
+                                  'C:/models/managed', "remove other accounts' write access to that folder"))
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert 'C:/models/managed' in lines
+    assert ("fix: remove other accounts' write access to that folder, then run daecore models prepare"
+            in lines)

@@ -154,6 +154,20 @@ def _bound_artifact(packages: Path, entry: dict, kind: str) -> Path:
     return path
 
 
+def _tooling_root(path: Path | None) -> Path:
+    """The verifier's private tooling folder, or an exit that names the fix."""
+    try:
+        return tooling.ensure_root(path)
+    except tooling.ToolingCustodyError as exc:
+        raise SystemExit(
+            "Other accounts can open the verifier's tooling folder\n"
+            f'  {exc.path}\n'
+            "  fix: remove other accounts' access to that folder, then run the verifier again"
+        ) from exc
+    except tooling.ToolingError as exc:
+        raise SystemExit(str(exc)) from exc
+
+
 def _resolve_artifacts(manifest_path: Path, *, baseline: bool = False) -> tuple[Path, Path, dict]:
     """Read the custody manifest and bind the exact bytes it attests to.
 
@@ -331,10 +345,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f'no baseline custody manifest at {baseline_manifest}')
         baseline = _resolve_artifacts(baseline_manifest, baseline=True)
 
-    try:
-        tooling_root = tooling.ensure_root(args.tooling_root)
-    except tooling.ToolingError as exc:
-        raise SystemExit(str(exc)) from exc
+    tooling_root = _tooling_root(args.tooling_root)
     box = sandbox.create(retained=args.keep_sandbox)
     sandbox.write_product_authority(
         box,
