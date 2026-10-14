@@ -268,18 +268,20 @@ def _resolve_workspace_token(token: str):
 
 
 def _sync_workspace_mirror(entry, *, disabled: bool):
-    """Reconcile the registry-owned mirror at `<root>/.daecore/disabled`.
+    """Reconcile the registry-owned mirror: the workspace's marker under
+    `~/.daecore/disabled-workspaces/`.
 
-    The mirror exists for the no-import hook layer (JS hooks and the MCP
-    transport probe the filesystem without loading daecore); the registry flag
-    is authoritative. Returns ``(warning, drifted)``: a missing root is a
-    plain warning (nothing to mirror, ``drifted`` False); a WRITE failure sets
-    ``drifted`` True — the hooks and the CLI fence in that root now disagree
-    with the registry, so the verb must report detected drift. Doctor's
+    The mirror exists for the MCP transport, which probes the filesystem
+    without loading daecore; the registry flag is authoritative. Returns
+    ``(warning, drifted)``: a missing root is a plain warning (nothing to
+    mirror, ``drifted`` False); a WRITE failure sets ``drifted`` True — the
+    transport and the CLI fence for that workspace now disagree with the
+    registry, so the verb must report detected drift. Doctor's
     workspace-registry check flags the same drift durably.
     """
     from daecore.enablement import disable as sentinel_disable
     from daecore.enablement import enable as sentinel_enable
+    from daecore.enablement import sentinel_path
 
     root = Path(entry.root_path)
     if not root.exists():
@@ -299,8 +301,8 @@ def _sync_workspace_mirror(entry, *, disabled: bool):
     if detail:
         return (
             f'could not update the workspace sentinel mirror at '
-            f'{root / ".daecore" / "disabled"}: {detail}; hooks and CLI verbs in '
-            f'this root still follow the stale mirror — re-run the command or '
+            f'{sentinel_path("project", root)}: {detail}; Daecore and CLI verbs in '
+            f'this workspace still follow the stale mirror — re-run the command or '
             f'`daecore doctor` once the path is writable',
             True,
         )

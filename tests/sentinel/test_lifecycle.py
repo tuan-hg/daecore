@@ -320,9 +320,10 @@ class ScopeValidationTests(_SentinelTestBase):
         with self.assertRaises(ValueError):
             lifecycle.disable(scope='bogus')  # type: ignore[arg-type]
 
-    def test_project_sentinel_lives_under_project_dir(self) -> None:
+    def test_project_sentinel_lives_under_the_home_not_the_project(self) -> None:
         path = lifecycle.sentinel_path('project', self._project_root)
-        self.assertEqual(path.parent, (self._project_root / '.daecore').resolve())
+        self.assertEqual(path.parent, paths.home() / 'disabled-workspaces')
+        self.assertNotIn(self._project_root.resolve(), path.parents)
 
     def test_sentinel_path_project_without_root_raises(self) -> None:
         with self.assertRaises(ValueError):
@@ -388,7 +389,7 @@ if __name__ == '__main__':  # pragma: no cover
 @pytest.mark.parametrize('disabled', [True, False])
 def test_linked_sentinel_never_modifies_another_file(tmp_path, disabled):
     target = lifecycle.sentinel_path('project', tmp_path)
-    target.parent.mkdir()
+    target.parent.mkdir(parents=True)
     protected = tmp_path / 'private'
     protected.write_bytes(b'protected original')
     target.hardlink_to(protected)
@@ -408,12 +409,12 @@ def test_sentinel_operation_retains_selected_parent(tmp_path, monkeypatch, disab
     from tests.core.test_rooted_file_read import _alias
 
     target = lifecycle.sentinel_path('project', tmp_path)
-    target.parent.mkdir()
+    target.parent.mkdir(parents=True)
     if not disabled:
         lifecycle.disable(scope='project', project_root=tmp_path)
     outside = tmp_path / 'private'
     outside.mkdir()
-    protected = outside / 'disabled'
+    protected = outside / target.name
     protected.write_bytes(b'protected original')
     moved = tmp_path / 'moved'
     original = private_files.control_directory
@@ -435,4 +436,4 @@ def test_sentinel_operation_retains_selected_parent(tmp_path, monkeypatch, disab
     [result] = action(scope='project', project_root=tmp_path)
     assert result.status == ('created' if disabled else 'removed')
     assert protected.read_bytes() == b'protected original'
-    assert ((target.parent if os.name == 'nt' else moved) / 'disabled').exists() is disabled
+    assert ((target.parent if os.name == 'nt' else moved) / target.name).exists() is disabled

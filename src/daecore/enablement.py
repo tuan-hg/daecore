@@ -9,9 +9,10 @@ Two scopes:
 - `user` — sentinel at `$DAECORE_HOME/disabled` (or `~/.daecore/disabled` if
   the env var is unset). Silences every Daecore hook + the MCP stdio
   server across every project for this user.
-- `project` — sentinel at `<project_root>/.daecore/disabled`. Silences
-  only inside that project. Composed with user scope: hooks/MCP go
-  quiet when EITHER sentinel exists.
+- `project` — one marker per disabled workspace under
+  `$DAECORE_HOME/disabled-workspaces/`, named for the workspace folder, so
+  nothing is written in the workspace. Silences only inside that project.
+  Composed with user scope: hooks/MCP go quiet when EITHER sentinel exists.
 
 The CLI enforces the same state at its dispatch boundary: while either
 sentinel is set, an operation runs only if the operations registry declares it
@@ -82,7 +83,7 @@ def sentinel_path(scope: Scope, project_root: Path | None = None) -> Path:
     if scope == 'project':
         if project_root is None:
             raise ValueError("project scope requires project_root")
-        return project_sentinel_path(project_root)
+        return project_sentinel_path(user_daecore_home(), project_root)
     raise ValueError(f"unknown scope: {scope!r}")
 
 
@@ -196,15 +197,18 @@ def _require_project_root(scopes: list[Scope], project_root: Path | None) -> Non
         )
 
 
-def _sentinel_body() -> str:
+def _sentinel_body(workspace: Path | None) -> str:
     payload = {
         'disabled_at': datetime.now(UTC).isoformat(timespec='seconds'),
         '_daecore_owned': 'lifecycle.disable-sentinel@1',
     }
+    if workspace is not None:
+        # The marker's name is a digest; the body says which folder it fences.
+        payload['workspace'] = str(workspace.resolve())
     return json.dumps(payload, indent=2) + '\n'
 
 
-def _change_sentinel(target: Path, *, disabled: bool) -> str:
+def _change_sentinel(target: Path, *, disabled: bool, workspace: Path | None = None) -> str:
     """Mutate only the selected physical directory entry, without following links."""
     import os
     import stat
@@ -228,7 +232,7 @@ def _change_sentinel(target: Path, *, disabled: bool) -> str:
                     pass
                 else:
                     with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-                        stream.write(_sentinel_body())
+                        stream.write(_sentinel_body(workspace))
                         stream.flush()
                         os.fsync(stream.fileno())
                     return 'created'
@@ -267,7 +271,8 @@ def disable(
     for sc in scopes:
         target = sentinel_path(sc, project_root)
         try:
-            changed = _change_sentinel(target, disabled=True)
+            changed = _change_sentinel(target, disabled=True,
+                                       workspace=project_root if sc == 'project' else None)
             results.append(
                 SentinelResult(
                     scope=sc,

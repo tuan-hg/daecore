@@ -2,8 +2,8 @@
 
 Memory lifecycle integration contract:
 
-- Sentinel file at `$DAECORE_HOME/disabled` (user) or
-  `<project>/.daecore/disabled` (project).
+- Sentinel file at `$DAECORE_HOME/disabled` (user) or one marker per
+  workspace under `$DAECORE_HOME/disabled-workspaces/` (project).
 - The MCP launcher and relay check for the sentinel and fence tool
   calls while it is present.
 - Memory store reads/writes unchanged — only the host-integration
@@ -70,10 +70,10 @@ def test_user_scope_round_trip(fake_daecore_home, tmp_path):
 
 
 def test_project_scope_round_trip(fake_daecore_home, tmp_path):
-    """Project-scope sentinel lives under `<project>/.daecore/disabled`."""
+    """Project-scope sentinel lives under the home, never in the project."""
     project = tmp_path / 'project'
     project.mkdir()
-    sentinel = project / '.daecore' / 'disabled'
+    sentinel = sentinel_path('project', project)
     assert not sentinel.exists()
 
     disable(scope='project', project_root=project)
@@ -84,6 +84,7 @@ def test_project_scope_round_trip(fake_daecore_home, tmp_path):
 
     enable(scope='project', project_root=project)
     assert not sentinel.exists()
+    assert not (project / '.daecore').exists()
 
 
 def test_dry_run_mode_is_retired(fake_daecore_home, tmp_path):
@@ -167,7 +168,7 @@ def test_sentinel_path_helper_respects_daecore_home(fake_daecore_home, tmp_path)
     project = tmp_path / 'project'
     project.mkdir()
     assert sentinel_path('user') == fake_daecore_home / 'disabled'
-    assert sentinel_path('project', project) == project / '.daecore' / 'disabled'
+    assert sentinel_path('project', project).parent == fake_daecore_home / 'disabled-workspaces'
     assert user_daecore_home() == fake_daecore_home
 
 

@@ -472,6 +472,8 @@ PIDFILE_NAME = "daemon.pid"
 UPDATE_LOCK_NAME = "update.lock"
 BOOT_LOG_NAME = "daemon-boot.log"
 SENTINEL_FILENAME = "disabled"
+# One marker per disabled workspace, named for its folder; nothing is written in the workspace.
+DISABLED_WORKSPACES_DIRNAME = "disabled-workspaces"
 
 # ``daemon.pid`` document schema and lifecycle states (parser below).
 PIDFILE_SCHEMA = 3
@@ -1278,10 +1280,12 @@ def user_sentinel_path(home: Path) -> Path:
     return home / SENTINEL_FILENAME
 
 
-def project_sentinel_path(project_root: Path) -> Path:
-    """The workspace-scoped disable sentinel under ``<root>/.daecore``."""
-    # Resolve the selected workspace, never its repository-controlled mirror.
-    return project_root.resolve() / ".daecore" / SENTINEL_FILENAME
+def project_sentinel_path(home: Path, project_root: Path) -> Path:
+    """The workspace-scoped disable sentinel: a file under ``home`` named for
+    the workspace's resolved folder, so nothing is written in the workspace."""
+    folder = os.path.normcase(str(project_root.resolve()))
+    name = hashlib.sha256(folder.encode("utf-8")).hexdigest()
+    return home / DISABLED_WORKSPACES_DIRNAME / name
 
 
 def disable_sentinel_state(paths) -> str:
@@ -2142,9 +2146,10 @@ def find_executable(name: str, *, path: str | None = None) -> str | None:
 
 def native_lifecycle_state() -> str:
     """Disable state for this relay: user scope plus the launch workspace."""
-    candidates = [user_sentinel_path(daecore_home())]
+    home = daecore_home()
+    candidates = [user_sentinel_path(home)]
     if _LAUNCH_CWD is not None:
-        candidates.append(project_sentinel_path(Path(_LAUNCH_CWD)))
+        candidates.append(project_sentinel_path(home, Path(_LAUNCH_CWD)))
     return disable_sentinel_state(candidates)
 
 

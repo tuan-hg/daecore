@@ -6,6 +6,7 @@ there, attachment credentials, the process start token, and which managed runtim
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import uuid
@@ -203,10 +204,12 @@ def user_sentinel_path(home: Path) -> Path:
     return home / protocol.SENTINEL_FILENAME
 
 
-def project_sentinel_path(project_root: Path) -> Path:
-    """The workspace-scoped disable sentinel under ``<root>/.daecore``."""
-    # Resolve the selected workspace, never its repository-controlled mirror.
-    return project_root.resolve() / ".daecore" / protocol.SENTINEL_FILENAME
+def project_sentinel_path(home: Path, project_root: Path) -> Path:
+    """The workspace-scoped disable sentinel: a file under ``home`` named for
+    the workspace's resolved folder, so nothing is written in the workspace."""
+    folder = os.path.normcase(str(project_root.resolve()))
+    name = hashlib.sha256(folder.encode("utf-8")).hexdigest()
+    return home / protocol.DISABLED_WORKSPACES_DIRNAME / name
 
 
 def disable_sentinel_state(paths) -> str:

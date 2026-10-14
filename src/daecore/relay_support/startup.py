@@ -49,9 +49,10 @@ def find_executable(name: str, *, path: str | None = None) -> str | None:
 
 def native_lifecycle_state() -> str:
     """Disable state for this relay: user scope plus the launch workspace."""
-    candidates = [identity.user_sentinel_path(identity.daecore_home())]
+    home = identity.daecore_home()
+    candidates = [identity.user_sentinel_path(home)]
     if identity._LAUNCH_CWD is not None:
-        candidates.append(identity.project_sentinel_path(Path(identity._LAUNCH_CWD)))
+        candidates.append(identity.project_sentinel_path(home, Path(identity._LAUNCH_CWD)))
     return identity.disable_sentinel_state(candidates)
 
 

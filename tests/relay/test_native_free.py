@@ -18,6 +18,7 @@ import sys
 
 import pytest
 
+from tests._helpers.workspace_marker import write_workspace_marker
 from tests.relay._support import RELAY_FILE
 from tests.relay._support import load_relay as _load_relay
 
@@ -126,8 +127,7 @@ def test_relay_disabled_at_start_runs_the_pump_without_probe_or_spawn(
         (home / "disabled").write_text("{}", encoding="utf-8")
     else:
         project = tmp_path / "project"
-        (project / ".daecore").mkdir(parents=True)
-        (project / ".daecore" / "disabled").write_text("{}", encoding="utf-8")
+        write_workspace_marker(home, project)
         monkeypatch.chdir(project)
     monkeypatch.setenv("DAECORE_HOME", str(home))
     relay = _load_relay()

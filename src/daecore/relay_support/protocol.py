@@ -313,6 +313,8 @@ PIDFILE_NAME = "daemon.pid"
 UPDATE_LOCK_NAME = "update.lock"
 BOOT_LOG_NAME = "daemon-boot.log"
 SENTINEL_FILENAME = "disabled"
+# One marker per disabled workspace, named for its folder; nothing is written in the workspace.
+DISABLED_WORKSPACES_DIRNAME = "disabled-workspaces"
 
 # ``daemon.pid`` document schema and lifecycle states (parser below).
 PIDFILE_SCHEMA = 3

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from daecore.relay_support import identity
+from tests._helpers.workspace_marker import write_workspace_marker
 from tests.scripts.mcp_launcher._support import LAUNCHER, ROOT, load_launcher
 
 SOURCE_ENTRYPOINT = ROOT / "scripts" / "mcp_launcher.py"
@@ -41,8 +42,7 @@ def test_project_disabled_launcher_exits_without_stopping_shared_daemon(
 ):
     launcher = load_launcher(monkeypatch, tmp_path)
     project = tmp_path / "project"
-    (project / ".daecore").mkdir(parents=True)
-    (project / ".daecore" / "disabled").write_text("{}", encoding="utf-8")
+    write_workspace_marker(tmp_path / "home", project)
     monkeypatch.chdir(project)
     monkeypatch.setattr(
         identity, "tcp_alive", lambda *_args, **_kwargs: pytest.fail("disabled project must not proxy"),

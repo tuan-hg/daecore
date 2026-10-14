@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: disabling a workspace writes nothing inside it (2026-10-14).**
+  `daecore disable <workspace>` used to leave a `.daecore/disabled` file in
+  the workspace folder. Each disabled workspace now has a marker under
+  `~/.daecore/disabled-workspaces/` instead, which the MCP relay and the
+  command line read. A workspace disabled before this change stays
+  disabled in the registry; run `daecore disable <workspace>` again to
+  write its new marker, and delete the old `.daecore` folder if you like.
+
 - **Removed: `status --project-root` and `disable --reason` (2026-10-14).**
   Status reports on the current folder, and its workspace rows already show
   each workspace's state. The disable reason was saved but never shown.

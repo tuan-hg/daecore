@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import exit_codes
+from daecore import enablement, exit_codes
 from daecore.cli.commands.lifecycle import cmd_disable, cmd_enable
 from daecore.workspace.identity import qualified_name
 from daecore.workspace.registry import (
@@ -45,8 +45,9 @@ def test_disable_flips_registry_and_writes_the_mirror(tmp_path, capsys):
 
     assert rc == exit_codes.OK
     assert load_registry().get(entry.workspace_id).disabled is True
-    mirror = Path(entry.root_path) / ".daecore" / "disabled"
+    mirror = enablement.sentinel_path('project', Path(entry.root_path))
     assert mirror.exists(), "hook-visible mirror sentinel must be written"
+    assert not (Path(entry.root_path) / '.daecore').exists(), 'nothing is written in the workspace'
     out = capsys.readouterr().out
     assert "workspace disabled" in out
     assert entry.display_name in out
@@ -60,7 +61,7 @@ def test_enable_clears_registry_flag_and_mirror(tmp_path, capsys):
 
     assert rc == exit_codes.OK
     assert load_registry().get(entry.workspace_id).disabled is False
-    mirror = Path(entry.root_path) / ".daecore" / "disabled"
+    mirror = enablement.sentinel_path('project', Path(entry.root_path))
     assert not mirror.exists()
     out = capsys.readouterr().out
     assert "workspace enabled" in out
@@ -72,7 +73,7 @@ def test_enable_clears_registry_flag_and_mirror(tmp_path, capsys):
 def test_already_disabled_is_a_noop_that_still_repairs_the_mirror(tmp_path, capsys):
     entry = _register(tmp_path)
     assert cmd_disable(_args(entry.display_name)) == exit_codes.OK
-    mirror = Path(entry.root_path) / ".daecore" / "disabled"
+    mirror = enablement.sentinel_path('project', Path(entry.root_path))
     mirror.unlink()  # operator drift: mirror deleted by hand
 
     rc = cmd_disable(_args(entry.display_name))
@@ -124,7 +125,7 @@ def test_mirror_write_failure_exits_drift_with_the_registry_flip_standing(
 
     if not disable:
         assert cmd_disable(_args(entry.display_name)) == exit_codes.OK
-    mirror = Path(entry.root_path) / '.daecore' / 'disabled'
+    mirror = enablement.sentinel_path('project', Path(entry.root_path))
     from daecore import private_files
     original = private_files.control_directory
 
@@ -208,25 +209,10 @@ def test_lifecycle_parser_has_one_optional_workspace_and_no_all(verb):
     assert rejected.value.code == 2
 
 
-@pytest.mark.parametrize('disable', [True, False])
-def test_workspace_directory_alias_cannot_toggle_the_installation(tmp_path, disable):
-    from daecore import enablement
-    from tests.core.test_rooted_file_read import _alias
-
+def test_a_workspace_marker_is_named_for_its_resolved_folder_under_the_home(tmp_path):
     entry = _register(tmp_path)
-    home = enablement.user_daecore_home()
-    if not disable:
-        assert cmd_disable(_args(entry.display_name)) == exit_codes.OK
-        mirror = Path(entry.root_path) / '.daecore' / 'disabled'
-        mirror.unlink()
-        mirror.parent.rmdir()
-        enablement.disable(scope='user')
-    global_sentinel = home / 'disabled'
-    before = global_sentinel.read_bytes() if global_sentinel.exists() else None
-    _alias(Path(entry.root_path) / '.daecore', home)
-
-    command = cmd_disable if disable else cmd_enable
-    assert command(_args(entry.display_name)) == exit_codes.DRIFT
-    assert load_registry().get(entry.workspace_id).disabled is disable
-    after = global_sentinel.read_bytes() if global_sentinel.exists() else None
-    assert after == before
+    root = Path(entry.root_path)
+    marker = enablement.sentinel_path('project', root)
+    assert marker.parent == enablement.user_daecore_home() / 'disabled-workspaces'
+    assert marker != enablement.sentinel_path('user')
+    assert enablement.sentinel_path('project', root / '.' / 'sub' / '..') == marker

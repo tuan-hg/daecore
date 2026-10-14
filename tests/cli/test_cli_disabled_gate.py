@@ -19,6 +19,7 @@ from daecore.operations.registry import (
     CLI_ENTRYPOINT_OPERATION_TYPES,
     while_disabled_permission,
 )
+from tests._helpers.workspace_marker import write_workspace_marker
 
 # The gate's whole contract, spelled leaf by leaf. Anything absent refuses.
 _EXEMPT_OPERATIONS = frozenset({
@@ -323,15 +324,14 @@ def test_update_child_marker_without_a_live_update_stays_fenced(
 def test_project_scope_sentinel_gates_commands_inside_that_project(
     tmp_path, monkeypatch, capsys,
 ):
-    # The workspace-root sentinel is the registry-owned mirror of a
+    # The workspace's marker is the registry-owned mirror of a
     # per-workspace disable; the refusal names the workspace's enable verb
     # (generic when the cwd is not a registered root, as here).
     home = tmp_path / 'home'
     home.mkdir(parents=True)
     monkeypatch.setenv('DAECORE_HOME', str(home))
     project = tmp_path / 'project'
-    (project / '.daecore').mkdir(parents=True)
-    (project / '.daecore' / 'disabled').write_text('{}', encoding='utf-8')
+    write_workspace_marker(home, project)
     monkeypatch.chdir(project)
 
     code = _run(
@@ -355,8 +355,7 @@ def test_the_workspace_refusal_names_the_registered_workspace_safely(
     home.mkdir(parents=True)
     monkeypatch.setenv('DAECORE_HOME', str(home))
     project = tmp_path / 'repo-a'
-    (project / '.daecore').mkdir(parents=True)
-    (project / '.daecore' / 'disabled').write_text('{}', encoding='utf-8')
+    write_workspace_marker(home, project)
     register_workspace(WorkspaceEntry(
         workspace_id='ws-aaa', display_name='repo a', root_path=str(project),
     ))
@@ -392,8 +391,7 @@ def test_project_sentinel_does_not_refuse_the_cross_workspace_daemon(
     home.mkdir(parents=True)
     monkeypatch.setenv('DAECORE_HOME', str(home))
     project = tmp_path / 'project'
-    (project / '.daecore').mkdir(parents=True)
-    (project / '.daecore' / 'disabled').write_text('{}', encoding='utf-8')
+    write_workspace_marker(home, project)
     monkeypatch.chdir(project)
     reached: list[str] = []
 
@@ -422,8 +420,7 @@ def test_project_sentinel_still_gates_every_other_verb(tmp_path, monkeypatch):
     home.mkdir(parents=True)
     monkeypatch.setenv('DAECORE_HOME', str(home))
     project = tmp_path / 'project'
-    (project / '.daecore').mkdir(parents=True)
-    (project / '.daecore' / 'disabled').write_text('{}', encoding='utf-8')
+    write_workspace_marker(home, project)
     monkeypatch.chdir(project)
 
     for command in ('refresh', 'add', 'restart'):

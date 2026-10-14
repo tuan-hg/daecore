@@ -8,6 +8,7 @@ import daecore.cli.commands.serve as serve_command
 import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes
 from daecore.daemon import spawn_guard
+from tests._helpers.workspace_marker import write_workspace_marker
 
 ROOT = Path(__file__).resolve().parents[2]
 SESSION_AUTOSTART_HOOK = (
@@ -51,8 +52,7 @@ def test_project_disabled_state_does_not_fence_user_wide_daemon_spawn(
     home = tmp_path / "home"
     project = tmp_path / "project"
     home.mkdir()
-    (project / ".daecore").mkdir(parents=True)
-    (project / ".daecore" / "disabled").write_text("{}", encoding="utf-8")
+    write_workspace_marker(home, project)
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.chdir(project)
     monkeypatch.setattr(spawn_guard, "uninstall_spawn_refusal", lambda **_kw: None)

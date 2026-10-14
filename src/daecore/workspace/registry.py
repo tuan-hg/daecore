@@ -69,8 +69,8 @@ class WorkspaceEntry:
     added_at: str = ""
     # Registry-authoritative availability toggle. A disabled workspace behaves
     # as though it is not registered: no recall evidence, no watcher delivery,
-    # no `refresh --all` membership, hooks stay silent (via the mirror file the
-    # lifecycle verbs maintain in the workspace root). Deliberately EXCLUDED
+    # no `refresh --all` membership, hooks stay silent (via the mirror marker the
+    # lifecycle verbs maintain under the home). Deliberately EXCLUDED
     # from signature(): toggling availability is not a membership change and
     # must not invalidate index or config identity.
     disabled: bool = False
