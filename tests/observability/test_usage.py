@@ -161,3 +161,28 @@ def test_usage_records_no_contents_sessions_or_arguments(tmp_path):
     _call(tmp_path, arguments=['SECRET'], content='SECRET', client_id='PRIVATE SESSION')
     assert b'SECRET' not in (tmp_path / usage.FILENAME).read_bytes()
     assert 'PRIVATE SESSION' not in json.dumps(usage.read_usage(tmp_path))
+
+
+def test_first_schema_store_migrates_and_counts_a_days_errors(tmp_path, monkeypatch):
+    clock = [100_000.0]
+    monkeypatch.setattr(usage.time, 'time', lambda: clock[0])
+    with sqlite3.connect(tmp_path / usage.FILENAME) as conn:
+        conn.executescript(
+            'CREATE TABLE tracking (started REAL NOT NULL, evicted_through REAL);'
+            'CREATE TABLE totals (dimension TEXT NOT NULL, name TEXT NOT NULL, calls INTEGER NOT NULL,'
+            ' duration_ms REAL NOT NULL, PRIMARY KEY (dimension, name));'
+            'CREATE TABLE recent (id INTEGER PRIMARY KEY, at REAL NOT NULL, tool TEXT NOT NULL,'
+            ' duration_ms REAL NOT NULL);'
+            'CREATE INDEX recent_at ON recent(at);'
+            'INSERT INTO tracking VALUES (0, NULL);'
+            'PRAGMA user_version = 1;')
+    # Before any new call, the first schema simply cannot count errors.
+    assert usage.read_usage(tmp_path)['recent']['errors'] is None
+    _call(tmp_path, outcome='error')
+    _call(tmp_path, tool='inspect', duration_ms=3.0)
+    recent = usage.read_usage(tmp_path)['recent']
+    assert recent['errors'] == 1
+    assert recent['last_call'] == {'at': 100_000.0, 'tool': 'inspect'}
+    assert recent['recall_ms'] == {'calls': 1, 'median': 12.5, 'slowest': 12.5}
+    clock[0] += 86_401
+    assert usage.read_usage(tmp_path)['recent']['errors'] == 0

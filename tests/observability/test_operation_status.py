@@ -118,22 +118,40 @@ def test_lost_terminal_log_permission_keeps_the_result_unproven(monkeypatch):
     assert read_operation_status()['recent'][-1]['outcome'] == 'succeeded'
 
 
-def test_operation_tail_survives_rotation_and_never_promotes_legacy_completion(tmp_path, monkeypatch):
+def test_command_record_survives_rotation_and_never_promotes_an_unproven_completion(tmp_path, monkeypatch):
     from daecore.observability.event_log import append_daemon_event
+    from daecore.observability.operation_status import COMMAND_HISTORY_FILENAME
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     fields = {'operation_type': 'daecore.cli.sync.manual', 'operation_initiator': 'cli',
-              'operation_posture': 'live', 'operation_correlation_id': 'legacy',
+              'operation_posture': 'live', 'operation_correlation_id': 'unproven',
               'duration_ms': 10, 'outcome': 'completed'}
     assert append_daemon_event('operation.completed', 'info', **fields)
-    path = tmp_path / 'daemon_events.jsonl'
+    path = tmp_path / COMMAND_HISTORY_FILENAME
     path.rename(path.with_name(path.name + '.1'))
     assert append_daemon_event('operation.completed', 'info', **{**fields, 'operation_correlation_id': 'new', 'exit_code': 4})
     with path.open('ab') as handle:
         handle.write(b'{incomplete')
     result = read_operation_status()
-    assert [(row['correlation_id'], row['outcome']) for row in result['recent']] == [('legacy', 'unknown'), ('new', 'partial')]
+    assert [(row['correlation_id'], row['outcome']) for row in result['recent']] == [('unproven', 'unknown'), ('new', 'partial')]
+    assert result['last']['daecore.cli.sync.manual']['outcome'] == 'partial'
     assert result['gaps'] is True
+
+
+def test_a_busy_daemon_log_cannot_push_the_last_update_out(tmp_path, monkeypatch):
+    from daecore.observability.event_log import append_daemon_event
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    assert append_daemon_event('operation.completed', 'info', operation_type='daecore.cli.update',
+                               operation_initiator='cli', operation_posture='live',
+                               operation_correlation_id='update', duration_ms=10, outcome='completed', exit_code=0)
+    # Two megabytes of daemon activity after the update, far past any tail window.
+    with (tmp_path / 'daemon_events.jsonl').open('a', encoding='utf-8') as handle:
+        handle.writelines(json.dumps({'kind': 'daemon.tick', 'n': n, 'pad': 'x' * 400}) + chr(10)
+                          for n in range(5000))
+    result = read_operation_status()
+    assert result['last']['daecore.cli.update']['outcome'] == 'succeeded'
+    assert [row['operation'] for row in result['recent']] == ['daecore.cli.update']
 
 
 @pytest.mark.parametrize('bad', [
@@ -146,7 +164,7 @@ def test_malformed_records_preserve_later_evidence_and_recover(tmp_path, monkeyp
              'operation_correlation_id': 'bad', 'operation_type': 'daecore.cli.sync.manual', 'exit_code': 0}
     malformed = bad if isinstance(bad, str) else json.dumps({**event, **bad})
     valid = json.dumps({**event, 'operation_correlation_id': 'good'}) + '\n'
-    path = tmp_path / 'daemon_events.jsonl'
+    path = tmp_path / 'command-history.jsonl'
     path.write_text(malformed + '\n' + valid, encoding='utf-8')
     result = read_operation_status()
     assert result['gaps'] is True

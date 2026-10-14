@@ -378,13 +378,18 @@ def _restore_backup_if_absent(backup: Path, source: Path) -> None:
     copy. A path present on both sides must therefore still match exactly;
     silently retaining different payload would reopen an unproved state. The
     retired marker must not travel into the live home. Recovery itself owns
-    the current daemon lock and appends/rotates its diagnostic log; preserve
-    those live process files. Their old bytes remain in the sealed backup.
+    the current daemon lock and appends/rotates its diagnostic log and command
+    record; preserve those live process files. Their old bytes remain in the
+    sealed backup.
     """
     from daecore.observability.event_log import DAEMON_EVENTS_FILENAME
+    from daecore.observability.operation_status import COMMAND_HISTORY_FILENAME
     from daecore.observability.rotate import rotated_log_paths
 
-    current_diagnostics = set(rotated_log_paths(source / DAEMON_EVENTS_FILENAME))
+    current_diagnostics = {
+        *rotated_log_paths(source / DAEMON_EVENTS_FILENAME),
+        *rotated_log_paths(source / COMMAND_HISTORY_FILENAME),
+    }
     for path in sorted(backup.rglob("*")):
         relative = path.relative_to(backup)
         if relative == Path("daecore.retired.json"):

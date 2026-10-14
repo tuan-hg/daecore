@@ -109,6 +109,10 @@ def append_event(
                 from daecore.observability.usage import record_usage
 
                 record_usage(path.parent, record)
+            if path.name == DAEMON_EVENTS_FILENAME and record.get('operation_initiator') == 'cli':
+                from daecore.observability.operation_status import record_command_event
+
+                record_command_event(path.parent, record)
     except OSError as exc:
         # Telemetry must not turn a healthy tool call, daemon transition, or
         # connection close into an operational failure. Most callers cannot

@@ -23,8 +23,8 @@ def _emit_status_pending(
     """Render bounded queue evidence without pretending it is per-source."""
 
     for family, label in (
-        ('corpus', 'corpus updates'),
-        ('native_memory', 'native-memory updates'),
+        ('corpus', 'Workspace file updates'),
+        ('native_memory', 'Agent memory updates'),
     ):
         evidence = watcher.get(family) if isinstance(watcher, dict) else None
         if not isinstance(evidence, dict) or evidence.get('state') != 'active':
@@ -53,7 +53,7 @@ def _emit_status_pending(
     if pending_unknown:
         term.step(
             'info',
-            'pending work',
+            'Pending work',
             detail='unknown until an admitted watcher is running',
             stream=stream,
         )
@@ -67,29 +67,29 @@ def _emit_status_corpus_unresolved(watcher: dict[str, Any] | None, *, stream) ->
     readmitting = corpus.get('readmission_pending_count')
     if type(readmitting) is int and readmitting > 0:
         term.step(
-            'info', 'workspace admission',
+            'info', 'Workspace admission',
             detail=(
-                f'{readmitting} workspace(s) being admitted again under the '
-                'current policy; their new edits apply when it finishes'
+                f'{term.count(readmitting, "workspace")} being admitted again under the '
+                'current policy; new edits apply when it finishes'
             ),
             stream=stream,
         )
     shown = corpus.get('given_up_paths') if isinstance(corpus.get('given_up_paths'), list) else []
     for path in shown:
         term.step(
-            'warn', 'corpus file not updated',
+            'warn', 'Corpus file not updated',
             detail=f'{path} (failed repeatedly; its next change retries it)', stream=stream,
         )
     total = corpus.get('given_up_count')
     if type(total) is int and total > len(shown):
         term.step(
-            'warn', 'corpus files not updated',
+            'warn', 'Corpus files not updated',
             detail=f'{total - len(shown)} more not shown', stream=stream,
         )
     if corpus.get('given_up_record_unreadable') is True:
         term.step(
-            'warn', 'given-up corpus files unknown',
-            detail='their record could not be read; the daemon keeps retrying it', stream=stream,
+            'warn', 'Given-up corpus files unknown',
+            detail='their record could not be read; Daecore keeps retrying it', stream=stream,
         )
 
 
@@ -100,10 +100,10 @@ def _emit_status_skipped(watcher: dict[str, Any] | None, *, stream) -> None:
         return
     shown = native.get('skipped') if isinstance(native.get('skipped'), list) else []
     for item in shown:
-        term.step('warn', 'native memory item skipped', detail=str(item), stream=stream)
+        term.step('warn', 'Native memory item skipped', detail=str(item), stream=stream)
     total = native.get('skipped_count')
     if type(total) is int and total > len(shown):
         term.step(
-            'warn', 'native memory items skipped',
+            'warn', 'Native memory items skipped',
             detail=f'{total - len(shown)} more not shown', stream=stream,
         )

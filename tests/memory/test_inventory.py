@@ -153,3 +153,21 @@ def test_held_memory_stays_retained_without_becoming_usable_or_fictitious_histor
                          current_runtime_identity=identity)
             conn.commit()
             assert reader.inventory_counts(consent=consent, now=now) == before
+
+
+def test_counts_split_saved_memory_by_tier_and_count_the_last_days_saves(tmp_path, canonical_store_authority):
+    from daecore.time_utils import utc_now
+
+    now = utc_now()
+    records = [
+        make_record('promoted', auto_long_until=now + timedelta(days=30)),
+        make_record('promotion lapsed', auto_long_until=now - timedelta(days=1)),
+        make_record('short and recent'),
+        make_record('saved long ago', created_at=now - timedelta(days=3), updated_at=now - timedelta(days=3)),
+    ]
+    with closing(SqlcipherBackend(tmp_path / 'store', TEST_KEY)) as writer:
+        commit_test_records(writer, records)
+        with closing(SqlcipherBackend(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
+            result = reader.inventory_counts(consent={}, now=now)
+    assert (result['saved']['long_term'], result['saved']['short_term']) == (1, 3)
+    assert result['changes_24h'] == {'saved': 3, 'corrected': 0, 'annotated': 0}

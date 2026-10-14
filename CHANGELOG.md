@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: status shows agents, saved memory and the last update
+  (2026-10-14).** Status adds the agent sessions connected now, the latest
+  tool call and the last day's calls, saved memory split into long- and
+  short-term, and how the last update and backup ended. Those two rows fill
+  in the next time each command runs. Sources and status report the same
+  searchable file and chunk counts, and files kept for review no longer count
+  as problems. `status --json` is schema version 11 and `sources --json`
+  schema version 3.
+
 - **Changed: clearer setup, restart and search screens (2026-10-14).** Setup
   and restart end like every long command, with one result line; restart's
   says whether it started Daecore or restarted it. After its result, setup

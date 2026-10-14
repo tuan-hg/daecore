@@ -155,7 +155,7 @@ def test_live_pending_work_is_visible_without_failing_an_active_worker(capsys):
 
     assert rc == exit_codes.OK
     rendered = capsys.readouterr().out
-    assert 'native-memory updates' in rendered
+    assert 'Agent memory updates' in rendered
     assert '2 queued' in rendered
     assert '1 in flight' in rendered
 

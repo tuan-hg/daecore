@@ -32,6 +32,32 @@ def _state(row):
     }.get(row['lifecycle'], ('info', 'not connected'))
 
 
+def _admission_phrase(item) -> str:
+    """Why discovery kept or excluded a file, as a person would say it."""
+    reason = item['reason']
+    if reason == 'matched ignore policy':
+        return 'matches your ignore rules'
+    if reason.startswith('data dump'):
+        return 'generated data'
+    if item['stage'] == 'stage2':
+        return 'structural document'
+    if item['flagged']:
+        return 'uncertain, kept for review'
+    if item['stage'] == 'stage3':
+        return 'like your useful documents' if item['verdict'] == 'admit' else 'like noise'
+    return reason
+
+
+def _decision(item) -> tuple[str, str]:
+    """One stored file decision: its state and the reason in plain words."""
+    if item['entry_kind'] == 'admission':
+        return ('kept' if item['verdict'] == 'admit' else 'excluded'), _admission_phrase(item)
+    reason = item['reason'].replace('_', ' ')
+    if item['entry_kind'] == 'walker':
+        return 'excluded', reason
+    return (item['parser_disposition'] or 'recorded'), reason
+
+
 def render_sources(payload, *, verbose=False):
     dot = term.glyph('·', sys.stdout)
     term.header('Sources', stream=sys.stdout)
@@ -53,7 +79,11 @@ def render_sources(payload, *, verbose=False):
             details = [state]
             if decisions:
                 summary = decisions['summary']
-                details.append(f"{summary['parser_files']:,} files {dot} {summary['emitted_chunks']:,} chunks")
+                if row['searchable_files'] is not None:
+                    details.append(f"{term.count(row['searchable_files'], 'file')} {dot} "
+                                   f"{term.count(row['indexed_count'], 'chunk')}")
+                if summary.get('flagged_files'):
+                    details.append(f"{summary['flagged_files']:,} kept for review")
             elif row['kind'] == 'native' and row['imported_count'] is not None:
                 details.append(f"{row['imported_count']:,} mirrored at last sync")
             term.step(marker, row['source_ref'], detail=f' {dot} '.join(details), stream=sys.stdout)
@@ -67,13 +97,12 @@ def render_sources(payload, *, verbose=False):
             if not decisions:
                 continue
             for item in decisions['entries']:
-                state = ('kept' if item['verdict'] == 'admit' else 'excluded'
-                         if item['verdict'] == 'reject' or item['entry_kind'] == 'walker'
-                         else (item['parser_disposition'] or 'recorded'))
-                reason = item['reason'].replace('_', ' ')
-                detail = f'{state}: {reason}'
+                state, phrase = _decision(item)
+                detail = f'{state}: {phrase}'
                 if item['chunk_count'] is not None:
-                    detail += f" {dot} {item['chunk_count']:,} chunks"
+                    detail += f" {dot} {term.count(item['chunk_count'], 'chunk')}"
+                if verbose and item['entry_kind'] == 'admission' and phrase != item['reason']:
+                    detail += f" {dot} {item['reason']}"
                 if verbose and item['margin'] is not None:
                     detail += f" {dot} classifier margin {item['margin']}"
                 term.step('warn' if item['needs_attention'] else 'info',

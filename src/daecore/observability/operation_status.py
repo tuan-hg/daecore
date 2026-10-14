@@ -1,91 +1,100 @@
-"""Bounded, content-free operation observations for status and its live view."""
+"""A small durable record of CLI command outcomes, for status and its live view."""
 from __future__ import annotations
 
 import json
 
-TAIL_BYTES = 64 * 1024
+COMMAND_HISTORY_FILENAME = 'command-history.jsonl'
 RECENT_OPERATIONS = 5
+# Two bounded files keep months of command outcomes; the daemon log, which
+# grows by about half a megabyte an hour, could not prove the last update.
+_HISTORY_MAX_BYTES = 128 * 1024
+_TERMINAL = {'operation.completed', 'operation.failed'}
+_OUTCOMES = {0: 'succeeded', 3: 'needs_attention', 4: 'partial', 130: 'interrupted'}
+
+
+def record_command_event(home, record: dict) -> None:
+    """Keep one CLI command lifecycle event, written under the daemon log's own
+    write admission, in the small record status reads."""
+    from daecore.observability.rotate import append_with_rotation
+
+    if record.get('kind') not in {'operation.started', *_TERMINAL}:
+        return
+    event = {key: record[key] for key in (
+        'kind', 'timestamp', 'operation_type', 'operation_correlation_id',
+        'exit_code', 'owner_pid', 'owner_start_identity') if key in record}
+    append_with_rotation(home / COMMAND_HISTORY_FILENAME, json.dumps(event, sort_keys=True) + '\n',
+                         max_bytes=_HISTORY_MAX_BYTES, max_rolls=1)
+
+
+def _outcome(event: dict) -> str:
+    code = event.get('exit_code')
+    return _OUTCOMES.get(code, 'failed') if type(code) is int else 'unknown'
 
 
 def read_operation_status() -> dict:
-    """Read at most 256 KiB across the four existing event-log segments.
+    """The recent commands and the last outcome of each command type.
 
-    This is a recent window, never a complete operation history. Only a
-    terminal event carrying the CLI's actual exit code proves its result.
-    Older completion traces, lost tails and vanished owners remain unknown.
+    Only a terminal event carrying the command's actual exit code proves its
+    result; a start whose owner has gone, or a lost line, stays unknown.
     """
     from daecore.lifecycle_gate import process_start_identity, read_lifecycle_decision
-    from daecore.observability.event_log import DAEMON_EVENTS_FILENAME
     from daecore.paths import home
 
-    path = home() / DAEMON_EVENTS_FILENAME
-    latest = {}
+    path = home() / COMMAND_HISTORY_FILENAME
+    latest: dict[str, dict] = {}
+    last: dict[str, dict] = {}
     gaps = False
-    for candidate in (*[path.with_name(f'{path.name}.{n}') for n in (3, 2, 1)], path):
+    for candidate in (path.with_name(f'{path.name}.1'), path):
         try:
-            with candidate.open('rb') as handle:
-                size = handle.seek(0, 2)
-                handle.seek(max(0, size - TAIL_BYTES))
-                block = handle.read(TAIL_BYTES)
-            if size > TAIL_BYTES:
-                block = block.partition(b'\n')[2]
-            lines = block.splitlines(keepends=True)
-            for line in lines:
-                if not line.endswith(b'\n'):
-                    gaps = True
-                    continue
-                try:
-                    event = json.loads(line)
-                except (ValueError, RecursionError):
-                    gaps = True
-                    continue
-                if not isinstance(event, dict) or event.get('operation_initiator') != 'cli':
-                    continue
-                correlation = event.get('operation_correlation_id')
-                operation = event.get('operation_type')
-                kind = event.get('kind')
-                if not isinstance(kind, str):
-                    gaps = True
-                    continue
-                if kind not in {'operation.started', 'operation.completed', 'operation.failed'}:
-                    continue
-                if (not isinstance(correlation, str) or not correlation
-                        or not isinstance(operation, str) or not operation):
-                    gaps = True
-                    continue
-                prior = latest.get(correlation)
-                if prior is not None and prior['operation_type'] != operation:
-                    gaps = True
-                    continue
-                latest.pop(correlation, None)
-                latest[correlation] = event
+            data = candidate.read_bytes()
         except FileNotFoundError:
             continue
         except OSError:
             gaps = True
+            continue
+        for line in data.splitlines(keepends=True):
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                gaps = True
+                continue
+            correlation = event.get('operation_correlation_id') if isinstance(event, dict) else None
+            operation = event.get('operation_type') if isinstance(event, dict) else None
+            kind = event.get('kind') if isinstance(event, dict) else None
+            if (not line.endswith(b'\n') or not isinstance(correlation, str) or not correlation
+                    or not isinstance(operation, str) or not operation
+                    or not isinstance(kind, str) or kind not in {'operation.started', *_TERMINAL}):
+                gaps = True
+                continue
+            if 'exit_code' in event and type(event['exit_code']) is not int:
+                gaps = True
+            prior = latest.get(correlation)
+            if prior is not None and prior['operation_type'] != operation:
+                gaps = True
+                continue
+            latest.pop(correlation, None)
+            latest[correlation] = event
+            if event['kind'] in _TERMINAL:
+                last[operation] = {'outcome': _outcome(event), 'recorded_at': event.get('timestamp')}
     recent = []
     for correlation, event in list(latest.items())[-RECENT_OPERATIONS:]:
-        code = event.get('exit_code')
-        terminal = event['kind'] in {'operation.completed', 'operation.failed'}
-        if 'exit_code' in event and type(code) is not int:
-            gaps = True
-        outcome = 'unknown'
-        if terminal and type(code) is int:
-            outcome = {0: 'succeeded', 3: 'needs_attention', 4: 'partial', 130: 'interrupted'}.get(code, 'failed')
-        elif event['kind'] == 'operation.started':
+        terminal = event['kind'] in _TERMINAL
+        outcome = _outcome(event) if terminal else 'unknown'
+        if not terminal:
             pid, identity = event.get('owner_pid'), event.get('owner_start_identity')
             if type(pid) is int and isinstance(identity, str) and process_start_identity(pid) == identity:
                 outcome = 'running'
+        code = event.get('exit_code')
         recent.append({'correlation_id': correlation, 'operation': event['operation_type'],
-                       'evidence': 'command',
-                       'outcome': outcome, 'exit_code': code if terminal and type(code) is int else None,
+                       'evidence': 'command', 'outcome': outcome,
+                       'exit_code': code if terminal and type(code) is int else None,
                        'recorded_at': event.get('timestamp')})
     try:
         lifecycle = read_lifecycle_decision()
     except OSError:
-        return {'recent': recent, 'gaps': True, 'coverage': 'recent_window',
+        return {'recent': recent, 'last': last, 'gaps': True, 'coverage': 'command_history',
                 'active': {'operation': None, 'correlation_id': None, 'verified': False}}
-    return {'recent': recent, 'gaps': gaps, 'coverage': 'recent_window',
+    return {'recent': recent, 'last': last, 'gaps': gaps, 'coverage': 'command_history',
             'active': {'operation': lifecycle.operation, 'correlation_id': lifecycle.correlation_id,
                        'verified': bool(lifecycle.operation and lifecycle.correlation_id)}
             if lifecycle.active else None}

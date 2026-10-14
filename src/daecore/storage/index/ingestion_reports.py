@@ -45,10 +45,10 @@ class IngestionReportEntry:
 
     @property
     def needs_attention(self) -> bool:
-        return (self.entry_kind == "admission" and self.flagged) or (
-            self.entry_kind == "parser" and (
-                self.parser_disposition in _ATTENTION_DISPOSITIONS or self.malformed_records > 0
-            )
+        # An uncertain admission is kept by design and only counted for
+        # review; a file the parser could not use is the actionable problem.
+        return self.entry_kind == "parser" and (
+            self.parser_disposition in _ATTENTION_DISPOSITIONS or self.malformed_records > 0
         )
 
 
@@ -955,17 +955,16 @@ def read_ingestion_report_anomalies(
 ) -> tuple[list[IngestionReportEntry], bool]:
     """Read a bounded list of rows that need operator attention.
 
-    Normal parsed files and ordinary walker exclusions stay in the verified
-    summary. Exact path drill-down uses :func:`read_ingestion_report_entries`.
+    Normal parsed files, ordinary walker exclusions and uncertain admissions
+    stay in the verified summary, so they never crowd out a file the parser
+    could not use. Exact path drill-down uses :func:`read_ingestion_report_entries`.
     """
     if limit < 1:
         raise ValueError("ingestion anomaly limit must be positive")
     dispositions = ", ".join("?" for _ in _ATTENTION_DISPOSITIONS)
     clauses = [
-        "((entry_kind = 'parser' AND "
-        f"(parser_disposition IN ({dispositions}) OR malformed_records > 0)) "
-        "OR (entry_kind = 'admission' AND "
-        "flagged = 1))"
+        "(entry_kind = 'parser' AND "
+        f"(parser_disposition IN ({dispositions}) OR malformed_records > 0))"
     ]
     params: list[object] = list(_ATTENTION_DISPOSITIONS)
     if workspace_id is not None:

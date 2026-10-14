@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-STATUS_SCHEMA_VERSION = 10
+STATUS_SCHEMA_VERSION = 11
 
 
 @dataclass(frozen=True, slots=True)

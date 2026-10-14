@@ -447,7 +447,10 @@ def test_full_doctor_dispatch_does_not_provision_missing_authorities(
 
     # Full Doctor records operation custody, unlike the retired cached report.
     # Missing configuration, keys and encrypted authorities stay missing.
-    assert {name for name, _digest in _tree_digest(home)} == {'.daemon_events.jsonl.lock', 'daemon_events.jsonl'}
+    # The command record status reads sits beside the daemon log.
+    assert {name for name, _digest in _tree_digest(home)} == {
+        '.daemon_events.jsonl.lock', 'daemon_events.jsonl', '.command-history.jsonl.lock', 'command-history.jsonl',
+    }
     events = [json.loads(line) for line in (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
     assert [event['kind'] for event in events] == ['operation.started', 'operation.completed']
     payload = json.loads(capsys.readouterr().out)

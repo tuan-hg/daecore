@@ -50,10 +50,10 @@ runtime owner for each current contract.
 | `CONSENT_SCHEMA_VERSION` | `daecore.memory.consent` | Native-memory consent and lifecycle state in `~/.daecore/external_imports.json` |
 | `DISCOVERY_SCHEMA_VERSION` | `daecore.sync.discovery` | Read-only native-source discovery evidence in `~/.daecore/native-discovery.json` |
 
-Current machine-output owners include `STATUS_SCHEMA_VERSION = 5` for
-`status --json`, `DOCTOR_JSON_SCHEMA_VERSION = 4` for both Doctor tiers, and
-`ASSURANCE_REPORT_SCHEMA_VERSION = 2` for assurance audit and monitoring
-reports. These version rendered contracts, not database layouts.
+Current machine-output owners include `STATUS_SCHEMA_VERSION = 11` for
+`status --json`, `SOURCES_SCHEMA_VERSION = 3` for `sources --json`, and
+`DOCTOR_JSON_SCHEMA_VERSION = 5` for `doctor --json`. These version rendered
+contracts, not database layouts.
 
 Protocol envelopes, backups, continuity-transfer contracts (the receive file,
 the wire, the private request state, the publication receipt, and the typed

@@ -83,19 +83,25 @@ def read_corpus_inventory() -> dict:
     conn = connections.open_db_readonly(snapshot.path, allow_wal=True, metadata_only=True, deadline=deadline)
     try:
         conn.execute('BEGIN')
-        rows = conn.execute(
-            """SELECT workspace_id, COUNT(*) AS chunks,
-                      COUNT(DISTINCT source_path) AS files,
-                      SUM(corpus_state = 'live') AS live_chunks,
-                      SUM(corpus_state = 'sealed') AS sealed_chunks
-               FROM chunks WHERE memory_id IS NULL GROUP BY workspace_id
-               ORDER BY workspace_id""",
-        ).fetchall()
-        workspaces = [dict(row) for row in rows]
+        workspaces = corpus_counts(conn)
         return {'generation': snapshot.generation, 'chunks': sum(row['chunks'] for row in workspaces),
                 'files': sum(row['files'] for row in workspaces), 'workspaces': workspaces}
     finally:
         conn.close()
+
+
+def corpus_counts(conn) -> list[dict]:
+    """Per-workspace chunks and files, with the searchable (live) part that
+    status and ``sources`` both report; archived passages are counted apart."""
+    return [dict(row) for row in conn.execute(
+        """SELECT workspace_id, COUNT(*) AS chunks,
+                  COUNT(DISTINCT source_path) AS files,
+                  SUM(corpus_state = 'live') AS live_chunks,
+                  COUNT(DISTINCT CASE WHEN corpus_state = 'live' THEN source_path END) AS live_files,
+                  SUM(corpus_state = 'sealed') AS sealed_chunks
+           FROM chunks WHERE memory_id IS NULL GROUP BY workspace_id
+           ORDER BY workspace_id""",
+    ).fetchall()]
 
 
 def read_inventory() -> dict:

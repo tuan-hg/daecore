@@ -10,6 +10,7 @@ import math
 import os
 import sqlite3
 import stat
+import statistics
 import threading
 import time
 from contextlib import closing
@@ -27,9 +28,11 @@ CREATE TABLE totals (
     dimension TEXT NOT NULL, name TEXT NOT NULL, calls INTEGER NOT NULL,
     duration_ms REAL NOT NULL, PRIMARY KEY (dimension, name)
 );
-CREATE TABLE recent (id INTEGER PRIMARY KEY, at REAL NOT NULL, tool TEXT NOT NULL, duration_ms REAL NOT NULL);
+CREATE TABLE recent (
+    id INTEGER PRIMARY KEY, at REAL NOT NULL, tool TEXT NOT NULL, duration_ms REAL NOT NULL, outcome TEXT
+);
 CREATE INDEX recent_at ON recent(at);
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 '''
 # One writer connection per process: reopening the files on every call made
 # Windows rescan them, and WAL with NORMAL sync skips a disk flush per call.
@@ -107,7 +110,11 @@ def _record(conn: sqlite3.Connection, row: dict, duration: float) -> None:
                 if statement.strip():
                     conn.execute(statement)
             conn.execute('INSERT INTO tracking VALUES (?, NULL)', (now,))
-        elif version != 1:
+        elif version == 1:
+            # Recent calls gained their outcome so status can count a day's errors.
+            conn.execute('ALTER TABLE recent ADD COLUMN outcome TEXT')
+            conn.execute('PRAGMA user_version = 2')
+        elif version != 2:
             raise ValueError('unsupported usage schema')
         for dimension, raw in (('tool', row['tool']), ('outcome', row['outcome']),
                                ('agent', row.get('requester') or 'unknown')):
@@ -119,8 +126,8 @@ def _record(conn: sqlite3.Connection, row: dict, duration: float) -> None:
                 ON CONFLICT(dimension, name) DO UPDATE
                 SET calls = calls + 1, duration_ms = duration_ms + excluded.duration_ms''',
                          (dimension, name, duration))
-        cursor = conn.execute('INSERT INTO recent(at, tool, duration_ms) VALUES (?, ?, ?)',
-                              (now, str(row['tool'])[:64], duration))
+        cursor = conn.execute('INSERT INTO recent(at, tool, duration_ms, outcome) VALUES (?, ?, ?, ?)',
+                              (now, str(row['tool'])[:64], duration, str(row['outcome'])[:64]))
         expired = conn.execute('SELECT MAX(at) FROM recent WHERE at < ?', (now - _WINDOW,)).fetchone()[0]
         if expired is not None:
             # Expired rows only fall outside a window while the clock moves
@@ -155,7 +162,8 @@ def read_usage(home: Path) -> dict:
         with closing(sqlite3.connect(path.absolute().as_uri() + '?mode=ro', uri=True, timeout=0.05)) as conn:
             conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             conn.execute('BEGIN')
-            if conn.execute('PRAGMA user_version').fetchone()[0] != 1:
+            version = conn.execute('PRAGMA user_version').fetchone()[0]
+            if version not in (1, 2):
                 raise ValueError('unsupported usage schema')
             started, evicted = conn.execute('SELECT started, evicted_through FROM tracking').fetchone()
             totals = conn.execute('SELECT dimension, name, calls, duration_ms FROM totals ORDER BY dimension, name').fetchall()
@@ -163,6 +171,12 @@ def read_usage(home: Path) -> dict:
             count, duration, tools = conn.execute(
                 'SELECT COUNT(*), COALESCE(SUM(duration_ms), 0), COUNT(DISTINCT tool) FROM recent WHERE at >= ? AND at <= ?',
                 (now - _WINDOW, now)).fetchone()
+            last = conn.execute('SELECT at, tool FROM recent ORDER BY at DESC LIMIT 1').fetchone()
+            recall = sorted(row[0] for row in conn.execute(
+                "SELECT duration_ms FROM recent WHERE tool = 'recall' AND at >= ? AND at <= ?", (now - _WINDOW, now)))
+            # A store still on the first schema has not recorded outcomes yet.
+            errors = conn.execute("SELECT COUNT(*) FROM recent WHERE outcome = 'error' AND at >= ? AND at <= ?",
+                                  (now - _WINDOW, now)).fetchone()[0] if version == 2 else None
         groups = {dimension: [] for dimension in ('tool', 'outcome', 'agent')}
         for dimension, name, calls, elapsed in totals:
             if dimension not in groups or type(calls) is not int or calls < 1 or not math.isfinite(elapsed) or elapsed < 0:
@@ -175,7 +189,11 @@ def read_usage(home: Path) -> dict:
             'state': 'available', 'started_at': started, 'observed_at': now,
             'coverage': 'Recorded MCP calls only; earlier history, frozen reads and failed telemetry are excluded.',
             'recent': {'calls': count, 'tools': tools, 'duration_ms': round(duration, 1),
-                       'window_seconds': _WINDOW, 'complete_window': started <= now - _WINDOW and (evicted is None or evicted < now - _WINDOW)},
+                       'window_seconds': _WINDOW, 'complete_window': started <= now - _WINDOW and (evicted is None or evicted < now - _WINDOW),
+                       'last_call': {'at': last[0], 'tool': last[1]} if last else None,
+                       'recall_ms': {'calls': len(recall), 'median': round(statistics.median(recall), 1),
+                                     'slowest': round(recall[-1], 1)} if recall else None,
+                       'errors': errors},
             'all_time': {'calls': counts[0], 'duration_ms': round(sum(item['duration_ms'] for item in groups['tool']), 1),
                          **{'by_' + key: value for key, value in groups.items()}},
         }

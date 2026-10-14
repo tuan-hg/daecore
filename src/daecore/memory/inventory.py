@@ -1,6 +1,8 @@
 """Content-free memory populations from one admitted canonical snapshot."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 from daecore.memory.consent import eligible_consent_keys
 from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
 from daecore.time_utils import sortable_time
@@ -9,11 +11,12 @@ from daecore.time_utils import sortable_time
 def empty_counts() -> dict:
     return {
         'usable': 0,
-        'saved': {'current': 0, 'retained': 0, 'active': 0, 'dormant': 0},
+        'saved': {'current': 0, 'retained': 0, 'active': 0, 'dormant': 0, 'long_term': 0, 'short_term': 0},
         'imported': {'current': 0, 'retained': 0, 'usable': 0, 'withheld': 0},
         'providers': {provider.kind: {'name': provider.display_name, 'usable': 0, 'retained': 0}
                       for provider in NATIVE_MEMORY_PROVIDERS},
         'retired': 0, 'held': 0, 'bytes': 0,
+        'changes_24h': {'saved': 0, 'corrected': 0, 'annotated': 0},
     }
 
 
@@ -36,14 +39,18 @@ def counts(connection, *, consent, now) -> dict:
                    SUM(r.invalid_at IS NULL AND r.superseded_by IS NULL
                        AND r.pending_winner_for IS NULL AND h.record_id IS NULL
                        AND {padded_time_sql('r.dormant_at')} > ?) AS active,
+                   SUM(r.invalid_at IS NULL AND r.superseded_by IS NULL
+                       AND r.pending_winner_for IS NULL AND h.record_id IS NULL
+                       AND r.auto_long_until IS NOT NULL
+                       AND {padded_time_sql('r.auto_long_until')} > ?) AS long_term,
                    SUM(r.invalid_at IS NOT NULL OR r.superseded_by IS NOT NULL
                        OR r.pending_winner_for IS NOT NULL) AS retired
             FROM records r LEFT JOIN record_queries q ON q.id = r.id
             LEFT JOIN record_holds h ON h.record_id = r.id
             GROUP BY r.origin, r.origin_subtype, q.source_consent_key, q.source_id""",
-        (sortable_time(now.isoformat()),),
+        (sortable_time(now.isoformat()), sortable_time(now.isoformat())),
     ).fetchall()
-    saved = {'current': 0, 'retained': 0, 'active': 0, 'dormant': 0}
+    saved = {'current': 0, 'retained': 0, 'active': 0, 'dormant': 0, 'long_term': 0, 'short_term': 0}
     imported = {'current': 0, 'retained': 0, 'usable': 0, 'withheld': 0}
     providers = {
         provider.kind: {'name': provider.display_name, 'usable': 0, 'retained': 0}
@@ -60,6 +67,7 @@ def counts(connection, *, consent, now) -> dict:
             saved['current'] += current
             saved['retained'] += retained
             saved['active'] += int(row['active'])
+            saved['long_term'] += int(row['long_term'] or 0)
             continue
         imported['current'] += current
         imported['retained'] += retained
@@ -74,8 +82,21 @@ def counts(connection, *, consent, now) -> dict:
             provider['usable'] += usable
             provider['retained'] += retained
     saved['dormant'] = saved['current'] - saved['active']
+    saved['short_term'] = saved['current'] - saved['long_term']
     imported['withheld'] = imported['current'] - imported['usable']
     held = int(connection.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0])
+    # Saved memories, corrections and notes from the last day, from the audit events.
+    # Stored times share their first 19 characters' layout, so the raw prefix
+    # bound can use the time index; the padded comparison keeps the cutoff exact.
+    cutoff = sortable_time((now - timedelta(days=1)).isoformat())
+    changes = dict(connection.execute(
+        f"""SELECT e.event_type, COUNT(*) FROM events e JOIN records r ON r.id = e.record_id
+            WHERE e.created_at >= ? AND {padded_time_sql('e.created_at')} >= ?
+              AND (e.event_type IN ('superseded', 'annotated')
+                   OR (e.event_type = 'created' AND r.origin = 'authored'))
+            GROUP BY e.event_type""",
+        (cutoff[:19], cutoff),
+    ).fetchall())
     return {
         'usable': saved['current'] + imported['usable'],
         'saved': saved,
@@ -83,4 +104,6 @@ def counts(connection, *, consent, now) -> dict:
         'providers': providers,
         'retired': retired,
         'held': held,
+        'changes_24h': {'saved': changes.get('created', 0), 'corrected': changes.get('superseded', 0),
+                        'annotated': changes.get('annotated', 0)},
     }

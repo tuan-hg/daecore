@@ -499,7 +499,8 @@ class HomeRelocationRecoveryTests:
         self, relocate_authority, interrupted_move,
     ) -> None:
         config, source, backup, _target = interrupted_move
-        names = ('daemon.lock', 'daemon_events.jsonl', 'daemon_events.jsonl.1')
+        names = ('daemon.lock', 'daemon_events.jsonl', 'daemon_events.jsonl.1',
+                 'command-history.jsonl', 'command-history.jsonl.1')
         for name in names:
             (backup / name).write_bytes(b'before relocation')
             (source / name).write_bytes(b'current recovery')

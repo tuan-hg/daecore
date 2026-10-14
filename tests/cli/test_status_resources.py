@@ -22,7 +22,7 @@ def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width
             {'role': 'reranker', 'model_id': 'Ettin', 'state': 'not-applicable'},
             {'role': 'classifier', 'model_id': 'GLiClass', 'state': 'missing'},
         )),
-        resources={'disk': {'state': 'unavailable', 'detail': 'Not yet measured by the daemon.'}},
+        resources={'disk': {'state': 'unavailable', 'detail': 'Not yet measured by Daecore.'}},
         tool_usage={'state': 'not_started', 'detail': 'Tracking starts with the first recorded MCP call.'})
     buffer = io.BytesIO()
     with io.TextIOWrapper(buffer, encoding=encoding, errors='strict') as stream:
@@ -50,7 +50,7 @@ def test_usage_window_and_lifetime_are_distinct_and_unattributed_calls_stay_unkn
     })
     render_status(snapshot)
     ordinary = capsys.readouterr().out
-    assert '4 calls' in ordinary and '24h' in ordinary and 'partial coverage' in ordinary
+    assert '4 calls' in ordinary and 'last 24 hours' in ordinary and 'partial coverage' in ordinary
     assert '100 calls' not in ordinary
     render_status(snapshot, verbose=True)
     detailed = capsys.readouterr().out
@@ -85,6 +85,8 @@ def test_tool_use_grammar(calls, tools, expected):
     render_status(replace(status_snapshot(), tool_usage={
         'state': 'available', 'recent': {'calls': calls, 'tools': tools, 'complete_window': True},
     }), stream=stream)
+    from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
+
     text = ' '.join(stream.getvalue().split())
-    assert 'MCP tool use ' + expected + ' ' in text
-    assert f'{tools} tool{"" if tools == 1 else "s"} in 24h' in text
+    assert f'last 24 hours {expected} ' in text
+    assert f'{tools} of {len(MCP_ENTRYPOINT_OPERATION_TYPES)} tools' in text

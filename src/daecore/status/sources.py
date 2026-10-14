@@ -5,9 +5,10 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
+from daecore.status.inventory import corpus_counts
 from daecore.sync.snapshot import load_source_snapshot
 
-SOURCES_SCHEMA_VERSION = 2
+SOURCES_SCHEMA_VERSION = 3
 ATTENTION_LIMIT = 50
 
 
@@ -86,12 +87,22 @@ def _decisions(rows, *, source_path, include_all):
                     'entries_truncated': truncated,
                     'entry_scope': 'path' if source_path is not None else 'all' if include_all else 'attention',
                 }
-                row['indexed_count'] = summary.emitted_chunks
                 row['last_reconciled_at'] = summary.finalized_at
                 if not summary.enumeration_complete:
                     row['decisions_error'] = summary.enumeration_error or 'file enumeration was incomplete'
             except Exception as exc:  # noqa: BLE001 - another workspace may still be readable
                 row['decisions_error'] = str(exc)
+        # The searchable numbers status reports, not the last scan's tally. A
+        # whole-index count runs last, so a slow one cannot cost the decisions.
+        try:
+            searchable = {counts['workspace_id']: counts for counts in corpus_counts(conn)}
+        except Exception:  # noqa: BLE001 - the decisions stand without their counts
+            return
+        for row in corpus:
+            if row['decisions'] is not None:
+                counts = searchable.get(row['workspace_id'], {})
+                row['indexed_count'] = counts.get('live_chunks') or 0
+                row['searchable_files'] = counts.get('live_files') or 0
     except Exception as exc:  # noqa: BLE001 - source connections survive an unavailable index
         for row in corpus:
             row['decisions_error'] = str(exc)
@@ -118,6 +129,7 @@ def build_sources_snapshot(*, workspace=None, source_path=None, include_all=Fals
     for row in rows:
         row['decisions'] = None
         row['decisions_error'] = None
+        row['searchable_files'] = None
     _decisions(rows, source_path=relative, include_all=include_all)
     sections = {name: {'complete': error is None, 'error': error}
                 for name, error in snapshot.sections.items()}

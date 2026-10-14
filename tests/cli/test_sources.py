@@ -207,11 +207,19 @@ def test_attention_is_bounded_and_full_listing_keeps_every_decision(source_home)
     home, _ = source_home
     conn = connections.open_db(home / 'index.db')
     try:
-        entries = [IngestionReportEntry(
-            workspace_id='ws-alpha', entry_kind='admission', source_name='docs',
-            source_path=f'flagged-{n:02d}.md', origin='discovered', verdict='admit',
-            stage='classifier', reason='uncertain', flagged=True, input_content_sha256='c' * 64,
-        ) for n in range(55)]
+        entries = [entry for n in range(55) for entry in (
+            IngestionReportEntry(
+                workspace_id='ws-alpha', entry_kind='admission', source_name='docs',
+                source_path=f'unreadable-{n:02d}.md', origin='declared', verdict='admit',
+                stage='declared', reason='declared source', input_content_sha256='c' * 64,
+            ),
+            IngestionReportEntry(
+                workspace_id='ws-alpha', entry_kind='parser', source_name='docs',
+                source_path=f'unreadable-{n:02d}.md', origin='declared', parser_name='markdown',
+                reason='unreadable', parser_disposition='unreadable', chunk_count=0,
+                input_content_sha256='c' * 64,
+            ),
+        )]
         ingestion_reports.upsert_ingestion_entries(conn, entries)
         ingestion_reports.finalize_ingestion_report(conn, 'ws-alpha')
         conn.commit()
@@ -222,7 +230,7 @@ def test_attention_is_bounded_and_full_listing_keeps_every_decision(source_home)
     assert overview['needs_action'] and decisions['entries_truncated']
     assert len(decisions['entries']) == 50
     all_decisions = build_sources_snapshot(workspace='Alpha', include_all=True)['sources'][0]['decisions']
-    assert not all_decisions['entries_truncated'] and len(all_decisions['entries']) == 60
+    assert not all_decisions['entries_truncated'] and len(all_decisions['entries']) == 115
 
 
 @pytest.mark.parametrize('kind', ['flagged', 'unreadable', 'malformed', 'unsupported', 'malformed_records', 'empty'])
@@ -245,7 +253,8 @@ def test_file_attention_survives_listing_mode_and_clears_after_repair(source_hom
         conn.commit()
     finally:
         conn.close()
-    expected = 0 if kind == 'empty' else 3
+    # An uncertain admission is kept by design: counted for review, never a problem.
+    expected = 0 if kind in {'empty', 'flagged'} else 3
     for extra in ({}, {'all': True}, {'path': 'sample.md'}):
         assert cmd_sources(Namespace(workspace='Alpha', json=True, **extra)) == expected
         payload = json.loads(capsys.readouterr().out)
@@ -315,7 +324,7 @@ def test_unreadable_consent_keeps_workspace_evidence_and_returns_partial(source_
         main()
     assert outcome.value.code == 4
     result = json.loads(capsys.readouterr().out)
-    assert result['ok'] is False and result['schema_version'] == 2
+    assert result['ok'] is False and result['schema_version'] == 3
     assert result['sections']['consent']['complete'] is False
     assert result['sections']['workspaces']['complete'] is True
     assert result['sources'][0]['decisions']['summary']['parser_files'] == 2
@@ -392,6 +401,42 @@ def test_sources_names_admission_and_files_the_daemon_gave_up_on(
     })
     assert cmd_sources(Namespace(json=False)) == expected
     output = capsys.readouterr().out
-    assert '1 workspace(s) being admitted again' in output
+    assert '1 workspace being admitted again' in output
     assert ('C:/notes/broken.md' in output, '2 more not shown' in output) == (bool(given_up_count),) * 2
     assert ('record could not be read' in output) == record_unreadable
+
+
+def test_sources_reports_searchable_counts_not_the_last_scan(source_home):
+    from contextlib import closing
+
+    from tests._helpers.chunks import projected_chunk
+
+    home, _ = source_home
+    with closing(connections.open_db(home / 'index.db')) as conn:
+        for number, path in enumerate(('README.md', 'README.md', 'docs/README.md', 'archive/old.md')):
+            chunk_projection.insert_chunk(
+                conn, chunk=projected_chunk(f'passage {number}', workspace_id='ws-alpha', source_path=path),
+                embedding=[1.0, 0.0, 0.0], now_epoch=1,
+            )
+        conn.execute("UPDATE chunks SET corpus_state = 'sealed', corpus_state_reason = 'superseded' "
+                     "WHERE source_path = 'archive/old.md'")
+        conn.commit()
+    row = build_sources_snapshot(workspace='Alpha')['sources'][0]
+    # What status reports too: neither the last scan's tally of 2 nor the archived passage.
+    assert (row['indexed_count'], row['searchable_files']) == (3, 2)
+
+
+def test_sources_keeps_its_decisions_when_the_searchable_count_fails(source_home, monkeypatch, capsys):
+    from argparse import Namespace
+
+    from daecore.cli.commands.sources import cmd_sources
+
+    def unavailable(conn):
+        raise TimeoutError('the read deadline passed')
+
+    monkeypatch.setattr('daecore.status.sources.corpus_counts', unavailable)
+    row = build_sources_snapshot(workspace='Alpha')['sources'][0]
+    assert row['decisions'] is not None and row['decisions_error'] is None
+    assert row['searchable_files'] is None
+    assert cmd_sources(Namespace(workspace='Alpha')) == 0
+    assert 'Alpha' in capsys.readouterr().out

@@ -78,7 +78,7 @@ def test_watch_emits_only_changed_states_and_keeps_watching_after_completion(mon
             closed.append(True)
 
     monkeypatch.setattr('daecore.status.watch.observations', feed)
-    assert cmd_status(Namespace(watch=True, json=json_mode)) == 130
+    assert cmd_status(Namespace(watch=True, json=json_mode, verbose=True)) == 130
     output = capsys.readouterr()
     if json_mode:
         rows = [json.loads(line) for line in output.out.splitlines()]

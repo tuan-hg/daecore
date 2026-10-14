@@ -157,7 +157,7 @@ def read_resources(home: Path) -> dict:
             raise ValueError('resource observation time is invalid')
         return value
     except FileNotFoundError:
-        return {'disk': {'state': 'unavailable', 'detail': 'Not yet measured by the daemon.'}, 'hardware': []}
+        return {'disk': {'state': 'unavailable', 'detail': 'Not yet measured by Daecore.'}, 'hardware': []}
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as exc:
         return {'disk': {'state': 'unavailable', 'detail': str(exc)}, 'hardware': []}
 

@@ -25,7 +25,7 @@ def _status_args(**overrides):
     return Namespace(**values)
 
 
-def test_status_json_is_one_schema_ten_snapshot() -> None:
+def test_status_json_is_one_schema_eleven_snapshot() -> None:
     snapshot = status_snapshot()
     with mock.patch(
         'daecore.cli.commands.status.build_status_snapshot',
@@ -37,7 +37,7 @@ def test_status_json_is_one_schema_ten_snapshot() -> None:
     expected = json.loads(json.dumps(snapshot.as_dict()))
     assert payload == {
         **expected,
-        "schema_version": 10,
+        "schema_version": 11,
         "ok": True,
     }
     assert payload['live_updates'] == {}
@@ -62,7 +62,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 10,
+        "schema_version": 11,
     }
 
 
@@ -118,7 +118,7 @@ def test_status_human_view_does_not_call_an_unreadable_sentinel_enabled(
     output = capsys.readouterr().out
     assert code == exit_codes.OK
     assert "indeterminate" in output
-    assert "user disable state unreadable" in output
+    assert "the on/off state cannot be read" in output
     assert "usable memories" in output
     assert summary.call_args.kwargs["ok"] is None
 

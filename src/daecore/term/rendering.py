@@ -667,6 +667,34 @@ def _fmt_eta_coarse(seconds: float) -> str:
     return f'~{hours}h {minutes}m'
 
 
+def format_when(value) -> str:
+    """A moment in local time: ``13 Oct 19:38``, with the year when it differs.
+
+    Accepts epoch seconds or a timezone-aware ``datetime``; zone names are
+    omitted because the reader's own clock is the reference.
+    """
+    from datetime import datetime
+
+    moment = value if isinstance(value, datetime) else datetime.fromtimestamp(float(value)).astimezone()
+    moment = moment.astimezone()
+    if moment.year != datetime.now().astimezone().year:
+        return f'{moment.day} {moment:%b %Y %H:%M}'
+    return f'{moment.day} {moment:%b %H:%M}'
+
+
+def format_ago(seconds: float) -> str:
+    """An age: ``just now``, ``2 min ago``, ``3 h ago``, ``2 days ago``."""
+    seconds = max(0.0, float(seconds))
+    if seconds < 60:
+        return 'just now'
+    if seconds < 3600:
+        return f'{int(seconds // 60)} min ago'
+    if seconds < 172800:
+        return f'{int(seconds // 3600)} h ago'
+    days = int(seconds // 86400)
+    return f'{days} days ago'
+
+
 def count(value: int, noun: str, plural: str | None = None) -> str:
     """A counted noun with thousands separators: ``1 chunk``, ``4,753 chunks``."""
     return f'{value:,} {noun if value == 1 else plural or noun + "s"}'
