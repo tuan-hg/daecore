@@ -82,7 +82,9 @@ def run_install(opts: InstallOptions) -> int:
             from daecore.setup.bootstrap.receipt import render_completion
             render_completion(wizard.plan, wizard.result, started=wizard.began)
         return rc
-    with term.lifecycle('Set up Daecore', stream=sys.stdout) as flow:
+    from daecore.paths import home
+
+    with term.lifecycle(f'Setting up {home()}', stream=sys.stdout) as flow:
         rc = _run_install(opts, flow=flow)
         if not flow.finished:
             flow.finish(

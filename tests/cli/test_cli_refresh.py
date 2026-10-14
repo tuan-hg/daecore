@@ -1260,7 +1260,7 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
 
     assert rc == 0
     out = capsys.readouterr().out
-    assert out.count("Refresh the index") == 1
+    assert out.count("┌  Refreshing ") == 1
     assert "Daecore restart" not in out
     assert sum(v.startswith("Ready — indexed ") for v in closing_verdicts(out)) == 1
     kinds = [

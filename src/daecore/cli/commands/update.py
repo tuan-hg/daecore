@@ -773,11 +773,11 @@ def cmd_update(args) -> int:
         )
         return exit_codes.FAILED
 
-    def _activate_flow():
+    def _activate_flow(title: str):
         nonlocal rail
         if rail is None:
             preflight.close()
-            rail = term.lifecycle('Update Daecore', stream=sys.stdout)
+            rail = term.lifecycle(title, stream=sys.stdout)
             rail.__enter__()
         return rail
 
@@ -863,12 +863,6 @@ def _cmd_update(
     daecore_exe_pre = str(_exe(pre_venv, 'daecore'))
 
     reconcile_cwd = str(Path.cwd())
-
-    def _stage(kind: str, label: str, detail: str | None = None, *, settled=None) -> None:
-        if flow is not None:
-            flow.stage(kind, label, detail=detail, settled=settled)
-        else:
-            term.step('info', label, detail=detail, stream=sys.stdout)
 
     # --- Live currency and runtime checks (before any install). ---
     # A bare explicit update always polls PyPI when it owns a published runtime;
@@ -1067,8 +1061,11 @@ def _cmd_update(
         return exit_codes.OK
 
     if activate_flow is not None:
-        flow = activate_flow()
-        mode = 'source tree' if os.path.isdir(plan.install_spec) else 'published package'
+        local = os.path.isdir(plan.install_spec)
+        mode = 'source tree' if local else 'published package'
+        flow = activate_flow(
+            f'Updating from {plan.install_spec}' if local else 'Updating from the published package',
+        )
         if not code_current:
             convergence_detail = 'code update required'
         elif runtime_repair_pending:
@@ -1087,13 +1084,6 @@ def _cmd_update(
             'Resolving required changes',
             detail=convergence_detail,
         )
-        if not getattr(args, 'source', None) and os.path.isdir(plan.install_spec):
-            term.step(
-                'info',
-                'Using recorded source',
-                detail=plan.install_spec,
-                stream=sys.stdout,
-            )
 
     if (code_current and not accelerator_pending and not runtime_repair_pending
             and not profile_state_pending and not embedding_execution_change):
@@ -1198,11 +1188,13 @@ def _cmd_update(
     # --- Resolve the target: build the wheel (--source) or PyPI latest. ---
     t_start = time.monotonic()
     if flow is not None:
+        # One work row stands for preparing, installing and verifying: it
+        # settles with their total time once the receipt confirms success.
         flow.stage(
             'preflight',
             'Preparing the update',
             detail='building the local source or selecting the newest stable release',
-            settled='Update prepared',
+            settled='New version installed and verified',
         )
     try:
         built = build_resources.enter_context(_build_source_wheels(plan.install_spec))
@@ -1269,11 +1261,11 @@ def _cmd_update(
             term.step(level, label, detail=detail, stream=sys.stdout)
     display_target_version = _human_version(target_version) or target_version
 
-    _stage(
-        'apply',
+    term.step(
+        'info',
         f'Installing Daecore {display_target_version}',
-        'preparing and checking the new copy before switching',
-        settled='Update applied',
+        detail='preparing and checking the new copy before switching',
+        stream=sys.stdout,
     )
 
     def _notify(kind: str, label: str, detail: str | None = None) -> None:
@@ -1429,7 +1421,7 @@ def _cmd_update(
     # update failure, but it never rolls the committed pair back — a defect
     # after commit is corrected forward.
     state_error: str | None = None
-    _stage('verify', 'Verifying installation', 'updating agent connections', settled='Installation verified')
+    term.step('info', 'Verifying installation', detail='updating agent connections', stream=sys.stdout)
     host_rc = _refresh_host_configs(new_exe)
     if host_rc != 0:
         term.step(

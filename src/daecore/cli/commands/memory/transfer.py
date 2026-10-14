@@ -238,7 +238,7 @@ def cmd_send(args) -> int:
             term.step('fail', 'Cannot confirm', detail=_INTERACTIVE_ONLY, stream=sys.stderr)
         return decision.status is ApprovalStatus.APPROVED
 
-    with term.lifecycle('Send memory', stream=chrome) as flow:
+    with term.lifecycle(f'Sending to the device invited by {receive_file.name}', stream=chrome) as flow:
         flow.stage('resolved', 'Validating the receive request', detail=str(receive_file))
         outcome = send_continuity(
             config,
@@ -331,7 +331,8 @@ def cmd_receive(args) -> int:
             term.step('fail', 'Cannot confirm', detail=_INTERACTIVE_ONLY, stream=sys.stderr)
         return decision.status is ApprovalStatus.APPROVED
 
-    with term.lifecycle('Receive memory', stream=chrome) as flow:
+    address = f'[{listen_host}]' if ':' in listen_host else listen_host
+    with term.lifecycle(f'Receiving on {address}:{listen_port}', stream=chrome) as flow:
         flow.stage('resolved', 'Checking this installation is empty', detail=str(receive_file))
         outcome = receive_continuity(
             config,

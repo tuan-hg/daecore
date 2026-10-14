@@ -1,4 +1,4 @@
-┌  Set up Daecore
+┌  Setting up C:\Users\person\.daecore
 │  Full diagnostics
 │  CUDA profile verified · full diagnostics passed
 └  ✓ Ready on this device                                                  <t>
@@ -8,7 +8,7 @@
   Next
     Open a new session in your configured AI agent
     Add your first workspace: daecore add "PATH"
-┌  Set up Daecore
+┌  Setting up C:\Users\person\.daecore
 │  Full diagnostics
 │  CUDA profile verified · full diagnostics passed
 └  ✓ Ready on this device                                                  <t>

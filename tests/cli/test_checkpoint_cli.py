@@ -112,7 +112,7 @@ def test_cmd_backup_creates_canonical_checkpoint(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     assert str(backup_dir) in out
     assert "2 memory records; rebuildable indexes excluded" in out
-    assert out.count("Back up memory\n") == 1
+    assert out.count("┌  Backing up to ") == 1
     assert sum(v.startswith("Backup saved —") for v in closing_verdicts(out)) == 1
 
 

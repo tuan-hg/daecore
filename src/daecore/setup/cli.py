@@ -204,6 +204,20 @@ def parse_args(argv: list[str] | None = None):
     return args
 
 
+def _focused_setup_title(options) -> str:
+    """The rail header names what focused setup acts on."""
+    if options.refresh_templates:
+        return 'Refreshing agent connections'
+    if options.plan_file:
+        return f'Applying {Path(options.plan_file).name}'
+    if not options.hosts or 'detected' in options.hosts:
+        return 'Connecting the detected agents'
+    from .hosts import host_integration
+
+    names = [host_integration(key).title for key in dict.fromkeys(options.hosts)]
+    return 'Connecting ' + (names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' and ' + names[-1])
+
+
 def run(args) -> int:
     """Run a focused setup mode; the command layer owns full bootstrap routing."""
     if args.guide:
@@ -239,7 +253,7 @@ def run(args) -> int:
     try:
         if options.check:
             return _run(options)
-        with term.lifecycle('Set up Daecore', stream=sys.stdout) as flow:
+        with term.lifecycle(_focused_setup_title(options), stream=sys.stdout) as flow:
             rc = _run(options, flow=flow)
             if not flow.finished:
                 flow.finish(

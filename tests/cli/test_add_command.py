@@ -488,7 +488,7 @@ def test_add_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     rc = _add(root)
     assert rc == 0
     captured = capsys.readouterr()
-    assert captured.err.count("  Add workspace") == 1
+    assert captured.err.count("┌  Adding ") == 1
     assert sum(v.startswith("Workspace ready —") for v in closing_verdicts(captured.err)) == 1
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1

@@ -118,7 +118,7 @@ def cmd_relocate_home(args) -> int:
             )
         return exit_codes.OK if result.successful else exit_codes.FAILED
 
-    with term.lifecycle("Move storage", stream=sys.stdout) as flow:
+    with term.lifecycle(f"Moving storage to {target}", stream=sys.stdout) as flow:
         plan = relocation.plan_relocate_home(source, target)
         _render_plan(plan, flow)
         if not plan.allowed:

@@ -547,7 +547,7 @@ class Progress:
                     self._borrowed_live = False
                     return
             # The margin matches static rows: the rail connector when borrowed.
-            prefix = glyph('│', self.stream) + ' ' if self._borrowed_live else ' '
+            prefix = self._rail._live_prefix() if self._borrowed_live else ' '
             rich_options = {'prefix': prefix}
             if self.gradient is not None:
                 rich_options['gradient'] = self.gradient

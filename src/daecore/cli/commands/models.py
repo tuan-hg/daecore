@@ -130,7 +130,11 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     lifecycle = (
         nullcontext(None)
         if connected
-        else term.lifecycle('Prepare models', stream=sys.stdout)
+        else term.lifecycle(
+            f'Preparing {term.count(len(plan.transfers), "local model")}' if plan.transfers
+            else 'Checking the local models',
+            stream=sys.stdout,
+        )
     )
     with lifecycle as flow:
         if flow is not None:

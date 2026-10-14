@@ -127,7 +127,15 @@ def cmd_uninstall(args):
 def _render_uninstall_lifecycle(args):
     """Run the already-admitted uninstall handler with one visible lifecycle."""
 
-    with term.lifecycle('Uninstall Daecore', stream=sys.stdout) as flow:
+    from daecore.paths import home
+
+    if getattr(args, 'dry_run', False):
+        title = f'Checking what uninstalling would remove from {home()}'
+    elif getattr(args, 'purge', False):
+        title = f'Removing Daecore and all memory in {home()}'
+    else:
+        title = f'Removing Daecore · memory stays in {home()}'
+    with term.lifecycle(title, stream=sys.stdout) as flow:
         rc = _cmd_uninstall(args, flow=flow)
         if not flow.finished:
             flow.finish(

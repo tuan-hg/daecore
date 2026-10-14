@@ -135,7 +135,7 @@ def prompts():
 
 
 def lifecycle():
-    with term.lifecycle('Add workspace', stream=sys.stdout) as flow:
+    with term.lifecycle(r'Adding C:\Users\person\atlas', stream=sys.stdout) as flow:
         flow.stage('resolved', 'Workspace resolved', detail='Atlas')
         flow.stage('approval', 'Approve workspace intake')
         flow.approval_granted(detail='Fixture approval; no files are changed')
@@ -147,10 +147,10 @@ def update():
     from daecore.cli.commands.update import _update_receipt
 
     for disabled in (False, True):
-        with term.lifecycle('Update Daecore', stream=sys.stdout) as flow:
-            flow.stage('preflight', 'Preparing', settled='Update prepared')
-            flow.stage('apply', 'Applying', settled='Update applied')
-            flow.stage('verify', 'Verifying', settled='Installation verified')
+        with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
+            flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
+            term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
+            term.step('info', 'Verifying installation', stream=sys.stdout)
             _update_receipt('0.2.0', '0.2.0', '2m 40s', host_rc=0, restarted=not disabled,
                             ok=True, flow=flow, source_refresh=True, remains_disabled=disabled)
             flow.finish('complete', title='Updated')
@@ -161,9 +161,9 @@ def recovery():
     """A new version that failed its check: the worker's failing stage, then the restored verdict."""
     from daecore.cli.commands.update import _restored_service, render_restored_failure
 
-    with term.lifecycle('Update Daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Preparing', settled='Update prepared')
-        flow.stage('apply', 'Applying', settled='Update applied')
+    with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
+        flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
+        term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
         term.step('fail', 'Verifying the new version, models and stored data',
                   detail='the new version did not answer its health check', elapsed='12.4s')
         service = _restored_service(SimpleNamespace(daemon_restarted=True), remains_disabled=False, no_restart=False)
@@ -174,9 +174,9 @@ def failure():
     """A failure told once: the failing step with its path and fix, then the update's verdict."""
     from daecore.cli.commands.update import _restored_service, render_restored_failure
 
-    with term.lifecycle('Update Daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Preparing', settled='Update prepared')
-        flow.stage('apply', 'Applying')
+    with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
+        flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
+        term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
         term.step('fail', 'Preparing embedding model',
                   detail="Another account can change files in Daecore's model folder",
                   path='C:/Users/person/.daecore/models/managed/example-embedding-model',
@@ -190,8 +190,8 @@ def refused():
     """A refusal before any change: the cause with its remedy, then an honest verdict."""
     from daecore.cli.commands.update import render_not_applied
 
-    with term.lifecycle('Update Daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Preparing', settled='Update prepared')
+    with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
+        flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
         render_not_applied(SimpleNamespace(
             notes=(), detail='Daecore could not be paused safely: Daecore did not confirm the pause and is accepting work again',
             repair='daecore disable, then daecore update'), flow=flow)
@@ -199,7 +199,7 @@ def refused():
 
 def progress():
     """The shared loader and bar: transient inside a rail, one settled row outside."""
-    with term.lifecycle('Add workspace', stream=sys.stdout) as flow:
+    with term.lifecycle(r'Adding C:\Users\person\atlas', stream=sys.stdout) as flow:
         flow.stage('apply', 'Indexing files', settled='Workspace files indexed')
         with term.task('Reading workspace files', stream=sys.stdout):
             pass
@@ -221,17 +221,17 @@ def setup():
     for existing in (False, True):
         plan = SimpleNamespace(existing_setup=existing, accelerator=SimpleNamespace(label='CUDA profile'),
                                native_memory=SimpleNamespace(selected=()), setup_hosts=('example',), refresh=None)
-        render_completion(plan, result)
+        render_completion(plan, result, home=r'C:\Users\person\.daecore')
 
 
 def live():
     """Live rows held long enough to watch: a rail's loader through several states, a bar, a standalone task."""
     import time
 
-    with term.lifecycle('Update Daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Preparing the update', settled='Update prepared')
+    with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
+        flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
         time.sleep(1.5)
-        flow.stage('apply', 'Installing Daecore 0.2.0')
+        term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
         for label in ('Saving the previous index for recovery',
                       'Verifying hardware and preparing acceleration support',
                       'Preparing classifier — Checking files and running a model test'):

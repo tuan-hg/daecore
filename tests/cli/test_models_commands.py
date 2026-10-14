@@ -72,7 +72,7 @@ def test_prepare_probes_every_role_on_every_invocation(capsys):
     embedder.assert_called_once_with(_CONFIG.embedder_model)
     reranker.assert_called_once_with(_CONFIG.reranker_model)
     classifier.assert_called_once_with()
-    assert captured.out.count('Prepare models') == 1
+    assert captured.out.count('┌  Checking the local models') == 1
     assert sum(v.startswith('Complete —') for v in closing_verdicts(captured.out)) == 1
     assert captured.err == ''
 

@@ -117,7 +117,8 @@ def cmd_reclassify(args) -> int:
         return exit_codes.OK
 
     try:
-        with term.lifecycle('Reclassify memory', stream=stream) as flow:
+        with term.lifecycle(f'Reclassifying stored memory with classifier {transition.target_version}',
+                            stream=stream) as flow:
             flow.stage(
                 'resolved',
                 'Resolving reclassification request',

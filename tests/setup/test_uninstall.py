@@ -411,7 +411,7 @@ def test_cmd_uninstall_default_preserves_memory_and_shows_receipt(
     out = capsys.readouterr().out
     assert 'recoverable memory bundle retained' in out
     assert 'pipx uninstall daecore' in out
-    assert out.count('Uninstall') == 1
+    assert out.count('Removing Daecore') == 1
     assert sum(v.startswith('Complete —') for v in closing_verdicts(out)) == 1
 
 

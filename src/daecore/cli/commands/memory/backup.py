@@ -194,7 +194,7 @@ def cmd_backup(args) -> int:
         data.emit_json(outcome.to_dict())
         return exit_codes.OK if outcome.ok else exit_codes.FAILED
 
-    with term.lifecycle('Back up memory', stream=sys.stdout) as flow:
+    with term.lifecycle(f'Backing up to {destination.absolute()}', stream=sys.stdout) as flow:
         flow.stage('resolved', 'Resolving backup destination', detail=str(destination))
         flow.stage(
             'apply',
@@ -393,7 +393,7 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
         data.emit_json(outcome.to_dict())
         return exit_codes.OK if outcome.ok else exit_codes.FAILED
 
-    with term.lifecycle('Restore memory', stream=sys.stdout) as flow:
+    with term.lifecycle(f'Restoring from {checkpoint}', stream=sys.stdout) as flow:
         flow.stage('resolved', 'Resolving checkpoint', detail=str(checkpoint))
         try:
             engine, plan = _plan_restore(config, checkpoint)

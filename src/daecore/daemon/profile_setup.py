@@ -20,8 +20,14 @@ def configure_accelerator(mode: str, *, expected_profile: str | None = None,
     if lock is None:
         term.step('fail', 'Another runtime change is running', stream=sys.stderr)
         return 1
+    from daecore.inference.accelerator import runtime_install_plan
+
     try:
-        with term.lifecycle('Configure acceleration', stream=sys.stdout) as flow:
+        title = f'Switching acceleration to {runtime_install_plan(mode).label}'
+    except ValueError:
+        title = 'Choosing acceleration for this device'
+    try:
+        with term.lifecycle(title, stream=sys.stdout) as flow:
             try:
                 return _configure(mode, lock, flow, expected_profile=expected_profile,
                                   requested_source=requested_source)

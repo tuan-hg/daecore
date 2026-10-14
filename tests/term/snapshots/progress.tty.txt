@@ -1,4 +1,4 @@
-┌  Add workspace
+┌  Adding C:\Users\person\atlas
 │  Workspace files indexed                                                 <t>
 └  ✓ Workspace ready — 2,000 files indexed                                 <t>
   Loading classifier                                                       <t>

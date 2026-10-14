@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: long commands name what they act on (2026-10-14).** The first
+  line of `update`, `setup`, `uninstall`, `add`, memory backup, restore and
+  transfer, and the other long commands now names that run's target instead
+  of repeating the command: for example, the folder an update comes from or
+  the workspace being added. An update shows one result row where it used to
+  show separate prepared, applied and verified rows. `restart`, `enable` and
+  `disable` end with a single result line.
+
 - **Fixed: live progress rows stay in place and line up (2026-10-14).**
   Live rows used to fill the terminal to one column short of its edge. On a
   wide terminal their timer sat far to the right of finished rows, and on

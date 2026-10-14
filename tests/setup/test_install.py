@@ -181,7 +181,7 @@ class OrchestratorTests:
         rc = install.run_install(opts)
         out = capsys.readouterr().out
         assert rc == 4
-        assert out.count("Set up Daecore") == 1
+        assert out.count("Setting up ") == 1
         terminal_verdicts = [verdict.split(" — ")[0] for verdict in closing_verdicts(out)]
         assert terminal_verdicts == ["Installation incomplete"], out
         assert "APPLY summary:" not in out
@@ -779,7 +779,7 @@ def test_interactive_install_closes_with_one_wordmark(monkeypatch, install_proje
     rendered = output.getvalue()
     assert rendered.count("D A E C") == 1
     assert (
-        rendered.index("Set up Daecore")
+        rendered.index("Setting up ")
         < rendered.index("ready for agent sessions")
         < rendered.index("D A E C")
     )

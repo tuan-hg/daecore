@@ -18,7 +18,6 @@ _LIFECYCLE_STATUS = {
 
 
 def _render_lifecycle_results(
-    label: str,
     results,
     *,
     action: str,
@@ -79,7 +78,6 @@ def _render_lifecycle_results(
             )
         term.summary(f'Already {past} — nothing changed', stream=sys.stdout)
         return exit_codes.OK
-    term.header(label, stream=sys.stdout)
     errors = 0
     for r in results:
         status = _LIFECYCLE_STATUS.get(r.status, 'info')
@@ -210,7 +208,6 @@ def _finish_lifecycle_transition(
 
 def _run_lifecycle_transition(
     *,
-    label: str,
     action: str,
     sentinel_stage: str,
     daemon_stage: str,
@@ -219,8 +216,12 @@ def _run_lifecycle_transition(
     daemon_control=None,
     results=None,
 ) -> int:
-    """Run one real toggle through a single live lifecycle row."""
-    with term.lifecycle(label, stream=sys.stdout) as flow:
+    """Run one real toggle through a single live lifecycle row.
+
+    A toggle takes seconds and acts on no target worth naming, so its rail
+    has no header.
+    """
+    with term.lifecycle(None, stream=sys.stdout) as flow:
         if results is None:
             flow.stage('apply', sentinel_stage)
             results = transition()
@@ -388,7 +389,6 @@ def cmd_disable(args):
             reason=reason,
         )
 
-    label = 'Disable Daecore'
     transition_expected = _sentinel_transition_expected(
         scope=scope,
         project_root=project_root,
@@ -396,7 +396,6 @@ def cmd_disable(args):
     )
     if transition_expected:
         return _run_lifecycle_transition(
-            label=label,
             action='disable',
             sentinel_stage='Creating disabled state',
             daemon_stage='Stopping Daecore',
@@ -408,7 +407,6 @@ def cmd_disable(args):
     results = _transition()
     if any(result.status == 'created' for result in results):
         return _run_lifecycle_transition(
-            label=label,
             action='disable',
             sentinel_stage='Creating disabled state',
             daemon_stage='Stopping Daecore',
@@ -423,7 +421,7 @@ def cmd_disable(args):
         daemon_control=daemon_control.stop_disabled_daemon,
     )
     return _render_lifecycle_results(
-        label, results, action='disable', daemon_result=daemon_result,
+        results, action='disable', daemon_result=daemon_result,
     )
 
 
@@ -461,7 +459,6 @@ def cmd_enable(args):
         )
 
     return _run_lifecycle_transition(
-        label='Enable Daecore',
         action='enable',
         sentinel_stage='Removing disabled state',
         daemon_stage='Restarting Daecore',

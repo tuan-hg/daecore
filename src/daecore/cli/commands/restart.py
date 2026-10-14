@@ -34,7 +34,8 @@ def cmd_restart(args, *, flow=None) -> int:
     """Render the connected lifecycle register around a daemon replacement."""
     if flow is not None:
         return _cmd_restart(args, flow=flow, finish=False)
-    with term.lifecycle('Restart Daecore', stream=sys.stdout) as owned_flow:
+    # A restart takes seconds and acts on no target worth naming: no header.
+    with term.lifecycle(None, stream=sys.stdout) as owned_flow:
         rc = _cmd_restart(args, flow=owned_flow, finish=True)
         if not owned_flow.finished:
             owned_flow.finish(

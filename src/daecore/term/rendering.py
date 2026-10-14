@@ -132,11 +132,21 @@ def _align_right(
 
 
 def _row_prefix(stream) -> str:
-    """The left margin every static row uses: the rail connector inside a
-    lifecycle (live or captured), otherwise two spaces."""
-    if _active_lifecycle_rail(stream) is None:
+    """The left margin every static row uses: the rail mark inside a lifecycle
+    (live or captured; ``┌`` when the row opens an untitled rail), otherwise
+    two spaces."""
+    rail = _active_lifecycle_rail(stream)
+    if rail is None:
         return '  '
-    return style(glyph('│', stream), 'dim', stream=stream) + '  '
+    return rail._connector() + '  '
+
+
+def _opening(stream, lines: list[str], connector: str) -> list[str]:
+    """Give a block's first line the rail's opening mark when it opens an untitled rail."""
+    rail = _active_lifecycle_rail(stream)
+    if rail is None or not lines or not lines[0].startswith(connector):
+        return lines
+    return [rail._connector() + lines[0][len(connector):], *lines[1:]]
 
 
 def _emit_text(stream, text: str) -> None:
@@ -341,13 +351,15 @@ def step(
         rail._show_transient(label, detail)
         return
     prefix = _row_prefix(s)
+    # The first call may open an untitled rail; continuation lines use its connector.
+    connector = _row_prefix(s)
     if status == 'ok':
         head = prefix + label
-        indent = prefix
+        indent = connector
     else:
         mark_ch, codes = _STATUS.get(status, ('·', ()))
         head = f'{prefix}{style(glyph(mark_ch, s), *codes, stream=s)} {label}'
-        indent = prefix + '  '
+        indent = connector + '  '
     width = _row_width(s)
     try:
         tty = bool(s.isatty())
@@ -544,7 +556,7 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
         chunks = _wrap_text(detail, value_w) if value_w else [detail]
         out.append(head + style(chunks[0], 'dim', stream=s))
         out.extend(cont_indent + style(c, 'dim', stream=s) for c in chunks[1:])
-    _emit_text(s, '\n'.join(out) + '\n')
+    _emit_text(s, '\n'.join(_opening(s, out, connector)) + '\n')
 
 
 def summary(
@@ -638,7 +650,8 @@ def panel(
             values = _wrap_text(v, tw - prefix_width) if is_tty else [v]
             out.append(style(prefix, *label_styles, stream=s) + style(values[0], *vstyles, stream=s))
             out.extend(' ' * prefix_width + style(chunk, *vstyles, stream=s) for chunk in values[1:])
-    _emit_text(s, '\n'.join(connector + line for line in out) + '\n')
+    lines = [connector + line for line in out]
+    _emit_text(s, '\n'.join(_opening(s, lines, style(glyph('│', s), 'dim', stream=s))) + '\n')
 
 
 def _fmt_secs(seconds: float) -> str:

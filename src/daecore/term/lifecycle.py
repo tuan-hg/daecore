@@ -86,15 +86,17 @@ def _consume_interrupt_receipt() -> bool:
     _INTERRUPT_RECEIPT.set(False)
     return rendered
 
-def _start_state_line(stream, *, prefix: str = ' ', label: str = ''):
+def _start_state_line(stream, *, prefix=' ', label: str = ''):
     """The shared loader row: ``◓ <state>...`` with elapsed at the right edge.
 
     One live row for a whole phase group — the description and the per-state
     clock (``t0`` task field) are updated as states change, so operations
     flow through a single terminal line instead of stacking settled lines.
     ``prefix`` is the row's margin (the rail connector inside a lifecycle) so
-    the spinner sits in the same column as the marks of static rows.
+    the spinner sits in the same column as the marks of static rows; a
+    callable is read on every frame, for a rail that opens while it runs.
     """
+    margin = prefix if callable(prefix) else (lambda: prefix)
     from rich.progress import ProgressColumn, SpinnerColumn
     from rich.table import Column
     from rich.text import Text
@@ -109,7 +111,7 @@ def _start_state_line(stream, *, prefix: str = ' ', label: str = ''):
 
         def render(self, task):  # plain Text: labels may contain '[' (paths)
             # Width is cached by the renderer, never probed per column/frame.
-            label_width = max(1, rp.console.width - len(prefix) - 2 - 3 - 3 - 9)
+            label_width = max(1, rp.console.width - len(margin()) - 2 - 3 - 3 - 9)
             key = task.description, label_width
             if key != self._description:
                 self._description = key
@@ -127,7 +129,7 @@ def _start_state_line(stream, *, prefix: str = ' ', label: str = ''):
 
     class _Prefix(ProgressColumn):
         def render(self, task):
-            return Text(prefix, style='dim')
+            return Text(margin(), style='dim')
 
     columns = [
         _Prefix(),
@@ -135,9 +137,8 @@ def _start_state_line(stream, *, prefix: str = ' ', label: str = ''):
         _Desc(),
         _StateElapsed(),
     ]
-    # Keep the state region to one physical row and leave the terminal's final
-    # cell unused. Filling that cell can trigger an implicit Windows auto-wrap,
-    # which turns every cursor repaint into another visible row.
+    # One physical row at the live-row width (see ``live_width``), so a repaint
+    # never wraps into another visible row.
     rp = progress_for(stream, *columns, refresh_per_second=10, expand=True)
     return _start_renderer(stream, rp, label, total=None, t0=time.monotonic())
 
@@ -151,8 +152,10 @@ class LifecycleRail:
     without cursor movement: start, persistent receipts, final state.
     """
 
-    def __init__(self, title: str, *, stream=None, started: float | None = None) -> None:
-        self.title = safe_text(title)
+    def __init__(self, title: str | None, *, stream=None, started: float | None = None) -> None:
+        self.title = safe_text(title) if title else None
+        # An untitled rail opens with its first lasting row instead of a title.
+        self._opened = False
         self._s = _resolve(stream)
         self._started = started
         try:
@@ -180,8 +183,8 @@ class LifecycleRail:
             else:
                 self._live = False
             # Captured output draws the same rail as the finished screen.
-            mark = style(glyph('┌', self._s), 'cyan', stream=self._s)
-            self._s.write(f'{mark}  {style(self.title, "bold", stream=self._s)}\n')
+            if self.title is not None:
+                self._s.write(f'{self._connector()}  {style(self.title, "bold", stream=self._s)}\n')
             _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
             _flush_terminal(self._s)
         except BaseException:
@@ -193,6 +196,17 @@ class LifecycleRail:
     def finished(self) -> bool:
         """Whether a terminal lifecycle verdict has already been rendered."""
         return self._finished
+
+    def _connector(self) -> str:
+        """The styled rail mark for the next lasting row: ``┌`` opens the rail."""
+        if self._opened:
+            return style(glyph('│', self._s), 'dim', stream=self._s)
+        self._opened = True
+        return style(glyph('┌', self._s), 'cyan', stream=self._s)
+
+    def _live_prefix(self) -> str:
+        """The live row's margin: the rail connector once the rail is open."""
+        return glyph('│', self._s) + ' ' if self._opened else ' '
 
     def stage(
         self,
@@ -276,7 +290,7 @@ class LifecycleRail:
         description = self._display_text()
         if self._rich is None:
             try:
-                self._rich = _start_state_line(self._s, prefix=glyph('│', self._s) + ' ')
+                self._rich = _start_state_line(self._s, prefix=self._live_prefix)
             except Exception:  # noqa: BLE001 - display failure must not break command work
                 self._rich = None
                 self._manual_row = True
@@ -420,8 +434,11 @@ class LifecycleRail:
             # never advanced must not become a false granted-approval receipt.
             self._discard_active()
             mark_ch, codes = _LIFECYCLE_MARKS.get(status, ('', ('dim',)))
-            close = style(glyph('└', self._s), *codes, stream=self._s)
-            body = f'{close}  ' + style(f'{glyph(mark_ch, self._s)} {verdict_text}'.strip(), *codes, stream=self._s)
+            body = style(f'{glyph(mark_ch, self._s)} {verdict_text}'.strip(), *codes, stream=self._s)
+            # A rail that never opened closes as a standalone line, like a read command.
+            opened = self._opened
+            if opened:
+                body = style(glyph('└', self._s), *codes, stream=self._s) + '  ' + body
             elapsed_text = style(elapsed, 'dim', stream=self._s)
             width = _row_width(self._s)
             if detail:
@@ -431,7 +448,7 @@ class LifecycleRail:
                 if not self._tty or _visible_len(inline) + 2 + _visible_len(elapsed_text) <= width:
                     body = inline
                 else:
-                    connector = style(glyph('│', self._s), 'dim', stream=self._s) + '  '
+                    connector = (style(glyph('│', self._s), 'dim', stream=self._s) if opened else ' ') + '  '
                     for chunk in _wrap_text(str(detail), max(8, width - _visible_len(connector))):
                         self._s.write(connector + chunk + '\n')
             # Titles may be outcome-specific; wrap under the verdict, never drop words.
@@ -496,6 +513,13 @@ class ChildFlow:
         # rail to fold ordinary term.step/task/progress output into its loader.
         if self._parent is None:
             _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
+
+    def _connector(self) -> str:
+        """Child rows sit inside the parent's rail, which is already open."""
+        return style(glyph('│', self._s), 'dim', stream=self._s)
+
+    def _live_prefix(self) -> str:
+        return glyph('│', self._s) + ' '
 
     def stage(
         self,

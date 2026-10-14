@@ -62,15 +62,25 @@ def shape(text: str) -> list[str]:
     return lines
 
 
-def closing_verdicts(text: str) -> list[str]:
+def closing_verdicts(text: str, *, standalone: bool = False) -> list[str]:
     """Verdict text from each lifecycle close row (``└  ✓ Ready — detail``),
-    without the rail glyph, the outcome mark, or the trailing elapsed time."""
+    without the rail glyph, the outcome mark, or the trailing elapsed time.
+
+    ``standalone`` also reads the close of an untitled rail that never opened:
+    an unindented ``✓ Ready — detail`` line.
+    """
+    marks = {'✓', '✗', '▲', '‒', '+', 'x', '!', '-'}
     verdicts = []
     for raw in strip_ansi(text).splitlines():
         line = raw.strip()
-        if line[:3] in {'└  ', '+  '} and line[3:4] in {'✓', '✗', '▲', '‒', '+', 'x', '!', '-'} and line[4:5] == ' ':
-            verdict = re.sub(rf'\s+(?:{_ELAPSED_RE.pattern})$', '', line[5:])
-            verdicts.append(_SPACES_RE.sub('  ', verdict).strip())
+        if line[:3] in {'└  ', '+  '} and line[3:4] in marks and line[4:5] == ' ':
+            body = line[5:]
+        elif standalone and raw[:1] in marks and raw[1:2] == ' ' and raw[2:3] not in {' ', ''}:
+            body = raw[2:].strip()
+        else:
+            continue
+        verdict = re.sub(rf'\s+(?:{_ELAPSED_RE.pattern})$', '', body)
+        verdicts.append(_SPACES_RE.sub('  ', verdict).strip())
     return verdicts
 
 

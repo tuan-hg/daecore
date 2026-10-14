@@ -164,7 +164,7 @@ def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
         checking = _active_lifecycle_rail(output)
         assert checking._rich is not None
         assert 'Checking the installed version' in checking._display_state()[0]
-        flow = activate_flow()
+        flow = activate_flow('Updating from the published package')
         assert checking._finished and checking._rich is None
         flow.stage('apply', 'Installing the updated runtime')
         assert flow._rich is not None

@@ -365,6 +365,13 @@ def _refresh_workspace_root(args) -> Path:
     return Path.cwd().resolve()
 
 
+def _refresh_title(args) -> str:
+    """The rail header names what a refresh rebuilds."""
+    if getattr(args, 'rebuild_global', False):
+        return 'Rebuilding every workspace from scratch' if getattr(args, 'cold', False) else 'Refreshing every workspace'
+    return f'Refreshing {_refresh_workspace_root(args)}'
+
+
 def _print_no_workspace_registered(*, stream) -> None:
     """Render the empty-registry precondition shared by refresh paths."""
     term.step('fail', 'No workspace registered', stream=stream)
@@ -473,7 +480,7 @@ def cmd_refresh(
             workspace_config_overrides=workspace_config_overrides,
             registry_override=registry_override,
         )
-    with term.lifecycle('Refresh the index', stream=sys.stdout) as flow:
+    with term.lifecycle(_refresh_title(args), stream=sys.stdout) as flow:
         cold = bool(getattr(args, 'cold', False))
         flow.stage(
             'resolved',

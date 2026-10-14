@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
@@ -172,7 +173,8 @@ def _run(args, flow) -> tuple[int, str, dict]:
 
 def cmd_add(args) -> int:
     as_json, preview = bool(getattr(args, 'json', False)), bool(getattr(args, 'dry_run', False))
-    with term.lifecycle('Add workspace', stream=sys.stderr) as flow:
+    root = Path(getattr(args, 'path', None) or '.').absolute()
+    with term.lifecycle(f"{'Previewing' if preview else 'Adding'} {root}", stream=sys.stderr) as flow:
         try:
             code, detail, payload = _run(args, flow)
         except intake.WorkspaceIntakeDisabled as exc:

@@ -1,5 +1,4 @@
-┌  Update Daecore
-│  Update prepared                                                         <t>
+┌  Updating from C:\Users\person\daecore
 │  ✗ Preparing embedding model                                             <t>
 │    Another account can change files in Daecore's model folder
 │    C:/Users/person/.daecore/models/managed/example-embedding-model

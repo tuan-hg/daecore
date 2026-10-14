@@ -261,14 +261,14 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
 
     def sentinel_transition(**_kwargs):
         visible = terminal_screen(stream.getvalue())
-        assert len([row for row in visible if row.startswith("│")]) == 1
-        assert sentinel_stage in visible[-1]
+        assert len(visible) == 1
+        assert sentinel_stage in visible[0]
         return [_sentinel_result(tmp_path, status=sentinel_status)]
 
     def daemon_transition():
         visible = terminal_screen(stream.getvalue())
-        assert len([row for row in visible if row.startswith("│")]) == 1
-        assert daemon_stage in visible[-1]
+        assert len(visible) == 1
+        assert daemon_stage in visible[0]
         return _daemon_result(daemon_status)
 
     monkeypatch.setattr(
@@ -292,9 +292,9 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
     assert handler(_args(tmp_path)) == exit_codes.OK
 
     visible = terminal_screen(stream.getvalue())
-    assert len(visible) == 2
-    assert f"{verb.title()} Daecore" in visible[0]
-    assert final_detail in visible[1]
+    assert len(visible) == 1
+    assert final_detail in visible[0]
+    assert not visible[0].startswith(("┌", "│", "└"))
     assert str(tmp_path) not in "\n".join(visible)
     assert sentinel_stage not in "\n".join(visible)
     if daemon_stage is not None:

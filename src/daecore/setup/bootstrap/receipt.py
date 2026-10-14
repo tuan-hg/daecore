@@ -37,18 +37,23 @@ def _next_steps(plan) -> list:
     return steps
 
 
-def render_completion(plan, result, *, outcome_shown=False, started=None, stream=None):
+def render_completion(plan, result, *, outcome_shown=False, started=None, stream=None, home=None):
     """Close setup like every long command: result rows in the rail, one
     verdict, the wordmark, then a Next block when a next step remains.
 
     The captured path already closed its rail with the same verdict. The
     wizard's progress screen leaves no rail behind, so its receipt replays the
-    step results in one, timed from ``started``.
+    step results in one, timed from ``started``. ``home`` names the installed
+    home in the rail's header; it defaults to the active Daecore home.
     """
     stream = stream or sys.stdout
     if not outcome_shown:
         status, title, detail = completion_verdict(plan, result, stream=stream)
-        with term.lifecycle('Set up Daecore', stream=stream, started=started) as flow:
+        if home is None:
+            from daecore.paths import home as active_home
+
+            home = active_home()
+        with term.lifecycle(f'Setting up {home}', stream=stream, started=started) as flow:
             for step in result.steps:
                 problem = step.status in _PROBLEMS
                 term.step('fail' if step.status == 'failed' else 'warn' if problem else 'ok',

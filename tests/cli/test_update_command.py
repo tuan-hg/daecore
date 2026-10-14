@@ -730,7 +730,7 @@ class CmdUpdateFlowTests:
         rendered = output.getvalue()
         assert rc == 0
         assert rendered.count('D A E C') == 1
-        assert rendered.index('Update Daecore') < rendered.index('Updated')
+        assert rendered.index('Updating from ') < rendered.index('Updated')
         assert rendered.index('Updated') < rendered.index('D A E C')
         assert rendered.count('9.9.9') == 1
         assert '9.9.9' not in rendered[rendered.index('D A E C'):]
@@ -743,7 +743,7 @@ class CmdUpdateFlowTests:
         assert rc == 0
         assert not any('refresh' in c or 'reclassify' in c for c in calls), calls
         rendered = output.getvalue()
-        assert rendered.count('  Update Daecore') == 1
+        assert rendered.count('  Updating from ') == 1
         assert '  daecore reconcile' not in rendered
         assert 'data migration pending' not in rendered
         assert 'Updated' in rendered
