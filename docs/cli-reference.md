@@ -117,7 +117,6 @@ Without a workspace, turn Daecore off: the MCP server refuses work and Daecore s
 |---|---|
 | `-h, --help` | Show help |
 | `WORKSPACE` | Registered workspace (name or NAME@SUFFIX) to disable; omit to disable the whole installation |
-| `--reason REASON` | Reason to save with the disabled state |
 
 ## `daecore update`
 
@@ -150,7 +149,6 @@ Show installation and workspace status
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `--project-root PATH` | Workspace folder to report on (default: the current directory) |
 | `--json` | Emit a versioned JSON result; --watch emits one object per changed state |
 | `--watch` | Watch until Ctrl-C; stopping this view leaves ongoing work running |
 | `-v, --verbose` | Show the full storage breakdown |

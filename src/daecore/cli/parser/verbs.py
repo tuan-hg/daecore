@@ -179,10 +179,6 @@ def _wire_lifecycle_verbs(sub):
         help='Registered workspace (name or NAME@SUFFIX) to disable; '
              'omit to disable the whole installation',
     )
-    disable_p.add_argument(
-        '--reason',
-        help='Reason to save with the disabled state',
-    )
 
 
 def _wire_versioning_verbs(sub):
@@ -242,11 +238,6 @@ def _wire_versioning_verbs(sub):
     status_p = sub.add_parser(
         'status',
         help='Show installation and workspace status',
-    )
-    status_p.add_argument(
-        '--project-root',
-        metavar='PATH',
-        help='Workspace folder to report on (default: the current directory)',
     )
     status_p.add_argument(
         '--json',

@@ -267,7 +267,7 @@ def _resolve_workspace_token(token: str):
         return None, str(exc)
 
 
-def _sync_workspace_mirror(entry, *, disabled: bool, reason=None):
+def _sync_workspace_mirror(entry, *, disabled: bool):
     """Reconcile the registry-owned mirror at `<root>/.daecore/disabled`.
 
     The mirror exists for the no-import hook layer (JS hooks and the MCP
@@ -289,11 +289,7 @@ def _sync_workspace_mirror(entry, *, disabled: bool, reason=None):
         )
     try:
         if disabled:
-            results = sentinel_disable(
-                scope='project',
-                project_root=root,
-                reason=reason or f'workspace {entry.display_name} disabled',
-            )
+            results = sentinel_disable(scope='project', project_root=root)
         else:
             results = sentinel_enable(scope='project', project_root=root)
         failures = [result for result in results if result.status == 'error']
@@ -318,7 +314,6 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
     from daecore.workspace.scope import display_label, selector_argument
 
     token = str(getattr(args, 'workspace', '') or '').strip()
-    reason = getattr(args, 'reason', None)
     entry, error = _resolve_workspace_token(token)
     if entry is None:
         term.step('fail', error, stream=sys.stderr)
@@ -331,9 +326,7 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
     registry = load_registry()
     label = display_label(entry, registry)
     token = selector_argument(entry, registry)
-    warning, mirror_drifted = _sync_workspace_mirror(
-        entry, disabled=disable, reason=reason,
-    )
+    warning, mirror_drifted = _sync_workspace_mirror(entry, disabled=disable)
     term.step(
         'ok',
         f'workspace {state_word}' + (' (already)' if already else ''),
@@ -380,14 +373,9 @@ def cmd_disable(args):
 
     project_root = Path.cwd().resolve()
     scope = 'user'
-    reason = getattr(args, 'reason', None)
 
     def _transition():
-        return lifecycle_disable(
-            scope=scope,
-            project_root=project_root,
-            reason=reason,
-        )
+        return lifecycle_disable(scope=scope, project_root=project_root)
 
     transition_expected = _sentinel_transition_expected(
         scope=scope,

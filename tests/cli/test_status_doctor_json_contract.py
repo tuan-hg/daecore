@@ -20,7 +20,7 @@ def _run_json(fn, args):
 
 
 def _status_args(**overrides):
-    values = {"json": True, "project_root": None}
+    values = {"json": True}
     values.update(overrides)
     return Namespace(**values)
 

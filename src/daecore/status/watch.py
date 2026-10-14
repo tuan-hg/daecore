@@ -11,13 +11,13 @@ from daecore.status.snapshot import build_status_snapshot
 WATCH_INTERVAL_SECONDS = 1.0
 
 
-def observations(*, requested_root=None):
+def observations():
     reader = InventoryReader()
     previous_operations = {}
     try:
         while True:
             try:
-                snapshot = build_status_snapshot(requested_root=requested_root, inventory=reader.sample())
+                snapshot = build_status_snapshot(inventory=reader.sample())
                 previous_operations = merge_operations(previous_operations, snapshot.operations)
                 yield replace(snapshot, operations=previous_operations)
             except Exception as exc:  # noqa: BLE001 - a transient failure does not end observation

@@ -6,15 +6,11 @@ Properties pinned here:
     normalisation is idempotent.
   * Ownership / marker / owned-block round-trip — render then parse is the
     identity for any valid key + version + content.
-  * Lifecycle idempotency — disable∘disable is a no-op; disable then
-    enable returns to the clean state for arbitrary scopes + reasons.
 """
 from __future__ import annotations
 
-import shutil
 import string
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -86,39 +82,6 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(marker.version, version)
         self.assertEqual(marker.template_hash, template_hash)
         self.assertEqual(marker.installed_hash, installed_hash)
-
-
-@pytest.mark.property
-class LifecycleIdempotencyTests(unittest.TestCase):
-    """Disable/enable are idempotent for arbitrary reasons (project scope)."""
-
-    @_PROFILE
-    @given(reason=st.one_of(st.none(), st.text(max_size=40)))
-    def test_disable_twice_is_noop(self, reason: str | None) -> None:
-        from daecore import enablement as lifecycle
-
-        root = Path(tempfile.mkdtemp(prefix='daecore-prop-life-'))
-        try:
-            [first] = lifecycle.disable(scope='project', project_root=root, reason=reason)
-            self.assertEqual(first.status, 'created')
-            [second] = lifecycle.disable(scope='project', project_root=root, reason=reason)
-            self.assertEqual(second.status, 'noop')
-            self.assertTrue(lifecycle.is_disabled(scope='project', project_root=root))
-        finally:
-            shutil.rmtree(root, ignore_errors=True)
-
-    @_PROFILE
-    @given(reason=st.one_of(st.none(), st.text(max_size=40)))
-    def test_disable_then_enable_is_identity(self, reason: str | None) -> None:
-        from daecore import enablement as lifecycle
-
-        root = Path(tempfile.mkdtemp(prefix='daecore-prop-life-'))
-        try:
-            lifecycle.disable(scope='project', project_root=root, reason=reason)
-            lifecycle.enable(scope='project', project_root=root)
-            self.assertFalse(lifecycle.is_disabled(scope='project', project_root=root))
-        finally:
-            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == '__main__':  # pragma: no cover

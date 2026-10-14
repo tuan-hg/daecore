@@ -380,7 +380,7 @@ def cmd_status(args):
         return _watch(args)
     as_json = bool(getattr(args, 'json', False))
     ok, snapshot = machine.guard_json_call(
-        lambda: build_status_snapshot(requested_root=getattr(args, 'project_root', None)),
+        build_status_snapshot,
         enabled=as_json, schema_version=STATUS_SCHEMA_VERSION,
     )
     if not ok or snapshot is None:
@@ -418,7 +418,7 @@ def _watch(args):
     json_mode = bool(getattr(args, 'json', False))
     terminal = not json_mode and sys.stdout.isatty()
     previous = None
-    feed = observations(requested_root=getattr(args, 'project_root', None))
+    feed = observations()
     try:
         with closing(feed), term.screen(sys.stdout) if terminal else nullcontext() as redraw:
             for snapshot in feed:

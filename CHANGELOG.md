@@ -6,6 +6,10 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: `status --project-root` and `disable --reason` (2026-10-14).**
+  Status reports on the current folder, and its workspace rows already show
+  each workspace's state. The disable reason was saved but never shown.
+
 - **Changed: messages say what went wrong, not the Python error type
   (2026-10-14).** Errors, reasons and notes that Daecore shows or records
   for people now give only the problem, without a class name such as

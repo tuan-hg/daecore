@@ -86,11 +86,21 @@ class DisableEnableTests(_SentinelTestBase):
         lifecycle.enable(scope='user')
         self.assertFalse(lifecycle.is_disabled(scope='user'))
 
+    def test_disable_project_second_call_is_noop(self) -> None:
+        [first] = lifecycle.disable(scope='project', project_root=self._project_root)
+        [second] = lifecycle.disable(scope='project', project_root=self._project_root)
+        self.assertEqual((first.status, second.status), ('created', 'noop'))
+        self.assertTrue(lifecycle.is_disabled(scope='project', project_root=self._project_root))
+
+    def test_disable_then_enable_project_returns_to_clean_state(self) -> None:
+        lifecycle.disable(scope='project', project_root=self._project_root)
+        lifecycle.enable(scope='project', project_root=self._project_root)
+        self.assertFalse(lifecycle.is_disabled(scope='project', project_root=self._project_root))
+
     def test_disable_writes_valid_json_body(self) -> None:
-        [result] = lifecycle.disable(scope='user', reason='maintenance window')
+        [result] = lifecycle.disable(scope='user')
         body = json.loads(result.target_path.read_text(encoding='utf-8'))
-        self.assertEqual(body['reason'], 'maintenance window')
-        self.assertIn('disabled_at', body)
+        self.assertEqual(set(body), {'disabled_at', '_daecore_owned'})
         self.assertEqual(body['_daecore_owned'], 'lifecycle.disable-sentinel@1')
 
 

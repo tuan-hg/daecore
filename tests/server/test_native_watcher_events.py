@@ -592,7 +592,7 @@ def test_startup_import_honors_each_file_checkpoint_and_can_stop_while_deferred(
             from daecore.operations.runtime import operation_scope
 
             with operation_scope('daecore.cli.disable', initiator=Initiator.CLI):
-                result, = lifecycle.disable(scope='user', reason='test shutdown')
+                result, = lifecycle.disable(scope='user')
                 assert result.status == 'created'
             assert completed.wait(2)
             wait_for(lambda: harness.receipts('error'))
@@ -738,7 +738,7 @@ def test_buffered_native_work_defers_for_observation_and_drops_only_on_disable(n
         assert calls == []
         if disable:
             with operation_scope('daecore.cli.disable', initiator=Initiator.CLI):
-                result, = lifecycle.disable(scope='user', reason='test shutdown')
+                result, = lifecycle.disable(scope='user')
                 assert result.status == 'created'
         controller.reopen_after_failed_maintenance()
         wait_for(lambda: harness.serving.watchers.snapshot()['native_memory']['oldest_deferred_age_seconds'] is None)

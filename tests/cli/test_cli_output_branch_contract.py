@@ -43,7 +43,7 @@ def test_lifecycle_toggle_noop_is_one_flat_timed_verdict(
 
     code = handler(
         SimpleNamespace(
-            project_root=tmp_path, scope="user", reason=None,
+            project_root=tmp_path, scope="user",
         )
     )
 
@@ -88,7 +88,7 @@ def test_lifecycle_toggle_noop_daemon_repair_is_still_flat(
 
     code = handler(
         SimpleNamespace(
-            project_root=tmp_path, scope="user", reason=None,
+            project_root=tmp_path, scope="user",
         )
     )
 

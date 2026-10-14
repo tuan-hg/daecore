@@ -196,16 +196,15 @@ def _require_project_root(scopes: list[Scope], project_root: Path | None) -> Non
         )
 
 
-def _sentinel_body(reason: str | None) -> str:
+def _sentinel_body() -> str:
     payload = {
         'disabled_at': datetime.now(UTC).isoformat(timespec='seconds'),
-        'reason': reason or '',
         '_daecore_owned': 'lifecycle.disable-sentinel@1',
     }
     return json.dumps(payload, indent=2) + '\n'
 
 
-def _change_sentinel(target: Path, *, disabled: bool, reason: str | None = None) -> str:
+def _change_sentinel(target: Path, *, disabled: bool) -> str:
     """Mutate only the selected physical directory entry, without following links."""
     import os
     import stat
@@ -229,7 +228,7 @@ def _change_sentinel(target: Path, *, disabled: bool, reason: str | None = None)
                     pass
                 else:
                     with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-                        stream.write(_sentinel_body(reason))
+                        stream.write(_sentinel_body())
                         stream.flush()
                         os.fsync(stream.fileno())
                     return 'created'
@@ -252,7 +251,6 @@ def disable(
     *,
     scope: ScopeOrAll,
     project_root: Path | None = None,
-    reason: str | None = None,
 ) -> list[SentinelResult]:
     """Create the disable sentinel for the requested scope(s).
 
@@ -269,7 +267,7 @@ def disable(
     for sc in scopes:
         target = sentinel_path(sc, project_root)
         try:
-            changed = _change_sentinel(target, disabled=True, reason=reason)
+            changed = _change_sentinel(target, disabled=True)
             results.append(
                 SentinelResult(
                     scope=sc,

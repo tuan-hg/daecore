@@ -31,7 +31,7 @@ class _ColorTTY(io.StringIO):
 
 
 def _args(tmp_path, *, scope="user"):
-    return SimpleNamespace(project_root=tmp_path, scope=scope, reason=None)
+    return SimpleNamespace(project_root=tmp_path, scope=scope)
 
 
 def _sentinel_result(tmp_path, *, status, scope="user"):

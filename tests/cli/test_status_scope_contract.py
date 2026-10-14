@@ -127,11 +127,11 @@ def test_status_exposes_failed_background_work_without_mutating_it(
     assert 'background_tasks_failed' in snapshot.degradation
     expected = {'artifact_prune': {'failed_at': 100000, 'retry_at': 100300, 'error_type': 'OSError'}}
     assert snapshot.background_tasks['failed_tasks'] == expected
-    assert cmd_status(Namespace(json=True, project_root=tmp_path)) == 0
+    assert cmd_status(Namespace(json=True)) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload['background_tasks']['failed_tasks'] == expected
     assert 'private input detail' not in json.dumps(payload)
-    assert cmd_status(Namespace(json=False, project_root=tmp_path)) == 0
+    assert cmd_status(Namespace(json=False)) == 0
     output = capsys.readouterr().out
     assert 'artifact prune' in output and 'automatic retry planned' in output
     assert '--apply' not in output
@@ -289,7 +289,7 @@ def test_status_reports_rollback_damage_without_repairing_the_marker(
     assert snapshot.runtime.rollback_error == "rollback marker is empty"
     assert "runtime_rollback_unreadable" in snapshot.degradation
     assert "runtime_pointer_broken" not in snapshot.degradation
-    assert cmd_status(Namespace(json=False, project_root=tmp_path)) == 0
+    assert cmd_status(Namespace(json=False)) == 0
     output = capsys.readouterr().out
     assert 'rollback marker is empty' in output and 'model cleanup paused' in output
     assert _tree_digest(home) == before
