@@ -23,6 +23,7 @@ from daecore.setup.uninstall import (
     build_uninstall_plan,
     resolve_uninstall_plan,
 )
+from tests.term.shape import closing_verdicts
 
 _OWNED_SECTION = (
     '<!-- daecore-setup-template: v1.0.0 sha:abc12345 content_hash:def67890 -->\n'
@@ -411,7 +412,7 @@ def test_cmd_uninstall_default_preserves_memory_and_shows_receipt(
     assert 'recoverable memory bundle retained' in out
     assert 'pipx uninstall daecore' in out
     assert out.count('Uninstall') == 1
-    assert out.count('  Complete —') == 1
+    assert sum(v.startswith('Complete —') for v in closing_verdicts(out)) == 1
 
 
 def test_cmd_uninstall_stops_running_daemon_first(fake_home, monkeypatch):

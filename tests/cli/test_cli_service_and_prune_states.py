@@ -7,6 +7,7 @@ import pytest
 
 from daecore import exit_codes
 from daecore.storage.janitor import PrunePlan
+from tests.term.shape import closing_verdicts
 
 
 def _prune_action(tmp_path):
@@ -65,7 +66,7 @@ def test_prune_apply_executes_the_planned_artifacts(monkeypatch, tmp_path, capsy
     output = capsys.readouterr().out
     assert "pruned 1" in output
     assert output.count("Storage cleanup") == 1
-    assert output.count("  Complete —") == 1
+    assert sum(v.startswith("Complete —") for v in closing_verdicts(output)) == 1
 
 
 @pytest.mark.parametrize(

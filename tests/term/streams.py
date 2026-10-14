@@ -6,6 +6,7 @@ boundary, verb shape tests) exercises the same three capability points:
   - ``ColorTTY``  — interactive + UTF-8: glyphs, ANSI (with FORCE_COLOR), live regions
   - ``PlainTTY``  — interactive, no UTF-8: ASCII glyphs, in-place refresh, no color
   - ``Plain``     — captured/piped: ASCII, append-only, zero escape codes
+  - ``Utf8Pipe``  — captured/piped UTF-8, what agents receive: glyphs, no escapes
 """
 from __future__ import annotations
 
@@ -28,6 +29,13 @@ class PlainTTY(io.StringIO):
 
 class Plain(io.StringIO):
     encoding = None
+
+    def isatty(self) -> bool:
+        return False
+
+
+class Utf8Pipe(io.StringIO):
+    encoding = 'utf-8'
 
     def isatty(self) -> bool:
         return False

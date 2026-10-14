@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from daecore import exit_codes
 from daecore.inference.model.cache import CacheCollectionReport
+from tests.term.shape import closing_verdicts
 
 _CONFIG = SimpleNamespace(
     embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
@@ -72,7 +73,7 @@ def test_prepare_probes_every_role_on_every_invocation(capsys):
     reranker.assert_called_once_with(_CONFIG.reranker_model)
     classifier.assert_called_once_with()
     assert captured.out.count('Model preparation') == 1
-    assert captured.out.count('  Complete \u2014') == 1
+    assert sum(v.startswith('Complete —') for v in closing_verdicts(captured.out)) == 1
     assert captured.err == ''
 
 

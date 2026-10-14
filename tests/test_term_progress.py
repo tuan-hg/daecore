@@ -48,18 +48,19 @@ def _render_live_row(rp) -> str:
 
 
 class NonTtyTests(unittest.TestCase):
-    def test_milestone_lines_are_sparse_and_newline_terminated(self):
+    def test_captured_progress_prints_one_settled_row_with_its_count(self):
         out = _Stream(tty=False)
-        with Progress('embedding', 1000, stream=out, milestone_pct=25) as p:
+        with Progress('embedding', 1000, stream=out) as p:
             for i in range(1, 1001):
                 p.update(i)
         text = out.getvalue()
         self.assertNotIn('\r', text)
         lines = [ln for ln in text.splitlines() if ln]
-        # 25/50/75/100 milestones plus the close line.
-        self.assertLessEqual(len(lines), 5)
-        self.assertIn('embedding: 25% (250/1000)', text)
-        self.assertIn('embedding: 1000/1000 in', text)
+        # A log reads like the finished screen: no milestones, one row.
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn('embedding', lines[0])
+        self.assertIn('1,000 / 1,000', lines[0])
+        self.assertNotIn('%', lines[0])
 
     def test_zero_total_renders_nothing(self):
         out = _Stream(tty=False)
@@ -122,7 +123,7 @@ class TtyTests(unittest.TestCase):
             p = Progress('embedding', 100, stream=out, min_interval=0.0)
             for _ in range(10):
                 p.update(1)
-        self.assertEqual(out.getvalue().count('  1%'), 1)
+        self.assertEqual(out.getvalue().count('1 / 100'), 1)
 
     def test_cursor_is_hidden_and_restored_only_on_color_utf8_tty(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
@@ -361,7 +362,7 @@ class LiveLogBridgeTests(unittest.TestCase):
     def test_nested_indicators_do_not_write_through_the_outer_row(self):
         from tests.term.shape import terminal_screen
 
-        for kind in ('task', 'phase', 'bar'):
+        for kind in ('task', 'bar'):
             with self.subTest(kind=kind), mock.patch.dict(
                 os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''},
             ):
@@ -369,18 +370,17 @@ class LiveLogBridgeTests(unittest.TestCase):
                 with mock.patch('sys.stderr', out), Progress('outer work', 10, stream=out) as outer:
                     outer.update(1)
                     with ExitStack() as nested:
-                        if kind == 'phase':
-                            phases = nested.enter_context(term.phases(stream=out))
-                            nested.enter_context(phases.phase('nested work'))
-                        elif kind == 'task':
+                        if kind == 'task':
                             nested.enter_context(term.task('nested work', stream=out))
                         else:
                             bar = nested.enter_context(Progress('nested work', 10, stream=out))
                             bar.update(1)
                             bar.set_note('detail')
-                        lines = [line for line in terminal_screen(out.getvalue()) if 'nested work' in line]
-                        self.assertTrue(lines)
-                        self.assertTrue(all('outer work' not in line for line in lines), lines)
+                    # A nested indicator that cannot own the row renders its
+                    # settled row above the outer one, never through it.
+                    lines = [line for line in terminal_screen(out.getvalue()) if 'nested work' in line]
+                    self.assertTrue(lines)
+                    self.assertTrue(all('outer work' not in line for line in lines), lines)
 
     def test_inherited_output_can_pause_a_borrowed_bar(self):
         from tests.term.shape import terminal_screen

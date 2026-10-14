@@ -6,6 +6,7 @@ import pytest
 
 import daecore.cli.commands.relocate as relocate_command
 from daecore.home_activation import apply_activation
+from tests.term.shape import closing_verdicts
 
 pytestmark = pytest.mark.usefixtures("isolated_home_profiles")
 
@@ -123,7 +124,7 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
     rendered = capsys.readouterr().out
     assert code == 0
     assert rendered.count("Storage relocation") == 1
-    assert rendered.count("  Complete —") == 1
+    assert sum(v.startswith("Complete —") for v in closing_verdicts(rendered)) == 1
 
 
 def test_relocate_live_move_renders_one_success_and_reports_activation(
@@ -169,4 +170,4 @@ def test_relocate_live_move_renders_one_success_and_reports_activation(
 
     rendered = capsys.readouterr().out
     assert code == 0
-    assert rendered.count("  Complete —") == 1
+    assert sum(v.startswith("Complete —") for v in closing_verdicts(rendered)) == 1

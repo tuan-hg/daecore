@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from contextlib import contextmanager
 from dataclasses import replace
@@ -1117,7 +1118,7 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     assert "2 corpus chunks" in captured
     # One umbrella bar covers the classify and embed segments in sequence;
     # its total is cost-weighted units, so pin the label and completion only.
-    assert "ingesting sources: 100%" in captured
+    assert re.search(r"ingesting sources \S ([\d,]+) / \1\b", captured), captured
     assert "embedding vectors" not in captured
     assert "sections to classify" in captured
 

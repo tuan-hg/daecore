@@ -21,6 +21,7 @@ from daecore.cli.commands.retrieval.refresh import (
     _render_refresh_preflight,
 )
 from daecore.retrieval.rebuild import RebuildPreflightState
+from tests.term.shape import closing_verdicts
 
 
 @pytest.fixture(autouse=True)
@@ -1261,7 +1262,7 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
     out = capsys.readouterr().out
     assert out.count("  Index refresh") == 1
     assert "  Daemon restart" not in out
-    assert out.count("  Ready — indexed ") == 1
+    assert sum(v.startswith("Ready — indexed ") for v in closing_verdicts(out)) == 1
     kinds = [
         line.strip().split(":", 1)[0]
         for line in out.splitlines()

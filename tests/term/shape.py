@@ -31,6 +31,10 @@ _GLYPH_TOKENS = {
 _ANSI_RE = re.compile('\x1b\\[[0-9;?]*[a-zA-Z]')
 _ELAPSED_RE = re.compile(r'\b\d+(?:\.\d+)?s\b|\b\d+m \d{2}s\b')
 _SPACES_RE = re.compile(r'[ \t]{2,}')
+# Lifecycle rail decoration (either tier): a rail glyph, then two spaces or
+# the end of the row. Status marks take one space, so ASCII `+` rails and the
+# ASCII `+` success mark stay distinct.
+_RAIL_RE = re.compile(r'^[│┌└|+](?:  |$)')
 
 
 def strip_ansi(text: str) -> str:
@@ -45,7 +49,7 @@ def shape(text: str) -> list[str]:
     plain = _ANSI_RE.sub('', text).replace('\r', '')
     lines = []
     for raw in plain.splitlines():
-        line = raw.strip()
+        line = _RAIL_RE.sub('', raw.strip(), count=1).strip()
         if not line:
             continue
         parts = line.split(' ', 1)
@@ -56,6 +60,18 @@ def shape(text: str) -> list[str]:
         line = _SPACES_RE.sub('  ', line)
         lines.append(line.strip())
     return lines
+
+
+def closing_verdicts(text: str) -> list[str]:
+    """Verdict text from each lifecycle close row (``└  ✓ Ready — detail``),
+    without the rail glyph, the outcome mark, or the trailing elapsed time."""
+    verdicts = []
+    for raw in strip_ansi(text).splitlines():
+        line = raw.strip()
+        if line[:3] in {'└  ', '+  '} and line[3:4] in {'✓', '✗', '▲', '‒', '+', 'x', '!', '-'} and line[4:5] == ' ':
+            verdict = re.sub(rf'\s+(?:{_ELAPSED_RE.pattern})$', '', line[5:])
+            verdicts.append(_SPACES_RE.sub('  ', verdict).strip())
+    return verdicts
 
 
 def assert_clean(text: str, *, tier: str) -> None:

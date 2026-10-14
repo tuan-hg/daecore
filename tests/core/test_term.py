@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 import sys
 import time
 
@@ -162,8 +163,8 @@ class TestLifecycleRail:
 
         text = out.getvalue()
         assert text.splitlines() == [
-            "  uninstall",
-            "  Complete".ljust(75) + "0.0s",
+            "+  uninstall",
+            "+  + Complete".ljust(75) + "0.0s",
         ]
         text.encode("ascii")
 
@@ -175,9 +176,9 @@ class TestLifecycleRail:
             flow.stage("resolved", "Resolved plan", detail="6 actions")
             flow.finish("partial", detail="warm skipped")
 
-        assert out.getvalue().splitlines() == [
-            "  install",
-            "  Needs attention -- warm skipped  [0.0s]",
+        assert [re.sub(" {2,}", "  ", line) for line in out.getvalue().splitlines()] == [
+            "+  install",
+            "+  ! Needs attention -- warm skipped  0.0s",
         ]
         assert "\x1b[" not in out.getvalue()
         assert "\r" not in out.getvalue()
@@ -236,7 +237,7 @@ class TestLifecycleRail:
         with term.lifecycle("install", stream=out):
             pass
 
-        assert out.getvalue().splitlines()[-1] == "  Cancelled".ljust(75) + "0.0s"
+        assert out.getvalue().splitlines()[-1] == "└  ‒ Cancelled".ljust(75) + "0.0s"
 
     def test_keyboard_interrupt_closes_as_interrupted(self, monkeypatch):
         monkeypatch.setenv("COLUMNS", "80")
@@ -248,7 +249,7 @@ class TestLifecycleRail:
             with term.lifecycle("install", stream=out):
                 raise KeyboardInterrupt
 
-        assert out.getvalue().splitlines()[-1] == "  Cancelled".ljust(75) + "0.0s"
+        assert out.getvalue().splitlines()[-1] == "└  ‒ Cancelled".ljust(75) + "0.0s"
 
     def test_narrow_tty_wraps_detail_inside_the_rail(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
@@ -285,7 +286,7 @@ class TestLifecycleRail:
         with term.lifecycle("install", stream=out) as flow:
             flow.finish("ready")
 
-        assert out.getvalue().splitlines()[-1] == "  Ready".ljust(75) + "2.5s"
+        assert out.getvalue().splitlines()[-1] == "└  ✓ Ready".ljust(75) + "2.5s"
 
     def test_failure_close_uses_red_failure_glyph(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
@@ -510,13 +511,14 @@ class TestReport:
 
 
 class TestTask:
-    def test_non_tty_announces_then_renders_result(self):
+    def test_captured_task_prints_only_its_settled_row(self):
         out = io.StringIO()
         with term.task("loading thing", stream=out) as t:
             t.stop("ok", detail="ready")
         text = out.getvalue()
-        assert "loading thing ..." in text  # off-tty announcement; '…' -> '...' on a plain stream
-        assert "loading thing -- ready" in text  # the quiet B′ result line
+        assert "loading thing ..." not in text  # no announce line in a log
+        assert len(text.splitlines()) == 1
+        assert "loading thing -- ready" in text  # the quiet settled row
         assert "+ loading thing" not in text  # no ok-glyph on settled success
 
     def test_no_live_region_off_tty(self):
@@ -538,5 +540,5 @@ class TestTask:
         t = term.task("y", stream=out).__enter__()
         t.stop("ok")
         t.stop("ok")  # second call is a no-op
-        # Exactly two lines total: the announce and ONE settled result line.
-        assert len([ln for ln in out.getvalue().splitlines() if ln.strip()]) == 2
+        # Exactly ONE settled result row; captured output has no announce line.
+        assert len([ln for ln in out.getvalue().splitlines() if ln.strip()]) == 1

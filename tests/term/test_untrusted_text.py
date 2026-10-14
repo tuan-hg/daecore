@@ -53,7 +53,7 @@ def test_explicit_trusted_renderer_output_keeps_its_color(monkeypatch):
     assert '\x1b[' in output.getvalue()
 
 
-@pytest.mark.parametrize('surface', ['crash', 'aborted', 'usage', 'lifecycle', 'task', 'phase', 'progress'])
+@pytest.mark.parametrize('surface', ['crash', 'aborted', 'usage', 'lifecycle', 'task', 'problem', 'progress'])
 def test_error_and_work_renderers_escape_data(surface, monkeypatch):
     from daecore.term.verb_help import render_usage_error
 
@@ -74,12 +74,8 @@ def test_error_and_work_renderers_escape_data(surface, monkeypatch):
     elif surface == 'task':
         with term.task(PAYLOAD, stream=output) as task:
             task.set_note(PAYLOAD)
-    elif surface == 'phase':
-        with term.phases(stream=output, verbose=True) as phases:
-            with phases.phase(PAYLOAD) as phase:
-                phase.detail(PAYLOAD)
-            with phases.phase('second') as phase:
-                phase.fail(PAYLOAD, tail=[PAYLOAD], fix=PAYLOAD)
+    elif surface == 'problem':
+        term.step('fail', PAYLOAD, detail=PAYLOAD, path=PAYLOAD, fix=PAYLOAD, elapsed=PAYLOAD, stream=output)
     else:
         with term.Progress(PAYLOAD, 2, stream=output) as progress:
             progress.set_note(PAYLOAD)

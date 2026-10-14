@@ -13,7 +13,7 @@ import pytest
 from daecore.cli.commands import restart as rc
 
 # Glyph assertions ride the shared status-token canon instead of raw styling bytes.
-from tests.term.shape import shape
+from tests.term.shape import closing_verdicts, shape
 
 _CONTROL = 'daecore.daemon.process_control'
 _IDENTITY = 'daecore.relay_support.identity'
@@ -215,13 +215,7 @@ class RestartFlowTests:
         code, out = self._run_captured()
 
         assert code == 0
-        closing = [
-            line.strip()
-            for line in out.splitlines()
-            if line.startswith((
-                '  Ready', '  Complete', '  Needs attention', '  Failed',
-            ))
-        ]
+        closing = closing_verdicts(out)
         assert len(closing) == 1
         assert closing[0].startswith('Ready -- daemon restarted and verified in '), closing
         assert 'connected relays reattach' in closing[0]
@@ -305,7 +299,7 @@ class RestartFlowTests:
         # survive on the closing verdict.
         code, out = self._run_captured(terminate_ok=False)
         assert code == 0
-        closing = [line for line in out.splitlines() if line.startswith('  Ready')]
+        closing = [verdict for verdict in closing_verdicts(out) if verdict.startswith('Ready')]
         assert len(closing) == 1
         assert 'old pid 4242 was slow to exit' in closing[0]
         assert 'exit confirmed' in closing[0]

@@ -32,9 +32,6 @@ def indicator(kind, stream):
     with ExitStack() as stack:
         if kind == 'task':
             stack.enter_context(term.task('Working', stream=stream))
-        elif kind in {'phase', 'verbose-phase'}:
-            phases = stack.enter_context(term.phases(stream=stream, verbose=kind == 'verbose-phase'))
-            stack.enter_context(phases.phase('Working'))
         elif kind == 'bar':
             bar = stack.enter_context(term.Progress('Working', 10, stream=stream))
             bar.update(1)
@@ -47,7 +44,7 @@ def indicator(kind, stream):
         yield
 
 
-@pytest.mark.parametrize('kind', ['task', 'phase', 'verbose-phase', 'bar', 'lifecycle', 'child'])
+@pytest.mark.parametrize('kind', ['task', 'bar', 'lifecycle', 'child'])
 @pytest.mark.parametrize('failure', [RuntimeError, KeyboardInterrupt, SystemExit])
 @pytest.mark.parametrize('seam', ['before_start', 'start', 'add_task'])
 def test_partial_renderer_start_cleans_up_and_allows_reuse(terminal, monkeypatch, kind, failure, seam):
@@ -170,20 +167,20 @@ def test_interrupted_borrowed_bar_restores_parent(terminal, monkeypatch, owner):
         assert 'Parent work' in '\n'.join(terminal_screen(terminal.getvalue()))
 
 
-@pytest.mark.parametrize('verbose', [False, True])
-def test_phase_cancellation_is_distinct_from_failure(terminal, monkeypatch, verbose):
+def test_task_cancellation_is_distinct_from_failure(terminal, monkeypatch):
     monkeypatch.setattr(logging.getLogger(), 'handlers', [])
-    with pytest.raises(KeyboardInterrupt), term.phases(stream=terminal, verbose=verbose) as phases:
-        with phases.phase('Cancelled work'):
-            raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt), term.task('Cancelled work', stream=terminal):
+        raise KeyboardInterrupt
     text = '\n'.join(terminal_screen(terminal.getvalue()))
     assert text.count('cancelled') == 1
     assert 'KeyboardInterrupt' not in text
     assert '✗' not in text
-    with pytest.raises(ValueError, match='real failure'), term.phases(stream=terminal, verbose=verbose) as phases:
-        with phases.phase('Failed work'):
-            raise ValueError('real failure')
-    assert 'ValueError: real failure' in '\n'.join(terminal_screen(terminal.getvalue()))
+    with pytest.raises(ValueError, match='real failure'), term.task('Failed work', stream=terminal):
+        raise ValueError('real failure')
+    text = '\n'.join(terminal_screen(terminal.getvalue()))
+    assert '✗ Failed work' in text
+    # Exception class names belong to the crash frame, never routine rows.
+    assert 'ValueError' not in text
 
 
 @pytest.mark.parametrize('owner', ['standalone', 'lifecycle', 'child'])
@@ -266,7 +263,7 @@ def test_failed_independent_terminal_does_not_borrow_or_release_parent(terminal,
     assert not logging.getLogger().handlers
 
 
-@pytest.mark.parametrize('kind', ['task', 'phase', 'verbose-phase', 'bar', 'lifecycle', 'child'])
+@pytest.mark.parametrize('kind', ['task', 'bar', 'lifecycle', 'child'])
 def test_failed_verdict_cannot_replace_work_failure(terminal, monkeypatch, kind):
     monkeypatch.setattr(logging.getLogger(), 'handlers', [])
     with monkeypatch.context() as fault:
@@ -336,7 +333,7 @@ def test_next_update_recovers_failed_resume_but_respects_an_active_pause(termina
         assert '30%' in '\n'.join(terminal_screen(terminal.getvalue()))
 
 
-@pytest.mark.parametrize('kind', ['task', 'phase', 'verbose-phase', 'bar', 'lifecycle', 'child'])
+@pytest.mark.parametrize('kind', ['task', 'bar', 'lifecycle', 'child'])
 def test_partial_cursor_write_restores_cursor_and_allows_reuse(terminal, monkeypatch, kind):
     monkeypatch.setattr(logging.getLogger(), 'handlers', [])
     original = terminal.write

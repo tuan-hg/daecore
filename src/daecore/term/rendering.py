@@ -95,8 +95,20 @@ def _flush_terminal(stream) -> None:
             raise
 
 
-def _align_right(left: str, right_part: str, stream, *, width: int | None = None) -> str:
-    """Keep complete text and metadata inside a terminal; preserve piped rows."""
+def _align_right(
+    left: str,
+    right_part: str,
+    stream,
+    *,
+    width: int | None = None,
+    hang: str | None = None,
+) -> str:
+    """Keep complete text and metadata inside a terminal; preserve piped rows.
+
+    A row too long for the terminal wraps under its own text: the first row
+    keeps ``left``'s indent and continuation rows start with ``hang``
+    (default: that same indent), so a wrapped problem never falls to column 0.
+    """
     width = _row_width(stream) if width is None else width
     gap = width - _visible_len(left) - _visible_len(right_part)
     try:
@@ -105,7 +117,11 @@ def _align_right(left: str, right_part: str, stream, *, width: int | None = None
         is_tty = False
     if gap >= 2 or not is_tty:
         return f'{left}{" " * max(2, gap)}{right_part}'
-    rows = _wrap_text(left, width)
+    body = left.lstrip(' ')
+    lead = left[:len(left) - len(body)]
+    hang = lead if hang is None else hang
+    chunks = _wrap_text(body, max(8, width - max(_visible_len(lead), _visible_len(hang))))
+    rows = [lead + chunks[0], *(hang + chunk for chunk in chunks[1:])]
     gap = width - _visible_len(rows[-1]) - _visible_len(right_part)
     if gap >= 2:
         rows[-1] += ' ' * gap + right_part
@@ -113,6 +129,21 @@ def _align_right(left: str, right_part: str, stream, *, width: int | None = None
         rows.extend(' ' * max(0, width - _visible_len(row)) + row
                     for row in _wrap_text(right_part, width))
     return '\n'.join(rows)
+
+
+def _row_prefix(stream) -> str:
+    """The left margin every static row uses: the rail connector inside a
+    lifecycle (live or captured), otherwise two spaces."""
+    if _active_lifecycle_rail(stream) is None:
+        return '  '
+    return style(glyph('│', stream), 'dim', stream=stream) + '  '
+
+
+def _rail_row_width(stream) -> int:
+    """Row width inside a lifecycle rail: the terminal's final cell stays
+    unused, because filling it can trigger Windows' implicit auto-wrap."""
+    width = _row_width(stream)
+    return width - 1 if _active_lifecycle_rail(stream) is not None else width
 
 
 def _emit_text(stream, text: str) -> None:
@@ -235,17 +266,20 @@ def step(
     detail: str | None = None,
     elapsed: str | None = None,
     persistent: bool = False,
+    path: str | None = None,
+    fix: str | None = None,
     stream=None,
 ) -> None:
-    """One step line: success is quiet, anomalies carry a glyph.
+    """One step row: success is quiet, anomalies carry a mark.
 
-    ``status`` is ok | fail | warn | skip | info. An ``ok`` line renders as
-    plain text with no glyph — the verb's terminal verdict (``summary``)
-    carries the one success mark. Every other status prefixes its mark.
-    ``detail`` renders as a dim ``— reason`` after the label; ``elapsed``
-    right-aligns dim at the row edge. Inside a lifecycle rail, routine
-    ``ok``/``info`` events borrow the live row and disappear at the next
-    event. Set ``persistent=True`` only for durable receipts, granted
+    ``status`` is ok | fail | warn | skip | info. An ``ok`` row is plain text
+    with no mark — the verdict carries the one success mark. ``detail`` sits
+    after the label as a dim ``— reason`` when it fits the row; otherwise it
+    moves beneath the label as a plain sentence. ``path`` follows on its own
+    unbroken line so it copies cleanly, and ``fix`` closes the problem with
+    one ``fix:`` line. Inside a lifecycle rail every row keeps the rail's
+    ``│`` connector, and routine ``ok``/``info`` events borrow the live row
+    instead. Set ``persistent=True`` only for durable receipts, granted
     approvals, undo commands, and required recovery/next-action guidance.
     """
     s = _resolve(stream)
@@ -253,23 +287,46 @@ def step(
     detail = safe_text(detail) if detail is not None else None
     elapsed = safe_text(elapsed) if elapsed is not None else None
     rail = _active_lifecycle_rail(s)
-    if rail is not None and status in {'ok', 'info'} and not persistent:
+    if rail is not None and status in {'ok', 'info'} and not persistent and path is None and fix is None:
         rail._show_transient(label, detail)
         return
+    prefix = _row_prefix(s)
     if status == 'ok':
-        body = f'  {label}'
+        head = prefix + label
+        indent = prefix
     else:
         mark_ch, codes = _STATUS.get(status, ('·', ()))
-        mark = style(glyph(mark_ch, s), *codes, stream=s)
-        body = f'  {mark} {label}'
+        head = f'{prefix}{style(glyph(mark_ch, s), *codes, stream=s)} {label}'
+        indent = prefix + '  '
+    width = _rail_row_width(s)
+    try:
+        tty = bool(s.isatty())
+    except Exception:  # noqa: BLE001 - unknown streams keep complete rows
+        tty = False
+    beneath: list[str] = []
     if detail:
-        body += ' ' + style(f'{glyph("—", s)} {detail}', 'dim', stream=s)
-    line = _align_right(body, style(elapsed, 'dim', stream=s), s) if elapsed else body
-    _emit_text(s, line.rstrip() + '\n')
+        inline = head + ' ' + style(f'{glyph("—", s)} {detail}', 'dim', stream=s)
+        room = width - (_visible_len(elapsed) + 2 if elapsed else 0)
+        # Captured rows stay complete lines, as on a wide terminal; only a
+        # terminal moves a long reason beneath its label.
+        if not tty or _visible_len(inline) <= room:
+            head = inline
+        else:
+            avail = max(8, width - _visible_len(indent))
+            beneath.extend(indent + chunk for chunk in _wrap_text(detail, avail))
+    rows = [_align_right(head, style(elapsed, 'dim', stream=s), s, width=width, hang=indent) if elapsed else head]
+    rows.extend(beneath)
+    if path:
+        rows.append(indent + style(safe_text(path), 'dim', stream=s))
+    if fix:
+        rows.append(indent + style('fix:', 'cyan', stream=s) + ' ' + style(safe_text(fix), 'dim', stream=s))
+    _emit_text(s, '\n'.join(row.rstrip() for row in rows) + '\n')
 
 
 def fix_hint(command: str, *, stream=None) -> None:
-    """The next-action line: ``    fix: <command>`` — accent label, dim command.
+    """The next-action line: ``fix: <command>`` under the problem it closes —
+    accent label, dim command, indented to the problem's text and kept inside
+    an active lifecycle rail.
 
     The one convention every ``✗``/``▲`` with a remedy follows: the error
     itself names the exact command, so dependency ordering and repair are
@@ -278,7 +335,7 @@ def fix_hint(command: str, *, stream=None) -> None:
     s = _resolve(stream)
     _emit_text(
         s,
-        '    ' + style('fix:', 'cyan', stream=s) + ' '
+        _row_prefix(s) + '  ' + style('fix:', 'cyan', stream=s) + ' '
         + style(safe_text(command), 'dim', stream=s) + '\n',
     )
 
@@ -295,11 +352,11 @@ def state_notice(
 
     Used for lifecycle posture such as a deliberately disabled installation:
     the command did not fail after starting, so a red ``fail`` row is false.
-    The neutral diamond names the state, followed by one plain explanation and
-    one exact recovery action.
+    The shared neutral mark names the state, followed by one plain
+    explanation and one exact recovery action.
     """
     s = _resolve(stream)
-    mark = style(glyph('◇', s), 'cyan', stream=s)
+    mark = style(glyph('·', s), 'cyan', stream=s)
     _emit_text(
         s,
         f'  {mark} {style(safe_text(title), "bold", stream=s)}\n'
@@ -378,15 +435,18 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
     ]
     if not norm:
         return
-    margin = ' ' * max(0, int(indent))
+    # Inside a lifecycle rail every row keeps the connector, like step rows.
+    connector = style(glyph('│', s), 'dim', stream=s) if _active_lifecycle_rail(s) is not None else ''
+    margin = connector + ' ' * max(0, int(indent))
+    margin_w = _visible_len(margin)
     label_w = max(_visible_len(label) for _, label, _ in norm)
     try:
         is_tty = bool(s.isatty())
     except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
         is_tty = False
     # Geometry: margin + mark + ' ' + padded label + '  ' before the detail.
-    value_col = label_w + len(margin) + 4
-    cont_indent = ' ' * value_col
+    value_col = label_w + margin_w + 4
+    cont_indent = connector + ' ' * (value_col - _visible_len(connector))
     tw = term_width(s)
     # Below this much room for the detail, the aligned two-column layout would
     # crush it into a few-char ribbon (long labels eat the width on a narrow
@@ -399,13 +459,13 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
         mark = style(glyph(mark_ch, s), *codes, stream=s)
         if not detail or stacked:
             # Durable labels stay complete; only temporary live text may clip.
-            labels = _wrap_text(label, max(1, tw - len(margin) - 2)) if is_tty else [label]
+            labels = _wrap_text(label, max(1, tw - margin_w - 2)) if is_tty else [label]
             out.append(f'{margin}{mark} {labels[0]}')
             out.extend(margin + '  ' + chunk for chunk in labels[1:])
             if not detail:
                 continue
             stack_indent = margin + '    '
-            vw = max(1, tw - len(stack_indent))
+            vw = max(1, tw - _visible_len(stack_indent))
             out.extend(
                 stack_indent + style(c, 'dim', stream=s)
                 for c in _wrap_text(detail, vw)
@@ -491,7 +551,7 @@ def panel(
     label_w = max((_visible_len(k) for k, _, _ in norm), default=0)
     tw = term_width(s)
     rail = _active_lifecycle_rail(s)
-    connector = style(glyph('│', s), 'dim', stream=s) + '  ' if rail is not None and getattr(rail, '_live', False) else ''
+    connector = style(glyph('│', s), 'dim', stream=s) + '  ' if rail is not None else ''
     tw -= _visible_len(connector)
     try:
         is_tty = bool(s.isatty())

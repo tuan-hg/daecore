@@ -1,8 +1,8 @@
-"""Live work indicators: task spinners, phase groups, and progress bars.
+"""Live work indicators: the shared loader and the shared progress bar.
 
-Each widget renders on a capable TTY as a transient Rich region and degrades
-to static announce/settle lines on captured or legacy streams. Region
-ownership comes from :mod:`daecore.term.live_region`; settled result lines
+Each renders on a capable TTY as one transient Rich row. Captured output
+receives only the settled row, so a log reads like the finished screen.
+Region ownership comes from :mod:`daecore.term.live_region`; settled rows
 render through ``step``.
 """
 from __future__ import annotations
@@ -27,20 +27,19 @@ from daecore.term.rendering import (
     _fmt_secs,
     _truncate,
     _visible_len,
-    fix_hint,
     step,
 )
 from daecore.term.safety import safe_text
 
 
 class _Task:
-    """A live loading indicator for one blocking step, then a result line.
+    """The shared loader for one blocking step, then a result row.
 
-    On a capable terminal a transient Rich spinner animates ``⠋ label  3.2s``
-    in place until the work finishes; on a captured/legacy stream it prints
-    ``label …`` once and nothing more until the result. On exit (or an
-    explicit ``stop``) the spinner line is cleared and replaced with a
-    ``term.step`` result (``✓``/``✗``/``‒``).
+    On a capable terminal a transient Rich spinner animates ``◓ label...``
+    in place until the work finishes; an interactive terminal without
+    animation prints ``label …`` once, and captured output prints nothing
+    until the result. On exit (or an explicit ``stop``) the loader is
+    replaced with a ``term.step`` result row.
 
     For BLOCKING work whose output is captured. Do not wrap a step that streams
     subprocess output to the same stream — the stream itself is the indicator,
@@ -70,7 +69,9 @@ class _Task:
                 _release_live(self._s)
                 if not isinstance(exc, Exception):
                     raise
-        if self._rich is None:
+        if self._rich is None and _is_tty(self._s):
+            # An interactive reader needs a sign of life; a log receives
+            # only the settled row.
             _emit_text(self._s, f'  {self.label} {glyph("…", self._s)}\n')
         return self
 
@@ -149,199 +150,15 @@ def task(label: str, *, stream=None) -> _Task:
     return _Task(label, stream=stream)
 
 
-class _Phase:
-    """One phase inside a :func:`phases` stream.
-
-    Default on a capable TTY: the group's ONE live line morphs to this
-    phase's label (spinner + per-state elapsed) and, on success, leaves no
-    settled line — the verb's terminal verdict closes the group. With
-    ``verbose`` each phase gets its own spinner and settles to a quiet line
-    (plus queued ``detail`` lines). Captured/legacy streams always render
-    the announce + settle record. On failure every tier expands: ``✗`` line
-    with the reason, dim ``│``-prefixed captured tail, and a ``fix:`` next
-    action.
-    """
-
-    def __init__(self, owner: _PhaseStream, label: str, settled: str | None) -> None:
-        self._o = owner
-        self.label = safe_text(label)
-        self._settled = safe_text(settled or label)
-        self._t0 = 0.0
-        self._rich = None
-        self._mode = 'plain'
-        self._failed: tuple[str, list[str], str | None] | None = None
-        self._details: list[str] = []
-
-    def detail(self, text: str) -> None:
-        """Queue a sub-step detail line — rendered dim under the settled line,
-        and only with the stream's ``verbose`` flag on."""
-        self._details.append(safe_text(text))
-
-    def settle(self, text: str) -> None:
-        """Replace the success label after the phase resolves its action.
-
-        Some phases cannot know whether they created or reused an artifact
-        until the underlying operation returns.  Keeping that distinction on
-        the phase preserves one action path while still rendering the action
-        that actually occurred.
-        """
-        self._settled = safe_text(text)
-
-    def fail(self, reason: str = '', *, tail=(), fix: str | None = None) -> None:
-        """Mark this phase failed: ``reason`` on the ✗ line, ``tail`` as the
-        dim captured output excerpt, ``fix`` as the next-action command."""
-        self._failed = (reason, [safe_text(t) for t in tail], fix)
-
-    def __enter__(self) -> _Phase:
-        self._t0 = time.monotonic()
-        o, s = self._o, self._o._s
-        self._mode = 'plain'
-        if o._animate and not o._verbose:
-            o._set_state(self.label)
-            if o._live is not None:
-                self._mode = 'shared'
-        elif o._animate and _acquire_live(s):
-            try:
-                self._rich = _start_state_line(s, label=self.label)
-                self._mode = 'spinner'
-            except BaseException as exc:
-                _release_live(s)
-                if not isinstance(exc, Exception):
-                    raise
-        if self._mode == 'plain':
-            _emit_text(s, f'  {self.label} {glyph("…", s)}\n')
-        return self
-
-    def __exit__(self, exc_type, exc, tb) -> bool:
-        try:
-            return self._finish(exc_type, exc)
-        except Exception:  # noqa: BLE001 - closing output must preserve an existing work failure
-            if exc_type is None:
-                raise
-            return False
-
-    def _finish(self, exc_type, exc) -> bool:
-        o, s = self._o, self._o._s
-        elapsed = _fmt_secs(time.monotonic() - self._t0)
-        if self._rich is not None:
-            rp, _ = self._rich
-            try:
-                _stop_renderer(s, rp)
-            finally:
-                _release_live(s)
-                self._rich = None
-        interrupted = isinstance(exc_type, type) and issubclass(exc_type, KeyboardInterrupt)
-        if interrupted and self._failed is None:
-            o._clear_live()
-            step('skip', self.label, detail='cancelled', elapsed=elapsed, stream=s)
-            _mark_interrupt_receipt()
-            return False
-        if exc_type is not None and self._failed is None:
-            msg = str(exc) if exc is not None else ''
-            reason = f'{exc_type.__name__}: {msg}' if msg else exc_type.__name__
-            self._failed = (reason, [], None)
-        if self._failed is not None:
-            o._clear_live()  # nothing may render beneath an active live row
-            reason, tail, fix = self._failed
-            step('fail', self.label, detail=(reason or None), elapsed=elapsed, stream=s)
-            bar = glyph('│', s)
-            for t in tail:
-                _emit_text(s, '    ' + style(f'{bar} {t}', 'dim', stream=s) + '\n')
-            if fix:
-                fix_hint(fix, stream=s)
-            s.flush()
-            return False
-        if self._mode == 'shared':
-            # Quiet single-line mode: the shared row simply morphs to the
-            # next state; the terminal verdict carries the total.
-            return False
-        step('ok', self._settled, elapsed=elapsed, stream=s)
-        if o._verbose:
-            for d in self._details:
-                _emit_text(s, '    ' + style(d, 'dim', stream=s) + '\n')
-        s.flush()
+def _is_tty(stream) -> bool:
+    try:
+        return bool(stream.isatty())
+    except Exception:  # noqa: BLE001 - a stream without isatty is captured
         return False
 
 
-class _PhaseStream:
-    """Grouped live phase lines for a mutating verb.
-
-    Default on a capable TTY: ONE live line that morphs through the group's
-    states and leaves no per-state record. ``verbose`` settles each state to
-    its own line. Captured/legacy streams keep the full announce + settle
-    record — logs need what the eye only glimpsed.
-    """
-
-    def __init__(self, *, stream=None, verbose: bool = False) -> None:
-        self._s = _resolve(stream)
-        self._verbose = verbose
-        self._animate = use_color(self._s) and use_unicode(self._s)
-        self._live = None  # the shared morphing row: (progress, task_id)
-
-    def _set_state(self, label: str) -> None:
-        """Morph the shared row to ``label`` (starting it on first use);
-        degrade to the plain announce tier when the stream is contended or
-        the row breaks — never let rendering break the work."""
-        if self._live is None:
-            if not _acquire_live(self._s):
-                self._animate = False
-                return
-            try:
-                self._live = _start_state_line(self._s)
-            except BaseException as exc:
-                _release_live(self._s)
-                if not isinstance(exc, Exception):
-                    raise
-                self._animate = False
-                return
-        rp, tid = self._live
-        try:
-            rp.update(tid, description=label,
-                      t0=time.monotonic())
-        except Exception:  # noqa: BLE001 — a broken update must never break the work
-            pass
-
-    def _clear_live(self) -> None:
-        if self._live is None:
-            return
-        rp, _ = self._live
-        try:
-            _stop_renderer(self._s, rp)
-        finally:
-            _release_live(self._s)
-            self._live = None
-
-    def phase(self, label: str, settled: str | None = None) -> _Phase:
-        """Open one phase: ``with ph.phase('fetching latest version',
-        settled='fetched latest version'): ...``. Conditional phases simply
-        aren't opened — nothing renders for work that doesn't run."""
-        return _Phase(self, label, settled)
-
-    def __enter__(self) -> _PhaseStream:
-        return self
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        self._clear_live()
-        return None
-
-
-def phases(*, stream=None, verbose: bool = False) -> _PhaseStream:
-    """The grouped live phase stream for a mutating verb.
-
-    On a capable TTY the group owns ONE live line: each state morphs through
-    it in place (spinner + per-state elapsed) and settles nothing — the
-    verb's terminal verdict closes the group with the total. ``verbose``
-    settles each state to its own quiet line with ``detail`` sub-lines.
-    A failure expands on every tier: the failing state's ``✗`` line, its dim
-    captured tail, and a ``fix:`` next action. Captured streams always get
-    the announce + settle record — no escapes, no repaints.
-
-    While the group's row is live, do not write directly to the stream
-    between phases (same caveat as :class:`_Task`): route interstitial lines
-    through ``detail`` or render them after the group settles.
-    """
-    return _PhaseStream(stream=stream, verbose=verbose)
-
+# Cells a bar row reserves beside its label: count, percent, ETA and elapsed.
+_ROW_RESERVE = 44
 
 # Progress-bar cells — statusline-matched: binary ▮/▯ cells, no partials,
 # no caps. Fill carries the cyan accent (green is outcomes-only); the
@@ -367,103 +184,132 @@ def _bar(done: int, total: int, width: int, *, stream=None) -> str:
     return f"[{'#' * filled}{'.' * (width - filled)}]"
 
 
+def _cells(done: int, total: int, width: int, *, stream=None, gradient=None) -> str:
+    """Bar cells; the Doctor gradient tints the fill only on a color UTF-8 TTY."""
+    if gradient is None or not use_color(stream) or not use_unicode(stream):
+        return _bar(done, total, width, stream=stream)
+    frac = max(0.0, min(1.0, (done / total) if total > 0 else 0.0))
+    whole = min(width, int(round(frac * width)))
+    begin = tuple(int(gradient[0][index:index + 2], 16) for index in (1, 3, 5))
+    end = tuple(int(gradient[1][index:index + 2], 16) for index in (1, 3, 5))
+    denominator = max(1, width - 1)
+    filled = ''.join(
+        '\x1b[38;2;{};{};{}m'.format(*(round(a + (b - a) * index / denominator)
+                                      for a, b in zip(begin, end, strict=True)))
+        + _BAR_FILLED
+        for index in range(whole)
+    )
+    return (filled + '\x1b[0m' if whole else '') + style(_BAR_EMPTY * (width - whole), 'dim', stream=stream)
+
+
+def _bar_row(
+    label: str,
+    done: int,
+    total: int,
+    *,
+    width: int,
+    cells: int,
+    prefix: str = ' ',
+    eta: str = '',
+    note: str = '',
+    elapsed: str = '',
+    stream=None,
+    gradient=None,
+) -> str:
+    """The shared bar row, fitted to ``width`` cells on one physical line:
+    ``label  ▮▮▮▯▯▯  1,204 / 2,000 · 60% · ~1 min  note`` with elapsed time at
+    the right edge.
+
+    When space runs out, parts drop in a fixed order — elapsed, ETA, count —
+    then the bar narrows to 6 cells and the label truncates. A note fills only
+    the room left over, clipped, so a narrow terminal never wraps a bar into a
+    broken-looking second row.
+    """
+    dot = glyph('·', stream)
+    pct = f'{done * 100 // total if total > 0 else 0}%'
+    count = f'{done:,} / {total:,}'
+    # Cells each optional part costs; a dropped part costs nothing.
+    optional = {
+        'count': len(count) + 3,
+        'eta': len(eta) + 3 if eta else 0,
+        'elapsed': len(elapsed) + 2 if elapsed else 0,
+    }
+    label_floor = min(_visible_len(label), 8)
+    # The ASCII bar adds its two brackets to the cell count.
+    margin = _visible_len(prefix) + (0 if use_unicode(stream) else 2)
+
+    def size(bar_cells: int) -> int:
+        return margin + 2 + bar_cells + 2 + len(pct) + sum(optional.values())
+
+    for name in ('elapsed', 'eta', 'count'):
+        if label_floor + size(cells) <= width:
+            break
+        optional[name] = 0
+    cells = max(6, min(cells, width - label_floor - size(0)))
+    shown = _truncate(label, max(1, width - size(cells)), ell=glyph('…', stream))
+    room = width - size(cells) - _visible_len(shown) - 2
+    if note and room < _visible_len(note) and cells > 12:
+        # A note is rare and matters: the bar narrows before the note clips.
+        give = min(cells - 12, _visible_len(note) - room)
+        cells, room = cells - give, room + give
+    clipped = _truncate(note, room, ell=glyph('…', stream)) if note and room >= 4 else ''
+    meta = pct + (f' {dot} {eta}' if optional['eta'] else '') + (f'  {clipped}' if clipped else '')
+    left = (style(prefix, 'dim', stream=stream) + shown + '  '
+            + _cells(done, total, cells, stream=stream, gradient=gradient) + '  '
+            + (count + style(f' {dot} ', 'dim', stream=stream) if optional['count'] else '')
+            + style(meta, 'dim', stream=stream))
+    if not optional['elapsed']:
+        return left
+    gap = max(2, width - _visible_len(left) - len(elapsed))
+    return left + ' ' * gap + style(elapsed, 'dim', stream=stream)
+
+
 def _start_rich_bar(
     stream,
     label: str,
     total: int,
     width: int,
     *,
-    prefix: str = '',
+    prefix: str = ' ',
     gradient: tuple[str, str] | None = None,
 ):
-    """A transient Rich bar row: ``label ▮▮▮▯▯▯ 62% ~2 min note``.
+    """A transient Rich row drawing :func:`_bar_row`.
 
     Determinate rows repaint only when durable progress or their note changes;
-    indeterminate work uses :func:`task`. ``prefix`` carries the owning
-    lifecycle rail's connector so a bar that borrows the rail's row stays
-    joined to the group instead of floating at column 0. Returns ``(progress,
-    task_id)``; the caller feeds real progress via ``update``.
+    indeterminate work uses :func:`task`. ``prefix`` is the row margin — the
+    owning rail's connector when the bar borrows a lifecycle row — so the bar
+    lines up with the static rows around it. Returns ``(progress, task_id)``;
+    the caller feeds real progress via ``update``.
     """
     from rich.progress import ProgressColumn
     from rich.text import Text
 
     from ._console import progress_for
 
-    class _Prefix(ProgressColumn):
+    class _Row(ProgressColumn):
         def render(self, task):
-            return Text(prefix, style='dim')
+            row = _bar_row(
+                str(task.description), int(task.completed), int(task.total or 0),
+                width=rp.console.width, cells=width, prefix=prefix,
+                eta=str(task.fields.get('eta') or ''), note=str(task.fields.get('note') or ''),
+                elapsed=_fmt_secs(task.elapsed or 0.0), stream=stream, gradient=gradient,
+            )
+            return Text.from_ansi(row, no_wrap=True, overflow='ellipsis')
 
-    class _Desc(ProgressColumn):
-        def render(self, task):  # plain Text: labels may contain '[' (paths)
-            return Text(str(task.description), no_wrap=True, overflow='ellipsis')
-
-    class _Pct(ProgressColumn):
-        def render(self, task):
-            pct = int(task.completed * 100 // task.total) if task.total else 0
-            return Text(f'{pct:3d}%')
-
-    class _CoarseEta(ProgressColumn):
-        def render(self, task):
-            return Text(str(task.fields.get('eta') or ''), style='dim')
-
-    class _Note(ProgressColumn):
-        def render(self, task):
-            # Truncate, never wrap: a long note must not break the bar row
-            # onto a second line (the bug the note channel exists to fix).
-            return Text(str(task.fields.get('note') or ''), style='yellow',
-                        no_wrap=True, overflow='ellipsis')
-
-    class _Cells(ProgressColumn):
-        # Statusline-matched ▮/▯ cells (this tier is UTF-8 by construction);
-        # accent fill, dim remainder — green stays reserved for outcomes.
-        def render(self, task):
-            frac = (task.completed / task.total) if task.total else 0.0
-            whole = min(width, int(round(max(0.0, min(1.0, frac)) * width)))
-            cells = Text()
-            if gradient is None:
-                cells.append(_BAR_FILLED * whole, style='cyan')
-            else:
-                start = tuple(int(gradient[0][index:index + 2], 16) for index in (1, 3, 5))
-                end = tuple(int(gradient[1][index:index + 2], 16) for index in (1, 3, 5))
-                denominator = max(1, width - 1)
-                for index in range(whole):
-                    color = tuple(
-                        round(left + (right - left) * index / denominator)
-                        for left, right in zip(start, end, strict=True)
-                    )
-                    cells.append(
-                        _BAR_FILLED,
-                        style=f'#{color[0]:02X}{color[1]:02X}{color[2]:02X}',
-                    )
-            cells.append(_BAR_EMPTY * (width - whole), style='dim')
-            return cells
-
-    rp = progress_for(
-        stream,
-        *((_Prefix(),) if prefix else ()),
-        _Desc(),
-        _Cells(),
-        _Pct(),
-        _CoarseEta(),
-        _Note(),
-        auto_refresh=False,
-    )
+    rp = progress_for(stream, _Row(), auto_refresh=False)
     return _start_renderer(stream, rp, label, total=total, note='', eta='')
 
 
 class Progress:
-    """Render a live progress bar on ``stream``.
+    """Render the shared progress bar on ``stream``.
 
-    A color-capable UTF-8 TTY gets one transient line —
-    ``label ▮▮▮▯▯▯ 62%  ~2 min``. It repaints only when durable work advances,
-    avoiding spinner flicker on long batches. Bar and ETA reflect real progress
-    fed through ``update``.
+    A color-capable UTF-8 TTY gets one transient row —
+    ``label ▮▮▮▯▯▯ 1,204 / 2,000 · 62% · ~2 min`` with elapsed time at the
+    right edge. It repaints only when durable work advances, avoiding flicker
+    on long batches. Bar and ETA reflect real progress fed through ``update``.
     A plain TTY gets an in-place bar refreshed on change (throttled by
-    ``min_interval``, no spinner). Non-TTY streams stay machine-friendly: one
-    sparse line per ``milestone_pct`` boundary (``label: 25% (250/1000)``),
-    no carriage returns. ``close()`` stops the animation, prints a step-style
-    ``✓`` result line on TTYs, and preserves the old ``label: done/total in
-    elapsed`` record for non-TTY streams.
+    ``min_interval``). Captured output receives nothing while work runs.
+    ``close()`` prints one settled row, the same on every tier.
 
     A zero ``total`` renders nothing — callers may construct unconditionally
     and let empty work pass silently.
@@ -476,7 +322,6 @@ class Progress:
         *,
         stream=None,
         width: int = 24,
-        milestone_pct: int = 10,
         min_interval: float = 0.2,
         eta_min_elapsed: float = 8.0,
         eta_min_updates: int = 3,
@@ -485,18 +330,17 @@ class Progress:
     ) -> None:
         # Call sites disagree on whether to pre-indent the label; the register
         # owns the margin, so normalize once and every tier renders the same
-        # label — including the non-TTY milestone lines, which used to carry a
-        # call site's stray indent into otherwise machine-readable output.
+        # label.
         self.label = safe_text(label).strip()
         self.total = max(0, int(total))
         self.stream = stream if stream is not None else sys.stderr
-        # Fit the bar to the terminal so the whole line (label+bar+pct+eta)
-        # never wraps on a narrow terminal — a wrapped bar reads as broken. Floor
-        # at 6 cells so it stays a recognizable bar; never widen past the request.
+        # Fit the bar to the terminal so the whole row (label, bar, count,
+        # percent, ETA, elapsed) never wraps on a narrow terminal — a wrapped
+        # bar reads as broken. Floor at 6 cells so it stays a recognizable
+        # bar; never widen past the request.
         self._width = LiveWidth(self.stream)
         self._requested_width = width
-        self.width = max(6, min(width, self._width.read() - (_visible_len(self.label) + 20)))
-        self.milestone_pct = max(1, int(milestone_pct))
+        self.width = max(6, min(width, self._width.read() - (_visible_len(self.label) + _ROW_RESERVE)))
         self.min_interval = min_interval
         self.eta_min_elapsed = max(0.0, float(eta_min_elapsed))
         self.eta_min_updates = max(1, int(eta_min_updates))
@@ -516,7 +360,6 @@ class Progress:
         self.gradient = gradient
         self._start = time.monotonic()
         self._last_render = 0.0
-        self._next_milestone = self.milestone_pct
         self._last_line_len = 0
         self._last_frame_key: tuple[int, str, str, int] | None = None
         self._done = 0
@@ -668,41 +511,20 @@ class Progress:
         return _fmt_eta_coarse(self._eta_seconds)
 
     def _render_line(self, pct: int, eta: str) -> str:
-        """Static (plain-TTY) frame: ``label  ▕bar▏  62%  ~2 min`` (no spinner)."""
-        columns = self._width.read() - 1
-        cells = max(6, min(self._requested_width, columns + 1 - (_visible_len(self.label) + 20)))
-        bar = _bar(self._done, self.total, cells, stream=self.stream)
-        label_width = columns - _visible_len(bar) - 8
-        # The percentage always fits; optional ETA and notes use remaining room.
-        if eta and _visible_len(self.label) + len(eta) + 2 > label_width:
-            eta = ''
-        if eta:
-            label_width -= len(eta) + 2
-        label = _truncate(self.label, label_width, ell=glyph('…', self.stream))
-        parts = [label, bar, f'{pct:3d}%']
-        if eta:
-            parts.append(eta)
-        return self._with_note('  '.join(parts))
-
-    def _with_note(self, line: str) -> str:
-        """Ride the transient note on the SAME line as the bar, truncated to fit
-        the terminal, so a throttle/status message updates in place instead of
-        breaking the bar onto a new line. Dropped (not wrapped) when there is no
-        room — a missing note beats a broken-looking bar."""
-        if not self._note:
-            return line
-        avail = self._width.read() - 1 - _visible_len(line) - 2
-        if avail < 4:
-            return line
-        note = _truncate(self._note, avail, ell=glyph('…', self.stream))
-        return line + '  ' + style(note, 'yellow', stream=self.stream)
+        """Static (plain-TTY) frame of the shared bar row, without animation."""
+        return _bar_row(
+            self.label, self._done, self.total,
+            width=self._width.read() - 1, cells=self._requested_width,
+            eta=eta, note=self._note, elapsed=_fmt_secs(time.monotonic() - self._start),
+            stream=self.stream,
+        )
 
     def _ensure_rich(self) -> None:
         """Start the transient Rich bar once; degrade on a contended stream.
 
         When another live region already owns this stream (Rich is one region
-        per console), this instance drops to sparse milestone lines — static
-        output that cannot fight the active region's repaints.
+        per console), this instance renders nothing until its settled row —
+        static output must not fight the active region's repaints.
         """
         if self._closed:
             return
@@ -724,7 +546,8 @@ class Progress:
                 if not self._rail._lend_live_region():
                     self._borrowed_live = False
                     return
-            prefix = glyph('│', self.stream) if self._borrowed_live else ''
+            # The margin matches static rows: the rail connector when borrowed.
+            prefix = glyph('│', self.stream) + ' ' if self._borrowed_live else ' '
             rich_options = {'prefix': prefix}
             if self.gradient is not None:
                 rich_options['gradient'] = self.gradient
@@ -732,7 +555,7 @@ class Progress:
                 self.stream,
                 self.label,
                 self.total,
-                max(6, self.width - 2) if prefix else self.width,
+                max(6, self.width - 2) if self._borrowed_live else self.width,
                 **rich_options,
             )
         except BaseException as exc:
@@ -777,13 +600,6 @@ class Progress:
             except Exception:  # noqa: BLE001 — a note must never break ingest
                 pass
             return
-        if self._rail is not None:
-            return
-        if not self._tty and text:
-            try:
-                _emit_text(self.stream, f'{self.label.strip()}: {text}\n')
-            except Exception:  # noqa: BLE001 — a note must never break ingest
-                pass
 
     def update(self, done: int) -> None:
         if self._closed or self.total <= 0:
@@ -839,12 +655,6 @@ class Progress:
             self._last_line_len = visible
             self.stream.write(f'\r{line}{pad}')
             self.stream.flush()
-        elif pct >= self._next_milestone or self._done == self.total:
-            while self._next_milestone <= pct:
-                self._next_milestone += self.milestone_pct
-            _emit_text(self.stream,
-                f'{self.label}: {pct}% ({self._done}/{self.total})\n'
-            )
 
     def close(self, status: str = 'ok') -> None:
         if self._closed:
@@ -883,27 +693,20 @@ class Progress:
                     stream=self.stream,
                 )
             return
-        if self._tty:
-            if not self._color_tty and self._last_line_len:
-                clear_width = min(self._last_line_len, self._width.read() - 1)
-                self.stream.write('\r' + (' ' * clear_width) + '\r')
-                self.stream.flush()
-            step('skip' if interrupted else status, self.label.strip(),
-                  detail=(
-                      'cancelled' if interrupted
-                      else 'failed' if status == 'fail'
-                      else None
-                  ),
-                  elapsed=elapsed, stream=self.stream)
-            if interrupted:
-                _mark_interrupt_receipt()
-        else:
-            state = (
-                'cancelled' if interrupted
-                else 'failed' if status == 'fail'
-                else f'{self._done}/{self.total}'
-            )
-            _emit_text(self.stream, f'{self.label}: {state} in {elapsed}\n')
+        if self._tty and not self._color_tty and self._last_line_len:
+            clear_width = min(self._last_line_len, self._width.read() - 1)
+            self.stream.write('\r' + (' ' * clear_width) + '\r')
+            self.stream.flush()
+        # One settled row, identical on a terminal and in captured output.
+        step('skip' if interrupted else status, self.label.strip(),
+             detail=(
+                 'cancelled' if interrupted
+                 else 'failed' if status == 'fail'
+                 else f'{self._done:,} / {self.total:,}'
+             ),
+             elapsed=elapsed, stream=self.stream)
+        if interrupted:
+            _mark_interrupt_receipt()
 
     def __enter__(self) -> Progress:
         self._rail = _active_lifecycle_rail(self.stream)

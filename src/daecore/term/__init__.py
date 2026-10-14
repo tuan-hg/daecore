@@ -31,7 +31,6 @@ from daecore.term.live_region import screen as screen
 from daecore.term.progress import (  # noqa: F401
     Progress,
     _bar,
-    phases,
     task,
 )
 from daecore.term.prompts import confirm  # noqa: F401

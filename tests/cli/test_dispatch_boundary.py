@@ -522,7 +522,7 @@ def test_keyboard_interrupt_exits_130_with_aborted_line(
     assert 'Traceback' not in err
 
 
-@pytest.mark.parametrize('owner', ['lifecycle', 'phase', 'verbose-phase'])
+@pytest.mark.parametrize('owner', ['lifecycle', 'task'])
 def test_rendered_interrupt_exits_130_without_aborted_echo(
     crash_home, monkeypatch, capsys, owner,
 ):
@@ -533,9 +533,8 @@ def test_rendered_interrupt_exits_130_without_aborted_echo(
             with term.lifecycle('daecore refresh') as flow:
                 flow.stage('apply', 'Building candidate')
                 raise KeyboardInterrupt
-        with term.phases(verbose=owner == 'verbose-phase') as phases:
-            with phases.phase('Building candidate'):
-                raise KeyboardInterrupt
+        with term.task('Building candidate'):
+            raise KeyboardInterrupt
 
     code = _run_main_with(_interrupt, ['daecore', 'status'], monkeypatch)
     captured = capsys.readouterr()

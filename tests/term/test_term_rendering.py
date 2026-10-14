@@ -59,7 +59,7 @@ def test_rich_imports_are_confined_to_terminal_facade():
     assert violations == []
 
 
-@pytest.mark.parametrize('kind', ['task', 'phase', 'verbose-phase', 'bar', 'lifecycle', 'child'])
+@pytest.mark.parametrize('kind', ['task', 'bar', 'lifecycle', 'child'])
 def test_rich_live_renderers_never_replace_process_stdio(monkeypatch, kind):
     """Exercise each live route: renaming its constructor must not evade this guard."""
     from daecore.term import live_region
@@ -73,9 +73,6 @@ def test_rich_live_renderers_never_replace_process_stdio(monkeypatch, kind):
     with ExitStack() as stack:
         if kind == 'task':
             stack.enter_context(term.task('Working', stream=err))
-        elif kind in {'phase', 'verbose-phase'}:
-            phases = stack.enter_context(term.phases(stream=err, verbose=kind == 'verbose-phase'))
-            stack.enter_context(phases.phase('Working'))
         elif kind == 'bar':
             bar = stack.enter_context(term.Progress('Working', 10, stream=err))
             bar.update(1)
@@ -331,14 +328,16 @@ class ProgressNoteTests(unittest.TestCase):
         p.set_note('')
         self.assertNotIn('busy', p._render_line(20, ''))
 
-    def test_non_tty_prints_a_sparse_line_once_per_change(self):
+    def test_captured_notes_never_print(self):
+        # Notes are transient: a log receives only the settled row.
         s = _Plain()
         p = term.Progress('ingesting', 100, stream=s)
         p.set_note('throttling x')
-        p.set_note('throttling x')   # unchanged -> no duplicate line
-        out = s.getvalue()
-        self.assertEqual(out.count('throttling x'), 1)
-        self.assertIn('ingesting: throttling x', out)
+        p.update(100)
+        self.assertEqual(s.getvalue(), '')
+        p.close()
+        self.assertNotIn('throttling', s.getvalue())
+        self.assertEqual(len(s.getvalue().splitlines()), 1)
 
     def test_note_is_truncated_to_terminal_width(self):
         with mock.patch.dict(os.environ, {'COLUMNS': '40', 'NO_COLOR': '1'}, clear=False):

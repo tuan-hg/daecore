@@ -12,6 +12,7 @@ from daecore import exit_codes
 from daecore.backup.checkpoint.contracts import CheckpointRestoreResult, CheckpointResult
 from daecore.cli.commands.memory import backup as backup_commands
 from daecore.storage.encrypted_snapshot import BackupRestoreError
+from tests.term.shape import closing_verdicts
 
 PLAN_LINES = ["checkpoint: <path>", "contains: stores=1, records=2"]
 
@@ -112,7 +113,7 @@ def test_cmd_backup_creates_canonical_checkpoint(monkeypatch, tmp_path, capsys):
     assert str(backup_dir) in out
     assert "2 memory records; rebuildable indexes excluded" in out
     assert out.count("  Backup\n") == 1
-    assert out.count("  Backup saved —") == 1
+    assert sum(v.startswith("Backup saved —") for v in closing_verdicts(out)) == 1
 
 
 def test_backup_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):

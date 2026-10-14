@@ -73,21 +73,15 @@ def test_utf8_pipe_keeps_glyphs_without_color_or_wrapping(monkeypatch):
 
 
 @pytest.mark.parametrize('encoding', ['ascii', 'cp437'])
-@pytest.mark.parametrize('kind', ['task', 'phase', 'verbose-phase'])
-def test_legacy_indicators_do_not_leave_a_hidden_cursor(monkeypatch, encoding, kind):
+def test_legacy_indicators_do_not_leave_a_hidden_cursor(monkeypatch, encoding):
     monkeypatch.setenv('FORCE_COLOR', '1')
     monkeypatch.delenv('NO_COLOR', raising=False)
     monkeypatch.setenv('COLUMNS', '24')
     output = io.BytesIO()
     label = 'Long temporary operation label'
     with EncodedTTY(output, encoding=encoding, errors='strict', newline='\n', write_through=True) as stream:
-        if kind == 'task':
-            with term.task(label, stream=stream):
-                pass
-        else:
-            with term.phases(stream=stream, verbose=kind == 'verbose-phase') as phases:
-                with phases.phase(label):
-                    pass
+        with term.task(label, stream=stream):
+            pass
         text = output.getvalue().decode(encoding)
         assert label in text
         assert '\x1b[?25l' not in text

@@ -25,6 +25,7 @@ import pytest
 import daecore
 from daecore.setup import uninstall  # noqa: E402
 from tests._helpers.install_commands import unreachable_install_commands
+from tests.term.shape import closing_verdicts
 
 # --------------------------------------------------------------------------
 # Fixtures / helpers
@@ -521,7 +522,7 @@ def test_recovery_receipt_survives_uninstall_lifecycle(
     assert rc == 1
     assert 'prior uninstall recovery applied' in rendered
     assert 'interrupted uninstall staging was rolled back' in rendered
-    assert rendered.count('  Failed —') == 1
+    assert sum(v.startswith('Failed —') for v in closing_verdicts(rendered)) == 1
 
 
 def test_cmd_uninstall_purge_refused_home_is_not_wiped(tmp_path, monkeypatch):
@@ -1203,16 +1204,10 @@ def test_cmd_uninstall_default_confirm_abort_removes_nothing(
     assert (home / 'index.db.gen-0001').exists()  # aborted before any removal
     assert (home / 'projects' / 'default' / 'store.enc').exists()
     out = capsys.readouterr().out
-    closing = [
-        line.strip()
-        for line in out.splitlines()
-        if line.startswith((
-            '  Complete', '  Needs attention', '  Failed', '  Cancelled',
-        ))
-    ]
+    closing = closing_verdicts(out)
     assert len(closing) == 1
     assert closing[0].startswith(
-        'Failed — destructive intent was not confirmed; nothing was removed  [',
+        'Failed — destructive intent was not confirmed; nothing was removed',
     )
     assert 'aborted' not in out
 

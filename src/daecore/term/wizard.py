@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from daecore.term._console import console_for
+from daecore.term.capabilities import glyph, use_unicode
 from daecore.term.progress import _bar
-from daecore.term.rendering import _visible_len
+from daecore.term.rendering import _fmt_secs, _visible_len
 
 
 def literal_transcript_line(line):
@@ -37,31 +38,41 @@ def progress_screen(stream, render):
 
 
 def progress_frame(*, title, elapsed, measured, activity, completed, height, stream, output=()):
+    """Setup's full-screen progress, drawn with the shared rows: the loader,
+    the bar row, quiet completed steps and the shared problem marks."""
     from rich.console import Group
     from rich.layout import Layout
     from rich.spinner import Spinner
     from rich.text import Text
 
-    rows = [Text('D A E C O R E', style='bold cyan'), Text(''),
-            Spinner('dots', text=f'{title}  ·  {elapsed:.0f}s')]
+    dot = glyph('·', stream)
+    rows = [Text(f'D A E C {glyph("◉", stream)} R E', style='bold cyan'), Text(''),
+            Spinner('circleHalves' if use_unicode(stream) else 'line',
+                    text=Text.assemble(f'{title}...  ', (_fmt_secs(elapsed), 'dim')), style='cyan', speed=0.4)]
     if measured is not None:
         label, done, total, note = measured
-        rows.append(Text(f'{label}: {done:,} / {total:,}', style='cyan'))
-        rows.append(Text(_bar(done, total, width=24, stream=stream)))
+        pct = done * 100 // total if total else 0
+        row = Text.assemble(f'{label}  ', Text.from_ansi(_bar(done, total, width=16, stream=stream)),
+                            f'  {done:,} / {total:,} ', (f'{dot} {pct}%', 'dim'))
         if note:
-            rows.append(Text(note))
+            row.append(f'  {note}', style='dim')
+        rows.append(row)
     elif activity:
-        rows.append(Text(' · '.join(str(item) for item in activity if item), style='dim'))
+        rows.append(Text(f' {dot} '.join(str(item) for item in activity if item), style='dim'))
     rows.extend(Text(line, no_wrap=True, overflow='ellipsis') for line in output)
     rows.append(Text(''))
     visible = completed[-max(1, height - 12):]
     if len(visible) < len(completed):
         rows.append(Text(f'{len(completed) - len(visible)} earlier steps completed', style='dim'))
+    marks = {'failed': ('✗', 'red'), 'unfinished': ('▲', 'yellow')}
     for label, result in visible:
-        mark = '✓' if result.status == 'ok' else '!' if result.status in {'failed', 'unfinished'} else '–'
-        rows.append(Text(f'{mark} {label}', style='green' if result.status == 'ok' else 'yellow'))
-        if result.note and result.status != 'ok':
-            rows.append(Text(result.note))
+        if result.status == 'ok':
+            rows.append(Text(label))
+            continue
+        mark, color = marks.get(result.status, ('‒', 'dim'))
+        rows.append(Text.assemble((glyph(mark, stream), color), f' {label}'))
+        if result.note:
+            rows.append(Text(f'  {result.note}', style='dim'))
     layout = Layout()
     layout.split_column(Layout(Group(*rows)), Layout(
         Text('Ctrl-C stops installation; completed work is retained.', style='dim'), size=3))

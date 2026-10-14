@@ -39,21 +39,22 @@ from daecore.term.rendering import (
     _truncate,
     _visible_len,
     _wrap_text,
+    step,
 )
 from daecore.term.safety import safe_text
 
+# Persisted stage rows use the shared step marks: a granted approval or a
+# resolved choice is neutral information, never a second glyph vocabulary.
+_ROW_STATUS = {'failed': 'fail', 'partial': 'warn', 'interrupted': 'skip', 'skip': 'skip'}
+
+# The closing verdict's mark, in the same shared vocabulary.
 _LIFECYCLE_MARKS = {
-    'resolved': ('◇', ('cyan',)),
-    'preflight': ('◇', ('cyan',)),
-    'approval': ('◆', ('cyan', 'bold')),
-    'apply': ('●', ('cyan', 'bold')),
-    'verify': ('◇', ('cyan',)),
     'ready': ('✓', ('green', 'bold')),
     'complete': ('✓', ('green', 'bold')),
     'partial': ('▲', ('yellow', 'bold')),
-    'interrupted': ('■', ('yellow', 'bold')),
+    'interrupted': ('‒', ('yellow', 'bold')),
     'failed': ('✗', ('red', 'bold')),
-    'skip': ('○', ('dim',)),
+    'skip': ('‒', ('dim',)),
 }
 
 _LIFECYCLE_VERDICTS = {
@@ -84,27 +85,30 @@ def _consume_interrupt_receipt() -> bool:
     _INTERRUPT_RECEIPT.set(False)
     return rendered
 
-def _start_state_line(stream, *, prefix: str = '', label: str = ''):
-    """The shared morphing state row: ``⠋ <state>…  3.2s``.
+def _start_state_line(stream, *, prefix: str = ' ', label: str = ''):
+    """The shared loader row: ``◓ <state>...`` with elapsed at the right edge.
 
     One live row for a whole phase group — the description and the per-state
     clock (``t0`` task field) are updated as states change, so operations
     flow through a single terminal line instead of stacking settled lines.
+    ``prefix`` is the row's margin (the rail connector inside a lifecycle) so
+    the spinner sits in the same column as the marks of static rows.
     """
     from rich.progress import ProgressColumn, SpinnerColumn
+    from rich.table import Column
     from rich.text import Text
 
     from ._console import progress_for
 
     class _Desc(ProgressColumn):
         def __init__(self):
-            super().__init__()
+            super().__init__(table_column=Column(ratio=1, no_wrap=True))
             self._description = None
             self._text = Text()
 
         def render(self, task):  # plain Text: labels may contain '[' (paths)
             # Width is cached by the renderer, never probed per column/frame.
-            label_width = max(1, rp.console.width - 3 - 7 - 3 - (len(prefix) + 1 if prefix else 0))
+            label_width = max(1, rp.console.width - len(prefix) - 2 - 3 - 3 - 9)
             key = task.description, label_width
             if key != self._description:
                 self._description = key
@@ -113,6 +117,9 @@ def _start_state_line(stream, *, prefix: str = '', label: str = ''):
             return self._text
 
     class _StateElapsed(ProgressColumn):
+        def __init__(self):
+            super().__init__(table_column=Column(justify='right', no_wrap=True))
+
         def render(self, task):
             t0 = task.fields.get('t0')
             return Text(_fmt_secs(time.monotonic() - t0) if t0 else '', style='dim')
@@ -121,18 +128,16 @@ def _start_state_line(stream, *, prefix: str = '', label: str = ''):
         def render(self, task):
             return Text(prefix, style='dim')
 
-    columns = []
-    if prefix:
-        columns.append(_Prefix())
-    columns.extend((
-        SpinnerColumn('dots' if use_unicode(stream) else 'line', style='cyan'),
+    columns = [
+        _Prefix(),
+        SpinnerColumn('circleHalves' if use_unicode(stream) else 'line', style='cyan', speed=0.4),
         _Desc(),
         _StateElapsed(),
-    ))
+    ]
     # Keep the state region to one physical row and leave the terminal's final
     # cell unused. Filling that cell can trigger an implicit Windows auto-wrap,
     # which turns every cursor repaint into another visible row.
-    rp = progress_for(stream, *columns, refresh_per_second=10)
+    rp = progress_for(stream, *columns, refresh_per_second=10, expand=True)
     return _start_renderer(stream, rp, label, total=None, t0=time.monotonic())
 
 
@@ -170,11 +175,11 @@ class LifecycleRail:
         try:
             if self._live and _acquire_live(self._s):
                 self._owns_live = True
-                mark = style(glyph('┌', self._s), 'cyan', stream=self._s)
-                self._s.write(f'{mark}  {style(self.title, "bold", stream=self._s)}\n')
             else:
                 self._live = False
-                self._s.write(f'  {self.title}\n')
+            # Captured output draws the same rail as the finished screen.
+            mark = style(glyph('┌', self._s), 'cyan', stream=self._s)
+            self._s.write(f'{mark}  {style(self.title, "bold", stream=self._s)}\n')
             _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
             _flush_terminal(self._s)
         except BaseException:
@@ -269,7 +274,7 @@ class LifecycleRail:
         description = self._display_text()
         if self._rich is None:
             try:
-                self._rich = _start_state_line(self._s, prefix=glyph('│', self._s))
+                self._rich = _start_state_line(self._s, prefix=glyph('│', self._s) + ' ')
             except Exception:  # noqa: BLE001 - display failure must not break command work
                 self._rich = None
                 self._manual_row = True
@@ -301,44 +306,17 @@ class LifecycleRail:
             _stop_renderer(self._s, rp)
         self._erase_active()
 
-    @staticmethod
-    def _settled_kind(kind: str) -> str:
-        if kind == 'approval':
-            return 'apply'
-        if kind in {'failed', 'partial', 'interrupted', 'skip'}:
-            return kind
-        return 'resolved'
-
     def _persist_active(self) -> None:
+        """Record the active stage as one row inside the rail, through the
+        same row renderer every other problem and receipt uses."""
         if self._active is None:
             return
         self._stop_live_row()
         kind, label, detail = self._active
-        if not self._live:
-            line = f'  {kind}: {label}'
-            if detail:
-                line += f' {glyph("—", self._s)} {detail}'
-            self._s.write(line + '\n')
-        else:
-            settled_kind = self._settled_kind(kind)
-            mark_ch, codes = _LIFECYCLE_MARKS.get(settled_kind, ('◇', ('cyan',)))
-            mark = style(glyph(mark_ch, self._s), *codes, stream=self._s)
-            prefix = f'{mark}  {label}'
-            if not detail:
-                self._s.write(prefix + '\n')
-            else:
-                separator = f' {glyph("—", self._s)} '
-                available = max(12, term_width(self._s) - _visible_len(prefix + separator))
-                chunks = _wrap_text(str(detail), available)
-                self._s.write(prefix + separator + chunks[0] + '\n')
-                connector = style(glyph('│', self._s), 'dim', stream=self._s)
-                continuation = f'{connector}  ' + ' ' * max(0, _visible_len(label) + 2)
-                for chunk in chunks[1:]:
-                    self._s.write(continuation + chunk + '\n')
         self._active = None
         self._activities.clear()
         self._transient = None
-        _flush_terminal(self._s)
+        step(_ROW_STATUS.get(kind, 'info'), label, detail=detail, persistent=True, stream=self._s)
 
     def _discard_active(self) -> None:
         self._stop_live_row()
@@ -347,21 +325,6 @@ class LifecycleRail:
         self._transient = None
         self._settled = None
 
-    def _write_timed(self, prefix: str, label: str, elapsed: str, *, continuation=None) -> None:
-        """Wrap durable labels without dropping words to make room for time."""
-        row_width = _row_width(self._s) - 1  # Leave Windows' auto-wrap cell unused.
-        width = max(8, row_width - _visible_len(prefix))
-        chunks = _wrap_text(label, width) if self._tty else [label]
-        for chunk in chunks[:-1]:
-            self._s.write(prefix + chunk + '\n')
-            prefix = continuation if continuation is not None else prefix
-        body = prefix + chunks[-1]
-        when = style(elapsed, 'dim', stream=self._s)
-        if self._tty and _visible_len(body) + len(elapsed) + 2 > row_width:
-            self._s.write(body + '\n')
-            body = continuation if continuation is not None else prefix
-        self._s.write((_align_right(body, when, self._s, width=row_width) if self._tty else f'{body}  [{elapsed}]') + '\n')
-
     def complete_stage(self) -> None:
         """Record a selected stage after its caller confirms completion."""
         label = self._settled
@@ -369,9 +332,7 @@ class LifecycleRail:
             return
         elapsed = _fmt_secs(max(0.0, time.monotonic() - self._stage_started))
         self._discard_active()
-        prefix = style(glyph('│', self._s), 'dim', stream=self._s) + '  ' if self._live else '  '
-        self._write_timed(prefix, label, elapsed)
-        _flush_terminal(self._s)
+        step('ok', label, elapsed=elapsed, persistent=True, stream=self._s)
 
     def _suspend_for_output(self) -> None:
         if self._suspended or (self._active is None and not self._activities):
@@ -453,46 +414,27 @@ class LifecycleRail:
                 self.complete_stage()
             verdict_text = title or _LIFECYCLE_VERDICTS.get(status, status.replace('-', ' ').capitalize())
             elapsed = _fmt_secs(max(0.0, time.monotonic() - self._t0))
-            if not self._live:
-                line = f'  {verdict_text}'
-                if detail:
-                    line += f' {glyph("—", self._s)} {detail}'
-                self._discard_active()
-                self._write_timed('', line, elapsed)
-                _flush_terminal(self._s)
-                return
             # The last active row is transient. In particular, an approval that
             # never advanced must not become a false granted-approval receipt.
             self._discard_active()
-            connector = style(glyph('│', self._s), 'dim', stream=self._s)
             mark_ch, codes = _LIFECYCLE_MARKS.get(status, ('', ('dim',)))
             close = style(glyph('└', self._s), *codes, stream=self._s)
-            verdict = style(
-                f'{glyph(mark_ch, self._s)} {verdict_text}'.strip(),
-                *codes,
-                stream=self._s,
-            )
-            body = f'{close}  {verdict}'
+            body = f'{close}  ' + style(f'{glyph(mark_ch, self._s)} {verdict_text}'.strip(), *codes, stream=self._s)
             elapsed_text = style(elapsed, 'dim', stream=self._s)
-            separator = f' {glyph("—", self._s)} '
-            if detail and (
-                _visible_len(body + separator + detail)
-                + 2
-                + _visible_len(elapsed_text)
-                > _row_width(self._s)
-            ):
-                # Keep the closing verdict and elapsed time on one stable row.
-                # Long receipt text is rendered immediately above it, still inside
-                # the rail, instead of pushing the terminal beyond COLUMNS.
-                detail_prefix = f'{connector}  '
-                available = max(8, _row_width(self._s) - 1 - _visible_len(detail_prefix))
-                for chunk in _wrap_text(str(detail), available):
-                    self._s.write(detail_prefix + chunk + '\n')
-            elif detail:
-                body += separator + detail
-            # Titles may be outcome-specific and longer than the old fixed
-            # verdict vocabulary. Keep every word on narrow terminals.
-            self._write_timed(f'{close}  ', body.removeprefix(f'{close}  '), elapsed, continuation='   ')
+            # Leave the terminal's final cell unused (Windows auto-wrap).
+            width = _row_width(self._s) - 1
+            if detail:
+                inline = body + ' ' + style(f'{glyph("—", self._s)} {detail}', 'dim', stream=self._s)
+                # Captured output keeps the verdict one complete line, as on a
+                # wide terminal; a terminal moves a long receipt above it.
+                if not self._tty or _visible_len(inline) + 2 + _visible_len(elapsed_text) <= width:
+                    body = inline
+                else:
+                    connector = style(glyph('│', self._s), 'dim', stream=self._s) + '  '
+                    for chunk in _wrap_text(str(detail), max(8, width - _visible_len(connector))):
+                        self._s.write(connector + chunk + '\n')
+            # Titles may be outcome-specific; wrap under the verdict, never drop words.
+            self._s.write(_align_right(body, elapsed_text, self._s, width=width, hang='   ') + '\n')
             _flush_terminal(self._s)
         finally:
             self._release()
@@ -617,7 +559,7 @@ class ChildFlow:
                     return
                 self._owns_live = True
             try:
-                self._rich = _start_state_line(self._s, prefix=glyph('│', self._s))
+                self._rich = _start_state_line(self._s, prefix=glyph('│', self._s) + ' ')
             except BaseException as exc:
                 _release_live(self._s)
                 self._owns_live = False

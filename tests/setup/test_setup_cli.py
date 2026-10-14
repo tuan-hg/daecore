@@ -17,6 +17,7 @@ from daecore.setup import cli
 from daecore.setup import render as render_mod
 from daecore.setup.hosts import HOST_KEYS
 from tests._helpers.setup import run_host_setup
+from tests.term.shape import closing_verdicts
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -694,7 +695,7 @@ def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, cap
     assert rc == 0
     assert 'prior uninstall recovery applied' in rendered
     assert 'staged host changes were restored before setup' in rendered
-    assert rendered.count('  Ready —') == 1
+    assert sum(v.startswith('Ready —') for v in closing_verdicts(rendered)) == 1
 
 
 def test_previously_completed_rollback_does_not_print_an_applied_receipt(

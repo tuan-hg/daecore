@@ -11,6 +11,7 @@ import pytest
 from daecore.setup.bootstrap import types as install_types
 from daecore.storage import database
 from tests._helpers.install_commands import unreachable_install_commands
+from tests.term.shape import closing_verdicts
 
 
 def _register_root(root, workspace_id=None, *, name=None):
@@ -181,10 +182,7 @@ class OrchestratorTests:
         out = capsys.readouterr().out
         assert rc == 4
         assert out.count("  daecore setup") == 1
-        terminal_verdicts = re.findall(
-            r"(?m)^  (Ready on this computer|Installation incomplete|Failed)(?: —| --|$)",
-            out,
-        )
+        terminal_verdicts = [verdict.split(" — ")[0] for verdict in closing_verdicts(out)]
         assert terminal_verdicts == ["Installation incomplete"], out
         assert "APPLY summary:" not in out
         # Requested skips remain durable exceptions even though routine success

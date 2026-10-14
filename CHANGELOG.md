@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: one progress style, and captured output that matches the
+  screen (2026-10-14).** Every command shows work with the same spinner and
+  progress bar; a bar counts items, adds the time left once the rate is
+  steady and ends with the time taken. Output captured by an agent, a pipe
+  or a log is the finished screen itself, without start lines or percentage
+  milestones, and problems stay inside the command's frame with the path
+  involved and a fix.
+
 - **Fixed: restore repairs a damaged memory store (2026-10-13).** Doctor sends
   people to `memory restore` when a store is damaged, but restore refused to
   plan over a live store it could not verify. The preview now lists each damaged

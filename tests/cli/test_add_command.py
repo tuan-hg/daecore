@@ -17,6 +17,7 @@ from daecore.retrieval.build import workspace_build
 from daecore.storage.index.generations import index_exists
 from daecore.workspace.registry import load_registry
 from tests._helpers.model_stubs import model_free_release_stack
+from tests.term.shape import closing_verdicts
 
 pytestmark = pytest.mark.usefixtures('isolated_daecore_home', 'absorb_authority')
 
@@ -488,7 +489,7 @@ def test_add_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     assert rc == 0
     captured = capsys.readouterr()
     assert captured.err.count("  Add workspace") == 1
-    assert captured.err.count("  Workspace ready —") == 1
+    assert sum(v.startswith("Workspace ready —") for v in closing_verdicts(captured.err)) == 1
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
     # The load-bearing assertion: absorb wrote no daecore.toml.

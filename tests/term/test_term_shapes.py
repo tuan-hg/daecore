@@ -8,6 +8,7 @@ from __future__ import annotations
 import inspect
 import io
 import os
+import re
 import subprocess
 import sys
 import time
@@ -21,7 +22,6 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore import term  # noqa: E402
-from daecore.term import live_region  # noqa: E402
 
 from .shape import assert_clean, shape, strip_ansi, terminal_screen  # noqa: E402
 from .streams import ColorTTY, Plain  # noqa: E402
@@ -284,127 +284,6 @@ class StepShapeTests(unittest.TestCase):
         self.assertFalse(hasattr(term, 'step_block'))
 
 
-class PhaseStreamTests(unittest.TestCase):
-    """Grouped live phase lines — captured-tier shapes (the animated
-    tiers are pinned by :class:`SingleLineLiveTests`)."""
-
-    def test_phase_settles_quiet_with_elapsed(self):
-        s = Plain()
-        with term.phases(stream=s) as ph:
-            with ph.phase('fetching latest version', settled='fetched latest version'):
-                pass
-        lines = shape(s.getvalue())
-        self.assertEqual(lines[0], 'fetching latest version ...')
-        self.assertTrue(lines[1].startswith('fetched latest version'), lines[1])
-        self.assertIn('<ELAPSED>', lines[1])
-        assert_clean(s.getvalue(), tier='piped')
-
-    def test_failure_expands_reason_tail_and_fix(self):
-        s = Plain()
-        with term.phases(stream=s) as ph:
-            with ph.phase('install runtime') as p:
-                p.fail('pip exited 1',
-                       tail=['ERROR: no matching distribution'],
-                       fix='daecore update --verbose')
-        joined = '\n'.join(shape(s.getvalue()))
-        self.assertIn('FAIL install runtime -- pip exited 1', joined)
-        self.assertIn('| ERROR: no matching distribution', joined)
-        self.assertIn('fix: daecore update --verbose', joined)
-
-    def test_exception_inside_phase_renders_fail_and_propagates(self):
-        s = Plain()
-        with self.assertRaises(RuntimeError):
-            with term.phases(stream=s) as ph:
-                with ph.phase('reconciling workspace'):
-                    raise RuntimeError('boom')
-        joined = '\n'.join(shape(s.getvalue()))
-        self.assertIn('FAIL reconciling workspace -- RuntimeError: boom', joined)
-
-    def test_details_render_only_with_verbose(self):
-        s = Plain()
-        with term.phases(stream=s, verbose=True) as ph:
-            with ph.phase('reconciling workspace', settled='reconciled workspace') as p:
-                p.detail('reclassified 1,251 records')
-        self.assertIn('reclassified 1,251 records', s.getvalue())
-        quiet = Plain()
-        with term.phases(stream=quiet, verbose=False) as ph:
-            with ph.phase('x') as p:
-                p.detail('hidden sub-step')
-        self.assertNotIn('hidden sub-step', quiet.getvalue())
-
-    def test_phase_can_replace_its_settled_label_after_work_resolves(self):
-        s = Plain()
-        with term.phases(stream=s) as ph:
-            with ph.phase('installing runtime', settled='installed runtime') as p:
-                p.settle('adopted existing runtime')
-        joined = '\n'.join(shape(s.getvalue()))
-        self.assertIn('adopted existing runtime', joined)
-        self.assertNotIn('installed runtime', joined)
-
-
-class SingleLineLiveTests(unittest.TestCase):
-    """Default TTY mode: the group owns ONE morphing live line — states flow
-    through it, success settles nothing, the region is always released."""
-
-    def _color_env(self):
-        return mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''},
-                               clear=False)
-
-    def test_quiet_tty_leaves_no_settled_lines_and_releases_region(self):
-        with self._color_env():
-            s = ColorTTY()
-            with term.phases(stream=s) as ph:
-                with ph.phase('fetching latest version', settled='fetched latest version'):
-                    pass
-                with ph.phase('installing runtime', settled='installed runtime'):
-                    pass
-        joined = '\n'.join(shape(s.getvalue()))
-        self.assertNotIn('fetched latest version', joined)  # no per-state record
-        self.assertNotIn('installed runtime', joined)
-        self.assertNotIn(id(s), live_region._LIVE_STREAMS)         # region released
-
-    def test_quiet_tty_failure_clears_the_line_then_expands(self):
-        with self._color_env():
-            s = ColorTTY()
-            with term.phases(stream=s) as ph:
-                with ph.phase('install runtime') as p:
-                    p.fail('pip exited 1', tail=['ERROR: boom'],
-                           fix='daecore update --verbose')
-        joined = '\n'.join(shape(s.getvalue()))
-        self.assertIn('FAIL install runtime — pip exited 1', joined)
-        self.assertIn('│ ERROR: boom', joined)
-        self.assertIn('fix: daecore update --verbose', joined)
-        self.assertNotIn(id(s), live_region._LIVE_STREAMS)
-
-    def test_verbose_tty_settles_each_state(self):
-        with self._color_env():
-            s = ColorTTY()
-            with term.phases(stream=s, verbose=True) as ph:
-                with ph.phase('a-state', settled='a-settled') as p:
-                    p.detail('a-detail-line')
-        joined = '\n'.join(shape(s.getvalue()))
-        self.assertIn('a-settled', joined)
-        self.assertIn('a-detail-line', joined)
-        self.assertNotIn(id(s), live_region._LIVE_STREAMS)
-
-    def test_phase_under_active_progress_degrades_never_steals(self):
-        with self._color_env():
-            s = ColorTTY()
-            outer = term.Progress('outer', 10, stream=s)
-            try:
-                outer.update(1)
-                self.assertIsNotNone(outer._rich)  # outer owns the region
-                with term.phases(stream=s) as ph:
-                    with ph.phase('inner-state'):
-                        self.assertIsNone(ph._live)  # degraded, not stolen
-                self.assertIn(id(s), live_region._LIVE_STREAMS)  # outer still owns it
-            finally:
-                outer.close()
-        self.assertNotIn(id(s), live_region._LIVE_STREAMS)
-        # The degraded phase still announced itself on the plain tier.
-        self.assertIn('inner-state …', '\n'.join(shape(s.getvalue())))
-
-
 class LiveRegionGuardTests(unittest.TestCase):
     """One live region per stream — a second downgrades, never raises."""
 
@@ -483,7 +362,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertIsNotNone(row, live)
         self.assertTrue(row.lstrip().startswith('│'), repr(row))
 
-    def test_captured_lifecycle_is_compact_and_buffers_approval(self):
+    def test_captured_lifecycle_matches_the_finished_screen_and_buffers_approval(self):
         s = Plain()
         with mock.patch.object(time, 'monotonic', return_value=100.0):
             with term.lifecycle('daecore update', stream=s) as flow:
@@ -495,12 +374,14 @@ class LifecycleSingleRegionTests(unittest.TestCase):
                 flow.stage('verify', 'Verify runtime')
                 flow.finish('complete', detail='runtime current')
 
+        # Captured output draws the finished screen's rows without color:
+        # rail glyphs (ASCII on this stream), no routine stages, a marked verdict.
         self.assertEqual(
-            s.getvalue().splitlines(),
+            [re.sub(' {2,}', '  ', line) for line in s.getvalue().splitlines()],
             [
-                '  daecore update',
-                '  approval: Approval -- --yes',
-                '  Complete -- runtime current  [0.0s]',
+                '+  daecore update',
+                '|  - Approval -- --yes',
+                '+  + Complete -- runtime current  0.0s',
             ],
         )
 
@@ -514,7 +395,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
 
         rendered = s.getvalue()
         self.assertIn(
-            'approval: Typed confirmation -- typed confirmation matched',
+            '|  - Typed confirmation -- typed confirmation matched',
             rendered,
         )
         self.assertNotIn('exact phrase required', rendered)
@@ -528,10 +409,10 @@ class LifecycleSingleRegionTests(unittest.TestCase):
 
         rendered = s.getvalue()
         self.assertIn(
-            'approval: Approval -- interactive approval granted',
+            '|  - Approval -- interactive approval granted',
             rendered,
         )
-        self.assertIn('Failed -- approved plan became stale', rendered)
+        self.assertIn('+  x Failed -- approved plan became stale', rendered)
 
     def test_explicit_receipt_persists_while_routine_info_remains_transient(self):
         s = Plain()
@@ -695,9 +576,6 @@ class LazyRichTests(unittest.TestCase):
             "p = term.Progress('b', 3, stream=s)\n"
             'p.update(1)\n'
             'p.close()\n'
-            'with term.phases(stream=s) as ph:\n'
-            "    with ph.phase('w'):\n"
-            '        pass\n'
             "assert 'rich' not in sys.modules, 'rich imported on the plain tier'\n"
         )
         env = dict(os.environ, PYTHONPATH=str(SRC), NO_COLOR='1')
