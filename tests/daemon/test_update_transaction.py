@@ -527,6 +527,25 @@ def test_save_between_preparation_and_fence_cannot_commit_a_different_index(inst
     assert not transaction.active_path().exists()
 
 
+def test_a_refused_pause_names_daecore_once_and_leaves_no_pending_update(installation, monkeypatch):
+    from daecore.daemon import fence as fence_module
+
+    def refuse(config, **kwargs):
+        raise RuntimeError('Daecore did not confirm the pause and is accepting work again')
+
+    monkeypatch.setattr(fence_module, 'enter_offline_maintenance', refuse)
+    transaction._execute(installation.payload, installation.directory)
+    result = json.loads((installation.directory / 'result.json').read_text())
+    assert result['status'] == 'failed'
+    assert result['detail'] == (
+        'Daecore could not be paused safely: it did not confirm the pause and is accepting work again'
+    )
+    assert result['repair'] == 'daecore disable, then daecore update'
+    assert runtime.current_target() == installation.old
+    assert not read_maintenance_status().active
+    assert not transaction.active_path().exists()
+
+
 def test_update_keeps_current_configuration_and_a_lagging_recovery_copy(installation):
     item = installation
     active = item.home / 'daecore.toml'

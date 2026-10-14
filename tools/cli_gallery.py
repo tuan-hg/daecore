@@ -193,7 +193,7 @@ def refused():
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
         render_not_applied(SimpleNamespace(
-            notes=(), detail='Daecore could not be paused safely: Daecore did not confirm the pause and is accepting work again',
+            notes=(), detail='Daecore could not be paused safely: it did not confirm the pause and is accepting work again',
             repair='daecore disable, then daecore update'), flow=flow)
 
 

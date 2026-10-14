@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: tidier closing screens (2026-10-14).** A failed update that
+  restored the previous version puts the command that brings Daecore back
+  on its own `fix:` line. In a colour terminal, commands inside messages
+  show in the accent colour instead of backticks. Setup no longer lists
+  diagnostics twice, and the tagline under the wordmark appears only after
+  a device's first setup. A refused pause names Daecore once, and every
+  `status` state is lowercase.
+
 - **Changed: long commands name what they act on (2026-10-14).** The first
   line of `update`, `setup`, `uninstall`, `add`, memory backup, restore and
   transfer, and the other long commands now names that run's target instead

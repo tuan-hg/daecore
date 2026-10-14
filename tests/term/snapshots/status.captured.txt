@@ -1,7 +1,7 @@
 Daecore · 0.2.0
 
 Installation
-           state  Online · recall ready
+           state  online · recall ready
      last update  succeeded
      last backup  none yet · daecore memory backup PATH
   automatic sync  on

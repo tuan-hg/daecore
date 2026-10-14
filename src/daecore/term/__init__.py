@@ -63,6 +63,7 @@ from daecore.term.rendering import (  # noqa: F401
     summary,
 )
 
+from ._brand import TAGLINE as TAGLINE
 from ._brand import brand_banner as brand_banner
 from ._errors import aborted as aborted
 from ._errors import crash_frame as crash_frame

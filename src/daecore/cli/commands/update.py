@@ -672,26 +672,31 @@ def render_not_applied(outcome, *, flow=None) -> None:
         flow.finish('failed', title='Update not applied', detail='nothing changed')
 
 
-def render_restored_failure(outcome, *, service: str, flow=None) -> None:
+def render_restored_failure(outcome, *, service: tuple[str, str | None], flow=None) -> None:
     """A failed update that restored the previous version. The update worker
-    already showed the failing step and its cause where it happened."""
+    already showed the failing step and its cause where it happened; the
+    command that brings Daecore back sits on its own ``fix:`` line."""
     for note in outcome.notes:
         term.step('warn', 'Recovery', detail=note, stream=sys.stdout)
-    detail = f'Previous version restored {term.glyph("·", sys.stdout)} {service}'
+    state, command = service
+    detail = f'Previous version restored {term.glyph("·", sys.stdout)} {state}'
     if flow is not None:
+        if command:
+            term.fix_hint(command, stream=sys.stdout)
         flow.finish('failed', title='Update failed', detail=detail)
     else:
-        term.step('fail', 'Update failed', detail=detail, stream=sys.stderr)
+        term.step('fail', 'Update failed', detail=detail, fix=command, stream=sys.stderr)
 
 
-def _restored_service(outcome, *, remains_disabled: bool, no_restart: bool) -> str:
+def _restored_service(outcome, *, remains_disabled: bool, no_restart: bool) -> tuple[str, str | None]:
+    """How Daecore was left after a restored update, and the command that resumes it."""
     if outcome.daemon_restarted:
-        return 'Daecore is serving the previous version'
+        return 'Daecore is serving the previous version', None
     if remains_disabled:
-        return 'Daecore stays disabled until you run daecore enable'
+        return 'Daecore stays disabled', 'daecore enable'
     if no_restart:
-        return 'Daecore was left stopped; run daecore restart when ready'
-    return 'Daecore did not restart; run daecore restart'
+        return 'Daecore was left stopped', 'daecore restart'
+    return 'Daecore did not restart', 'daecore restart'
 
 
 def _unfinished_update_detail(

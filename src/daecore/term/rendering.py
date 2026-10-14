@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from daecore.term.capabilities import DESIGN_WIDTH, _resolve, glyph, style, term_width
+from daecore.term.capabilities import DESIGN_WIDTH, _resolve, glyph, style, term_width, use_color
 from daecore.term.live_region import (
     _active_lifecycle_rail,
     _resume_lifecycle_rail,
@@ -139,6 +139,23 @@ def _row_prefix(stream) -> str:
     if rail is None:
         return '  '
     return rail._connector() + '  '
+
+
+_BACKTICKED = re.compile(r'`([^`\n]+)`')
+
+
+def _marked(text: str, codes: tuple[str, ...], stream) -> str:
+    """Interface copy in ``codes``, with each backticked command shown in the
+    accent colour on a colour terminal, without its backticks. Without colour
+    the backticks stay: they are the command's only mark in plain text."""
+    if '`' not in text or not use_color(stream):
+        return style(text, *codes, stream=stream) if codes else text
+    parts = _BACKTICKED.split(text)
+    return ''.join(
+        style(part, 'cyan', stream=stream) if index % 2
+        else (style(part, *codes, stream=stream) if codes else part)
+        for index, part in enumerate(parts) if part
+    )
 
 
 def _opening(stream, lines: list[str], connector: str) -> list[str]:
@@ -354,11 +371,11 @@ def step(
     # The first call may open an untitled rail; continuation lines use its connector.
     connector = _row_prefix(s)
     if status == 'ok':
-        head = prefix + label
+        head = prefix + _marked(label, (), s)
         indent = connector
     else:
         mark_ch, codes = _STATUS.get(status, ('·', ()))
-        head = f'{prefix}{style(glyph(mark_ch, s), *codes, stream=s)} {label}'
+        head = f'{prefix}{style(glyph(mark_ch, s), *codes, stream=s)} {_marked(label, (), s)}'
         indent = connector + '  '
     width = _row_width(s)
     try:
@@ -367,7 +384,7 @@ def step(
         tty = False
     beneath: list[str] = []
     if detail:
-        inline = head + ' ' + style(f'{glyph("—", s)} {detail}', 'dim', stream=s)
+        inline = head + ' ' + style(f'{glyph("—", s)} ', 'dim', stream=s) + _marked(detail, ('dim',), s)
         room = width - (_visible_len(elapsed) + 2 if elapsed else 0)
         # Captured rows stay complete lines, as on a wide terminal; only a
         # terminal moves a long reason beneath its label.
@@ -375,7 +392,7 @@ def step(
             head = inline
         else:
             avail = max(8, width - _visible_len(indent))
-            beneath.extend(indent + chunk for chunk in _wrap_text(detail, avail))
+            beneath.extend(indent + _marked(chunk, (), s) for chunk in _wrap_text(detail, avail))
     rows = [_align_right(head, style(elapsed, 'dim', stream=s), s, width=width, hang=indent) if elapsed else head]
     rows.extend(beneath)
     if path:
@@ -412,7 +429,7 @@ def next_steps(items, *, title: str = 'Next', stream=None) -> None:
     rows = ['', '  ' + style(safe_text(title), 'bold', stream=s)]
     for item in items:
         text, command = item if isinstance(item, tuple) else (item, None)
-        row = '    ' + safe_text(text)
+        row = '    ' + _marked(safe_text(text), (), s)
         if command:
             row += (' ' if text else '') + style(safe_text(command), 'cyan', stream=s)
         rows.append(row)
@@ -439,7 +456,7 @@ def state_notice(
     _emit_text(
         s,
         f'  {mark} {style(safe_text(title), "bold", stream=s)}\n'
-        f'    {style(safe_text(detail), "dim", stream=s)}\n'
+        f'    {_marked(safe_text(detail), ("dim",), s)}\n'
         f'    {style(safe_text(action_label) + ":", "cyan", stream=s)} '
         f'{style(safe_text(action), "dim", stream=s)}\n',
     )
@@ -545,17 +562,14 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
                 continue
             stack_indent = margin + '    '
             vw = max(1, tw - _visible_len(stack_indent))
-            out.extend(
-                stack_indent + style(c, 'dim', stream=s)
-                for c in _wrap_text(detail, vw)
-            )
+            out.extend(stack_indent + _marked(c, ('dim',), s) for c in _wrap_text(detail, vw))
             continue
         padding = ' ' * (label_w - _visible_len(label))
         head = f'{margin}{mark} {label}{padding}  '
         value_w = max(16, tw - value_col) if is_tty else 0
         chunks = _wrap_text(detail, value_w) if value_w else [detail]
-        out.append(head + style(chunks[0], 'dim', stream=s))
-        out.extend(cont_indent + style(c, 'dim', stream=s) for c in chunks[1:])
+        out.append(head + _marked(chunks[0], ('dim',), s))
+        out.extend(cont_indent + _marked(c, ('dim',), s) for c in chunks[1:])
     _emit_text(s, '\n'.join(_opening(s, out, connector)) + '\n')
 
 
@@ -585,7 +599,7 @@ def summary(
     else:
         mark = glyph('✗', s)
         codes = ('red', 'bold')
-    body = style(f'{mark} {safe_text(text)}', *codes, stream=s)
+    body = style(f'{mark} ', *codes, stream=s) + _marked(safe_text(text), codes, s)
     line = _align_right(body, style(safe_text(elapsed), 'dim', stream=s), s)
     _emit_text(s, '\n' + line + '\n')
 
@@ -644,12 +658,12 @@ def panel(
         if is_tty and tw - prefix_width < 24:
             out.extend('  ' + style(chunk, *label_styles, stream=s)
                        for chunk in _wrap_text(k, tw - 2))
-            out.extend('    ' + style(chunk, *vstyles, stream=s)
+            out.extend('    ' + _marked(chunk, vstyles, s)
                        for chunk in _wrap_text(v, tw - 4))
         else:
             values = _wrap_text(v, tw - prefix_width) if is_tty else [v]
-            out.append(style(prefix, *label_styles, stream=s) + style(values[0], *vstyles, stream=s))
-            out.extend(' ' * prefix_width + style(chunk, *vstyles, stream=s) for chunk in values[1:])
+            out.append(style(prefix, *label_styles, stream=s) + _marked(values[0], vstyles, s))
+            out.extend(' ' * prefix_width + _marked(chunk, vstyles, s) for chunk in values[1:])
     lines = [connector + line for line in out]
     _emit_text(s, '\n'.join(_opening(s, lines, style(glyph('│', s), 'dim', stream=s))) + '\n')
 

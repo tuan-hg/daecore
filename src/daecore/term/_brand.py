@@ -2,8 +2,9 @@
 
 The banner has no separate emblem. Capable terminals render the tracked
 ``D A E C ◉ R E`` name in accent cyan; legacy code pages replace the core
-glyph with ``O``. Captured, piped, and CI streams remain silent so machine
-output never acquires decoration.
+glyph with ``O``. The tagline follows the wordmark once, on a device's first
+setup. Captured, piped, and CI streams remain silent so machine output never
+acquires decoration.
 """
 from __future__ import annotations
 
@@ -12,6 +13,8 @@ import sys
 from .capabilities import style, use_unicode
 from .rendering import block, paragraph
 from .safety import safe_text
+
+TAGLINE = 'one local-first memory for your AI agents'
 
 
 def _version() -> str:
@@ -24,8 +27,9 @@ def _wordmark(stream) -> str:
     return style(f'D A E C {core} R E', 'cyan', 'bold', stream=stream)
 
 
-def brand_banner(*, version: str | None = None, stream=None) -> None:
-    """Render the one-line Daecore wordmark only to interactive output."""
+def brand_banner(*, version: str | None = None, tagline: bool = False, stream=None) -> None:
+    """Render the one-line Daecore wordmark, and the tagline beneath it when
+    asked, only to interactive output."""
     s = stream if stream is not None else sys.stdout
     try:
         if not bool(s.isatty()):
@@ -37,6 +41,8 @@ def brand_banner(*, version: str | None = None, stream=None) -> None:
     ver_part = ('   ' + style(f'v{ver}', 'dim', stream=s)) if ver else ''
     block('', stream=s)
     paragraph(_wordmark(s) + ver_part, indent=2, stream=s, styled=True)
+    if tagline:
+        paragraph(style(TAGLINE, 'dim', stream=s), indent=2, stream=s, styled=True)
 
 
-__all__ = ['brand_banner']
+__all__ = ['TAGLINE', 'brand_banner']

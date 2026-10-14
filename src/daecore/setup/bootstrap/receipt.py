@@ -39,7 +39,8 @@ def _next_steps(plan) -> list:
 
 def render_completion(plan, result, *, outcome_shown=False, started=None, stream=None, home=None):
     """Close setup like every long command: result rows in the rail, one
-    verdict, the wordmark, then a Next block when a next step remains.
+    verdict, the wordmark (with the tagline on a device's first setup), then
+    a Next block when a next step remains.
 
     The captured path already closed its rail with the same verdict. The
     wizard's progress screen leaves no rail behind, so its receipt replays the
@@ -56,6 +57,8 @@ def render_completion(plan, result, *, outcome_shown=False, started=None, stream
         with term.lifecycle(f'Setting up {home}', stream=stream, started=started) as flow:
             for step in result.steps:
                 problem = step.status in _PROBLEMS
+                if step.name == 'doctor' and not problem:
+                    continue  # the verdict below states the diagnosis
                 term.step('fail' if step.status == 'failed' else 'warn' if problem else 'ok',
                           STEP_LABELS.get(step.name, step.name),
                           detail=(step.note or 'did not complete') if problem else None,
@@ -65,7 +68,7 @@ def render_completion(plan, result, *, outcome_shown=False, started=None, stream
         if result.readiness and result.readiness.retry_command:
             term.fix_hint(result.readiness.retry_command, stream=stream)
         return
-    term.brand_banner(stream=stream)
+    term.brand_banner(tagline=not plan.existing_setup, stream=stream)
     steps = _next_steps(plan)
     if steps:
         term.next_steps(steps, stream=stream)

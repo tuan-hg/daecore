@@ -1,6 +1,6 @@
 ┌  Updating from C:\Users\person\daecore
 │  ✗ Could not switch to the new version
-│    Daecore could not be paused safely: Daecore did not confirm the pause and
-│    is accepting work again
+│    Daecore could not be paused safely: it did not confirm the pause and is
+│    accepting work again
 │    fix: daecore disable, then daecore update
 └  ✗ Update not applied — nothing changed                                  <t>

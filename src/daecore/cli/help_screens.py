@@ -28,7 +28,7 @@ def render_front_door(*, stream=None) -> None:
 
     s = stream or sys.stdout
     lines = [term.style(f'daecore {__version__}', 'cyan', 'bold', stream=s),
-             term.style(help_text('one local-first memory for your AI agents', stream=s), 'dim', stream=s), '',
+             term.style(help_text(term.TAGLINE, stream=s), 'dim', stream=s), '',
              help_rows([
                  ('daecore setup', 'Prepare Daecore and connect your AI agents'),
                  ('daecore add <path>', 'Add another workspace'),

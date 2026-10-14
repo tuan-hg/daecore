@@ -168,6 +168,16 @@ class BrandBannerTests(unittest.TestCase):
         self.assertNotIn('one local-first memory', text)
         self.assertEqual([line for line in plain.splitlines() if line.strip()], ['  D A E C ◉ R E   v9.9.9'])
 
+    def test_tagline_follows_the_wordmark_only_when_asked(self):
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
+            s = ColorTTY()
+            term.brand_banner(version='', tagline=True, stream=s)
+        lines = [line for line in strip_ansi(s.getvalue()).splitlines() if line.strip()]
+        self.assertEqual(lines, ['  D A E C ◉ R E', '  ' + term.TAGLINE])
+        piped = Plain()
+        term.brand_banner(tagline=True, stream=piped)
+        self.assertEqual(piped.getvalue(), '')
+
     def test_wordmark_falls_back_to_plain_name_off_utf8(self):
         class _AsciiTTY(io.StringIO):
             encoding = 'cp1252'
@@ -241,6 +251,22 @@ class StepShapeTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith('OK updated to 1.2.3'), lines[0])
         self.assertIn('<ELAPSED>', lines[0])
+
+    def test_backticked_commands_take_the_accent_colour_instead_of_backticks(self):
+        text = 'disabled · run `daecore enable` when ready'
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
+            colour = ColorTTY()
+            term.panel('', [('Daecore', text)], stream=colour)
+            term.step('warn', 'Sync paused', detail='run `daecore sync` to catch up', stream=colour)
+            term.next_steps(['Then run `daecore doctor`'], stream=colour)
+        self.assertNotIn('`', colour.getvalue())
+        for command in ('daecore enable', 'daecore sync', 'daecore doctor'):
+            self.assertIn(f'\x1b[36m{command}\x1b[0m', colour.getvalue())
+        self.assertIn('disabled · run daecore enable when ready', strip_ansi(colour.getvalue()))
+        # Without colour the backticks are the command's only mark, so they stay.
+        plain = Plain()
+        term.panel('', [('Daecore', text)], stream=plain)
+        self.assertIn(text, plain.getvalue())
 
     def test_fix_hint_names_the_exact_command(self):
         s = Plain()

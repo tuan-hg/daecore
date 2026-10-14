@@ -52,22 +52,22 @@ def _recall_state(daemon):
 def _installation_state(snapshot):
     daemon, scope = snapshot.daemon, snapshot.workspace
     if scope.user_disabled:
-        return 'Disabled'
+        return 'disabled'
     if scope.user_sentinel_state != 'enabled':
-        return 'Scope unavailable'
+        return 'scope unavailable'
     if snapshot.runtime.repair_needed:
-        return 'Needs attention · runtime repair required'
+        return 'needs attention · runtime repair required'
     if snapshot.runtime.state in {'draining', 'starting'}:
-        return snapshot.runtime.state.capitalize()
+        return snapshot.runtime.state
     if snapshot.runtime.state == 'orphan':
-        return 'Needs attention · runtime ownership unresolved'
+        return 'needs attention · runtime ownership unresolved'
     if daemon.locked:
-        return 'Locked · memory unavailable'
+        return 'locked · memory unavailable'
     if daemon.state == 'running':
         if snapshot.runtime.state == 'down':
-            return 'Service running · runtime down'
-        return f'Online · recall {_recall_state(daemon)}'
-    return daemon.state.replace('_', ' ').capitalize()
+            return 'service running · runtime down'
+        return f'online · recall {_recall_state(daemon)}'
+    return daemon.state.replace('_', ' ')
 
 
 def _incomplete(snapshot):

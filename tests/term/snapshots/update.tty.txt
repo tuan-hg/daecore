@@ -10,7 +10,7 @@
 │  New version installed and verified                                      <t>
 │
 │    Version  0.2.0 · local source refreshed
-│    Daecore  disabled · run `daecore enable` when ready
+│    Daecore  disabled · run daecore enable when ready
 └  ✓ Updated                                                               <t>
 
   D A E C ◉ R E

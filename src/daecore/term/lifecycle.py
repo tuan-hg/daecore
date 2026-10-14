@@ -35,6 +35,7 @@ from daecore.term.rendering import (
     _emit_text,
     _flush_terminal,
     _fmt_secs,
+    _marked,
     _row_width,
     _truncate,
     _visible_len,
@@ -442,7 +443,8 @@ class LifecycleRail:
             elapsed_text = style(elapsed, 'dim', stream=self._s)
             width = _row_width(self._s)
             if detail:
-                inline = body + ' ' + style(f'{glyph("—", self._s)} {detail}', 'dim', stream=self._s)
+                inline = (body + ' ' + style(f'{glyph("—", self._s)} ', 'dim', stream=self._s)
+                          + _marked(detail, ('dim',), self._s))
                 # Captured output keeps the verdict one complete line, as on a
                 # wide terminal; a terminal moves a long receipt above it.
                 if not self._tty or _visible_len(inline) + 2 + _visible_len(elapsed_text) <= width:
@@ -450,7 +452,7 @@ class LifecycleRail:
                 else:
                     connector = (style(glyph('│', self._s), 'dim', stream=self._s) if opened else ' ') + '  '
                     for chunk in _wrap_text(str(detail), max(8, width - _visible_len(connector))):
-                        self._s.write(connector + chunk + '\n')
+                        self._s.write(connector + _marked(chunk, (), self._s) + '\n')
             # Titles may be outcome-specific; wrap under the verdict, never drop words.
             self._s.write(_align_right(body, elapsed_text, self._s, width=width, hang='   ') + '\n')
             _flush_terminal(self._s)

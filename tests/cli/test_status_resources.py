@@ -58,17 +58,17 @@ def test_usage_window_and_lifetime_are_distinct_and_unattributed_calls_stay_unkn
 
 
 @pytest.mark.parametrize(('scope', 'runtime', 'daemon', 'expected'), [
-    ({}, {}, {}, 'Online'),
-    ({'user_disabled': True}, {}, {}, 'Disabled'),
-    ({'user_sentinel_state': 'unavailable'}, {}, {}, 'Scope unavailable'),
+    ({}, {}, {}, 'online'),
+    ({'user_disabled': True}, {}, {}, 'disabled'),
+    ({'user_sentinel_state': 'unavailable'}, {}, {}, 'scope unavailable'),
     ({}, {'repair_needed': True}, {}, 'runtime repair required'),
-    ({}, {}, {'locked': True}, 'Locked'),
-    ({}, {}, {'state': 'stopped'}, 'Stopped'),
+    ({}, {}, {'locked': True}, 'locked'),
+    ({}, {}, {'state': 'stopped'}, 'stopped'),
     ({}, {}, {'recall_ready': False}, 'recall warming'),
-    ({}, {'state': 'draining'}, {}, 'Draining'),
-    ({}, {'state': 'starting'}, {'state': 'stopped'}, 'Starting'),
+    ({}, {'state': 'draining'}, {}, 'draining'),
+    ({}, {'state': 'starting'}, {'state': 'stopped'}, 'starting'),
     ({}, {'state': 'orphan'}, {'state': 'stopped'}, 'runtime ownership unresolved'),
-    ({}, {'state': 'down'}, {}, 'Service running'),
+    ({}, {'state': 'down'}, {}, 'service running'),
 ])
 def test_compact_state_preserves_exceptional_states(scope, runtime, daemon, expected, capsys):
     snapshot = status_snapshot()

@@ -1281,9 +1281,12 @@ def _execute(request, directory, *, restart_service: bool = True):
                     raise
                 # Daecore refused to pause and nothing began: like a failure
                 # before maintenance, report it and leave no pending update.
+                reason = term.reason(exc)
+                if reason.startswith("Daecore "):
+                    reason = "it " + reason.removeprefix("Daecore ")
                 _write(directory / "result.json", {
                     "id": request["id"], "request_sha256": _sha(request), "status": "failed",
-                    "detail": f"Daecore could not be paused safely: {term.reason(exc)}",
+                    "detail": f"Daecore could not be paused safely: {reason}",
                     "repair": "daecore disable, then daecore update",
                     "daemon_restarted": False,
                 })
