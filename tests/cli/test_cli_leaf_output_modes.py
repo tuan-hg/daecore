@@ -5,7 +5,6 @@ import io
 import json
 import os
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -13,9 +12,7 @@ import pytest
 
 from daecore import term
 from daecore.cli.commands import drift as drift_commands
-from daecore.cli.commands import prune as prune_commands
 from daecore.cli.parser import build_parser
-from daecore.storage.janitor import PrunePlan
 
 
 class _Utf8Tty(io.StringIO):
@@ -44,21 +41,24 @@ def _render_flat(stream: io.StringIO) -> str:
 
 
 def _render_lifecycle(stream: io.StringIO) -> str:
-    action = SimpleNamespace(
-        bytes=128,
-        kind="backup",
-        path="C:/tmp/stale.backup",
-        reason="superseded",
-        size_known=True,
-    )
-    report = {"deleted": 1, "skipped": 0, "bytes_reclaimed": 128}
+    from daecore.cli.commands.models import cmd_models_prepare
+    from daecore.inference.model_preparation import PreparePlan
+
+    config = SimpleNamespace(embedder_model="org/embed", reranker_model="org/rerank")
     with (
-        mock.patch.object(prune_commands.sys, "stdout", stream),
-        mock.patch.object(prune_commands, "home", return_value=Path("C:/tmp/home")),
-        mock.patch.object(prune_commands, "plan_prune", return_value=PrunePlan([action])),
-        mock.patch.object(prune_commands, "execute_prune", return_value=report),
+        mock.patch.object(sys, "stdout", stream),
+        mock.patch("daecore.storage.index.model_policy.check_model_allowed"),
+        mock.patch(
+            "daecore.inference.model_preparation.preparation_plan",
+            return_value=PreparePlan(transfers=(), free_disk_bytes=1 << 40),
+        ),
+        mock.patch(
+            "daecore.inference.model_preparation.prepare_models",
+            return_value=SimpleNamespace(roles=(), cache=None),
+        ),
+        mock.patch("daecore.inference.model_progress.model_preparation_observer"),
     ):
-        assert prune_commands.cmd_prune(SimpleNamespace(apply=True)) == 0
+        assert cmd_models_prepare(SimpleNamespace(), config_override=config) == 0
     return stream.getvalue()
 
 
@@ -96,16 +96,16 @@ def test_lifecycle_real_handler_tty():
         rendered = _render_lifecycle(out)
     plain = term._ANSI_RE.sub("", rendered)
     assert "┌" in plain and "└" in plain
-    assert "Resolving prune plan" in plain and "Deleting superseded artifacts" in plain
+    assert "Resolving model bundles" in plain and "Verifying registered artifacts" in plain
     assert "Complete" in plain and "[0.0s]" not in plain
 
 
 def test_lifecycle_real_handler_captured():
     rendered = _render_lifecycle(_Captured())
-    assert "Clean up storage" in rendered
-    assert "resolved: Resolve prune plan" not in rendered
-    assert "apply: Delete superseded artifacts" not in rendered
-    assert "Complete — pruned 1 artifact" in rendered
+    assert "Checking the local models" in rendered
+    assert "resolved: Resolving model bundles" not in rendered
+    assert "preflight: Verifying registered artifacts" not in rendered
+    assert "Complete — models verified in" in rendered
     assert "\x1b[" not in rendered
 
 

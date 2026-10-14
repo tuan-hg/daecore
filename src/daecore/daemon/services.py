@@ -110,20 +110,13 @@ def start_scheduler(
         )
 
         def _prune_task():
-            from daecore.artifact_cleanup import artifact_cleanup_owners
+            from daecore.artifact_cleanup import reclaim_space
             from daecore.inference.model.cache import collect_model_cache
-            from daecore.memory.canonical.access_lock import store_access
             from daecore.paths import home
-            from daecore.storage.janitor import collect_disposable
             failures = []
             try:
                 index_path = getattr(config, 'index_path', None)
-                owner_home = home()
-                report = collect_disposable(
-                    owner_home, index_paths=(Path(index_path),) if index_path else (),
-                    backup_lease=store_access,
-                    owner_collections=artifact_cleanup_owners(owner_home, index_path=Path(index_path) if index_path else None),
-                )
+                report = reclaim_space(home(), index_path=Path(index_path) if index_path else None)
                 if report.get('errors'):
                     failures.append(RuntimeError('; '.join(report['errors'])))
                     _log.error('daecore housekeeping [artifact_prune]: %s', report['errors'])

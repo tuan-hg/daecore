@@ -27,15 +27,6 @@ def _wire_group_parents(sub):
 
 def _wire_store(store_sub):
     """Exact recovery commands, disclosed only by relevant findings."""
-    prune_p = store_sub.add_parser(
-        'prune',
-        help='Reclaim space from superseded backups and staging files (preview by default)',
-    )
-    prune_p.add_argument(
-        '--apply', action='store_true',
-        help='Delete the listed files; without it, only preview',
-    )
-    prune_p.set_defaults(store_func=lazy('commands.prune', 'cmd_prune'))
     relocate_p = store_sub.add_parser(
         'relocate',
         help='Move the active Daecore home to a local-only path',

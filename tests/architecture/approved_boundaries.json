@@ -237,11 +237,12 @@
         "admission",
         "backup",
         "daemon",
+        "memory",
         "storage",
         "transfer"
       ],
       "owner": "artifact collection assembly",
-      "reason": "The shared collector composes the existing admission, checkpoint, runtime, index and transfer owners for both manual and scheduled cleanup.",
+      "reason": "The shared collector composes the existing admission, checkpoint, runtime, index and transfer owners, under the store's access lease, for the daily cleanup and the disk-space refusal.",
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces."
     },
     "server": {

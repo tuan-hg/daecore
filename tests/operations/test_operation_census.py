@@ -187,6 +187,8 @@ def test_install_owns_the_refresh_publication_it_composes() -> None:
     assert descriptor.permits(Authority.CANONICAL_STORE, Effect.MUTATE)
     assert descriptor.permits(Authority.INDEX_GENERATION, Effect.REPLACE)
     assert descriptor.permits(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    # Its model step, short of disk space, runs the daily cleanup.
+    assert descriptor.permits(Authority.INDEX_GENERATION, Effect.DESTROY)
     assert descriptor.resource_claim.profile == "model-heavy"
 
 

@@ -1187,7 +1187,7 @@ def _exercise_forget(drive: runner.Runner) -> None:
 
 
 def _exercise_custody(drive: runner.Runner) -> bool:
-    """Checkpoint, restore, and prune through the installed console commands.
+    """Checkpoint and restore through the installed console commands.
 
     Restore is run against the sandbox's own home, and its result is read back
     rather than inferred from the exit status: a restore that returns zero and
@@ -1255,13 +1255,6 @@ def _exercise_custody(drive: runner.Runner) -> bool:
             why='the restore left a readable store without the memory it held',
         )
 
-    prune = drive.run('store', 'prune')
-    drive.step(
-        'prune_dry_run',
-        prune,
-        required=False,
-        proof='reclaimable artifacts are reported without deleting by default',
-    )
     if not made:
         return True
     # Written after the checkpoint was sealed, so it exists in the live home

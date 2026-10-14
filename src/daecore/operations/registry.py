@@ -46,7 +46,6 @@ REFRESH_OPERATION_TYPE = "daecore.cli.refresh"
 REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
 # Spellings may change; these identities are retained by journals and recovery.
 _CLI_OPERATION_BASES: Mapping[str, str] = {
-    "store prune": "daecore.cli.store.prune",
     "memory send": "daecore.cli.store.export",
     "memory receive": "daecore.cli.store.import",
     "memory backup": "daecore.cli.store.backup",
@@ -431,7 +430,9 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "sources": _SAFE_READ,
     # Not read-only despite their reporting/runtime framing: backup seals a
     # recovery artifact and appends its assurance receipt, while model
-    # preparation materializes bundle bytes.
+    # preparation materializes bundle bytes and, short of disk space, first
+    # runs the daily cleanup, which destroys superseded recovery artifacts
+    # and index generations.
     "memory backup": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -444,23 +445,14 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.RUNTIME, Effect.MUTATE),
+            (Authority.INDEX_GENERATION, Effect.DESTROY),
+            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
         ),
     },
     "search": _READ,
     # Live canonical-store writers.
     "remember": _STORE_WRITE,
     "memory revert": _STORE_WRITE,
-    # Store maintenance verbs that touch recovery artifacts. Pruning deletes
-    # superseded generations and crash orphans: recovery-artifact destruction
-    # is the command's entire purpose, alongside the store-side expiry sweep.
-    "store prune": {
-        "claims": _claims(
-            (Authority.CONFIGURATION, Effect.OBSERVE),
-            (Authority.CANONICAL_STORE, Effect.MUTATE),
-            (Authority.INDEX_GENERATION, Effect.DESTROY),
-            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
-        ),
-    },
     # Final erasure. Scheduling resolves the approved impact (a store read) and
     # writes encrypted request state; undo mutates only that authority.
     # Neither deletes anything — canonical deletion belongs exclusively to
@@ -542,14 +534,16 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # Host and configuration writers. Install composes first workspace intake
     # and refresh in the same admitted operation: it can import native memory,
     # publish the served index generation, and run refresh's best-effort
-    # superseded-artifact sweep after publication.
+    # superseded-artifact sweep after publication. Its model step, short of
+    # disk space, runs the daily cleanup, which destroys superseded index
+    # generations.
     "setup": {"": _HOST_WRITE, "accelerator": _UPDATE_REPLACE, "guide": _SAFE_READ,
               "bootstrap": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.MUTATE),
             (Authority.HOST_INTEGRATION, Effect.MUTATE),
             (Authority.CANONICAL_STORE, Effect.MUTATE),
-            (Authority.INDEX_GENERATION, Effect.REPLACE),
+            (Authority.INDEX_GENERATION, Effect.DESTROY),
             (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
         ),
         "resource": "model-heavy",
@@ -1059,6 +1053,11 @@ _UPDATE_WHILE_DISABLED_PERMITTED = _permits(
 _MODEL_PREPARE_WHILE_DISABLED_PERMITTED = _permits(
     (Authority.CONFIGURATION, Effect.OBSERVE),
     (Authority.RUNTIME, Effect.MUTATE),
+    # A disk-space refusal first runs the daily cleanup. It removes only
+    # superseded recovery artifacts and index generations, reads no user
+    # content and starts nothing, so the disabled posture holds.
+    (Authority.INDEX_GENERATION, Effect.DESTROY),
+    (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
 )
 
 

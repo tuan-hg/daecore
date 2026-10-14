@@ -32,7 +32,6 @@ def assurance_declarations() -> FeatureDeclarations:
         entrypoint_refs=(
             "cli:memory send",
             "cli:memory receive",
-            "cli:store prune",
             "cli:store relocate",
             "cli:memory restore",
         ),

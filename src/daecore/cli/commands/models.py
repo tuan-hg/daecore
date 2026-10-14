@@ -108,6 +108,25 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
             stream=sys.stdout,
         )
     if plan.disk_sufficient is False:
+        # A full disk can keep the daemon, and with it the daily cleanup, from
+        # starting at all, so that same cleanup runs here before any refusal.
+        from daecore.artifact_cleanup import reclaim_space
+        from daecore.paths import home
+
+        cleanup = reclaim_space(home(), index_path=config.index_path)
+        term.step(
+            'info',
+            'Cleanup',
+            detail=(
+                f"removed {format_bytes(cleanup['bytes_reclaimed'])} of unused Daecore files"
+                if cleanup['bytes_reclaimed'] else 'no unused Daecore files to remove'
+            ),
+            stream=sys.stdout,
+        )
+        if cleanup['errors']:
+            term.step('warn', 'Cleanup incomplete', detail=cleanup['errors'][0], stream=sys.stderr)
+        plan = preparation_plan(config)
+    if plan.disk_sufficient is False:
         term.step(
             'fail',
             'Not enough disk space for model preparation',
@@ -118,12 +137,9 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
             ),
             stream=sys.stderr,
         )
-        # Automatic cleanup runs in the daemon, which a full disk may be
-        # preventing from starting at all. Name the exact recovery command so
-        # the operator is not left to discover it.
         term.fix_hint(
-            'daecore store prune  (preview reclaimable recovery artifacts; '
-            'add --apply to delete them)',
+            f'free {format_bytes(plan.known_required_disk_bytes - plan.free_disk_bytes)} '
+            'on the model volume, then run the command again',
             stream=sys.stderr,
         )
         return exit_codes.FAILED

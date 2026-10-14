@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: `daecore store prune` (2026-10-14).** When model preparation
+  finds too little disk space, in `daecore models prepare` or during
+  setup, it now runs the cleanup the daemon runs every day, recorded in
+  `~/.daecore/prune_audit.jsonl`, and checks again. If space is still
+  short, it says how much to free. The separate cleanup command is gone.
+
 - **Fixed: a failed update keeps its traceback (2026-10-14).** When the
   update stops on an error, its full traceback is now added to
   `~/.daecore/cli-crash.log`, as a command crash already was, while the

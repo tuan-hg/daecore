@@ -172,10 +172,7 @@ def test_preview_refuses_an_identical_replacement_file(tmp_path):
     assert target.read_text() == 'exact bytes'
 
 
-def test_malformed_work_is_an_incomplete_preview_and_never_a_clean_home(tmp_path, capsys, monkeypatch):
-    from types import SimpleNamespace
-
-    from daecore.cli.commands import prune as prune_commands
+def test_malformed_work_is_an_incomplete_plan_and_never_a_clean_home(tmp_path):
     from daecore.work import WorkArea
 
     with WorkArea(tmp_path).allocate('snapshot', state='retained', reason='keep recovery bytes') as group:
@@ -184,11 +181,6 @@ def test_malformed_work_is_an_incomplete_preview_and_never_a_clean_home(tmp_path
     plan = janitor.plan_prune(tmp_path)
     assert plan == []
     assert any(outcome.status == 'failed' for outcome in plan.outcomes)
-    monkeypatch.setattr(prune_commands, 'home', lambda: tmp_path)
-    assert prune_commands.cmd_prune(SimpleNamespace(apply=False)) != 0
-    output = capsys.readouterr()
-    assert 'nothing to prune' not in output.out
-    assert 'inspection pending' in output.err
     assert group.payload.read_bytes() == b'keep'
 
 # ---------------------------------------------------------------------------

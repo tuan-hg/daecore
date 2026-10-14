@@ -16,6 +16,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from daecore import exit_codes
 from daecore.inference.model.cache import CacheCollectionReport
 from tests.term.shape import closing_verdicts
@@ -23,6 +25,7 @@ from tests.term.shape import closing_verdicts
 _CONFIG = SimpleNamespace(
     embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
     reranker_model='daecore/ettin-150m-memory-reranker-ft-v1',
+    index_path=Path('index.db'),
 )
 
 
@@ -54,6 +57,10 @@ def _prepare_patches(stack, plan=None):
     stack.enter_context(patch(
         'daecore.inference.model.cache.collect_model_cache',
         return_value=CacheCollectionReport(),
+    ))
+    stack.enter_context(patch(
+        'daecore.artifact_cleanup.reclaim_space',
+        return_value={'bytes_reclaimed': 0, 'errors': ()},
     ))
     return embedder, reranker, classifier
 
@@ -236,14 +243,72 @@ def test_prepare_refuses_before_transfer_when_disk_is_short(capsys):
     )
     with ExitStack() as stack:
         embedder, reranker, classifier = _prepare_patches(stack, plan=plan)
+        cleanup = stack.enter_context(patch(
+            'daecore.artifact_cleanup.reclaim_space',
+            return_value={'bytes_reclaimed': 0, 'errors': ('runtime/old: in use',)},
+        ))
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
+    # The daily cleanup runs first; the refusal then says how much to free.
+    cleanup.assert_called_once()
+    assert cleanup.call_args.kwargs == {'index_path': _CONFIG.index_path}
+    assert 'no unused Daecore files to remove' in captured.out
+    assert 'Cleanup incomplete' in captured.err and 'runtime/old: in use' in captured.err
     assert 'Not enough disk space' in captured.err
     assert 'nothing was downloaded' in captured.err
+    assert 'free 290 MiB on the model volume, then run the command again' in captured.err
     embedder.assert_not_called()
     reranker.assert_not_called()
     classifier.assert_not_called()
+
+
+def test_prepare_proceeds_when_the_daily_cleanup_frees_enough_space(capsys):
+    from daecore.cli.commands.models import cmd_models_prepare
+    transfers = [('embedder', 'org/embed', ('model.onnx',), 150 << 20, 150 << 20)]
+    with ExitStack() as stack:
+        embedder, _reranker, _classifier = _prepare_patches(stack)
+        stack.enter_context(patch(
+            'daecore.inference.model_preparation.preparation_plan',
+            side_effect=[_plan(transfers, free=10 << 20), _plan(transfers, free=1 << 40)],
+        ))
+        stack.enter_context(patch(
+            'daecore.artifact_cleanup.reclaim_space',
+            return_value={'bytes_reclaimed': 300 << 20, 'errors': ()},
+        ))
+        rc = cmd_models_prepare(argparse.Namespace())
+    captured = capsys.readouterr()
+    assert rc == exit_codes.OK
+    assert 'removed 300 MiB of unused Daecore files' in captured.out
+    assert 'Not enough disk space' not in captured.err
+    embedder.assert_called_once()
+
+
+@pytest.mark.parametrize('operation', ['daecore.cli.models.prepare', 'daecore.cli.install'])
+def test_the_disk_space_cleanup_runs_the_daily_owners_under_each_caller(tmp_path, operation):
+    """`models prepare` and setup's model step hold the authority the
+    daily cleanup needs, and it reaches the configured index."""
+    from daecore.artifact_cleanup import reclaim_space
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    index = tmp_path / 'indexes' / 'corpus.db'
+    index.parent.mkdir()
+    rejected = index.with_name('corpus.db.gen-0001.quarantined-1700000000000000000')
+    rejected.write_bytes(b'rejected generation')
+    orphan = tmp_path / 'work' / ('snapshot-' + 'a' * 32)
+    orphan.mkdir(parents=True)
+    diagnostics = tmp_path / 'update-errors'
+    diagnostics.mkdir()
+    logs = [diagnostics / f'failure-{number:020d}.log' for number in range(7)]
+    for number, log in enumerate(logs):
+        log.write_text(f'failure {number}')
+    with operation_scope(operation, initiator=Initiator.CLI):
+        report = reclaim_space(tmp_path, index_path=index)
+    assert report['errors'] == ()
+    assert not rejected.exists() and not orphan.exists()
+    assert set(diagnostics.glob('*.log')) == set(logs[-5:])
+    assert (tmp_path / 'prune_audit.jsonl').stat().st_size > 0
 
 
 def test_prepare_reports_unknown_sizes_honestly_and_proceeds(capsys):

@@ -83,12 +83,10 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
 }
 
 _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    # Cleanup and whole-home movement are recovery operations, not routine
-    # storage management. The daily janitor and post-refresh sweep own normal
-    # cleanup, and nothing but a filesystem-safety refusal should move a home.
-    # Both stay invocable by exact name; the failure that establishes the need
+    # Whole-home movement is a recovery operation, not routine storage
+    # management: nothing but a filesystem-safety refusal should move a home.
+    # It stays invocable by exact name; the refusal that establishes the need
     # prints the complete runnable command.
-    'prune': VisibilityClass.INTERNAL,
     'relocate': VisibilityClass.INTERNAL,
 }
 
@@ -186,13 +184,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         'complete runnable command.',
         owner='server/readiness.py',
         evidence='daecore models prepare',
-    ),
-    'store prune': RecoveryDisclosure(
-        DiscoveryKind.FINDING,
-        'A disk-space refusal that blocks progress prints the exact command '
-        'for reclaiming superseded recovery artifacts.',
-        owner='cli/commands/models.py',
-        evidence='daecore store prune',
     ),
     'store relocate': RecoveryDisclosure(
         DiscoveryKind.FINDING,

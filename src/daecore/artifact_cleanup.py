@@ -1,11 +1,11 @@
-"""Installation artifact owners shared by scheduled and manual cleanup."""
+"""Installation artifact owners, and the one cleanup pass that runs them."""
 from __future__ import annotations
 
 from pathlib import Path
 
 
 def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
-    """Wire the same bounded owners into manual and daemon-service cleanup.
+    """Wire the bounded owners that every cleanup pass runs.
 
     This composition owns registration; each domain owns its deletion
     rules, and the janitor owns execution and durable audit delivery.
@@ -35,4 +35,20 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
         (home / 'admission' / 'prototype_cache', lambda: (
             PrototypeCache(owner_home=home).collect()
         )),
+    )
+
+
+def reclaim_space(home: Path, *, index_path: Path | None = None) -> dict:
+    """Run every cleanup owner once and return the janitor's report.
+
+    The daemon's daily cleanup and a disk-space refusal share this pass, so
+    both delete the same artifacts and append to the same ``prune_audit.jsonl``.
+    """
+    from daecore.memory.canonical.access_lock import store_access
+    from daecore.storage.janitor import collect_disposable
+
+    return collect_disposable(
+        home, index_paths=(index_path,) if index_path else (),
+        backup_lease=store_access,
+        owner_collections=artifact_cleanup_owners(home, index_path=index_path),
     )
