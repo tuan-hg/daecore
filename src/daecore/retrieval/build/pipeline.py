@@ -307,7 +307,7 @@ def _project_memories(
         clear_projected_memory_rows(conn)
         term.step(
             "warn",
-            "memory projection skipped",
+            "Memory projection skipped",
             detail=(
                 f"{exc}; memory recall uses lexical fallback until the next refresh"
             ),
@@ -408,7 +408,7 @@ def run_candidate_pipeline(
                 connections.callback(serving.close)
                 if reuse_inference_artifacts and serving.payloads is None:
                     reuse_inference_artifacts = False
-                    term.step('warn', 'Stored retrieval payloads cannot be reused; rebuilding from sources and canonical memory.', stream=sys.stderr)
+                    term.step('warn', 'Stored retrieval payloads cannot be reused; rebuilding from sources and canonical memory', stream=sys.stderr)
         previous_counts = discovery._read_source_counts(serving) if serving is not None else {}
         started_epoch = int(time.time())
         started_micro = time.time()
@@ -536,7 +536,7 @@ def run_candidate_pipeline(
                 )
                 for prepared in workspaces
             )
-            candidate_activity.stop(detail=f"{source_total:,} source files planned")
+            candidate_activity.stop(detail=f"{term.count(source_total, 'source file')} planned")
             candidate_activity_open = False
             source_progress = Progress(
                 "Preparing source files",
@@ -791,10 +791,11 @@ def run_candidate_pipeline(
             )
             term.step(
                 "ok",
-                "sources detected",
+                "Sources detected",
                 detail=(
-                    f"{source_total:,} file(s) across {len(workspaces)} "
-                    f"workspace(s); {staged_rows:,} chunk row(s) staged"
+                    f"{term.count(source_total, 'file')} across "
+                    f"{term.count(len(workspaces), 'workspace')}; "
+                    f"{term.count(staged_rows, 'chunk')} staged"
                     + (
                         f"; {flagged_total} admission-flagged for review"
                         if flagged_total
@@ -883,11 +884,11 @@ def run_candidate_pipeline(
         )
         reuse_activity.stop(
             detail=(
-                f"{sum(workspace_counts.values())} corpus chunks · "
-                f"{metrics.vectors_reused_candidate + metrics.vectors_reused_serving} "
-                f"vectors reused · {facet_prepare.reused} facet stamps reused · "
-                f"{facet_prepare.model_sections} sections to classify · "
-                f"{missing} to embed"
+                f"{term.count(sum(workspace_counts.values()), 'corpus chunk')} · "
+                f"{term.count(metrics.vectors_reused_candidate + metrics.vectors_reused_serving, 'vector')} reused · "
+                f"{term.count(facet_prepare.reused, 'facet stamp')} reused · "
+                f"{term.count(facet_prepare.model_sections, 'section')} to classify · "
+                f"{missing:,} to embed"
             )
         )
         reuse_activity_open = False

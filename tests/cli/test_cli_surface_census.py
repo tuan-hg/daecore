@@ -194,7 +194,7 @@ def test_hidden_commands_keep_descriptions_after_help_filtering(monkeypatch):
         action for action in parser._actions
         if isinstance(action, argparse._SubParsersAction)
     ).choices['serve']
-    assert 'long-lived HTTP daemon' in serve.description
+    assert 'long-lived local HTTP service' in serve.description
 
 
 def test_subcommand_choices_do_not_make_a_route_json_capable():

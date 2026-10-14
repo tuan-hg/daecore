@@ -50,7 +50,7 @@ def test_lifecycle_toggle_noop_is_one_flat_timed_verdict(
     rendered = capsys.readouterr().out
     assert code == exit_codes.OK
     assert "  Disable Daecore\n" not in rendered
-    assert f"already {verb}d" in rendered
+    assert f"Already {verb}d" in rendered
     assert "0.0s" in rendered
 
 
@@ -95,4 +95,4 @@ def test_lifecycle_toggle_noop_daemon_repair_is_still_flat(
     rendered = capsys.readouterr().out
     assert code == exit_codes.OK
     assert "  Disable Daecore\n" not in rendered
-    assert f"already {verb}d" in rendered
+    assert f"Already {verb}d" in rendered

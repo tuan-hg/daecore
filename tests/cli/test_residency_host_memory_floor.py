@@ -112,7 +112,7 @@ class TestRefusalRendering:
             subject='refresh',
         )
         assert refusal is not None
-        assert 'MB more must be free' in refusal.detail
+        assert 'more must be free' in refusal.detail
         assert refusal.fix.startswith('free host memory')
 
     def test_the_floor_names_the_precondition_not_the_command(self):
@@ -121,7 +121,7 @@ class TestRefusalRendering:
             subject="refresh",
         )
         assert refusal.title == "refresh cannot run on this host right now"
-        assert "296 MB more must be free" in refusal.detail
+        assert "296 MiB more must be free" in refusal.detail
         assert "maintenance" not in refusal.detail
         # Still names the command, but only behind the thing that has to change.
         assert refusal.fix.startswith("free host memory")
@@ -153,7 +153,7 @@ class TestRefreshSurfaces:
 
         err = capsys.readouterr().err
         assert rc == exit_codes.FAILED
-        assert "refresh requires exclusive maintenance" in err
+        assert "Refresh requires exclusive maintenance" in err
         assert "fix: daecore refresh" in err
 
     @pytest.mark.parametrize(

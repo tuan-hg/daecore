@@ -326,7 +326,7 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
     )
 
     assert rc == exit_codes.DRIFT
-    assert "publication did not complete" in capsys.readouterr().err
+    assert "Publication did not complete" in capsys.readouterr().err
 
 
 def test_offline_branch_renders_memory_projection_failure_consistently(
@@ -354,8 +354,8 @@ def test_offline_branch_renders_memory_projection_failure_consistently(
 
     assert rc == exit_codes.DRIFT
     err = capsys.readouterr().err
-    assert "memory projection incomplete" in err
-    assert "MemoryStoreUnavailable" in err
+    assert "Memory left out of the new index" in err
+    assert "MemoryStoreUnavailable" not in err
     assert "fix: daecore refresh --all" in err
 
 

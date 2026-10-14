@@ -276,7 +276,7 @@ def test_source_staging_io_failure_is_a_typed_refusal(homes, monkeypatch) -> Non
 
     assert outcome.ok is False
     assert outcome.refusal_code == 'source_not_ready'
-    assert 'OSError' in outcome.detail
+    assert '(system error)' in outcome.detail
     assert outcome.recovery_command == 'daecore doctor --verbose'
     assert (not homes.source_staging_paths())
 

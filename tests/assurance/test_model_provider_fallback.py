@@ -44,8 +44,8 @@ def test_unsupported_registered_reranker_is_typed_degradation() -> None:
     assert standard.reason_code == deep.reason_code == "reranker_provider_unavailable"
     assert deep.counts["probed_models"] == 2
     assert message_for_reason(standard.reason_code) == (
-        "The registered reranker cannot run with the installed ONNX provider; "
-        "search is using fusion-only ranking."
+        "The reranker cannot run with the installed ONNX provider; "
+        "search ranks results without it."
     )
     # The per-provider applicability matrix behind this verdict is pinned in
     # tests/inference/test_model_status.py (the status authority's own suite).

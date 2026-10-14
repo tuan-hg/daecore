@@ -520,7 +520,7 @@ def test_recovery_receipt_survives_uninstall_lifecycle(
 
     rendered = capsys.readouterr().out
     assert rc == 1
-    assert 'prior uninstall recovery applied' in rendered
+    assert 'Prior uninstall recovery applied' in rendered
     assert 'interrupted uninstall staging was rolled back' in rendered
     assert sum(v.startswith('Failed —') for v in closing_verdicts(rendered)) == 1
 
@@ -762,7 +762,7 @@ def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypa
     monkeypatch.setattr(uninstall, 'home', lambda: home)
     assert _prepare_bundle_adoption(home, monkeypatch) is not None
     out = capsys.readouterr().out
-    assert 'retained memory store found' in out
+    assert 'Retained memory store found' in out
     assert '7 records' in out
     assert 'saved 2026-07-09' in out
     assert uninstall.read_orphaned_manifest(home) is not None
@@ -785,7 +785,7 @@ def test_adopt_null_count_omits_number(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(uninstall, 'home', lambda: home)
     _prepare_bundle_adoption(home, monkeypatch)
     out = capsys.readouterr().out
-    assert 'retained memory store found' in out
+    assert 'Retained memory store found' in out
     assert 'prior memory' in out  # no fabricated count when unavailable
 
 
@@ -1160,7 +1160,7 @@ def test_cmd_uninstall_purge_corrupt_home_identity_refuses_before_mutation(
 
     out = capsys.readouterr().out
     assert rc == 1
-    assert 'key custody' in out
+    assert 'Key custody' in out
     assert 'nothing was removed' in out
     assert home.exists()
     assert (home / 'projects' / 'default' / 'store.enc').exists()
@@ -1264,9 +1264,9 @@ def test_false_stop_is_safe_only_when_the_singleton_lock_is_proven_absent(
         on_notice=notices.append,
     )
 
-    stopped = next(notice for notice in notices if notice.label == 'stop daemon')
+    stopped = next(notice for notice in notices if notice.label == 'Stop Daecore')
     assert stopped.level == 'skip'
-    assert stopped.detail == 'daemon singleton proven absent'
+    assert stopped.detail == 'Daecore was not running'
 
 
 def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
@@ -1286,7 +1286,7 @@ def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     # Install announces it but retains recovery evidence until live readiness.
     assert _prepare_bundle_adoption(home, monkeypatch) is not None
     out = capsys.readouterr().out
-    assert 'retained memory store found' in out
+    assert 'Retained memory store found' in out
     assert uninstall.read_orphaned_manifest(home) is not None
     assert (home / 'projects' / 'default' / 'store.enc').exists()
 

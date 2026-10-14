@@ -106,7 +106,9 @@ def test_erasure_warning_matches_direct_and_expanded_revisions(cli, capsys, sele
     assert cmd_forget(_args(dry_run=True, all=selection == 'all',
                            target={'all': None, 'older': older.id, 'newer': newer.id}[selection])) == exit_codes.OK
     output = capsys.readouterr().out
-    assert f'{direct} direct matches · {historical} additional older revisions' in output
+    matches = f"{direct} direct match{'' if direct == 1 else 'es'}"
+    older = f"{historical} additional older revision{'' if historical == 1 else 's'}"
+    assert f'{matches} · {older}' in output
     assert 'newer replacements are erased only if directly selected' in output
     assert 'newer replacements are excluded' not in output
 

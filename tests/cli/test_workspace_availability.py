@@ -65,7 +65,7 @@ def test_enable_clears_registry_flag_and_mirror(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "workspace enabled" in out
     # The catch-up contract is stated on the receipt.
-    assert "rescans this workspace" in out
+    assert "catches up this workspace" in out
     assert "daecore refresh" in out
 
 
@@ -144,7 +144,7 @@ def test_mirror_write_failure_exits_drift_with_the_registry_flip_standing(
     err = capsys.readouterr().err
     assert "could not update the workspace sentinel mirror" in err
     assert "stale mirror" in err
-    assert (str(fault) or type(fault).__name__) in err
+    assert (str(fault) or 'no further detail was reported') in err
     assert command(_args(entry.display_name)) == exit_codes.OK
     assert mirror.exists() is disable
 

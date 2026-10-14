@@ -33,8 +33,8 @@ def test_prune_empty_and_preview_states_do_not_delete(monkeypatch, tmp_path, cap
     )
     assert prune_commands.cmd_prune(SimpleNamespace(apply=False)) == exit_codes.OK
     output = capsys.readouterr().out
-    assert "nothing to prune" in output
-    assert "  Storage cleanup\n" not in output
+    assert "Nothing to prune" in output
+    assert "  Clean up storage\n" not in output
     assert "0.0s" in output
 
     action = _prune_action(tmp_path)
@@ -42,7 +42,7 @@ def test_prune_empty_and_preview_states_do_not_delete(monkeypatch, tmp_path, cap
     assert prune_commands.cmd_prune(SimpleNamespace(apply=False)) == exit_codes.OK
     output = capsys.readouterr().out
     assert "re-run with --apply" in output
-    assert "  Storage cleanup\n" not in output
+    assert "  Clean up storage\n" not in output
     assert not action.path.exists()
 
 
@@ -65,7 +65,7 @@ def test_prune_apply_executes_the_planned_artifacts(monkeypatch, tmp_path, capsy
     assert prune_commands.cmd_prune(SimpleNamespace(apply=True)) == exit_codes.OK
     output = capsys.readouterr().out
     assert "pruned 1" in output
-    assert output.count("Storage cleanup") == 1
+    assert output.count("Clean up storage") == 1
     assert sum(v.startswith("Complete —") for v in closing_verdicts(output)) == 1
 
 

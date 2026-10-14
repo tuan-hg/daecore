@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from daecore import term
 from daecore.transfer.citations import CitationConversion, OwnedCopy
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
@@ -96,7 +97,7 @@ class SenderStaging:
             try:
                 self.close()
             except Exception as cleanup_failure:  # noqa: BLE001 - the original failure is raised with this one noted
-                exc.add_note(f'staging setup cleanup failed ({type(cleanup_failure).__name__})')
+                exc.add_note(f'staging setup cleanup failed ({term.error_kind(cleanup_failure)})')
             raise
 
     def close(self) -> None:
@@ -242,7 +243,7 @@ def _staging_refusal(exc: BaseException) -> TransferRefusal | None:
         return TransferRefusal(
             'source_not_ready',
             f'the encrypted source snapshot could not be read or staged '
-            f'({type(exc).__name__})',
+            f'({term.error_kind(exc)})',
             repair=REPAIR_DOCTOR,
         )
     return None
@@ -380,8 +381,8 @@ def _refuse_scheduled_erasure(config: Any) -> None:
     if unresolved:
         raise TransferRefusal(
             'source_erasure_pending',
-            f'{len(unresolved)} scheduled erasure request(s) have not run on this '
-            'source; wait for them or undo them, then export again',
+            f'{term.count(len(unresolved), "scheduled erasure request")} not yet run on '
+            'this source; wait for them or undo them, then export again',
             repair=REPAIR_FORGET_STATUS,
         )
 
@@ -553,7 +554,7 @@ def capture_source_snapshot(
         try:
             staging.close()
         except Exception as cleanup_failure:  # noqa: BLE001 - the original failure is raised with this one noted
-            exc.add_note(f'source snapshot connection cleanup failed ({type(cleanup_failure).__name__})')
+            exc.add_note(f'source snapshot connection cleanup failed ({term.error_kind(cleanup_failure)})')
         if isinstance(exc, RecursionError):
             raise TransferRefusal(
                 'source_state_inconsistent',
@@ -582,7 +583,7 @@ def _require_source_staging_space(config: Any, parent: Path) -> None:
     except OSError as exc:
         raise TransferRefusal(
             'source_not_ready',
-            f'the source staging space cannot be measured ({type(exc).__name__})',
+            f'the source staging space cannot be measured ({term.error_kind(exc)})',
             repair=REPAIR_DOCTOR,
         ) from exc
     # Staging holds the serialized members and then the packed chunks beside
@@ -592,7 +593,8 @@ def _require_source_staging_space(config: Any, parent: Path) -> None:
     if free < needed:
         raise TransferRefusal(
             'insufficient_space',
-            f'the source needs {needed} free byte(s) for encrypted staging and has {free}',
+            f'the source needs {term.format_bytes(needed)} free for encrypted staging and has '
+            f'{term.format_bytes(free)}',
         )
 
 

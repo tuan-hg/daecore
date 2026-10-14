@@ -788,14 +788,14 @@ def recover_untrusted_daemon(host: str, port: int) -> bool:
         return False
 
     stderr_note(
-        f"daecore:replacing daemon at {host}:{port} because it "
+        f"daecore: replacing Daecore at {host}:{port} because it "
         "does not match the current launcher environment.",
         bounded=True,
     )
     candidate_version = serving_version()
     if candidate_version is None:
         stderr_note(
-            "daecore:replacement refused because the active runtime "
+            "daecore: replacement refused because the active runtime "
             "version could not be verified; run `daecore update`.",
             bounded=True,
         )
@@ -805,15 +805,15 @@ def recover_untrusted_daemon(host: str, port: int) -> bool:
     )
     if drain == "unproven":
         stderr_note(
-            "daecore:daemon identity could not be authenticated; no process "
+            "daecore: Daecore identity could not be authenticated; no process "
             "was terminated. Inspect `daecore status` before retrying.",
             bounded=True,
         )
         return False
     if drain == "refused":
         stderr_note(
-            "daecore:the running daemon is newer than the active "
-            "runtime; run `daecore update` to converge them.",
+            "daecore: the running Daecore is newer than the active "
+            "runtime; run `daecore update` to bring the runtime up to date.",
             bounded=True,
         )
         return False
@@ -1189,8 +1189,8 @@ def wait_for_peer_daemon(
         stderr_note(pending, bounded=True)
         return False
     stderr_note(
-        f'daecore: peer daemon startup failed or timed out — '
-        f'no verified daemon became ready at {host}:{port} within {timeout:g}s; '
+        f'daecore: another Daecore start failed or timed out — '
+        f'Daecore did not become ready at {host}:{port} within {timeout:g}s; '
         f'check {startup.boot_log_path(home())}', bounded=True,
     )
     return False
@@ -1265,7 +1265,7 @@ def spawn_and_wait(
                     stderr_note(budget_exceeded_message(host, port), bounded=True)
                     return False
                 if not recover_untrusted_daemon(host, port):
-                    stderr_note(f'daecore: daemon at {host}:{port} could not be replaced safely.', bounded=True)
+                    stderr_note(f'daecore: Daecore at {host}:{port} could not be replaced safely.', bounded=True)
                     return False
                 if budget_sec is None:
                     # Graceful drain can consume the whole default startup
@@ -1302,7 +1302,7 @@ def spawn_and_wait(
                         else spawn_detached(host, port)
                     )
                 except identity.DaemonRuntimeError as exc:
-                    stderr_note(f'daecore: Daemon start refused — {exc}', bounded=True)
+                    stderr_note(f'daecore: Daecore start refused — {exc}', bounded=True)
                     return False
                 if _is_spawn_process_monitor(spawn_refusal):
                     spawned_process = spawn_refusal
@@ -1336,7 +1336,7 @@ def spawn_and_wait(
                 return True
             if startup.spawn_wait_disposition(spawned_process) != 'wait':
                 stderr_note(
-                    'daecore: daemon refused or exited during startup; check '
+                    'daecore: Daecore refused or exited during startup; check '
                     f'{startup.boot_log_path(home())} for the startup result.',
                     bounded=True,
                 )

@@ -161,7 +161,7 @@ def test_exclusive_maintenance_refuses_a_running_daemon_and_releases_lease(
     daemon_lock = Path(os.environ['DAECORE_HOME']) / 'daemon.lock'
 
     with acquire_exclusive(daemon_lock):
-        with pytest.raises(MaintenanceBusyError, match='daemon is running'):
+        with pytest.raises(MaintenanceBusyError, match='Daecore is running'):
             with acquire_exclusive_maintenance(operation='memory restore'):
                 raise AssertionError('maintenance entered while daemon owned the store')
 

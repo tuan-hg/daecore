@@ -177,7 +177,7 @@ def test_restart_adopts_verified_startup_or_reports_peer_failure(
             assert handler(Namespace()) == (0 if action == 'ready' else 1)
         assert len(waits) == 1
         if action != 'ready':
-            assert 'peer daemon startup' in capsys.readouterr().err.lower()
+            assert 'another daecore start failed' in capsys.readouterr().err.lower()
 
 
 def test_unverified_startup_owner_refuses_without_waiting(tmp_path, monkeypatch):

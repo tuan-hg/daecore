@@ -172,7 +172,7 @@ def test_update_help_describes_automatic_normal_data_convergence(columns) -> Non
 
     assert result.returncode == 0
     help_text = ' '.join(result.stdout.split())
-    assert 'complete any required index rebuild or memory restamp' in help_text
-    assert 'never chooses the clean-room --cold path' in help_text
+    assert 'finishes any index rebuild or memory reclassification it needs' in help_text
+    assert 'never starts a from-scratch rebuild on its own' in help_text
     assert 'exits 3' not in result.stdout
     assert '--verbose' not in result.stdout

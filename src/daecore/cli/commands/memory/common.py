@@ -14,7 +14,7 @@ def _memory_store():
 
 
 def _render_store_busy(exc: BaseException, retry_command: str) -> int:
-    term.step('fail', 'memory store busy', detail=str(exc), stream=sys.stderr)
+    term.step('fail', 'Memory store busy', detail=str(exc), stream=sys.stderr)
     term.fix_hint(retry_command, stream=sys.stderr)
     return exit_codes.FAILED
 
@@ -22,7 +22,7 @@ def _render_store_busy(exc: BaseException, retry_command: str) -> int:
 def _render_store_io_failure(exc: BaseException, retry_command: str) -> int:
     term.step(
         'fail',
-        'memory store I/O failed',
+        'Memory store I/O failed',
         detail=f'{exc}; write outcome may be partial',
         stream=sys.stderr,
     )

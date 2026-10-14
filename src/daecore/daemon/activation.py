@@ -82,8 +82,8 @@ def request_daemon_stop() -> bool:
             # No verb of this runtime terminates a process it cannot tie to
             # the pidfile, so the remedy is the runtime that started it.
             raise RuntimeError(
-                f"{host}:{port} is live but daemon ownership cannot be proven "
-                "from the installation pidfile; stop that daemon with the "
+                f"{host}:{port} is live but Daecore ownership cannot be proven "
+                "from the installation pidfile; stop that process with the "
                 "runtime that started it, then try again"
             )
         return False
@@ -95,23 +95,23 @@ def request_daemon_stop() -> bool:
         port = int(raw_port)
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(
-            "daemon pidfile does not carry a valid endpoint; run "
+            "the Daecore pidfile does not carry a valid endpoint; run "
             "`daecore restart` and try again"
         ) from exc
     if not host or not (0 < port <= 65535):
         raise RuntimeError(
-            "daemon pidfile does not carry a valid endpoint; run "
+            "the Daecore pidfile does not carry a valid endpoint; run "
             "`daecore restart` and try again"
         )
     if not identity.tcp_alive(host, port):
         if control.process_alive(record.pid):
             raise RuntimeError(
-                f"daemon pid {record.pid} is still alive without its listener; "
+                f"Daecore pid {record.pid} is still alive without its listener; "
                 "stop it and try again"
             )
         if not remove_pidfile(pidfile, expected_pid=record.pid):
             raise RuntimeError(
-                "stale daemon pidfile changed ownership during cleanup; "
+                "a stale Daecore pidfile changed ownership during cleanup; "
                 "run `daecore restart` and try again"
             )
         return False
@@ -127,28 +127,28 @@ def request_daemon_stop() -> bool:
             raise ValueError("pid mismatch")
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(
-            "daemon health and pidfile identify different processes; no "
+            "Daecore health and its pidfile identify different processes; no "
             "process was stopped"
         ) from exc
     drain = control.request_replacement(host, port, expected_pid=record.pid)
     if drain == "unproven":
         raise RuntimeError(
-            "daemon identity could not be authenticated; no process was "
+            "Daecore identity could not be authenticated; no process was "
             "stopped"
         )
     if drain == "refused":
         raise RuntimeError(
-            "the running daemon refused replacement; no process was stopped"
+            "the running Daecore refused replacement; no process was stopped"
         )
     if not control.terminate(record.pid):
-        raise RuntimeError(f"daemon pid {record.pid} did not terminate")
+        raise RuntimeError(f"Daecore pid {record.pid} did not exit")
     if not control.wait_for_endpoint_down(host, port):
-        raise RuntimeError(f"{host}:{port} remained live after daemon shutdown")
+        raise RuntimeError(f"{host}:{port} remained live after Daecore shut down")
     # A forced process exit cannot run the daemon's own finally block. Remove
     # only the record still owned by that stopped PID; a concurrent successor
     # must never lose its publication.
     if not remove_pidfile(pidfile, expected_pid=record.pid):
-        raise RuntimeError("daemon pidfile changed ownership during shutdown")
+        raise RuntimeError("the Daecore pidfile changed ownership during shutdown")
     return True
 
 
@@ -346,9 +346,11 @@ def run_update_transition(
         outcome = update_transaction.dispatch(update_lock=lock, journal_id=journal_id)
         return replace(outcome, reused_existing=staged.reused_existing)
     except Exception as exc:  # noqa: BLE001 - every failure becomes the update's reported outcome
+        from daecore.term import reason
+
         return switching.ActivationOutcome(
             'restoration-failed' if update_transaction.active_path().exists() else 'failed',
-            f'{type(exc).__name__}: {exc}',
+            reason(exc),
         )
     finally:
         if owns_lock:

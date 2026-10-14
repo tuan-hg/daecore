@@ -102,10 +102,10 @@ def test_lifecycle_real_handler_tty():
 
 def test_lifecycle_real_handler_captured():
     rendered = _render_lifecycle(_Captured())
-    assert "Storage cleanup" in rendered
+    assert "Clean up storage" in rendered
     assert "resolved: Resolve prune plan" not in rendered
     assert "apply: Delete superseded artifacts" not in rendered
-    assert "Complete — pruned 1 artifact(s)" in rendered
+    assert "Complete — pruned 1 artifact" in rendered
     assert "\x1b[" not in rendered
 
 

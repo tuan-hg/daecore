@@ -593,13 +593,21 @@ def _fmt_eta_coarse(seconds: float) -> str:
     return f'~{hours}h {minutes}m'
 
 
-def format_transfer_bytes(count: int | None) -> str:
-    if not count:
-        return '0 MiB'
-    mib = count / (1 << 20)
-    if mib >= 1024:
-        return f'{mib / 1024:.1f} GiB'
-    return f'{mib:.0f} MiB'
+def count(value: int, noun: str, plural: str | None = None) -> str:
+    """A counted noun with thousands separators: ``1 chunk``, ``4,753 chunks``."""
+    return f'{value:,} {noun if value == 1 else plural or noun + "s"}'
+
+
+def format_bytes(size: int | None) -> str:
+    """A byte size in binary units: ``512 B``, ``12 KiB``, ``340 MiB``, ``1.4 GiB``."""
+    size = max(0, int(size or 0))
+    if size < 1 << 10:
+        return f'{size} B'
+    # Pick the unit after rounding, so 1,048,575 bytes reads 1 MiB, not 1024 KiB.
+    for unit, scale in (('KiB', 1 << 10), ('MiB', 1 << 20)):
+        if round(size / scale) < 1 << 10:
+            return f'{size / scale:.0f} {unit}'
+    return f'{size / (1 << 30):.1f} GiB'
 
 
 def format_duration_ms_with_seconds(raw: Any, *, placeholder: str = '?') -> str:

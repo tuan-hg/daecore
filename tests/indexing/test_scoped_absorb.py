@@ -902,7 +902,7 @@ class TestPerSourceDataLossGuard:
         )
         assert _corpus_row_ids(index_path, "ws-b") == b_before, "ws-b untouched"
         err = capsys.readouterr().err
-        assert "declared source matched no files" in err, (
+        assert "Declared source matched no files" in err, (
             "the zero-match warning must be emitted"
         )
 

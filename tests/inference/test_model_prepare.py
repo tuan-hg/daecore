@@ -64,7 +64,7 @@ def test_provider_unavailable_reranker_is_supported_degradation(
     assert result.state == PREPARE_DEGRADED
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_DEGRADED
-    assert 'fusion-only' in by_role['reranker'].detail
+    assert 'search ranks results without it' in by_role['reranker'].detail
     assert by_role['classifier'].state == PREPARE_READY
 
 

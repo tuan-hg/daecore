@@ -61,11 +61,11 @@ def render_root_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
         if rows:
             lines += ['', heading(title, stream=s), help_rows(rows, stream=s, accented_labels=groups)]
         placed.update(names)
-    lines += ['', heading('Options', stream=s), help_rows([
-        ('--version', 'Print the active version'),
-        ('--debug', 'Show full tracebacks on unexpected errors'),
-        ('-h, --help', 'Show help'),
-    ], stream=s), '', term.style(help_text("'daecore <command> --help' for details", stream=s), 'dim', stream=s)]
+    options = [(', '.join(action.option_strings), action.help)
+               for action in parser._actions  # noqa: SLF001 - argparse has no public tree API
+               if action.option_strings and action.help is not argparse.SUPPRESS]
+    lines += ['', heading('Options', stream=s), help_rows(options, stream=s), '',
+              term.style(help_text("'daecore <command> --help' for details", stream=s), 'dim', stream=s)]
     term.block('\n'.join(lines), stream=s, styled=True)
 
 
@@ -74,7 +74,9 @@ def render_group_help(group: str, parser: argparse.ArgumentParser, *, bare=False
     help_map = _command_help_map(parser)
     description = 'needs a subcommand' if bare else parser.description or 'Subcommands'
     lines = [term.style(help_text(f'daecore {group}', stream=s), 'bold', stream=s),
-             help_text(description, stream=s), '',
-             help_rows(sorted(help_map.items()), stream=s), '',
-             term.style(help_text(f"'daecore {group} <subcommand> --help' for details", stream=s), 'dim', stream=s)]
+             help_text(description, stream=s)]
+    if help_map:
+        lines += ['', help_rows(sorted(help_map.items()), stream=s), '',
+                  term.style(help_text(f"'daecore {group} <subcommand> --help' for details", stream=s),
+                             'dim', stream=s)]
     term.block('\n'.join(lines), stream=s, styled=True)

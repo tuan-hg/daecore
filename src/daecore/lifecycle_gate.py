@@ -474,8 +474,8 @@ def acquire_exclusive_maintenance(*, operation: str) -> Iterator[None]:
                 )
             except LockHeldError as exc:
                 raise MaintenanceBusyError(
-                    f'{operation} refused because the daemon is running; '
-                    'stop the daemon and retry'
+                    f'{operation} refused because Daecore is running; '
+                    'stop Daecore and retry'
                 ) from exc
             yield
     finally:

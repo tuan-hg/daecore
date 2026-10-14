@@ -18,6 +18,41 @@ def _err_stream(stream):
     return stream if stream is not None else sys.stderr
 
 
+def reason(exc: BaseException) -> str:
+    """The plain reason for an expected failure, for terminal copy and the
+    records it later shows: the exception's own message, never its class name."""
+    text = ' '.join(str(exc).split())
+    return text or 'no further detail was reported'
+
+
+def diagnostic_text(exc: BaseException) -> str:
+    """Class name and message, for daemon logs and machine diagnostics only;
+    terminal copy uses :func:`reason`."""
+    return f'{type(exc).__name__}: {exc}'
+
+
+def error_kind(exc: BaseException) -> str:
+    """A plain, content-free cause for copy that must not carry the error's
+    own message, such as a transfer refusal sent to the other device."""
+    import socket
+    import sqlite3
+    import ssl
+
+    kinds = (
+        (KeyboardInterrupt, 'interrupted'),
+        (sqlite3.Error, 'database error'),
+        (TimeoutError, 'timed out'),
+        (ConnectionRefusedError, 'connection refused'),
+        (ConnectionError, 'connection lost'),
+        (ssl.SSLError, 'TLS failure'),
+        (socket.gaierror, 'address not resolved'),
+        (PermissionError, 'permission denied'),
+        (FileNotFoundError, 'file not found'),
+        (OSError, 'system error'),
+    )
+    return next((text for kind, text in kinds if isinstance(exc, kind)), 'unexpected error')
+
+
 def precondition(missing: str, prereq_verb: str, *, stream=None) -> None:
     """A dependency verb has not run yet: ``✗ <missing>`` + a ``fix:`` line.
 
@@ -67,4 +102,4 @@ def crash_frame(exc: BaseException, *, log_pointer: str | None = None, stream=No
     _emit_text(s, text)
 
 
-__all__ = ['precondition', 'degraded', 'aborted', 'crash_frame']
+__all__ = ['precondition', 'degraded', 'aborted', 'crash_frame', 'reason', 'diagnostic_text', 'error_kind']

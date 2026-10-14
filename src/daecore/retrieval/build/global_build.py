@@ -494,9 +494,9 @@ def _prepare_workspaces(
     if disabled_entries:
         term.step(
             'skip',
-            'disabled workspaces excluded',
+            'Disabled workspaces excluded',
             detail=(
-                f"{len(disabled_entries)} workspace(s) stay out of this "
+                f"{term.count(len(disabled_entries), 'workspace')} left out of this "
                 "build: "
                 + ", ".join(e.display_name for e in disabled_entries)
                 + "; re-enable with `daecore enable <workspace>`"
@@ -605,14 +605,14 @@ def _prepare_workspaces(
     if skipped:
         term.step(
             'warn',
-            'registered workspaces skipped',
+            'Registered workspaces skipped',
             detail=(
-                f'{len(skipped)} missing or unbuildable workspace(s): {skipped}'
+                f'{term.count(len(skipped), "missing or unbuildable workspace")}: {skipped}'
             ),
             stream=sys.stderr,
         )
     if unavailable:
-        term.step('skip', 'unavailable workspace roots excluded',
+        term.step('skip', 'Unavailable workspace roots excluded',
                   detail='; '.join(f'{key} ({registry.get(key).root_path}): {reason}' for key, reason in unavailable.items()),
                   stream=sys.stderr)
     return registry, prepared, skipped, unavailable
@@ -829,7 +829,7 @@ def _drop_finalized_build_receipt(target: Path, target_encryption_key: bytes | N
     except Exception as exc:  # noqa: BLE001 - compact receipt is inert
         term.step(
             'warn',
-            'build receipt cleanup deferred',
+            'Build receipt cleanup deferred',
             detail=str(exc),
             stream=sys.stderr,
         )

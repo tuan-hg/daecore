@@ -31,26 +31,26 @@ def _render_lifecycle_results(
     enable always uses the live transition and shared restart path.
     """
     if not results:
-        term.summary('no applicable scope changed', stream=sys.stdout)
+        term.summary('No applicable scope changed', stream=sys.stdout)
         return exit_codes.OK
     if all(r.status == 'noop' for r in results):
         past = 'enabled' if action == 'enable' else 'disabled'
         daemon_action = 'startup' if action == 'enable' else 'shutdown'
         if daemon_result is not None and daemon_result.status == 'error':
             term.step(
-                'fail', f'daemon {daemon_action}', detail=daemon_result.detail,
+                'fail', f'Daecore {daemon_action}', detail=daemon_result.detail,
                 stream=sys.stdout,
             )
             # The sentinel leg is durable and already holds; only the live
             # process is unaccounted for. Saying so keeps a failed retry from
             # reading as "disable never took effect".
             term.step(
-                'info', 'lifecycle state',
+                'info', 'Lifecycle state',
                 detail=_sentinel_held_note(),
                 stream=sys.stdout,
             )
             term.summary(
-                f'daemon {daemon_action} failed; see lifecycle state above',
+                f'Daecore {daemon_action} failed; see lifecycle state above',
                 ok=False, stream=sys.stdout,
             )
             return exit_codes.FAILED
@@ -60,7 +60,7 @@ def _render_lifecycle_results(
             # and the non-zero result keeps automation from reading this as a
             # fully clean no-op.
             term.step(
-                'warn', f'daemon {daemon_action}', detail=daemon_result.detail,
+                'warn', f'Daecore {daemon_action}', detail=daemon_result.detail,
                 persistent=True, stream=sys.stdout,
             )
             term.summary(
@@ -74,10 +74,10 @@ def _render_lifecycle_results(
             # repair so a quiet "nothing changed" verdict never hides that
             # the daemon actually moved this time.
             term.step(
-                'ok', f'daemon {daemon_result.status}', detail=daemon_result.detail,
+                'ok', f'Daecore {daemon_result.status}', detail=daemon_result.detail,
                 stream=sys.stdout,
             )
-        term.summary(f'already {past} — nothing changed', stream=sys.stdout)
+        term.summary(f'Already {past} — nothing changed', stream=sys.stdout)
         return exit_codes.OK
     term.header(label, stream=sys.stdout)
     errors = 0
@@ -90,7 +90,7 @@ def _render_lifecycle_results(
         if r.status == 'error':
             errors += 1
     term.summary(
-        'lifecycle change failed' if errors else 'lifecycle state updated',
+        'Lifecycle change failed' if errors else 'Lifecycle state updated',
         ok=errors == 0,
         stream=sys.stdout,
     )
@@ -146,13 +146,13 @@ def _sentinel_held_note() -> str:
     state = sentinel_state(scope='user')
     if state == 'disabled':
         return (
-            'the disabled sentinel is in place; hooks, MCP, and daemon '
-            'startups are fenced — only live-process shutdown is unconfirmed'
+            'the disabled state is in place; hooks, MCP, and Daecore '
+            'startups are blocked — only the live shutdown is unconfirmed'
         )
     if state == 'enabled':
         return (
-            'the disabled sentinel is absent; hooks, MCP, and daemon startups '
-            'are unfenced — daemon health is unconfirmed'
+            'the disabled state is absent; hooks, MCP, and Daecore startups '
+            'are allowed — Daecore health is unconfirmed'
         )
     return 'the disabled state could not be read; inspect `daecore status` and home permissions'
 
@@ -187,15 +187,15 @@ def _finish_lifecycle_transition(
         flow.finish(
             'partial',
             detail=(
-                f'{past}; {daemon_result.detail} — hooks, MCP, and daemon '
-                'startups are fenced'
+                f'{past}; {daemon_result.detail} — hooks, MCP, and Daecore '
+                'startups are blocked'
             ),
         )
         return exit_codes.DRIFT
 
     changed_status = 'removed' if action == 'enable' else 'created'
     if action == 'enable' and daemon_result is not None:
-        flow.finish('ready', detail='enabled; daemon restarted and verified')
+        flow.finish('ready', detail='enabled; Daecore is running and verified')
         return exit_codes.OK
     if not any(result.status == changed_status for result in results):
         flow.finish('complete', detail=f'already {past}; nothing changed')
@@ -203,7 +203,7 @@ def _finish_lifecycle_transition(
 
     detail = past
     if daemon_result is not None:
-        detail += '; daemon stopped'
+        detail += '; Daecore stopped'
     flow.finish('complete', detail=detail)
     return exit_codes.OK
 
@@ -298,7 +298,7 @@ def _sync_workspace_mirror(entry, *, disabled: bool, reason=None):
         failures = [result for result in results if result.status == 'error']
         detail = '; '.join(result.detail or result.status for result in failures)
     except Exception as exc:  # noqa: BLE001 - surfaced as DRIFT + Doctor evidence
-        detail = f'{type(exc).__name__}: {exc}'
+        detail = term.reason(exc)
     if detail:
         return (
             f'could not update the workspace sentinel mirror at '
@@ -343,16 +343,16 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
         term.step('warn', warning, stream=sys.stderr)
     if disable:
         term.summary(
-            'recall, indexing, watching, and hooks skip this workspace until '
+            'Recall, indexing, watching, and hooks skip this workspace until '
             f'`daecore enable {token}`',
             stream=sys.stdout,
         )
     else:
         term.summary(
-            'a running daemon rescans this workspace to catch up file '
-            'changes; without one, the next daemon start sweeps it. If a '
-            'full refresh ran while it was disabled, run `daecore refresh` '
-            'in the workspace to restore its rows.',
+            "Daecore catches up this workspace's file changes while it "
+            'runs, or at its next start; if a full refresh ran while it was '
+            'disabled, run `daecore refresh` in the workspace to restore its '
+            'rows',
             stream=sys.stdout,
         )
     # The registry flip stands (it is authoritative), but a failed mirror
@@ -399,7 +399,7 @@ def cmd_disable(args):
             label=label,
             action='disable',
             sentinel_stage='Creating disabled state',
-            daemon_stage='Stopping daemon',
+            daemon_stage='Stopping Daecore',
             daemon_stage_detail='waiting for shutdown',
             transition=_transition,
             daemon_control=daemon_control.stop_disabled_daemon,
@@ -411,7 +411,7 @@ def cmd_disable(args):
             label=label,
             action='disable',
             sentinel_stage='Creating disabled state',
-            daemon_stage='Stopping daemon',
+            daemon_stage='Stopping Daecore',
             daemon_stage_detail='waiting for shutdown',
             transition=_transition,
             daemon_control=daemon_control.stop_disabled_daemon,
@@ -456,15 +456,15 @@ def cmd_enable(args):
             )
         return DaemonControlResult(
             'started' if rc == exit_codes.OK else 'error',
-            'daemon restarted and verified' if rc == exit_codes.OK else
-            'daemon restart failed; inspect the error above and retry `daecore enable`',
+            'Daecore is running and verified' if rc == exit_codes.OK else
+            'Daecore restart failed; inspect the error above and retry `daecore enable`',
         )
 
     return _run_lifecycle_transition(
         label='Enable Daecore',
         action='enable',
         sentinel_stage='Removing disabled state',
-        daemon_stage='Restarting daemon',
+        daemon_stage='Restarting Daecore',
         daemon_stage_detail='waiting for verified health',
         transition=_transition,
         daemon_control=_restart,

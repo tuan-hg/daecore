@@ -351,10 +351,10 @@ def test_add_build_failure_keeps_registry_and_returns_partial(tmp_path, capsys):
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
     err = capsys.readouterr().err
-    assert "workspace registration retained" in err
-    assert "indexing failed" in err
-    assert "workspace registered; corpus projection remains unavailable" in err
-    assert "indexing failed" in err        # build failure surfaced, not a traceback
+    assert "Workspace registration retained" in err
+    assert "Indexing failed" in err
+    assert "workspace registered; its files are not searchable yet" in err
+    assert "Indexing failed" in err        # build failure surfaced, not a traceback
 
 
 def test_repeat_absorb_repairs_a_registered_workspace_without_a_publication(
@@ -405,7 +405,7 @@ def test_add_withholds_ready_when_global_fallback_publication_is_incomplete(
 
     assert rc == exit_codes.PARTIAL
     rendered = capsys.readouterr().err
-    assert "publication did not complete" in rendered
+    assert "Publication did not complete" in rendered
     assert "Ready" not in rendered
 
 

@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from daecore import term
+from daecore.term import diagnostic_text, reason
+
 if TYPE_CHECKING:
     from daecore.security.key_material import KeyDeletionPlan
     from daecore.setup.uninstall import UninstallItem
@@ -89,7 +92,7 @@ def execute_uninstall(
         for failure in stale_targets:
             notify(
                 'fail',
-                'approved uninstall plan is stale',
+                'Approved uninstall plan is stale',
                 detail=f'{failure.item.target_path}: {failure.detail}',
                 error_stream=True,
             )
@@ -97,18 +100,18 @@ def execute_uninstall(
 
     # 1. Stop the daemon so it releases any handle inside the home tree.
     if dry_run:
-        notify('skip', 'stop daemon', detail='dry-run', error_stream=False)
+        notify('skip', 'Stop Daecore', detail='dry-run', error_stream=False)
     elif 'daemon-stopped' in completed:
-        notify('skip', 'stop daemon', detail='already completed', error_stream=False)
+        notify('skip', 'Stop Daecore', detail='already completed', error_stream=False)
     else:
         stop_status, stop_detail = _stop_daemon_for_uninstall(system_home)
         if stop_status == 'failed':
             notify(
-                'fail', 'stop daemon', detail=stop_detail, error_stream=True,
+                'fail', 'Stop Daecore', detail=stop_detail, error_stream=True,
             )
             return UninstallResult(False, 'approved uninstall did not complete')
         notify(
-            'ok' if stop_status == 'stopped' else 'skip', 'stop daemon',
+            'ok' if stop_status == 'stopped' else 'skip', 'Stop Daecore',
             detail=stop_detail, error_stream=False,
         )
         complete_step('daemon-stopped')
@@ -183,7 +186,7 @@ def execute_uninstall(
                             continue
                         except OSError as exc:
                             remaining_payload.append(
-                                f'{path} ({type(exc).__name__}: {exc})'
+                                f'{path} ({reason(exc)})'
                             )
                         else:
                             remaining_payload.append(str(path))
@@ -200,7 +203,7 @@ def execute_uninstall(
                         payload_failed = True
                         notify(
                             'fail',
-                            'encrypted payload',
+                            'Encrypted payload',
                             detail=(
                                 'still present: ' + ', '.join(remaining_payload)
                             ),
@@ -284,20 +287,20 @@ def execute_uninstall(
     sys_removed = sum(1 for r in system_reports if r.status == 'removed')
 
     notify(
-        'info' if dry_run else 'ok', 'host wiring',
+        'info' if dry_run else 'ok', 'Host wiring',
         detail=(
-            f'would unwire {host_removed} artifact(s)'
+            f'would unwire {term.count(host_removed, "artifact")}'
             if dry_run
-            else f'{host_removed} artifact(s) unwired'
+            else f'{term.count(host_removed, "artifact")} unwired'
         ),
         error_stream=False,
     )
     if not reduction_refused:
         notify(
             'info' if dry_run else 'ok',
-            'system removal' if dry_run else 'system removed',
+            'System removal' if dry_run else 'System removed',
             detail=(
-                f'{"would remove " if dry_run else ""}{sys_removed} path(s) — '
+                f'{"would remove " if dry_run else ""}{term.count(sys_removed, "path")} — '
                 'runtime, index, model caches, config/registry, backups'
             ),
             error_stream=False,
@@ -312,12 +315,12 @@ def execute_uninstall(
     if purge and not reduction_refused:
         if dry_run:
             notify(
-                'info', 'memory bundle',
+                'info', 'Memory bundle',
                 detail='would purge store, keys, and manifest', error_stream=False,
             )
         elif payload_failed:
             notify(
-                'fail', 'encrypted payload',
+                'fail', 'Encrypted payload',
                 detail=(
                     'purge stopped before key deletion; key material was '
                     'retained so any surviving encrypted data remains readable'
@@ -330,7 +333,7 @@ def execute_uninstall(
                 if state == 'failed'
             )
             notify(
-                'fail', 'key material',
+                'fail', 'Key material',
                 detail=(
                     'encrypted payload is gone, but key residue remains'
                     + (f': {", ".join(failed)}' if failed else '')
@@ -340,7 +343,7 @@ def execute_uninstall(
             )
         elif custody_failed:
             notify(
-                'fail', 'home cleanup',
+                'fail', 'Home cleanup',
                 detail=(
                     'memory payload and planned keys were removed, but '
                     'non-content home residue remains; retry cleanup'
@@ -349,14 +352,14 @@ def execute_uninstall(
             )
         else:
             notify(
-                'ok', 'memory bundle',
+                'ok', 'Memory bundle',
                 detail='purged — store, keys, and manifest removed', error_stream=False,
             )
             removed = sum(state == 'removed' for state in key_outcomes.values())
             notify(
-                'ok', 'key material',
+                'ok', 'Key material',
                 detail=(
-                    f'{removed} planned item(s) removed'
+                    f'{term.count(removed, "planned item")} removed'
                     if key_outcomes
                     else 'no persistent key material was present'
                 ),
@@ -364,12 +367,12 @@ def execute_uninstall(
             )
     elif not reduction_refused:
         count_txt = (
-            f'{record_count} records' if record_count is not None
+            term.count(record_count, 'record') if record_count is not None
             else 'record count unavailable'
         )
         if manifest_ok:
             notify(
-                'info' if dry_run else 'ok', 'memory bundle',
+                'info' if dry_run else 'ok', 'Memory bundle',
                 detail=(
                     f'would preserve {count_txt} at {system_home / "projects"}'
                     if dry_run
@@ -379,13 +382,13 @@ def execute_uninstall(
             )
         else:
             notify(
-                'warn', 'memory bundle',
+                'warn', 'Memory bundle',
                 detail=f'store preserved but manifest not written ({manifest_detail})',
                 error_stream=False,
             )
         notify(
             'info' if dry_run else 'ok',
-            'keychain',
+            'Keychain',
             detail=(
                 'would preserve; bundle remains decryptable'
                 if dry_run
@@ -427,7 +430,7 @@ def execute_uninstall(
         verdict = 'uninstalled' if ok else 'uninstall incomplete'
     notify(
         'ok' if ok else 'fail',
-        'uninstall result',
+        'Uninstall result',
         detail=verdict,
         error_stream=False,
     )
@@ -445,7 +448,7 @@ def execute_uninstall(
             )
         notify(
             'info',
-            'next step',
+            'Next step',
             detail=note,
             persistent=True,
             error_stream=False,
@@ -507,7 +510,7 @@ def _stop_daemon_for_uninstall(system_home: Path) -> tuple[str, str]:
     if owner is not None:
         return (
             'failed',
-            f'daemon singleton is still held by pid {owner[0]}; nothing was removed',
+            f'Daecore is still running as pid {owner[0]}; nothing was removed',
         )
     if lock_path.exists():
         try:
@@ -515,18 +518,18 @@ def _stop_daemon_for_uninstall(system_home: Path) -> tuple[str, str]:
                 if probe_lock_held(handle):
                     return (
                         'failed',
-                        'daemon singleton remains held but its owner is not verifiable; '
+                        'Daecore still holds its lock, but the owner is not verifiable; '
                         'nothing was removed',
                     )
         except OSError as exc:
             return (
                 'failed',
-                f'cannot verify daemon singleton release: {type(exc).__name__}: {exc}; '
+                f'cannot verify that Daecore stopped: {reason(exc)}; '
                 'nothing was removed',
             )
     if stopped:
-        return 'stopped', 'daemon stopped and singleton released'
-    return 'absent', 'daemon singleton proven absent'
+        return 'stopped', 'Daecore stopped'
+    return 'absent', 'Daecore was not running'
 
 
 
@@ -731,7 +734,7 @@ def run_approved_uninstall(
         except (LifecycleGateError, OSError) as exc:
             refusal_payload = maintenance_refusal(
                 operation=operation,
-                reason=f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
+                reason=f'lifecycle control unavailable: {reason(exc)}',
             )
             result_detail = 'maintenance exclusion could not be acquired'
             return UninstallResult(False, result_detail, refusal=refusal_payload)
@@ -794,7 +797,7 @@ def run_approved_uninstall(
                     f'{failure.item.target_path}: {failure.detail}'
                     for failure in locked_stale
                 )
-                notify('fail', 'approved uninstall plan is stale', detail=detail, error_stream=True)
+                notify('fail', 'Approved uninstall plan is stale', detail=detail, error_stream=True)
                 return UninstallResult(False, result_detail)
             locked_home_refusals = []
             for label, proof in (('system home', frozen_system_home_safety),):
@@ -804,7 +807,7 @@ def run_approved_uninstall(
                 if refusal is not None:
                     locked_home_refusals.append(f'{label}: {refusal}')
             if locked_home_refusals:
-                notify('fail', 'approved uninstall home is stale', detail='; '.join(locked_home_refusals), error_stream=True)
+                notify('fail', 'Approved uninstall home is stale', detail='; '.join(locked_home_refusals), error_stream=True)
                 result_detail = 'approved home identity changed; nothing was removed'
                 return UninstallResult(False, result_detail)
             if frozen_key_plan is not None:
@@ -814,7 +817,7 @@ def run_approved_uninstall(
                     frozen_key_plan, home=system_home,
                 )
                 if key_refusal is not None:
-                    notify('fail', 'approved key plan is stale', detail=f'{key_refusal}; nothing was removed', error_stream=True)
+                    notify('fail', 'Approved key plan is stale', detail=f'{key_refusal}; nothing was removed', error_stream=True)
                     result_detail = 'approved key material changed; nothing was removed'
                     return UninstallResult(False, result_detail)
             if frozen_bundle_proof is not None:
@@ -823,11 +826,11 @@ def run_approved_uninstall(
                 try:
                     locked_bundle_proof = prove_bundle_adoptable(system_home)
                 except (OSError, RuntimeError, ValueError) as exc:
-                    notify('fail', 'memory bundle changed before uninstall', detail=f'{exc}; nothing was removed', error_stream=True)
+                    notify('fail', 'Memory bundle changed before uninstall', detail=f'{exc}; nothing was removed', error_stream=True)
                     result_detail = 'the approved memory bundle is no longer adoptable'
                     return UninstallResult(False, result_detail)
                 if locked_bundle_proof != frozen_bundle_proof:
-                    notify('fail', 'approved memory bundle is stale', detail='the store changed after approval; nothing was removed', error_stream=True)
+                    notify('fail', 'Approved memory bundle is stale', detail='the store changed after approval; nothing was removed', error_stream=True)
                     result_detail = 'approved memory bundle changed; nothing was removed'
                     return UninstallResult(False, result_detail)
             transaction = begin_uninstall_transaction(transaction_intent)
@@ -849,12 +852,12 @@ def run_approved_uninstall(
                 hosts_ok, hosts_detail = verify_host_postimages(transaction_intent)
                 if not hosts_ok:
                     apply_rc = exit_codes.FAILED
-                    notify('fail', 'host postcondition', detail=hosts_detail, error_stream=True)
+                    notify('fail', 'Host postcondition', detail=hosts_detail, error_stream=True)
             if apply_rc == 0 and purge:
                 stores_ok, stores_detail = verify_store_terminal_states(transaction_intent)
                 if not stores_ok:
                     apply_rc = exit_codes.FAILED
-                    notify('fail', 'store postcondition', detail=stores_detail, error_stream=True)
+                    notify('fail', 'Store postcondition', detail=stores_detail, error_stream=True)
             if apply_rc == 0:
                 disposition = 'purged' if purge else 'uninstalled'
                 complete_uninstall_transaction(
@@ -887,12 +890,12 @@ def run_approved_uninstall(
                     ):
                         fail_uninstall_transaction(
                             transaction.transaction_id,
-                            reason=f'{type(exc).__name__}: {exc}',
+                            reason=diagnostic_text(exc),
                         )
                 except Exception:  # noqa: BLE001 - retain the primary failure
                     pass
-            notify('fail', 'uninstall transaction',
-                   detail=f'{type(exc).__name__}: {exc}', error_stream=True)
+            notify('fail', 'Uninstall transaction',
+                   detail=reason(exc), error_stream=True)
             return UninstallResult(False, 'uninstall did not complete; rerun to recover')
         finally:
             if bound_admission:

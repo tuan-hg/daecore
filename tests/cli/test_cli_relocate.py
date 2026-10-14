@@ -85,7 +85,7 @@ def test_disallowed_relocation_never_enters_apply_stage(
 
     captured = capsys.readouterr()
     assert rc == 1
-    assert "relocation preflight refused" in captured.err
+    assert "Relocation preflight refused" in captured.err
     assert "apply:" not in captured.out
     assert "Failed — target filesystem refused" in captured.out
 
@@ -123,7 +123,7 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
 
     rendered = capsys.readouterr().out
     assert code == 0
-    assert rendered.count("Storage relocation") == 1
+    assert rendered.count("Move storage") == 1
     assert sum(v.startswith("Complete —") for v in closing_verdicts(rendered)) == 1
 
 

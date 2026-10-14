@@ -53,7 +53,7 @@ class _Deadline:
         remaining = self.remaining
         if remaining <= 0:
             raise DaemonRetrievalError(
-                'the search deadline expired before the daemon answered',
+                'the search deadline expired before Daecore answered',
                 code='deadline_exceeded',
             )
         return remaining
@@ -84,7 +84,7 @@ def _post_json(
     host, port = parse_host_port(url)
     credential = credential_header(host, port, token, timeout=max(0.1, min(2.0, timeout)))
     if credential is None:
-        raise DaemonRetrievalError('the daemon identity could not be verified')
+        raise DaemonRetrievalError('Daecore identity could not be verified')
     request = Request(
         url,
         data=json.dumps(payload, separators=(',', ':')).encode('utf-8'),
@@ -99,12 +99,12 @@ def _post_json(
         status = int(exc.code)
         raw = exc.read(byte_limit + 1)
     except (OSError, TimeoutError, URLError) as exc:
-        raise DaemonRetrievalError(
-            f'the Daecore daemon did not answer: {type(exc).__name__}',
-        ) from exc
+        from daecore.term import reason
+
+        raise DaemonRetrievalError(f'Daecore did not answer: {reason(exc)}') from exc
     if len(raw) > byte_limit:
         raise DaemonRetrievalError(
-            'the daemon retrieval response exceeded its size limit',
+            'the Daecore search response exceeded its size limit',
             code='response_too_large',
             retryable=False,
         )
@@ -112,13 +112,13 @@ def _post_json(
         decoded = json.loads(raw.decode('utf-8'))
     except (UnicodeError, ValueError) as exc:
         raise DaemonRetrievalError(
-            'the daemon returned an invalid retrieval response',
+            'Daecore returned an invalid search response',
             code='invalid_response',
             retryable=False,
         ) from exc
     if not isinstance(decoded, dict):
         raise DaemonRetrievalError(
-            'the daemon returned a non-object retrieval response',
+            'Daecore returned a non-object search response',
             code='invalid_response',
             retryable=False,
         )
@@ -141,7 +141,7 @@ def _credentials(
         or record.state != STATE_RUNNING
         or not record.complete_current_identity
     ):
-        raise DaemonRetrievalError('the daemon identity record is unavailable')
+        raise DaemonRetrievalError('the Daecore identity record is unavailable')
     fields = record.fields
     published_host = str(fields['host'])
     published_port = int(fields['port'])
@@ -152,7 +152,7 @@ def _credentials(
         or not isinstance(token, str)
         or not token
     ):
-        raise DaemonRetrievalError('the daemon identity record names another endpoint')
+        raise DaemonRetrievalError('the Daecore identity record names another endpoint')
     health = control.daemon_health(
         host,
         port,
@@ -162,7 +162,7 @@ def _credentials(
         not health_identifies_daecore(health)
         or health.get('pid') != record.pid
     ):
-        raise DaemonRetrievalError('the daemon identity could not be verified')
+        raise DaemonRetrievalError('Daecore identity could not be verified')
     return published_host, published_port, token
 
 
@@ -196,7 +196,7 @@ def ensure_daemon_for_demand(
         return url, host, port, explicit_url
     if explicit_url:
         raise RuntimeError(
-            f'explicit daemon endpoint {host}:{port} is unavailable'
+            f'the explicit Daecore endpoint {host}:{port} is unavailable'
         )
 
     from daecore.daemon.automatic_recovery import (
@@ -209,11 +209,11 @@ def ensure_daemon_for_demand(
 
     spawn_budget = remaining()
     if spawn_budget <= 0:
-        raise RuntimeError('daemon demand-start deadline expired before spawn')
+        raise RuntimeError('the Daecore start deadline expired before launch')
     if not control.spawn_and_wait(
         host, port, False, budget_sec=spawn_budget, recover_untrusted=True,
     ):
-        raise RuntimeError(f'daemon did not become ready at {host}:{port}')
+        raise RuntimeError(f'Daecore did not become ready at {host}:{port}')
     return url, host, port, explicit_url
 
 
@@ -233,12 +233,12 @@ def execute_daemon_retrieval(
     except DaemonRetrievalError:
         raise
     except Exception as exc:
-        raise DaemonRetrievalError(
-            f'the Daecore daemon could not start: {type(exc).__name__}: {exc}',
-        ) from exc
+        from daecore.term import reason
+
+        raise DaemonRetrievalError(f'Daecore could not start: {reason(exc)}') from exc
     if explicit_url:
         raise DaemonRetrievalError(
-            'daemon-backed CLI search requires the local authenticated daemon; '
+            'CLI search requires the local authenticated Daecore service; '
             'remove DAECORE_DAEMON_URL and retry',
             code='explicit_daemon_url_unsupported',
             retryable=False,
@@ -258,7 +258,7 @@ def execute_daemon_retrieval(
     attachment_id = attached.get('attachment_id')
     if status != 200 or not isinstance(attachment_id, str) or not attachment_id:
         raise DaemonRetrievalError(
-            str(attached.get('error') or 'the daemon refused the search attachment'),
+            str(attached.get('error') or 'Daecore refused the search attachment'),
             code='attachment_refused',
         )
     try:
@@ -274,26 +274,26 @@ def execute_daemon_retrieval(
             # The gate refused before the route ran; its body is the typed
             # refusal, not a retrieval envelope.
             raise DaemonRetrievalError(
-                'the daemon refused the retrieval credential',
+                'Daecore refused the search credential',
                 code='authentication_refused',
             )
         try:
             response = RetrievalResponse.from_payload(payload)
         except RetrievalContractError as exc:
             raise DaemonRetrievalError(
-                f'the daemon returned an incompatible retrieval response: {exc}',
+                f'Daecore returned an incompatible search response: {exc}',
                 code='invalid_response',
                 retryable=False,
             ) from exc
         if response.request and response.request != request.to_payload():
             raise DaemonRetrievalError(
-                'the daemon retrieval response belongs to another request',
+                'the Daecore search response belongs to another request',
                 code='invalid_response',
                 retryable=False,
             )
         if (_status == 200) != response.ok:
             raise DaemonRetrievalError(
-                'the daemon response status contradicted its retrieval result',
+                'the Daecore response status contradicted its search result',
                 code='invalid_response',
                 retryable=False,
             )

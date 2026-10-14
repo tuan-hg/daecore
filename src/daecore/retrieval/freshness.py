@@ -53,9 +53,9 @@ def _report_publication_drift(notes: list[str]) -> None:
         return
     term.step(
         'warn',
-        'workspace sources changed during refresh',
+        'Workspace sources changed during refresh',
         detail=(
-            f'{len(notes)} census change(s); publishing the admitted snapshot; '
+            f'{term.count(len(notes), "source change")}; publishing the admitted snapshot; '
             'changed files are picked up by the next sync'
         ),
         stream=sys.stderr,
@@ -138,7 +138,7 @@ def index_is_stale(config: Config) -> bool:
         if stored_config_hash is not None:
             term.step(
                 'info',
-                'index configuration changed',
+                'Index configuration changed',
                 detail=(
                     f'{stored_config_hash} -> {expected_hash}; index marked stale'
                 ),
@@ -503,7 +503,7 @@ def _read_existing_embeddings(
         if old_model is not None:
             term.step(
                 'info',
-                'vector cache invalidated',
+                'Vector cache invalidated',
                 detail=(
                     f'{old_model}/{old_dim}/{old_max_seq} -> '
                     f'{eff_model}/{eff_dim}/{eff_max_seq}'

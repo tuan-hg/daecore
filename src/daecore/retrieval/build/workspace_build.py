@@ -23,6 +23,7 @@ from daecore.storage.index import (
     vector_encoding,
 )
 from daecore.term import Progress
+from daecore.term import count as _term_count
 from daecore.term import task as _term_task
 
 
@@ -695,8 +696,8 @@ def _replace_workspace_rows(
         conn.rollback()
         raise discovery.EmptyRebuildError(
             f"scoped re-index of workspace '{workspace_id}' produced "
-            f"0 chunks but it currently has {len(old)} indexed corpus "
-            "row(s) — refusing to wipe it. Check the workspace root "
+            f"0 chunks but it currently has {_term_count(len(old), 'indexed corpus row')} "
+            "— refusing to wipe it. Check the workspace root "
             "for a moved/empty source or a glob that now matches "
             "nothing. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
         )

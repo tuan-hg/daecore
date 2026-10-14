@@ -248,8 +248,8 @@ def test_unexpected_exception_renders_crash_frame_not_traceback(
 @pytest.mark.parametrize(
     ('error_type', 'heading'),
     [
-        ('invalid', 'configuration authority invalid'),
-        ('missing', 'configuration authority missing'),
+        ('invalid', 'Configuration authority invalid'),
+        ('missing', 'Configuration authority missing'),
     ],
 )
 def test_authority_errors_are_designed_failures_without_a_crash_log(
@@ -297,7 +297,7 @@ def test_unserved_candidate_is_a_clean_refusal_and_preserves_the_candidate(
     code = _run_main_with(refuse, ['daecore', 'status'], monkeypatch)
     err = capsys.readouterr().err
     assert code == 1
-    assert 'unfinished index build' in err
+    assert 'Unfinished index build' in err
     assert 'daecore refresh --all' in err
     assert 'unexpected error' not in err
     assert 'Traceback' not in err
@@ -308,8 +308,8 @@ def test_unserved_candidate_is_a_clean_refusal_and_preserves_the_candidate(
 @pytest.mark.parametrize(
     ('error_name', 'heading'),
     [
-        ('generation', 'index control file uses an unsupported format'),
-        ('priority', 'index build priority could not be verified'),
+        ('generation', 'Index control file uses an unsupported format'),
+        ('priority', 'Index build priority could not be verified'),
     ],
 )
 def test_unknown_index_control_schemas_fail_cleanly_without_mutation_advice(
@@ -420,7 +420,7 @@ def test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failu
 
     err = capsys.readouterr().err
     assert exc.value.code == 1
-    assert 'store locked: master key unavailable' in err
+    assert 'Store locked: master key unavailable' in err
     assert 'fix: daecore doctor' in err
     assert 'keystore is locked or absent' in err
     assert 'fix: daecore doctor' in err

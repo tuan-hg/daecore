@@ -53,7 +53,7 @@ def _detect_and_report_memory_store(*, quiet: bool = False) -> str:
     if not quiet:
         term.step(
             'info',
-            'memory store',
+            'Memory store',
             detail=notice,
             stream=sys.stdout,
         )
@@ -84,10 +84,10 @@ def _adopt_orphaned_bundle() -> dict | None:
         count = manifest.get('record_count')
         saved = manifest.get('created_at')
         saved_txt = f', saved {saved[:10]}' if isinstance(saved, str) and saved else ''
-        count_txt = f'{count} records' if isinstance(count, int) else 'prior memory'
+        count_txt = term.count(count, 'record') if isinstance(count, int) else 'prior memory'
         term.step(
             'info',
-            'retained memory store found',
+            'Retained memory store found',
             detail=f'{count_txt}{saved_txt}; recovery will be verified during installation',
             persistent=True,
             stream=sys.stdout,
@@ -96,7 +96,7 @@ def _adopt_orphaned_bundle() -> dict | None:
     except Exception as exc:  # noqa: BLE001 — adoption is best-effort, never blocks install
         term.step(
             'warn',
-            'orphaned-bundle adoption skipped',
+            'Orphaned-bundle adoption skipped',
             detail=str(exc),
             stream=sys.stderr,
         )
@@ -147,7 +147,7 @@ def _finalize_orphaned_bundle(
             raise OSError('the orphaned manifest could not be removed')
         term.step(
             'ok',
-            'restored memory store finalized',
+            'Restored memory store finalized',
             detail='live readiness verified',
             persistent=True,
             stream=sys.stdout,
@@ -157,7 +157,7 @@ def _finalize_orphaned_bundle(
         detail = f'could not clear orphaned manifest ({exc})'
         term.step(
             'warn',
-            'restored memory store remains intact',
+            'Restored memory store remains intact',
             detail=detail,
             stream=sys.stderr,
         )
@@ -197,7 +197,7 @@ def _resolve_native_memory_plan(
         )
         term.step(
             'skip',
-            'external memory',
+            'External memory',
             detail=f'no importable native memory detected for {supported}',
             stream=sys.stdout,
         )
@@ -206,7 +206,7 @@ def _resolve_native_memory_plan(
     _print_native_memory_sources(sources)
     for source in selected:
         if not source.readable:
-            term.step('warn', 'connected memory source unavailable', detail=str(source.path), stream=sys.stdout)
+            term.step('warn', 'Connected memory source unavailable', detail=str(source.path), stream=sys.stdout)
     new_sources = [source for source in sources if source.consent_key not in state]
     newly_selected: list[Any] = []
     if new_sources:
@@ -218,7 +218,7 @@ def _resolve_native_memory_plan(
     if not selected:
         term.step(
             'skip',
-            'external memory',
+            'External memory',
             detail='detected sources were not imported',
             stream=sys.stdout,
         )
@@ -238,7 +238,7 @@ def _apply_native_memory_plan(
     if plan.error:
         term.step(
             'warn',
-            'external-memory intake unavailable',
+            'External-memory intake unavailable',
             detail=f'{plan.error}; continuing',
             stream=sys.stderr,
         )
@@ -288,7 +288,7 @@ def _apply_native_memory_plan(
         ]
         term.step(
             'warn',
-            'external-memory consent was not persisted',
+            'External-memory consent was not persisted',
             detail=str(exc),
             stream=sys.stderr,
         )
@@ -310,14 +310,14 @@ def _apply_native_memory_plan(
     except Exception as exc:  # noqa: BLE001 - an import failure is reported; install continues
         term.step(
             'warn',
-            'external-memory import failed',
+            'External-memory import failed',
             detail=f'{exc}; continuing',
             stream=sys.stderr,
         )
         return PlanApplyOutcome(False, f'external-memory import was not persisted: {exc}')
     term.step(
         'ok',
-        'external memory import',
+        'External memory import',
         detail=(
             f'{report.records_imported} new, {report.records_updated} updated, '
             f'{report.records_withdrawn} withdrawn, '
@@ -329,12 +329,12 @@ def _apply_native_memory_plan(
     if report.errors:
         term.step(
             'warn',
-            'external memory import',
-            detail=f'{len(report.errors)} file error(s); continuing',
+            'External memory import',
+            detail=f'{term.count(len(report.errors), "file error")}; continuing',
             stream=sys.stderr,
         )
     for item in getattr(report, 'skipped', ()) or ():
-        term.step('warn', 'external memory import', detail=f'skipped {item}', stream=sys.stderr)
+        term.step('warn', 'External memory import', detail=f'skipped {item}', stream=sys.stderr)
     problems = consent_errors + [str(error) for error in report.errors]
     if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
         problems.append('one or more native-memory directories could not be fully read')
@@ -351,11 +351,11 @@ def _print_native_memory_sources(sources) -> None:
         counts = ', '.join(
             f'{name}={count}' for name, count in sorted(source.prefix_counts.items())
         )
-        detail = f'{len(source.files)} file(s) at {source.path}'
+        detail = f'{term.count(len(source.files), "file")} at {source.path}'
         if counts:
             detail += f'; {counts}'
         rows.append(('info', label, detail))
-    term.step('info', 'external memory detected', stream=sys.stdout)
+    term.step('info', 'External memory detected', stream=sys.stdout)
     term.report(rows, stream=sys.stdout)
 
 
@@ -368,7 +368,7 @@ def _confirm_native_memory_sources(
     if opts.yes:
         term.step(
             'warn',
-            'external memory',
+            'External memory',
             detail=(
                 '--yes does not select among detected sources; pass '
                 '--confirm-detected to import every newly detected source'
@@ -379,7 +379,7 @@ def _confirm_native_memory_sources(
     if not sys.stdin.isatty():
         term.step(
             'warn',
-            'external memory',
+            'External memory',
             detail=(
                 'non-interactive terminal; pass --confirm-detected to import '
                 'newly detected native memories'
@@ -403,7 +403,7 @@ def _prompt_native_memory_sources(sources) -> list:
 
         labels = [
             (provider_for_kind(group[0].kind).display_name,
-             f'{sum(len(source.files) for source in group)} files',
+             term.count(sum(len(source.files) for source in group), 'file'),
              '; '.join(str(source.path) for source in group),
              group)
             for group in groups
@@ -437,7 +437,7 @@ def _prompt_native_memory_sources(sources) -> list:
     except Exception:  # noqa: BLE001 - a checklist that cannot render falls back to one prompt per source
         selected = []
         for group in groups:
-            label = (f'{group[0].kind}: {sum(len(source.files) for source in group)} file(s) at '
+            label = (f'{group[0].kind}: {term.count(sum(len(source.files) for source in group), "file")} at '
                      + '; '.join(str(source.path) for source in group))
             try:
                 approved = term.confirm(

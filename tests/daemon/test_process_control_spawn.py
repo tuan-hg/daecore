@@ -676,5 +676,5 @@ class DemandStartTests:
             ),
         )
 
-        with pytest.raises(RuntimeError, match="explicit daemon endpoint"):
+        with pytest.raises(RuntimeError, match="explicit Daecore endpoint"):
             retrieval_client.ensure_daemon_for_demand(budget_sec=10)

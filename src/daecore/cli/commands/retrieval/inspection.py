@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from daecore import term
 from daecore.evidence_identity import EvidenceIdentityError, abbreviate
 
 
@@ -194,7 +195,7 @@ def render_inspection_markdown(payload: dict) -> str:
         context = payload.get('context') or {}
         siblings = context.get('siblings') or []
         if context.get('parent_excerpt') or siblings:
-            lines += ['', f"## Current source context ({len(siblings)} sibling(s))"]
+            lines += ['', f"## Current source context ({term.count(len(siblings), 'sibling')})"]
             if context.get('parent_excerpt'):
                 lines += ['', context['parent_excerpt'][:600]]
             for sibling in siblings:

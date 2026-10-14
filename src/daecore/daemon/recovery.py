@@ -345,8 +345,8 @@ def _reopen_provisionally_drained_daemon(*, intent, manifest) -> None:
         return
     if not _request_daemon_reopen(host, port, intent):
         raise MaintenanceFenceError(
-            "a daemon from the interrupted maintenance entry is still serving "
-            "but did not confirm provisional-drain reopen; restart the daemon "
+            "a Daecore process from the interrupted maintenance entry is still serving "
+            "but did not confirm provisional-drain reopen; restart Daecore "
             "and retry recovery"
         )
 
@@ -426,7 +426,7 @@ def abort_provisional_maintenance(
         if user_disabled_spawn_refusal() is None:
             raise MaintenanceFenceError(
                 "provisional maintenance entry was cleared, but the prior "
-                "daemon service did not restart"
+                "Daecore service did not restart"
             )
     return removed
 

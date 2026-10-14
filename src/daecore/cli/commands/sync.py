@@ -118,7 +118,7 @@ def _attach_runtime_state(result: SyncResult) -> None:
 
         snapshot = load_source_snapshot()
     except Exception as exc:  # noqa: BLE001 - preserve the operation outcome
-        result.source_state_error = f'{type(exc).__name__}: {exc}'
+        result.source_state_error = term.reason(exc)
         return
     result.daemon_alive = snapshot.daemon_alive
     result.watcher = dict(snapshot.watcher)
@@ -187,7 +187,7 @@ def _auto_result(args) -> SyncResult:
             ok=False,
             exit_code=exit_codes.FAILED,
             summary='automatic sync did not become active',
-            error=f'daemon restart failed; {restored}',
+            error=f'Daecore restart failed; {restored}',
             policy_automatic=(
                 previous.automatic if rollback_error is None and previous is not None else None
             ),
@@ -233,8 +233,8 @@ def _off_result(args) -> SyncResult:
             mode='off',
             ok=False,
             exit_code=exit_codes.FAILED,
-            summary='automatic sync is off, but daemon restart failed',
-            error='the running daemon rechecks the policy before new work',
+            summary='automatic sync is off, but Daecore restart failed',
+            error='Daecore rechecks the policy before new work',
             policy_automatic=False,
             policy_source=policy.source,
             sources=[record.as_dict() for record in snapshot.sources],
@@ -300,7 +300,7 @@ def _connect_result(args) -> SyncResult:
         title=f'Connect {plan.source_ref}',
         detail=(
             f'{plan.display_attribution} · {plan.mirror_path} · '
-            f'{plan.file_count if plan.file_count is not None else "unknown"} file(s)'
+            f'{term.count(plan.file_count, "file") if plan.file_count is not None else "unknown file count"}'
             + ('; scan incomplete' if plan.scan_complete is False else '')
         ),
         prompt='Allow Daecore to read and maintain a local mirror of this source?',
@@ -398,7 +398,7 @@ def _disconnect_result(args) -> SyncResult:
         args,
         title=f'Disconnect {plan.source_ref}',
         detail=(
-            f'removes {plan.record_count} mirrored record(s) from '
+            f'removes {term.count(plan.record_count, "mirrored record")} from '
             f'{plan.mirror_path}; original source files stay'
         ),
         prompt=(

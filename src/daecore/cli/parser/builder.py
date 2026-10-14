@@ -43,6 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
     from daecore import __version__ as _pkg_version
     parser.add_argument(
         '--version', action='version', version=f'daecore {_pkg_version}',
+        help='Print the active version',
     )
     # `--debug` is consumed by main() BEFORE parsing (it
     # must also reach the delegated setup path, which never touches this
@@ -51,8 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     # logging.
     parser.add_argument(
         '--debug', action='store_true',
-        help='Print the full traceback on an unexpected error (crash '
-             'diagnostics only, not verbose logging; or set DAECORE_DEBUG=1).',
+        help='Show full tracebacks on unexpected errors (or set DAECORE_DEBUG=1)',
     )
     show_dev = _show_dev_commands()
     # parser_class propagates the suggestion-aware error() to first-level

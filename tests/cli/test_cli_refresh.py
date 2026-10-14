@@ -233,7 +233,7 @@ def test_refresh_receipt_explains_reused_and_new_vectors_without_debug_syntax(ca
     })
 
     out = capsys.readouterr().out
-    assert "1000 chunks indexed" in out
+    assert "1,000 chunks indexed" in out
     assert "full source refresh" in out
     assert "900 reused" in out
     assert "850 by byte-identical text" in out
@@ -544,7 +544,7 @@ def test_refresh_refuses_when_no_registry_at_all(monkeypatch, tmp_path, capsys):
 
     assert rc == 1
     err = capsys.readouterr().err
-    assert "\u2717 no workspace registered" in err
+    assert "\u2717 No workspace registered" in err
     assert "fix: daecore add <path>" in err
     assert "ERROR:" not in err
 
@@ -668,7 +668,7 @@ def test_refresh_reports_partial_when_memory_projection_is_incomplete(
     )
 
     assert rc == exit_codes.DRIFT
-    assert "memory projection incomplete" in capsys.readouterr().err
+    assert "Memory left out of the new index" in capsys.readouterr().err
 
 
 def _global_refresh_config(monkeypatch, tmp_path):
@@ -735,7 +735,7 @@ def test_refresh_all_completes_an_interrupted_publication_instead_of_rebuilding(
 
     assert rc == exit_codes.OK
     out = capsys.readouterr().out
-    assert "completed a previously interrupted publication" in out
+    assert "Completed a previously interrupted publication" in out
     # Pin the wiring, not just the routing: recovery reconciles against the
     # config this refresh resolved and the registry it validated, or it would
     # complete some other home's generation.
@@ -773,7 +773,7 @@ def test_refresh_all_is_non_success_when_the_publication_cannot_be_completed(
     assert rc != exit_codes.OK
     assert rc == exit_codes.DRIFT
     err = capsys.readouterr().err
-    assert "interrupted publication not completed" in err
+    assert "Interrupted publication not completed" in err
     assert "could not be captured" in err
 
 
@@ -882,7 +882,7 @@ def test_refresh_reports_non_success_when_publication_did_not_complete(
 
     assert rc == exit_codes.DRIFT
     err = capsys.readouterr().err
-    assert "publication did not complete" in err
+    assert "Publication did not complete" in err
     assert "post-flip" in err
 
 
@@ -949,7 +949,7 @@ def test_refresh_rebuild_global_refuses_when_registry_empty(
 
     assert rc == 1
     err = capsys.readouterr().err
-    assert "\u2717 no workspace registered" in err
+    assert "\u2717 No workspace registered" in err
     assert "fix: daecore add <path>" in err
 
 
@@ -998,7 +998,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
 
     captured = capsys.readouterr()
     assert calls == ["full"]
-    assert "Needs attention — indexed 0 chunk(s)" in captured.out
+    assert "Needs attention — indexed 0 chunks" in captured.out
     # The retired incremental detail fields must not surface.
     assert "updated_files" not in captured.out
 
@@ -1130,7 +1130,7 @@ def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
 
     captured = capsys.readouterr()
     combined = captured.out + captured.err
-    assert 'unavailable workspace roots excluded' in combined
+    assert 'Unavailable workspace roots excluded' in combined
     assert ghost.root_path in combined.replace('\\', '/')
 
 
@@ -1223,7 +1223,7 @@ def test_cmd_refresh_reports_partial_when_restart_fails(monkeypatch, tmp_path, c
     assert rc == exit_codes.FAILED
 
     out = capsys.readouterr().out
-    assert "automatic restart failed" in out
+    assert "Daecore restart failed" in out
     assert "daecore restart" in out
 
 
@@ -1260,8 +1260,8 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
 
     assert rc == 0
     out = capsys.readouterr().out
-    assert out.count("  Index refresh") == 1
-    assert "  Daemon restart" not in out
+    assert out.count("Refresh the index") == 1
+    assert "Daecore restart" not in out
     assert sum(v.startswith("Ready — indexed ") for v in closing_verdicts(out)) == 1
     kinds = [
         line.strip().split(":", 1)[0]
@@ -1370,8 +1370,7 @@ def test_a_pending_profile_transition_blocks_refresh_and_points_at_update(tmp_pa
 
     assert _refresh_with_config(tmp_path, cold=cold) == exit_codes.FAILED
     err = capsys.readouterr().err
-    assert 'pending profile transition cannot be completed' in err
-    assert "'runtime-transition'" in err
+    assert 'An interrupted update is still pending' in err
     assert 'daecore update' in err
 
 

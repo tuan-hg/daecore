@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from daecore import term
 from daecore.time_utils import utc_now
 from daecore.transfer import verification
 from daecore.transfer.contracts import (
@@ -627,7 +628,7 @@ def _publish_fenced(
                 timings['publish'] = _elapsed(publish_started)
                 report(
                     'published',
-                    f'{published.counts["records"]} record(s) committed'
+                    f'{term.count(published.counts["records"], "record")} committed'
                     + (f', {withheld} withheld by permanent erasure' if withheld else ''),
                 )
                 crashpoint('transfer-published-pre-index')
@@ -635,7 +636,7 @@ def _publish_fenced(
                 index_started = time.perf_counter()
                 index_chunk_count = _rebuild_index(config)
                 timings['index'] = _elapsed(index_started)
-                report('indexed', f'{index_chunk_count} chunk(s) in the rebuilt index')
+                report('indexed', f'{term.count(index_chunk_count, "chunk")} in the rebuilt index')
                 crashpoint('transfer-indexed-pre-verify')
 
                 record_payloads, event_payloads = published.payload_digests()
@@ -686,7 +687,7 @@ def _publish_fenced(
                 crashpoint('transfer-sealed-pre-reopen')
             except BaseException as exc:
                 try:
-                    fence.begin_rollback(reason=f'{type(exc).__name__}: publication did not commit')
+                    fence.begin_rollback(reason=f'publication did not commit: {term.error_kind(exc)}')
                     restore_publication_targets(rollback_dir, journal_id=journal_id)
                 except BaseException as rollback_exc:
                     from daecore.operations.rollback_snapshot import rollback_preserved_message
@@ -699,13 +700,13 @@ def _publish_fenced(
                 if isinstance(exc, TransferRefusal):
                     raise
                 # The refusal travels to the source in a refuse frame, so its
-                # reason carries only the exception type; the message stays on
-                # the destination's terminal.
-                report('failed', f'{type(exc).__name__}: {exc}')
+                # reason carries only a content-free cause; the message stays
+                # on the destination's terminal.
+                report('failed', term.reason(exc))
                 raise TransferRefusal(
                     'publication_failed',
                     f'publication failed and the destination was rolled back: '
-                    f'{type(exc).__name__}',
+                    f'{term.error_kind(exc)}',
                     repair=REPAIR_DOCTOR,
                 ) from exc
     except StoreAccessBusyError as exc:

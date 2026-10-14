@@ -78,25 +78,25 @@ def _apply_intake(plan, flow) -> tuple[int, str, dict]:
                                   workspace_config_overrides={entry.workspace_id: plan.workspace_config},
                                   workspace_source_preimages={entry.workspace_id: plan.source_preimages})
     except ResidencyEscalationRequired as exc:
-        term.step('fail', 'index build requires exclusive maintenance', detail=str(exc), stream=sys.stderr)
+        term.step('fail', 'Index build requires exclusive maintenance', detail=str(exc), stream=sys.stderr)
         term.fix_hint('daecore refresh', stream=sys.stderr)
         return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
                 'workspace registered; index build deferred to offline maintenance', {'registered': True})
     except Exception as exc:  # noqa: BLE001 - registration is durable; corpus build is retryable
-        term.step('fail', 'indexing failed', detail=str(exc), stream=sys.stderr)
-        term.step('warn', 'workspace registration retained', detail=entry.display_name, stream=sys.stderr)
+        term.step('fail', 'Indexing failed', detail=term.reason(exc), stream=sys.stderr)
+        term.step('warn', 'Workspace registration retained', detail=entry.display_name, stream=sys.stderr)
         term.fix_hint('daecore refresh', stream=sys.stderr)
         return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
-                'workspace registered; corpus projection remains unavailable', {'registered': True})
+                'workspace registered; its files are not searchable yet', {'registered': True})
     pending = stats.get('publication_incomplete') or stats.get('corpus_pending') or stats.get('unavailable_workspaces')
     if pending:
-        term.step('warn', 'publication did not complete', detail=str(pending), stream=sys.stderr)
+        term.step('warn', 'Publication did not complete', detail=str(pending), stream=sys.stderr)
         term.fix_hint('daecore refresh', stream=sys.stderr)
         return exit_codes.PARTIAL, 'workspace registered; index publication remains incomplete', {'registered': True, 'publication_complete': False}
     from daecore.workspace.scope import selector_argument
 
-    term.step('info', 'ingestion evidence', detail=f'daecore sources --workspace {selector_argument(entry, registry)}', stream=sys.stderr)
-    return exit_codes.OK, f"{stats['chunk_count']} chunks in workspace '{entry.display_name}'", {
+    term.step('info', 'Ingestion evidence', detail=f'daecore sources --workspace {selector_argument(entry, registry)}', stream=sys.stderr)
+    return exit_codes.OK, f"{term.count(stats['chunk_count'], 'chunk')} in workspace '{entry.display_name}'", {
         'registered': True, 'publication_complete': True, 'chunk_count': stats['chunk_count'],
     }
 
@@ -117,13 +117,13 @@ def _apply_reattach(plan, flow) -> tuple[int, str, dict]:
         current = load_registry().get(plan.workspace_id)
         # The registry stores forward slashes; the plan holds the native spelling.
         moved = current is not None and root_key(current.root_path) == root_key(plan.new_root)
-        term.step('fail', 'reattachment did not complete', detail=str(exc), stream=sys.stderr)
+        term.step('fail', 'Reattachment did not complete', detail=str(exc), stream=sys.stderr)
         return (exit_codes.PARTIAL if moved else exit_codes.FAILED,
                 'workspace root moved; corpus rebuild pending' if moved else 'workspace root was not moved', {'root_moved': moved})
     pending = stats.get('publication_incomplete') or stats.get('corpus_pending') or stats.get('unavailable_workspaces')
     if pending:
         return exit_codes.PARTIAL, 'workspace root moved; corpus catch-up is pending', {'root_moved': True, 'publication_complete': False}
-    return exit_codes.OK, f"{plan.display_name} now lives at {plan.new_root} ({stats.get('chunk_count', 0)} chunks)", {
+    return exit_codes.OK, f"{plan.display_name} now lives at {plan.new_root} ({term.count(stats.get('chunk_count', 0), 'chunk')})", {
         'root_moved': True, 'publication_complete': True, 'chunk_count': stats.get('chunk_count', 0),
     }
 
@@ -144,7 +144,7 @@ def _run(args, flow) -> tuple[int, str, dict]:
     if not preview:
         recovery = recover_workspace_configuration()
         if recovery.status == 'pending':
-            term.step('warn', 'prior reattachment is still pending', detail=recovery.detail, stream=sys.stderr)
+            term.step('warn', 'Prior reattachment is still pending', detail=recovery.detail, stream=sys.stderr)
     flow.stage('preflight', 'Resolving workspace intake', detail=str(getattr(args, 'path', '') or 'current directory'))
     with intake.resolve_intake(getattr(args, 'path', None), reattach=getattr(args, 'reattach', None), preview=preview) as plan:
         payload = _plan_payload(plan)
@@ -156,7 +156,7 @@ def _run(args, flow) -> tuple[int, str, dict]:
         if preview:
             return exit_codes.OK, 'Preview only; nothing registered or indexed.', payload
         if isinstance(plan, intake.WorkspaceIntakePlan) and plan.is_update:
-            term.step('info', 'workspace is registered but has no published corpus',
+            term.step('info', 'Workspace is registered but has no published corpus',
                       detail='resuming its first index build', stream=sys.stderr if as_json else sys.stdout)
         prompt = (f"Move '{plan.display_name}' to {plan.new_root} and rebuild its corpus?" if isinstance(plan, ReattachPlan)
                   else f"{'Rebuild' if plan.is_update else 'Register'} '{plan.entry.display_name}'"

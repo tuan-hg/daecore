@@ -29,7 +29,7 @@ def _render_plan(plan: RelocatePlan, flow) -> None:
     if activation is not None:
         term.step(
             "info",
-            "activation",
+            "Activation",
             detail=(
                 f"{ENV_VAR}: "
                 f"{activation.predecessor or '(unset)'} -> {activation.intended}"
@@ -112,19 +112,19 @@ def cmd_relocate_home(args) -> int:
             term.fix_hint("daecore status", stream=sys.stderr)
             term.step(
                 "info",
-                "if recovery refuses the interrupted relocation, restore the "
+                "If recovery refuses the interrupted relocation, restore the "
                 "pre-move backup (<home>.backup-<timestamp>) and rerun",
                 stream=sys.stderr,
             )
         return exit_codes.OK if result.successful else exit_codes.FAILED
 
-    with term.lifecycle("Storage relocation", stream=sys.stdout) as flow:
+    with term.lifecycle("Move storage", stream=sys.stdout) as flow:
         plan = relocation.plan_relocate_home(source, target)
         _render_plan(plan, flow)
         if not plan.allowed:
             term.step(
                 "fail",
-                "relocation preflight refused",
+                "Relocation preflight refused",
                 detail=plan.reason,
                 stream=sys.stderr,
             )
@@ -145,7 +145,7 @@ def cmd_relocate_home(args) -> int:
         }:
             term.step(
                 "fail",
-                "relocation not approved",
+                "Relocation not approved",
                 detail=decision.detail,
                 stream=sys.stderr,
             )
@@ -173,7 +173,7 @@ def cmd_relocate_home(args) -> int:
                     )
         except Exception as exc:  # noqa: BLE001 -- CLI boundary
             term.step(
-                "fail", "relocation failed", detail=str(exc), stream=sys.stderr,
+                "fail", "Relocation failed", detail=str(exc), stream=sys.stderr,
             )
             pending = relocation.maintenance_recovery_pending()
             term.fix_hint("daecore status", stream=sys.stderr)
@@ -197,17 +197,17 @@ def cmd_relocate_home(args) -> int:
         succeeded = result.successful
         term.step(
             "ok" if succeeded else "fail",
-            "relocate",
+            "Relocate",
             detail=result.detail,
             stream=sys.stdout,
         )
         term.step("info", ENV_VAR, detail=str(result.target), stream=sys.stdout)
         if result.marker:
-            term.step("info", "marker", detail=str(result.marker), stream=sys.stdout)
+            term.step("info", "Marker", detail=str(result.marker), stream=sys.stdout)
         if result.moved and not result.activated:
             term.step(
                 "warn",
-                "activation incomplete",
+                "Activation incomplete",
                 detail=(
                     f"the home moved but {ENV_VAR} was not persisted; set it "
                     "for your user and reopen your shell"
@@ -218,7 +218,7 @@ def cmd_relocate_home(args) -> int:
         elif succeeded and not dry_run:
             term.step(
                 "info",
-                "next shell",
+                "Next shell",
                 detail=(
                     "reopen your terminal before the next Daecore command so "
                     f"it reads {ENV_VAR}={result.target}"

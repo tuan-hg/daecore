@@ -92,29 +92,29 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool) -> None:
         stream=sys.stdout,
     )
     if result.similar_memory_id is not None:
-        term.step('info', 'possible duplicate', detail=result.similar_memory_id, stream=sys.stdout)
+        term.step('info', 'Possible duplicate', detail=result.similar_memory_id, stream=sys.stdout)
     workspace = payload['workspace_id'] or 'unattributed'
     term.step(
         "info",
-        "provenance",
+        "Provenance",
         detail=f"workspace: {workspace} | source: {payload['origin_subtype']}",
         stream=sys.stdout,
     )
     if result.classification is ClassificationState.PENDING:
         term.step(
             "info",
-            "classification",
+            "Classification",
             detail="completes in the background; inspect shows the result",
             stream=sys.stdout,
         )
     elif result.classification is ClassificationState.UNAVAILABLE:
         term.step(
             "warn",
-            "classification",
+            "Classification",
             detail="unavailable; run daecore memory reclassify to repair it",
         )
     for warning in result.warnings:
-        term.step("warn", "remembered with degraded policy", detail=warning)
+        term.step("warn", "Remembered with degraded policy", detail=warning)
 
 
 def cmd_remember(args) -> int:

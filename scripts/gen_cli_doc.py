@@ -42,7 +42,9 @@ def render():
                     label += ' ' + str(action.metavar or action.dest.upper())
                 detail = formatter._expand_help(action) if action.help else ''
                 if action.choices:
-                    detail += ' Choices: ' + ', '.join(f'`{value}`' for value in action.choices) + '.'
+                    # Help text is a fragment without a closing period.
+                    detail = (detail.rstrip('.') + '. ' if detail else '') + 'Choices: ' + ', '.join(
+                        f'`{value}`' for value in action.choices) + '.'
                 lines.append(f'| `{_cell(label)}` | {_cell(detail)} |')
             lines.append('')
         examples = getattr(parser, 'examples', ())

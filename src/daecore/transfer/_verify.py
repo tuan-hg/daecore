@@ -17,6 +17,7 @@ from typing import Any
 def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     import hashlib
 
+    from daecore import term
     from daecore.config import load_config
     from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
@@ -100,8 +101,8 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
         return {
             'ok': False,
             'detail': (
-                f'the served index projects {projected_count} memory row(s); '
-                f'{expected["current_count"]} current record(s) were published'
+                f'the served index projects {term.count(projected_count, "memory row")}; '
+                f'{term.count(expected["current_count"], "current record")} published'
             ),
         }
     return {
@@ -117,7 +118,9 @@ def main() -> int:
         payload = json.load(sys.stdin)
         result = verify(Path(payload['home']), payload['expected'])
     except Exception as exc:  # noqa: BLE001 - the verdict is the whole output
-        result = {'ok': False, 'detail': f'{type(exc).__name__}: {exc}'}
+        from daecore.term import reason
+
+        result = {'ok': False, 'detail': reason(exc)}
     sys.stdout.write(json.dumps(result, sort_keys=True) + '\n')
     sys.stdout.flush()
     return 0 if result.get('ok') else 1

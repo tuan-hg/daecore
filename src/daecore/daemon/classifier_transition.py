@@ -395,7 +395,7 @@ def _render_reclassify_anchor_io_failure(
     )
     term.step(
         'fail',
-        'classifier anchor update failed',
+        'Classifier anchor update failed',
         detail=(
             f'{exc}; {data_note}; the classifier anchors may be split and are '
             f'still owed; {backup_note}'
@@ -407,6 +407,10 @@ def _render_reclassify_anchor_io_failure(
         stream=sys.stderr,
     )
     return ClassifierTransitionStatus.FAILED
+
+
+# What a failed or interrupted transition leaves untouched.
+_UNCHANGED = 'no classifications changed; unreadable memories found during the check stay on hold'
 
 
 def _report_reclassify_interrupted(
@@ -456,7 +460,7 @@ def execute_classifier_transition(
             if lock is None:
                 term.step(
                     'fail',
-                    'memory reclassification busy',
+                    'Memory reclassification busy',
                     detail=str(lock_path),
                     stream=sys.stderr,
                 )
@@ -476,7 +480,7 @@ def execute_classifier_transition(
                 except GenerationLeaseHeldError as exc:
                     term.step(
                         'fail',
-                        'index generation busy',
+                        'Index generation busy',
                         detail=str(exc),
                         stream=sys.stderr,
                     )
@@ -628,7 +632,7 @@ def _execute_classifier_transition_locked(
         )
         term.step(
             'fail',
-            'classifier obligation changed',
+            'Classifier obligation changed',
             detail=detail,
             stream=sys.stderr,
         )
@@ -675,32 +679,32 @@ def _execute_classifier_transition_locked(
         'resolved',
         'Resolving reclassification scope',
         detail=(
-            f'{len(memory_records)} global memory record(s); '
-            f'{len(corpus_rows)} corpus row(s)'
+            f'{term.count(len(memory_records), "memory", "memories")}; '
+            f'{term.count(len(corpus_rows), "workspace chunk")}'
         ),
     )
-    term.step('info', 'store', detail=str(store.memory_dir) if store is not None else 'not provisioned', stream=stream)
+    term.step('info', 'Store', detail=str(store.memory_dir) if store is not None else 'not provisioned', stream=stream)
     stale = sum(1 for r in memory_records if needs_facet_restamp(r))
     term.step(
-        'info', 'memory',
+        'info', 'Memory',
         detail=(
-            f'{len(memory_records)} installation-global record(s), '
-            f'{stale} restamp-pending'
+            f'{term.count(len(memory_records), "memory", "memories")} · '
+            f'{stale:,} need reclassifying'
         ),
         stream=stream,
     )
     term.step(
-        'info', 'corpus scope',
+        'info', 'Corpus scope',
         detail=(
-            f'{len(corpus_rows)} row(s) in scope' if index_exists(config.index_path)
-            else 'no index yet -- corpus skipped, run `daecore refresh` first'
+            f'{term.count(len(corpus_rows), "chunk")} in scope' if index_exists(config.index_path)
+            else 'no index yet — workspaces skipped; run `daecore refresh` first'
         ),
         stream=stream,
     )
     if corpus_out_of_scope:
         term.step(
-            'info', 'disabled corpus excluded',
-            detail=f'{corpus_out_of_scope} row(s) belong to disabled workspaces',
+            'info', 'Disabled workspaces excluded',
+            detail=f'{term.count(corpus_out_of_scope, "chunk")} from disabled workspaces',
             stream=stream,
         )
 
@@ -751,10 +755,9 @@ def _execute_classifier_transition_locked(
         except (OSError, ValueError) as exc:
             term.step(
                 'fail',
-                'corpus workspace policy resolution failed',
+                'Corpus workspace policy resolution failed',
                 detail=(
-                    f'{exc}; no facet stamps changed; malformed records '
-                    'discovered during scope validation remain held'
+                    f'{exc}; {_UNCHANGED}'
                 ),
                 stream=sys.stderr,
             )
@@ -775,20 +778,16 @@ def _execute_classifier_transition_locked(
                 flow.finish(
                     'failed',
                     detail=(
-                        'classifier unavailable; no facet stamps changed; '
-                        'malformed records discovered during scope validation '
-                        'remain held'
+                        f'classifier unavailable; {_UNCHANGED}'
                     ),
                 )
                 return ClassifierTransitionStatus.FAILED
-            t.stop(detail=getattr(classifier, 'version', None) or 'ready')
+            t.stop()
     except KeyboardInterrupt:
         return _report_reclassify_interrupted(
             flow=flow,
             detail=(
-                'classifier load interrupted; no backup created and no facet '
-                'stamps changed; malformed records discovered during scope '
-                'validation remain held'
+                f'classifier load interrupted; no backup created; {_UNCHANGED}'
             ),
         )
 
@@ -808,20 +807,17 @@ def _execute_classifier_transition_locked(
             return _report_reclassify_interrupted(
                 flow=flow,
                 detail=(
-                    f'backup creation interrupted at {backup_dir}; '
-                    'no facet stamps changed; malformed records discovered '
-                    'during scope validation remain held; unfinished backup '
-                    'files are scheduled for cleanup'
+                    f'backup creation interrupted at {backup_dir}; {_UNCHANGED}; '
+                    'unfinished backup files are scheduled for cleanup'
                 ),
             )
         except OSError as exc:
             term.step(
                 'fail',
-                'backup creation failed',
+                'Backup creation failed',
                 detail=(
-                    f'{exc}; no facet stamps changed; malformed records '
-                    'discovered during scope validation remain held; unfinished '
-                    'backup files are scheduled for cleanup'
+                    f'{exc}; {_UNCHANGED}; unfinished backup files are scheduled '
+                    'for cleanup'
                 ),
                 stream=sys.stderr,
             )
@@ -854,8 +850,8 @@ def _execute_classifier_transition_locked(
     # line behind once the animation thread resumes.
     flow.stage(
         'apply',
-        'Re-stamping memory and corpus facets',
-        detail=f'{len(memory_records) + len(corpus_rows)} item(s)',
+        'Reclassifying memory and workspace chunks',
+        detail=term.count(len(memory_records) + len(corpus_rows), 'item'),
     )
     restamped = 0
     try:
@@ -935,7 +931,8 @@ def _execute_classifier_transition_locked(
 
     # Report the atomic store result rather than assuming the preflight count.
     detail = (
-        f'reclassified {restamped} record(s), {len(corpus_rows)} corpus row(s); '
+        f'reclassified {term.count(restamped, "memory", "memories")} and '
+        f'{term.count(len(corpus_rows), "chunk")}; '
         f'backup: {backup_summary}'
     )
     flow.finish('complete', detail=detail)

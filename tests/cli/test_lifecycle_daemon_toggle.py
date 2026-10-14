@@ -68,7 +68,7 @@ def test_disable_user_transition_stops_daemon(tmp_path, monkeypatch, capsys):
 
     assert code == exit_codes.OK
     assert calls == ["stop"]
-    assert "disabled; daemon stopped" in capsys.readouterr().out
+    assert "disabled; Daecore stopped" in capsys.readouterr().out
 
 
 def test_disable_user_noop_reconciles_daemon(tmp_path, monkeypatch):
@@ -122,7 +122,7 @@ def test_disable_user_noop_daemon_reconciliation_failure_fails_command(
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
     assert "  Disable Daecore\n" not in rendered
-    assert "daemon shutdown failed" in rendered
+    assert "Daecore shutdown failed" in rendered
     assert "reconciliation" not in rendered
     assert "daemon remained reachable" in rendered
 
@@ -192,7 +192,7 @@ def test_enable_user_restarts_through_the_shared_restart_command(
     def restart(_args, *, flow):
         assert calls == ["enable"]
         calls.append("restart")
-        flow.stage('verify', 'Verifying replacement daemon')
+        flow.stage('verify', 'Verifying Daecore health')
         return exit_codes.OK
 
     monkeypatch.setattr(
@@ -204,7 +204,7 @@ def test_enable_user_restarts_through_the_shared_restart_command(
     assert code == exit_codes.OK
     assert calls == ["enable", "restart"]
     rendered = capsys.readouterr().out
-    assert "enabled; daemon restarted and verified" in rendered
+    assert "enabled; Daecore is running and verified" in rendered
     assert "nothing changed" not in rendered
 
 
@@ -224,18 +224,18 @@ def test_enable_user_restarts_through_the_shared_restart_command(
             "removed",
             True,
             "Removing disabled state",
-            "Restarting daemon",
+            "Restarting Daecore",
             "started",
-            "enabled; daemon restarted and verified",
+            "enabled; Daecore is running and verified",
         ),
         (
             "disable",
             "created",
             False,
             "Creating disabled state",
-            "Stopping daemon",
+            "Stopping Daecore",
             "stopped",
-            "disabled; daemon stopped",
+            "disabled; Daecore stopped",
         ),
     ],
 )
@@ -314,8 +314,8 @@ def test_enable_restart_failure_reports_the_enabled_state(tmp_path, monkeypatch,
     assert lifecycle_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
     output = capsys.readouterr().out
     assert 'restart failed' in output
-    assert 'disabled sentinel is absent' in output
-    assert 'daemon restarted and verified' not in output
+    assert 'disabled state is absent' in output
+    assert 'Daecore restarted and verified' not in output
 
 
 def test_enable_does_not_restart_when_the_disabled_state_cannot_be_removed(tmp_path, monkeypatch):
@@ -354,9 +354,9 @@ def test_enable_preserves_a_concurrent_disable_before_restart(
     assert lifecycle_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
     assert lifecycle.sentinel_state(scope="user") == "disabled"
     output = capsys.readouterr().out
-    assert "startups are fenced" in output
-    assert "startups are unfenced" not in output
-    assert "daemon restarted and verified" not in output
+    assert "startups are blocked" in output
+    assert "startups are allowed" not in output
+    assert "Daecore restarted and verified" not in output
 
 
 @pytest.mark.parametrize("final_state", ["disabled", "indeterminate"])
@@ -374,8 +374,8 @@ def test_enable_checks_the_final_state_after_restart(tmp_path, monkeypatch, caps
 
     assert lifecycle_commands.cmd_enable(_args(tmp_path)) == exit_codes.FAILED
     output = capsys.readouterr().out
-    assert "daemon restarted and verified" not in output
-    assert "startups are unfenced" not in output
+    assert "Daecore restarted and verified" not in output
+    assert "startups are allowed" not in output
 
 
 def test_enable_project_transition_does_not_touch_singleton_daemon(
@@ -810,7 +810,7 @@ def test_stop_helper_errors_naming_both_facts_when_the_port_stays_bound(
     result = daemon_control.stop_disabled_daemon()
 
     assert result.status == "error"
-    assert "did not terminate" in result.detail
+    assert "did not exit" in result.detail
     assert "still reachable" in result.detail
     assert "4242" in result.detail
     assert calls.get("released") is True
@@ -916,9 +916,9 @@ def test_disable_partial_failure_states_that_the_sentinel_already_holds(
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
     assert "daemon pid 34584 did not terminate" in rendered
-    assert "the disabled sentinel is in place" in rendered
-    assert "fenced" in rendered
-    assert "only live-process shutdown is unconfirmed" in rendered
+    assert "the disabled state is in place" in rendered
+    assert "startups are blocked" in rendered
+    assert "only the live shutdown is unconfirmed" in rendered
 
 
 def test_disable_retry_partial_failure_also_states_the_sentinel_holds(
@@ -945,9 +945,9 @@ def test_disable_retry_partial_failure_also_states_the_sentinel_holds(
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
-    assert "daemon shutdown failed" in rendered
+    assert "Daecore shutdown failed" in rendered
     assert "reconciliation" not in rendered
-    assert "the disabled sentinel is in place" in rendered
+    assert "the disabled state is in place" in rendered
 
 
 def test_sentinel_failure_does_not_claim_the_state_holds(
@@ -975,4 +975,4 @@ def test_sentinel_failure_does_not_claim_the_state_holds(
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
-    assert "the disabled sentinel is in place" not in rendered
+    assert "the disabled state is in place" not in rendered

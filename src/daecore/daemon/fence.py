@@ -153,7 +153,7 @@ def _request_daemon_quiescence(
     credential = _admin_credential(host, port, timeout=5.0, attempts=3)
     if credential is None:
         raise _SafeMaintenanceEntryError(
-            "daemon did not prove its identity; maintenance quiescence was not requested"
+            "Daecore did not prove its identity, so it was not asked to pause"
         )
     request = Request(
         http_url(host, port, '/admin/maintenance/quiesce'),
@@ -169,20 +169,20 @@ def _request_daemon_quiescence(
     except (HTTPError, OSError, TimeoutError, URLError, ValueError) as exc:
         if _request_daemon_reopen(host, port, intent):
             raise _SafeMaintenanceEntryError(
-                "daemon did not confirm maintenance quiescence; provisional admission reopened"
+                "Daecore did not confirm the pause and is accepting work again"
             ) from exc
         raise MaintenanceFenceError(
-            "daemon quiescence outcome is unknown and could not be cancelled"
+            "Daecore may still be pausing, and the pause could not be cancelled"
         ) from exc
     if not 200 <= status < 300 or not isinstance(body, dict) or body.get(
         "quiesced"
     ) is not True:
         if _request_daemon_reopen(host, port, intent):
             raise _SafeMaintenanceEntryError(
-                "daemon returned an invalid quiescence acknowledgement; provisional admission reopened"
+                "Daecore gave an invalid answer to the pause request and is accepting work again"
             )
         raise MaintenanceFenceError(
-            "daemon returned an invalid quiescence acknowledgement and cancellation was not proven"
+            "Daecore gave an invalid answer to the pause request, and the pause could not be cancelled"
         )
     return body
 
@@ -237,12 +237,12 @@ def _raise_quiescence_abort(
     from daecore.relay_support import identity
 
     if not identity.tcp_alive(host, port):
-        raise _SafeMaintenanceEntryError(f"{message}; daemon is no longer serving")
+        raise _SafeMaintenanceEntryError(f"{message}; Daecore is no longer serving")
     if _request_daemon_reopen(host, port, intent):
         raise _SafeMaintenanceEntryError(
-            f"{message}; provisional daemon admission reopened"
+            f"{message}; Daecore is accepting work again"
         )
-    raise MaintenanceFenceError(f"{message}; cancellation was not proven")
+    raise MaintenanceFenceError(f"{message}; the pause could not be cancelled")
 
 
 def _quiesce_daemon(
@@ -259,12 +259,12 @@ def _quiesce_daemon(
     health = control.daemon_health(host, port)
     if not identity.health_identifies_daecore(health):
         raise _SafeMaintenanceEntryError(
-            f"{host}:{port} is bound but Daecore health is not proven"
+            f"{host}:{port} answers, but not as a proven Daecore"
         )
     pid = control.owned_daemon_pid(host, port, health=health)
     if pid is None:
         raise _SafeMaintenanceEntryError(
-            "daemon health is proven but no trusted process id is available"
+            "Daecore answered, but its process could not be identified"
         )
     from daecore.lifecycle_gate import process_start_identity
 
@@ -294,7 +294,7 @@ def _verify_quiesced_daemon(daemon, intent):
         ) != pid
     ):
         _raise_quiescence_abort(
-            "daemon identity changed while quiescing; refusing termination",
+            "Daecore changed while pausing, so it was not stopped",
             host=host,
             port=port,
             intent=intent,
@@ -307,8 +307,7 @@ def _verify_quiesced_daemon(daemon, intent):
         and process_start_identity(pid) != daemon.start_identity
     ):
         _raise_quiescence_abort(
-            "daemon process start identity changed while quiescing; "
-            "refusing termination",
+            "Daecore restarted while pausing, so it was not stopped",
             host=host,
             port=port,
             intent=intent,
@@ -322,14 +321,14 @@ def _stop_quiesced_daemon(daemon, intent):
     host, port, pid = daemon.host, daemon.port, daemon.pid
     if not control.terminate(pid):
         _raise_quiescence_abort(
-            f"daemon pid {pid} did not terminate",
+            f"Daecore pid {pid} did not exit",
             host=host,
             port=port,
             intent=intent,
         )
     if not control.wait_for_endpoint_down(host, port):
         _raise_quiescence_abort(
-            f"{host}:{port} remained reachable after maintenance shutdown",
+            f"{host}:{port} still answered after Daecore stopped",
             host=host,
             port=port,
             intent=intent,
@@ -341,25 +340,25 @@ def _stop_quiesced_daemon(daemon, intent):
             control.pidfile_path(), expected_pid=pid,
         ):
             _raise_quiescence_abort(
-                'daemon pidfile changed ownership during shutdown cleanup',
+                'the Daecore pidfile changed ownership during shutdown cleanup',
                 host=host,
                 port=port,
                 intent=intent,
             )
     except OSError as exc:
         _raise_quiescence_abort(
-            f'daemon pidfile cleanup failed: {exc}',
+            f'Daecore pidfile cleanup failed: {exc}',
             host=host,
             port=port,
             intent=intent,
         )
-    return DaemonStopResult(True, f"{host}:{port} stopped after quiescence")
+    return DaemonStopResult(True, f"Daecore paused and stopped on {host}:{port}")
 
 
 def quiesce_and_stop_daemon(intent: MaintenanceIntent, *, timeout_sec: float) -> DaemonStopResult:
     daemon = _quiesce_daemon(intent, timeout_sec=timeout_sec)
     if daemon is None:
-        return DaemonStopResult(False, 'daemon was not running')
+        return DaemonStopResult(False, 'Daecore was not running')
     return _stop_quiesced_daemon(daemon, intent)
 
 
@@ -462,7 +461,7 @@ class OfflineMaintenanceFence:
                     or type(answer.get('retry_after_sec')) is not int
                     or answer['retry_after_sec'] != estimate
                     or (answer.get('forget_at') is not None and protocol.parse_time(answer['forget_at']) is None)):
-                raise MaintenanceFenceError('daemon returned an unbound frozen read acknowledgement')
+                raise MaintenanceFenceError('Daecore returned an unbound frozen read acknowledgement')
             return answer
         except Exception:  # noqa: BLE001 - optional availability falls back only after proven release
             # A response may be lost after capture. Cancellation must settle
@@ -480,7 +479,7 @@ class OfflineMaintenanceFence:
         host, port, binding = self._read_window
         credential = _admin_credential(host, port, timeout=min(5.0, timeout_sec), attempts=3)
         if credential is None:
-            raise MaintenanceFenceError('daemon identity is not proven for frozen reads')
+            raise MaintenanceFenceError('Daecore identity is not proven for frozen reads')
         request = Request(
             protocol.http_url(host, port, protocol.UPDATE_WINDOW_ROUTE),
             data=json.dumps({**binding, 'action': action, 'timeout_sec': timeout_sec}).encode('utf-8'),
@@ -492,13 +491,13 @@ class OfflineMaintenanceFence:
         except HTTPError as exc:
             if action == 'open' and exc.code == 404:
                 return None
-            raise MaintenanceFenceError('daemon did not acknowledge frozen read release or capture') from exc
+            raise MaintenanceFenceError('Daecore did not acknowledge frozen read release or capture') from exc
         if (status != 200 or not isinstance(answer, dict)
                 or type(answer.get('version')) is not int
                 or answer['version'] != protocol.UPDATE_WINDOW_VERSION
                 or any(answer.get(key) != binding[key] for key in (
                     'operation_id', 'manifest_hash', 'intent_hash', 'correlation_id'))):
-            raise MaintenanceFenceError('daemon returned an invalid frozen read acknowledgement')
+            raise MaintenanceFenceError('Daecore returned an invalid frozen read acknowledgement')
         return answer
 
     def close_read_window(self, *, timeout_sec=30.0) -> None:
@@ -506,7 +505,7 @@ class OfflineMaintenanceFence:
         if self._read_window is not None:
             answer = self._request_read_window('close', timeout_sec=timeout_sec)
             if answer is None or answer.get('state') != 'closed':
-                raise MaintenanceFenceError('daemon has not released its frozen readers')
+                raise MaintenanceFenceError('Daecore has not released its frozen readers')
             self._read_window = None
         if self._retained_daemon is not None:
             _stop_quiesced_daemon(self._retained_daemon, self.intent)
@@ -862,7 +861,7 @@ class OfflineMaintenanceFence:
 
             if user_disabled_spawn_refusal() is None:
                 raise MaintenanceFenceError(
-                    "maintenance was verified and reopened, but daemon restart failed"
+                    "maintenance was verified and reopened, but Daecore restart failed"
                 )
 
     def __enter__(self) -> OfflineMaintenanceFence:
@@ -996,7 +995,7 @@ def enter_offline_maintenance(
         daemon_stopped = stopped.was_running and retained_daemon is None
         if stopped.was_running is not daemon_was_running:
             raise MaintenanceFenceError(
-                "daemon service state changed during maintenance entry"
+                "Daecore service state changed during maintenance entry"
             )
         if retained_daemon is None:
             daemon_lock = _daemon_lock_context()
@@ -1080,7 +1079,7 @@ def enter_offline_maintenance(
 
             if user_disabled_spawn_refusal() is None:
                 raise MaintenanceFenceError(
-                    "maintenance entry aborted safely, but prior daemon service did not restart"
+                    "maintenance entry aborted safely, but the prior Daecore service did not restart"
                 ) from exc
         if clean_abort and intent is not None:
             emit_maintenance_event(

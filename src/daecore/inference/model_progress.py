@@ -5,7 +5,7 @@ import contextlib
 import sys
 import threading
 
-from daecore.term import format_transfer_bytes
+from daecore.term import format_bytes
 
 
 def _staging_note(
@@ -50,7 +50,7 @@ def _staging_note(
                 if stop.is_set():
                     return
                 task.set_note(
-                    f'≤ {format_transfer_bytes(remaining)} remaining'
+                    f'≤ {format_bytes(remaining)} remaining'
                     if remaining else 'Checking files and running a model test'
                 )
         except Exception:  # noqa: BLE001 — progress is cosmetic; a note fault

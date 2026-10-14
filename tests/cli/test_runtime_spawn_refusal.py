@@ -77,8 +77,8 @@ def test_pending_start_is_reported_once_with_its_remaining_wait(tmp_path, monkey
         error = capsys.readouterr().err
         assert error.count('spawn-pending.json') == 1
         assert 'remaining wait 915s' in error
-        assert 'replacement daemon did not become healthy' not in error
-        assert 'peer daemon startup failed or timed out' not in error
+        assert 'Daecore did not become healthy' not in error
+        assert 'another Daecore start failed or timed out' not in error
     finally:
         attempt.state_path.write_bytes(state)
         attempt.close()

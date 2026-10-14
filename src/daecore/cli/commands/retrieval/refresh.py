@@ -23,18 +23,18 @@ def _refuse_pending_profile_transition() -> int | None:
             return None
         record = execution_profile.load_state_strict()
     except execution_profile.ProfileStateError as exc:
-        term.step('fail', 'execution-profile state is unreadable', detail=str(exc), stream=sys.stderr)
+        term.step('fail', 'Execution-profile state is unreadable', detail=str(exc), stream=sys.stderr)
         return exit_codes.FAILED
     if record is None or record.pending is None:
         return None
-    reason = str(record.pending.get('reason') or '')
+    # Only an interrupted update stages a pending execution profile.
     term.step(
         'fail',
-        'pending profile transition cannot be completed',
-        detail=f'the pending marker records reason {reason!r}; run `daecore update` to converge the '
-        'interrupted transition',
+        'An interrupted update is still pending',
+        detail='refresh waits until the update finishes',
         stream=sys.stderr,
     )
+    term.fix_hint('daecore update', stream=sys.stderr)
     return exit_codes.FAILED
 
 
@@ -70,7 +70,7 @@ def _render_refresh_preflight(
             scope += f" ({len(entries) - count} disabled, excluded)"
     else:
         scope = "current registered workspace"
-    term.step("info", "scope", detail=scope, stream=sys.stdout)
+    term.step("info", "Scope", detail=scope, stream=sys.stdout)
 
     embedder_model = (
         getattr(config, "embedder_model", None) or model_policy.EMBED_MODEL
@@ -126,19 +126,19 @@ def _render_refresh_preflight(
         compute = "CPU"
     term.step(
         "warn" if (device and not selected.startswith(("WebGpu", "CUDA"))) else "info",
-        "indexing compute",
+        "Indexing compute",
         detail=compute,
         stream=sys.stdout,
     )
     notice = accelerator_notice()
     if notice:
-        term.step("info", "accelerator", detail=notice, stream=sys.stdout)
+        term.step("info", "Accelerator", detail=notice, stream=sys.stdout)
 
     if state.served_chunks is None:
         served_detail = "no readable served corpus"
     else:
-        served_detail = f"{state.served_chunks} corpus chunks currently served"
-    term.step("info", "served corpus", detail=served_detail, stream=sys.stdout)
+        served_detail = f"{term.count(state.served_chunks, 'corpus chunk')} currently served"
+    term.step("info", "Served corpus", detail=served_detail, stream=sys.stdout)
 
     if state.served_chunks:
         geometry_current = (
@@ -148,7 +148,7 @@ def _render_refresh_preflight(
         )
         term.step(
             "info",
-            "chunk geometry",
+            "Chunk geometry",
             detail=(
                 "current; source files are still checked for content changes"
                 if geometry_current
@@ -185,14 +185,14 @@ def _render_refresh_preflight(
                 "not eligible from the served generation because the embedding "
                 "contract or vector shape changed"
             )
-    term.step("info", "vector reuse", detail=reuse_detail, stream=sys.stdout)
+    term.step("info", "Vector reuse", detail=reuse_detail, stream=sys.stdout)
 
     if state.candidate_name:
         durable = "durable work present"
         if state.candidate_chunks is not None and state.candidate_vectors is not None:
             durable = (
-                f"{state.candidate_chunks} chunks and "
-                f"{state.candidate_vectors} vectors already durable"
+                f"{term.count(state.candidate_chunks, 'chunk')} and "
+                f"{term.count(state.candidate_vectors, 'vector')} already durable"
             )
         candidate_detail = (
             f"{state.candidate_name}: {durable}; "
@@ -202,7 +202,7 @@ def _render_refresh_preflight(
                 else "resume requires semantic contract validation"
             )
         )
-        term.step("info", "unserved candidate", detail=candidate_detail, stream=sys.stdout)
+        term.step("info", "Unserved candidate", detail=candidate_detail, stream=sys.stdout)
         if state.candidate_chunks is not None and state.served_chunks is not None:
             delta = state.candidate_chunks - state.served_chunks
             # Growth is the ordinary direction for a corpus (new files, new
@@ -219,7 +219,7 @@ def _render_refresh_preflight(
             )
             if delta > 0:
                 size_detail = (
-                    f"{delta:,} more chunks than the served corpus — expected "
+                    f"{term.count(delta, 'more chunk')} than the served corpus — expected "
                     "when files or workspaces were added"
                     + (
                         "; review the largest prepared sources below; "
@@ -229,12 +229,12 @@ def _render_refresh_preflight(
                     )
                 )
             elif delta < 0:
-                size_detail = f"{abs(delta):,} fewer chunks than the served corpus"
+                size_detail = f"{term.count(abs(delta), 'fewer chunk')} than the served corpus"
             else:
                 size_detail = "same chunk count as the served corpus"
             term.step(
                 "warn" if large_growth else "info",
-                "candidate corpus size",
+                "Candidate corpus size",
                 detail=size_detail,
                 stream=sys.stdout,
             )
@@ -245,7 +245,7 @@ def _render_refresh_preflight(
             )
             term.step(
                 "info",
-                "largest prepared sources",
+                "Largest prepared sources",
                 detail=largest,
                 stream=sys.stdout,
             )
@@ -253,7 +253,7 @@ def _render_refresh_preflight(
     if state.historical_embed_ms is not None:
         term.step(
             "info",
-            "measured vector rate",
+            "Measured vector rate",
             detail=(
                 f"{state.historical_embed_ms:.1f} ms/vector on the last comparable "
                 "run; an ETA starts only after exact misses are known"
@@ -263,7 +263,7 @@ def _render_refresh_preflight(
     if state.inspection_error:
         term.step(
             "warn",
-            "preflight evidence incomplete",
+            "Preflight evidence incomplete",
             detail=(
                 f"{state.inspection_error}; the build still validates every reuse "
                 "decision before publishing"
@@ -276,7 +276,6 @@ def _render_refresh_preflight(
 def _render_refresh_partial_warnings(
     *,
     memory_projection_degraded: bool,
-    memory_projection_error_type: str | None,
     publication_incomplete,
     unavailable_workspaces=None,
 ) -> None:
@@ -285,7 +284,7 @@ def _render_refresh_partial_warnings(
     if publication_incomplete:
         term.step(
             'warn',
-            'publication did not complete',
+            'Publication did not complete',
             detail=(
                 f'{publication_incomplete}; the published generation is being '
                 'served and a rerun completes it'
@@ -295,17 +294,14 @@ def _render_refresh_partial_warnings(
     if memory_projection_degraded:
         term.step(
             'warn',
-            'memory projection incomplete',
-            detail=(
-                f'{memory_projection_error_type or "unknown error"}; '
-                'corpus index published without memory vectors'
-            ),
+            'Memory left out of the new index',
+            detail='the workspace index was published without memory vectors',
             stream=sys.stderr,
         )
     if publication_incomplete or memory_projection_degraded:
         term.fix_hint('daecore refresh --all', stream=sys.stderr)
     if unavailable_workspaces:
-        term.step('warn', 'some workspace corpus remains unavailable',
+        term.step('warn', 'Some workspace corpus remains unavailable',
                   detail='; '.join(f'{key}: {value}' for key, value in unavailable_workspaces.items()),
                   stream=sys.stderr)
         term.fix_hint('daecore status', stream=sys.stderr)
@@ -322,8 +318,8 @@ def _render_refresh_build_receipt(result: dict) -> int:
     }.get(mode, mode.replace('-', ' ') + ' refresh')
     term.step(
         'ok',
-        'corpus',
-        detail=f'{chunk_count} chunks indexed · {mode_label}',
+        'Corpus',
+        detail=f"{term.count(chunk_count, 'chunk')} indexed · {mode_label}",
         stream=sys.stdout,
     )
 
@@ -343,7 +339,7 @@ def _render_refresh_build_receipt(result: dict) -> int:
         reused_text += f" ({', '.join(reuse_breakdown)})"
     term.step(
         'ok',
-        'vectors',
+        'Vectors',
         detail=f'{reused_text}; {embedded} newly generated',
         stream=sys.stdout,
     )
@@ -371,7 +367,7 @@ def _refresh_workspace_root(args) -> Path:
 
 def _print_no_workspace_registered(*, stream) -> None:
     """Render the empty-registry precondition shared by refresh paths."""
-    term.step('fail', 'no workspace registered', stream=stream)
+    term.step('fail', 'No workspace registered', stream=stream)
     term.fix_hint('daecore add <path>', stream=stream)
 
 
@@ -425,21 +421,21 @@ def _require_registered_workspace(args):
     from daecore.workspace.identity import default_display_name
 
     term.panel(
-        'workspace',
+        'Workspace',
         [
             ('workspace', default_display_name(root)),
             ('root', str(root)),
         ],
         stream=sys.stderr,
     )
-    term.step('fail', 'workspace is not registered', stream=sys.stderr)
+    term.step('fail', 'Workspace is not registered', stream=sys.stderr)
     term.fix_hint('daecore add <path>', stream=sys.stderr)
     return exit_codes.FAILED
 
 
 def _announce_build_wait(budget):
     term.step(
-        'info', 'index busy',
+        'info', 'Index busy',
         detail=(
             'an automatic build owns the generation lifecycle; '
             'asked it to yield at its next durable batch — '
@@ -477,7 +473,7 @@ def cmd_refresh(
             workspace_config_overrides=workspace_config_overrides,
             registry_override=registry_override,
         )
-    with term.lifecycle('Index refresh', stream=sys.stdout) as flow:
+    with term.lifecycle('Refresh the index', stream=sys.stdout) as flow:
         cold = bool(getattr(args, 'cold', False))
         flow.stage(
             'resolved',
@@ -593,7 +589,7 @@ def _cmd_refresh(
         refresh_all = True
         term.step(
             'info',
-            'hard configuration change',
+            'Hard configuration change',
             detail='refreshing every workspace without reusable build state',
             stream=sys.stdout,
         )
@@ -606,14 +602,14 @@ def _cmd_refresh(
         else scoped_entry.display_name
     )
     if not connected:
-        term.header('Index refresh', sub, stream=sys.stdout)
+        term.header('Refresh the index', sub, stream=sys.stdout)
     if flow is not None:
         flow.stage(
             'preflight',
             'Validating refresh target',
             detail=f'{sub} · {config.index_path}',
         )
-    term.step('info', 'index', detail=str(config.index_path), stream=sys.stdout)
+    term.step('info', 'Index', detail=str(config.index_path), stream=sys.stdout)
     # Resolve the live registry once and refuse a registry that drifted since
     # a refresh was approved. Hoisted out of the
     # build dispatch so the try below wraps only the build core, where a
@@ -623,7 +619,7 @@ def _cmd_refresh(
     if registry_override is not None and live_registry != registry_override:
         term.step(
             'fail',
-            'workspace registry changed after refresh approval',
+            'Workspace registry changed after refresh approval',
             detail='rerun the approving command',
             stream=sys.stderr,
         )
@@ -729,7 +725,6 @@ def _cmd_refresh(
     memory_projection_degraded = bool(result.get('memory_projection_degraded'))
     _render_refresh_partial_warnings(
         memory_projection_degraded=memory_projection_degraded,
-        memory_projection_error_type=result.get('memory_projection_error_type'),
         publication_incomplete=publication_incomplete,
         unavailable_workspaces=result.get('unavailable_workspaces'),
     )
@@ -762,10 +757,10 @@ def _cmd_refresh(
             memory_store.close()
         if stale_memory:
             term.step(
-                'warn', f'{stale_memory} memory record(s) need reclassification',
+                'warn', 'Memory needs reclassification',
                 detail=(
-                    'refresh does not reclassify memory; run '
-                    '`daecore memory reclassify`'
+                    f'{term.count(stale_memory, "memory", "memories")}; refresh does not '
+                    'reclassify memory; run `daecore memory reclassify`'
                 ),
                 stream=sys.stdout,
             )
@@ -779,12 +774,12 @@ def _cmd_refresh(
 
         source_entries = configured_source_entries(config)
         term.step(
-            'warn', 'no chunks indexed',
+            'warn', 'No chunks indexed',
             detail='configured source paths and globs matched nothing',
             stream=sys.stderr,
         )
         term.panel(
-            'configured sources',
+            'Configured sources',
             [
                 (
                     f'{entry.workspace_name}:{s.name}',
@@ -814,18 +809,18 @@ def _cmd_refresh(
                 )
             _report = execute_prune(plan_prune(_home(), index_paths=(Path(config.index_path),)), backup_lease=store_access)
             for error in _report.get('errors', ()):
-                term.step('warn', 'cleanup pending', detail=error, stream=sys.stderr)
+                term.step('warn', 'Cleanup pending', detail=error, stream=sys.stderr)
             if _report['deleted']:
                 term.step(
-                    'info', 'prune',
+                    'info', 'Prune',
                     detail=(
-                        f"removed {_report['bytes_reclaimed']:,} B of file data across "
-                        f"{_report['deleted']} superseded artifact(s)"
+                        f"removed {term.format_bytes(_report['bytes_reclaimed'])} of file data across "
+                        f"{term.count(_report['deleted'], 'superseded artifact')}"
                     ),
                     stream=sys.stdout,
                 )
     except Exception as exc:  # noqa: BLE001 — hygiene does not undo a successful refresh
-        term.step('warn', 'cleanup pending', detail=str(exc), stream=sys.stderr)
+        term.step('warn', 'Cleanup pending', detail=str(exc), stream=sys.stderr)
     # A running daemon keeps serving the generation (and the embedder) it
     # opened at boot until it reopens; generation-aware daemons reopen on
     # their next request, older runtimes never do, and an embedder swap
@@ -845,7 +840,7 @@ def _cmd_refresh(
             if flow is not None:
                 flow.stage(
                     'apply',
-                    'Restarting daemon',
+                    'Restarting Daecore',
                     detail='published generation serves immediately',
                 )
             try:
@@ -858,19 +853,16 @@ def _cmd_refresh(
                     restart_failed = True
                     term.step(
                         'warn',
-                        'daemon restart deferred',
-                        detail='the daemon may still serve the previous generation',
+                        'Daecore restart deferred',
+                        detail='Daecore may still serve the previous index',
                         stream=sys.stdout,
                     )
                     term.fix_hint('daecore restart', stream=sys.stdout)
             except Exception as e:  # noqa: BLE001 — refresh already succeeded
                 restart_failed = True
                 term.step(
-                    'warn', 'daemon',
-                    detail=(
-                        f"automatic restart failed ({e}) -- the daemon is "
-                        "serving the previous index; run `daecore restart`"
-                    ),
+                    'warn', 'Daecore restart failed',
+                    detail=f'{term.reason(e)}; Daecore is serving the previous index',
                     stream=sys.stdout,
                 )
                 term.fix_hint('daecore restart', stream=sys.stdout)
@@ -878,7 +870,7 @@ def _cmd_refresh(
         flow.stage(
             'verify',
             'Verifying refresh receipt',
-            detail=f'indexed {chunk_count} chunk(s)',
+            detail=f'indexed {term.count(chunk_count, "chunk")}',
         )
         if finish_flow:
             flow.finish(
@@ -892,10 +884,10 @@ def _cmd_refresh(
                     else 'partial'
                 ),
                 detail=(
-                    f'indexed {chunk_count} chunk(s)'
-                    + ('; daemon restart deferred' if restart_failed else '')
+                    f'indexed {term.count(chunk_count, "chunk")}'
+                    + ('; Daecore restart deferred' if restart_failed else '')
                     + (
-                        '; memory projection incomplete'
+                        '; memory left out of the index'
                         if memory_projection_degraded
                         else ''
                     )
@@ -908,7 +900,7 @@ def _cmd_refresh(
             )
     elif not connected:
         term.summary(
-            f"indexed {chunk_count} chunks",
+            f"Indexed {term.count(chunk_count, 'chunk')}",
             elapsed=term._fmt_secs(elapsed),
             ok=chunk_count > 0,
             stream=sys.stdout,
@@ -944,7 +936,7 @@ def _render_publication_outcome(complete, note):
     if not complete:
         term.step(
             'fail',
-            'interrupted publication not completed',
+            'Interrupted publication not completed',
             detail=note,
             stream=sys.stderr,
         )
@@ -954,7 +946,7 @@ def _render_publication_outcome(complete, note):
     # operator gets that the previous refresh never finished publishing.
     term.step(
         'ok',
-        'completed a previously interrupted publication',
+        'Completed a previously interrupted publication',
         detail=note,
         persistent=True,
         stream=sys.stdout,
@@ -974,7 +966,7 @@ def _refuse_live_residency_escalation(exc) -> int:
     """
     term.step(
         'fail',
-        'refresh requires exclusive maintenance',
+        'Refresh requires exclusive maintenance',
         detail=str(exc),
         stream=sys.stderr,
     )
@@ -1009,7 +1001,7 @@ def _cmd_refresh_offline(
 
     term.step(
         'info',
-        'maintenance',
+        'Maintenance',
         detail=(
             'resource-heavy rebuild requires exclusive maintenance; entering '
             'offline automatically'
@@ -1078,7 +1070,6 @@ def _cmd_refresh_offline(
     # restored the daemon; render the verdict.
     _render_refresh_partial_warnings(
         memory_projection_degraded=memory_projection_degraded,
-        memory_projection_error_type=result.get('memory_projection_error_type'),
         publication_incomplete=publication_incomplete,
         unavailable_workspaces=result.get('unavailable_workspaces'),
     )
@@ -1094,11 +1085,11 @@ def _cmd_refresh_offline(
                     and not result.get('unavailable_workspaces')
                     else 'partial'
                 ),
-                detail=f'rebuilt {chunk_count} chunk(s) under exclusive maintenance',
+                detail=f'rebuilt {term.count(chunk_count, "chunk")} under exclusive maintenance',
             )
     elif not connected:
         term.summary(
-            f'indexed {chunk_count} chunks under exclusive maintenance',
+            f"Indexed {term.count(chunk_count, 'chunk')} under exclusive maintenance",
             ok=chunk_count > 0,
             stream=sys.stdout,
         )

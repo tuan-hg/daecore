@@ -677,7 +677,7 @@ class FsVirtualizationInstallTests:
         assert len(acknowledgements) == 1
         assert acknowledgements[0].kind == "dropbox-fs"
         assert acknowledgements[0].path == virtualized_home
-        assert "virtualized filesystem risk acknowledged" in captured.out
+        assert "Virtualized filesystem risk acknowledged" in captured.out
 
     def test_hard_rule_refusal_ignores_force_virtualized_fs(
         self,

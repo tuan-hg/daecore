@@ -261,7 +261,7 @@ def test_cli_commands_dispatch_to_expected_handler(
         assert getattr(args, attr) == value
 
 
-@pytest.mark.parametrize(('failure', 'title'), [('busy', 'memory store busy'), ('io', 'memory store I/O failed')])
+@pytest.mark.parametrize(('failure', 'title'), [('busy', 'Memory store busy'), ('io', 'Memory store I/O failed')])
 def test_revert_store_failures_name_the_exact_retry(monkeypatch, capsys, failure, title) -> None:
     """A busy or failing store is a plain failure that names the command to retry."""
     from daecore import exit_codes

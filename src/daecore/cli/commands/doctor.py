@@ -65,14 +65,14 @@ def render_admission_refusal(args, refusal) -> int:
         term.header("Daecore Doctor", stream=sys.stdout)
         term.step(
             "warn",
-            "complete diagnosis is unavailable",
+            "Complete diagnosis is unavailable",
             detail=f"{refusal.reason}; owner: {owner}",
             stream=sys.stdout,
         )
         if refusal.recovery_action:
             term.step(
                 "info",
-                "action",
+                "Action",
                 detail=refusal.recovery_action,
                 stream=sys.stdout,
             )
@@ -107,7 +107,7 @@ def cmd_doctor(args, *, config_override=None) -> int:
             emit_failure(exc, duration_ms=duration_ms)
         else:
             term.header('Daecore Doctor', stream=sys.stdout)
-            term.step('fail', 'diagnosis did not complete', detail=str(exc), stream=sys.stdout)
+            term.step('fail', 'Diagnosis did not complete', detail=str(exc), stream=sys.stdout)
         return exit_codes.FAILED
     if machine:
         data.emit_json(result.as_dict(), stream=sys.stdout)

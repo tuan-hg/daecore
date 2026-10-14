@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore import term
 from daecore._exclusive_lock import LockHeldError
 from daecore.transfer.contracts import (
     SEND_WINDOW,
@@ -102,7 +103,7 @@ def send_continuity(
             refusal = TransferRefusal(
                 'source_not_ready',
                 f'the source could not prepare encrypted transfer state '
-                f'({type(failure).__name__})',
+                f'({term.error_kind(failure)})',
                 repair='daecore doctor',
             )
         else:
@@ -228,12 +229,12 @@ def _send_snapshot(
         withheld_natives = snapshot.withheld_native_records
         report(
             'snapshot',
-            f'{manifest.counts["records"]} record(s) '
-            f'({manifest.counts["converted_native_records"]} native memory converted), '
-            f'{manifest.counts["events"]} event(s) '
-            f'in {manifest.chunk_count} chunk(s)'
+            f'{term.count(manifest.counts["records"], "record")} '
+            f'({manifest.counts["converted_native_records"]:,} converted from native memory), '
+            f'{term.count(manifest.counts["events"], "event")} '
+            f'in {term.count(manifest.chunk_count, "chunk")}'
             + (
-                f'; {withheld_natives} native record(s) withheld as forgotten memory'
+                f'; {term.count(withheld_natives, "native record")} withheld as forgotten memory'
                 if withheld_natives else ''
             ),
         )
@@ -382,7 +383,7 @@ def _connect(request: ReceiveRequest) -> ssl.SSLSocket:
     except OSError as exc:
         raise TransferRefusal(
             'endpoint_unreachable',
-            f'no destination is listening at {request.endpoint}: {type(exc).__name__}',
+            f'no destination is listening at {request.endpoint}: {term.error_kind(exc)}',
         ) from exc
     context = client_context(certificate_pem(request.certificate_der))
     try:
@@ -398,7 +399,7 @@ def _connect(request: ReceiveRequest) -> ssl.SSLSocket:
         raw.close()
         raise TransferRefusal(
             'endpoint_unreachable',
-            f'the destination closed the connection: {type(exc).__name__}',
+            f'the destination closed the connection: {term.error_kind(exc)}',
         ) from exc
     try:
         if peer_certificate_sha256(tls) != request.certificate_sha256:
@@ -454,7 +455,7 @@ def _stream_chunks(
         if ack.get('index') != expected:
             raise TransferRefusal('frame_invalid', 'acknowledgement is out of order')
         if sent and sent % 64 == 0:
-            report('streaming', f'{next_index}/{total} chunk(s) acknowledged')
+            report('streaming', f'{next_index:,} of {term.count(total, "chunk")} acknowledged')
 
 
 __all__ = ['send_continuity']

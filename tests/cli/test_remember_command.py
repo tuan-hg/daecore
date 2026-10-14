@@ -163,7 +163,7 @@ def test_optional_similar_memory_hint_preserves_the_saved_identity(capsys) -> No
     payload = json.loads(capsys.readouterr().out)
 
     assert record.id in human and similar.id in human
-    assert 'possible duplicate' in human
+    assert 'Possible duplicate' in human
     assert payload['memory_id'] == record.id
     assert payload['similar_memory_id'] == similar.id
     assert payload['disposition'] == 'created'

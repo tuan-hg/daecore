@@ -51,7 +51,7 @@ def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
 
         term.step(
             'info',
-            'refusal details',
+            'Refusal details',
             detail=json.dumps(refusal.as_dict(), sort_keys=True),
             stream=sys.stderr,
         )
@@ -81,21 +81,21 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
     if isinstance(exc, AuthorityMissingError):
         term.step(
             'fail',
-            'configuration authority missing',
+            'Configuration authority missing',
             detail=str(exc),
             stream=sys.stderr,
         )
     elif isinstance(exc, AuthorityConfigError):
         term.step(
             'fail',
-            'configuration authority invalid',
+            'Configuration authority invalid',
             detail=str(exc),
             stream=sys.stderr,
         )
         term.fix_hint('daecore doctor', stream=sys.stderr)
     elif isinstance(exc, StoreFsUnsafeError):
         term.step(
-            'fail', 'store filesystem unsafe', detail=str(exc), stream=sys.stderr,
+            'fail', 'Store filesystem unsafe', detail=str(exc), stream=sys.stderr,
         )
     elif isinstance(
         exc,
@@ -106,22 +106,22 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
     ):
         term.step(
             'fail',
-            'store locked: master key unavailable',
+            'Store locked: master key unavailable',
             detail=f'{exc}; check the OS keychain, then run `daecore doctor`',
             stream=sys.stderr,
         )
         term.fix_hint('daecore doctor', stream=sys.stderr)
     elif isinstance(exc, GenerationCandidateExistsError):
         term.step(
-            'fail', 'unfinished index build needs attention',
+            'fail', 'Unfinished index build needs attention',
             detail=str(exc), stream=sys.stderr,
         )
     elif isinstance(exc, GenerationLeaseHeldError):
         term.step(
             'fail',
-            'index busy: another process owns the generation lifecycle',
+            'Index busy: another process owns the generation lifecycle',
             detail=(
-                f'{exc}; a running daemon or another daecore command is '
+                f'{exc}; Daecore or another daecore command is '
                 'building the index — retry after it finishes, or run '
                 '`daecore restart`'
             ),
@@ -130,7 +130,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
     elif isinstance(exc, GenerationActivationError):
         term.step(
             'fail',
-            'index pointer unusable after generation cutover',
+            'Index pointer unusable after generation cutover',
             detail=f'{exc}; run `daecore doctor` to inspect, then '
                    '`daecore refresh --all` to rebuild and heal the pointer',
             stream=sys.stderr,
@@ -139,7 +139,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
     elif isinstance(exc, GenerationSchemaError):
         term.step(
             'fail',
-            'index control file uses an unsupported format',
+            'Index control file uses an unsupported format',
             detail=(
                 f'{exc}; no index files were changed. Update Daecore if a '
                 'newer runtime wrote this state, then run `daecore doctor`'
@@ -150,7 +150,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
     elif isinstance(exc, BuildPriorityFenceError):
         term.step(
             'fail',
-            'index build priority could not be verified',
+            'Index build priority could not be verified',
             detail=(
                 f'{exc}; the build did not start because another runtime may '
                 'own the index. Run `daecore doctor` before retrying'

@@ -194,7 +194,7 @@ def cmd_backup(args) -> int:
         data.emit_json(outcome.to_dict())
         return exit_codes.OK if outcome.ok else exit_codes.FAILED
 
-    with term.lifecycle('Backup', stream=sys.stdout) as flow:
+    with term.lifecycle('Back up memory', stream=sys.stdout) as flow:
         flow.stage('resolved', 'Resolving backup destination', detail=str(destination))
         flow.stage(
             'apply',
@@ -208,7 +208,7 @@ def cmd_backup(args) -> int:
                 detail='captured and scratch-verified' if outcome.ok else outcome.detail,
             )
         if not outcome.ok:
-            term.step('fail', 'backup failed', detail=outcome.detail, stream=sys.stderr)
+            term.step('fail', 'Backup failed', detail=outcome.detail, stream=sys.stderr)
             term.fix_hint(outcome.recovery_command or 'daecore doctor', stream=sys.stderr)
             flow.finish('failed', detail='no checkpoint was written')
             return exit_codes.FAILED
@@ -363,7 +363,7 @@ def cmd_restore(args) -> int:
                     term.header('Restore preview', stream=sys.stdout)
                     for line in _restore_plan_lines(plan):
                         term.step('info', line, stream=sys.stdout)
-                    term.summary('Preview only; nothing replaced.', stream=sys.stdout)
+                    term.summary('Preview only; nothing replaced', stream=sys.stdout)
                 return exit_codes.OK
             return _restore_approved_checkpoint(config, checkpoint, as_json=as_json, assume_yes=assume_yes)
     except (BackupRestoreError, CheckpointError, OSError) as exc:
@@ -371,7 +371,7 @@ def cmd_restore(args) -> int:
         if as_json:
             data.emit_json(outcome.to_dict())
         else:
-            term.step('fail', 'checkpoint unavailable', detail=str(exc), stream=sys.stderr)
+            term.step('fail', 'Checkpoint unavailable', detail=str(exc), stream=sys.stderr)
         return exit_codes.FAILED
 
 
@@ -393,17 +393,17 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
         data.emit_json(outcome.to_dict())
         return exit_codes.OK if outcome.ok else exit_codes.FAILED
 
-    with term.lifecycle('Restore', stream=sys.stdout) as flow:
+    with term.lifecycle('Restore memory', stream=sys.stdout) as flow:
         flow.stage('resolved', 'Resolving checkpoint', detail=str(checkpoint))
         try:
             engine, plan = _plan_restore(config, checkpoint)
             plan_lines = _restore_plan_lines(plan)
         except (BackupRestoreError, CheckpointError, OSError) as exc:
-            term.step('fail', 'checkpoint unreadable', detail=str(exc), stream=sys.stderr)
+            term.step('fail', 'Checkpoint unreadable', detail=str(exc), stream=sys.stderr)
             flow.finish('failed', detail='nothing was replaced')
             return exit_codes.FAILED
         for line in plan_lines:
-            term.step('info', 'plan', detail=line, persistent=True, stream=sys.stdout)
+            term.step('info', 'Plan', detail=line, persistent=True, stream=sys.stdout)
 
         decision = approve_binary(
             prompt=(
@@ -416,7 +416,7 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
         if decision.status is not ApprovalStatus.APPROVED:
             term.step(
                 'fail',
-                'restore not approved',
+                'Restore not approved',
                 detail=decision.detail,
                 stream=sys.stderr,
             )
@@ -435,7 +435,7 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
                 detail='verified and applied' if outcome.ok else outcome.detail,
             )
         if not outcome.ok:
-            term.step('fail', 'restore failed', detail=outcome.detail, stream=sys.stderr)
+            term.step('fail', 'Restore failed', detail=outcome.detail, stream=sys.stderr)
             term.fix_hint(outcome.recovery_command or 'daecore doctor', stream=sys.stderr)
             flow.finish('failed', detail='restore rolled back or was refused')
             return exit_codes.FAILED
@@ -448,7 +448,7 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
                   detail='rebuilt' if outcome.index_rebuilt else 'not rebuilt', persistent=True, stream=sys.stdout)
         term.step(
             'info',
-            'index contents',
+            'Index contents',
             detail=f'chunks={outcome.index_chunk_count}',
             persistent=True,
             stream=sys.stdout,
@@ -456,9 +456,9 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
         if outcome.erasure_refused_count:
             term.step(
                 'info',
-                'permanently erased memory withheld',
+                'Permanently erased memory withheld',
                 detail=(
-                    f'{outcome.erasure_refused_count} checkpoint record(s) '
+                    f'{term.count(outcome.erasure_refused_count, "checkpoint record")} '
                     'matched completed erasures and were not restored'
                 ),
                 persistent=True,
@@ -468,7 +468,8 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
             term.step(
                 'info',
                 'Damaged store kept aside',
-                detail=f'{outcome.kept_aside} (delete it once you no longer need it)',
+                detail='delete it once you no longer need it',
+                path=str(outcome.kept_aside),
                 persistent=True,
                 stream=sys.stdout,
             )

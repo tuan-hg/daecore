@@ -177,7 +177,7 @@ def test_explicit_daemon_url_refuses_before_reading_attachment_credentials(
 
     with pytest.raises(
         retrieval_client.DaemonRetrievalError,
-        match='local authenticated daemon',
+        match='local authenticated Daecore service',
     ):
         retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
 
@@ -201,7 +201,7 @@ def test_deadline_expires_before_daemon_start(monkeypatch, tmp_path) -> None:
 def test_incompatible_daemon_response_still_releases_the_lease(tmp_path, wire_response):
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     paths = wire_response(b'{"not":"the contract"}')
-    with pytest.raises(retrieval_client.DaemonRetrievalError, match='incompatible retrieval response'):
+    with pytest.raises(retrieval_client.DaemonRetrievalError, match='incompatible search response'):
         retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
     assert paths == ['/attach', '/retrieval', '/attach/release']
 
@@ -227,7 +227,7 @@ def test_retrieval_error_survives_generator_context_unwinding(wire_response):
     assert raised.value.code == 'invalid_response'
     assert raised.value.retryable is False
     assert str(raised.value) == raised.value.message
-    assert 'incompatible retrieval response' in str(raised.value)
+    assert 'incompatible search response' in str(raised.value)
     assert paths == ['/attach', '/retrieval', '/attach/release']
 
 

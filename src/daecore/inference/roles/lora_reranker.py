@@ -850,10 +850,8 @@ def select_serving_realization(
         for realization in spec.realizations:
             if realization.required_provider == provider:
                 return realization
-    raise RerankerProviderUnavailable(
-        f"none of the registered reranker providers ({', '.join(r.required_provider for r in spec.realizations)}) "
-        "is available; the registered reranker will be skipped"
-    )
+    needed = ' or '.join(r.required_provider.removesuffix('ExecutionProvider') for r in spec.realizations)
+    raise RerankerProviderUnavailable(f'the reranker needs {needed}, which this installation cannot run')
 
 
 def _construct_registered(

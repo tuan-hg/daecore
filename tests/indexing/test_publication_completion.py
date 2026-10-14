@@ -620,7 +620,8 @@ def test_an_unexpected_post_flip_failure_is_reported_not_raised(tmp_path):
 
     assert read_pointer(cfg.index_path).generation == before.generation + 1
     assert result["publication_incomplete"]
-    assert "RuntimeError" in result["publication_incomplete"]
+    assert "the completion pass hit an unmapped failure" in result["publication_incomplete"]
+    assert "RuntimeError" not in result["publication_incomplete"]
     assert _state(cfg).phase == "pre-flip-complete"
 
 

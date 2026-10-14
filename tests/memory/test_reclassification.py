@@ -894,8 +894,8 @@ def test_backup_failure_changes_no_memory_and_leaves_the_transition_owed(
     assert _read_record(args, record_id).to_dict() == before
     assert reclassification.owed_classifier_transition(_config(args)) is not None
     rendered = capsys.readouterr()
-    assert 'backup creation failed' in rendered.err
-    assert 'no facet stamps changed' in rendered.err
+    assert 'Backup creation failed' in rendered.err
+    assert 'no classifications changed' in rendered.err
 
 
 def test_backup_interrupted_after_copy_never_publishes_an_empty_set(tmp_path, monkeypatch):
@@ -1079,7 +1079,7 @@ def test_held_reclassification_lock_refuses_before_loading_the_classifier(
     assert run_classifier_transition(args) == 1
 
     rendered = capsys.readouterr()
-    assert 'memory reclassification busy' in rendered.err
+    assert 'Memory reclassification busy' in rendered.err
     assert 'daecore memory reclassify' in rendered.err
 
 

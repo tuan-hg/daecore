@@ -12,7 +12,7 @@ from daecore import exit_codes
 from daecore.backup.checkpoint.contracts import CheckpointRestoreResult, CheckpointResult
 from daecore.cli.commands.memory import backup as backup_commands
 from daecore.storage.encrypted_snapshot import BackupRestoreError
-from tests.term.shape import closing_verdicts
+from tests.term.shape import closing_verdicts, shape
 
 PLAN_LINES = ["checkpoint: <path>", "contains: stores=1, records=2"]
 
@@ -112,7 +112,7 @@ def test_cmd_backup_creates_canonical_checkpoint(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     assert str(backup_dir) in out
     assert "2 memory records; rebuildable indexes excluded" in out
-    assert out.count("  Backup\n") == 1
+    assert out.count("Back up memory\n") == 1
     assert sum(v.startswith("Backup saved —") for v in closing_verdicts(out)) == 1
 
 
@@ -151,7 +151,7 @@ def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path
 
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
-    assert "backup failed" in captured.err
+    assert "Backup failed" in captured.err
     assert "snapshot could not be verified" in captured.err
     assert "fix:" in captured.err
     assert "ERROR:" not in captured.err
@@ -229,7 +229,7 @@ def test_restore_declined_at_the_prompt_replaces_nothing(monkeypatch, tmp_path, 
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
     assert restored == []
-    assert "restore not approved" in captured.err
+    assert "Restore not approved" in captured.err
     assert "nothing was replaced" in captured.out
 
 
@@ -282,7 +282,10 @@ def test_restore_names_where_a_replaced_damaged_store_was_kept(monkeypatch, tmp_
 
     assert backup_commands.cmd_restore(_restore_args(tmp_path)) == exit_codes.OK
 
-    assert f"Damaged store kept aside — {kept}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Damaged store kept aside — delete it once you no longer need it" in out
+    # The path sits on its own unbroken line so it copies cleanly.
+    assert str(kept) in shape(out)
 
 
 def test_restore_unreadable_checkpoint_refuses_before_the_prompt(
@@ -306,7 +309,7 @@ def test_restore_unreadable_checkpoint_refuses_before_the_prompt(
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
     assert restored == []
-    assert "checkpoint unreadable" in captured.err
+    assert "Checkpoint unreadable" in captured.err
     assert "manifest digest does not match" in captured.err
 
 

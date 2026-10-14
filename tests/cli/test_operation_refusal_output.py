@@ -78,7 +78,7 @@ def test_busy_deep_doctor_returns_the_typed_immediate_result(
     assert raised.value.code == 1
     captured = capsys.readouterr()
     assert captured.err == ""
-    assert "complete diagnosis is unavailable" in captured.out
+    assert "Complete diagnosis is unavailable" in captured.out
     assert "Diagnosis incomplete" in captured.out
     assert "another active Daecore operation" in captured.out
     assert "five minutes" not in captured.out

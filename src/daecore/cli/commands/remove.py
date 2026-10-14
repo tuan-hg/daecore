@@ -61,7 +61,7 @@ def cmd_remove(args) -> int:
                                           **result}, schema_version=REMOVE_SCHEMA_VERSION)
                 else:
                     _render_plan(plan, label)
-                    term.summary('Preview only; nothing removed.', stream=sys.stdout)
+                    term.summary('Preview only; nothing removed', stream=sys.stdout)
                 return exit_codes.OK
             decision = None
             with ExitStack() as priority:
@@ -83,7 +83,7 @@ def cmd_remove(args) -> int:
                     machine.emit_error(detail, schema_version=REMOVE_SCHEMA_VERSION,
                                        command='unregister', cancelled=True, pending=False)
                 else:
-                    term.step('skip', 'workspace removal not approved', detail=detail, stream=sys.stderr)
+                    term.step('skip', 'Workspace removal not approved', detail=detail, stream=sys.stderr)
                 return exit_codes.FAILED
     except Exception as exc:  # noqa: BLE001 - report failure without losing durable retry intent
         try:
@@ -106,7 +106,7 @@ def cmd_remove(args) -> int:
     elif result['ok']:
         if dry_run:
             term.step('info', 'Pending removal would be cancelled' if result['pending'] else 'No removal is pending')
-            term.summary('Preview only; nothing changed.')
+            term.summary('Preview only; nothing changed')
         elif getattr(args, 'cancel', False):
             term.step('ok', f'Removal cancelled for {label}' if result['cancellation_applied'] else 'No removal was pending',
                       detail='corpus stays unavailable until a successful refresh' if result['cancellation_applied'] else None)

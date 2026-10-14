@@ -73,7 +73,7 @@ def embed_providers_for_model(model_id: str, providers=None) -> list[str]:
             _provider_filter_noticed = True
             term.step(
                 'warn',
-                'embedder provider demoted',
+                'Embedder provider demoted',
                 detail=(
                     f'{model_id} does not serve on {resolved[0]}; bulk '
                     f'embedding runs on {filtered[0]}'

@@ -51,7 +51,7 @@ def cmd_reclassify(args) -> int:
     except Exception as exc:  # noqa: BLE001 -- contracted recovery boundary
         term.step(
             'fail',
-            'classifier transition journal unavailable',
+            'Classifier transition journal unavailable',
             detail=str(exc),
             stream=sys.stderr,
         )
@@ -64,7 +64,7 @@ def cmd_reclassify(args) -> int:
 
     if transition is None:
         message = 'no classifier transition is owed by current store and index state'
-        term.step('fail', 'reclassification refused', detail=message, stream=sys.stderr)
+        term.step('fail', 'Reclassification refused', detail=message, stream=sys.stderr)
         _emit_error(
             message,
             code='reclassify.not_owed',
@@ -87,7 +87,7 @@ def cmd_reclassify(args) -> int:
         except Exception as exc:  # noqa: BLE001 -- contracted preview boundary
             term.step(
                 'fail',
-                'classifier transition preview failed',
+                'Classifier transition preview failed',
                 detail=str(exc),
                 stream=sys.stderr,
             )
@@ -104,10 +104,11 @@ def cmd_reclassify(args) -> int:
             )
         else:
             term.summary(
-                f"owed classifier work "
+                f"Owed classifier work "
                 f"{preview['current_version'] or '(unanchored)'} → "
-                f"{preview['target_version']}: {preview['memory_records']} memory "
-                f"record(s), {preview['corpus_rows']} corpus row(s), "
+                f"{preview['target_version']}: "
+                f"{term.count(preview['memory_records'], 'memory', 'memories')}, "
+                f"{term.count(preview['corpus_rows'], 'chunk')}, "
                 f"{preview['held_records']} held, "
                 f"{preview['records_requiring_hold']} would be held; "
                 'dry-run resumable',
@@ -116,7 +117,7 @@ def cmd_reclassify(args) -> int:
         return exit_codes.OK
 
     try:
-        with term.lifecycle('Memory reclassification', stream=stream) as flow:
+        with term.lifecycle('Reclassify memory', stream=stream) as flow:
             flow.stage(
                 'resolved',
                 'Resolving reclassification request',
@@ -153,7 +154,7 @@ def cmd_reclassify(args) -> int:
     except Exception as exc:  # noqa: BLE001 -- contracted command boundary
         term.step(
             'fail',
-            'memory reclassification refused',
+            'Memory reclassification refused',
             detail=str(exc),
             stream=sys.stderr,
         )

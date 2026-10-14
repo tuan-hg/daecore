@@ -72,7 +72,7 @@ def test_prepare_probes_every_role_on_every_invocation(capsys):
     embedder.assert_called_once_with(_CONFIG.embedder_model)
     reranker.assert_called_once_with(_CONFIG.reranker_model)
     classifier.assert_called_once_with()
-    assert captured.out.count('Model preparation') == 1
+    assert captured.out.count('Prepare models') == 1
     assert sum(v.startswith('Complete —') for v in closing_verdicts(captured.out)) == 1
     assert captured.err == ''
 
@@ -102,7 +102,7 @@ def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
     out = capsys.readouterr().out
     assert rc == exit_codes.PARTIAL
     assert 'no supported accelerator' in out
-    assert 'fusion-only' in out
+    assert 'search ranks results without it' in out
     assert 'Complete' not in out
     assert 'Needs attention' in out
     # The documented reranker degradation must not stop the classifier.
@@ -159,7 +159,7 @@ def test_release_model_mismatch_refuses_before_any_work(capsys):
     out = capsys.readouterr().out
     assert rc == exit_codes.FAILED
     embedder.assert_not_called()
-    assert 'model identity mismatch' in out
+    assert 'Model identity mismatch' in out
     assert 'fix: daecore status' in out
 
 
@@ -183,7 +183,7 @@ def test_connected_mode_stays_quiet_for_the_install_rail(capsys):
         )
     out = capsys.readouterr().out
     assert rc == exit_codes.OK
-    assert '  Model preparation\n' not in out
+    assert '  Prepare models\n' not in out
 
 
 # --- pre-transfer disclosure -------------------------------------------------
@@ -218,12 +218,12 @@ def test_prepare_discloses_missing_bundles_size_and_disk_before_transfer(capsys)
         rc = cmd_models_prepare(argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == exit_codes.OK
-    assert 'embedder transfer owed' in out
+    assert 'Embedder model' in out
     assert 'org/embed' in out
     assert '150 MiB to download' in out
-    assert 'classifier transfer owed' in out
-    assert '2 artifact(s)' in out
-    assert 'transfer total' in out
+    assert 'Classifier model' in out
+    assert '2 artifacts' in out
+    assert 'Transfer total' in out
     assert '230 MiB to download' in out
     assert 'free on the model volume' in out
 
@@ -239,7 +239,7 @@ def test_prepare_refuses_before_transfer_when_disk_is_short(capsys):
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
-    assert 'not enough disk space' in captured.err
+    assert 'Not enough disk space' in captured.err
     assert 'nothing was downloaded' in captured.err
     embedder.assert_not_called()
     reranker.assert_not_called()
@@ -282,7 +282,7 @@ def test_prepare_mixed_unknown_size_keeps_known_totals_and_the_refusal(capsys):
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
     assert '2.0 GiB to download plus an unknown remainder' in captured.out
-    assert 'not enough disk space' in captured.err
+    assert 'Not enough disk space' in captured.err
     assert 'requires at least' in captured.err
     embedder.assert_not_called()
     reranker.assert_not_called()
@@ -315,5 +315,5 @@ def test_prepare_shows_no_transfer_rows_when_everything_is_verified(capsys):
         rc = cmd_models_prepare(argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == exit_codes.OK
-    assert 'transfer owed' not in out
-    assert 'not enough disk space' not in out
+    assert 'Transfer total' not in out
+    assert 'Not enough disk space' not in out

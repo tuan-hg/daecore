@@ -38,7 +38,7 @@ def cmd_correction_revert(args):
         )
     except CorrectionError as exc:
         term.step(
-            'fail', 'correction could not be reverted', detail=str(exc),
+            'fail', 'Correction could not be reverted', detail=str(exc),
             stream=sys.stderr,
         )
         term.fix_hint('daecore memory revert --help', stream=sys.stderr)
@@ -52,7 +52,7 @@ def cmd_correction_revert(args):
     # record inline the way the agent-facing MCP revert does. Lexical recall works
     # immediately; dense/hybrid recall of the reverted record returns after a reindex.
     term.step(
-        'info', 'lexical recall restored',
+        'info', 'Lexical recall restored',
         detail='refresh restores semantic recall of the reverted record',
         stream=sys.stderr,
     )

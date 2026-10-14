@@ -98,7 +98,7 @@ _REASON_ACTIONS = {
     ),
     "home_posture_unverified": (
         "Make the Daecore home, its `relay` directory, and `daemon.pid` readable "
-        "to the daemon's user, then run `daecore restart` and `daecore doctor`."
+        "to the user Daecore runs as, then run `daecore restart` and `daecore doctor`."
     ),
     "transport_legacy_relay_refused": (
         "Reconnect each MCP host so it starts a current relay, then run "

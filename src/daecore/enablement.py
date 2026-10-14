@@ -363,7 +363,7 @@ def status(
             notes.append(
                 f'The {scope_name}-scope disable sentinel could not be read '
                 f'({scope_path}): permission or I/O fault. Gated commands, '
-                f'the launcher, and the daemon are FAILING CLOSED until the '
+                f'the launcher, and Daecore are FAILING CLOSED until the '
                 f'filesystem answers — fix access to that path.'
             )
 

@@ -38,7 +38,7 @@ def _memory_store_watermark(config: Config) -> dict:
             # Windows.
             store.close()
     except Exception as exc:  # noqa: BLE001 - evidence is never a gate
-        return {'unavailable': f'{type(exc).__name__}: {exc}'}
+        return {'unavailable': term.reason(exc)}
     return {
         key: snapshot.get(key)
         for key in (
@@ -330,7 +330,7 @@ def _complete_publication_after_flip(
             complete=False,
             reason=(
                 f'publication could not be completed against generation '
-                f'{generation}: {type(exc).__name__}: {exc}'
+                f'{generation}: {term.reason(exc)}'
             ),
         )
     return outcome
@@ -472,7 +472,7 @@ def _clear_corpus_watcher_pause(*, scope: str | None = None) -> None:
     except OSError as exc:
         term.step(
             'warn',
-            'watcher remains paused',
+            'Watcher remains paused',
             detail=f'index published, but the durable pause could not be cleared: {exc}',
             stream=sys.stderr,
         )

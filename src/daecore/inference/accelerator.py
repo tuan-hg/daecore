@@ -476,8 +476,7 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
     classification = bulk if bulk == write else f"{bulk} for bulk, {write} for writes"
     detail = (
         f"Embedding: {label(ModelRole.CORPUS_EMBEDDING)}. "
-        f"Classification: {classification}. Reranking: {label(ModelRole.RERANKING)}. "
-        "Admission: CPU."
+        f"Classification: {classification}. Reranking: {label(ModelRole.RERANKING)}."
     )
     cuda = profile_for_mode("cuda")
     if (mode != "cuda" and classify_gpu_vendor(gpu_detail) == "nvidia"

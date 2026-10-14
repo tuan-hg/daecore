@@ -285,10 +285,11 @@ def daemon_spawn_refusal(
     try:
         decision = read_lifecycle_decision()
     except (LifecycleGateError, OSError) as exc:
+        from daecore.term import reason as _reason
         return MaintenanceDecision(
             active=True,
             retryable=True,
-            reason=f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
+            reason=f'lifecycle control unavailable: {_reason(exc)}',
         )
     return decision if decision.active else None
 
@@ -307,25 +308,27 @@ def maintenance_artifact_spawn_refusal() -> MaintenanceDecision | None:
     try:
         intent = read_maintenance_intent()
     except (MaintenanceIntentError, OSError) as exc:
+        from daecore.term import reason as _reason
         return MaintenanceDecision(
             active=True,
             mode=LifecycleMode.MAINTENANCE,
             retryable=True,
             reason=(
                 "maintenance intent unavailable: "
-                f"{type(exc).__name__}: {exc}"
+                f"{_reason(exc)}"
             ),
         )
     try:
         manifest = read_maintenance_manifest()
     except (MaintenanceManifestError, OSError) as exc:
+        from daecore.term import reason as _reason
         return MaintenanceDecision(
             active=True,
             mode=LifecycleMode.MAINTENANCE,
             retryable=True,
             reason=(
                 "maintenance manifest unavailable: "
-                f"{type(exc).__name__}: {exc}"
+                f"{_reason(exc)}"
             ),
         )
     if intent is None and manifest is None:

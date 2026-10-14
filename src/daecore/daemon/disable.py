@@ -107,10 +107,9 @@ def stop_disabled_daemon() -> DaemonControlResult:
             timeout_sec=float(envconf.get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC')),
         )
     except (LifecycleGateError, OSError, TypeError, ValueError) as exc:
-        return DaemonControlResult(
-            'error',
-            f'could not acquire lifecycle control: {type(exc).__name__}: {exc}',
-        )
+        from daecore.term import reason
+
+        return DaemonControlResult('error', f'could not acquire lifecycle control: {reason(exc)}')
     if attempt.lease is None:
         return DaemonControlResult(
             'error',
@@ -162,7 +161,7 @@ def stop_disabled_daemon() -> DaemonControlResult:
             )
         if drain == 'refused':
             return DaemonControlResult(
-                'error', 'the daemon refused shutdown and was left running',
+                'error', 'Daecore refused shutdown and was left running',
             )
         # A termination that could not be confirmed inside its own poll budget
         # is not yet a failure: a loaded host can take longer to tear a process
@@ -181,7 +180,7 @@ def stop_disabled_daemon() -> DaemonControlResult:
             if not terminated:
                 return DaemonControlResult(
                     'error',
-                    f'daemon pid {pid} did not terminate and {host}:{port} is '
+                    f'Daecore pid {pid} did not exit and {host}:{port} is '
                     f'still reachable',
                 )
             return DaemonControlResult(
@@ -201,7 +200,7 @@ def stop_disabled_daemon() -> DaemonControlResult:
             )
             return DaemonControlResult(
                 'error',
-                f'daemon pid {pid} released {host}:{port} but did not exit; '
+                f'Daecore pid {pid} released {host}:{port} but did not exit; '
                 f'the pidfile was kept or restored as a recovery identity — '
                 f'stop pid {pid} manually, then re-run',
             )
@@ -211,12 +210,12 @@ def stop_disabled_daemon() -> DaemonControlResult:
             if not remove_pidfile(control.pidfile_path(), expected_pid=pid):
                 return DaemonControlResult(
                     'error',
-                    'daemon stopped, but its pidfile changed ownership before '
+                    'Daecore stopped, but its pidfile changed ownership before '
                     'cleanup and was left untouched',
                 )
         except OSError:
             return DaemonControlResult(
-                'error', 'daemon stopped, but its pidfile could not be removed',
+                'error', 'Daecore stopped, but its pidfile could not be removed',
             )
         if not terminated:
             return DaemonControlResult(
@@ -226,9 +225,8 @@ def stop_disabled_daemon() -> DaemonControlResult:
             )
         return DaemonControlResult('stopped', f'{host}:{port} is down')
     except Exception as exc:  # noqa: BLE001 - convert process faults to CLI state
-        return DaemonControlResult(
-            'error',
-            f'daemon shutdown failed: {type(exc).__name__}: {exc}',
-        )
+        from daecore.term import reason
+
+        return DaemonControlResult('error', f'Daecore shutdown failed: {reason(exc)}')
     finally:
         lease.release()

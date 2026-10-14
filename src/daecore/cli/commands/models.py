@@ -13,7 +13,7 @@ import time
 from contextlib import nullcontext
 
 from daecore import exit_codes
-from daecore.term import format_transfer_bytes
+from daecore.term import format_bytes
 
 
 def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -> int:
@@ -60,7 +60,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
             reranker, model_policy.ALLOWED_RERANKER_MODELS, 'reranker',
         )
     except ValueError as e:
-        term.step('fail', 'model identity mismatch', detail=str(e), stream=sys.stdout)
+        term.step('fail', 'Model identity mismatch', detail=str(e), stream=sys.stdout)
         term.fix_hint('daecore status', stream=sys.stdout)
         return exit_codes.FAILED
     # Disclose the owed work before any transfer: the missing bundles, the
@@ -73,14 +73,14 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     plan = preparation_plan(config)
     for transfer in plan.transfers:
         size = (
-            f'{format_transfer_bytes(transfer.download_bytes)} to download'
+            f'{format_bytes(transfer.download_bytes)} to download'
             if transfer.download_bytes is not None
             else 'download size unknown'
         )
-        parts = f'{len(transfer.artifacts)} artifact(s)' if transfer.artifacts else 'state unknown'
+        parts = term.count(len(transfer.artifacts), 'artifact') if transfer.artifacts else 'state unknown'
         term.step(
             'info',
-            f'{transfer.role} transfer owed',
+            f'{transfer.role.capitalize()} model',
             detail=f'{transfer.identity} — {parts} · {size}',
             stream=sys.stdout,
         )
@@ -88,20 +88,20 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
         # Known sizes always show; an unknown remainder is flagged, never
         # allowed to erase the bytes that ARE known.
         if plan.known_download_bytes:
-            total_part = f'{format_transfer_bytes(plan.known_download_bytes)} to download'
+            total_part = f'{format_bytes(plan.known_download_bytes)} to download'
             if plan.has_unknown_sizes:
                 total_part += ' plus an unknown remainder'
         elif plan.has_unknown_sizes:
             total_part = 'total download size unknown'
         else:
-            total_part = f'{format_transfer_bytes(0)} to download'
+            total_part = f'{format_bytes(0)} to download'
         term.step(
             'info',
-            'transfer total',
+            'Transfer total',
             detail=(
                 total_part
                 + ' · '
-                + (f'{format_transfer_bytes(plan.free_disk_bytes)} free on the model volume'
+                + (f'{format_bytes(plan.free_disk_bytes)} free on the model volume'
                    if plan.free_disk_bytes is not None
                    else 'free disk space unknown')
             ),
@@ -110,10 +110,10 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     if plan.disk_sufficient is False:
         term.step(
             'fail',
-            'not enough disk space for model preparation',
+            'Not enough disk space for model preparation',
             detail=(
-                f'requires at least {format_transfer_bytes(plan.known_required_disk_bytes)} '
-                f'but only {format_transfer_bytes(plan.free_disk_bytes)} is free; nothing '
+                f'requires at least {format_bytes(plan.known_required_disk_bytes)} '
+                f'but only {format_bytes(plan.free_disk_bytes)} is free; nothing '
                 'was downloaded'
             ),
             stream=sys.stderr,
@@ -130,7 +130,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     lifecycle = (
         nullcontext(None)
         if connected
-        else term.lifecycle('Model preparation', stream=sys.stdout)
+        else term.lifecycle('Prepare models', stream=sys.stdout)
     )
     with lifecycle as flow:
         if flow is not None:
@@ -160,21 +160,21 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
             if cache.deleted:
                 term.step(
                     'info',
-                    'model cache',
+                    'Model cache',
                     detail=(
-                        f'removed {cache.deleted} stale item(s) · '
-                        f'{format_transfer_bytes(cache.bytes_removed)} addressed bytes'
+                        f'removed {term.count(cache.deleted, "stale item")} · '
+                        f'{format_bytes(cache.bytes_removed)} addressed bytes'
                     ),
                     stream=sys.stdout,
                 )
             elif cache.errors:
                 term.step(
-                    'warn', 'model cache', detail=cache.errors[0], stream=sys.stdout,
+                    'warn', 'Model cache', detail=cache.errors[0], stream=sys.stdout,
                 )
             elif cache.blockers:
                 term.step(
                     'info',
-                    'model cache',
+                    'Model cache',
                     detail=cache.blockers[0],
                     stream=sys.stdout,
                 )

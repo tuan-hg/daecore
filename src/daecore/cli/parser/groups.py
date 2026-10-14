@@ -29,11 +29,11 @@ def _wire_store(store_sub):
     """Exact recovery commands, disclosed only by relevant findings."""
     prune_p = store_sub.add_parser(
         'prune',
-        help='Reclaim superseded backup/staging artifacts (dry-run by default)',
+        help='Reclaim space from superseded backups and staging files (preview by default)',
     )
     prune_p.add_argument(
         '--apply', action='store_true',
-        help='Execute the plan (default only prints it)',
+        help='Delete the listed files; without it, only preview',
     )
     prune_p.set_defaults(store_func=lazy('commands.prune', 'cmd_prune'))
     relocate_p = store_sub.add_parser(
@@ -52,8 +52,7 @@ def _wire_store(store_sub):
     relocate_p.add_argument(
         '--json', action='store_true',
         help=(
-            'Emit a versioned JSON result. Non-interactive, '
-            'so an actual relocation also requires --yes.'
+            'Emit a versioned JSON result; moving also requires --yes'
         ),
     )
     relocate_p.set_defaults(
@@ -116,7 +115,7 @@ def _wire_memory(memory_sub):
         'backup',
         help='Back up saved memories and their history',
     )
-    backup_p.add_argument('path', help='Output backup directory path')
+    backup_p.add_argument('path', help='Directory to write the backup to')
     backup_p.add_argument(
         '--json', action='store_true',
         help='Emit a versioned JSON result',
@@ -126,7 +125,7 @@ def _wire_memory(memory_sub):
         'restore',
         help='Recover from a verified backup; replaces current memory state',
     )
-    restore_p.add_argument('path', help='Checkpoint directory path')
+    restore_p.add_argument('path', help='Backup directory to restore from')
     restore_p.add_argument('--dry-run', action='store_true', help='Verify the backup and preview replacement without restoring')
     restore_p.add_argument(
         '--yes', action='store_true',
@@ -135,24 +134,19 @@ def _wire_memory(memory_sub):
     restore_p.add_argument(
         '--json', action='store_true',
         help=(
-            'Emit a versioned JSON result. Non-interactive, '
-            'so an actual restore also requires --yes.'
+            'Emit a versioned JSON result; restoring also requires --yes'
         ),
     )
     restore_p.set_defaults(memory_func=lazy('commands.memory.backup', 'cmd_restore'))
 
     memory_reclassify_p = memory_sub.add_parser(
         'reclassify',
-        help='Resume an owed classifier transition',
-        description=(
-            'Validate and resume an interrupted classifier transition from '
-            'its durable journal. This is a recovery command, not a general '
-            'classifier workflow.'
-        ),
+        help='Finish an interrupted memory reclassification',
+        description='Finish an interrupted memory reclassification. This is a recovery command.',
     )
     memory_reclassify_p.add_argument(
         '--dry-run', action='store_true',
-        help='Validate and report the owed transition without mutation',
+        help='Check and report the unfinished work without changing anything',
     )
     memory_reclassify_p.add_argument(
         '--json', action='store_true',
@@ -167,7 +161,7 @@ def _wire_memory(memory_sub):
         help='Undo a correction and restore the earlier memory',
     )
     memory_revert_p.add_argument('correction_id', help='The correction id to revert')
-    memory_revert_p.add_argument('--reason', help='Optional reason recorded on the authorship chain')
+    memory_revert_p.add_argument('--reason', help='Reason recorded with the revert')
     memory_revert_p.set_defaults(
         memory_func=lazy('commands.memory.verbs', 'cmd_correction_revert'),
     )

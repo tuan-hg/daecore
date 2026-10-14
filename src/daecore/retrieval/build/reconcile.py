@@ -46,6 +46,7 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 
+from daecore import term
 from daecore.retrieval.build.contract import SourceRevision
 from daecore.retrieval.build.inventory import (
     InventoryCaptureError,
@@ -141,7 +142,7 @@ class PublicationOutcome:
         if not self.complete:
             return str(self.reason or 'the sources did not settle')
         return (
-            f'reconciled in {self.rounds} round(s) '
+            f'reconciled in {term.count(self.rounds, "round")} '
             f'({self.applied_created} created, {self.applied_changed} '
             f'changed, {self.applied_deleted} deleted)'
         )

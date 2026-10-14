@@ -53,6 +53,7 @@ from daecore.storage.index.schema import (
     digest_bytes,
 )
 from daecore.term import Progress
+from daecore.term import count as _term_count
 from daecore.term import task as _term_task
 
 # A batch can exceed this target only to finish one logical section.
@@ -695,7 +696,7 @@ def classify_missing_facets(
     remaining = count_unprocessed_rows(conn)
     if remaining:
         raise BuildStateIntegrityError(
-            f"facet pass left {remaining} corpus row(s) unprocessed; "
+            f"facet pass left {_term_count(remaining, 'corpus row')} unprocessed; "
             "refusing to seal the facets stage"
         )
     complete_stage(

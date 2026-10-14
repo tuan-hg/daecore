@@ -44,10 +44,11 @@ from daecore.term.rendering import (  # noqa: F401
     _wrap_text,
     block,
     command_timing,
+    count,
     emit_line,
     fix_hint,
+    format_bytes,
     format_duration_ms_with_seconds,
-    format_transfer_bytes,
     header,
     panel,
     paragraph,
@@ -62,7 +63,10 @@ from ._brand import brand_banner as brand_banner
 from ._errors import aborted as aborted
 from ._errors import crash_frame as crash_frame
 from ._errors import degraded as degraded
+from ._errors import diagnostic_text as diagnostic_text
+from ._errors import error_kind as error_kind
 from ._errors import precondition as precondition
+from ._errors import reason as reason
 from ._prompt import ask as ask
 from ._prompt import choose as choose
 from ._prompt import typed_confirm as typed_confirm

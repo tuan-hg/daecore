@@ -542,3 +542,29 @@ class TestTask:
         t.stop("ok")  # second call is a no-op
         # Exactly ONE settled result row; captured output has no announce line.
         assert len([ln for ln in out.getvalue().splitlines() if ln.strip()]) == 1
+
+
+class TestCopyHelpers:
+    def test_count_uses_separators_and_plurals(self):
+        assert term.count(1, "chunk") == "1 chunk"
+        assert term.count(4753, "chunk") == "4,753 chunks"
+        assert term.count(2, "memory", "memories") == "2 memories"
+
+    @pytest.mark.parametrize(("size", "text"), [
+        (None, "0 B"), (1023, "1023 B"), (1024, "1 KiB"), ((1 << 20) - 1, "1 MiB"),
+        (340 << 20, "340 MiB"), ((1 << 30) - 1, "1.0 GiB"), (3 << 29, "1.5 GiB"),
+    ])
+    def test_format_bytes_picks_the_unit_after_rounding(self, size, text):
+        assert term.format_bytes(size) == text
+
+    def test_reason_keeps_the_message_and_never_the_class_name(self):
+        assert term.reason(ValueError("bad  input\nhere")) == "bad input here"
+        assert term.reason(KeyError()) == "no further detail was reported"
+
+    def test_error_kind_names_a_content_free_cause(self):
+        import sqlite3
+
+        assert term.error_kind(KeyboardInterrupt()) == "interrupted"
+        assert term.error_kind(sqlite3.OperationalError("private text")) == "database error"
+        assert term.error_kind(ConnectionRefusedError()) == "connection refused"
+        assert term.error_kind(ValueError("private text")) == "unexpected error"

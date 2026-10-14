@@ -34,11 +34,11 @@ def test_start_failure_note_keeps_its_result(tmp_path, monkeypatch, capsys, stre
     assert output.out == ''
     if stream == 'normal':
         if outcome == 'peer':
-            assert 'peer daemon startup failed or timed out' in output.err
-            assert 'no verified daemon became ready at 127.0.0.1:49371 within ' in output.err
+            assert 'another Daecore start failed or timed out' in output.err
+            assert 'Daecore did not become ready at 127.0.0.1:49371 within ' in output.err
             assert str(process_control.startup.boot_log_path(tmp_path)) in output.err
         else:
-            assert 'Daemon start refused' in output.err
+            assert 'Daecore start refused' in output.err
             assert 'runtime selection unavailable' in output.err
     else:
         assert output.err == ''

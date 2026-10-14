@@ -18,7 +18,7 @@ def configure_accelerator(mode: str, *, expected_profile: str | None = None,
     """Keep installed package bytes while changing the supported execution profile."""
     lock = update.acquire_update_lock(switching.update_lock_path())
     if lock is None:
-        term.step('fail', 'another runtime change is running', stream=sys.stderr)
+        term.step('fail', 'Another runtime change is running', stream=sys.stderr)
         return 1
     try:
         with term.lifecycle('Configure acceleration', stream=sys.stdout) as flow:
@@ -26,7 +26,7 @@ def configure_accelerator(mode: str, *, expected_profile: str | None = None,
                 return _configure(mode, lock, flow, expected_profile=expected_profile,
                                   requested_source=requested_source)
             except (OSError, ValueError, RuntimeError) as exc:
-                term.step('fail', 'acceleration setup stopped', detail=str(exc), stream=sys.stderr)
+                term.step('fail', 'Acceleration setup stopped', detail=str(exc), stream=sys.stderr)
                 flow.finish('failed', detail='see the reported failure before retrying')
                 return 1
     finally:
@@ -117,7 +117,7 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
 
         outcome = activation.run_update_transition(request, update_lock=lock, notify=notify)
         if outcome.status != 'committed':
-            term.step('fail', 'acceleration change did not finish', detail=outcome.detail, stream=sys.stderr)
+            term.step('fail', 'Acceleration change did not finish', detail=outcome.detail, stream=sys.stderr)
             term.fix_hint(f'daecore setup --accelerator {mode}', stream=sys.stderr)
             flow.finish('failed', detail='previous runtime restored' if outcome.status == 'failed-restored'
                         else 'the recovery result above describes what remains')
@@ -147,5 +147,5 @@ def reconcile_assurance_intents(*, source='update') -> str | None:
             enabled_capability_ids=frozenset({'models.acceleration'}),
         )
     except (OSError, ValueError, RuntimeError) as exc:
-        return f'{type(exc).__name__}: {exc}'
+        return term.reason(exc)
     return None

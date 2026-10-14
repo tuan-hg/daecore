@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore import term
 from daecore.transfer import verification
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
@@ -334,7 +335,7 @@ def _resolve_request(session: _Session) -> bool:
     except Exception as exc:  # noqa: BLE001 - key custody or the encrypted file is unavailable
         raise TransferRefusal(
             'destination_not_ready',
-            f'the pending request state cannot be opened ({type(exc).__name__}); '
+            f'the pending request state cannot be opened ({term.error_kind(exc)}); '
             'repair key custody and run memory receive again',
             repair=REPAIR_DOCTOR,
         ) from exc
@@ -420,7 +421,7 @@ def _create_request(session: _Session, *, listen_host: str, listen_port: int | N
             except FileNotFoundError:
                 pass
             except (OSError, TransferRefusal) as cleanup_failure:
-                failure.add_note(f'receive creation cleanup remains pending ({type(cleanup_failure).__name__})')
+                failure.add_note(f'receive creation cleanup remains pending ({term.error_kind(cleanup_failure)})')
             raise
     except BaseException:
         listener.close()
@@ -445,7 +446,7 @@ def _bind(host: str, port: int) -> socket.socket:
     except OSError as exc:
         raise TransferRefusal(
             'endpoint_unavailable',
-            f'cannot resolve {host!r} to a local address: {type(exc).__name__}',
+            f'cannot resolve {host!r} to a local address: {term.error_kind(exc)}',
         ) from exc
     candidates: dict[tuple[int, str], tuple[int, tuple[Any, ...]]] = {}
     for family, _socktype, _proto, _canonname, sockaddr in infos:
@@ -550,11 +551,11 @@ def _listen(session: _Session, listener: socket.socket) -> TransferOutcome:
             continue
         except OSError as exc:
             listener_faults += 1
-            session.report('rejected', f'the listener could not accept a connection ({type(exc).__name__})')
+            session.report('rejected', f'the listener could not accept a connection ({term.error_kind(exc)})')
             if listener_faults >= 5:
                 raise TransferRefusal(
                     'endpoint_unavailable',
-                    f'the listener on {request.endpoint} keeps failing: {type(exc).__name__}',
+                    f'the listener on {request.endpoint} keeps failing: {term.error_kind(exc)}',
                 ) from exc
             continue
         listener_faults = 0
@@ -581,7 +582,7 @@ def _serve_connection(
         tls = context.wrap_socket(conn, server_side=True)
     except (ssl.SSLError, OSError, TransferRefusal) as exc:
         conn.close()
-        session.report('rejected', f'a connection did not complete the TLS handshake ({type(exc).__name__})')
+        session.report('rejected', f'a connection did not complete the TLS handshake ({term.error_kind(exc)})')
         return None
     tls.settimeout(FRAME_TIMEOUT_SECONDS)
     session.hello_verified = False
@@ -650,9 +651,10 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
     session.session_fingerprint = fingerprint
     session.report(
         'manifest',
-        f'{manifest.counts["records"]} record(s), {manifest.counts["events"]} event(s) '
-        f'in {manifest.chunk_count} chunk(s), '
-        f'{manifest.total_bytes} byte(s)',
+        f'{term.count(manifest.counts["records"], "record")}, '
+        f'{term.count(manifest.counts["events"], "event")} '
+        f'in {term.count(manifest.chunk_count, "chunk")}, '
+        f'{term.format_bytes(manifest.total_bytes)}',
     )
     approved = session.approve_transfer(
         TransferPresentation(
@@ -694,7 +696,7 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
         state.store_chunk(index, entry.sha256, body)
         write_frame(tls, 'ack', rid, index=index, deadline=io_deadline(tls, request.expires_at))
         if (index + 1) % 64 == 0:
-            session.report('streaming', f'{index + 1}/{manifest.chunk_count} chunk(s) staged')
+            session.report('streaming', f'{index + 1:,} of {term.count(manifest.chunk_count, "chunk")} staged')
     if first_frame is not None:
         session.timings['first_frame'] = first_frame
     session.timings['stream'] = _elapsed(stream_started)
@@ -789,7 +791,7 @@ def _check_disk(session: _Session, manifest: TransferManifest) -> None:
         except OSError as exc:
             raise TransferRefusal(
                 'destination_not_ready',
-                f'the free disk under {probe} cannot be measured ({type(exc).__name__})',
+                f'the free disk under {probe} cannot be measured ({term.error_kind(exc)})',
                 repair=REPAIR_DOCTOR,
             ) from exc
         prior = by_device.get(device)
@@ -800,13 +802,14 @@ def _check_disk(session: _Session, manifest: TransferManifest) -> None:
         except OSError as exc:
             raise TransferRefusal(
                 'destination_not_ready',
-                f'the free disk under {probe} cannot be measured ({type(exc).__name__})',
+                f'the free disk under {probe} cannot be measured ({term.error_kind(exc)})',
                 repair=REPAIR_DOCTOR,
             ) from exc
         if free < needed:
             raise TransferRefusal(
                 'insufficient_space',
-                f'{needed} byte(s) are needed on the volume containing {probe} and {free} are free',
+                f'{term.format_bytes(needed)} is needed on the volume containing {probe} and '
+                f'{term.format_bytes(free)} is free',
             )
 
 
@@ -930,7 +933,7 @@ def _recorded_receipt(state: ReceiveRequestState) -> tuple[dict[str, Any], Publi
         raise TransferRefusal(
             'receipt_missing',
             f'the request state records a publication without a usable typed '
-            f'result: {type(exc).__name__}',
+            f'result: {term.error_kind(exc)}',
             repair=REPAIR_DOCTOR,
         ) from exc
     if (
@@ -998,7 +1001,7 @@ def _ensure_receipt_file(session: _Session, state: ReceiveRequestState) -> None:
         raise TransferRefusal(
             'receipt_unsealed',
             f'the typed result could not be written under {path.parent} '
-            f'({type(exc).__name__}); run memory receive again to finish',
+            f'({term.error_kind(exc)}); run memory receive again to finish',
             repair=REPAIR_DOCTOR,
         ) from exc
     if on_disk is not None:

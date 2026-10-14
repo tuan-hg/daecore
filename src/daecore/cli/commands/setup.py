@@ -74,7 +74,7 @@ def _confirm_uninstall(
         if decision.approved:
             return None
         term.step(
-            'fail', 'purge approval refused', detail=decision.detail,
+            'fail', 'Purge approval refused', detail=decision.detail,
             stream=sys.stderr,
         )
         return decision.exit_code
@@ -95,7 +95,7 @@ def _confirm_uninstall(
         return None
     if decision.detail:
         term.step(
-            'fail', 'uninstall approval refused', detail=decision.detail,
+            'fail', 'Uninstall approval refused', detail=decision.detail,
             stream=sys.stderr,
         )
     return exit_codes.FAILED
@@ -127,7 +127,7 @@ def cmd_uninstall(args):
 def _render_uninstall_lifecycle(args):
     """Run the already-admitted uninstall handler with one visible lifecycle."""
 
-    with term.lifecycle('Uninstall', stream=sys.stdout) as flow:
+    with term.lifecycle('Uninstall Daecore', stream=sys.stdout) as flow:
         rc = _cmd_uninstall(args, flow=flow)
         if not flow.finished:
             flow.finish(
@@ -213,7 +213,7 @@ def _cmd_uninstall(args, *, flow):
         )
         term.step(
             'ok',
-            'prior uninstall recovery applied',
+            'Prior uninstall recovery applied',
             detail=recovery.reason,
             persistent=True,
             stream=sys.stdout,
@@ -222,13 +222,13 @@ def _cmd_uninstall(args, *, flow):
     try:
         items = resolve_uninstall_plan(build_uninstall_plan())
     except (SetupError, ValueError) as exc:
-        term.step('fail', 'uninstall refused', detail=str(exc), stream=sys.stderr)
+        term.step('fail', 'Uninstall refused', detail=str(exc), stream=sys.stderr)
         flow.finish('failed', detail='uninstall plan refused; nothing changed')
         return exit_codes.FAILED
     flow.stage(
         'resolved',
         'Resolved uninstall plan',
-        detail=f'{len(items)} host item(s); '
+        detail=f'{term.count(len(items), "host item")}; '
                f'{"purge" if purge else "standard uninstall"}',
     )
     planning_failures = validate_uninstall_plan(items)
@@ -251,7 +251,7 @@ def _cmd_uninstall(args, *, flow):
     if frozen_key_plan is not None and frozen_key_plan.refused:
         flow.stage('preflight', 'Checking keychain and blast radius', detail='refused')
         term.step(
-            'fail', 'key custody',
+            'fail', 'Key custody',
             detail=f'{frozen_key_plan.refusal} Nothing was removed.',
             stream=sys.stdout,
         )
@@ -267,7 +267,7 @@ def _cmd_uninstall(args, *, flow):
     ):
         flow.stage('preflight', 'Checking keychain and blast radius', detail='refused')
         term.step(
-            'fail', 'credential store',
+            'fail', 'Credential store',
             detail=(
                 'this purge includes an operating-system credential entry, '
                 'but the credential store is not responding. Nothing was '
@@ -308,10 +308,10 @@ def _cmd_uninstall(args, *, flow):
     except OSError as exc:
         flow.stage('preflight', 'Checking home identity', detail='refused')
         term.step(
-            'fail', 'home preflight',
+            'fail', 'Home preflight',
             detail=(
                 f'could not freeze destructive filesystem identity: '
-                f'{type(exc).__name__}: {exc}. Nothing was removed.'
+                f'{term.reason(exc)}. Nothing was removed.'
             ),
             stream=sys.stdout,
         )
@@ -335,7 +335,7 @@ def _cmd_uninstall(args, *, flow):
         except (OSError, RuntimeError, ValueError) as exc:
             flow.stage('preflight', 'Proving the preserved memory bundle', detail='refused')
             term.step(
-                'fail', 'memory bundle',
+                'fail', 'Memory bundle',
                 detail=f'{exc}. Nothing was removed.',
                 stream=sys.stdout,
             )
@@ -355,7 +355,7 @@ def _cmd_uninstall(args, *, flow):
     except Exception as exc:  # noqa: BLE001 - unknown custody cannot authorize destruction
         flow.stage('preflight', 'Checking home identity', detail='refused')
         term.step(
-            'fail', 'home identity', detail=f'{exc}. Nothing was removed.',
+            'fail', 'Home identity', detail=f'{exc}. Nothing was removed.',
             stream=sys.stdout,
         )
         flow.finish('failed', detail='home identity is not trustworthy')
@@ -412,10 +412,10 @@ def _cmd_uninstall(args, *, flow):
         local_count = len(frozen_key_plan.targets) - external_count
         term.step(
             'info',
-            'key material in purge plan',
+            'Key material in purge plan',
             detail=(
-                f'{local_count} home-local item(s), '
-                f'{external_count} credential-store item(s)'
+                f'{term.count(local_count, "home-local item")}, '
+                f'{term.count(external_count, "credential-store item")}'
             ),
             stream=sys.stdout,
         )
@@ -465,7 +465,7 @@ def _cmd_uninstall(args, *, flow):
         for failure in stale_targets:
             term.step(
                 'fail',
-                'approved uninstall plan is stale',
+                'Approved uninstall plan is stale',
                 detail=f'{failure.item.target_path}: {failure.detail}',
                 stream=sys.stderr,
             )
@@ -503,7 +503,7 @@ def _cmd_uninstall(args, *, flow):
 
     flow.stage(
         'apply', 'Entering uninstall exclusion',
-        detail='block daemon respawn and host writers through the destructive window',
+        detail='Daecore and host hooks stay stopped while files are removed',
     )
     result = uninstall_execution.run_approved_uninstall(
         apply_plan, transaction_intent,

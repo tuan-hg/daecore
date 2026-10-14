@@ -91,7 +91,7 @@ def _finish(outcome: TransferOutcome, *, as_json: bool, flow) -> int:
             offered_records = (outcome.offered_counts or {}).get('records', 0)
             published_records = (outcome.counts or {}).get('records', 0)
             term.step(
-                'warn', 'destination authority applied',
+                'warn', 'Destination authority applied',
                 detail=(
                     f'{offered_records} memor{"y" if offered_records == 1 else "ies"} '
                     f'{"was" if offered_records == 1 else "were"} offered; '
@@ -111,7 +111,7 @@ def _finish(outcome: TransferOutcome, *, as_json: bool, flow) -> int:
         )
         if converted and outcome.role == 'destination':
             term.step(
-                'info', 'native memory converted',
+                'info', 'Native memory converted',
                 detail=(
                     f'{converted} memor{"y" if converted == 1 else "ies"} from the old '
                     "device's Claude, Codex, and other native sources are now ordinary "
@@ -125,7 +125,7 @@ def _finish(outcome: TransferOutcome, *, as_json: bool, flow) -> int:
         if outcome.withheld_native_records:
             withheld = outcome.withheld_native_records
             term.step(
-                'info', 'forgotten memory withheld',
+                'info', 'Forgotten memory withheld',
                 detail=(
                     f'{withheld} native record{"" if withheld == 1 else "s"} stayed on '
                     'this device because it permanently forgot that memory; a transfer '
@@ -135,7 +135,7 @@ def _finish(outcome: TransferOutcome, *, as_json: bool, flow) -> int:
             )
         if outcome.cleanup_incomplete:
             term.step(
-                'warn', 'cleanup incomplete',
+                'warn', 'Cleanup incomplete',
                 detail='; '.join(outcome.cleanup_incomplete),
                 stream=sys.stderr,
             )
@@ -168,7 +168,7 @@ def _usage(message: str, *, as_json: bool, role: str, receive_file: str) -> int:
             ).to_dict()
         )
     else:
-        term.step('fail', 'cannot start', detail=message, stream=sys.stderr)
+        term.step('fail', 'Cannot start', detail=message, stream=sys.stderr)
     return exit_codes.USAGE
 
 
@@ -206,14 +206,14 @@ def cmd_send(args) -> int:
         return _usage(_INTERACTIVE_ONLY, as_json=as_json, role='source', receive_file=str(receive_file))
 
     def _approve(request: ReceiveRequest) -> bool:
-        term.step('info', 'destination', detail=str(request.endpoint), persistent=True, stream=chrome)
+        term.step('info', 'Destination', detail=str(request.endpoint), persistent=True, stream=chrome)
         term.step(
-            'info', 'request expires',
+            'info', 'Request expires',
             detail=request.expires_at.isoformat(timespec='seconds'),
             persistent=True, stream=chrome,
         )
         term.step(
-            'info', 'what moves',
+            'info', 'What moves',
             detail=(
                 "Memory Daecore already owns keeps its identity and history. The old "
                 "device's Claude, Codex, and other native memory becomes ordinary "
@@ -223,7 +223,7 @@ def cmd_send(args) -> int:
             ),
             persistent=True, stream=chrome,
         )
-        _fingerprint_lines('recipient fingerprint', request.recipient_fingerprint, chrome)
+        _fingerprint_lines('Recipient fingerprint', request.recipient_fingerprint, chrome)
         decision = approve_binary(
             prompt=(
                 'Does the destination terminal show exactly this recipient '
@@ -235,10 +235,10 @@ def cmd_send(args) -> int:
             stream=chrome,
         )
         if decision.status is ApprovalStatus.REFUSED:
-            term.step('fail', 'cannot confirm', detail=_INTERACTIVE_ONLY, stream=sys.stderr)
+            term.step('fail', 'Cannot confirm', detail=_INTERACTIVE_ONLY, stream=sys.stderr)
         return decision.status is ApprovalStatus.APPROVED
 
-    with term.lifecycle('Send continuity', stream=chrome) as flow:
+    with term.lifecycle('Send memory', stream=chrome) as flow:
         flow.stage('resolved', 'Validating the receive request', detail=str(receive_file))
         outcome = send_continuity(
             config,
@@ -270,18 +270,18 @@ def cmd_receive(args) -> int:
 
     def _ready(request: ReceiveRequest, path: Path, resumed: bool) -> None:
         term.step(
-            'info', 'receive file' + (' (resumed)' if resumed else ''),
+            'info', 'Receive file' + (' (resumed)' if resumed else ''),
             detail=str(path), persistent=True, stream=chrome,
         )
-        term.step('info', 'listening on', detail=str(request.endpoint), persistent=True, stream=chrome)
+        term.step('info', 'Listening on', detail=str(request.endpoint), persistent=True, stream=chrome)
         term.step(
-            'info', 'expires',
+            'info', 'Expires',
             detail=request.expires_at.isoformat(timespec='seconds'),
             persistent=True, stream=chrome,
         )
-        _fingerprint_lines('recipient fingerprint', request.recipient_fingerprint, chrome)
+        _fingerprint_lines('Recipient fingerprint', request.recipient_fingerprint, chrome)
         term.step(
-            'info', 'next',
+            'info', 'Next',
             detail=f'copy the receive file to the source and run `daecore memory send {path.name}` there',
             persistent=True, stream=chrome,
         )
@@ -290,22 +290,23 @@ def cmd_receive(args) -> int:
         counts = presentation.counts
         converted = counts['records'] - counts['preserved_records']
         term.step(
-            'info', 'offered',
+            'info', 'Offered',
             detail=(
-                f'{counts["records"]} memor{"y" if counts["records"] == 1 else "ies"} '
+                f'{term.count(counts["records"], "memory", "memories")} '
                 f'({counts["preserved_records"]} the source already owned, keeping '
                 f'identity and history; {converted} newly converted from '
-                f'{counts["converted_native_records"]} native record(s); '
-                f'{counts["combined_native_duplicates"]} duplicate native record(s) '
+                f'{term.count(counts["converted_native_records"], "native record")}; '
+                f'{term.count(counts["combined_native_duplicates"], "duplicate native record")} '
                 'folded onto another converted record or memory the source already '
                 'owned, adding only bounded provenance, notes, and wordings), '
-                f'{counts["events"]} event(s), '
-                f'{presentation.total_bytes} byte(s) in {presentation.chunk_count} chunk(s)'
+                f'{term.count(counts["events"], "event")}, '
+                f'{term.format_bytes(presentation.total_bytes)} in '
+                f'{term.count(presentation.chunk_count, "chunk")}'
             ),
             persistent=True, stream=chrome,
         )
         term.step(
-            'info', 'what arrives',
+            'info', 'What arrives',
             detail=(
                 "The old device's Claude, Codex, and other native memory becomes "
                 'ordinary owned memory here: editable, correctable, and permanently '
@@ -315,7 +316,7 @@ def cmd_receive(args) -> int:
             ),
             persistent=True, stream=chrome,
         )
-        _fingerprint_lines('transfer fingerprint', presentation.transfer_fingerprint, chrome)
+        _fingerprint_lines('Transfer fingerprint', presentation.transfer_fingerprint, chrome)
         decision = approve_binary(
             prompt=(
                 'Does the source terminal show exactly this transfer fingerprint? '
@@ -327,10 +328,10 @@ def cmd_receive(args) -> int:
             stream=chrome,
         )
         if decision.status is ApprovalStatus.REFUSED:
-            term.step('fail', 'cannot confirm', detail=_INTERACTIVE_ONLY, stream=sys.stderr)
+            term.step('fail', 'Cannot confirm', detail=_INTERACTIVE_ONLY, stream=sys.stderr)
         return decision.status is ApprovalStatus.APPROVED
 
-    with term.lifecycle('Receive continuity', stream=chrome) as flow:
+    with term.lifecycle('Receive memory', stream=chrome) as flow:
         flow.stage('resolved', 'Checking this installation is empty', detail=str(receive_file))
         outcome = receive_continuity(
             config,

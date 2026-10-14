@@ -135,13 +135,14 @@ def _render_impact(plan: ForgetPlan) -> None:
         detail=f'{count} {noun} · {_scope_label(plan.scope)}',
         stream=sys.stdout,
     )
-    term.step('info', f'{plan.direct_match_count} direct matches · {plan.historical_count} additional older revisions',
+    term.step('info', f"{term.count(plan.direct_match_count, 'direct match', 'direct matches')} · "
+                      f"{term.count(plan.historical_count, 'additional older revision')}",
               detail='newer replacements are erased only if directly selected', stream=sys.stdout)
     if plan.shared_origin_count is None:
         term.step('warn', 'Shared workspace attribution is unknown for unreadable records', stream=sys.stdout)
     elif plan.shared_origin_count:
-        term.step('warn', f'{plan.shared_origin_count} records belong to more than one workspace',
-                  detail='erasure removes them from every workspace', stream=sys.stdout)
+        term.step('warn', f"{term.count(plan.shared_origin_count, 'record')} shared across workspaces",
+                  detail='erasure removes each one from every workspace', stream=sys.stdout)
     sample = abbreviate_many(plan.record_ids[:5])
     if sample:
         remainder = count - len(sample)
@@ -184,7 +185,7 @@ def _render_impact(plan: ForgetPlan) -> None:
         persistent=True,
         stream=sys.stdout,
     )
-    term.step('info', 'For corrections, supersede the memory instead.', stream=sys.stdout)
+    term.step('info', 'For corrections, supersede the memory instead', stream=sys.stdout)
 
 
 def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool) -> None:
@@ -195,7 +196,7 @@ def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool) -> None:
         )
         return
     term.panel(
-        'forget request',
+        'Forget request',
         [
             ('request_id', request.request_id),
             ('records', str(request.record_count)),
@@ -278,7 +279,7 @@ def _schedule(args) -> int:
                             'For corrections, supersede the memory instead.'),
             }, schema_version=FORGET_RESULT_SCHEMA_VERSION)
         else:
-            term.summary('Preview only; nothing scheduled.', stream=sys.stdout)
+            term.summary('Preview only; nothing scheduled', stream=sys.stdout)
         return exit_codes.OK
     if not args.yes:
         try:
@@ -293,7 +294,7 @@ def _schedule(args) -> int:
         except RuntimeError as exc:
             term.step(
                 'fail',
-                'erasure not scheduled',
+                'Erasure not scheduled',
                 detail=str(exc),
                 stream=sys.stderr,
             )
@@ -306,7 +307,7 @@ def _schedule(args) -> int:
         if not confirmed:
             term.step(
                 'warn',
-                'erasure not scheduled',
+                'Erasure not scheduled',
                 detail='confirmation did not match the required phrase',
                 stream=sys.stderr,
             )
@@ -369,8 +370,8 @@ def _status(args) -> int:
         )
         return exit_codes.OK
     if not requests:
-        term.step('info', 'No open forget requests.', stream=sys.stdout)
-        term.summary('no forget requests open', stream=sys.stdout)
+        term.step('info', 'No open forget requests', stream=sys.stdout)
+        term.summary('No forget requests open', stream=sys.stdout)
         return exit_codes.OK
     term.header('Forget requests', stream=sys.stdout)
     for request in requests:
@@ -397,7 +398,7 @@ def _status(args) -> int:
                 detail=request.last_error,
                 stream=sys.stdout,
             )
-    term.summary(f'{len(requests)} forget request(s)', stream=sys.stdout)
+    term.summary(term.count(len(requests), 'forget request'), stream=sys.stdout)
     return exit_codes.OK
 
 
@@ -427,11 +428,11 @@ def _undo(args) -> int:
         return exit_codes.OK
     term.step(
         'ok',
-        f'undone {request.request_id}',
-        detail=f'{request.record_count} record(s) remain untouched',
+        f'Undone {request.request_id}',
+        detail=f'{term.count(request.record_count, "record")} left untouched',
         stream=sys.stdout,
     )
-    term.summary('forget request undone', stream=sys.stdout)
+    term.summary('Forget request undone', stream=sys.stdout)
     return exit_codes.OK
 
 

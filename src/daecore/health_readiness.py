@@ -79,7 +79,7 @@ def parse_health_readiness(payload: Any) -> HealthReadiness:
     if payload is None:
         raise ValueError(
             f'health returned no {HEALTH_READINESS_META_KEY} metadata; the '
-            'daemon predates structured readiness or is not the installed runtime'
+            'running Daecore predates structured readiness or is not the installed runtime'
         )
     if not isinstance(payload, dict):
         raise ValueError(

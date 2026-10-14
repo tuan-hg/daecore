@@ -68,7 +68,7 @@ def _disk_label(disk, stream):
     from daecore.time_utils import parse_time, utc_now
 
     age = max(0, int((utc_now() - parse_time(disk['observed_at'])).total_seconds()))
-    label = term.format_transfer_bytes(disk['unique_file_bytes']) + ' stored'
+    label = term.format_bytes(disk['unique_file_bytes']) + ' stored'
     if disk['state'] == 'partial':
         label = 'at least ' + label + ' (incomplete)'
     age_label = f'{age // 3600}h' if age >= 3600 else f'{age // 60}m' if age >= 60 else f'{age}s'
@@ -101,12 +101,12 @@ def _render_resource_details(snapshot, stream):
         hardware.append(('hardware', 'not yet measured'))
     hardware.extend([
         ('daemon uptime', f'{int(daemon.uptime_sec) // 60:,} min' if daemon.uptime_sec is not None else 'unavailable'),
-        ('daemon RAM', term.format_transfer_bytes(daemon.rss_bytes) + ' RSS' if daemon.rss_bytes is not None else 'unavailable'),
+        ('daemon RAM', term.format_bytes(daemon.rss_bytes) + ' RSS' if daemon.rss_bytes is not None else 'unavailable'),
     ])
     term.panel('Resources', hardware, stream=stream)
     disk = snapshot.resources.get('disk', {})
     if disk.get('categories'):
-        term.panel('Disk use', [(name, term.format_transfer_bytes(size)) for name, size in disk['categories'].items()], stream=stream)
+        term.panel('Disk use', [(name, term.format_bytes(size)) for name, size in disk['categories'].items()], stream=stream)
         term.step('info', 'Shared files counted once', detail='Unique file bytes; allocated and reclaimable space are not measured.', stream=stream)
         for root in disk['roots']:
             term.step('info', root, stream=stream)
@@ -180,7 +180,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
                 ('withheld imports', f"{counts['imported']['withheld']:,}"),
                 ('other revisions', f"{counts['retired']:,}"),
                 ('held records', f"{counts['held']:,}"),
-                ('database file', term.format_transfer_bytes(counts['bytes'])),
+                ('database file', term.format_bytes(counts['bytes'])),
                 *[(provider['name'], f"{provider['usable']:,} usable {dot} {provider['retained']:,} retained")
                   for provider in counts['providers'].values()],
             ], stream=stream)

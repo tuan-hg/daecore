@@ -38,7 +38,7 @@ def test_disable_reports_partial_when_endpoint_is_unowned(
     assert 'Needs attention' in rendered
     assert 'Failed' not in rendered
     assert 'does not identify as Daecore' in rendered
-    assert 'fenced' in rendered
+    assert 'startups are blocked' in rendered
 
 
 def test_repeat_disable_remains_partial_for_an_unowned_endpoint(

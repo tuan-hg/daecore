@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: plainer wording in command output and help (2026-10-14).**
+  Messages call the background service Daecore, start with a capital letter,
+  group large counts with thousands separators, and show an error's message
+  without its internal class name. Sizes use one style (B, KiB, MiB or GiB),
+  and help is shorter and uses the same terms.
+
 - **Changed: one progress style, and captured output that matches the
   screen (2026-10-14).** Every command shows work with the same spinner and
   progress bar; a bar counts items, adds the time left once the rate is

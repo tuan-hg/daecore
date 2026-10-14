@@ -72,7 +72,7 @@ def _apply_fs_install_plan(plan: FsInstallPlan) -> int | None:
     if plan.refusal:
         term.step(
             'fail',
-            'filesystem safety refused install',
+            'Filesystem safety refused install',
             detail=plan.refusal.strip(),
             stream=sys.stderr,
         )
@@ -82,11 +82,11 @@ def _apply_fs_install_plan(plan: FsInstallPlan) -> int | None:
     try:
         ack_path = database.write_virtualization_ack(plan.finding)
     except OSError as exc:
-        term.step('fail', 'filesystem acknowledgement could not be saved', detail=str(exc), stream=sys.stderr)
+        term.step('fail', 'Filesystem acknowledgement could not be saved', detail=str(exc), stream=sys.stderr)
         return 1
     term.step(
         'warn',
-        'virtualized filesystem risk acknowledged',
+        'Virtualized filesystem risk acknowledged',
         detail=f'{plan.finding.kind}; doctor signal: {ack_path}',
         stream=sys.stdout,
     )

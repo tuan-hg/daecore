@@ -122,6 +122,9 @@ class DesignedVerbParser(argparse.ArgumentParser):
         self.examples = kwargs.pop('examples', ())
         super().__init__(*args, **kwargs)
         self.color = False
+        for action in self._actions:
+            if action.dest == 'help':
+                action.help = 'Show help'
 
     def error(self, message):
         render_usage_error(self.prog, message)

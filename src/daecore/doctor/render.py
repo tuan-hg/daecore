@@ -203,8 +203,8 @@ _REASON_MESSAGES = {
     "repair_execution_active": "A repair is already changing the diagnostic subject.",
     "required_model_missing": "A required model is missing or incomplete.",
     "reranker_provider_unavailable": (
-        "The registered reranker cannot run with the installed ONNX provider; "
-        "search is using fusion-only ranking."
+        "The reranker cannot run with the installed ONNX provider; "
+        "search ranks results without it."
     ),
     "required_capability_disabled": "A required Daecore feature is disabled.",
     "retrieval_generation_inconsistent": "The active retrieval generation is internally inconsistent.",
@@ -219,7 +219,7 @@ _REASON_MESSAGES = {
     "runtime_provider_shadowed": "Another ONNX Runtime package is masking the accelerator.",
     "runtime_provider_unavailable": "The configured inference runtime is unavailable.",
     "runtime_provider_unsupported": "The installed ONNX Runtime offers DirectML, which is not supported.",
-    "service_identity_missing": "The background service is running without a trusted identity record.",
+    "service_identity_missing": "Daecore is running without a trusted identity record.",
     "home_unsafe": (
         "Other accounts can change the Daecore home, or it is reached through a link; "
         "Daecore will not write there."
@@ -235,16 +235,16 @@ _REASON_MESSAGES = {
         "A host relay predates transport authentication and its requests are being refused."
     ),
     "transport_credential_unproven": (
-        "The listening daemon did not prove the attach secret its pidfile publishes; "
+        "The running Daecore did not prove the attach secret its pidfile publishes; "
         "only its public health tier could be read."
     ),
     "service_busy": (
-        "The background service is running but busy; it answered without finishing "
+        "Daecore is running but busy; it answered without finishing "
         "its full health report in time."
     ),
-    "service_probe_failed": "The background-service health probe could not complete.",
-    "service_runtime_stale": "The background service is running an older Daecore runtime.",
-    "service_unresponsive": "The background service is running but did not answer its health probe.",
+    "service_probe_failed": "The Daecore health probe could not complete.",
+    "service_runtime_stale": "Daecore is running an older runtime.",
+    "service_unresponsive": "Daecore is running but did not answer its health probe.",
     "storage_authority_invalid": "The encrypted storage authority is invalid.",
     "storage_authority_unreadable": "The encrypted storage authority could not be read.",
     "storage_breach_detected": "Encrypted storage failed a security integrity check.",
@@ -412,7 +412,7 @@ def render_human(result: DoctorResult, *, verbose: bool = False, stream=None) ->
             term.step('info', 'Diagnostic context is limited to 20 entries per section', stream=output)
     if result.blocker is not None:
         term.panel(
-            "blocked evidence",
+            "Blocked evidence",
             [
                 ("owner", str(result.blocker["owner"])),
                 (

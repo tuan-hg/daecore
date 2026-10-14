@@ -16,6 +16,7 @@ from daecore.relay_support.startup import publish_spawn_outcome, report_spawn_fa
 from daecore.security import key_material
 from daecore.security.key_material import validate_master
 from daecore.storage.database import read_virtualization_ack
+from daecore.term import diagnostic_text
 
 
 def _daemon_note(label: str, *, detail=None) -> None:
@@ -229,7 +230,7 @@ def run_daemon(*, host: str, port: int, pidfile: str | None, allow_remote: bool)
     except (LifecycleGateError, OSError) as exc:
         stderr_note(json.dumps(maintenance_refusal(
             operation='serve',
-            reason=f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
+            reason=f'lifecycle control unavailable: {term.reason(exc)}',
         ), sort_keys=True), bounded=True)
         return exit_codes.FAILED
     if attempt.lease is None:
@@ -322,7 +323,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
     except Exception as exc:  # noqa: BLE001 - render one fail-closed boundary
         _daemon_note(
             'configuration transaction recovery failed',
-            detail=f'{type(exc).__name__}: {exc}',
+            detail=diagnostic_text(exc),
         )
         return exit_codes.FAILED
 
@@ -372,7 +373,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
             except Exception as exc:  # noqa: BLE001 - any configuration failure refuses daemon startup
                 _daemon_note(
                     'could not load the configuration authority',
-                    detail=f'{type(exc).__name__}: {exc}',
+                    detail=diagnostic_text(exc),
                 )
                 return exit_codes.FAILED
             from daecore.storage.database import StoreFsUnsafeError
@@ -407,7 +408,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
             except Exception as exc:  # noqa: BLE001 - posture is observed; boot never depends on it
                 _daemon_note(
                     'home posture unverified',
-                    detail=f'{type(exc).__name__}: {exc}',
+                    detail=diagnostic_text(exc),
                 )
             else:
                 if not posture_report.private and _os.name != 'nt':
@@ -941,7 +942,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
             )
             return 2
         term.step(
-            'info', 'daemon already running',
+            'info', 'Daecore is already running',
             detail=f'{claimed_host}:{claimed_port} (pid {pid}); exiting',
             stream=sys.stdout,
         )
@@ -1048,7 +1049,7 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         quiescent = quiescence.wait_for_quiescence(timeout_sec=30.0)
     except Exception as exc:  # noqa: BLE001 - restore admission after a failed attempt
         quiescent = False
-        quiescence_error = f'{type(exc).__name__}: {exc}'
+        quiescence_error = term.reason(exc)
     else:
         quiescence_error = None
     if not quiescent:

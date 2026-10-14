@@ -417,7 +417,7 @@ def test_safe_entry_failure_removes_provisional_barriers(
 ) -> None:
     monkeypatch.setattr(process_control, "daemon_health", lambda *_a, **_k: {})
     with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
-        with pytest.raises(MaintenanceFenceError, match="health is not proven"):
+        with pytest.raises(MaintenanceFenceError, match="not as a proven Daecore"):
             enter_offline_maintenance(
                 _config(tmp_path), operation_context=operation,
                 operation_journal_kind="store-restore", operation_journal_id=uuid4().hex,
@@ -677,7 +677,7 @@ def test_daemon_identity_change_during_quiescence_refuses_termination(
     pid_reads = iter((101, 202))
     intent = SimpleNamespace(intent_hash="a" * 64, correlation_id="b" * 32)
     monkeypatch.setattr(process_control, "owned_daemon_pid", lambda *_a, **_k: next(pid_reads))
-    with pytest.raises(MaintenanceFenceError, match="changed while quiescing"):
+    with pytest.raises(MaintenanceFenceError, match="changed while pausing"):
         fence_module.quiesce_and_stop_daemon(intent, timeout_sec=3.0)
     assert serving_daemon.terminated == []
     assert [request[0].rsplit("/", 1)[-1] for request in serving_daemon.requests] == ["quiesce", "reopen"]

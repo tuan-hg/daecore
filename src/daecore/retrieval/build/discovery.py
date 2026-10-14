@@ -143,7 +143,7 @@ def discovery_inventory_drift(config: Config, stored_inventory: str | None) -> s
     except Exception as exc:  # noqa: BLE001 - uncertainty requires refresh
         return (
             'workspace discovery candidate inventory could not be revalidated: '
-            f'{type(exc).__name__}: {exc}'
+            f'{term.reason(exc)}'
         )
     if current.get('ignore_sha256') != stored.get('ignore_sha256'):
         return 'workspace ignore policy changed after indexing'
@@ -653,24 +653,24 @@ def _guard_declared_source_data_loss(
     for name in sorted(zero_names):
         prev = prev_counts_by_source.get(name, 0)
         prev_note = (
-            f' (previously contributed {prev} indexed row(s))' if prev else ''
+            f' (previously contributed {term.count(prev, "indexed chunk")})' if prev else ''
         )
         term.step(
             'warn',
-            'declared source matched no files',
+            'Declared source matched no files',
             detail=(
                 f'{name!r} in workspace {workspace_id!r}{prev_note}; '
-                f'{other_chunk_count} chunk(s) still resolve from other sources'
+                f'other sources still provide {term.count(other_chunk_count, "chunk")}'
             ),
             stream=sys.stderr,
         )
     if not collapsed:
         return
-    names = ", ".join(f"{n!r} ({c} row(s))" for n, c in collapsed)
+    names = ", ".join(f"{n!r} ({term.count(c, 'chunk')})" for n, c in collapsed)
     if allow_empty:
         term.step(
             'warn',
-            'source removal explicitly allowed',
+            'Source removal explicitly allowed',
             detail=(
                 'DAECORE_ALLOW_EMPTY_REBUILD is set; dropping previously indexed '
                 f'content for zero-matching source(s): {names}'

@@ -271,7 +271,7 @@ def test_gpu_ready_notice_reports_cuda_embedding():
     assert notice is not None
     assert "GPU acceleration ready (CUDA)" in notice
     assert "Embedding: CUDA. Classification: CUDA. Reranking: CUDA." in notice
-    assert "Admission: CPU" in notice
+    assert "Admission" not in notice
     assert "recommended" not in notice
 
 

@@ -408,7 +408,7 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
             return RolePrepareOutcome(
                 'reranker',
                 PREPARE_DEGRADED,
-                f'skipped: {exc}; search will serve fusion-only',
+                f'skipped — {exc}; search ranks results without it',
             )
         return RolePrepareOutcome('reranker', PREPARE_FAILED, f'{reranker}: {exc}')
 

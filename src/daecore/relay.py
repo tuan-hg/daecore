@@ -2934,7 +2934,7 @@ def pending_spawn_message(home: Path) -> str | None:
         reason = 'the recorded owner is still alive'
     elif 'live' in snapshot['child_statuses']:
         reason = 'a recorded child still needs settlement'
-    return (f"daecore: startup reservation {snapshot['path']} blocks daemon start; "
+    return (f"daecore: startup reservation {snapshot['path']} keeps Daecore from starting; "
             f"remaining wait {math.ceil(snapshot['remaining'])}s minimum ({reason}).")
 
 
@@ -3421,7 +3421,7 @@ def finish_spawn_attempt(process) -> None:
     if isinstance(process, DaemonSpawnAttempt) and not process.finish():
         stderr_note(
             pending_spawn_message(process.path.parent.parent) or
-              f'daecore: daemon start could not be settled: {process.path}',
+              f'daecore: Daecore start could not be settled: {process.path}',
             bounded=True,
         )
 
