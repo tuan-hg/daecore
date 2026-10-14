@@ -428,6 +428,7 @@ def _run_proxy_hard(
     contract. Hard errors replace silent in-process fallback so orphaned
     in-process daecore instances cannot accumulate.
     """
+    from daecore import exception_text
     from daecore.daemon import process_control as control
     from daecore.relay_support import transport
     from daecore.relay_support.diagnostics import stderr_note
@@ -451,9 +452,9 @@ def _run_proxy_hard(
         telemetry.closed(
             reason='proxy_failed',
             level='error',
-            error=f"{exc.__class__.__name__}: {exc}",
+            error=exception_text.reason(exc),
         )
-        stderr_note(f"daecore launcher: relay to {url} failed ({exc.__class__.__name__}: {exc}).", bounded=True)
+        stderr_note(f"daecore launcher: relay to {url} failed ({exception_text.reason(exc)}).", bounded=True)
         sys.exit(2)
     telemetry.closed(reason='stdio_closed', level='info')
 

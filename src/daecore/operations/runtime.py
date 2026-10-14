@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from daecore import exception_text
 from daecore.operations.admission import (
     admit_operation,
     admit_recovery_operation,
@@ -92,7 +93,7 @@ def _activate_scope(
             else:
                 code = exit_codes.FAILED
             emit_operation_event("operation.failed", context, level="error", duration_ms=duration_ms,
-                                 error_type=type(exc).__name__,
+                                 error_type=exception_text.type_name(exc),
                                  **({'exit_code': code} if context.initiator is Initiator.CLI else {}))
         raise
     else:

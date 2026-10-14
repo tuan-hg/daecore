@@ -328,7 +328,7 @@ def test_a_failing_observer_is_noted_and_never_stops_the_queue(capsys):
     queue.drain_ready(now=clock.now)
 
     assert queue.snapshot().blocked_scopes == ('ws-a',)
-    assert capsys.readouterr().err.count('observed queue could not report (RuntimeError: observer down)') == 3
+    assert capsys.readouterr().err.count('observed queue could not report (observer down)') == 3
 
 
 @BROKEN_STREAM_ERRORS

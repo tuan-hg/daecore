@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.lifecycle_gate import (
     LifecycleLease,
@@ -92,7 +93,7 @@ def read_maintenance_intent() -> MaintenanceIntent | None:
         return None
     except OSError as exc:
         raise MaintenanceIntentIntegrityError(
-            f"cannot read maintenance intent: {type(exc).__name__}: {exc}"
+            f"cannot read maintenance intent: {exception_text.reason(exc)}"
         ) from exc
     try:
         value = json.loads(raw.decode("utf-8"))
@@ -166,7 +167,7 @@ def _prior_disable_exists() -> bool:
         return False
     except OSError as exc:
         raise MaintenanceIntentError(
-            f"cannot verify prior user disable state: {type(exc).__name__}: {exc}"
+            f"cannot verify prior user disable state: {exception_text.reason(exc)}"
         ) from exc
     return True
 
@@ -202,7 +203,7 @@ def begin_maintenance_intent(*, lease: LifecycleLease) -> MaintenanceIntent:
             published = read_maintenance_intent()
     except OSError as exc:
         raise MaintenanceIntentError(
-            f"cannot prepare maintenance intent storage: {type(exc).__name__}: {exc}"
+            f"cannot prepare maintenance intent storage: {exception_text.reason(exc)}"
         ) from exc
     if published != record:
         raise MaintenanceIntentIntegrityError(
@@ -242,7 +243,7 @@ def clear_maintenance_intent(*, lease: LifecycleLease) -> bool:
         _unlink_path(path)
     except OSError as exc:
         raise MaintenanceIntentError(
-            f"cannot remove maintenance intent: {type(exc).__name__}: {exc}"
+            f"cannot remove maintenance intent: {exception_text.reason(exc)}"
         ) from exc
     _fsync_parent(path)
     if read_maintenance_intent() is not None:

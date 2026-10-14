@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore._exclusive_lock import LockHeldError
 from daecore.transfer.contracts import (
     MAX_CHUNK_BYTES,
@@ -83,7 +84,7 @@ def server_context(
     except (OSError, ValueError, WorkError, LockHeldError) as exc:
         raise TransferRefusal(
             'destination_not_ready',
-            f'the request certificate could not be loaded ({type(exc).__name__}); '
+            f'the request certificate could not be loaded ({exception_text.error_kind(exc)}); '
             'the listener was not started',
         ) from exc
     return context
@@ -148,7 +149,7 @@ def read_exact(sock: socket.socket, length: int, *, deadline: float | None = Non
     except TimeoutError as exc:
         raise TransferRefusal('network_error', 'the peer stopped responding') from exc
     except (ssl.SSLError, OSError) as exc:
-        raise TransferRefusal('network_error', f'connection failed: {type(exc).__name__}') from exc
+        raise TransferRefusal('network_error', f'connection failed: {exception_text.error_kind(exc)}') from exc
     finally:
         sock.settimeout(timeout)
     return b''.join(chunks)
@@ -163,7 +164,7 @@ def write_all(sock: socket.socket, payload: bytes, *, deadline: float | None = N
     except TimeoutError as exc:
         raise TransferRefusal('network_error', 'the peer stopped reading') from exc
     except (ssl.SSLError, OSError) as exc:
-        raise TransferRefusal('network_error', f'connection failed: {type(exc).__name__}') from exc
+        raise TransferRefusal('network_error', f'connection failed: {exception_text.error_kind(exc)}') from exc
     finally:
         sock.settimeout(timeout)
 

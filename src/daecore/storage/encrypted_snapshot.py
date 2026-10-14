@@ -11,6 +11,7 @@ import contextlib
 import logging
 from pathlib import Path
 
+from daecore import exception_text
 from daecore._durable_file import durable_replace
 from daecore.sqlite_identity import semantic_database_digest
 
@@ -211,7 +212,7 @@ def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes
                     _LOG.warning(
                         "encrypted backup published but sidecar cleanup failed for %s: %s",
                         sidecar,
-                        type(exc).__name__,
+                        exception_text.type_name(exc),
                     )
 
             return dest_path

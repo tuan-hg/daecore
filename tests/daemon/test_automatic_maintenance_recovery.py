@@ -135,5 +135,5 @@ def test_failed_recovery_preserves_the_barrier_and_owner_action(monkeypatch) -> 
     result = attempt_automatic_maintenance_recovery()
 
     assert result.state is AutomaticRecoveryState.BLOCKED
-    assert result.reason == "RuntimeError: journal identity changed"
+    assert result.reason == "journal identity changed"
     assert result.action == "Retry the same restore command."

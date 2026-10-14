@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from daecore import term
+from daecore import exception_text, term
 from daecore.transfer import verification
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
@@ -471,7 +471,7 @@ def _bind(host: str, port: int) -> socket.socket:
         code = 'endpoint_busy' if port else 'endpoint_unavailable'
         raise TransferRefusal(
             code,
-            f'cannot listen on {Endpoint(host, port)}: {exc.strerror or type(exc).__name__}',
+            f'cannot listen on {Endpoint(host, port)}: {exc.strerror or exception_text.error_kind(exc)}',
         ) from exc
     return listener
 

@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore.security.key_material._errors import KeyMaterialUnavailableError
 
 HOME_ID_FILENAME = 'home-id.json'
@@ -169,7 +170,7 @@ def read_provider_record(home: Path | None = None) -> dict[str, str] | None:
     except OSError as exc:
         raise ProviderRecordError(
             f'Cannot read the Daecore key-provider record at {path} '
-            f'({type(exc).__name__}: {exc}).'
+            f'({exception_text.reason(exc)}).'
         ) from exc
     try:
         payload: Any = json.loads(raw)

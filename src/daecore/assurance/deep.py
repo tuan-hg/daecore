@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import ProviderResult
 from daecore.file_hash import sha256_file
@@ -45,7 +46,7 @@ def path_identity(
     except FileNotFoundError:
         return {"state": "absent"}
     except OSError as exc:
-        return {"state": "unreadable", "error": type(exc).__name__}
+        return {"state": "unreadable", "error": exception_text.type_name(exc)}
     if stat_module.S_ISREG(stat.st_mode):
         kind = "file"
     elif stat_module.S_ISDIR(stat.st_mode):
@@ -66,12 +67,12 @@ def path_identity(
         try:
             result["sha256"] = sha256_file(target)
         except OSError as exc:
-            result["content_error"] = type(exc).__name__
+            result["content_error"] = exception_text.type_name(exc)
     if target.is_symlink():
         try:
             link = os.readlink(target)
         except OSError as exc:
-            result["link_error"] = type(exc).__name__
+            result["link_error"] = exception_text.type_name(exc)
         else:
             result["link_sha256"] = hashlib.sha256(os.fsencode(link)).hexdigest()
     return result
@@ -92,7 +93,7 @@ def sqlite_wal_identity(path: Path | str) -> dict[str, object]:
     except FileNotFoundError:
         return {"state": "empty"}
     except OSError as exc:
-        return {"state": "unreadable", "error": type(exc).__name__}
+        return {"state": "unreadable", "error": exception_text.type_name(exc)}
     if (
         stat_module.S_ISREG(stat.st_mode)
         and stat.st_size == 0

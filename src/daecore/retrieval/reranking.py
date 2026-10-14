@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from daecore import envconf, read_posture
+from daecore import envconf, exception_text, read_posture
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.storage.index import model_policy
 
@@ -236,7 +236,7 @@ class RerankerLifetime:
             # Log once instead of swallowing silently. Without the log,
             # a failed reranker init is invisible — fusion-only recall
             # measurably degrades but the failure mode is subtle.
-            reason = f'{type(e).__name__}: {e}'
+            reason = exception_text.reason(e)
             snapshot = note_failure(ModelRole.RERANKING, e)
             from daecore.inference.execution import accelerator_failure
 
@@ -295,7 +295,7 @@ class RerankerLifetime:
         from daecore.inference.sessions.accelerator_worker import needs_session_rebuild
 
         fault = accelerator_failure(error)
-        detail = f'{type(error).__name__}: {error}'
+        detail = exception_text.reason(error)
         if context:
             detail = f'{context}: {detail}'
         degradation = RerankDegradation(code=fault.code if fault else 'rerank-failed', reason=detail)

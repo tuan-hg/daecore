@@ -11,6 +11,7 @@ from __future__ import annotations
 import threading
 import time
 
+from daecore import exception_text
 from daecore.daemon import drain, quiescence
 from daecore.daemon.maintenance.intent import read_maintenance_intent
 from daecore.daemon.maintenance.manifest import read_maintenance_manifest
@@ -165,9 +166,9 @@ class UpdateReadWindow:
                     body, status = self._close(remaining())
                 except Exception:  # noqa: BLE001 - incomplete cleanup cannot acknowledge closure
                     return {'error': 'the update read window has not finished closing'}, 409
-                body['reason'] = type(exc).__name__
+                body['reason'] = exception_text.type_name(exc)
                 return body, status
-            return {'error': 'the update read window is not eligible', 'reason': type(exc).__name__}, 409
+            return {'error': 'the update read window is not eligible', 'reason': exception_text.type_name(exc)}, 409
         finally:
             self._lock.release()
 

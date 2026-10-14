@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from daecore import exception_text
+
 if TYPE_CHECKING:
     from daecore.daemon.pidfile import PidfileRead
 
@@ -76,7 +78,7 @@ def build_snapshot(
                 health_error = "daemon_credential_unproven"
                 alive = False
             except Exception as exc:  # noqa: BLE001 - a stopped daemon is normal status; the error names its type
-                health_error = type(exc).__name__
+                health_error = exception_text.type_name(exc)
             else:
                 if health is None:
                     health_error = "daemon_health_invalid"

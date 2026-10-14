@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore.daemon.maintenance.records import InstallationIdentity
 from daecore.file_hash import sha256_file
 from daecore.time_utils import format_time, utc_now
@@ -188,7 +189,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
             emit_maintenance_event(
                 "maintenance.identity.unreadable",
                 level="warning",
-                reason=f"encrypted store semantic read failed ({type(exc).__name__}); identity is a raw byte hash",
+                reason=f"encrypted store semantic read failed ({exception_text.type_name(exc)}); identity is a raw byte hash",
             )
             return StoreIdentitySnapshot(
                 semantic_sha256=_raw_store_family_sha256(store_path),

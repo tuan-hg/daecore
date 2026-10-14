@@ -5,6 +5,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path
 from daecore.relay_support.diagnostics import stderr_note
@@ -206,7 +207,7 @@ def _latch_corpus_pause_guarded(
             'deleted': 0,
             'unchanged': 0,
             'chunk_count': 0,
-            'error': f'corpus pause latch failed: {type(exc).__name__}: {exc}',
+            'error': f'corpus pause latch failed: {exception_text.reason(exc)}',
         })
         return None
 

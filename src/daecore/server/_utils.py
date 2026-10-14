@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from daecore import exception_text
 from daecore.server.lifecycle import get_context
 
 
@@ -34,4 +35,4 @@ def _memory_health_block() -> MemoryHealth:
                 return MemoryHealth(posture='unavailable', error='Generated memory has not been initialized.')
             return MemoryHealth(posture='ready', counts=store.backend.health_counts())
     except Exception as exc:  # noqa: BLE001 - health reports an unavailable store instead of failing
-        return MemoryHealth(posture='unavailable', error=f'{type(exc).__name__}: {exc}')
+        return MemoryHealth(posture='unavailable', error=exception_text.reason(exc))

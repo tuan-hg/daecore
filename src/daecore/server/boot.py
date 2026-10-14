@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import health as server_health
 from daecore.server.lifecycle import get_context
@@ -211,7 +212,7 @@ def _reassert_execution_profile() -> None:
         execution_profile.record_suspect(
             'profile',
             f'ONNX runtime could not be inspected at boot '
-            f'({type(exc).__name__}: {exc}); repair: '
+            f'({exception_text.reason(exc)}); repair: '
             f'{execution_profile.PROFILE_STATE_REPAIR}',
         )
         return

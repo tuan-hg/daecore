@@ -77,7 +77,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from daecore import envconf, read_posture
+from daecore import envconf, exception_text, read_posture
 from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.observability.rotate import (
     read_rotated_lines,
@@ -191,7 +191,7 @@ def append_recall(
                 on_evict=lambda oldest: archive_sealed_segment(oldest, base_path=path),
             )
     except Exception as e:  # noqa: BLE001 - telemetry cannot break recall
-        stderr_note(f'daecore query_log: append failed ({type(e).__name__}: {e})')
+        stderr_note(f'daecore query_log: append failed ({exception_text.reason(e)})')
         return None
     return entry['id']
 
@@ -401,7 +401,7 @@ def read_entries(
                 raise
             except (OSError, UnicodeError) as exc:
                 raise TelemetrySealError(
-                    f'telemetry history could not be read ({type(exc).__name__}: {exc})'
+                    f'telemetry history could not be read ({exception_text.reason(exc)})'
                 ) from exc
     elif rotated_log_paths(path):
         try:

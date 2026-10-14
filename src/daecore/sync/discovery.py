@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.memory.native_providers import validate_provider_identity
 from daecore.paths import home
@@ -70,7 +71,7 @@ def read_native_discovery_state() -> NativeDiscoveryState:
     except (OSError, UnicodeError) as exc:
         raise NativeDiscoveryError(
             f'native discovery is unreadable at {path}: '
-            f'{type(exc).__name__}: {exc}'
+            f'{exception_text.reason(exc)}'
         ) from exc
     try:
         payload = json.loads(raw)

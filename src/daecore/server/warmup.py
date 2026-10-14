@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from daecore import envconf
+from daecore import envconf, exception_text
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.freshness import index_is_stale
 from daecore.retrieval.reranking import resolve_rerank_mode
@@ -277,7 +277,7 @@ class Warmup:
         except ServingClosed:
             boot_profile.state(search_preload_skipped='stopping')
         except Exception as exc:  # noqa: BLE001 - optional warming cannot refuse a healthy request
-            boot_profile.state(search_preload_skipped=type(exc).__name__)
+            boot_profile.state(search_preload_skipped=exception_text.type_name(exc))
             stderr_note(f'daecore: search preload could not start ({exc})')
 
     def _preload_search(self, searcher) -> None:
@@ -291,11 +291,11 @@ class Warmup:
         except (RetrievalStateChanged, ReadPoolUnavailable) as exc:
             # The searcher reloaded or its readers were busy: ordinary daemon
             # conditions the pass is designed to yield to, not failures.
-            boot_profile.state(search_preload_skipped=type(exc).__name__)
+            boot_profile.state(search_preload_skipped=exception_text.type_name(exc))
             return
         except (errors.SchemaMismatchError, errors.EmbedderMismatchError, ValueError) as exc:
             # Preload is a read: the operator's explicit refresh owns repair.
-            boot_profile.state(search_preload_failed=type(exc).__name__)
+            boot_profile.state(search_preload_failed=exception_text.type_name(exc))
             stderr_note(f'daecore: search preload found an invalid index ({exc}); run `daecore refresh --all`.')
             return
         except Exception as exc:  # noqa: BLE001 — availability work; a failure never blocks serving

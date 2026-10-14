@@ -11,6 +11,7 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from daecore import exception_text
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.canonical.errors import (
     DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
@@ -158,7 +159,7 @@ def _resolve_memory_store_key(
     except Exception as exc:
         raise EcsRequiredButUnavailableError(
             f"mandatory encrypted memory at {home} cannot resolve its key: "
-            f"{type(exc).__name__}: {exc}"
+            f"{exception_text.reason(exc)}"
         ) from exc
     memory_key = derive_memory_key(master.key)
     return memory_store_dir, memory_key

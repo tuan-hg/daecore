@@ -11,6 +11,7 @@ import threading
 import time
 from dataclasses import dataclass
 
+from daecore import exception_text
 from daecore.subprocesses import windowless_spawn_context
 from daecore.workspace.filesystem import RootObservation, inspect_root
 
@@ -25,7 +26,7 @@ def _probe_worker(pipe, probe) -> None:
             try:
                 pipe.send((probe(root, identity), None))
             except Exception as exc:  # noqa: BLE001 - relay a failed probe, never absence
-                pipe.send((None, f'{type(exc).__name__}: {exc}'))
+                pipe.send((None, exception_text.reason(exc)))
     except (EOFError, BrokenPipeError):
         pass
     finally:

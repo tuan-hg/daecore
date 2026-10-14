@@ -294,7 +294,7 @@ def _native_maintenance_intent_refusal() -> dict | None:
         return None
     except (UnsafeControlPathError, OSError, ValueError) as exc:
         return _native_maintenance_failure(
-            f'maintenance intent unavailable: {type(exc).__name__}: {exc}',
+            f'maintenance intent unavailable: {diagnostics.exception_reason(exc)}',
         )
     reason = protocol.validate_maintenance_intent(payload)
     if reason is not None:
@@ -318,7 +318,7 @@ def _native_maintenance_manifest_refusal() -> dict | None:
         return None
     except (UnsafeControlPathError, OSError, ValueError) as exc:
         return _native_maintenance_failure(
-            f'maintenance manifest unavailable: {type(exc).__name__}: {exc}',
+            f'maintenance manifest unavailable: {diagnostics.exception_reason(exc)}',
         )
     operation = payload.get('operation') if isinstance(payload, dict) else None
     refusal = _native_maintenance_failure(
@@ -350,7 +350,7 @@ def _native_uninstall_spawn_refusal() -> dict | None:
         return None
     except (UnsafeControlPathError, OSError, ValueError) as exc:
         return _native_uninstall_failure(
-            f'cannot verify uninstall journal: {type(exc).__name__}: {exc}',
+            f'cannot verify uninstall journal: {diagnostics.exception_reason(exc)}',
         )
     reason = protocol.validate_uninstall_journal(payload)
     if reason is not None:
@@ -386,7 +386,7 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
         path = _lifecycle_lock_path()
     except UnsafeControlPathError as exc:
         return protocol.maintenance_refusal(
-            reason=f'cannot verify lifecycle control lease: {type(exc).__name__}: {exc}',
+            reason=f'cannot verify lifecycle control lease: {diagnostics.exception_reason(exc)}',
         )
     if not path.exists():
         return None
@@ -429,7 +429,7 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
         return None
     except OSError as exc:
         return protocol.maintenance_refusal(
-            reason=f'cannot verify lifecycle control lease: {type(exc).__name__}: {exc}',
+            reason=f'cannot verify lifecycle control lease: {diagnostics.exception_reason(exc)}',
         )
     finally:
         if fd is not None:
@@ -1724,7 +1724,7 @@ def _run_daemon_spawn_broker(request_path: Path) -> int:
         if log_handle is not None:
             try:
                 log_handle.write(
-                    f"daecore spawn broker failed: {type(exc).__name__}: {exc}\n".encode(
+                    f"daecore spawn broker failed: {diagnostics.exception_diagnostic(exc)}\n".encode(
                         "utf-8", "replace",
                     )
                 )

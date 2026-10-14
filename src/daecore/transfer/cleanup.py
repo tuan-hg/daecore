@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.transfer.contracts import TransferRefusal, is_hex64
 from daecore.transfer.request import (
     PHASE_BOUND,
@@ -198,7 +199,7 @@ def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[Wor
                         try:
                             key = derive_transfer_key(bytes(resolve_master(home=home).key))
                         except Exception as exc:  # noqa: BLE001 - an unavailable key retains receive state
-                            key_failure = f'key unavailable; receive state retained ({type(exc).__name__})'
+                            key_failure = f'key unavailable; receive state retained ({exception_text.error_kind(exc)})'
                     if key is None:
                         results.append(WorkResult(directory, 'retained', key_failure or 'key unavailable'))
                         continue

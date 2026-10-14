@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, NamedTuple
 
-from daecore import envconf
+from daecore import envconf, exception_text
 from daecore.paths import home, paths_equal
 from daecore.relay_support import identity, protocol, startup
 from daecore.relay_support.diagnostics import stderr_note
@@ -1115,7 +1115,7 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
             except OSError as exc:
                 stderr_note(
                     f"daecore: cannot acquire spawn lock {lockfile} "
-                    f"({exc.__class__.__name__}: {exc}).",
+                    f"({exception_text.reason(exc)}).",
                     bounded=True,
                 )
                 break
@@ -1125,7 +1125,7 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
         if last_permission_error is not None:
             stderr_note(
                 f"daecore: cannot acquire spawn lock {lockfile} "
-                f"({last_permission_error.__class__.__name__}: {last_permission_error}).",
+                f"({exception_text.reason(last_permission_error)}).",
                 bounded=True,
             )
         yield False

@@ -59,6 +59,7 @@ import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.classifier_facets import CLASSIFIER_FACETS
 from daecore.file_hash import sha256_file
 from daecore.inference.batch_geometry import (
@@ -828,7 +829,7 @@ class FacetClassifier:
                 kind = classify_fault(exc)
                 if kind == INPUT or lead == CPU_PROVIDER:
                     raise
-                reason = f'{type(exc).__name__}: {exc}'[:200]
+                reason = exception_text.reason(exc)[:200]
                 if isinstance(exc, AcceleratorError) and exc.code == 'gpu_request_deadline':
                     record_failure(exc)
                     raise
@@ -969,7 +970,7 @@ class FacetClassifier:
                         raise _SessionReplaced from exc
                     if kind in (CAPACITY, INPUT) or lead == CPU_PROVIDER:
                         raise
-                    reason = f'{type(exc).__name__}: {exc}'[:200]
+                    reason = exception_text.reason(exc)[:200]
                     if kind == RETRYABLE and not retried:
                         tier_before = self._tier_index
                         self._rebuild_session()
@@ -1108,7 +1109,7 @@ class FacetClassifier:
                             raise
                         record_failure(exc)
                         if not self._yield_for_capacity(
-                            f'{type(exc).__name__}: {exc}'[:200],
+                            exception_text.reason(exc)[:200],
                         ):
                             raise
                         continue

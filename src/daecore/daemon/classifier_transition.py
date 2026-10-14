@@ -8,7 +8,7 @@ import sys
 from datetime import UTC
 from enum import IntEnum
 
-from daecore import term
+from daecore import exception_text, term
 from daecore.memory.reclassification import ClassifierTransitionPlan
 
 
@@ -522,7 +522,7 @@ def execute_classifier_transition(
                             if fence.manifest.phase is MaintenancePhase.FENCED
                             else 'rolled-back'
                         ),
-                        'error_type': type(exc).__name__,
+                        'error_type': exception_text.type_name(exc),
                     })
                 elif fence.manifest.phase is MaintenancePhase.CUTOVER:
                     fence.verify_current_and_reopen(evidence={
@@ -530,7 +530,7 @@ def execute_classifier_transition(
                         'operation_type': operation_type,
                         'journal_id': journal_id,
                         'outcome': 'restamp-publication-owed',
-                        'error_type': type(exc).__name__,
+                        'error_type': exception_text.type_name(exc),
                     })
                 raise
 

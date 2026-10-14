@@ -5,6 +5,7 @@ from mcp.server.caching import CacheHint
 from mcp.server.mcpserver import MCPServer
 from mcp.server.request_state import RequestStateBoundary
 
+from daecore import exception_text
 from daecore.config import Config
 from daecore.memory.records.coordinates import Attention
 from daecore.retrieval.searcher import RRF_K_DEFAULT
@@ -275,7 +276,7 @@ def resource_index_stats() -> str:
             'last_index_duration_ms': None,
             'source_counts': {},
             'capacity': None,
-            'error': f'{type(exc).__name__}: {exc}',
+            'error': exception_text.reason(exc),
         }
         return _resource_json(payload)
     resolved_index_path = profile.resolved_index_path
@@ -358,7 +359,7 @@ def resource_memory_stats() -> str:
                 'tiers': tiers,
             })
     except Exception as exc:  # noqa: BLE001 — resources should report failures, not fail discovery.
-        payload['error'] = f'{type(exc).__name__}: {exc}'
+        payload['error'] = exception_text.reason(exc)
     return _resource_json(payload)
 
 

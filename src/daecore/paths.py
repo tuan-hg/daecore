@@ -12,6 +12,7 @@ import os
 import stat
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.relay_support.identity import daecore_home
 
 
@@ -320,7 +321,7 @@ def store_presence(config=None) -> tuple[str, str | None]:
         else:
             found = memory_store_present(home())
     except OSError as exc:
-        return ("error", f"{type(exc).__name__}: {exc}")
+        return ("error", exception_text.reason(exc))
     return ("present", None) if found else ("absent", None)
 
 

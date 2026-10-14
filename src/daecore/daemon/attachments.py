@@ -28,6 +28,7 @@ import time
 import uuid
 from collections.abc import Callable
 
+from daecore import exception_text
 from daecore.relay_support.diagnostics import stderr_note
 
 FINAL_DETACH_GRACE_SEC = 30.0
@@ -335,7 +336,7 @@ class AttachmentRegistry:
                 except Exception as exc:  # noqa: BLE001 - retry a failed shutdown attempt
                     stderr_note(
                         'daecore: final-detach shutdown attempt failed '
-                        f'({type(exc).__name__}: {exc}); retrying after grace',
+                        f'({exception_text.reason(exc)}); retrying after grace',
                         bounded=True,
                     )
                     completed = False

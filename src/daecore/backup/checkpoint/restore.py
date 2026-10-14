@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore.backup import core as backup_core
 from daecore.daemon.maintenance.records import MaintenancePhase
 from daecore.file_hash import sha256_file
@@ -130,7 +131,7 @@ def _verified_or_damaged(home: Path, path: Path, inspect, *args) -> tuple[Any, D
         if isinstance(exc, MemoryError) or is_database_interruption(exc):
             # Contention, cancellation or exhausted memory says nothing about the content.
             raise
-        reason = f'{type(exc).__name__}: {exc}'
+        reason = exception_text.reason(exc)
         try:
             _durable_bytes_sha256(path)
         except OSError as read_exc:
@@ -867,7 +868,7 @@ def _restore_checkpoint_owned(
                     try:
                         if (rollback_dir / "manifest.json").exists():
                             fence.begin_rollback(
-                                reason=f"{type(exc).__name__}: restore did not commit"
+                                reason=f"restore did not commit: {exception_text.error_kind(exc)}"
                             )
                             backup_core.restore_rollback(
                                 config,
@@ -964,7 +965,7 @@ def restore_checkpoint(
                                 if fence.manifest.phase is MaintenancePhase.FENCED
                                 else "rolled-back"
                             ),
-                            "error_type": type(exc).__name__,
+                            "error_type": exception_text.type_name(exc),
                         }
                         reopen = (
                             fence.verify_current_and_reopen

@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from threading import Lock
 
+from daecore import exception_text
+
 READ_POOL_CAPACITY = 8
 READ_PAGE_CACHE_KIB = 2 * 1024
 PAYLOAD_PAGE_CACHE_KIB = 4 * 1024
@@ -56,7 +58,7 @@ class ReadPool:
                 except Exception as exc:
                     if failure is None:
                         raise
-                    failure.add_note(f'Reader cleanup also failed: {type(exc).__name__}: {exc}')
+                    failure.add_note(f'Reader cleanup also failed: {exception_text.diagnostic_text(exc)}')
 
     def close(self):
         with self._lock:

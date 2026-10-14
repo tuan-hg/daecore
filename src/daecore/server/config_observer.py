@@ -34,6 +34,7 @@ import threading
 import time
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.config import (
     AuthorityConfigError,
     StableSaveDetector,
@@ -399,7 +400,7 @@ class ConfigObserver:
             latched = latch_corpus_pause(
                 scope='*',
                 reason=reason,
-                detail=f'{type(exc).__name__}: {exc}',
+                detail=exception_text.reason(exc),
                 required_action=required_action,
             )
         except OSError as pause_exc:
@@ -414,7 +415,7 @@ class ConfigObserver:
             append_reindex_event(
                 'config_invalid', 'error',
                 action_hint=required_action,
-                error_class=type(exc).__name__,
+                error_class=exception_text.type_name(exc),
             )
         return True
 
@@ -776,7 +777,7 @@ class ConfigObserver:
         except Exception as exc:  # noqa: BLE001 - a failed rebuild must not kill dispatch
             stderr_note(
                 f'daecore config-observer: rebuild for {scope!r} failed '
-                f'({type(exc).__name__}: {exc})'
+                f'({exception_text.reason(exc)})'
             )
         return False
 

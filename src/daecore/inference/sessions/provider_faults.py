@@ -19,6 +19,7 @@ Cancellation and interrupts are ``BaseException`` and never reach here.
 """
 from __future__ import annotations
 
+from daecore import exception_text
 from daecore.inference.batch_geometry import is_capacity_refusal
 
 CAPACITY = 'capacity'
@@ -53,7 +54,7 @@ def classify_fault(exc: BaseException) -> str:
         return exc.fault_kind
     if is_capacity_refusal(exc):
         return CAPACITY
-    name = type(exc).__name__
+    name = exception_text.type_name(exc)
     text = str(exc).casefold()
     if name in _INPUT_TYPE_NAMES:
         return INPUT

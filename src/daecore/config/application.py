@@ -11,6 +11,8 @@ import json
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+from daecore import exception_text
+
 AUTHORITY_GEOMETRY_HASH_META = 'authority_geometry_hash'
 RUNTIME_STAMP_FILENAME = 'runtime-config-stamp.json'
 SETUP_STAMP_FILENAME = 'setup-config-stamp.json'
@@ -223,7 +225,7 @@ def inspect_config_application(
     except AuthorityConfigError as exc:
         return ConfigApplicationStatus(
             valid=False,
-            error=f'{type(exc).__name__}: {exc}',
+            error=exception_text.reason(exc),
             authority_revision=None,
             corpus_pending=None,
             hard_refresh_required=None,
@@ -234,7 +236,7 @@ def inspect_config_application(
     except Exception as exc:  # noqa: BLE001 - status must remain inspectable
         return ConfigApplicationStatus(
             valid=False,
-            error=f'{type(exc).__name__}: {exc}',
+            error=exception_text.reason(exc),
             authority_revision=None,
             corpus_pending=None,
             hard_refresh_required=None,
@@ -265,7 +267,7 @@ def inspect_config_application(
     except Exception as exc:  # noqa: BLE001 - distinguish config from index fault
         return ConfigApplicationStatus(
             valid=True,
-            error=f'{type(exc).__name__}: {exc}',
+            error=exception_text.reason(exc),
             authority_revision=doc.content_sha256,
             corpus_pending=None,
             hard_refresh_required=None,

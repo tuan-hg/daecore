@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any
 
-from daecore import file_read
+from daecore import exception_text, file_read
 from daecore.chunking.structural import validate_header_length
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.input_budget import InputBudgetExceeded
@@ -135,7 +135,7 @@ def _import_file(
             )
             return set(), False
     except OSError as exc:
-        report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
+        report.errors.append(f'{item.path}: {exception_text.reason(exc)}')
         return set(), False
     complete = True
     unchanged_before = report.skipped_unchanged
@@ -332,7 +332,7 @@ def _import_chunk(
                 f'{MAX_MEMORY_CONTENT_BYTES}-byte limit for one memory',
             ))
         else:
-            report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
+            report.errors.append(f'{item.path}: {exception_text.reason(exc)}')
         return False
     t_compare = time.perf_counter()
     relative_path = _source_relative_key(source, item)

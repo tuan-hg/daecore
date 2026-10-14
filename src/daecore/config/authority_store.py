@@ -18,6 +18,7 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes, publish_bytes
 
 
@@ -42,7 +43,7 @@ def file_stamp(path: Path) -> FileStamp:
         return FileStamp(exists=False)
     except OSError as exc:
         return FileStamp(
-            exists=True, readable=False, error_class=type(exc).__name__,
+            exists=True, readable=False, error_class=exception_text.type_name(exc),
         )
     try:
         payload = path.read_bytes()
@@ -57,7 +58,7 @@ def file_stamp(path: Path) -> FileStamp:
             st_size=before.st_size,
             st_ctime_ns=before.st_ctime_ns,
             st_ino=before.st_ino,
-            error_class=type(exc).__name__,
+            error_class=exception_text.type_name(exc),
         )
     before_identity = (
         before.st_mtime_ns, before.st_size, before.st_ctime_ns, before.st_ino,

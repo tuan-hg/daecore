@@ -422,7 +422,7 @@ class MemberValidator:
         ) as exc:
             raise TransferRefusal(
                 'payload_invalid',
-                f'a record does not validate: {type(exc).__name__}',
+                'a record does not validate',
                 repair=REPAIR_DOCTOR,
             ) from exc
         if record.origin is Origin.IMPORTED:
@@ -485,7 +485,7 @@ class MemberValidator:
         ) as exc:
             raise TransferRefusal(
                 'payload_invalid',
-                f'an event does not validate: {type(exc).__name__}',
+                'an event does not validate',
                 repair=REPAIR_DOCTOR,
             ) from exc
         _refuse_host_fields(data, 'an event')

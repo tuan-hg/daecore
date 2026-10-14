@@ -7,6 +7,7 @@ import threading
 import time
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.observability import query_log
 from daecore.observability.semconv import validate_event_record
 from daecore.relay_support.diagnostics import stderr_note
@@ -78,7 +79,7 @@ def append_reindex_event(event: dict) -> None:
         line = _json.dumps(full, ensure_ascii=False, separators=(',', ':')) + '\n'
         _rotate_append(path, line)
     except OSError as e:
-        stderr_note(f"daecore reindex_log: append failed ({type(e).__name__}: {e})", bounded=True)
+        stderr_note(f"daecore reindex_log: append failed ({exception_text.reason(e)})", bounded=True)
 
 
 def _stat_identity(path: Path) -> tuple[int, int] | None:
@@ -187,7 +188,7 @@ def _queue_error(kind: str, identity: str, exc: BaseException) -> None:
         'deleted': 0,
         'unchanged': 0,
         'chunk_count': 0,
-        'error': f'{kind} queue callback failed: {type(exc).__name__}: {exc}',
+        'error': f'{kind} queue callback failed: {exception_text.reason(exc)}',
     })
 
 

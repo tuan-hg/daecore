@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from daecore import read_posture
+from daecore import exception_text, read_posture
 from daecore.memory.native_providers import validate_provider_identity
 from daecore.paths import home
 from daecore.time_utils import parse_time
@@ -95,7 +95,7 @@ def consent_state() -> dict[str, dict[str, Any]]:
     except (OSError, UnicodeError) as exc:
         raise NativeConsentError(
             f'native-memory consent is unreadable at {path}: '
-            f'{type(exc).__name__}: {exc}'
+            f'{exception_text.reason(exc)}'
         ) from exc
     try:
         data = json.loads(raw)

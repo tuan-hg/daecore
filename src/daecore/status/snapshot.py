@@ -5,6 +5,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
+
 STATUS_SCHEMA_VERSION = 11
 
 
@@ -126,7 +128,7 @@ def _served_generation() -> tuple[int | None, float | None, str | None]:
         snapshot = capture_generation_snapshot(observed_index_base())
         return snapshot.generation, snapshot.pointer_created_at, None
     except Exception as exc:  # noqa: BLE001 - status reports an unreadable generation by its error type
-        return None, None, type(exc).__name__
+        return None, None, exception_text.type_name(exc)
 
 
 def _managed_runtime_status() -> tuple[RuntimeStatus, str | None]:
@@ -135,7 +137,7 @@ def _managed_runtime_status() -> tuple[RuntimeStatus, str | None]:
     try:
         snapshot = health()
     except Exception as exc:  # noqa: BLE001 - status reports an unreadable runtime by its error type
-        return RuntimeStatus("unavailable", True, None), type(exc).__name__
+        return RuntimeStatus("unavailable", True, None), exception_text.type_name(exc)
     return RuntimeStatus(
         state=snapshot.state.value,
         repair_needed=snapshot.state is RuntimeState.BROKEN,

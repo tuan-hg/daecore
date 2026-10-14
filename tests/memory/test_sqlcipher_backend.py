@@ -614,6 +614,25 @@ class SqlcipherBackendTests:
         finally:
             backend.close()
 
+    def test_transfer_snapshot_names_a_malformed_record_without_its_contents(self) -> None:
+        from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+
+        record = _make_record(0)
+        backend = self._backend()
+        try:
+            commit_test_records(backend, [record])
+            conn = backend._connection()
+            conn.execute(
+                "UPDATE records SET payload = json_set(payload, '$.origin', ?) WHERE id = ?",
+                ('private origin text', record.id),
+            )
+            conn.commit()
+            with pytest.raises(MemoryStoreIntegrityError, match='payload is malformed') as caught:
+                list(backend.iter_transfer_snapshot())
+            assert 'private origin text' not in str(caught.value)
+        finally:
+            backend.close()
+
     def test_transfer_snapshot_refuses_event_column_payload_mismatch(self) -> None:
         from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 

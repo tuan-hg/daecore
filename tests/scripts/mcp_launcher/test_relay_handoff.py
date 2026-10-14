@@ -214,7 +214,7 @@ def test_proxy_hard_exits_hard_when_the_relay_raises(monkeypatch, tmp_path, caps
     captured = capsys.readouterr()
     if stream_state == 'open':
         assert URL in captured.err
-        assert "RuntimeError: boom" in captured.err
+        assert "failed (boom)" in captured.err and "RuntimeError" not in captured.err
     assert captured.out == ''
 
 

@@ -57,7 +57,7 @@ def test_rollback_read_failure_is_reported_without_mutation(tmp_path, monkeypatc
 
     monkeypatch.setattr(Path, 'read_text', deny_marker)
     state = health()
-    assert state.rollback_error == 'rollback marker could not be read (PermissionError)'
+    assert state.rollback_error == 'rollback marker could not be read (permission denied)'
     assert not state.has_rollback and state.rollback_target is None
     assert marker.read_bytes() == b'protected original'
 
@@ -71,7 +71,7 @@ def test_missing_rollback_runtime_is_reported(tmp_path, monkeypatch):
     state = health()
     assert state.rollback_target == prior
     assert not state.has_rollback
-    assert state.rollback_error == "rollback marker's runtime is unavailable (FileNotFoundError)"
+    assert state.rollback_error == "rollback marker's runtime is unavailable (file not found)"
 
 
 def test_dangling_rollback_marker_is_not_absence(tmp_path, monkeypatch):

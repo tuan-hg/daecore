@@ -46,6 +46,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 
@@ -101,7 +102,7 @@ def read_status(path: Path) -> dict:
     except FileNotFoundError:
         return {'state': 'absent', 'tasks': 0, 'failed_tasks': {}, 'error': None}
     except (OSError, ValueError, UnicodeError, OverflowError, RecursionError) as exc:
-        return {'state': 'unreadable', 'tasks': None, 'failed_tasks': {}, 'error': type(exc).__name__}
+        return {'state': 'unreadable', 'tasks': None, 'failed_tasks': {}, 'error': exception_text.type_name(exc)}
     return {'state': 'recorded', 'tasks': len(state['tasks']),
             'failed_tasks': dict(sorted(state['failures'].items())), 'error': None}
 
@@ -207,7 +208,7 @@ class Scheduler:
                 callback()
             except Exception as exc:  # noqa: BLE001 - one failing task is logged and recorded, never fatal
                 failure = exc
-                logger.error("daecore scheduler: task %r raised %s", name, type(exc).__name__)
+                logger.error("daecore scheduler: task %r raised %s", name, exception_text.type_name(exc))
             fired.append(name)
             if failure is None and not was_failed:
                 continue
@@ -222,14 +223,14 @@ class Scheduler:
                         outcome['tasks'][name] = now - interval + self.RETRY_SEC
                         outcome['failures'][name] = {
                             'failed_at': now, 'retry_at': now + self.RETRY_SEC,
-                            'error_type': type(failure).__name__,
+                            'error_type': exception_text.type_name(failure),
                         }
                     else:
                         outcome['failures'].pop(name, None)
                     self._write_state(outcome)
             except (OSError, ValueError, OverflowError) as exc:
                 write_error = write_error or exc
-                logger.error("daecore scheduler: task %r outcome was not saved (%s)", name, type(exc).__name__)
+                logger.error("daecore scheduler: task %r outcome was not saved (%s)", name, exception_text.type_name(exc))
         if write_error is not None:
             raise OSError('scheduler task outcomes could not be recorded') from write_error
         return fired

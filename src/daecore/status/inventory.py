@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+from daecore import exception_text
 from daecore.time_utils import utc_now
 
 INVENTORY_REFRESH_SECONDS = 30.0
@@ -41,7 +42,7 @@ class InventoryReader:
                     'state': 'retained' if previous.get('data') is not None else 'unavailable',
                     'observed_at': previous.get('observed_at'),
                     'data': previous.get('data'),
-                    'error': f'{type(exc).__name__}: {exc}',
+                    'error': exception_text.reason(exc),
                 }
                 if section == 'memory':
                     self.close()

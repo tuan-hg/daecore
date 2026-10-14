@@ -29,6 +29,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import exception_text
+
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 _GROUP_OTHER_BITS = 0o077
@@ -199,7 +201,7 @@ def _inspect_posix(
             continue
         except OSError as exc:
             items.append(PostureItem(
-                label, kind, STATE_UNVERIFIED, f'{exc.__class__.__name__}: {exc}',
+                label, kind, STATE_UNVERIFIED, exception_text.reason(exc),
             ))
             continue
         if uid is not None and observed.st_uid != uid:

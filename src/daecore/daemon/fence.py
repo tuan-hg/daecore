@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.daemon.maintenance.identity import capture_installation_identity
 from daecore.daemon.maintenance.intent import (
@@ -1087,12 +1088,12 @@ def enter_offline_maintenance(
                 "warn",
                 operation=intent.operation,
                 correlation_id=intent.correlation_id,
-                reason=f"{type(exc).__name__}: {exc}",
+                reason=exception_text.reason(exc),
             )
         if isinstance(exc, MaintenanceFenceError):
             raise
         raise MaintenanceFenceError(
-            f"offline maintenance entry failed: {type(exc).__name__}: {exc}"
+            f"offline maintenance entry failed: {exception_text.reason(exc)}"
         ) from exc
 
 

@@ -16,7 +16,7 @@ from typing import Any
 from mcp.shared.jsonrpc_dispatcher import handler_exception_to_error_data
 from mcp_types.jsonrpc import INVALID_PARAMS
 
-from daecore import read_posture
+from daecore import exception_text, read_posture
 from daecore.relay_support import protocol
 from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
 from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
@@ -50,7 +50,7 @@ class CallAudit:
     def failed(self, exc: BaseException) -> None:
         # The SDK answers any exception but an MCP error with an error reply
         # the middleware cannot trace back to its class.
-        self.outcome, self.code = 'error', type(exc).__name__
+        self.outcome, self.code = 'error', exception_text.type_name(exc)
 
 
 _CALL_AUDIT: ContextVar[CallAudit | None] = ContextVar('daecore_call_audit', default=None)
@@ -127,7 +127,7 @@ def _call_outcome(audit: CallAudit, result: Any, failure: BaseException | None, 
         if error is not None:
             return ('refused' if error.code in _REFUSAL_CODES else 'error',
                     _MCP_ERROR_NAMES.get(error.code, str(error.code)))
-        return 'error', type(failure).__name__
+        return 'error', exception_text.type_name(failure)
     if audit.outcome is not None:
         return audit.outcome, audit.code
     if _is_error_reply(result):
@@ -277,7 +277,7 @@ def emit_config_error(tool_name: str, client: str, exc: Exception) -> None:
         'error',
         tool=tool_name,
         client_id=client,
-        error_type=exc.__class__.__name__,
+        error_type=exception_text.type_name(exc),
         detail=str(exc),
         action_hint='run `daecore refresh` under the active config',
     )

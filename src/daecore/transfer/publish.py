@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from daecore import term
+from daecore import exception_text, term
 from daecore.time_utils import utc_now
 from daecore.transfer import verification
 from daecore.transfer.contracts import (
@@ -511,7 +511,7 @@ def publish_received_transfer(
                                         if fence.manifest.phase is MaintenancePhase.FENCED
                                         else 'rolled-back'
                                     ),
-                                    'error_type': type(exc).__name__,
+                                    'error_type': exception_text.type_name(exc),
                                 },
                             )
                         raise

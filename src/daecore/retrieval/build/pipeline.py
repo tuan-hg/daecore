@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from daecore import term
+from daecore import exception_text, term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
@@ -318,7 +318,7 @@ def _project_memories(
             reused=0,
             embedded=0,
             degraded=True,
-            error_type=type(exc).__name__,
+            error_type=exception_text.type_name(exc),
         )
     finally:
         # Close the projection's store handle; a leaked SQLCipher connection

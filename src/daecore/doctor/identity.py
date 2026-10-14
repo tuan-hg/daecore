@@ -10,6 +10,7 @@ import stat as stat_module
 import sys
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.assurance.deep import sqlite_wal_identity
 from daecore.file_hash import sha256_file
 
@@ -32,7 +33,7 @@ def _file_identity(path: Path, *, content: bool = False) -> dict[str, object]:
     except FileNotFoundError:
         return {"state": "absent"}
     except OSError as exc:
-        return {"state": "unreadable", "error": type(exc).__name__}
+        return {"state": "unreadable", "error": exception_text.type_name(exc)}
     if stat_module.S_ISREG(stat.st_mode):
         kind = "file"
     elif stat_module.S_ISDIR(stat.st_mode):
@@ -51,7 +52,7 @@ def _file_identity(path: Path, *, content: bool = False) -> dict[str, object]:
         try:
             target = os.readlink(path)
         except OSError as exc:
-            value["link"] = type(exc).__name__
+            value["link"] = exception_text.type_name(exc)
         else:
             value["link_sha256"] = hashlib.sha256(
                 os.fsencode(target)
@@ -92,7 +93,7 @@ class SubjectIdentity:
         try:
             stores = sorted(projects_root.glob("*/store.enc"), key=lambda item: item.parent.name)
         except OSError as exc:
-            projects.append({"state": "unreadable", "error": type(exc).__name__})
+            projects.append({"state": "unreadable", "error": exception_text.type_name(exc)})
         else:
             for path in stores:
                 projects.append(
@@ -120,7 +121,7 @@ class SubjectIdentity:
         except Exception as exc:  # noqa: BLE001 - identity must represent malformed authority too
             generation_identity = {
                 "state": "invalid",
-                "error": type(exc).__name__,
+                "error": exception_text.type_name(exc),
                 "pointer": _file_identity(pointer_path(self._index_base), content=True),
             }
 

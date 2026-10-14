@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+from daecore import exception_text
 from daecore.config import Config
 from daecore.document_formats import ADMISSION_ELIGIBLE_SUFFIXES
 from daecore.relay_support.diagnostics import stderr_note
@@ -564,7 +565,7 @@ class WatcherService:
         except Exception as exc:  # noqa: BLE001 - health must stay serializable
             configuration = {
                 'valid': False,
-                'error': f'{type(exc).__name__}: {exc}',
+                'error': exception_text.reason(exc),
             }
 
         def _queue_fields(snapshot) -> dict[str, object]:
@@ -1375,7 +1376,7 @@ class WatcherService:
             self._retire_observer(lane, observer, timeout=2.0)
         except Exception as exc:  # noqa: BLE001 - reported; ownership stays for the next close
             report = watch_events._append_watcher_failed if lane == 'corpus' else self._native_failed
-            report(f'observer cleanup incomplete: {type(exc).__name__}: {exc}')
+            report(f'observer cleanup incomplete: {exception_text.reason(exc)}')
 
     def close(self, *, timeout: float = 10.0) -> None:
         """Fence startup, stop both observers, and close bounded queues."""
@@ -1417,5 +1418,5 @@ class WatcherService:
             failures.append(exc)
         if failures:
             for exc in failures:
-                watch_events._append_watcher_failed(f'shutdown incomplete: {type(exc).__name__}: {exc}')
+                watch_events._append_watcher_failed(f'shutdown incomplete: {exception_text.reason(exc)}')
             raise ExceptionGroup('file watcher shutdown is incomplete', failures)

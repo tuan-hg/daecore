@@ -6,6 +6,7 @@ import threading
 import time
 from collections.abc import Callable
 
+from daecore import exception_text
 from daecore.config import Config
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import boot_profile
@@ -207,7 +208,7 @@ class IndexRebuilds:
                     category = "build identity invalid"
                 else:
                     category = "build failed"
-                _record_build_error(f"{category}: {type(exc).__name__}")
+                _record_build_error(f"{category}: {exception_text.type_name(exc)}")
                 stderr_note(f"daecore: background {category} ({exc}); existing index unchanged")
                 return False
             if result.get("memory_projection_degraded"):

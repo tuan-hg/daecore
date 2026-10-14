@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import home_activation
+from daecore import exception_text, home_activation
 from daecore.daemon import relocation_state
 from daecore.daemon.relocation_state import (
     RelocationResidual,
@@ -633,7 +633,7 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                             "operation_type": operation_type,
                             "journal_id": journal_id,
                             "outcome": "preflight-refused",
-                            "error_type": type(exc).__name__,
+                            "error_type": exception_text.type_name(exc),
                         }
                     )
                 raise

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 
-from daecore import envconf
+from daecore import envconf, exception_text
 
 
 def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
@@ -259,7 +259,7 @@ def _write_crash_log(exc: BaseException) -> str | None:
         ]
         payload = io.StringIO()
         payload.write(
-            f'\n--- {type(exc).__name__}: {exc} | '
+            f'\n--- {exception_text.diagnostic_text(exc)} | '
             f'command: {command} | argc: {len(argv)} | flags: {flags} ---\n'
         )
         traceback.print_exception(exc, file=payload)

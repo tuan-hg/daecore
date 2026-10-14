@@ -24,7 +24,7 @@ from typing import Any, TypeVar
 
 from mcp.shared.exceptions import MCPError
 
-from daecore import envconf, read_posture
+from daecore import envconf, exception_text, read_posture
 from daecore.relay_support import protocol
 from daecore.server import content_access, tool_audit
 from daecore.server.lifecycle import get_context
@@ -124,7 +124,7 @@ def mcp_tool_guard(
                 # Every refusal the runtime raises is an `MCPError`; its code
                 # is what tells a throttled or fenced call from a failure.
                 code = getattr(getattr(exc, 'error', None), 'code', None)
-                outcome = f'error:{type(exc).__name__}' + (
+                outcome = f'error:{exception_text.type_name(exc)}' + (
                     f':{code}' if code is not None else ''
                 )
                 if audit is not None:

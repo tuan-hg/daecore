@@ -6,6 +6,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+from daecore import exception_text
+
 SQLITE_HEADER = b'SQLite format 3\x00'
 
 
@@ -160,7 +162,7 @@ def resolve_index_key(
         except Exception as exc:
             raise IndexKeyUnavailable(
                 'F-encstore-index-key-decrypt-fail: cannot resolve the master '
-                f'key for the encrypted retrieval index ({type(exc).__name__}: {exc}).'
+                f'key for the encrypted retrieval index ({exception_text.reason(exc)}).'
             ) from exc
         _key_cache[cache_key] = derived
         return derived

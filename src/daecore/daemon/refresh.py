@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from daecore import exception_text
 from daecore.retrieval import rebuild
 
 
@@ -86,7 +87,7 @@ def refresh_offline(
                         'operation_type': operation_type,
                         'journal_id': journal_id,
                         'outcome': 'publication-recovery-failed',
-                        'error_type': type(exc).__name__,
+                        'error_type': exception_text.type_name(exc),
                     })
                 elif fence.manifest.phase in {
                     MaintenancePhase.FENCED,
@@ -101,7 +102,7 @@ def refresh_offline(
                             if fence.manifest.phase is MaintenancePhase.FENCED
                             else 'rolled-back'
                         ),
-                        'error_type': type(exc).__name__,
+                        'error_type': exception_text.type_name(exc),
                     })
                 raise
             if publication_recovery is not None:

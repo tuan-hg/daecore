@@ -29,7 +29,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from typing import Any
 
-from daecore import read_posture
+from daecore import exception_text, read_posture
 from daecore.inference.execution import (
     GPU_PROVIDERS,
     MODEL_SCHEDULER,
@@ -263,7 +263,7 @@ def _worker_main(connection) -> None:
                     "schema": _PROTOCOL_SCHEMA,
                     "request_id": request_id,
                     "ok": False,
-                    "error_type": type(exc).__name__,
+                    "error_type": exception_text.type_name(exc),
                     "detail": (exc.detail if isinstance(exc, AcceleratorError) else str(exc))[:2000],
                     "fault_kind": classify_fault(exc),
                     "code": exc.code if isinstance(exc, AcceleratorError) else None,
@@ -661,7 +661,7 @@ class _WorkerClient:
                 _LOG.exception('GPU dispatcher recovered from an unexpected failure')
         except Exception:  # noqa: BLE001 - a broken logging handler cannot disable dispatch
             pass
-        return AcceleratorWorkerError(f'GPU dispatch failed ({type(exc).__name__}).', operation=operation)
+        return AcceleratorWorkerError(f'GPU dispatch failed ({exception_text.error_kind(exc)}).', operation=operation)
 
     def _drain_calls(self):
         while (entry := self._calls.get()) is not None:
@@ -685,8 +685,8 @@ class _WorkerClient:
                 if abandoned:
                     if error is not None:
                         if not call.quiet and (not isinstance(error, AcceleratorError) or not error.temporary):
-                            _LOG.warning('Detached GPU %s failed: %s: %s',
-                                         call.operation, type(error).__name__, error)
+                            _LOG.warning('Detached GPU %s failed: %s',
+                                         call.operation, exception_text.diagnostic_text(error))
                     elif call.operation == 'create_session':
                         # No proxy received this new allocation. Release it
                         # before giving up admission; preserve other models.

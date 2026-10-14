@@ -16,6 +16,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.relay_support.diagnostics import stderr_note
 
 FILENAME = 'tool-usage.sqlite3'
@@ -65,7 +66,7 @@ def record_usage(home: Path, row: dict) -> None:
         if not math.isfinite(duration) or duration < 0:
             raise ValueError('invalid processing time')
     except (KeyError, TypeError, ValueError) as exc:
-        stderr_note(f'daecore tool usage: recording unavailable ({type(exc).__name__}: {exc})', bounded=True)
+        stderr_note(f'daecore tool usage: recording unavailable ({exception_text.reason(exc)})', bounded=True)
         return
     with _WRITER_LOCK:
         try:
@@ -75,7 +76,7 @@ def record_usage(home: Path, row: dict) -> None:
                 # Reopen next time rather than reuse a connection in an unknown state.
                 with closing(_writer[1]):
                     _writer = None
-            stderr_note(f'daecore tool usage: recording unavailable ({type(exc).__name__}: {exc})', bounded=True)
+            stderr_note(f'daecore tool usage: recording unavailable ({exception_text.reason(exc)})', bounded=True)
 
 
 def _connection(path: Path) -> sqlite3.Connection:
@@ -198,4 +199,4 @@ def read_usage(home: Path) -> dict:
                          **{'by_' + key: value for key, value in groups.items()}},
         }
     except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
-        return {'state': 'unavailable', 'detail': f'{type(exc).__name__}: {exc}'}
+        return {'state': 'unavailable', 'detail': exception_text.reason(exc)}

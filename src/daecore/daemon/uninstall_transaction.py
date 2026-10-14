@@ -19,6 +19,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.lifecycle_gate import (
     LifecycleMode,
@@ -303,7 +304,7 @@ def read_uninstall_transaction() -> UninstallTransaction | None:
         path = uninstall_journal_path()
     except Exception as exc:  # noqa: BLE001 - unsafe control roots fail closed
         raise TransactionIntegrityError(
-            f'cannot resolve uninstall journal: {type(exc).__name__}: {exc}',
+            f'cannot resolve uninstall journal: {exception_text.reason(exc)}',
         ) from exc
     try:
         from daecore.private_files import read_control_bytes
@@ -313,7 +314,7 @@ def read_uninstall_transaction() -> UninstallTransaction | None:
         return None
     except OSError as exc:
         raise TransactionIntegrityError(
-            f'cannot read uninstall journal: {type(exc).__name__}: {exc}',
+            f'cannot read uninstall journal: {exception_text.reason(exc)}',
         ) from exc
     try:
         value = json.loads(raw)
@@ -419,7 +420,7 @@ def verify_store_terminal_states(intent: dict[str, Any]) -> tuple[bool, str]:
         except OSError as exc:
             return False, (
                 f'cannot verify physical store target {path}: '
-                f'{type(exc).__name__}: {exc}'
+                f'{exception_text.reason(exc)}'
             )
         return False, f'physical store target still exists: {path}'
     return True, 'physical store targets are absent'
@@ -577,7 +578,7 @@ def _current_image(path: Path) -> tuple[bool, str | None]:
         return False, None
     except OSError as exc:
         raise UninstallTransactionError(
-            f'cannot read recovery target {path}: {type(exc).__name__}: {exc}',
+            f'cannot read recovery target {path}: {exception_text.reason(exc)}',
         ) from exc
     return True, hashlib.sha256(payload).hexdigest()
 
@@ -857,7 +858,7 @@ def recover_uninstall_transaction(
         )
         return _terminal_result(completed, applied=True)
     except Exception as exc:  # noqa: BLE001 - recovery must stay structured
-        reason = f'{type(exc).__name__}: {exc}'
+        reason = exception_text.reason(exc)
         try:
             if record.phase != 'prepared':
                 fail_uninstall_transaction(record.transaction_id, reason=reason)

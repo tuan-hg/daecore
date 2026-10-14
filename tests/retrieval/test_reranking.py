@@ -167,9 +167,10 @@ def test_temporary_pressure_keeps_the_session_but_reports_fallback_until_success
     session = object()
     lifetime = serving_reranker(monkeypatch, session)
     assert lifetime.succeeded(session)
-    lifetime.failed(session, AcceleratorError(code, provider='CUDAExecutionProvider'), context='warmup probe failed')
+    error = AcceleratorError(code, provider='CUDAExecutionProvider')
+    lifetime.failed(session, error, context='warmup probe failed')
     assert lifetime.status == 'fallback'
-    assert 'warmup probe failed: AcceleratorError:' in capsys.readouterr().err
+    assert f'(warmup probe failed: {error});' in capsys.readouterr().err
     assert lifetime.succeeded(session), 'temporary pressure retains the session'
     assert lifetime.status == 'warm'
     assert lifetime.degradation is None

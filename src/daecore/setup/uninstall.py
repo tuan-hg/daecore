@@ -39,6 +39,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore._atomic_file import publish_bytes
 from daecore.paths import home
 from daecore.sentinel.header import parse_header_ownership
@@ -172,7 +173,7 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
         return replace(
             item,
             planned_status='error',
-            planned_detail=f'{type(exc).__name__}: {exc}',
+            planned_detail=exception_text.reason(exc),
             preimage_exists=True,
         )
 
@@ -266,7 +267,7 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
         return replace(
             item,
             planned_status='error',
-            planned_detail=f'{type(exc).__name__}: {exc}',
+            planned_detail=exception_text.reason(exc),
             preimage_exists=True,
             preimage_hash=preimage_hash,
         )
@@ -435,7 +436,7 @@ def validate_uninstall_plan(items: list[UninstallItem]) -> list[UninstallReport]
             failures.append(UninstallReport(
                 item=item,
                 status='error',
-                detail=f'could not validate approved target: {type(exc).__name__}: {exc}',
+                detail=f'could not validate approved target: {exception_text.reason(exc)}',
             ))
             continue
         exists = current is not None
@@ -497,7 +498,7 @@ def _apply_one(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
         return UninstallReport(
             item=item,
             status='error',
-            detail=f'{type(exc).__name__}: {exc}',
+            detail=exception_text.reason(exc),
         )
     return UninstallReport(item=item, status='removed', detail=item.planned_detail)
 
@@ -644,7 +645,7 @@ def _dangerous_root_reason(target: Path) -> str | None:
     try:
         resolved = target.resolve()
     except OSError as exc:
-        return f'cannot resolve {target} ({type(exc).__name__}: {exc})'
+        return f'cannot resolve {target} ({exception_text.reason(exc)})'
     if resolved.parent == resolved:
         return 'refusing to operate on a filesystem root'
     # Refuse a target that CONTAINS the user home or the cwd, not only one equal
@@ -683,7 +684,7 @@ def _refuse_home_reduction(target: Path) -> str | None:
     try:
         has_entries = any(target.iterdir())
     except OSError as exc:
-        return f'cannot enumerate {target} ({type(exc).__name__}: {exc})'
+        return f'cannot enumerate {target} ({exception_text.reason(exc)})'
     if has_entries:
         return (
             f'{target} contains no Daecore-authored artifact (config, runtime, '
@@ -764,7 +765,7 @@ def revalidate_home_safety(proof: HomeSafetyProof) -> str | None:
     except OSError as exc:
         return (
             f'cannot revalidate {proof.target} '
-            f'({type(exc).__name__}: {exc})'
+            f'({exception_text.reason(exc)})'
         )
     if current.resolved_target != proof.resolved_target:
         return f'{proof.target} resolves to a different location after approval'
@@ -815,7 +816,7 @@ def _remove_path(path: Path, *, dry_run: bool) -> UninstallReport:
         else:
             path.unlink()
     except OSError as exc:
-        return UninstallReport(item=item, status='error', detail=f'{type(exc).__name__}: {exc}')
+        return UninstallReport(item=item, status='error', detail=exception_text.reason(exc))
     return UninstallReport(item=item, status='removed', detail=f'removed {path}')
 
 
@@ -1076,7 +1077,7 @@ def remove_home_root(
         return UninstallReport(
             item=item, status='error',
             detail=(
-                f'{type(exc).__name__}: {exc} -- a runtime file is still in use (likely the '
+                f'{exception_text.reason(exc)} -- a runtime file is still in use (likely the '
                 'running interpreter); run `pipx uninstall daecore` to finish removing the home'
             ),
         )
@@ -1179,7 +1180,7 @@ def prove_bundle_adoptable(
     except Exception as exc:
         raise RuntimeError(
             f'the encrypted memory bundle cannot resolve its key: '
-            f'{type(exc).__name__}: {exc}'
+            f'{exception_text.reason(exc)}'
         ) from exc
 
     proved: list[BundleStoreProof] = []
@@ -1200,7 +1201,7 @@ def prove_bundle_adoptable(
         except Exception as exc:
             raise RuntimeError(
                 f'encrypted memory store {store_path} is not adoptable: '
-                f'{type(exc).__name__}: {exc}'
+                f'{exception_text.reason(exc)}'
             ) from exc
         finally:
             if connection is not None:
@@ -1226,7 +1227,7 @@ def prove_bundle_adoptable(
         except Exception as exc:
             raise RuntimeError(
                 f'erasure authority {erasure_path} is not adoptable: '
-                f'{type(exc).__name__}: {exc}'
+                f'{exception_text.reason(exc)}'
             ) from exc
         finally:
             if authority is not None:
@@ -1273,7 +1274,7 @@ def write_orphaned_manifest(
         target.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
     except OSError as exc:
-        return (False, f'{type(exc).__name__}: {exc}')
+        return (False, exception_text.reason(exc))
     return (True, f'wrote {BUNDLE_MANIFEST_FILENAME}')
 
 

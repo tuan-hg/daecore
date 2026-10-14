@@ -34,8 +34,12 @@ _RAW_OUTPUT_OWNERS = {
     'transfer/_verify.py': 'the transfer verifier result protocol',
 }
 
-# Exception class names belong to the crash frame and the crash log only.
-_EXCEPTION_NAME_OWNERS = {'term/_errors.py', 'cli/entry.py'}
+# Exception class names belong to the crash frame and the helpers that give
+# logs and machine records the type: exception_text, and the stdlib-only
+# relay's own copy, which the bundle inlines into relay.py.
+_EXCEPTION_NAME_OWNERS = {'exception_text.py', 'relay_support/diagnostics.py', 'relay.py', 'term/_errors.py'}
+# Variables that hold an exception by convention, beyond ``except ... as`` names.
+_EXCEPTION_VARIABLE = re.compile(r'e|err|exc|error|exception|failure|\w+_(?:error|exc|failure)')
 
 # The process is Daecore to the reader; file names such as daemon.pid and
 # DAECORE_DAEMON_* variables are identifiers, not copy.
@@ -192,29 +196,31 @@ def test_terminal_copy_counts_through_term_count():
     assert offenders == [], '\n'.join(offenders)
 
 
-def test_terminal_modules_never_format_exception_class_names():
+def test_exception_class_names_reach_only_logs_and_machine_records():
+    """People read an exception's message; its class name is written only
+    through ``exception_text.diagnostic_text`` (logs) or ``type_name``
+    (fields and codes that key on the type)."""
     offenders = []
     for rel, tree in _source_files():
-        if rel in _EXCEPTION_NAME_OWNERS or not _renders_to_terminal(tree):
+        if rel in _EXCEPTION_NAME_OWNERS:
             continue
-        # Names bound by ``except ... as name``; a type check on any other value is not copy.
+        # Names bound by ``except ... as name`` or named for an exception; a type
+        # check on any other value is not copy.
         caught = {node.name for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler) and node.name}
         for node in ast.walk(tree):
-            if not isinstance(node, ast.FormattedValue):
+            if not (isinstance(node, ast.Attribute) and node.attr == '__name__'):
                 continue
-            value = node.value
-            if not (isinstance(value, ast.Attribute) and value.attr == '__name__'):
-                continue
-            owner = value.value
+            owner = node.value
             if isinstance(owner, ast.Call) and getattr(owner.func, 'id', None) == 'type' and owner.args:
                 owner = owner.args[0]
             elif isinstance(owner, ast.Attribute) and owner.attr == '__class__':
                 owner = owner.value
             elif not (isinstance(owner, ast.Name) and owner.id in {'exc_type', 'error_type'}):
                 continue
-            if isinstance(owner, ast.Name) and owner.id in caught | {'exc_type', 'error_type'}:
+            if isinstance(owner, ast.Name) and (owner.id in caught | {'exc_type', 'error_type'}
+                                                or _EXCEPTION_VARIABLE.fullmatch(owner.id)):
                 offenders.append(f'{rel}:{node.lineno}')
-    assert offenders == [], 'exception class names in terminal copy:\n' + '\n'.join(offenders)
+    assert offenders == [], 'exception class names outside logs and machine records:\n' + '\n'.join(offenders)
 
 
 def test_only_named_channels_write_to_standard_streams():

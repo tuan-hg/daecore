@@ -21,6 +21,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.inference.model.assets import quiet_hub_download
 from daecore.inference.model.cache import CacheCollectionReport
 
@@ -492,7 +493,7 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
         cache = collect_model_cache()
     except Exception as exc:  # noqa: BLE001 - collection remains advisory
         cache = CacheCollectionReport(
-            errors=(f'{type(exc).__name__}: {exc}',),
+            errors=(exception_text.reason(exc),),
         )
     return PrepareResult(tuple(outcomes), cache=cache)
 

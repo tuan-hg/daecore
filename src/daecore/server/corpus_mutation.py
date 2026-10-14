@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from daecore import envconf
+from daecore import envconf, exception_text
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path
 from daecore.relay_support.diagnostics import stderr_note
@@ -288,12 +288,12 @@ class CorpusMutation:
         except Exception as exc:  # noqa: BLE001 - classify below; queue stays alive
             stderr_note(
                 f'daecore live-reindex: workspace policy rebuild failed for '
-                f'{scope} ({type(exc).__name__}: {exc})'
+                f'{scope} ({exception_text.reason(exc)})'
             )
             watch_events.append_reindex_event({
                 'kind': 'watcher_policy_rebuild_failed',
                 'scope': scope,
-                'detail': f'{type(exc).__name__}: {exc}',
+                'detail': exception_text.reason(exc),
                 'pid': os.getpid(),
             })
             return False
@@ -379,12 +379,12 @@ class CorpusMutation:
         except Exception as exc:  # noqa: BLE001 - dispatch stays alive; receipt carries the cause
             stderr_note(
                 'daecore config-observer: global policy rebuild failed '
-                f'({type(exc).__name__}: {exc})'
+                f'({exception_text.reason(exc)})'
             )
             watch_events.append_reindex_event({
                 'kind': 'watcher_policy_rebuild_failed',
                 'scope': '*',
-                'detail': f'{type(exc).__name__}: {exc}',
+                'detail': exception_text.reason(exc),
                 'pid': os.getpid(),
             })
             return False

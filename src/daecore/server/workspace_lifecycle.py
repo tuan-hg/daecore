@@ -9,6 +9,7 @@ from __future__ import annotations
 import threading
 import time
 
+from daecore import exception_text
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.workspace.availability import record_observation, removal_due
 from daecore.workspace.identity import root_key
@@ -49,7 +50,7 @@ class WorkspaceLifecycle:
                 try:
                     self._observe(entry, observation)
                 except Exception as exc:  # noqa: BLE001 - one workspace cannot discard the rest of the batch
-                    self._error(entry.workspace_id, f'{type(exc).__name__}: {exc}', source='probe')
+                    self._error(entry.workspace_id, exception_text.reason(exc), source='probe')
             registry = load_registry_cached()
             self._schedule_ready_work(registry)
             with self._lock:
@@ -59,7 +60,7 @@ class WorkspaceLifecycle:
                     for key in set(mapping) - live_ids - {'watch-coverage', 'registry'}:
                         mapping.pop(key, None)
         except Exception as exc:  # noqa: BLE001 - the next tick retries; health retains the fault
-            self._error('registry', f'{type(exc).__name__}: {exc}')
+            self._error('registry', exception_text.reason(exc))
         finally:
             self._poll_lock.release()
 
@@ -254,7 +255,7 @@ class WorkspaceLifecycle:
             except ServingClosed:
                 return
             except Exception as exc:  # noqa: BLE001 - durable state remains pending for retry
-                self._error(workspace_id, f'{type(exc).__name__}: {exc}')
+                self._error(workspace_id, exception_text.reason(exc))
                 if coverage:
                     with self._lock:
                         self._coverage_pending = True

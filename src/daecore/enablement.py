@@ -53,6 +53,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from daecore import exception_text
 from daecore.relay_support.identity import (
     disable_sentinel_state,
     project_sentinel_path,
@@ -283,7 +284,7 @@ def disable(
                     scope=sc,
                     target_path=target,
                     status='error',
-                    detail=f'OSError: {exc}',
+                    detail=exception_text.reason(exc),
                 )
             )
     return results
@@ -323,7 +324,7 @@ def enable(
                     scope=sc,
                     target_path=target,
                     status='error',
-                    detail=f'OSError: {exc}',
+                    detail=exception_text.reason(exc),
                 )
             )
     return results

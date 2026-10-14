@@ -28,6 +28,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from daecore import exception_text
 from daecore.memory import consent as _consent
 from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.native_import.contracts import (
@@ -226,7 +227,7 @@ def import_native_memory_sources(
                         blocked_size = blocked_path.stat().st_size
                     except OSError as exc:
                         report.errors.append(
-                            f'{blocked_path}: {type(exc).__name__}: {exc}'
+                            f'{blocked_path}: {exception_text.reason(exc)}'
                         )
                     else:
                         if blocked_size > MAX_NATIVE_MEMORY_BYTES:
@@ -267,7 +268,7 @@ def import_native_memory_sources(
                                         reconciliation_complete = False
                             except Exception as exc:  # noqa: BLE001 - fail-open import surface
                                 report.errors.append(
-                                    f'{item.path}: {type(exc).__name__}: {exc}'
+                                    f'{item.path}: {exception_text.reason(exc)}'
                                 )
                                 blocked_source_paths.add(item.path)
                                 reconciliation_complete = False

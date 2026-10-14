@@ -10,6 +10,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.paths import home
 from daecore.subprocesses import python_module_command, run_captured
@@ -250,7 +251,7 @@ class FrozenRefreshInputs:
         except (KeyError, OSError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
             raise ValueError(
                 f'approved refresh inputs are not verifiable: '
-                f'{type(exc).__name__}: {exc}'
+                f'{exception_text.reason(exc)}'
             ) from exc
 
 

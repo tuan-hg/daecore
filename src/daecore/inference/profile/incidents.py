@@ -36,7 +36,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from daecore import paths
+from daecore import exception_text, paths
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_exclusive
 from daecore.inference.profile.contracts import ModelRole
@@ -233,7 +233,7 @@ class ProviderCircuits:
 
     def note_unavailable(self, role: ModelRole, provider: str, error: Exception) -> str:
         """Expose a failed ledger operation without inventing a durable incident."""
-        reason = f'provider-circuit ledger unavailable: {type(error).__name__}: {error}'
+        reason = f'provider-circuit ledger unavailable: {exception_text.reason(error)}'
         key = self._key(role, provider)
         with self._lock:
             self._availability_epochs[key] = self._availability_epochs.get(key, 0) + 1

@@ -5,6 +5,7 @@ import json
 
 from starlette.responses import JSONResponse
 
+from daecore import exception_text
 from daecore.server import attachments as server_attachments
 from daecore.server.auth_gate import SCOPE_CONTENT
 from daecore.server.http import admission as server_http_admission
@@ -195,7 +196,7 @@ async def retrieval(request):
         response_payload = RetrievalResponse.failure(
             parsed,
             mode=parsed.mode,
-            error=f'{type(exc).__name__}: {exc}',
+            error=exception_text.reason(exc),
             code='retrieval_failed',
         ).to_payload()
         return JSONResponse(response_payload, status_code=500)

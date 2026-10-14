@@ -20,6 +20,19 @@ _NOTES_SUPPRESSED = contextvars.ContextVar('daecore_notes_suppressed', default=F
 _NOTE_WRITER = threading.Lock()
 
 
+def exception_reason(exc: BaseException) -> str:
+    """An exception's own words for a note or problem, never its class name:
+    the system's text for an OS error, else the message."""
+    return (getattr(exc, 'strerror', None) or ' '.join(str(exc).split())
+            or 'no further detail was reported')
+
+
+def exception_diagnostic(exc: BaseException) -> str:
+    """Class name and message, for logs only; notes people read use
+    :func:`exception_reason`."""
+    return f'{type(exc).__name__}: {exc}'
+
+
 @contextlib.contextmanager
 def suppress_notes():
     """Keep read-only work from appending diagnostics to redirected stderr."""

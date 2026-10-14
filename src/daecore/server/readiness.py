@@ -32,6 +32,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+from daecore import exception_text
+
 PHASE_PENDING = 'pending'
 PHASE_WARMING = 'warming'
 PHASE_READY = 'ready'
@@ -210,7 +212,7 @@ class ReadinessCoordinator:
             # prepared installation. Fail toward required exactly like an
             # unknown/corrupt provenance, or a transient I/O fault could make
             # a prepared installation advertise a false model-free posture.
-            required, blocking_detail = True, f'{type(exc).__name__}: {exc}'
+            required, blocking_detail = True, exception_text.reason(exc)
 
         if required and blocking_detail is not None:
             # A corrupt profile record fails closed: serving a prepared
@@ -248,7 +250,7 @@ class ReadinessCoordinator:
                             failure_class=FAILURE_MODELS_MISSING,
                             detail=(
                                 'required model verification failed: '
-                                f'{type(exc).__name__}: {exc}'
+                                f'{exception_text.reason(exc)}'
                             ),
                             repair=MODELS_MISSING_REPAIR,
                         )
@@ -309,10 +311,9 @@ class ReadinessCoordinator:
                             PHASE_FAILED,
                             failure_class=FAILURE_MODELS_MISSING,
                             detail=(
-                                f'warm-up failed: {type(exc).__name__}: {exc}; '
+                                f'warm-up failed: {exception_text.reason(exc)}; '
                                 'failure classification also failed: '
-                                f'{type(classification_exc).__name__}: '
-                                f'{classification_exc}'
+                                f'{exception_text.reason(classification_exc)}'
                             ),
                             repair=MODELS_MISSING_REPAIR,
                         )
@@ -322,7 +323,7 @@ class ReadinessCoordinator:
                     self._finish(
                         PHASE_FAILED,
                         failure_class=FAILURE_MODELS_MISSING,
-                        detail=f'{type(exc).__name__}: {exc}',
+                        detail=exception_text.reason(exc),
                         repair=MODELS_MISSING_REPAIR,
                     )
                 elif required:
@@ -336,7 +337,7 @@ class ReadinessCoordinator:
                     self._finish(
                         PHASE_FAILED,
                         failure_class=FAILURE_STARTUP,
-                        detail=f'warm-up failed: {type(exc).__name__}: {exc}',
+                        detail=f'warm-up failed: {exception_text.reason(exc)}',
                         repair='daecore doctor',
                     )
             # Noncritical warm work continues after the boundary settles and
@@ -366,7 +367,7 @@ class ReadinessCoordinator:
                 self._finish(
                     PHASE_FAILED,
                     failure_class=FAILURE_STARTUP,
-                    detail=f'warm-up worker could not start: {type(exc).__name__}: {exc}',
+                    detail=f'warm-up worker could not start: {exception_text.reason(exc)}',
                     repair='daecore doctor',
                 )
 

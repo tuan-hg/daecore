@@ -169,4 +169,4 @@ if __name__ == '__main__':
     response = json.loads(result.stdout)
     assert response['ws-success']['state'] == 'present', response
     assert json.loads(response['ws-success']['detail']) == {'console': 0, 'executable': Path(sys.executable).name}
-    assert response['ws-failure'] == {'state': 'inaccessible', 'detail': 'ValueError: reported through connection'}
+    assert response['ws-failure'] == {'state': 'inaccessible', 'detail': 'reported through connection'}

@@ -271,7 +271,7 @@ class CoordinatorPostureTests:
         assert snap.phase == readiness.PHASE_FAILED
         assert snap.failure_class == readiness.FAILURE_PROFILE_INVALID
         assert snap.posture is None
-        assert 'OSError' in snap.detail
+        assert snap.detail == 'profile record unreadable'
         assert snap.repair == PROFILE_STATE_REPAIR
         assert warm.calls == 0
 
@@ -406,7 +406,7 @@ class WarmOutcomeTests:
         assert snap.phase == readiness.PHASE_FAILED
         assert snap.failure_class == readiness.FAILURE_MODELS_MISSING
         assert snap.repair == 'daecore models prepare'
-        assert 'ModelAssetsReadOnly' in snap.detail
+        assert snap.detail == 'daemon model opens are read-only'
 
     def test_a_concurrent_stagers_busy_signal_is_the_same_refusal(
         self, monkeypatch, warm,
@@ -435,9 +435,7 @@ class WarmOutcomeTests:
         assert snap.posture is None
         assert snap.failure_class == readiness.FAILURE_STARTUP
         assert snap.repair == 'daecore doctor'
-        assert 'warm-up failed' in snap.detail
-        assert 'RuntimeError' in snap.detail
-        assert 'index generation vanished' in snap.detail
+        assert snap.detail == 'warm-up failed: index generation vanished'
 
     def test_wait_returns_a_non_terminal_snapshot_instead_of_hanging(
         self, monkeypatch, warm,

@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import paths
+from daecore import exception_text, paths
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_exclusive
 from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
@@ -406,7 +406,7 @@ def load_state(home: Path | None = None) -> StateView:
         return StateView(
             kind="corrupt",
             record=None,
-            detail=f"{type(exc).__name__}: {exc}",
+            detail=exception_text.reason(exc),
         )
     with _cache_lock:
         cached = _cache.get(path)
@@ -421,7 +421,7 @@ def load_state(home: Path | None = None) -> StateView:
             view = StateView(
                 kind="corrupt",
                 record=None,
-                detail=f"{type(exc).__name__}: {exc}",
+                detail=exception_text.reason(exc),
             )
         else:
             view = StateView(kind="configured", record=record, detail=None)

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from daecore import exception_text
 from daecore.relay_support.diagnostics import stderr_note
 
 
@@ -494,7 +495,7 @@ class CoalescingChangeQueue:
     def _retry_reason(error: BaseException | None) -> str:
         if error is None:
             return 'callback requested retry'
-        return f'{type(error).__name__}: {error}'
+        return exception_text.reason(error)
 
     def _block_shutdown_retry_locked(
         self,
@@ -544,7 +545,7 @@ class CoalescingChangeQueue:
         except Exception as exc:  # noqa: BLE001 - an observer's failure must not stop the queue
             # The note is best-effort too: a closed or broken stderr loses it,
             # never the queue's own retry bookkeeping.
-            stderr_note(f'daecore: {self.name} queue could not report ({type(exc).__name__}: {exc})', bounded=True)
+            stderr_note(f'daecore: {self.name} queue could not report ({exception_text.reason(exc)})', bounded=True)
 
     def _run_batch(
         self,
@@ -820,7 +821,7 @@ class CoalescingChangeQueue:
                         held_change=len(candidates) > 1,
                     )
                     reason = (
-                        f'{type(error).__name__}: {error}'
+                        exception_text.reason(error)
                         if error is not None
                         else 'recovery callback requested retry'
                     )

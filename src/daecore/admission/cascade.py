@@ -57,6 +57,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Literal
 
+from daecore import exception_text
 from daecore.admission.cache import (
     AdmissionCachedDecision,
     AdmissionDecisionCache,
@@ -480,7 +481,7 @@ def _snapshot_admission_inputs(
                 assert isinstance(exc, OSError)
                 snapshot = replace(candidate, snapshot_failed=True)
                 complete = False
-                error = error or type(exc).__name__
+                error = error or exception_text.type_name(exc)
             if destination is not None:
                 if exc is not None:
                     destination.unlink(missing_ok=True)
@@ -822,7 +823,7 @@ def stage2_select_unsure(
             score = model.score(sample)
         except Exception as exc:  # noqa: BLE001 - Stage 3 is the safe fallback
             abstained.append(candidate)
-            errors.append(f"{candidate.rel_path}: {type(exc).__name__}")
+            errors.append(f"{candidate.rel_path}: {exception_text.error_kind(exc)}")
             continue
         if score.band == "admit":
             if score.shortcut_logit is None:
@@ -1106,7 +1107,7 @@ def classify_workspace(
         try:
             active_student = load_student_model()
         except Exception as exc:  # noqa: BLE001 - Stage 3 remains authoritative
-            student_error = f"{type(exc).__name__}: packaged student unavailable"
+            student_error = f"packaged student unavailable: {exception_text.error_kind(exc)}"
 
     effective_prototype_fingerprint = prototype_fingerprint(embedder_fingerprint)
     policy_fingerprint: str | None = None
@@ -1228,7 +1229,7 @@ def classify_workspace(
                     candidate.rel_path,
                     "admit",
                     "fail-open",
-                    f"fail-open: Stage-3 prototype gate unavailable ({type(exc).__name__})",
+                    f"fail-open: Stage-3 prototype gate unavailable ({exception_text.error_kind(exc)})",
                 )
                 for candidate in stage3_candidates
             ]

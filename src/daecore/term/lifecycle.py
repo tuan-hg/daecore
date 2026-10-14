@@ -11,6 +11,7 @@ import time
 from contextlib import suppress
 from contextvars import ContextVar
 
+from daecore.exception_text import reason
 from daecore.term.capabilities import (
     _resolve,
     glyph,
@@ -470,7 +471,7 @@ class LifecycleRail:
                     if interrupted:
                         _mark_interrupt_receipt()
                 else:
-                    self.finish('failed', detail=str(exc) if exc is not None else exc_type.__name__)
+                    self.finish('failed', detail=reason(exc) if exc is not None else None)
         except Exception:  # noqa: BLE001 - closing output must preserve an existing work failure
             if exc_type is None:
                 raise

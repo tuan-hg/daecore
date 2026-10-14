@@ -11,7 +11,7 @@ import os
 import uuid
 from pathlib import Path
 
-from daecore.relay_support import custody, protocol
+from daecore.relay_support import custody, diagnostics, protocol
 
 
 def tls_client_context(certificate: str):
@@ -766,7 +766,7 @@ def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
         if not evidence[2].strip():
             return "distribution RECORD is empty"
     except (OSError, ValueError, RuntimeError) as exc:
-        return f"target cannot be inspected ({type(exc).__name__})"
+        return f"target cannot be inspected ({diagnostics.exception_reason(exc)})"
     return None
 
 
@@ -868,7 +868,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
         problems.append("runtime/current: missing")
     except OSError as exc:
         managed = True
-        problems.append(f"runtime/current: unreadable ({type(exc).__name__})")
+        problems.append(f"runtime/current: unreadable ({diagnostics.exception_reason(exc)})")
     else:
         managed = True
         if not skip_current:
@@ -900,13 +900,13 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
             problems.append("update-state.json: missing")
         except OSError as exc:
             managed = True
-            problems.append(f"update-state.json: unreadable ({type(exc).__name__})")
+            problems.append(f"update-state.json: unreadable ({diagnostics.exception_reason(exc)})")
         else:
             managed = True
             problems.append("update-state.json: broken link")
     except (OSError, ValueError) as exc:
         managed = True
-        problems.append(f"update-state.json: unreadable or malformed ({type(exc).__name__})")
+        problems.append(f"update-state.json: unreadable or malformed ({diagnostics.exception_reason(exc)})")
     if update_target is not None:
         problem = runtime_target_problem(update_target, root)
         if problem is None:
@@ -927,7 +927,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
             managed = True
     except OSError as exc:
         managed = True
-        problems.append(f"runtime/daecore-*: directory unreadable ({type(exc).__name__})")
+        problems.append(f"runtime/daecore-*: directory unreadable ({diagnostics.exception_reason(exc)})")
         return RuntimeSelection(None, managed, tuple(problems), _managed_evidence_mtime(home))
     if not managed:
         return RuntimeSelection(None, False)
@@ -936,7 +936,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
         try:
             candidates.append((-path.lstat().st_mtime_ns, path.name, path))
         except OSError as exc:
-            problems.append(f"runtime/{path.name}: unreadable ({type(exc).__name__})")
+            problems.append(f"runtime/{path.name}: unreadable ({diagnostics.exception_reason(exc)})")
     for _mtime, _name, target in sorted(candidates):
         problem = runtime_target_problem(target, root)
         if problem is None:

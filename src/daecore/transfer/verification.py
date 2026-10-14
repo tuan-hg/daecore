@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore.subprocesses import no_window_kwargs, python_module_command
 from daecore.transfer.contracts import TransferError
 
@@ -44,7 +45,7 @@ def verify_in_fresh_process(
             **no_window_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise TransferError(f'fresh-process verification could not run: {type(exc).__name__}') from exc
+        raise TransferError(f'fresh-process verification could not run: {exception_text.error_kind(exc)}') from exc
     stdout = completed.stdout.decode('utf-8', errors='replace').strip()
     try:
         result = json.loads(stdout.splitlines()[-1]) if stdout else None

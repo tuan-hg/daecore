@@ -162,7 +162,7 @@ def _decode_transfer_member(kind: str, identity: Any, payload: Any, factory: Any
         return decoded if factory is dict else factory(decoded)
     except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as exc:
         raise MemoryStoreIntegrityError(
-            f'{kind} {identity!r} payload is malformed ({type(exc).__name__}); '
+            f'{kind} {identity!r} payload is malformed; '
             'run `daecore doctor --verbose`'
         ) from exc
 

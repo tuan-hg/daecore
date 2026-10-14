@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.daemon.identity import (
     runtime_fingerprint,
 )
@@ -236,7 +237,7 @@ def accelerator_info_cached() -> dict | None:
             _ACCEL_INFO_CACHE = {'providers': provs, 'label': label, 'device': detected.gpu_hardware_detail}
         except Exception as exc:  # noqa: BLE001 - health reports no accelerator rather than failing
             # Cached for the process lifetime, so say once why it is missing.
-            stderr_note(f'daecore: accelerator detection failed ({type(exc).__name__}: {exc})')
+            stderr_note(f'daecore: accelerator detection failed ({exception_text.reason(exc)})')
             _ACCEL_INFO_CACHE = None
         _ACCEL_INFO_DONE = True
         return _ACCEL_INFO_CACHE

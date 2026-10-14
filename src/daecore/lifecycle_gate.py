@@ -19,6 +19,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from daecore import exception_text
 from daecore.private_files import control_descriptor, control_directory
 from daecore.relay_support import protocol, startup
 
@@ -196,7 +197,7 @@ def _read_lease_decision(path: Path, *, label: str) -> MaintenanceDecision:
         return MaintenanceDecision(
             active=True,
             retryable=True,
-            reason=f'cannot verify lifecycle control lease: {type(exc).__name__}: {exc}',
+            reason=f'cannot verify lifecycle control lease: {exception_text.reason(exc)}',
         )
     payload = _read_payload(path)
     if not held:

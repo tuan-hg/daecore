@@ -11,6 +11,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Final
 
+from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon.maintenance.decisions import (
     MaintenanceRecoveryAdjudicationError,
@@ -363,7 +364,7 @@ def read_maintenance_manifest(path: Path | None = None) -> MaintenanceManifest |
         return None
     except OSError as exc:
         raise MaintenanceManifestIntegrityError(
-            f"cannot read maintenance manifest: {type(exc).__name__}: {exc}"
+            f"cannot read maintenance manifest: {exception_text.reason(exc)}"
         ) from exc
     try:
         value = json.loads(raw.decode("utf-8"))
@@ -395,7 +396,7 @@ def _publish(record: MaintenanceManifest) -> None:
             published = read_maintenance_manifest()
     except OSError as exc:
         raise MaintenanceManifestError(
-            f"cannot prepare maintenance manifest storage: {type(exc).__name__}: {exc}"
+            f"cannot prepare maintenance manifest storage: {exception_text.reason(exc)}"
         ) from exc
     if published != record:
         raise MaintenanceManifestIntegrityError(
@@ -890,7 +891,7 @@ def complete_maintenance_reopen(
         _fsync_parent(manifest_path)
     except OSError as exc:
         raise MaintenanceManifestError(
-            f"cannot remove maintenance manifest: {type(exc).__name__}: {exc}"
+            f"cannot remove maintenance manifest: {exception_text.reason(exc)}"
         ) from exc
     if read_maintenance_manifest() is not None:
         raise MaintenanceManifestIntegrityError("maintenance manifest remained after reopening")
@@ -899,7 +900,7 @@ def complete_maintenance_reopen(
         _fsync_parent(intent_path)
     except OSError as exc:
         raise MaintenanceManifestError(
-            f"cannot remove maintenance intent: {type(exc).__name__}: {exc}"
+            f"cannot remove maintenance intent: {exception_text.reason(exc)}"
         ) from exc
     if read_maintenance_intent() is not None:
         raise MaintenanceManifestIntegrityError("maintenance intent remained after reopening")
@@ -939,7 +940,7 @@ def abort_maintenance_entry(
         _fsync_parent(manifest_path)
     except OSError as exc:
         raise MaintenanceManifestError(
-            f"cannot remove provisional maintenance manifest: {type(exc).__name__}: {exc}"
+            f"cannot remove provisional maintenance manifest: {exception_text.reason(exc)}"
         ) from exc
     if read_maintenance_manifest() is not None:
         raise MaintenanceManifestIntegrityError(
@@ -950,7 +951,7 @@ def abort_maintenance_entry(
         _fsync_parent(intent_path)
     except OSError as exc:
         raise MaintenanceManifestError(
-            f"cannot remove provisional maintenance intent: {type(exc).__name__}: {exc}"
+            f"cannot remove provisional maintenance intent: {exception_text.reason(exc)}"
         ) from exc
     if read_maintenance_intent() is not None:
         raise MaintenanceManifestIntegrityError(
@@ -987,7 +988,7 @@ def clear_intent_only_recovery(
         _unlink_path(path)
     except OSError as exc:
         raise MaintenanceManifestError(
-            f"cannot remove maintenance intent: {type(exc).__name__}: {exc}"
+            f"cannot remove maintenance intent: {exception_text.reason(exc)}"
         ) from exc
     _fsync_parent(path)
     if read_maintenance_intent() is not None:
@@ -1029,7 +1030,7 @@ def abort_provisional_maintenance_recovery(
         _fsync_parent(manifest_path)
     except OSError as exc:
         raise MaintenanceManifestError(
-            f"cannot remove provisional maintenance manifest: {type(exc).__name__}: {exc}"
+            f"cannot remove provisional maintenance manifest: {exception_text.reason(exc)}"
         ) from exc
     if read_maintenance_manifest() is not None:
         raise MaintenanceManifestIntegrityError(
@@ -1040,7 +1041,7 @@ def abort_provisional_maintenance_recovery(
         _fsync_parent(intent_path)
     except OSError as exc:
         raise MaintenanceManifestError(
-            f"cannot remove provisional maintenance intent: {type(exc).__name__}: {exc}"
+            f"cannot remove provisional maintenance intent: {exception_text.reason(exc)}"
         ) from exc
     if read_maintenance_intent() is not None:
         raise MaintenanceManifestIntegrityError(

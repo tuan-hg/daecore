@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore.security.key_material._derivation import (
     META_KEY_HKDF_INFO,
     META_KEY_HKDF_SALT,
@@ -480,21 +481,22 @@ def _proves_ciphertext(home: Path, candidate: bytes, config=None) -> bool:
                     connection.close()
                 except Exception as exc:  # noqa: BLE001 — the page read already proved the key
                     logging.getLogger(__name__).warning(
-                        'key witness connection cleanup failed (%s)', type(exc).__name__,
+                        'key witness connection cleanup failed (%s)', exception_text.type_name(exc),
                     )
         except (LockHeldError, WorkError, OSError) as exc:
             if not proved:
                 unavailable = exc
                 continue
             logging.getLogger(__name__).warning(
-                'key witness lease cleanup failed (%s)', type(exc).__name__,
+                'key witness lease cleanup failed (%s)', exception_text.type_name(exc),
             )
         with _proof_lock:
             _proved.add(fingerprint)
         return True
     if unavailable is not None:
         raise KeyMaterialUnavailableError(
-            f'key verification could not access retained ciphertext ({type(unavailable).__name__}); retry when its owner is idle'
+            f'key verification could not access retained ciphertext ({exception_text.error_kind(unavailable)}); '
+            'retry when its owner is idle'
         ) from unavailable
     return False
 
@@ -788,7 +790,7 @@ def validate_master(master_key: bytes, config=None, *, home: Path | None = None)
     except Exception as exc:
         raise KeyMaterialUnavailableError(
             'an existing encrypted content artifact rejected the resolved '
-            f'master key ({type(exc).__name__}: {exc}); starting without the '
+            f'master key ({exception_text.reason(exc)}); starting without the '
             'content plane. Check the configured key provider and encrypted '
             'artifacts, then run `daecore doctor`.'
         ) from exc

@@ -15,6 +15,7 @@ import threading
 import time
 from dataclasses import dataclass
 
+from daecore import exception_text
 from daecore.inference.profile.contracts import ModelRole
 from daecore.relay_support.diagnostics import stderr_note
 
@@ -131,7 +132,7 @@ def note_failure(role: ModelRole, reason: str | BaseException, *, context: str |
 
     fault = accelerator_failure(reason) if isinstance(reason, BaseException) else None
     temporary = fault is not None and fault.temporary
-    reason = f'{type(reason).__name__}: {reason}' if isinstance(reason, BaseException) else reason
+    reason = exception_text.reason(reason) if isinstance(reason, BaseException) else reason
     if context:
         reason = f'{context}: {reason}'
     now = time.monotonic()

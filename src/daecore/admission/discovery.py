@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
+from daecore import exception_text
 from daecore.config import packaged_default_ignore_patterns
 from daecore.document_formats import (
     CONVENTION_DOCUMENT_SUFFIXES,
@@ -527,7 +528,7 @@ def fingerprint_discovery_candidates(
             candidates=tuple(fingerprints),
             ignore_sha256=None,
             complete=False,
-            error=type(exc).__name__,
+            error=exception_text.type_name(exc),
         )
     return DiscoveryInventory(
         candidates=tuple(sorted(fingerprints, key=lambda item: item.rel_path)),
@@ -752,7 +753,7 @@ def _consider_file(
     except OSError as e:
         excluded.append(ExcludedPath(
             rel_path=resolved_rel_path,
-            reason=f'stat failed: {type(e).__name__}',
+            reason=f'stat failed: {exception_text.error_kind(e)}',
         ))
         return None
 

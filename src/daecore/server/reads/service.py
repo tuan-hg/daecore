@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from daecore import read_posture
+from daecore import exception_text, read_posture
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
@@ -71,7 +71,7 @@ class RetrievalExecution:
 def _memory_unavailable(reason: str, detail: str, exc: Exception) -> dict[str, Any]:
     stderr_note(
         f'daecore: retrieval memory channel {reason} '
-        f'({exc.__class__.__name__}: {exc}); corpus served when available',
+        f'({exception_text.reason(exc)}); corpus served when available',
     )
     return {
         'items': [],
@@ -388,7 +388,7 @@ def _execute_search(
         # remains available from the store.
         stderr_note(
             'daecore: derived retrieval index unavailable; '
-            f'serving available channels ({exc.__class__.__name__}: {exc})',
+            f'serving available channels ({exception_text.reason(exc)})',
         )
         corpus_results = []
         memory_hits = None

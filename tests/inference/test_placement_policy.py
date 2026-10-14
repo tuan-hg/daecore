@@ -273,7 +273,7 @@ def test_a_fault_after_the_graph_ran_is_a_reason_not_a_traceback(
 
     reason = placement_failure(tmp_path / 'model.onnx', [VULKAN])
     assert reason is not None
-    assert reason.startswith('the probe could not run: ValueError')
+    assert reason == 'the probe could not run: unexpected error'
     assert not Path(_options.profile_file_prefix).parent.exists()
 
 
@@ -303,7 +303,7 @@ def test_constructor_failure_releases_native_handle_before_scratch_cleanup(monke
     monkeypatch.setattr(MEMORY_BUDGET, 'observe', lambda *a, **kw: capacity)
     if known_capacity:
         assert placement_failure(tmp_path / 'model.onnx', [CUDA, CPU], scratch_root=tmp_path) == (
-            'the probe could not run: RuntimeError')
+            'the probe could not run: unexpected error')
     else:
         with pytest.raises(AcceleratorError) as caught:
             placement_failure(tmp_path / 'model.onnx', [CUDA, CPU], scratch_root=tmp_path)

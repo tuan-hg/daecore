@@ -10,7 +10,7 @@ def test_store_presence_errors_do_not_masquerade_as_absence(monkeypatch) -> None
     monkeypatch.setattr(paths, "memory_store_present", _boom)
     state, detail = paths.store_presence(None)
     assert state == "error"
-    assert "PermissionError" in detail
+    assert detail == "ACL denied"
     assert paths.store_on_disk(None) is False
 
 

@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from daecore import exception_text
 from daecore.daemon.sync_policy import SyncPolicy, SyncPolicyError, read_sync_policy
 from daecore.memory.consent import (
     LIFECYCLE_CURRENT,
@@ -534,7 +535,7 @@ def _bounded_watcher_evidence() -> tuple[bool, dict[str, Any]]:
         if snapshot.get('health_error'):
             live_updates['error'] = 'daemon health unavailable: ' + str(snapshot['health_error']).replace('_', ' ')
     except Exception as exc:  # noqa: BLE001 - persisted sources remain reportable
-        live_updates['error'] = f'daemon health unavailable: {type(exc).__name__}: {exc}'
+        live_updates['error'] = f'daemon health unavailable: {exception_text.reason(exc)}'
     return alive, live_updates
 
 

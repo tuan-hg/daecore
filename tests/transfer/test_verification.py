@@ -52,15 +52,18 @@ def test_verification_launch_preserves_payload_home_and_bounded_timeout(
     assert options['check'] is False
 
 
-@pytest.mark.parametrize('failure', [OSError('cannot launch'), subprocess.TimeoutExpired('verifier', 600)])
-def test_launch_and_timeout_failures_remain_typed(tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize(('failure', 'cause'), [
+    (OSError('cannot launch'), 'system error'),
+    (subprocess.TimeoutExpired('verifier', 600), 'timed out'),
+])
+def test_launch_and_timeout_failures_remain_typed(tmp_path, monkeypatch, failure, cause):
     def run(*_args, **_kwargs):
         raise failure
 
     monkeypatch.setattr(subprocess, 'run', run)
     with pytest.raises(TransferError) as caught:
         verify_in_fresh_process(tmp_path, expected={})
-    assert str(caught.value) == f'fresh-process verification could not run: {type(failure).__name__}'
+    assert str(caught.value) == f'fresh-process verification could not run: {cause}'
     assert caught.value.__cause__ is failure
 
 

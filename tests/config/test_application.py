@@ -194,7 +194,7 @@ def test_invalid_authority_is_reported_without_last_good_fallback(
     status = inspect_config_application(daemon_running=True)
 
     assert status.valid is False
-    assert 'AuthorityConfigError' in (status.error or '')
+    assert 'daecore.toml: invalid TOML' in (status.error or '')
     assert status.actions == ('fix ~/.daecore/daecore.toml',)
 
 

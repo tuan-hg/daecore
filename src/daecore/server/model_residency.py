@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 
+from daecore import exception_text
 from daecore.config import Config
 from daecore.inference.providers import query_path_providers
 from daecore.retrieval.embedders import make_embedder
@@ -162,7 +163,7 @@ class ModelResidency:
                 # re-raises it without a second note_failure.
                 raise ResidencyRefused(
                     f'resident session construction failed: '
-                    f'{type(exc).__name__}: {exc}'
+                    f'{exception_text.reason(exc)}'
                 ) from exc
             with self._singleton_lock:
                 previous = self._delta_embedder

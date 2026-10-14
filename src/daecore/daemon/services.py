@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import envconf
+from daecore import envconf, exception_text
 
 
 def _replay_scheduler_if_due(scheduler) -> list[str]:
@@ -143,8 +143,8 @@ def start_scheduler(
             except Exception as exc:  # noqa: BLE001 - run model cleanup too
                 failures.append(exc)
                 _log.error(
-                    "daecore housekeeping [artifact_prune]: failed — %s: %s",
-                    type(exc).__name__, exc,
+                    "daecore housekeeping [artifact_prune]: failed — %s",
+                    exception_text.diagnostic_text(exc),
                 )
             try:
                 model_report = collect_model_cache()
@@ -166,8 +166,8 @@ def start_scheduler(
             except Exception as exc:  # noqa: BLE001 - scheduler owns retry
                 failures.append(exc)
                 _log.error(
-                    "daecore housekeeping [model_cache]: failed — %s: %s",
-                    type(exc).__name__, exc,
+                    "daecore housekeeping [model_cache]: failed — %s",
+                    exception_text.diagnostic_text(exc),
                 )
             if failures:
                 raise RuntimeError(
@@ -198,7 +198,7 @@ def start_scheduler(
             try:
                 _replay_scheduler_if_due(scheduler)
             except Exception as exc:  # noqa: BLE001 - retry reservation/publication failures on the next cadence
-                _log.error('daecore scheduler: %s: %s', type(exc).__name__, exc)
+                _log.error('daecore scheduler: %s', exception_text.diagnostic_text(exc))
             if stop_event is not None:
                 if stop_event.wait(_loop_cadence):
                     return
@@ -268,8 +268,8 @@ def start_drift_monitor(
                             last_pending = result.pending
             except Exception as exc:  # noqa: BLE001 — a pass hiccup never kills the loop
                 _log.warning(
-                    "daecore drift surfacing: pass skipped — %s: %s",
-                    type(exc).__name__, exc,
+                    "daecore drift surfacing: pass skipped — %s",
+                    exception_text.diagnostic_text(exc),
                 )
             if stop_event is not None:
                 if stop_event.wait(cadence_sec):
@@ -452,9 +452,8 @@ def start_assurance_monitor(
                                     )
                                     checkpoint_schedule.record_failure(checkpoint_now)
                                     log.warning(
-                                        "managed checkpoint pass failed: %s: %s",
-                                        type(exc).__name__,
-                                        exc,
+                                        "managed checkpoint pass failed: %s",
+                                        exception_text.diagnostic_text(exc),
                                     )
                                 else:
                                     # A busy daemon did not attempt checkpoint work.
@@ -467,9 +466,8 @@ def start_assurance_monitor(
                                         reap_stale_checkpoint_scratch()
                                     except Exception as exc:  # noqa: BLE001 - scratch cleanup must not invalidate a completed checkpoint
                                         log.warning(
-                                            "checkpoint scratch janitor failed: %s: %s",
-                                            type(exc).__name__,
-                                            exc,
+                                            "checkpoint scratch janitor failed: %s",
+                                            exception_text.diagnostic_text(exc),
                                         )
                             if checkpoint_changed:
                                 monitor.record_event("canonical.changed")
@@ -486,9 +484,8 @@ def start_assurance_monitor(
                                 repair_engine.run_queued()
                             except Exception as exc:  # noqa: BLE001 - monitor failures retry on the next poll
                                 log.warning(
-                                    "assurance monitor pass failed: %s: %s",
-                                    type(exc).__name__,
-                                    exc,
+                                    "assurance monitor pass failed: %s",
+                                    exception_text.diagnostic_text(exc),
                                 )
                     if stop_event is not None:
                         if stop_event.wait(poll_seconds):

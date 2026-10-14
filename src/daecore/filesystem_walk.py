@@ -12,6 +12,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import exception_text
+
 # Safety calibration exercises 100,000 files and roughly 5,500 directories.
 # Production ceilings are at least twice those fixture sizes.  They are safety
 # limits, not eligibility rules: crossing one makes the traversal incomplete
@@ -272,10 +274,10 @@ def walk_files(
                     break
                 entries.sort(key=lambda entry: (_normal_name(entry.name), entry.name))
         except OSError as exc:
-            error = error or type(exc).__name__
+            error = error or exception_text.type_name(exc)
             issues.append(TraversalIssue(
                 rel_path=_rel_for_report(current_logical, root_logical),
-                reason=f'unreadable: {type(exc).__name__}',
+                reason=f'unreadable: {exception_text.error_kind(exc)}',
                 affects_completeness=True,
             ))
             continue
@@ -292,10 +294,10 @@ def walk_files(
                     else entry.is_file(follow_symlinks=True)
                 )
             except OSError as exc:
-                error = error or type(exc).__name__
+                error = error or exception_text.type_name(exc)
                 issues.append(TraversalIssue(
                     rel_path=_rel_for_report(entry_logical, root_logical),
-                    reason=f'unreadable: {type(exc).__name__}',
+                    reason=f'unreadable: {exception_text.error_kind(exc)}',
                     affects_completeness=True,
                 ))
                 continue

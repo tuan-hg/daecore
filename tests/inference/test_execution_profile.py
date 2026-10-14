@@ -364,14 +364,14 @@ class TestCircuitBreaker:
         profile.note_failure(role, RuntimeError('device lost'))
         clock[0] += 1
         snapshot = profile.note_failure(role, pressure)
-        assert not snapshot.temporary and snapshot.last_failure_reason == 'RuntimeError: device lost'
+        assert not snapshot.temporary and snapshot.last_failure_reason == 'device lost'
         assert snapshot.consecutive_failures == 1
         clock[0] += CAPACITY_COOLDOWN_SECONDS
         assert not profile.should_attempt(role), 'pressure cannot shorten a provider-fault cooldown'
         clock[0] += profile.RETRY_COOLDOWN_SECONDS
         assert profile.should_attempt(role)
         snapshot = profile.note_failure(role, pressure)
-        assert not snapshot.temporary and snapshot.last_failure_reason == 'RuntimeError: device lost'
+        assert not snapshot.temporary and snapshot.last_failure_reason == 'device lost'
         assert snapshot.consecutive_failures == 1, 'expiry of cooldown is not proof of recovery'
         profile.note_success(role)
         assert profile.should_attempt(role) and profile.breaker_snapshots() == {}

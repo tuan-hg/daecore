@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.paths import home
 
@@ -57,7 +58,7 @@ def read_sync_policy() -> SyncPolicy:
     except OSError as exc:
         raise SyncPolicyError(
             f'automatic-sync policy is unreadable at {path}: '
-            f'{type(exc).__name__}: {exc}'
+            f'{exception_text.reason(exc)}'
         ) from exc
     return _parse_policy_bytes(raw, path=path)
 
@@ -82,7 +83,7 @@ def replace_sync_policy(*, automatic: bool) -> SyncPolicyWrite:
         except OSError as exc:
             raise SyncPolicyError(
                 f'automatic-sync policy cannot be captured at {path}: '
-                f'{type(exc).__name__}: {exc}'
+                f'{exception_text.reason(exc)}'
             ) from exc
         if preimage is None:
             previous = SyncPolicy(automatic=True, source='default')
@@ -143,7 +144,7 @@ def restore_sync_policy_preimage(
             except OSError as exc:
                 raise SyncPolicyError(
                     f'could not restore the absent automatic-sync policy at {path}: '
-                    f'{type(exc).__name__}: {exc}'
+                    f'{exception_text.reason(exc)}'
                 ) from exc
 
 
@@ -197,7 +198,7 @@ def _sync_policy_write_guard():
     except OSError as exc:
         raise SyncPolicyError(
             f'could not create automatic-sync policy directory {path.parent}: '
-            f'{type(exc).__name__}: {exc}'
+            f'{exception_text.reason(exc)}'
         ) from exc
     lock_path = path.with_suffix('.lock')
     with _SYNC_POLICY_WRITE_LOCK:
@@ -232,7 +233,7 @@ def _publish_sync_policy_bytes(encoded: bytes) -> None:
         except OSError as exc:
             raise SyncPolicyError(
                 f'could not create automatic-sync policy directory {path.parent}: '
-                f'{type(exc).__name__}: {exc}'
+                f'{exception_text.reason(exc)}'
             ) from exc
         if not atomic_write_bytes(path, encoded):
             raise SyncPolicyError(f'could not persist automatic-sync policy at {path}')

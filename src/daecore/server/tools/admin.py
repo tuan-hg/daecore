@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 from mcp.server.mcpserver import Context
 
-from daecore import read_posture
+from daecore import exception_text, read_posture
 from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
 from daecore.server._utils import _memory_health_block
 from daecore.server.lifecycle import get_context
@@ -174,7 +174,7 @@ def health(ctx: Context | None = None) -> HealthPacket:
                 notices.append({'code': 'index_missing', 'message': 'No corpus index is available.',
                                 'action': 'Run daecore refresh.'})
         except Exception as exc:  # noqa: BLE001 - index failure must not hide memory readiness
-            notices.append({**tool_notice('corpus_index_unavailable', reason=f'{type(exc).__name__}: {exc}'),
+            notices.append({**tool_notice('corpus_index_unavailable', reason=exception_text.reason(exc)),
                             'action': 'Run daecore doctor.'})
 
     disk_counts = {'free_bytes': None, 'total_bytes': None}

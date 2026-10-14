@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from daecore import exception_text
 from daecore.inference import hardware as _hardware
 from daecore.inference.hardware import (
     CPU_PROVIDER,
@@ -199,7 +200,7 @@ def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
     try:
         return available_provider_names(), None
     except Exception as exc:  # noqa: BLE001 - an unreadable provider list is reported as the error
-        return (), f"{type(exc).__name__}: {exc}"
+        return (), exception_text.reason(exc)
 
 
 def _detect_shadowed_provider_package(

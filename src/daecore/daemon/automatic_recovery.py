@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from daecore import exception_text
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.daemon.recovery import recover_offline_maintenance
 
@@ -93,7 +94,7 @@ def attempt_automatic_maintenance_recovery(
         return AutomaticRecoveryResult(
             AutomaticRecoveryState.BLOCKED,
             operation=status.operation,
-            reason=f"{type(exc).__name__}: {exc}",
+            reason=exception_text.reason(exc),
             action=status.action,
         )
     return AutomaticRecoveryResult(

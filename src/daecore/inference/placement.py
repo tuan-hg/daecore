@@ -6,6 +6,7 @@ import traceback
 from contextlib import ExitStack
 from pathlib import Path
 
+from daecore import exception_text
 from daecore.inference.execution import AcceleratorError
 from daecore.inference.hardware import CPU_PROVIDER
 
@@ -58,7 +59,7 @@ def placement_failure(
         except subprocess.TimeoutExpired as exc:
             raise TimeoutError('model probe exceeded its execution deadline') from exc
         except OSError as exc:
-            return f'probe process unavailable: {type(exc).__name__}'
+            return f'probe process unavailable: {exception_text.error_kind(exc)}'
         if result.returncode:
             return f'probe process exited with status {result.returncode}'
         try:
@@ -104,7 +105,7 @@ def inspect_placement(
     except AcceleratorError:
         raise  # admission was unavailable; no placement proof ran
     except Exception as exc:  # noqa: BLE001 - runtime and provider exceptions are the failed proof
-        return f'the probe could not run: {type(exc).__name__}'
+        return f'the probe could not run: {exception_text.error_kind(exc)}'
 
 
 def profiled_provider(chain: list[str]) -> str | None:
@@ -232,7 +233,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
                     unavailable = AcceleratorError(exc.code, provider=exc.provider, operation=exc.operation,
                                                    detail=exc.detail, fault_kind=exc.fault_kind)
                 else:
-                    failure_reason = f'the probe could not run: {type(exc).__name__}'
+                    failure_reason = f'the probe could not run: {exception_text.error_kind(exc)}'
                 # Chained constructor/context-manager frames can retain a native
                 # profile handle through a reference cycle. Dispose them now;
                 # Windows must be able to remove scratch before we return.

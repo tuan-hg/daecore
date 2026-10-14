@@ -28,6 +28,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from daecore import exception_text
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.memory.records.schema import format_time
 from daecore.operations.context import require_operation_authority
@@ -266,7 +267,7 @@ def _resolve_master_key(config) -> bytes:
     except Exception as exc:
         raise ErasureAuthorityError(
             'the erasure authority cannot resolve the installation key '
-            f'({type(exc).__name__}: {exc}); refusing to treat erasure state '
+            f'({exception_text.reason(exc)}); refusing to treat erasure state '
             'as empty'
         ) from exc
 
@@ -396,7 +397,7 @@ class ErasureAuthority:
                 raise
             raise ErasureAuthorityError(
                 f'the erasure ledger at {path} cannot be opened '
-                f'({type(exc).__name__}: {exc}); refusing to treat erasure '
+                f'({exception_text.reason(exc)}); refusing to treat erasure '
                 'state as empty'
             ) from exc
         try:
@@ -411,7 +412,7 @@ class ErasureAuthority:
                 raise
             raise ErasureAuthorityError(
                 f'the erasure ledger at {path} is unreadable '
-                f'({type(exc).__name__}: {exc}); refusing to treat erasure '
+                f'({exception_text.reason(exc)}); refusing to treat erasure '
                 'state as empty'
             ) from exc
         return cls(conn=conn, master_key=key, path=path)
@@ -1015,7 +1016,7 @@ class ErasureAuthority:
     def set_request_error(self, request_id: str, exc: BaseException) -> None:
         if self._conn is None:
             return
-        detail = f'{type(exc).__name__}: {exc}'[:1000]
+        detail = exception_text.reason(exc)[:1000]
         self._conn.execute(
             'UPDATE erasure_requests SET last_error = ? WHERE request_id = ?',
             (detail, request_id),

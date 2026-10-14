@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import anyio
 
+from daecore import exception_text
 from daecore.relay_support.diagnostics import stderr_note
 
 RESPONSE_WRITE_SCOPE_KEY = "daecore.response_write"
@@ -142,7 +143,7 @@ class ResponseWrite:
                 await anyio.to_thread.run_sync(record)
         except Exception as exc:  # noqa: BLE001 - a failed admission cannot retract the transport write
             # The response is already written.
-            stderr_note(f"daecore: recall credit was not recorded ({type(exc).__name__}: {exc})")
+            stderr_note(f"daecore: recall credit was not recorded ({exception_text.reason(exc)})")
 
 
 class _StdioRequests:

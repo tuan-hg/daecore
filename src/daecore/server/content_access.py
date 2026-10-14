@@ -12,6 +12,7 @@ import time
 
 from mcp.shared.exceptions import MCPError
 
+from daecore import exception_text
 from daecore.relay_support import protocol
 from daecore.server import tool_audit
 from daecore.server.lifecycle import ServingWarming, get_context
@@ -228,12 +229,12 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
             code=MCP_TOOL_CONFIG_ERROR_CODE,
             message=(
                 f'{tool_name}: recall refused — breach gate could not be '
-                f'evaluated ({type(exc).__name__}: {exc!s}). Refusing to '
+                f'evaluated ({exception_text.reason(exc)}). Refusing to '
                 f'serve recall while the gate is undecidable.'
             ),
             data={
                 'breach_gate_undecidable': True,
-                'reason': type(exc).__name__,
+                'reason': exception_text.type_name(exc),
             },
         ) from exc
 
@@ -500,7 +501,7 @@ def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | 
                 data={
                     'tool': tool_name,
                     'client_id': client_id,
-                    'error_type': exc.__class__.__name__,
+                    'error_type': exception_text.type_name(exc),
                     'detail': detail,
                     'action_hint': (
                         'Relocate the store with `daecore store relocate '
@@ -517,7 +518,7 @@ def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | 
                 data={
                     'tool': tool_name,
                     'client_id': client_id,
-                    'error_type': exc.__class__.__name__,
+                    'error_type': exception_text.type_name(exc),
                     'detail': str(exc),
                     'action_hint': (
                         'Run `daecore refresh` under the active config, or align '

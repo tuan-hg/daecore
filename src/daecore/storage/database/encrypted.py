@@ -27,6 +27,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
+
 try:
     from daecore_core import sqlcipher as _sqlcipher
 except ImportError as _exc:  # pragma: no cover — exercised via test_encrypted_open
@@ -71,8 +73,8 @@ def _ensure_driver_loaded() -> None:
     if _sqlcipher is None:
         raise EncryptedDbUnavailable(
             'Daecore storage driver is not available; cannot open encrypted store. '
-            'Reinstall Daecore and its required storage dependency; import failed with '
-            f'{_sqlcipher_import_error!r}.'
+            'Reinstall Daecore and its required storage dependency; the import failed: '
+            f'{exception_text.reason(_sqlcipher_import_error)}.'
         )
 
 

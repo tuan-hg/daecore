@@ -125,7 +125,7 @@ class TestPosixModes:
         assert not report.private, 'unverified is not proof of privacy'
         assert not report.exposed
         assert report.items[0].state == 'unverified'
-        assert 'PermissionError' in report.items[0].detail
+        assert report.items[0].detail == 'denied'
 
     def test_report_dict_is_content_free(self, tmp_path):
         report, _ = _inspect(tmp_path, _stat_table(tmp_path, 0o700, 0o700, 0o600))

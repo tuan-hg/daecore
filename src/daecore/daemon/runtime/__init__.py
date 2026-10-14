@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon.runtime._artifacts import (
     SEED_ENV_VAR,
@@ -320,10 +321,10 @@ def _read_rollback() -> tuple[Path | None, str | None]:
         except FileNotFoundError:
             return None, None
         except OSError as exc:
-            return None, f"rollback marker could not be inspected ({type(exc).__name__})"
+            return None, f"rollback marker could not be inspected ({exception_text.error_kind(exc)})"
         return None, "rollback marker points to a missing file"
     except (OSError, UnicodeError) as exc:
-        return None, f"rollback marker could not be read ({type(exc).__name__})"
+        return None, f"rollback marker could not be read ({exception_text.error_kind(exc)})"
     if not value:
         return None, "rollback marker is empty"
     target = Path(value)
@@ -332,7 +333,7 @@ def _read_rollback() -> tuple[Path | None, str | None]:
     try:
         target.stat()
     except (OSError, ValueError) as exc:
-        return target, f"rollback marker's runtime is unavailable ({type(exc).__name__})"
+        return target, f"rollback marker's runtime is unavailable ({exception_text.error_kind(exc)})"
     return target, None
 
 

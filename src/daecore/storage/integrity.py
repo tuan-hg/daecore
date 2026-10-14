@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
+
 _BREACH_MARKERS = (
     "hmac",
     "cipher_integrity_check",
@@ -159,7 +161,7 @@ def serving_index_encryption_probe(config: Any) -> tuple[str, str | None]:
     except Exception as exc:  # noqa: BLE001 - an index that cannot be opened is reported unverified
         return (
             "unknown",
-            f"serving index could not be opened: {resolved} ({type(exc).__name__})",
+            f"serving index could not be opened: {resolved} ({exception_text.error_kind(exc)})",
         )
     connection.close()
     return "clean", None
@@ -257,7 +259,7 @@ def inspect_plaintext_residue(
         )
     except Exception as exc:  # noqa: BLE001 - unresolved paths are reported as unverified
         candidates = ()
-        unverified.append(f"plaintext artifact paths unresolved ({type(exc).__name__})")
+        unverified.append(f"plaintext artifact paths unresolved ({exception_text.error_kind(exc)})")
     for path in candidates:
         bearing = bearing_probe(Path(path))
         if bearing == "yes":

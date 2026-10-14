@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from daecore import exception_text
 from daecore.daemon import fence
 from daecore.daemon.fence import (
     MAINTENANCE_RELEASE_KIND,
@@ -247,7 +248,7 @@ def adopt_offline_maintenance(
                 journal_phase=(
                     "missing" if manifest is None else manifest.phase.value
                 ),
-                reason=f"{type(exc).__name__}: {exc}",
+                reason=exception_text.reason(exc),
             )
         operation_context.release_admission_lease()
         if daemon_lock is not None:
@@ -256,7 +257,7 @@ def adopt_offline_maintenance(
         if isinstance(exc, MaintenanceFenceError):
             raise
         raise MaintenanceFenceError(
-            f"offline maintenance recovery failed: {type(exc).__name__}: {exc}"
+            f"offline maintenance recovery failed: {exception_text.reason(exc)}"
         ) from exc
 
 
@@ -307,7 +308,7 @@ def clear_intent_only_maintenance(
         if isinstance(exc, MaintenanceFenceError):
             raise
         raise MaintenanceFenceError(
-            f"intent-only maintenance recovery failed: {type(exc).__name__}: {exc}"
+            f"intent-only maintenance recovery failed: {exception_text.reason(exc)}"
         ) from exc
     finally:
         operation_context.release_admission_lease()
@@ -411,7 +412,7 @@ def abort_provisional_maintenance(
             raise
         raise MaintenanceFenceError(
             "provisional-entry maintenance recovery failed: "
-            f"{type(exc).__name__}: {exc}"
+            f"{exception_text.reason(exc)}"
         ) from exc
     finally:
         operation_context.release_admission_lease()

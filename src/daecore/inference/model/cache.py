@@ -31,6 +31,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.inference.model._locking import retry_exclusive
 from daecore.paths import home, models_home
@@ -517,7 +518,7 @@ def _protection_state() -> tuple[set[Path], tuple[str, ...]]:
     except Exception as exc:  # noqa: BLE001 - ambiguity must block deletion
         return set(), (
             "runtime current/rollback state could not be read; model collection "
-            f"is blocked ({type(exc).__name__}: {exc})",
+            f"is blocked ({exception_text.reason(exc)})",
         )
     mandatory = set(runtime_paths)
     for runtime_path in runtime_paths:
@@ -913,7 +914,7 @@ def _reconcile_absent_leases(
                 skipped += 1
                 message = (
                     f"could not inspect stale runtime-absence evidence {absence}: "
-                    f"{type(exc).__name__}: {exc}"
+                    f"{exception_text.reason(exc)}"
                 )
                 blockers.append(message)
                 errors.append(message)
@@ -924,7 +925,7 @@ def _reconcile_absent_leases(
                 skipped += 1
                 message = (
                     f"could not clear stale runtime-absence evidence {absence}: "
-                    f"{type(exc).__name__}: {exc}"
+                    f"{exception_text.reason(exc)}"
                 )
                 blockers.append(message)
                 errors.append(message)
@@ -940,7 +941,7 @@ def _reconcile_absent_leases(
                 skipped += 1
                 message = (
                     f"could not record absent runtime {runtime_path}: "
-                    f"{type(exc).__name__}: {exc}"
+                    f"{exception_text.reason(exc)}"
                 )
                 blockers.append(message)
                 errors.append(message)
@@ -949,7 +950,7 @@ def _reconcile_absent_leases(
             skipped += 1
             message = (
                 f"runtime-absence evidence is invalid or unreadable: {absence} "
-                f"({type(exc).__name__}: {exc})"
+                f"({exception_text.reason(exc)})"
             )
             blockers.append(message)
             errors.append(message)
@@ -969,7 +970,7 @@ def _reconcile_absent_leases(
             )
         except Exception as exc:  # noqa: BLE001 - retain and continue
             skipped += 1
-            errors.append(f"{lease_path}: {type(exc).__name__}: {exc}")
+            errors.append(f"{lease_path}: {exception_text.reason(exc)}")
     return deleted, removed_bytes, skipped, tuple(blockers), tuple(errors)
 
 
@@ -1056,7 +1057,7 @@ def collect_model_cache(
                 )
             except Exception as exc:  # noqa: BLE001 - one residue failing is counted and reported
                 skipped += 1
-                errors.append(f"{residue}: {type(exc).__name__}: {exc}")
+                errors.append(f"{residue}: {exception_text.reason(exc)}")
         if not ownership_blockers and not absence_blockers:
             for path in bundle_dirs:
                 record = _bundle_record(path)
@@ -1083,7 +1084,7 @@ def collect_model_cache(
                     skipped += 1
                 except Exception as exc:  # noqa: BLE001 - retain and continue
                     skipped += 1
-                    errors.append(f"{path}: {type(exc).__name__}: {exc}")
+                    errors.append(f"{path}: {exception_text.reason(exc)}")
 
     try:
         staging_dirs = _staging_dirs()
@@ -1113,7 +1114,7 @@ def collect_model_cache(
             skipped += 1
         except Exception as exc:  # noqa: BLE001 - retain and continue
             skipped += 1
-            errors.append(f"{staging}: {type(exc).__name__}: {exc}")
+            errors.append(f"{staging}: {exception_text.reason(exc)}")
 
     # Complete bundle directories own their bytes independently through hard
     # links. Therefore an incomplete or future-format directory can constrain
@@ -1196,11 +1197,11 @@ def collect_model_cache(
                         continue
                     except Exception as exc:  # noqa: BLE001 - retain and continue
                         skipped += 1
-                        errors.append(f"{path}: {type(exc).__name__}: {exc}")
+                        errors.append(f"{path}: {exception_text.reason(exc)}")
         except Exception as exc:  # noqa: BLE001 - one busy stripe is skipped
             skipped += len(rows)
             errors.append(
-                f"blob lock stripe {stripe}: {type(exc).__name__}: {exc}"
+                f"blob lock stripe {stripe}: {exception_text.reason(exc)}"
             )
 
     return CacheCollectionReport(

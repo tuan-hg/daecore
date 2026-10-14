@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: messages say what went wrong, not the Python error type
+  (2026-10-14).** Errors, reasons and notes that Daecore shows or records
+  for people now give only the problem, without a class name such as
+  `PermissionError:` in front. Where a message must not carry an error's
+  details, such as a model check, a store check or a transfer, it names a
+  plain cause like "permission denied" or "timed out". Daemon logs, and
+  fields that record the error type for tools, keep the type.
+
 - **Fixed: permission refusals say what to change (2026-10-14).** When
   another account can change or owns a folder Daecore keeps private,
   Daecore says so in plain words, shows the folder on its own line, and

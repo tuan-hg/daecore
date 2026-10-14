@@ -71,6 +71,19 @@ _NOTES_SUPPRESSED = contextvars.ContextVar('daecore_notes_suppressed', default=F
 _NOTE_WRITER = threading.Lock()
 
 
+def exception_reason(exc: BaseException) -> str:
+    """An exception's own words for a note or problem, never its class name:
+    the system's text for an OS error, else the message."""
+    return (getattr(exc, 'strerror', None) or ' '.join(str(exc).split())
+            or 'no further detail was reported')
+
+
+def exception_diagnostic(exc: BaseException) -> str:
+    """Class name and message, for logs only; notes people read use
+    :func:`exception_reason`."""
+    return f'{type(exc).__name__}: {exc}'
+
+
 @contextlib.contextmanager
 def suppress_notes():
     """Keep read-only work from appending diagnostics to redirected stderr."""
@@ -1828,7 +1841,7 @@ def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
         if not evidence[2].strip():
             return "distribution RECORD is empty"
     except (OSError, ValueError, RuntimeError) as exc:
-        return f"target cannot be inspected ({type(exc).__name__})"
+        return f"target cannot be inspected ({exception_reason(exc)})"
     return None
 
 
@@ -1930,7 +1943,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
         problems.append("runtime/current: missing")
     except OSError as exc:
         managed = True
-        problems.append(f"runtime/current: unreadable ({type(exc).__name__})")
+        problems.append(f"runtime/current: unreadable ({exception_reason(exc)})")
     else:
         managed = True
         if not skip_current:
@@ -1962,13 +1975,13 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
             problems.append("update-state.json: missing")
         except OSError as exc:
             managed = True
-            problems.append(f"update-state.json: unreadable ({type(exc).__name__})")
+            problems.append(f"update-state.json: unreadable ({exception_reason(exc)})")
         else:
             managed = True
             problems.append("update-state.json: broken link")
     except (OSError, ValueError) as exc:
         managed = True
-        problems.append(f"update-state.json: unreadable or malformed ({type(exc).__name__})")
+        problems.append(f"update-state.json: unreadable or malformed ({exception_reason(exc)})")
     if update_target is not None:
         problem = runtime_target_problem(update_target, root)
         if problem is None:
@@ -1989,7 +2002,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
             managed = True
     except OSError as exc:
         managed = True
-        problems.append(f"runtime/daecore-*: directory unreadable ({type(exc).__name__})")
+        problems.append(f"runtime/daecore-*: directory unreadable ({exception_reason(exc)})")
         return RuntimeSelection(None, managed, tuple(problems), _managed_evidence_mtime(home))
     if not managed:
         return RuntimeSelection(None, False)
@@ -1998,7 +2011,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
         try:
             candidates.append((-path.lstat().st_mtime_ns, path.name, path))
         except OSError as exc:
-            problems.append(f"runtime/{path.name}: unreadable ({type(exc).__name__})")
+            problems.append(f"runtime/{path.name}: unreadable ({exception_reason(exc)})")
     for _mtime, _name, target in sorted(candidates):
         problem = runtime_target_problem(target, root)
         if problem is None:
@@ -2374,7 +2387,7 @@ def _native_maintenance_intent_refusal() -> dict | None:
         return None
     except (UnsafeControlPathError, OSError, ValueError) as exc:
         return _native_maintenance_failure(
-            f'maintenance intent unavailable: {type(exc).__name__}: {exc}',
+            f'maintenance intent unavailable: {exception_reason(exc)}',
         )
     reason = validate_maintenance_intent(payload)
     if reason is not None:
@@ -2398,7 +2411,7 @@ def _native_maintenance_manifest_refusal() -> dict | None:
         return None
     except (UnsafeControlPathError, OSError, ValueError) as exc:
         return _native_maintenance_failure(
-            f'maintenance manifest unavailable: {type(exc).__name__}: {exc}',
+            f'maintenance manifest unavailable: {exception_reason(exc)}',
         )
     operation = payload.get('operation') if isinstance(payload, dict) else None
     refusal = _native_maintenance_failure(
@@ -2430,7 +2443,7 @@ def _native_uninstall_spawn_refusal() -> dict | None:
         return None
     except (UnsafeControlPathError, OSError, ValueError) as exc:
         return _native_uninstall_failure(
-            f'cannot verify uninstall journal: {type(exc).__name__}: {exc}',
+            f'cannot verify uninstall journal: {exception_reason(exc)}',
         )
     reason = validate_uninstall_journal(payload)
     if reason is not None:
@@ -2466,7 +2479,7 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
         path = _lifecycle_lock_path()
     except UnsafeControlPathError as exc:
         return maintenance_refusal(
-            reason=f'cannot verify lifecycle control lease: {type(exc).__name__}: {exc}',
+            reason=f'cannot verify lifecycle control lease: {exception_reason(exc)}',
         )
     if not path.exists():
         return None
@@ -2509,7 +2522,7 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
         return None
     except OSError as exc:
         return maintenance_refusal(
-            reason=f'cannot verify lifecycle control lease: {type(exc).__name__}: {exc}',
+            reason=f'cannot verify lifecycle control lease: {exception_reason(exc)}',
         )
     finally:
         if fd is not None:
@@ -3804,7 +3817,7 @@ def _run_daemon_spawn_broker(request_path: Path) -> int:
         if log_handle is not None:
             try:
                 log_handle.write(
-                    f"daecore spawn broker failed: {type(exc).__name__}: {exc}\n".encode(
+                    f"daecore spawn broker failed: {exception_diagnostic(exc)}\n".encode(
                         "utf-8", "replace",
                     )
                 )

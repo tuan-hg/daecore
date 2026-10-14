@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.paths import home
 
@@ -127,7 +128,7 @@ def _read_pause_map(*, strict: bool = False) -> dict[str, CorpusWatcherPause]:
     except OSError as exc:
         if strict:
             raise
-        pause = _unreadable_pause(f'{type(exc).__name__}: {exc}')
+        pause = _unreadable_pause(exception_text.reason(exc))
         return {pause.scope: pause}
     try:
         out = _parse_pause_map(raw)
@@ -142,7 +143,7 @@ def _read_pause_map(*, strict: bool = False) -> dict[str, CorpusWatcherPause]:
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         if strict:
             raise OSError(f'watcher state is unreadable: {exc}') from exc
-        pause = _unreadable_pause(f'{type(exc).__name__}: {exc}')
+        pause = _unreadable_pause(exception_text.reason(exc))
         return {pause.scope: pause}
 
 

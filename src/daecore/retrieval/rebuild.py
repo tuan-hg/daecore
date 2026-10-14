@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import envconf
+from daecore import envconf, exception_text
 
 
 @dataclass(frozen=True)
@@ -79,7 +79,7 @@ def inspect_rebuild(config) -> RebuildPreflightState:
             finally:
                 conn.close()
     except Exception as exc:  # noqa: BLE001 - preflight evidence is advisory
-        errors.append(f"served index: {type(exc).__name__}")
+        errors.append(f"served index: {exception_text.error_kind(exc)}")
 
     try:
         candidate = gens.next_generation_candidate(base)
@@ -110,7 +110,7 @@ def inspect_rebuild(config) -> RebuildPreflightState:
             finally:
                 conn.close()
     except Exception as exc:  # noqa: BLE001 - build performs authoritative validation
-        errors.append(f"candidate: {type(exc).__name__}")
+        errors.append(f"candidate: {exception_text.error_kind(exc)}")
 
     if errors:
         values["inspection_error"] = "; ".join(errors)
