@@ -36,7 +36,7 @@ def test_writable_parent_discovered_during_preparation_cannot_receive_a_journal(
     lease = (acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation=operation).lease
              if kind != 'uninstall' else None)
     journal.parent.mkdir(parents=True, exist_ok=True)
-    mkdir = os.mkdir
+    mkdir, lexists = os.mkdir, os.path.lexists
     changed = False
     if os.name == 'nt':
         import ntsecuritycon
@@ -66,10 +66,18 @@ def test_writable_parent_discovered_during_preparation_cannot_receive_a_journal(
                 journal.parent.chmod(0o777)
         return mkdir(path, *args, **kwargs)
 
+    def missing_until_broadened(path):
+        # Windows skips mkdir for a directory that already exists; until the
+        # parent is broadened, report it missing so the race precedes the check.
+        if not changed and Path(path) == journal.parent:
+            return False
+        return lexists(path)
+
     with lease if lease is not None else nullcontext():
         intent = begin_maintenance_intent(lease=lease) if kind == 'manifest' else None
         try:
             monkeypatch.setattr(os, 'mkdir', broaden)
+            monkeypatch.setattr(os.path, 'lexists', missing_until_broadened)
             with pytest.raises((OSError, MaintenanceIntentError, MaintenanceManifestError, UninstallTransactionError)):
                 if kind == 'maintenance':
                     begin_maintenance_intent(lease=lease)
