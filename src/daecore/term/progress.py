@@ -514,7 +514,7 @@ class Progress:
         """Static (plain-TTY) frame of the shared bar row, without animation."""
         return _bar_row(
             self.label, self._done, self.total,
-            width=self._width.read() - 1, cells=self._requested_width,
+            width=self._width.read(), cells=self._requested_width,
             eta=eta, note=self._note, elapsed=_fmt_secs(time.monotonic() - self._start),
             stream=self.stream,
         )
@@ -651,7 +651,7 @@ class Progress:
             self._last_frame_key = frame_key
             line = self._render_line(pct, eta)
             visible = _visible_len(line)
-            pad = ' ' * max(0, min(self._last_line_len, columns - 1) - visible)
+            pad = ' ' * max(0, min(self._last_line_len, columns) - visible)
             self._last_line_len = visible
             self.stream.write(f'\r{line}{pad}')
             self.stream.flush()
@@ -694,7 +694,7 @@ class Progress:
                 )
             return
         if self._tty and not self._color_tty and self._last_line_len:
-            clear_width = min(self._last_line_len, self._width.read() - 1)
+            clear_width = min(self._last_line_len, self._width.read())
             self.stream.write('\r' + (' ' * clear_width) + '\r')
             self.stream.flush()
         # One settled row, identical on a terminal and in captured output.

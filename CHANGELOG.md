@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: live progress rows stay in place and line up (2026-10-14).**
+  Live rows used to fill the terminal to one column short of its edge. On a
+  wide terminal their timer sat far to the right of finished rows, and on
+  some terminals each redraw wrapped and left a copy of the row behind. Live
+  and finished rows now end at the same column, and on a narrow terminal live
+  rows leave at least two columns free. Closing lines move one column left
+  to match.
+
 - **Changed: status shows agents, saved memory and the last update
   (2026-10-14).** Status adds the agent sessions connected now, the latest
   tool call and the last day's calls, saved memory split into long- and

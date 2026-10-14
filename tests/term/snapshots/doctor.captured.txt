@@ -9,4 +9,4 @@ Daecore Doctor
   ✓ Host integrations
   ✓ Recovery
 
-✓ 13 passed                                                                 <t>
+✓ 13 passed                                                                <t>

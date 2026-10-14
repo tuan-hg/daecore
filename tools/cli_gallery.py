@@ -1,8 +1,10 @@
 """Render the CLI's real presentation code from fixtures, without installation I/O.
 
 Run from a source checkout with PYTHONPATH=src. Captures remain plain; use a
-terminal for color, live rails and the wordmark. This previews appearance, not
-installation health. No command handler, model or diagnostic campaign runs.
+terminal for color, live rails and the wordmark. ``live`` holds live rows for a
+few seconds so their width and in-place repaint can be checked in a real
+terminal. This previews appearance, not installation health. No command
+handler, model or diagnostic campaign runs.
 """
 from __future__ import annotations
 
@@ -222,19 +224,43 @@ def setup():
         render_completion(plan, result)
 
 
+def live():
+    """Live rows held long enough to watch: a rail's loader through several states, a bar, a standalone task."""
+    import time
+
+    with term.lifecycle('Update Daecore', stream=sys.stdout) as flow:
+        flow.stage('preflight', 'Preparing the update', settled='Update prepared')
+        time.sleep(1.5)
+        flow.stage('apply', 'Installing Daecore 0.2.0')
+        for label in ('Saving the previous index for recovery',
+                      'Verifying hardware and preparing acceleration support',
+                      'Preparing classifier — Checking files and running a model test'):
+            term.step('info', label, stream=sys.stdout)
+            time.sleep(2.5)
+        with term.Progress('Rebuilding the search index', 400, stream=sys.stdout) as bar:
+            for done in range(0, 401, 20):
+                bar.update(done)
+                time.sleep(0.15)
+        flow.finish('complete', title='Updated')
+    with term.task('Loading classifier', stream=sys.stdout):
+        time.sleep(2)
+
+
 SCREENS = {'front': render_front_door,
            'help': lambda: build_parser().print_help(), 'search': search,
            'sources': sources, 'status': status, 'doctor': doctor,
            'preview': preview, 'errors': errors, 'prompts': prompts,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
            'refused': refused, 'progress': progress, 'setup': setup, 'brand': term.brand_banner}
+# Timed demonstrations: never part of 'all' or the snapshot set.
+DEMOS = {'live': live}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('screen', nargs='?', choices=['all', *SCREENS], default='all')
+    parser.add_argument('screen', nargs='?', choices=['all', *SCREENS, *DEMOS], default='all')
     args = parser.parse_args()
-    selected = SCREENS if args.screen == 'all' else {args.screen: SCREENS[args.screen]}
+    selected = SCREENS if args.screen == 'all' else {args.screen: {**SCREENS, **DEMOS}[args.screen]}
     for name, render in selected.items():
         term.header(f'Preview: {name}')
         # One destination keeps errors and previews in order in captured galleries.

@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from daecore.term.capabilities import _resolve, glyph, style, term_width
+from daecore.term.capabilities import DESIGN_WIDTH, _resolve, glyph, style, term_width
 from daecore.term.live_region import (
     _active_lifecycle_rail,
     _resume_lifecycle_rail,
@@ -37,10 +37,6 @@ _STATUS = {
 }
 
 
-# The flat-minimal register aligns elapsed/context to a row edge: the real
-# terminal width, capped so ultra-wide terminals don't strand the right column
-# far from its line, floored so a garbage width never collapses the gap.
-_DESIGN_WIDTH = 80
 _COMMAND_T0: ContextVar[float | None] = ContextVar('daecore_command_t0', default=None)
 
 
@@ -55,10 +51,14 @@ def command_timing():
 
 
 def _row_width(stream) -> int:
-    # ``term_width`` already applies the 24-column safety floor.  Do not
-    # silently widen a genuinely narrow terminal: right-aligned metadata must
-    # stay inside the operator's viewport.
-    return min(term_width(stream), _DESIGN_WIDTH)
+    """The one row edge that elapsed time and context align to.
+
+    It is capped so a wide terminal does not strand the right column far from
+    its line, and the terminal's final cell stays unused because filling it
+    can trigger Windows' implicit auto-wrap. ``term_width`` already floors a
+    garbage width at 24 columns; a genuinely narrow terminal is never widened.
+    """
+    return min(term_width(stream), DESIGN_WIDTH) - 1
 
 
 def _cell_width(char: str) -> int:
@@ -137,13 +137,6 @@ def _row_prefix(stream) -> str:
     if _active_lifecycle_rail(stream) is None:
         return '  '
     return style(glyph('│', stream), 'dim', stream=stream) + '  '
-
-
-def _rail_row_width(stream) -> int:
-    """Row width inside a lifecycle rail: the terminal's final cell stays
-    unused, because filling it can trigger Windows' implicit auto-wrap."""
-    width = _row_width(stream)
-    return width - 1 if _active_lifecycle_rail(stream) is not None else width
 
 
 def _emit_text(stream, text: str) -> None:
@@ -355,7 +348,7 @@ def step(
         mark_ch, codes = _STATUS.get(status, ('·', ()))
         head = f'{prefix}{style(glyph(mark_ch, s), *codes, stream=s)} {label}'
         indent = prefix + '  '
-    width = _rail_row_width(s)
+    width = _row_width(s)
     try:
         tty = bool(s.isatty())
     except Exception:  # noqa: BLE001 - unknown streams keep complete rows

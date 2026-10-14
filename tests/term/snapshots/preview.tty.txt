@@ -6,4 +6,4 @@ Remove workspace
        original files  untouched on disk
       removal pending  no
 
-✓ Preview only; nothing changed                                             <t>
+✓ Preview only; nothing changed                                            <t>

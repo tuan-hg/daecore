@@ -37,20 +37,19 @@ def console_for(stream, *, width: int | None = None, height: int | None = None, 
 
 
 def progress_for(stream, *columns, **options):
-    """Resize live rows with at most four width probes per second.
-
-    The final column stays unused to avoid Windows terminal auto-wrap.
-    Capability detection stays here; static and piped rendering are unchanged.
+    """Resize live rows to the live-row width, with at most four width probes
+    per second. Capability detection stays here; static and piped rendering
+    are unchanged.
     """
     from rich.progress import Progress
 
     width = LiveWidth(stream)
     # Rich probes the OS if either dimension is absent, even for .width reads.
-    console = console_for(stream, width=width.read() - 1, height=1)
+    console = console_for(stream, width=width.read(), height=1)
 
     class ResponsiveProgress(Progress):
         def get_renderable(self):
-            console.width = max(1, width.read() - 1)
+            console.width = width.read()
             return super().get_renderable()
 
     return ResponsiveProgress(

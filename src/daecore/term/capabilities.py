@@ -13,19 +13,30 @@ import time
 
 _TRUTHY = {'1', 'true', 'yes', 'on'}
 
+# Rows never grow past this width, however wide the terminal is.
+DESIGN_WIDTH = 80
+
+
+def live_width(stream=None) -> int:
+    """Cells a repainted row may fill: the finished rows' width, and two cells
+    short of a narrower terminal's edge. A row that reaches the final column
+    wraps when any character renders wider than counted, and every repaint
+    then lands on a new line."""
+    return min(term_width(stream) - 2, DESIGN_WIDTH - 1)
+
 
 class LiveWidth:
-    """Share the bounded width policy across Rich and plain live rows."""
+    """Share the live-row width policy across Rich and plain live rows."""
 
     def __init__(self, stream) -> None:
         self._stream = stream
-        self._width = term_width(stream)
+        self._width = live_width(stream)
         self._next_probe = time.monotonic() + 0.25
 
     def read(self) -> int:
         now = time.monotonic()
         if now >= self._next_probe:
-            self._width = term_width(self._stream)
+            self._width = live_width(self._stream)
             self._next_probe = now + 0.25
         return self._width
 

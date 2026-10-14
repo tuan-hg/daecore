@@ -7,4 +7,4 @@
     docs/release.md · Verification
     A passing check proves only the behavior it exercises.
 
-✓ 2 results                                                                 <t>
+✓ 2 results                                                                <t>

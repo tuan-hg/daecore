@@ -14,8 +14,8 @@ from contextvars import ContextVar
 from daecore.term.capabilities import (
     _resolve,
     glyph,
+    live_width,
     style,
-    term_width,
     use_color,
     use_unicode,
 )
@@ -267,7 +267,7 @@ class LifecycleRail:
 
     def _active_line(self) -> str:
         body = self._display_text()
-        width = max(12, term_width(self._s))
+        width = max(12, live_width(self._s))
         return _truncate(body, width)
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
@@ -423,8 +423,7 @@ class LifecycleRail:
             close = style(glyph('└', self._s), *codes, stream=self._s)
             body = f'{close}  ' + style(f'{glyph(mark_ch, self._s)} {verdict_text}'.strip(), *codes, stream=self._s)
             elapsed_text = style(elapsed, 'dim', stream=self._s)
-            # Leave the terminal's final cell unused (Windows auto-wrap).
-            width = _row_width(self._s) - 1
+            width = _row_width(self._s)
             if detail:
                 inline = body + ' ' + style(f'{glyph("—", self._s)} {detail}', 'dim', stream=self._s)
                 # Captured output keeps the verdict one complete line, as on a

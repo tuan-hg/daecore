@@ -106,7 +106,10 @@ def test_plain_tty_resize_keeps_each_new_frame_on_one_row(monkeypatch, encoding,
             assert max(map(cell_len, frame.split('\r'))) < width
             assert '42%' in frame
             if width == 120:
-                assert label in frame
+                # A wide terminal keeps the 80-column design width; a long
+                # label shortens before any other part of the row drops.
+                assert max(map(cell_len, frame.split('\r'))) <= 79
+                assert label[:16] in frame
         assert '42%' in '\n'.join(terminal_screen(stream.getvalue()))
 
 

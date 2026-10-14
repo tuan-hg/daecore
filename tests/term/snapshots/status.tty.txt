@@ -23,4 +23,4 @@ Memory
   imported  266 · Claude Code 200 · Codex 66
   · Workspace file updates — 2 queued · 1 in flight
 
-✓ 0 workspaces · 1,248 usable memories                                      <t>
+✓ 0 workspaces · 1,248 usable memories                                     <t>
