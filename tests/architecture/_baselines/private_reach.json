@@ -86,9 +86,6 @@
   "_resolve_dispatch_residency",
   "_validate_sync_args"
  ],
- "daecore.cli.entry": [
-  "_write_crash_log"
- ],
  "daecore.cli.handlers": [
   "_build_command_handlers"
  ],

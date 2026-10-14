@@ -564,6 +564,17 @@ def test_a_refused_folder_stops_the_update_with_its_path_and_fix(installation, m
     assert json.loads((installation.directory / 'result.json').read_text())['status'] == 'failed-restored'
 
 
+def test_a_worker_failure_keeps_its_traceback_in_the_crash_log(installation, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise RuntimeError('convergence broke')
+
+    monkeypatch.setattr(transaction, '_converge', fail)
+    transaction._execute(installation.payload, installation.directory)
+    log = (installation.home / 'cli-crash.log').read_text(encoding='utf-8')
+    assert 'RuntimeError: convergence broke | command: update' in log
+    assert 'Traceback' in log
+
+
 def test_update_keeps_current_configuration_and_a_lagging_recovery_copy(installation):
     item = installation
     active = item.home / 'daecore.toml'

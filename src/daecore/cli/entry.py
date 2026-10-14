@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 
-from daecore import envconf, exception_text
+from daecore import envconf
 
 
 def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
@@ -222,50 +222,12 @@ def main():
         raise
     except Exception as exc:  # noqa: BLE001 — the boundary this exists to be
         if not _render_designed_failure(exc, term, debug=debug):
-            term.crash_frame(exc, log_pointer=_write_crash_log(exc), stream=sys.stderr)
+            from daecore.observability.crash_log import write_crash_log
+
+            term.crash_frame(exc, log_pointer=write_crash_log(exc, sys.argv[1:]), stream=sys.stderr)
             if debug:
                 import traceback
                 traceback.print_exc()
         rc = exit_codes.FAILED
     sys.exit(rc)
 
-
-def _write_crash_log(exc: BaseException) -> str | None:
-    """Persist the full traceback so the crash frame's log pointer is real.
-
-    Best-effort: a failure to write must never mask the original error.
-    """
-    try:
-        import io
-        import re
-        import traceback
-
-        from daecore.observability.rotate import append_with_rotation
-        from daecore.paths import home
-
-        # Appending creates a missing home through its control path, private from the start.
-        path = home() / 'cli-crash.log'
-        argv = list(sys.argv[1:])
-        raw_command = argv[0] if argv else ''
-        command = (
-            raw_command
-            if re.fullmatch(r'[A-Za-z0-9_-]{1,64}', raw_command)
-            else '<redacted>'
-        )
-        flags = [
-            token.partition('=')[0]
-            for token in argv
-            if token.startswith('-')
-        ]
-        payload = io.StringIO()
-        payload.write(
-            f'\n--- {exception_text.diagnostic_text(exc)} | '
-            f'command: {command} | argc: {len(argv)} | flags: {flags} ---\n'
-        )
-        traceback.print_exception(exc, file=payload)
-        # One serialized write keeps concurrent traceback blocks intact; the
-        # shared bounded-log policy prevents crash diagnostics growing forever.
-        append_with_rotation(path, payload.getvalue())
-        return str(path)
-    except Exception:  # noqa: BLE001 - logging failure must preserve the original command error
-        return None

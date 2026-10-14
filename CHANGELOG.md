@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a failed update keeps its traceback (2026-10-14).** When the
+  update stops on an error, its full traceback is now added to
+  `~/.daecore/cli-crash.log`, as a command crash already was, while the
+  screen still shows the one-line cause.
+
 - **Changed: disabling a workspace writes nothing inside it (2026-10-14).**
   `daecore disable <workspace>` used to leave a `.daecore/disabled` file in
   the workspace folder. Each disabled workspace now has a marker under

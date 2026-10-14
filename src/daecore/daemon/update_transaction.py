@@ -275,9 +275,11 @@ def _progress_stage(label: str) -> None:
 
 
 def _show_failure(exc: BaseException) -> None:
-    """Tell a failure once, on the stage it stopped, instead of a traceback.
-    ``DAECORE_DEBUG=1`` adds the traceback, as it does for any command."""
+    """Tell a failure once, on the stage it stopped, instead of a traceback,
+    and keep an unexpected failure's traceback in the crash log.
+    ``DAECORE_DEBUG=1`` adds it to the screen, as it does for any command."""
     from daecore import envconf, term
+    from daecore.observability.crash_log import write_crash_log
     from daecore.private_files import ControlCustodyError, custody_refusal
 
     if isinstance(exc, ControlCustodyError):
@@ -288,6 +290,9 @@ def _show_failure(exc: BaseException) -> None:
     elif not isinstance(exc, _ShownFailure):
         with contextlib.suppress(OSError, ValueError):
             term.step("fail", _STAGE[0], detail=term.reason(exc), stream=sys.stdout)
+        # A failure re-told from an interrupted run has no traceback to keep.
+        if exc.__traceback__ is not None:
+            write_crash_log(exc, ["update"])
     if envconf.get("DAECORE_DEBUG") and exc.__traceback__ is not None:
         import traceback
 

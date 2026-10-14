@@ -482,10 +482,12 @@ def test_crash_log_redacts_positional_arguments_and_uses_serialized_rotation(
         ['daecore', 'remember', 'private durable content', '--debug'],
     )
 
+    from daecore.observability.crash_log import write_crash_log
+
     try:
         raise RuntimeError('boom')
     except RuntimeError as exc:
-        pointer = cli_entry._write_crash_log(exc)
+        pointer = write_crash_log(exc, sys.argv[1:])
 
     assert pointer == str(crash_home / 'cli-crash.log')
     assert captured['path'] == crash_home / 'cli-crash.log'
