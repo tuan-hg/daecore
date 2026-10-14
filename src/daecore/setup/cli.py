@@ -137,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
             'Use --guide for any compatible MCP host.'
         ),
         examples=('daecore setup', 'daecore setup --host detected --yes', 'daecore setup --check'),
-        epilog='Complete setup exits 0; partial setup exits 4; failed verification exits 1; invalid usage exits 2.',
+        epilog='Exit codes: 0 complete; 1 failed verification; 2 invalid usage; 4 partly complete',
     )
     selector = p.add_mutually_exclusive_group()
     selector.add_argument(
@@ -145,44 +145,43 @@ def build_parser() -> argparse.ArgumentParser:
         action='append',
         choices=[*HOST_KEYS, 'detected'],
         help=(
-            'Configure one or more exact host names. Repeatable. Use `detected` '
-            'to explicitly select the same detection-backed defaults offered '
-            'by the interactive picker.'
+            'Configure one or more exact host names; repeatable. Use `detected` '
+            'for the same detected defaults the interactive picker offers'
         ),
     )
     selector.add_argument(
-        '--plan', type=Path, help='Path to a YAML plan file (`-` for stdin).',
+        '--plan', type=Path, help='Path to a YAML plan file (`-` for stdin)',
     )
     selector.add_argument('--accelerator', choices=('auto', 'cpu', 'cuda', 'vulkan'), help=argparse.SUPPRESS)
-    selector.add_argument('--guide', action='store_true', help='Print the agent skill and its connection, maintenance and diagnosis references.')
+    selector.add_argument('--guide', action='store_true', help='Print the agent skill and its connection, maintenance and diagnosis references')
     from daecore.setup import STEP_NAMES
 
     p.add_argument('--skip', action='append', choices=STEP_NAMES, default=[],
-                   help='Skip a setup stage and leave readiness incomplete. Repeatable.')
+                   help='Skip a setup stage and leave readiness incomplete; repeatable')
     p.add_argument('--confirm-detected', action='store_true',
-                   help='Explicitly select every newly detected agent-memory source for import.')
+                   help='Import every newly detected agent-memory source')
     p.add_argument('--force-virtualized-fs', action='store_true',
-                   help='Acknowledge only the cloud-folder name advisory; unsafe filesystems remain blocked.')
+                   help='Accept the cloud-folder advisory; unsafe filesystems stay blocked')
     focused = p.add_mutually_exclusive_group()
-    focused.add_argument('--emit-plan', action='store_true', help='Print a sample plan YAML to stdout.')
+    focused.add_argument('--emit-plan', action='store_true', help='Print a sample plan YAML')
     p.add_argument(
         '--yes',
         action='store_true',
         help='Approve the resolved changes without prompting; does not select hosts',
     )
-    p.add_argument('--force', action='store_true', help='Replace displayed Daecore-owned content, including customized sections.')
+    p.add_argument('--force', action='store_true', help='Replace Daecore-owned content shown in the plan, including customized sections')
     focused.add_argument(
         '--refresh-templates',
         action='store_true',
-        help='Refresh stale Daecore-managed host templates/config blocks.',
+        help='Refresh stale Daecore-managed host templates and config blocks',
     )
-    focused.add_argument('--check', action='store_true', help='Exit 0 if current, 1 if stale.')
+    focused.add_argument('--check', action='store_true', help='Exit 0 if current, 1 if stale')
     p.add_argument(
         '--allow-editable-runtime',
         action='store_true',
         help=(
-            'Allow MCP host configs to use an editable/source-checkout Daecore runtime. '
-            'Use only for Daecore development; normal installs should use a wheel/pipx runtime.'
+            'Allow MCP host configs to use an editable source-checkout runtime; '
+            'for Daecore development only'
         ),
     )
     return p
@@ -240,7 +239,7 @@ def run(args) -> int:
     try:
         if options.check:
             return _run(options)
-        with term.lifecycle('daecore setup', stream=sys.stdout) as flow:
+        with term.lifecycle('Set up Daecore', stream=sys.stdout) as flow:
             rc = _run(options, flow=flow)
             if not flow.finished:
                 flow.finish(
@@ -249,7 +248,7 @@ def run(args) -> int:
                 )
             return rc
     except ValueError as exc:
-        term.step('fail', 'setup refused', detail=str(exc), stream=sys.stderr)
+        term.step('fail', 'Setup refused', detail=str(exc), stream=sys.stderr)
         term.fix_hint('daecore setup --help', stream=sys.stderr)
         return 2
 
@@ -310,7 +309,7 @@ def resolve_setup_plan(
     else:
         term.step(
             'fail',
-            'setup selection required',
+            'Setup selection required',
             detail=(
                 'non-interactive runs must pass --host, --plan, --check, '
                 '--refresh-templates, or --emit-plan'
@@ -328,7 +327,7 @@ def resolve_setup_plan(
             codex_approval_mode=setup_config.codex_approval_mode,
         )
     except (OSError, ValueError, RuntimeError) as exc:
-        term.step('fail', 'host launcher is unavailable', detail=str(exc), stream=sys.stderr)
+        term.step('fail', 'Host launcher is unavailable', detail=str(exc), stream=sys.stderr)
         return 1
 
     # Template render: per enabled host this renders the asset, normalises +
@@ -382,7 +381,7 @@ def resolve_setup_plan(
         flow.stage(
             'preflight',
             'Validating host and runtime',
-            detail=f'{sum(1 for active in enabled.values() if active)} host(s)',
+            detail=term.count(sum(1 for active in enabled.values() if active), 'host'),
         )
 
     planning_errors = [plan for plan in plans if plan.planning_error]
@@ -401,7 +400,7 @@ def resolve_setup_plan(
             )
         else:
             term.summary(
-                'setup preflight failed — nothing was changed',
+                'Setup preflight failed — nothing was changed',
                 ok=False,
                 stream=sys.stderr,
             )
@@ -454,7 +453,7 @@ def resolve_setup_plan(
         flow.stage(
             'resolved',
             'Resolved setup plan',
-            detail=f'{write_count} host write(s); relay='
+            detail=f'{term.count(write_count, "host write")}; relay='
                    f'{"publish" if relay_plan.needs_write else "current"}',
         )
     _print_plan_summary(plans, connected=connected or flow is not None)
@@ -464,7 +463,7 @@ def resolve_setup_plan(
         hosts = ', '.join(sorted({hp.host for hp, _ in relay_dependent_items}))
         term.step(
             'fail',
-            'relay preflight',
+            'Relay preflight',
             detail=f'{relay_plan.error}; relay-referencing writes blocked for: {hosts}',
             stream=sys.stdout,
         )
@@ -475,7 +474,7 @@ def resolve_setup_plan(
             )
         else:
             term.summary(
-                'setup preflight failed — nothing was changed',
+                'Setup preflight failed — nothing was changed',
                 ok=False,
                 stream=sys.stdout,
             )
@@ -541,7 +540,7 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
         if not decision.approved:
             if decision.detail:
                 term.step(
-                    'fail', 'setup approval refused', detail=decision.detail,
+                    'fail', 'Setup approval refused', detail=decision.detail,
                     stream=sys.stderr,
                 )
             term.aborted('setup plan was not applied', stream=sys.stderr)
@@ -628,7 +627,7 @@ def apply_setup_plan(
     if blocked:
         term.step(
             'fail',
-            'setup blocked by uninstall state',
+            'Setup blocked by uninstall state',
             detail=(
                 'run `daecore setup` to rebuild the uninstalled system'
                 if recovery.status is RecoveryStatus.UNINSTALLED
@@ -643,13 +642,13 @@ def apply_setup_plan(
         attempt = acquire_host_config_lease(operation='setup')
     except OSError as exc:
         term.step(
-            'fail', 'host configuration writer unavailable',
-            detail=f'{type(exc).__name__}: {exc}', stream=sys.stderr,
+            'fail', 'Host configuration writer unavailable',
+            detail=term.reason(exc), stream=sys.stderr,
         )
         return 1
     if attempt.lease is None:
         term.step(
-            'fail', 'host configuration writer busy',
+            'fail', 'Host configuration writer busy',
             detail=attempt.decision.reason, stream=sys.stderr,
         )
         return 1
@@ -677,7 +676,7 @@ def _apply_setup_plan_locked(
     if stale:
         term.step(
             'fail',
-            'setup plan is stale',
+            'Setup plan is stale',
             detail=f'{stale}; nothing was changed',
             stream=sys.stderr,
         )
@@ -699,7 +698,7 @@ def _apply_setup_plan_locked(
     except (OSError, SetupError) as exc:
         term.step(
             'fail',
-            'setup target record',
+            'Setup target record',
             detail=f'{exc}; nothing was changed',
             stream=sys.stderr,
         )
@@ -736,18 +735,18 @@ def _apply_setup_plan_locked(
                 relay_detail = str(exc)
         term.step(
             'fail' if relay_failed else 'ok',
-            'stable relay',
+            'Stable relay',
             detail=relay_detail,
             stream=sys.stdout,
         )
     elif relay_plan.error:
-        term.step('warn', 'stable relay', detail=relay_plan.error, stream=sys.stdout)
+        term.step('warn', 'Stable relay', detail=relay_plan.error, stream=sys.stdout)
 
     relay_blocked_items = relay_dependent_items if relay_failed else []
     if relay_blocked_items:
         hosts = ', '.join(sorted({hp.host for hp, _ in relay_blocked_items}))
         term.step(
-            'fail', 'relay path',
+            'fail', 'Relay path',
             detail='could not provision the stable MCP relay copy -- refusing '
                    f'to write relay-referencing config for: {hosts}',
             stream=sys.stdout,
@@ -825,7 +824,7 @@ def _apply_setup_plan_locked(
     except (OSError, SetupError) as exc:
         term.step(
             'fail',
-            'setup target record',
+            'Setup target record',
             detail=f'{exc}; the earlier record still names every target',
             stream=sys.stderr,
         )
@@ -847,8 +846,8 @@ def _apply_setup_plan_locked(
         except (OSError, ValueError, RuntimeError) as exc:
             term.step(
                 'fail',
-                'assurance intent registry',
-                detail=f'{type(exc).__name__}: {exc}',
+                'Assurance intent registry',
+                detail=term.reason(exc),
                 stream=sys.stderr,
             )
             rc = 1
@@ -858,7 +857,7 @@ def _apply_setup_plan_locked(
         if not write_setup_config_stamp(plan.setup_hash):
             term.step(
                 'warn',
-                'setup application receipt was not saved',
+                'Setup application receipt was not saved',
                 detail='host changes succeeded; rerun setup after restoring ~/.daecore writes',
                 stream=sys.stderr,
             )
@@ -901,7 +900,7 @@ def _run(opts: CliOptions, *, flow=None) -> int:
     }:
         term.step(
             'fail',
-            'setup cannot supersede uninstall state',
+            'Setup cannot supersede uninstall state',
             detail=(
                 'run `daecore setup` to rebuild the uninstalled system'
                 if recovery.status is RecoveryStatus.UNINSTALLED
@@ -918,7 +917,7 @@ def _run(opts: CliOptions, *, flow=None) -> int:
     ):
         term.step(
             'ok',
-            'prior uninstall recovery applied',
+            'Prior uninstall recovery applied',
             detail=recovery.reason,
             persistent=True,
             stream=sys.stdout,
@@ -934,7 +933,7 @@ def _run(opts: CliOptions, *, flow=None) -> int:
         # be reported as current.
         rc = apply_setup_plan(resolved, flow=flow)
         if flow is None and rc == 0:
-            term.summary('Setup is current — nothing to do.', stream=sys.stdout)
+            term.summary('Setup is current — nothing to do', stream=sys.stdout)
         return rc
     approval_rc = approve_setup_plan(resolved, flow=flow)
     if approval_rc is not None:
@@ -1019,20 +1018,20 @@ def _print_dependency_plan(relay_plan: StableRelayPlan) -> None:
 
     if not relay_plan.applicable:
         term.step(
-            'skip', 'stable relay', detail='not required by selected hosts',
+            'skip', 'Stable relay', detail='not required by selected hosts',
             stream=sys.stdout,
         )
     elif relay_plan.error:
-        term.step('warn', 'stable relay', detail=relay_plan.error, stream=sys.stdout)
+        term.step('warn', 'Stable relay', detail=relay_plan.error, stream=sys.stdout)
     elif relay_plan.needs_write:
         term.step(
             'info',
-            'stable relay',
+            'Stable relay',
             detail=f'publish {relay_plan.destination}',
             stream=sys.stdout,
         )
     else:
-        term.step('skip', 'stable relay', detail='current', stream=sys.stdout)
+        term.step('skip', 'Stable relay', detail='current', stream=sys.stdout)
 
 
 def _interactive_refresh_templates_prompt(plans: list[HostPlan]) -> None:
@@ -1227,7 +1226,7 @@ def _interactive_pick(
 
     if not connected:
         term.header(
-            'daecore setup',
+            'Set up Daecore',
             'choose agent hosts',
             stream=sys.stderr,
         )
@@ -1250,7 +1249,7 @@ def _stdin_pick(
 ) -> dict[str, bool]:
     """Plain y/n fallback for when questionary (the TTY UI) isn't available."""
     if not connected:
-        term.header('daecore setup', 'pick hosts', stream=sys.stderr)
+        term.header('Set up Daecore', 'pick hosts', stream=sys.stderr)
     name_w = max(len(entry.title) for entry in HOST_INTEGRATIONS)
     enabled: dict[str, bool] = {}
     for entry in HOST_INTEGRATIONS:
@@ -1274,7 +1273,7 @@ def _print_plan_summary(
     from daecore import term
 
     if not connected:
-        term.header('daecore setup', 'plan', stream=sys.stdout)
+        term.header('Set up Daecore', 'plan', stream=sys.stdout)
     rows = []
     for host_plan in plans:
         if not host_plan.enabled:
@@ -1368,7 +1367,7 @@ def _host_sandbox_notes(
 def _do_check(plans: list[HostPlan]) -> int:
     from daecore import term
 
-    term.header('daecore setup', 'check', stream=sys.stdout)
+    term.header('Set up Daecore', 'check', stream=sys.stdout)
     rows = []
     stale = 0
     for host_plan in plans:
@@ -1391,13 +1390,13 @@ def _do_check(plans: list[HostPlan]) -> int:
         term.report(rows, stream=sys.stdout)
     if stale:
         term.summary(
-            f'{stale} file(s) need update '
-            '(run `daecore setup --refresh-templates`).',
+            f'{term.count(stale, "file")} {"needs" if stale == 1 else "need"} updating; run '
+            '`daecore setup --refresh-templates`',
             ok=False,
             stream=sys.stdout,
         )
         return 1
-    term.summary('All Daecore setup artifacts are current.', stream=sys.stdout)
+    term.summary('All Daecore setup artifacts are current', stream=sys.stdout)
     return 0
 
 

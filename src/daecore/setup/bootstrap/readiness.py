@@ -39,7 +39,7 @@ def _install_tombstone_for_readiness() -> tuple[str | None, str | None]:
         return record.transaction_id, None
     return None, (
         'completed uninstall recovery fence does not match the rebuilt '
-        'Daecore home; daemon startup remains disabled'
+        'Daecore home; startup remains disabled'
     )
 
 
@@ -55,15 +55,15 @@ def _release_uninstall_tombstone_after_readiness(
     ):
         term.step(
             'ok',
-            'uninstall recovery fence',
-            detail='cleared after daemon, MCP, and doctor readiness',
+            'Uninstall recovery fence',
+            detail='cleared after Daecore, MCP, and doctor checks passed',
             persistent=True,
             stream=sys.stdout,
         )
         return None
     return (
         'could not clear the completed uninstall recovery fence after rebuilding '
-        'the Daecore home; daemon startup remains disabled'
+        'the Daecore home; startup remains disabled'
     )
 
 
@@ -81,8 +81,8 @@ def _ensure_install_daemon(
     if daemon_mode == 'off':
         return (
             None,
-            'DAECORE_DAEMON_MODE=off disables the daemon required for full install '
-            'readiness; unset it or choose auto/force, then re-run install',
+            'DAECORE_DAEMON_MODE=off keeps Daecore from starting, and full install '
+            'readiness needs it; unset it or choose auto/force, then re-run install',
         )
     try:
         from daecore.daemon import process_control as control
@@ -107,9 +107,9 @@ def _ensure_install_daemon(
         )
         if spawn_ready:
             return url, None
-        return None, f'daemon did not become ready at {host}:{port}'
+        return None, f'Daecore did not become ready at {host}:{port}'
     except Exception as exc:  # noqa: BLE001 - converted to structured readiness
-        return None, f'{type(exc).__name__}: {exc}'
+        return None, term.reason(exc)
 
 
 def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
@@ -220,7 +220,7 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
             for logger, level in zip(sdk_loggers, prior_levels, strict=True):
                 logger.setLevel(level)
     except Exception as exc:  # noqa: BLE001 - readiness must report, not crash
-        return McpReadinessProbe(error=f'{type(exc).__name__}: {exc}')
+        return McpReadinessProbe(error=term.reason(exc))
 
 
 def _install_retry_command(opts: InstallOptions, *, complete: bool = False) -> str:
@@ -313,7 +313,7 @@ def _verify_install_readiness(
             _install_retry_command(opts),
         )
 
-    with term.task('Verifying daemon readiness', stream=sys.stdout) as task:
+    with term.task('Verifying Daecore readiness', stream=sys.stdout) as task:
         if install_transaction_id is None:
             url, daemon_error = _ensure_install_daemon()
         else:
@@ -321,7 +321,7 @@ def _verify_install_readiness(
                 install_transaction_id=install_transaction_id,
             )
         if url is None:
-            detail = daemon_error or 'daemon did not start'
+            detail = daemon_error or 'Daecore did not start'
             task.stop('fail', detail=detail)
             return InstallReadiness(
                 'failed', False, 1, detail, _install_retry_command(opts),
@@ -340,7 +340,7 @@ def _verify_install_readiness(
             return InstallReadiness(
                 'failed', False, 1, detail, _install_retry_command(opts),
             )
-        task.stop(detail=f'{len(probe.tool_names)} tools; health ok')
+        task.stop(detail=f"{term.count(len(probe.tool_names), 'tool')}; health ok")
 
     if runtime_config is not None:
         with term.task('Verifying stored fingerprints', stream=sys.stdout) as task:
@@ -351,7 +351,7 @@ def _verify_install_readiness(
                 converged = False
                 detail = (
                     'could not verify stored fingerprints: '
-                    f'{type(exc).__name__}: {exc}'
+                    f'{term.reason(exc)}'
                 )
             if not converged:
                 task.stop('fail', detail=detail)
@@ -382,15 +382,15 @@ def _verify_install_readiness(
                 'partial',
                 True,
                 exit_codes.PARTIAL,
-                f'daemon + MCP + indexed corpus verified ({chunk_count} '
-                f'chunks); {unfinished_note}',
+                f'Daecore, MCP, and the index verified ({term.count(chunk_count, "chunk")}); '
+                f'{unfinished_note}',
                 acceleration_repair,
             )
         return InstallReadiness(
             'ready',
             True,
             0,
-            f'daemon + MCP + indexed corpus verified ({chunk_count} chunks)',
+            f'Daecore, MCP, and the index verified ({term.count(chunk_count, "chunk")})',
         )
     if corpus_applicable is not False:
         detail = (
@@ -411,7 +411,7 @@ def _verify_install_readiness(
             'partial',
             True,
             exit_codes.PARTIAL,
-            'daemon + MCP + memory surface verified; '
+            'Daecore, MCP, and memory verified; '
             f'{unfinished_note}',
             acceleration_repair,
         )
@@ -419,7 +419,7 @@ def _verify_install_readiness(
         'memory-ready',
         True,
         0,
-        'daemon + MCP + memory surface verified; no indexed corpus is available',
+        'Daecore, MCP, and memory verified; no workspace index is available',
     )
 
 

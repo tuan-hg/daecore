@@ -11,7 +11,7 @@ from daecore.health_readiness import HealthReadiness
 STEP_LABELS = {
     'filesystem': 'Local storage', 'models': 'Models', 'setup': 'Agent configuration',
     'refresh': 'Workspace indexes', 'native-memory': 'Agent memory',
-    'acceleration': 'Acceleration', 'daemon+mcp': 'Memory service', 'doctor': 'Full diagnostics',
+    'acceleration': 'Acceleration', 'daemon+mcp': 'Daecore and MCP', 'doctor': 'Full diagnostics',
 }
 
 

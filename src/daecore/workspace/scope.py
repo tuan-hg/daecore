@@ -185,6 +185,8 @@ class WorkspaceScope:
 
 
 CORPUS_UNRESOLVED_CODE = "corpus_workspace_unresolved"
+# What an agent also needs to know: which channels the empty result covers.
+_CHANNEL_NOTE = "; the source channel was empty and the global memory channel remained enabled."
 
 
 def unresolved_notice(reason: str | None, display_name: str | None = None) -> str:
@@ -198,10 +200,13 @@ def unresolved_notice(reason: str | None, display_name: str | None = None) -> st
     """
     cause, remedy = _reason_sentences(reason, display_name)
     tail = f" ({remedy})" if remedy else ""
-    return (
-        f"{CORPUS_UNRESOLVED_CODE}: {cause}{tail}; the source channel was "
-        "empty and the global memory channel remained enabled."
-    )
+    return f"{CORPUS_UNRESOLVED_CODE}: {cause}{tail}{_CHANNEL_NOTE}"
+
+
+def notice_cause(message: str) -> str:
+    """A person's reading of :func:`unresolved_notice`: the cause and its
+    remedy, without the code and the channel note an agent reads."""
+    return message.removeprefix(f"{CORPUS_UNRESOLVED_CODE}: ").removesuffix(_CHANNEL_NOTE)
 
 
 def resolve_request_scope(registry, request_root) -> WorkspaceScope:

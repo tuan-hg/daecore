@@ -28,7 +28,7 @@ def run_from_args(args, *, commands: InstallCommands) -> int:
     if not args.host and args.plan is None and not interactive_host_selection:
         term.step(
             'fail',
-            'install host selection required',
+            'Install host selection required',
             detail=(
                 'unattended installs must repeat --host with exact names, pass '
                 '--host detected, or supply --plan'
@@ -80,9 +80,9 @@ def run_install(opts: InstallOptions) -> int:
             wizard.failure_details()
         if wizard.result is not None:
             from daecore.setup.bootstrap.receipt import render_completion
-            render_completion(wizard.plan, wizard.result)
+            render_completion(wizard.plan, wizard.result, started=wizard.began)
         return rc
-    with term.lifecycle('daecore setup', stream=sys.stdout) as flow:
+    with term.lifecycle('Set up Daecore', stream=sys.stdout) as flow:
         rc = _run_install(opts, flow=flow)
         if not flow.finished:
             flow.finish(
@@ -109,7 +109,7 @@ def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
         flow.stage('preflight', 'Verifying prior uninstall recovery', detail='refused')
         term.step(
             'fail',
-            'install cannot supersede a recovery-required uninstall',
+            'Install cannot supersede a recovery-required uninstall',
             detail=recovery.reason,
             stream=sys.stderr,
         )
@@ -125,7 +125,7 @@ def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
         )
         term.step(
             'ok',
-            'prior uninstall recovery applied',
+            'Prior uninstall recovery applied',
             detail=recovery.reason,
             persistent=True,
             stream=sys.stdout,
@@ -152,8 +152,8 @@ def _approve_and_apply(plan, *, flow, wizard):
     flow.stage(
         'resolved',
         'Installation plan prepared',
-        detail=f'{len(plan.setup_hosts)} agent configurations; '
-               f'{len(plan.native_memory.selected)} memory sources',
+        detail=f"{term.count(len(plan.setup_hosts), 'agent configuration')}; "
+               f"{term.count(len(plan.native_memory.selected), 'memory source')}",
     )
     if wizard is None:
         planning._print_install_plan(plan)
@@ -187,7 +187,7 @@ def _print_install_context(opts: InstallOptions) -> None:
     ]
     if opts.skip:
         rows.append(('skipping', ', '.join(sorted(opts.skip))))
-    term.panel('context', rows, stream=sys.stdout)
+    term.panel('Context', rows, stream=sys.stdout)
     # `language:` substring is load-bearing for the default-language disclosure.
     term.step(
         'info',

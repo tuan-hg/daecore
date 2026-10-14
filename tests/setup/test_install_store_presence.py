@@ -135,6 +135,6 @@ def test_cli_refuses_plaintext_before_applying_the_plan(install_project, capsys)
         )
         == 1
     )
-    assert "memory-store detection failed" in capsys.readouterr().err
+    assert "Memory-store detection failed" in capsys.readouterr().err
     assert residue.read_bytes() == b"{}\n"
     assert not (home() / "daecore.toml").exists()

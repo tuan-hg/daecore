@@ -76,18 +76,18 @@ Prepare and verify Daecore for this user account, then connect your AI agents. U
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `--host HOST` | Configure one or more exact host names. Repeatable. Use `detected` to explicitly select the same detection-backed defaults offered by the interactive picker. Choices: `claude`, `cursor`, `codex`, `copilot`, `detected`. |
-| `--plan PLAN` | Path to a YAML plan file (`-` for stdin). |
-| `--guide` | Print the agent skill and its connection, maintenance and diagnosis references. |
-| `--skip SKIP` | Skip a setup stage and leave readiness incomplete. Repeatable. Choices: `models`, `setup`, `refresh`, `doctor`. |
-| `--confirm-detected` | Explicitly select every newly detected agent-memory source for import. |
-| `--force-virtualized-fs` | Acknowledge only the cloud-folder name advisory; unsafe filesystems remain blocked. |
-| `--emit-plan` | Print a sample plan YAML to stdout. |
+| `--host HOST` | Configure one or more exact host names; repeatable. Use `detected` for the same detected defaults the interactive picker offers. Choices: `claude`, `cursor`, `codex`, `copilot`, `detected`. |
+| `--plan PLAN` | Path to a YAML plan file (`-` for stdin) |
+| `--guide` | Print the agent skill and its connection, maintenance and diagnosis references |
+| `--skip SKIP` | Skip a setup stage and leave readiness incomplete; repeatable. Choices: `models`, `setup`, `refresh`, `doctor`. |
+| `--confirm-detected` | Import every newly detected agent-memory source |
+| `--force-virtualized-fs` | Accept the cloud-folder advisory; unsafe filesystems stay blocked |
+| `--emit-plan` | Print a sample plan YAML |
 | `--yes` | Approve the resolved changes without prompting; does not select hosts |
-| `--force` | Replace displayed Daecore-owned content, including customized sections. |
-| `--refresh-templates` | Refresh stale Daecore-managed host templates/config blocks. |
-| `--check` | Exit 0 if current, 1 if stale. |
-| `--allow-editable-runtime` | Allow MCP host configs to use an editable/source-checkout Daecore runtime. Use only for Daecore development; normal installs should use a wheel/pipx runtime. |
+| `--force` | Replace Daecore-owned content shown in the plan, including customized sections |
+| `--refresh-templates` | Refresh stale Daecore-managed host templates and config blocks |
+| `--check` | Exit 0 if current, 1 if stale |
+| `--allow-editable-runtime` | Allow MCP host configs to use an editable source-checkout runtime; for Daecore development only |
 
 ```bash
 daecore setup
@@ -95,7 +95,7 @@ daecore setup --host detected --yes
 daecore setup --check
 ```
 
-Complete setup exits 0; partial setup exits 4; failed verification exits 1; invalid usage exits 2.
+Exit codes: 0 complete; 1 failed verification; 2 invalid usage; 4 partly complete
 
 ## `daecore uninstall`
 

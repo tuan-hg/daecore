@@ -71,6 +71,7 @@ def _request_from_args(args):
 
 def _render_search(response, *, verbose: bool) -> None:
     from daecore.evidence_identity import abbreviate_many
+    from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE, notice_cause
 
     items = list(response.items)
     status = (response.selection or {}).get('status')
@@ -96,36 +97,29 @@ def _render_search(response, *, verbose: bool) -> None:
                     '    ' + str(location) + (f' {dot} {section}' if section else ''),
                     stream=sys.stdout,
                 )
-            term.paragraph(
-                item.get('excerpt') or '', indent=4, preserve_whitespace=True,
-                stream=sys.stdout,
-            )
-            if item.get('truncated'):
-                term.paragraph(
-                    f"Excerpt from {item['original_length']:,} characters. Read the full passage:", indent=4,
-                    stream=sys.stdout,
-                )
-                term.block(f'    daecore search --inspect {label}', stream=sys.stdout)
+            term.excerpt(item.get('excerpt') or '', max_lines=6, complete=not item.get('truncated'),
+                         inspect=f'daecore search --inspect {label}', stream=sys.stdout)
     for pending in response.pending:
         term.block('', stream=sys.stdout)
         term.paragraph('Memory awaiting indexing (unranked)', indent=2, stream=sys.stdout)
         term.block(f"    {pending['reference']}", stream=sys.stdout)
-        term.paragraph(pending['excerpt'], indent=4, preserve_whitespace=True, stream=sys.stdout)
+        term.excerpt(pending['excerpt'], max_lines=6,
+                     inspect=f"daecore search --inspect {pending['reference']}", stream=sys.stdout)
     if status == 'low_confidence_best_available':
         term.report([('warn', 'low confidence: showing the best available matches', '')], stream=sys.stdout)
     elif items and status != 'confident':
         term.report([('warn', 'confidence unavailable: showing best-available matches', '')], stream=sys.stdout)
     for notice in response.notices:
-        term.report([
-            ('warn', str(notice.get('message') or notice.get('reason') or 'Search is operating with limited information'),
-             str(notice.get('code')) if verbose else '')],
-            stream=sys.stderr,
-        )
+        message = str(notice.get('message') or notice.get('reason') or 'Search is operating with limited information')
+        if notice.get('code') == CORPUS_UNRESOLVED_CODE:
+            # The agent notice names its channels; a person reads the cause and the remedy.
+            message = 'Searched memory only: ' + notice_cause(message)
+        term.report([('warn', message, str(notice.get('code')) if verbose else '')], stream=sys.stderr)
     if verbose:
         request = response.request
         ranking = response.ranking or {}
         term.panel(
-            'served request',
+            'Served request',
             [
                 ('workspace', str(request.get('workspaces'))),
                 ('type', str(request.get('result_type') or 'memory + corpus')),
@@ -180,7 +174,7 @@ def cmd_search(args):
                 retryable=exc.retryable,
             ).to_payload())
         else:
-            term.step('fail', 'search unavailable', detail=str(exc), stream=sys.stderr)
+            term.step('fail', 'Search unavailable', detail=str(exc), stream=sys.stderr)
             term.fix_hint('daecore doctor', stream=sys.stderr)
         return exit_codes.FAILED
     if machine_mode:
@@ -188,7 +182,7 @@ def cmd_search(args):
     elif not response.ok:
         term.step(
             'fail',
-            'search failed',
+            'Search failed',
             detail=response.error,
             stream=sys.stderr,
         )

@@ -24,13 +24,8 @@ def _wordmark(stream) -> str:
     return style(f'D A E C {core} R E', 'cyan', 'bold', stream=stream)
 
 
-def brand_banner(
-    *,
-    version: str | None = None,
-    tagline: str = 'one local-first memory for your AI agents',
-    stream=None,
-) -> None:
-    """Render the Daecore wordmark only to interactive output."""
+def brand_banner(*, version: str | None = None, stream=None) -> None:
+    """Render the one-line Daecore wordmark only to interactive output."""
     s = stream if stream is not None else sys.stdout
     try:
         if not bool(s.isatty()):
@@ -42,8 +37,6 @@ def brand_banner(
     ver_part = ('   ' + style(f'v{ver}', 'dim', stream=s)) if ver else ''
     block('', stream=s)
     paragraph(_wordmark(s) + ver_part, indent=2, stream=s, styled=True)
-    paragraph(style(safe_text(tagline), 'dim', stream=s), indent=2, stream=s, styled=True)
-    block('', stream=s)
 
 
 __all__ = ['brand_banner']

@@ -146,7 +146,7 @@ def test_setup_refusal_uses_the_designed_error_frame(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert code == 2
     assert captured.out == ''
-    assert 'setup refused' in captured.err
+    assert 'Setup refused' in captured.err
     assert 'editable runtime requires an explicit override' in captured.err
     assert 'fix: daecore setup --help' in captured.err
     assert 'unexpected error' not in captured.err
@@ -205,7 +205,7 @@ def test_check_with_an_explicit_host_reports_pending_writes_without_making_them(
 
     out = capsys.readouterr().out
     assert rc == 1
-    assert 'file(s) need update' in out
+    assert 'need updating' in out
     assert not wired.claude_mcp.exists()
     assert not wired.claude_rule.exists()
 
@@ -218,19 +218,19 @@ def test_owned_check_ignores_unwired_hosts_then_reports_drift_once_owned(
     drifted must be reported, and the check itself must never write."""
     # Host adapters remain optional; the always-installed setup guidance is missing.
     assert run_host_setup(['--check']) == 1
-    assert 'file(s) need update' in capsys.readouterr().out
+    assert 'need updating' in capsys.readouterr().out
     assert not wired.claude_rule.exists()
 
     assert run_host_setup(['--host', 'claude', '--yes']) == 0
     capsys.readouterr()
 
     assert run_host_setup(['--check']) == 0
-    assert 'All Daecore setup artifacts are current.' in capsys.readouterr().out
+    assert 'All Daecore setup artifacts are current' in capsys.readouterr().out
 
     edited = _edit_installed_section(wired.claude_rule)
 
     assert run_host_setup(['--check']) == 1
-    assert 'file(s) need update' in capsys.readouterr().out
+    assert '1 file needs updating' in capsys.readouterr().out
     assert wired.claude_rule.read_bytes() == edited
 
 
@@ -693,7 +693,7 @@ def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, cap
 
     rendered = capsys.readouterr().out
     assert rc == 0
-    assert 'prior uninstall recovery applied' in rendered
+    assert 'Prior uninstall recovery applied' in rendered
     assert 'staged host changes were restored before setup' in rendered
     assert sum(v.startswith('Ready —') for v in closing_verdicts(rendered)) == 1
 

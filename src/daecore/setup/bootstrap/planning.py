@@ -130,7 +130,7 @@ def _resolve_setup_plan(opts: InstallOptions, *, select_hosts=None) -> tuple[Any
     except (InstallPreparationError, InstallBack):
         raise
     except Exception as exc:  # noqa: BLE001 - preflight becomes a refusal
-        return None, f'{type(exc).__name__}: {exc}'
+        return None, term.reason(exc)
 
 
 
@@ -156,12 +156,12 @@ def _print_install_plan(plan: InstallPlan) -> None:
         ),
         (
             'source ceiling',
-            f'{source_ceiling} approved workspace source(s)',
+            term.count(source_ceiling, 'approved workspace source'),
         ),
         ('hosts', ', '.join(plan.setup_hosts) if plan.setup_hosts else '(none)'),
         (
             'host actions',
-            f'{plan.setup.write_count} concrete target(s)'
+            term.count(plan.setup.write_count, 'file')
             if plan.setup is not None
             else '(none)',
         ),
@@ -176,7 +176,7 @@ def _print_install_plan(plan: InstallPlan) -> None:
                 or 'not established (models step skipped)'
             ).partition('. ')[0],
         ),
-        ('native memory', f'{len(selected_sources)} selected source(s)'),
+        ('external memory', term.count(len(selected_sources), 'selected source')),
         ('workspace repair', plan.refresh.detail if plan.refresh is not None else '(skipped)'),
         (
             'template policy',
@@ -184,13 +184,13 @@ def _print_install_plan(plan: InstallPlan) -> None:
             if plan.options.refresh_templates or plan.options.force
             else 'preserve customized managed regions',
         ),
-        ('postconditions', 'guarded daemon -> MCP initialize/tools/health -> doctor'),
+        ('postconditions', 'Daecore start, then MCP initialize/tools/health, then doctor'),
     ]
     if plan.fs.finding is not None:
         rows.append(('filesystem advisory', f'acknowledge {plan.fs.finding.kind}'))
     if plan.orphan_manifest is not None:
         rows.append(('recovery bundle', 'retain marker until readiness is verified'))
-    term.panel('resolved plan', rows, stream=sys.stdout)
+    term.panel('Resolved plan', rows, stream=sys.stdout)
 
 
 def _approve_install_plan(plan: InstallPlan) -> tuple[bool, int]:
@@ -208,7 +208,7 @@ def _approve_install_plan(plan: InstallPlan) -> tuple[bool, int]:
     if decision.detail:
         term.step(
             'fail',
-            'install approval refused',
+            'Install approval refused',
             detail=decision.detail,
             stream=sys.stderr,
         )
@@ -261,10 +261,10 @@ def _resolve_acceleration_plan(options) -> AcceleratorInstallPlan:
             profile_id=floor.profile_id,
             mode=floor.mode,
             label=floor.label,
-            selection_reason=f'resolution failed ({type(exc).__name__}: {exc})',
+            selection_reason=f'resolution failed ({term.reason(exc)})',
             notice=(
                 'execution-profile resolution failed '
-                f'({type(exc).__name__}: {exc}); installing on CPU'
+                f'({term.reason(exc)}); installing on CPU'
             ),
             hardware=hardware,
         )
@@ -392,7 +392,7 @@ def _resolve_runtime_config_plan(
         )
     except Exception as exc:  # noqa: BLE001 - config failure is a hard preflight
         return RuntimeConfigPlan(
-            refusal=f'{type(exc).__name__}: {exc}',
+            refusal=term.reason(exc),
         )
 
 
@@ -467,7 +467,7 @@ def _refresh_install_plan_currentness(
             indexable = indexable or bool(sweep.enumerated)
         return True, 'registered workspace indexes already match their sources and config', indexable
     except Exception as exc:  # noqa: BLE001 - uncertainty requires refresh
-        return False, f'index currentness could not be proven: {type(exc).__name__}: {exc}', None
+        return False, f'index currentness could not be proven: {term.reason(exc)}', None
 
 
 _INSTALL_NODE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
@@ -524,7 +524,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         flow.stage('preflight', 'Verifying local storage', detail='refused')
         term.step(
             'fail',
-            'filesystem safety preflight refused install',
+            'Filesystem safety preflight refused install',
             detail=fs_plan.refusal.strip(),
             stream=sys.stderr,
         )
@@ -539,8 +539,8 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         flow.stage('preflight', 'Verifying memory compatibility', detail='refused')
         term.step(
             'fail',
-            'memory-store detection failed',
-            detail=f'{type(exc).__name__}: {exc}; nothing was changed',
+            'Memory-store detection failed',
+            detail=f'{term.reason(exc)}; nothing was changed',
             stream=sys.stderr,
         )
         raise InstallPreparationError(1) from exc
@@ -550,7 +550,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     if runtime_config.refusal:
         flow.stage('preflight', 'Validating runtime configuration', detail='refused')
         term.step(
-            'fail', 'runtime config preflight failed',
+            'fail', 'Runtime config preflight failed',
             detail=runtime_config.refusal, stream=sys.stderr,
         )
         raise InstallPreparationError(1)
@@ -576,7 +576,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         )
         term.step(
             'fail',
-            'requested accelerator is not supported on this machine',
+            'Requested accelerator is not supported on this machine',
             detail=accelerator_plan.notice or '',
             stream=sys.stderr,
         )
@@ -605,7 +605,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         flow.stage('preflight', 'Verifying agent configuration', detail='refused')
         term.step(
             'fail',
-            'setup preflight failed',
+            'Setup preflight failed',
             detail=setup_error,
             stream=sys.stderr,
         )
@@ -673,7 +673,7 @@ def _resolve_refresh_plan(runtime_config, registry, *, flow):
                 authority_payload=runtime_config.authority_payload,
             )
     except Exception as exc:
-        term.step('fail', 'workspace repair could not be planned', detail=str(exc), stream=sys.stderr)
+        term.step('fail', 'Workspace repair could not be planned', detail=str(exc), stream=sys.stderr)
         raise InstallPreparationError(1) from exc
     try:
         missing = [registry.get(key).display_name for key, config in frozen.workspace_configs.items()

@@ -152,7 +152,7 @@ class BrandBannerTests(unittest.TestCase):
         term.brand_banner(stream=s)
         self.assertEqual(s.getvalue(), '')  # chrome never reaches pipes
 
-    def test_tty_renders_wordmark_version_and_tagline_without_a_logo(self):
+    def test_tty_renders_one_wordmark_line_with_version_and_no_tagline(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             s = ColorTTY()
             term.brand_banner(version='9.9.9', stream=s)
@@ -165,7 +165,8 @@ class BrandBannerTests(unittest.TestCase):
         self.assertNotIn('╭', plain)
         self.assertIn('\x1b[36;1mD A E C ◉ R E', text)
         self.assertIn('v9.9.9', text)
-        self.assertIn('one local-first memory for your AI agents', text)
+        self.assertNotIn('one local-first memory', text)
+        self.assertEqual([line for line in plain.splitlines() if line.strip()], ['  D A E C ◉ R E   v9.9.9'])
 
     def test_wordmark_falls_back_to_plain_name_off_utf8(self):
         class _AsciiTTY(io.StringIO):
@@ -221,33 +222,17 @@ class StepShapeTests(unittest.TestCase):
         self.assertTrue(line.rstrip().endswith('0.1.0 to 0.2.0'), repr(line))
         assert_clean(s.getvalue(), tier='piped')
 
-    def test_section_is_a_titled_band_with_a_rule_not_another_row(self):
-        # A mark plus a bold title alone puts a small glyph two columns from
-        # the status glyphs of the rows beneath it, and the header reads as one
-        # more checklist row — worst on this tier, where both are punctuation.
-        s = Plain()
-        term.section('Index & retrieval', stream=s)
-        line = strip_ansi(s.getvalue()).strip('\n')
-        self.assertIn('Index & retrieval', line)
-        self.assertIn('---', line)
-        assert_clean(s.getvalue(), tier='piped')
-
-    def test_section_band_leaves_the_rows_final_cell_unused(self):
-        # A line that exactly fills the terminal can trigger an implicit
-        # auto-wrap and cost a phantom blank row.
-        s = Plain()
-        with mock.patch.dict(os.environ, {'COLUMNS': '60'}):
+    def test_section_is_a_plain_bold_title_like_a_panel(self):
+        # Rows beneath a section are indented, so the unindented title separates
+        # the group without a mark or rule that could read as another row.
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
+            s = ColorTTY()
             term.section('Index & retrieval', stream=s)
-        line = strip_ansi(s.getvalue()).strip('\n')
-        self.assertLess(len(line), 60, repr(line))
-
-    def test_section_band_drops_the_rule_rather_than_wrapping_when_narrow(self):
-        s = Plain()
-        with mock.patch.dict(os.environ, {'COLUMNS': '24'}):
-            term.section('Index & retrieval', stream=s)
-        line = strip_ansi(s.getvalue()).strip('\n')
-        self.assertNotIn('-', line)
-        self.assertIn('Index & retrieval', line)
+        self.assertEqual(s.getvalue(), '\n\x1b[1mIndex & retrieval\x1b[0m\n')
+        piped = Plain()
+        term.section('Index & retrieval', stream=piped)
+        self.assertEqual(piped.getvalue(), '\nIndex & retrieval\n')
+        assert_clean(piped.getvalue(), tier='piped')
 
     def test_summary_verdict_keeps_the_one_success_glyph(self):
         s = Plain()
@@ -582,6 +567,46 @@ class LazyRichTests(unittest.TestCase):
         proc = subprocess.run([sys.executable, '-c', code], env=env,
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
+class ExcerptTests(unittest.TestCase):
+    """Search card bodies: prose reflows; fields and structure keep their rows."""
+
+    def test_fields_keep_their_rows_and_soft_wrapped_prose_joins(self):
+        s = Plain()
+        text = ('Decision: use one loader\nReason: every screen shares\nthe same row\n'
+                '**Why:** fewer moving parts\n\nPlain prose that was\nwrapped by its author.\n- a list item')
+        term.excerpt(text, max_lines=10, inspect='daecore search --inspect mem_x', stream=s)
+        self.assertEqual(s.getvalue().splitlines(), [
+            '    Decision: use one loader',
+            '    Reason: every screen shares the same row',
+            '    **Why:** fewer moving parts',
+            '',
+            '    Plain prose that was wrapped by its author.',
+            '    - a list item',
+        ])
+
+    def test_empty_excerpt_prints_nothing(self):
+        s = Plain()
+        term.excerpt('', max_lines=6, inspect='daecore search --inspect mem_x', stream=s)
+        self.assertEqual(s.getvalue(), '')
+
+    def test_a_stream_without_isatty_reads_as_captured(self):
+        class Bare:
+            encoding = 'utf-8'
+
+            def __init__(self):
+                self.parts = []
+
+            def write(self, text):
+                self.parts.append(text)
+
+            def flush(self):
+                pass
+
+        s = Bare()
+        term.excerpt('one\ntwo', max_lines=6, inspect='daecore search --inspect mem_x', stream=s)
+        self.assertEqual(''.join(s.parts), '    one two\n')
 
 
 if __name__ == '__main__':  # pragma: no cover

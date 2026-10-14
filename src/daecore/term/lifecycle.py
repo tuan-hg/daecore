@@ -50,6 +50,7 @@ _ROW_STATUS = {'failed': 'fail', 'partial': 'warn', 'interrupted': 'skip', 'skip
 # The closing verdict's mark, in the same shared vocabulary.
 _LIFECYCLE_MARKS = {
     'ready': ('✓', ('green', 'bold')),
+    'memory-ready': ('✓', ('green', 'bold')),
     'complete': ('✓', ('green', 'bold')),
     'partial': ('▲', ('yellow', 'bold')),
     'interrupted': ('‒', ('yellow', 'bold')),
@@ -150,9 +151,10 @@ class LifecycleRail:
     without cursor movement: start, persistent receipts, final state.
     """
 
-    def __init__(self, title: str, *, stream=None) -> None:
+    def __init__(self, title: str, *, stream=None, started: float | None = None) -> None:
         self.title = safe_text(title)
         self._s = _resolve(stream)
+        self._started = started
         try:
             self._tty = bool(self._s.isatty())
         except Exception:  # noqa: BLE001 - unknown streams use captured form
@@ -171,7 +173,7 @@ class LifecycleRail:
         self._t0 = 0.0
 
     def __enter__(self) -> LifecycleRail:
-        self._t0 = time.monotonic()
+        self._t0 = time.monotonic() if self._started is None else self._started
         try:
             if self._live and _acquire_live(self._s):
                 self._owns_live = True
@@ -457,9 +459,13 @@ class LifecycleRail:
         return False
 
 
-def lifecycle(title: str, *, stream=None) -> LifecycleRail:
-    """Create the connected staged-flow register for one foreground verb."""
-    return LifecycleRail(title, stream=stream)
+def lifecycle(title: str, *, stream=None, started: float | None = None) -> LifecycleRail:
+    """Create the connected staged-flow register for one foreground verb.
+
+    ``started`` is an earlier ``time.monotonic()`` reading, for a receipt
+    rendered after the work it times.
+    """
+    return LifecycleRail(title, stream=stream, started=started)
 
 
 class ChildFlow:

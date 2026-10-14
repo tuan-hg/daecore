@@ -165,7 +165,7 @@ def _apply_models_install_plan(plan: RuntimeConfigPlan, commands: InstallCommand
     """Prepare the exact approved model ids without reloading configuration."""
     stale = planning._validate_runtime_config_plan(plan)
     if stale:
-        term.step('fail', 'runtime config is stale', detail=stale, stream=sys.stderr)
+        term.step('fail', 'Runtime config is stale', detail=stale, stream=sys.stderr)
         return 1
     return _safe_call(
         lambda args: commands.prepare_models(
@@ -184,7 +184,7 @@ def _apply_authority_install_plan(plan: RuntimeConfigPlan) -> int:
     if plan.authority_payload is None:
         term.step(
             'fail',
-            'configuration authority provisioning failed',
+            'Configuration authority provisioning failed',
             detail='approved authority bytes are unavailable',
             stream=sys.stderr,
         )
@@ -196,7 +196,7 @@ def _apply_authority_install_plan(plan: RuntimeConfigPlan) -> int:
     except (OSError, ValueError, TimeoutError) as exc:
         term.step(
             'fail',
-            'configuration authority provisioning failed',
+            'Configuration authority provisioning failed',
             detail=str(exc),
             stream=sys.stderr,
         )
@@ -213,7 +213,7 @@ def _apply_resolved_setup_plan(
     if plan is None:
         term.step(
             'skip',
-            'host setup',
+            'Host setup',
             detail='no supported agent hosts resolved during preflight; nothing to wire',
             stream=sys.stdout,
         )
@@ -223,7 +223,7 @@ def _apply_resolved_setup_plan(
     if not plan.has_actions:
         term.step(
             'skip',
-            'host setup',
+            'Host setup',
             detail='already current; nothing to do',
             stream=sys.stdout,
         )
@@ -247,12 +247,12 @@ def _apply_refresh_install_plan(
 ) -> int:
     """Refresh approved inputs; the enclosing install owns their lifetime."""
     if plan is None:
-        term.step('skip', 'workspace refresh', detail='not planned', stream=sys.stdout)
+        term.step('skip', 'Workspace refresh', detail='not planned', stream=sys.stdout)
         return 0
     config_stale = planning._validate_runtime_config_plan(plan.runtime_config)
     if config_stale:
         term.step(
-            'fail', 'runtime config is stale', detail=config_stale, stream=sys.stderr,
+            'fail', 'Runtime config is stale', detail=config_stale, stream=sys.stderr,
         )
         return 1
     from daecore.workspace.registry import load_registry
@@ -260,16 +260,16 @@ def _apply_refresh_install_plan(
     if plan.registry is not None and registry != plan.registry:
         term.step(
             'fail',
-            'workspace registry changed after install approval',
+            'Workspace registry changed after install approval',
             detail='rerun install to resolve a new refresh plan',
             stream=sys.stderr,
         )
         return 1
     if plan.action == 'unavailable':
-        term.step('fail', 'workspace repair unavailable', detail=plan.detail, stream=sys.stderr)
+        term.step('fail', 'Workspace repair unavailable', detail=plan.detail, stream=sys.stderr)
         return 1
     if plan.action == 'no-work':
-        term.step('skip', 'workspace repair', detail=plan.detail, stream=sys.stdout)
+        term.step('skip', 'Workspace repair', detail=plan.detail, stream=sys.stdout)
         return 0
     if plan.frozen_inputs is not None:
         from daecore.retrieval.build.discovery import (
@@ -290,7 +290,7 @@ def _apply_refresh_install_plan(
             # resolves a fresh snapshot against a tree nothing is still writing.
             term.step(
                 'fail',
-                'workspace sources changed after install approval',
+                'Workspace sources changed after install approval',
                 detail=(
                     f'{exc}; review the changed sources before retrying'
                 ),
@@ -301,8 +301,8 @@ def _apply_refresh_install_plan(
         except Exception as exc:  # noqa: BLE001 - uncertain approval inputs fail closed
             term.step(
                 'fail',
-                'refresh inputs could not be verified against install approval',
-                detail=f'{type(exc).__name__}: {exc}; rerun install',
+                'Refresh inputs could not be verified against install approval',
+                detail=f'{term.reason(exc)}; rerun install',
                 stream=sys.stderr,
             )
             return 1
@@ -311,14 +311,14 @@ def _apply_refresh_install_plan(
         if not current_now:
             term.step(
                 'fail',
-                'workspace index changed after install approval',
+                'Workspace index changed after install approval',
                 detail=f'{detail}; rerun install to approve the refresh',
                 stream=sys.stderr,
             )
             return 1
         term.step(
             'skip',
-            'workspace index already current',
+            'Workspace index already current',
             detail=detail,
             stream=sys.stdout,
         )
@@ -352,7 +352,7 @@ def _safe_call(fn, ns) -> int:
     except AttributeError as exc:
         term.step(
             'warn',
-            f"step {getattr(fn, '__name__', fn)!r} raised AttributeError",
+            f"Step {getattr(fn, '__name__', fn)!r} raised AttributeError",
             detail=f'argparse namespace shape: {exc}; treating as failure',
             stream=sys.stderr,
         )
@@ -363,8 +363,8 @@ def _safe_call(fn, ns) -> int:
         return rc
     term.step(
         'warn',
-        f"step {getattr(fn, '__name__', fn)!r} returned unexpected type",
-        detail=f'{type(rc).__name__!r}: {rc!r}; treating as failure',
+        f"Step {getattr(fn, '__name__', fn)!r} returned unexpected type",
+        detail='treating it as a failure',
         stream=sys.stderr,
     )
     return 1
@@ -385,7 +385,7 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
         detail = config_stale
         term.step(
             'fail',
-            'approved install plan is stale',
+            'Approved install plan is stale',
             detail=f'{detail}; install made no changes',
             stream=sys.stderr,
         )
@@ -396,13 +396,13 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
         return InstallResult(1)
     filesystem_stale = fs_safety._validate_fs_install_plan(plan.fs, opts)
     if filesystem_stale:
-        term.step('fail', 'filesystem safety refused install', detail=filesystem_stale, stream=sys.stderr)
+        term.step('fail', 'Filesystem safety refused install', detail=filesystem_stale, stream=sys.stderr)
         flow.finish('failed', detail='filesystem safety changed; install made no changes')
         return InstallResult(1)
     if plan.refresh is not None:
         from daecore.workspace.registry import load_registry
         if load_registry() != plan.refresh.registry:
-            term.step('fail', 'registered workspaces changed after approval', stream=sys.stderr)
+            term.step('fail', 'Registered workspaces changed after approval', stream=sys.stderr)
             flow.finish('failed', detail='review a new plan; install made no changes')
             return InstallResult(1)
     if plan.setup is not None:
@@ -412,7 +412,7 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
         if setup_stale:
             term.step(
                 'fail',
-                'approved setup subplan is stale',
+                'Approved setup subplan is stale',
                 detail=f'{setup_stale}; install made no changes',
                 stream=sys.stderr,
             )
@@ -483,7 +483,7 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
         except Exception as exc:  # noqa: BLE001 — surface anything as a step failure
             term.step(
                 'fail',
-                f'step {name!r} raised',
+                f'Step {name!r} raised',
                 detail=str(exc),
                 stream=sys.stderr,
             )
@@ -603,7 +603,7 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
         flow.stage(
             'verify',
             'Verifying live readiness',
-            detail='daemon -> MCP -> doctor',
+            detail='Daecore, then MCP, then doctor',
         )
 
     dependency_blockers = list(
@@ -635,7 +635,7 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
             rc=1,
             note=detail,
         ))
-        term.step('skip', 'daemon+mcp', detail=detail, stream=sys.stdout)
+        term.step('skip', 'Daecore and MCP readiness', detail=detail, stream=sys.stdout)
     if 'doctor' in opts.skip:
         results.append(StepResult(name='doctor', status='skipped', note='--skip flag'))
         _print_step_skipped('doctor')
@@ -760,10 +760,10 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
         1 if any(result.status == 'failed' for result in results) else readiness.exit_code,
         steps=tuple(results), readiness=readiness, host_activations=host_activations,
     )
-    ready = result.exit_code == 0 and readiness.verified
-    flow.finish(readiness.status if result.exit_code == readiness.exit_code else 'failed',
-                title='Ready on this computer' if ready else 'Installation incomplete',
-                detail=None if ready else readiness.detail)
+    from daecore.setup.bootstrap.receipt import completion_verdict
+
+    status, title, detail = completion_verdict(plan, result, stream=sys.stdout)
+    flow.finish(status, title=title, detail=detail)
     return result
 
 

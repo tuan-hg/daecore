@@ -202,27 +202,14 @@ def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
 
 
 def section(title: str, *, stream=None) -> None:
-    """A group band inside a verb's output: blank line, accent ``◆``, bold
-    title, then a dim rule to the row edge.
+    """A group heading inside a verb's output: a blank line, then the bold
+    title at the margin, exactly like a :func:`panel` title.
 
-    The rule is what does the separating. A mark and a bold title alone put a
-    small accent glyph two columns from the status glyphs of the rows beneath
-    it (``◆ Index & retrieval`` above ``▲ ingestion report``), and at a glance
-    the header reads as one more checklist row — worst on the ASCII tier,
-    where both collapse to punctuation (``*`` and ``!``). A line spanning the
-    row cannot be mistaken for a row at any tier, so the header becomes a band
-    the eye skips to instead of an item it has to parse.
+    Rows beneath it are indented, so the unindented bold title separates the
+    group without a mark or rule that could be read as one more row.
     """
     s = _resolve(stream)
-    mark = style(glyph('◆', s), 'cyan', stream=s)
-    body = f'  {mark} ' + style(safe_text(title), 'bold', stream=s)
-    # One space between title and rule, and the row's final cell left unused —
-    # a line that exactly fills the terminal can trigger an implicit auto-wrap
-    # and cost a phantom blank row. Skip the rule when a narrow terminal leaves
-    # no room for a recognizable line.
-    rule_w = _row_width(s) - _visible_len(body) - 2
-    rule = style(glyph('─', s) * rule_w, 'dim', stream=s) if rule_w >= 3 else ''
-    _emit_text(s, '\n' + (f'{body} {rule}' if rule else body) + '\n')
+    _emit_text(s, '\n' + style(safe_text(title), 'bold', stream=s) + '\n')
 
 
 def block(text: str, *, stream=None, styled: bool = False) -> None:
@@ -257,6 +244,76 @@ def paragraph(text: str, *, indent: int = 0, preserve_whitespace: bool = False, 
         available = max(1, width - len(leading)) if width else 0
         lines.extend(margin + leading + row for row in _wrap_text(body, available, preserve_whitespace=preserve_whitespace))
     _emit_text(s, '\n'.join(lines) + '\n')
+
+
+# A line that starts a list item, heading, quote or table row keeps its own row.
+_BLOCK_START = re.compile(r'(?:[-*+] |#{1,6} |> |\||\d+[.)] )')
+# A line that opens with a short label, like ``Reason:`` or ``**Why:**``, is a
+# field: it starts a new row, and its own soft-wrapped lines still join it.
+_FIELD = re.compile(r"(?:\*\*)?[A-Za-z][\w ./()'-]{0,30}:(?:\*\*)?(?: |$)")
+
+
+def _reflow(text: str) -> list[tuple[str, bool]]:
+    """Join soft-wrapped prose; keep blank lines, fields, structure and code
+    as stored.
+
+    Each row says whether it is verbatim (code or indented text), whose
+    spacing is evidence too.
+    """
+    rows: list[tuple[str, bool]] = []
+    fenced = prose = False
+    for raw in text.split('\n'):
+        line = raw.rstrip()
+        stripped = line.lstrip()
+        if stripped.startswith('```'):
+            fenced, prose = not fenced, False
+            rows.append((line, True))
+        elif fenced or not stripped or stripped != line or _BLOCK_START.match(stripped):
+            rows.append((line, fenced or stripped != line))
+            prose = False
+        elif prose and not _FIELD.match(stripped):
+            rows[-1] = (rows[-1][0] + ' ' + stripped, False)
+        else:
+            rows.append((line, False))
+            prose = True
+    return rows
+
+
+def excerpt(text: str, *, max_lines: int, inspect: str, complete: bool = True, indent: int = 4,
+            stream=None) -> None:
+    """Quoted evidence as a card body: prose reflowed to the terminal, lists,
+    headings and code on their own lines, at most ``max_lines`` rows, then a
+    pointer to the full record. The words are never changed."""
+    s = _resolve(stream)
+    try:
+        tty = bool(s.isatty())
+    except Exception:  # noqa: BLE001 - a stream without isatty is captured
+        tty = False
+    width = max(1, term_width(s) - indent) if tty else 0
+    shown: list[str] = []
+    for row, verbatim in _reflow(safe_text(text)):
+        lead = len(row) - len(row.lstrip(' '))
+        body = row[lead:]
+        if not width or not body or lead >= width:
+            # A pipe gets each row whole, as on a wide terminal; so does a
+            # row with no room left.
+            shown.append(row)
+            continue
+        hang = lead + (2 if body[:2] in ('- ', '* ', '+ ') else 0)
+        pieces = _wrap_text(body, max(1, width - lead), preserve_whitespace=verbatim)
+        shown.extend(' ' * (lead if index == 0 else hang) + piece for index, piece in enumerate(pieces))
+    hidden = shown[max_lines:]
+    shown = shown[:max_lines]
+    while shown and not shown[-1].strip():
+        shown.pop()
+    margin = ' ' * indent
+    lines = [margin + row if row else '' for row in shown]
+    remaining = sum(1 for row in hidden if row.strip())
+    if remaining or not complete:
+        more = count(remaining, 'more line') if remaining else 'more text'
+        lines.append(margin + style(f'{glyph("…", s)} {more} {glyph("·", s)} {inspect}', 'dim', stream=s))
+    if lines:
+        _emit_text(s, '\n'.join(lines) + '\n')
 
 
 def step(
@@ -338,6 +395,23 @@ def fix_hint(command: str, *, stream=None) -> None:
         _row_prefix(s) + '  ' + style('fix:', 'cyan', stream=s) + ' '
         + style(safe_text(command), 'dim', stream=s) + '\n',
     )
+
+
+def next_steps(items, *, title: str = 'Next', stream=None) -> None:
+    """The closing Next block, shown only when a command leaves a real next step.
+
+    Each item is plain text or ``(text, command)``; a command renders in the
+    accent colour after its text so it can be copied as typed.
+    """
+    s = _resolve(stream)
+    rows = ['', '  ' + style(safe_text(title), 'bold', stream=s)]
+    for item in items:
+        text, command = item if isinstance(item, tuple) else (item, None)
+        row = '    ' + safe_text(text)
+        if command:
+            row += (' ' if text else '') + style(safe_text(command), 'cyan', stream=s)
+        rows.append(row)
+    _emit_text(s, '\n'.join(rows) + '\n')
 
 
 def state_notice(

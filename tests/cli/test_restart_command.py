@@ -217,8 +217,8 @@ class RestartFlowTests:
         assert code == 0
         closing = closing_verdicts(out)
         assert len(closing) == 1
-        assert closing[0].startswith('Ready -- daemon restarted and verified in '), closing
-        assert 'connected relays reattach' in closing[0]
+        assert closing[0].startswith('Ready -- Daecore restarted and verified'), closing
+        assert 'connected agents reconnect' in closing[0]
         assert 'restart complete' not in out
 
     def test_success_output_hides_internal_runtime_fingerprints(self):
@@ -227,7 +227,7 @@ class RestartFlowTests:
         assert code == 0
         assert 'aaaa1111' not in out
         assert 'bbbb2222' not in out
-        assert ('daemon restarted and verified') in out
+        assert ('Daecore restarted and verified') in out
 
     def test_stopped_daemon_is_simply_started(self):
         code, mocks = self._run(alive=False)
@@ -358,7 +358,7 @@ class RestartFlowTests:
         )
         assert code == 1
         assert 'is still bound after termination' in err
-        assert ('did not terminate') in err
+        assert ('did not exit') in err
 
     def test_unconfirmed_terminate_and_bound_port_never_spawns(self):
         code, mocks = self._run(terminate_ok=False, tcp_down_ok=False)
@@ -389,7 +389,7 @@ class RestartFlowTests:
             code, _out, err = self._run_streams(spawn_ok=False)
 
         assert code == 1
-        assert ('requested index/model configuration is not published') in err
+        assert ('Requested index/model configuration is not published') in err
         assert 'daecore refresh' in err
         assert 're-run `daecore restart`' not in err
 
@@ -402,7 +402,7 @@ class RestartFlowTests:
         # is no longer a failure -- so the guard rides the case that still is.
         code, out = self._run_captured(terminate_ok=False, tcp_down_ok=False)
         assert code == 1
-        statuses = _statuses_for(shape(out), 'Draining and stopping daemon')
+        statuses = _statuses_for(shape(out), 'Draining and stopping Daecore')
         assert 'FAIL' in statuses
         assert 'OK' not in statuses
 
@@ -412,22 +412,22 @@ class RestartFlowTests:
         # restart that actually completed.
         code, out = self._run_captured(terminate_ok=False)
         assert code == 0
-        assert 'FAIL' not in (_statuses_for(shape(out), 'Draining and stopping daemon'))
-        assert 'FAIL' not in _statuses_for(shape(out), 'Spawning daemon')
+        assert 'FAIL' not in (_statuses_for(shape(out), 'Draining and stopping Daecore'))
+        assert 'FAIL' not in _statuses_for(shape(out), 'Starting Daecore')
 
     def test_port_still_bound_renders_fail_not_false_ok(self):
         code, out = self._run_captured(tcp_down_ok=False)
         assert code == 1
-        statuses = _statuses_for(shape(out), 'Draining and stopping daemon')
+        statuses = _statuses_for(shape(out), 'Draining and stopping Daecore')
         assert 'FAIL' in statuses
         assert 'OK' not in statuses
 
     def test_spawn_failure_renders_fail_not_false_ok(self):
-        # Drain succeeds here, so 'Draining and stopping daemon' is legitimately ✓;
+        # Drain succeeds here, so 'Draining and stopping Daecore' is legitimately ✓;
         # the spawn step is the one that must render ✗.
         code, out = self._run_captured(spawn_ok=False)
         assert code == 1
-        statuses = _statuses_for(shape(out), 'Spawning daemon')
+        statuses = _statuses_for(shape(out), 'Starting Daecore')
         assert 'FAIL' in statuses
         assert 'OK' not in statuses
 

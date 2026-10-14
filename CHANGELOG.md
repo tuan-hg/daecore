@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: clearer setup, restart and search screens (2026-10-14).** Setup
+  and restart end like every long command, with one result line; restart's
+  says whether it started Daecore or restarted it. After its result, setup
+  shows the wordmark in a terminal and a Next block only when a step
+  remains. Search shows each result as a card of up to six lines that
+  reflows prose and keeps lists, code and labelled fields on their own rows.
+
 - **Fixed: a failed update explains itself without a traceback
   (2026-10-14).** The update screen names the step that failed and its cause
   once, then says whether anything changed and what to run next. An update

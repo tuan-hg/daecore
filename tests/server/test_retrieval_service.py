@@ -209,10 +209,11 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
                                      all_workspaces=False, result_type=None, verbose=False, json=False,
                                      include_bodies=False, cursor=None)) == 0
     rendered = capsys.readouterr().out
-    import textwrap
-
-    assert rendered.count(textwrap.indent(text, '    ', predicate=lambda _line: True)) == 10
-    assert rendered.count(textwrap.indent(pending, '    ', predicate=lambda _line: True)) == 1
+    # Captured cards read like a wide terminal: each whole passage is one
+    # reflowed row with every word, and no pointer to text left out.
+    for passage in [row['text'] for row in results[:10]] + [pending]:
+        assert rendered.count('    ' + ' '.join(passage.splitlines()) + '\n') == 1
+    assert 'more line' not in rendered
     assert 'Shortened' not in rendered
 
     mcp = service.execute_search(request)

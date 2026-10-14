@@ -34,12 +34,12 @@ def cmd_restart(args, *, flow=None) -> int:
     """Render the connected lifecycle register around a daemon replacement."""
     if flow is not None:
         return _cmd_restart(args, flow=flow, finish=False)
-    with term.lifecycle('Daemon restart', stream=sys.stdout) as owned_flow:
+    with term.lifecycle('Restart Daecore', stream=sys.stdout) as owned_flow:
         rc = _cmd_restart(args, flow=owned_flow, finish=True)
         if not owned_flow.finished:
             owned_flow.finish(
                 'complete' if rc == exit_codes.OK else 'failed',
-                detail='restart did not reach verified daemon health',
+                detail='restart did not confirm Daecore is healthy',
             )
         return rc
 
@@ -48,8 +48,6 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     """Drain and terminate the running daemon, spawn a fresh one, and verify
     the new runtime fingerprint answers on /health. A daemon that is not
     running is simply started — restart is idempotent toward 'running'."""
-    import time
-
     from daecore.daemon import process_control as control
     from daecore.daemon.spawn_guard import (
         daemon_spawn_refusal,
@@ -72,16 +70,16 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     old_health = None if peer_starting else control.daemon_health(host, port)
     flow.stage(
         'resolved',
-        'Resolved daemon replacement',
+        'Resolved the Daecore endpoint',
         detail=f'{host}:{port}',
     )
-    flow.stage('preflight', 'Verifying daemon ownership', detail='before termination')
+    flow.stage('preflight', 'Verifying Daecore ownership', detail='before termination')
 
-    t_start = time.monotonic()
     # A process that outlived its own termination poll is the one fact a
     # successful restart still owes the operator: the rail collapses its
     # intermediate lines on success, so the caveat has to ride the verdict.
     lingering_pid: int | None = None
+    was_running = False
 
     def peer_replaced_daemon() -> bool:
         # Once the old PID is confirmed gone, a peer can bind and publish
@@ -92,8 +90,9 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         return control.daemon_trusted(host, port, explicit_url=explicit_url)
 
     if peer_starting:
-        term.step('info', 'Peer daemon startup in progress', stream=sys.stdout)
+        term.step('info', 'Another Daecore start is in progress', stream=sys.stdout)
     elif identity.tcp_alive(host, port):
+        was_running = True
         # Destructive control requires two observations of the same process:
         # the endpoint must answer as Daecore and the trusted local pidfile
         # must name that health response's PID. The replacement request must
@@ -106,7 +105,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         )
         if pid is None:
             term.step(
-                'fail', 'daemon ownership not proven',
+                'fail', 'Daecore ownership not proven',
                 detail=(
                     f'{host}:{port} is bound, but /health and this '
                     'installation pidfile do not identify the same Daecore '
@@ -116,15 +115,15 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 stream=sys.stderr,
             )
             return exit_codes.FAILED
-        flow.stage('apply', 'Draining and stopping daemon', detail=f'{host}:{port}')
-        with term.task('Draining and stopping daemon', stream=sys.stdout) as step:
+        flow.stage('apply', 'Draining and stopping Daecore', detail=f'{host}:{port}')
+        with term.task('Draining and stopping Daecore', stream=sys.stdout) as step:
             stop_detail = None
             candidate_version = control.serving_version()
             if candidate_version is None:
                 step.stop('fail', detail='runtime version unavailable')
                 term.step(
                     'fail',
-                    'the active runtime version could not be verified',
+                    'The active runtime version could not be verified',
                     detail='no process was terminated; run `daecore update`',
                     stream=sys.stderr,
                 )
@@ -133,9 +132,9 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 host, port, expected_pid=pid, target_version=candidate_version,
             )
             if drain == 'unproven':
-                step.stop('fail', detail='daemon identity unproven')
+                step.stop('fail', detail='identity unproven')
                 term.step(
-                    'fail', 'daemon identity could not be authenticated',
+                    'fail', 'Daecore identity could not be authenticated',
                     detail='no process was terminated; inspect `daecore status`',
                     stream=sys.stderr,
                 )
@@ -147,10 +146,10 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 step.stop('fail', detail='replacement refused')
                 term.step(
                     'fail',
-                    'the running daemon is newer than the active runtime',
+                    'The running Daecore is newer than the active runtime',
                     detail=(
                         'no process was terminated; run `daecore update` to '
-                        'converge the runtime and daemon'
+                        'bring the runtime up to date'
                     ),
                     stream=sys.stderr,
                 )
@@ -185,7 +184,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                     term.step(
                         'fail',
                         f'{host}:{port} is still bound after termination'
-                        + ('' if old_exit_confirmed else f' and daemon pid {pid} did not terminate'),
+                        + ('' if old_exit_confirmed else f' and Daecore pid {pid} did not exit'),
                         detail='another process may own the port; no replacement was spawned',
                         stream=sys.stderr,
                     )
@@ -200,7 +199,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 step.stop('fail', detail=f'pid {pid} is still alive')
                 term.step(
                     'fail',
-                    f'daemon pid {pid} released {host}:{port} but did not exit',
+                    f'Daecore pid {pid} released {host}:{port} but did not exit',
                     detail=(
                         'no replacement was spawned and the pidfile was kept; '
                         f'stop pid {pid} manually, then re-run `daecore restart`'
@@ -218,7 +217,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                         step.stop('fail', detail='pidfile ownership changed')
                         term.step(
                             'fail',
-                            'daemon stopped, but its pidfile changed ownership',
+                            'Daecore stopped, but its pidfile changed ownership',
                             detail='no replacement was spawned; retry after inspection',
                             stream=sys.stderr,
                         )
@@ -227,19 +226,14 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 step.stop('fail', detail='pidfile cleanup failed')
                 term.step(
                     'fail',
-                    'daemon stopped, but its pidfile could not be removed',
-                    detail=str(exc),
+                    'Daecore stopped, but its pidfile could not be removed',
+                    detail=term.reason(exc),
                     stream=sys.stderr,
                 )
                 return exit_codes.FAILED
             step.stop('ok', detail=stop_detail)
-    else:
-        # Not wrapped in `with`: render the skip line directly rather than
-        # entering a live task just to skip it.
-        term.step('skip', 'Daemon stop', detail='not running',
-                   stream=sys.stdout)
 
-    start_label = 'Waiting for peer daemon' if peer_starting else 'Spawning daemon'
+    start_label = 'Waiting for another Daecore start' if peer_starting else 'Starting Daecore'
     flow.stage('apply', start_label, detail=f'{host}:{port}')
     with term.task(start_label, stream=sys.stdout) as step:
         ready = (
@@ -255,7 +249,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 step.stop('fail', detail='startup reservation blocked')
                 return exit_codes.FAILED
             if peer_starting:
-                step.stop('fail', detail='peer startup did not reach verified health')
+                step.stop('fail', detail='the other start did not become healthy')
                 return exit_codes.FAILED
             try:
                 from daecore.config import inspect_config_application
@@ -270,9 +264,9 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 step.stop('fail', detail='refresh required')
                 term.step(
                     'fail',
-                    'requested index/model configuration is not published',
+                    'Requested index/model configuration is not published',
                     detail=(
-                        'run `daecore refresh` before starting the daemon; '
+                        'run `daecore refresh` before starting Daecore; '
                         'the last published generation remains intact'
                     ),
                     stream=sys.stderr,
@@ -280,10 +274,10 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             else:
                 step.stop('fail', detail='never became healthy')
                 term.step(
-                    'fail', 'replacement daemon did not become healthy',
+                    'fail', 'Daecore did not become healthy',
                     detail=(
                         f'{host}:{port}; check ~/.daecore/daemon-boot.log for the '
-                        'spawn failure, then re-run `daecore restart`'
+                        'startup error, then re-run `daecore restart`'
                     ),
                     stream=sys.stderr,
                 )
@@ -292,20 +286,19 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
 
     flow.stage(
         'verify',
-        'Verifying replacement daemon',
+        'Verifying Daecore health',
         detail='health endpoint confirmed the new runtime',
     )
-    elapsed = time.monotonic() - t_start
     if lingering_pid is not None:
         term.step(
-            'info', f'old pid {lingering_pid} was slow to exit',
+            'info', f'Old pid {lingering_pid} was slow to exit',
             detail='its exit was confirmed before restart completed',
             stream=sys.stdout,
         )
     if finish:
         detail = (
-            f'daemon restarted and verified in {elapsed:.1f}s; connected '
-            'relays reattach on the next tool call'
+            f'Daecore {"restarted" if was_running else "started"} and verified; '
+            'connected agents reconnect on their next tool call'
         )
         if lingering_pid is not None:
             detail += (

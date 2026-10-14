@@ -128,7 +128,7 @@ class InstallWizard:
         self.visited = []
         self.completed = []
         self.current = 'Verifying installation requirements'
-        self.started = time.monotonic()
+        self.began = self.started = time.monotonic()
         self.result = None
         self.plan = None
 
@@ -324,7 +324,7 @@ class InstallWizard:
             'Selected memory becomes available through Daecore to your connected agents. Original files stay in place.',
             'These sources are separate from agent connections. Existing consent stays in effect.'],
             [(group[0].consent_key, provider_for_kind(group[0].kind).display_name,
-              '\n    '.join(f'{len(source.files)} files · {source.path}' for source in group), True) for group in groups])
+              '\n    '.join(f"{term.count(len(source.files), 'file')} · {source.path}" for source in group), True) for group in groups])
         return [source for group in groups if group[0].consent_key in selected for source in group]
 
     def approve(self, plan):

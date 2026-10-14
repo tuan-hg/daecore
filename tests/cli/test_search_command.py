@@ -233,7 +233,7 @@ def test_json_flag_conflict_emits_one_machine_usage_envelope(
     assert payload['code'] == 'invalid_request'
 
 
-def test_search_prints_the_selected_passage_without_a_second_length_cap(monkeypatch, capsys):
+def test_piped_search_prints_a_one_paragraph_passage_whole(monkeypatch, capsys):
     from dataclasses import replace
 
     full = 'The complete selected passage. ' * 35
@@ -246,7 +246,8 @@ def test_search_prints_the_selected_passage_without_a_second_length_cap(monkeypa
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
     assert cmd_search(_args()) == 0
     output = capsys.readouterr().out
-    assert full in output
+    assert full.strip() in output
+    assert 'more line' not in output
     assert 'confidence unavailable' in output
 
 
@@ -277,7 +278,7 @@ def test_cards_distinguish_estimates_from_unavailable_ranking(monkeypatch, capsy
     assert ('▲ 1 result' if status != 'confident' else '✓ 1 result') in text
 
 
-def test_card_bodies_wrap_completely_and_pipes_ignore_width(monkeypatch):
+def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
     import io
     import sys
     from dataclasses import replace
@@ -309,17 +310,28 @@ def test_card_bodies_wrap_completely_and_pipes_ignore_width(monkeypatch):
             monkeypatch.setenv('COLUMNS', str(width))
             assert cmd_search(_args()) == 0
             text = stream.getvalue()
-            assert ''.join(body.split()) in ''.join(text.split())
             reference_line = f"  1. {abbreviate('mem_' + 'a' * 64)}"
+            pointer = [line for line in text.splitlines() if line.lstrip().startswith('… ')]
             assert reference_line in text.splitlines()  # Copyable, including at 24 columns.
             pending_line = f'    {pending_reference}'
             assert pending_line in text.splitlines()
             assert 'Saved memory awaiting' not in text
             if tty:
+                lines = text.split(reference_line)[1].splitlines()
+                start = next(i for i, line in enumerate(lines) if 'Quoted' in line)
+                end = next((i for i, line in enumerate(lines) if line in pointer), None)
+                if end is None:
+                    end = next(i for i in range(start, len(lines)) if not lines[i].strip())
+                    assert ''.join(''.join(lines[start:end]).split()) == ''.join(body.split())
+                else:
+                    assert end - start <= 6 and 'daecore search --inspect' in lines[end]
+                    assert ''.join(body.split()).startswith(''.join(''.join(lines[start:end]).split()))
+                assert all(line == line.rstrip() and not line[4:5].isspace() for line in lines[start:end])
+                # The pointer carries a copyable command, so it may exceed the width.
                 assert max(cell_len(line) for line in text.splitlines()
-                           if line not in (reference_line, pending_line)) <= width
+                           if line not in (reference_line, pending_line, *pointer)) <= width
             else:
-                assert body in text
+                assert body.strip() in text and not pointer
 
 
 def test_wrapped_quote_keeps_indentation_and_spaces_and_inspection_command(monkeypatch, capsys):
@@ -341,12 +353,12 @@ def test_wrapped_quote_keeps_indentation_and_spaces_and_inspection_command(monke
     rows = capsys.readouterr().out.splitlines()
     first = next(i for i, row in enumerate(rows) if row.lstrip().startswith('child('))
     nested = next(i for i, row in enumerate(rows) if row.lstrip().startswith('nested'))
-    excerpt_note = next(i for i, row in enumerate(rows) if row.lstrip().startswith('Excerpt from'))
+    pointer = next(i for i, row in enumerate(rows) if row.lstrip().startswith('… '))
     assert all(row.startswith('        ') for row in rows[first:nested])
     assert ''.join(row[8:] for row in rows[first:nested]) == body.splitlines()[0][4:]
-    assert all(row.startswith('            ') for row in rows[nested:excerpt_note])
-    assert ''.join(row[12:] for row in rows[nested:excerpt_note]) == body.splitlines()[1][8:]
-    assert f"    daecore search --inspect {abbreviate('mem_' + 'a' * 64)}" in rows
+    assert all(row.startswith('            ') for row in rows[nested:pointer])
+    assert ''.join(row[12:] for row in rows[nested:pointer]) == body.splitlines()[1][8:]
+    assert rows[pointer].endswith(f"daecore search --inspect {abbreviate('mem_' + 'a' * 64)}")
 
 
 @pytest.mark.parametrize('source_indent', [20, 2000])
@@ -386,3 +398,21 @@ def test_pending_unranked_memory_and_notices_precede_the_closing_count(monkeypat
     assert 'Indexing is still pending.' in captured.err
     assert captured.out.index('Saved but not searchable yet.') < captured.out.index('0 results')
     assert '▲ 0 results · 1 awaiting indexing' in captured.out
+
+
+def test_unresolved_workspace_notice_names_the_disabled_workspace(monkeypatch, capsys):
+    from dataclasses import replace
+
+    from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE, unresolved_notice
+
+    def execute(request):
+        notice = {'code': CORPUS_UNRESOLVED_CODE, 'reason': 'workspace_disabled',
+                  'message': unresolved_notice('workspace_disabled', 'docs')}
+        return replace(_search_response(request), notices=(notice,))
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args()) == 0
+    err = capsys.readouterr().err
+    assert "Searched memory only: the workspace 'docs' owning this directory is disabled" in err
+    assert '`daecore enable docs` restores it' in err
+    assert CORPUS_UNRESOLVED_CODE not in err and 'channel' not in err

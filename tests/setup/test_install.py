@@ -54,8 +54,8 @@ class CliParserTests:
 
         out = ' '.join(capsys.readouterr().out.split())
         assert (
-            'Complete setup exits 0; partial setup exits 4; '
-            'failed verification exits 1; invalid usage exits 2.'
+            'Exit codes: 0 complete; 1 failed verification; 2 invalid usage; '
+            '4 partly complete'
         ) in out
 
     def test_repeated_skip_flags_aggregate(self):
@@ -83,8 +83,8 @@ class CliParserTests:
         with pytest.raises(SystemExit):
             parser.parse_args(["--help"])
         out = ' '.join(capsys.readouterr().out.split())
-        assert "cloud-folder name advisory" in out
-        assert "unsafe filesystems remain blocked" in out
+        assert "cloud-folder advisory" in out
+        assert "unsafe filesystems stay blocked" in out
 
     def test_confirm_detected_flag_is_exposed(self):
         from daecore.setup.cli import build_parser
@@ -181,7 +181,7 @@ class OrchestratorTests:
         rc = install.run_install(opts)
         out = capsys.readouterr().out
         assert rc == 4
-        assert out.count("  daecore setup") == 1
+        assert out.count("Set up Daecore") == 1
         terminal_verdicts = [verdict.split(" — ")[0] for verdict in closing_verdicts(out)]
         assert terminal_verdicts == ["Installation incomplete"], out
         assert "APPLY summary:" not in out
@@ -779,7 +779,7 @@ def test_interactive_install_closes_with_one_wordmark(monkeypatch, install_proje
     rendered = output.getvalue()
     assert rendered.count("D A E C") == 1
     assert (
-        rendered.index("daecore setup")
+        rendered.index("Set up Daecore")
         < rendered.index("ready for agent sessions")
         < rendered.index("D A E C")
     )

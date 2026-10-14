@@ -532,21 +532,22 @@ def test_cli_completion_gives_one_agent_agnostic_next_action(
 ):
     assert install.run_install(intent(corpus, install_commands["commands"], host=("codex", "claude"))) == 0
     rendered = capsys.readouterr().out
-    completion = rendered[rendered.index('Ready on this computer'):]
-    assert completion.count('Open a new session in your configured AI agent.') == 1
-    assert completion.count('daecore setup --guide') == 1
+    completion = rendered[rendered.index('Ready on this device'):]
+    assert completion.count('Open a new session in your configured AI agent') == 1
+    # Connecting another agent is optional, so it is not a next step.
+    assert 'daecore setup --guide' not in completion
     assert "restart_required" not in rendered
     assert 'Codex CLI' not in completion
     assert 'Claude Code' not in completion
-    assert rendered.count('Ready on this computer') == 1
+    assert rendered.count('Ready on this device') == 1
     assert 'Memory for your AI agents.' not in completion
 
     assert install.run_install(intent(corpus, install_commands['commands'], host=('codex', 'claude'))) == 0
     repeated = capsys.readouterr().out
-    assert repeated.count('Ready on this computer') == 1
-    assert 'Continue with your agents' in repeated
-    assert 'Open a new agent session to load configuration changes.' in repeated
-    assert 'add your first workspace' not in repeated
+    assert repeated.count('Ready on this device') == 1
+    # Nothing changed on the repeat, so no next step remains.
+    assert 'Open a new agent session' not in repeated
+    assert 'Add your first workspace' not in repeated
 
 
 def test_completion_receipt_works_on_an_ascii_stream(corpus, install_commands):
@@ -558,7 +559,7 @@ def test_completion_receipt_works_on_an_ascii_stream(corpus, install_commands):
         render_completion(plan, result, stream=stream)
         stream.flush()
         text = buffer.getvalue().decode('ascii')
-    assert 'verified - Full diagnostics passed' in text
-    assert text.count('Ready on this computer') == 1
-    assert 'daecore setup --guide' in text and 'daecore add "PATH"' in text
+    assert 'verified - full diagnostics passed' in text
+    assert text.count('Ready on this device') == 1
+    assert 'Open a new session in your configured AI agent' in text
     assert '\x1b' not in text
