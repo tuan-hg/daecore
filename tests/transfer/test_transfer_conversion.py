@@ -1275,8 +1275,8 @@ def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(
     from daecore.memory.records.contracts import (
         ALTERNATE_PHRASINGS_CAP,
         ALTERNATE_PHRASINGS_KEY,
+        ANNOTATIONS_CAP,
         ANNOTATIONS_KEY,
-        ANNOTATIONS_STORED_CAP,
         memory_id,
     )
     from daecore.transfer.convert import NativeTarget, merge_native_into_owned
@@ -1291,7 +1291,7 @@ def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(
             f'older note {index}', event_id=evt_ref(f'old annotation {index}'),
             at=f'2026-08-{index + 1:02d}T00:00:00Z',
         )
-        for index in range(ANNOTATIONS_STORED_CAP)
+        for index in range(ANNOTATIONS_CAP)
     ]
     owned.metadata = {
         ALTERNATE_PHRASINGS_KEY: old_phrasings,

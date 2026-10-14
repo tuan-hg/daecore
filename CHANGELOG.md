@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: a memory holds at most four notes (2026-10-14).** The
+  four-note limit now applies everywhere: stored memories, transfers and
+  native imports, which kept up to 16 notes written before the limit.
+  A memory's archived-note summary keeps its newest four, and every note
+  version stays in its history. A memory stored with more than four notes
+  no longer loads, so withdraw the extra notes before updating.
+
 - **Changed: memories earn lifecycle credit more easily (2026-10-14).** A
   memory returned among the first ten results of a written recall response
   now earns lifecycle credit (it was the first five), and credited returns

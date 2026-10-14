@@ -105,12 +105,12 @@ def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
     items = [{'memory_id': mem_ref(str(i)), 'text': f'Exact body {i}.',
               'source_path': f'source-{i}.md',
               'annotations_summary': [{'content': '\\"\n' * 170, 'event_id': evt_ref(f'{i}-{n}'),
-                                       'at': f'2026-09-{n + 1:02d}T00:00:00Z'} for n in range(16)]}
+                                       'at': f'2026-09-{n + 1:02d}T00:00:00Z'} for n in range(4)]}
              for i in range(3)]
     packet = packaged(_bundle(items))
     assert packet['metadata_omitted'] is True
     # Note text goes first, but the disclosure header never leaves.
-    assert all(item['annotations']['total'] == 16 for item in packet['items'])
+    assert all(item['annotations']['total'] == 4 for item in packet['items'])
     assert all(item['annotations']['hint'] == 'More notes; inspect.' for item in packet['items'])
     assert any(item['annotations']['items'] == [] for item in packet['items'])
     assert [item['source_path'] for item in packet['items']] == [item['source_path'] for item in items]

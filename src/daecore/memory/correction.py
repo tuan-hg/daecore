@@ -50,7 +50,7 @@ from daecore.memory.records.citations import (
 )
 from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
-    ANNOTATIONS_ACTIVE_CAP,
+    ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
     SAC_CORRECTION_PROVENANCE_KEY,
     MemoryEventType,
@@ -1141,11 +1141,11 @@ def _note_result(target: MemoryRecord, outcome: str, entry: dict[str, Any] | Non
 
 
 def _require_annotation_room(target: MemoryRecord, active: list[dict[str, Any]]) -> None:
-    if len(active) >= ANNOTATIONS_ACTIVE_CAP:
+    if len(active) >= ANNOTATIONS_CAP:
         raise AnnotationError(
             'annotation_capacity',
-            f'{target.id} carries {len(active)} active notes; edit existing notes or '
-            f'withdraw notes until fewer than {ANNOTATIONS_ACTIVE_CAP} remain before adding another',
+            f'{target.id} carries {len(active)} active notes, the most a memory holds; '
+            'edit or withdraw one before adding another',
         )
 
 

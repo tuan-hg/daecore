@@ -303,21 +303,21 @@ def _connection_with_archived_notes(retained: int, total: int):
 def test_memory_lifecycle_deep_validator_tolerates_notes_a_full_archive_dropped() -> None:
     """The stale archive is a capped FIFO, so a full one explains a replayed note that is nowhere."""
     from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.records.contracts import ANNOTATIONS_STORED_CAP
+    from daecore.memory.records.contracts import ANNOTATIONS_CAP
 
-    connection = _connection_with_archived_notes(retained=ANNOTATIONS_STORED_CAP, total=ANNOTATIONS_STORED_CAP + 1)
+    connection = _connection_with_archived_notes(retained=ANNOTATIONS_CAP, total=ANNOTATIONS_CAP + 1)
     inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
 
     assert inspection.correction_faults == 0
-    assert inspection.event_count == ANNOTATIONS_STORED_CAP + 2
+    assert inspection.event_count == ANNOTATIONS_CAP + 2
     connection.close()
 
 
 def test_memory_lifecycle_deep_validator_faults_a_missing_note_while_the_archive_has_room() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.records.contracts import ANNOTATIONS_STORED_CAP
+    from daecore.memory.records.contracts import ANNOTATIONS_CAP
 
-    connection = _connection_with_archived_notes(retained=ANNOTATIONS_STORED_CAP - 1, total=ANNOTATIONS_STORED_CAP + 1)
+    connection = _connection_with_archived_notes(retained=ANNOTATIONS_CAP - 1, total=ANNOTATIONS_CAP + 1)
     inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
 
     assert inspection.correction_faults == 1

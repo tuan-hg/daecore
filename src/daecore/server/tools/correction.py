@@ -740,7 +740,7 @@ def annotate_memory(
     unchanged. Recall shows a bounded preview and inspect every note.
     Additions require fewer than four active notes. At capacity, edit an
     existing note to refine it, or withdraw one before adding. Editing uses
-    the same slot; withdrawal frees it. Existing larger sets stay editable.
+    the same slot; withdrawal frees it.
     Withdrawing removes the note and its citations from the active view;
     every version stays retained in history.
 

@@ -25,9 +25,9 @@ from daecore.memory.native_import.contracts import (
     SkippedItem,
 )
 from daecore.memory.records.contracts import (
+    ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
     ANNOTATIONS_STALE_KEY,
-    ANNOTATIONS_STORED_CAP,
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEventType,
 )
@@ -733,7 +733,7 @@ def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord, *, checked
     if active:
         metadata[ANNOTATIONS_KEY] = active
     if stale:
-        metadata[ANNOTATIONS_STALE_KEY] = stale[-ANNOTATIONS_STORED_CAP:]
+        metadata[ANNOTATIONS_STALE_KEY] = stale[-ANNOTATIONS_CAP:]
 
 
 def _source_passage(source_outline: Callable[[], DocumentOutline], chunk: NativeMemoryChunk) -> tuple[str, ...]:

@@ -18,11 +18,9 @@ if TYPE_CHECKING:
 # branches on a caller-supplied interpretation.
 ANNOTATIONS_KEY = 'annotations'
 ANNOTATIONS_STALE_KEY = 'annotations_stale'
-ANNOTATIONS_ACTIVE_CAP = 4
-# Existing records and transfers may retain notes written under the former
-# 16-note ceiling. Keep them readable/editable and preserve the archived
-# summary; admission alone limits new notes until the active count is below 4.
-ANNOTATIONS_STORED_CAP = 16
+# A memory holds at most four active notes, and its archived-note summary
+# keeps the newest four; every note version stays in its event history.
+ANNOTATIONS_CAP = 4
 # Exact secondary wording retained by history and when continuity transfer
 # combines bodies differing only in line endings or a leading BOM.
 # These are memory BODIES, not structural references: like

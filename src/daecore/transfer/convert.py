@@ -331,9 +331,9 @@ def _combined_annotations(
     annotated.
     """
     from daecore.memory.records.contracts import (
+        ANNOTATIONS_CAP,
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
-        ANNOTATIONS_STORED_CAP,
     )
 
     canonical_live = [
@@ -382,7 +382,7 @@ def _combined_annotations(
         # note already attached to that owned record. The stale archive keeps
         # its history bound; the active set is a ceiling, never a queue.
         live = canonical_live + incoming_live
-        stale_room = max(0, ANNOTATIONS_STORED_CAP - len(canonical_stale))
+        stale_room = max(0, ANNOTATIONS_CAP - len(canonical_stale))
         stale = canonical_stale + (incoming_stale[-stale_room:] if stale_room else [])
     else:
         # A native-only collapse has no pre-existing owned record to protect.
@@ -393,14 +393,14 @@ def _combined_annotations(
         stale = sorted(
             [*canonical_stale, *incoming_stale],
             key=lambda item: _payload_order(item, time_key='at', id_key='event_id'),
-        )[-ANNOTATIONS_STORED_CAP:]
-    if len(live) > ANNOTATIONS_STORED_CAP:
+        )[-ANNOTATIONS_CAP:]
+    if len(live) > ANNOTATIONS_CAP:
         # An active note is never evicted to make a collision fit: the
         # operator withdraws notes deliberately, then moves again.
         raise TransferRefusal(
             'source_state_inconsistent',
             f'combining these native memories would carry {len(live)} active notes onto '
-            f'one owned memory, above the {ANNOTATIONS_STORED_CAP}-note ceiling; withdraw notes '
+            f'one owned memory, above the {ANNOTATIONS_CAP}-note ceiling; withdraw notes '
             'on the source before transferring',
             repair='daecore doctor --verbose',
         )

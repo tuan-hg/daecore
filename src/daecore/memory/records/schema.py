@@ -11,7 +11,7 @@ from daecore.evidence_identity import (
     require_canonical_kind,
 )
 from daecore.memory.records.contracts import (
-    ANNOTATIONS_STORED_CAP,
+    ANNOTATIONS_CAP,
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEventType,
     correction_revision_identity,
@@ -535,7 +535,7 @@ class MemoryEvent:
                 raise ValueError('an inactive arrival cannot receive lifecycle credit')
             TierMode(self.metadata['tier_mode'])
             pointers = self.metadata['active_annotation_ids']
-            if not isinstance(pointers, list) or len(pointers) > ANNOTATIONS_STORED_CAP:
+            if not isinstance(pointers, list) or len(pointers) > ANNOTATIONS_CAP:
                 raise ValueError('arrived active_annotation_ids exceeds the note bound')
             for pointer in pointers:
                 require_canonical_kind(pointer, EvidenceKind.EVENT, operation='arrival note membership')

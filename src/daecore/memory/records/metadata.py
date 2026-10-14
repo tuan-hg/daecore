@@ -18,9 +18,9 @@ from daecore.memory.records.contracts import (
     ANNOTATION_ENTRY_FIELDS,
     ANNOTATION_EVENT_FIELDS,
     ANNOTATION_WITHDRAW_EVENT_FIELDS,
+    ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
     ANNOTATIONS_STALE_KEY,
-    ANNOTATIONS_STORED_CAP,
     MAX_MEMORY_CONTENT_BYTES,
     REVISION_TOKEN_WIDTH,
     annotation_revision,
@@ -157,8 +157,8 @@ def validate_annotation_collections(metadata: object) -> None:
         raw_annotations = metadata.get(key, [])
         if not isinstance(raw_annotations, list):
             raise ValueError(f'{key} must be a list')
-        if len(raw_annotations) > ANNOTATIONS_STORED_CAP:
-            raise ValueError(f'{key} must contain at most {ANNOTATIONS_STORED_CAP} notes')
+        if len(raw_annotations) > ANNOTATIONS_CAP:
+            raise ValueError(f'{key} must contain at most {ANNOTATIONS_CAP} notes')
         for annotation in raw_annotations:
             validated = validate_annotation_entry(annotation)
             event_id = validated['event_id']
