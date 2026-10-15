@@ -453,25 +453,15 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
     by_role = {row.role: row for row in outcomes}
 
     def _publish_ownership() -> None:
-        bundles = []
-        if by_role['embedder'].state == PREPARE_READY:
-            from daecore.inference.model.registry import embed_bundle
-
-            bundle = embed_bundle(embedder)
-            if bundle is not None:
-                bundles.append(bundle)
-        # Keep the release bundle leased while any resident role may use it.
         from daecore.inference.model.assets import bundle_ready
-        from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
-        spec = RERANK_BUNDLE_SPECS.get(reranker)
-        if spec is not None:
-            bundle = spec.managed_bundle()
-            if bundle_ready(bundle):
-                bundles.append(bundle)
-        from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-        classifier_bundle = CLASSIFIER_BUNDLE.managed_bundle()
+        embed, rerank, classifier_bundle = _role_bundles(embedder, reranker)
+        bundles = []
+        if by_role['embedder'].state == PREPARE_READY and embed is not None:
+            bundles.append(embed)
+        # Keep the release bundle leased while any resident role may use it.
+        if rerank is not None and bundle_ready(rerank):
+            bundles.append(rerank)
         if (
             by_role['classifier'].state == PREPARE_READY
             or bundle_ready(classifier_bundle)
@@ -507,6 +497,38 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
     return PrepareResult(tuple(outcomes), cache=cache)
 
 
+def _role_bundles(embedder: str, reranker: str) -> tuple:
+    """The managed bundles serving these models: the embedder's, the
+    reranker's when the release registers one, and the classifier's."""
+    from daecore.inference.model.registry import embed_bundle
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+
+    spec = RERANK_BUNDLE_SPECS.get(reranker)
+    return (embed_bundle(embedder), spec.managed_bundle() if spec is not None else None,
+            CLASSIFIER_BUNDLE.managed_bundle())
+
+
+def lease_prepared_models(config) -> bool:
+    """Bind this runtime to the configured models' bundles without preparing
+    or testing them again.
+
+    False, with nothing recorded, when a model has no managed bundle or a
+    bundle no longer verifies; the caller then prepares the models in full,
+    which reports any problem itself.
+    """
+    from daecore.inference.model.cache import record_runtime_lease
+
+    bundles = _role_bundles(str(config.embedder_model), str(config.reranker_model))
+    if any(bundle is None for bundle in bundles):
+        return False
+    try:
+        record_runtime_lease(bundles)
+    except Exception:  # noqa: BLE001 - full preparation repeats and reports the lease
+        return False
+    return True
+
+
 __all__ = [
     "PREPARE_DEGRADED",
     "PREPARE_FAILED",
@@ -515,6 +537,7 @@ __all__ = [
     "PreparePlan",
     "PrepareResult",
     "RolePrepareOutcome",
+    "lease_prepared_models",
     "preparation_plan",
     "prepare_classifier",
     "prepare_embedder",

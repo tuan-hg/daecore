@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: an update skips the model test when nothing that loads the
+  models changed (2026-10-15).** When the models, the model-loading code
+  and the Daecore code it uses, the packages that run it (ONNX Runtime,
+  FastEmbed, tokenizers, NumPy and their kin) and every package those
+  depend on, the execution profile and the GPU all match the last update,
+  every model passed its test then and none has been marked failing since,
+  an update only records the new version's claim on the model files. This
+  saves the 15 to 20 seconds of file checks and test runs.
+  `daecore update --models` still tests every model.
+
 - **Fixed: a few unclassified memories no longer reclassify everything
   (2026-10-15).** An update now reclassifies only the memories and
   documents the current classifier has not already classified, and every
@@ -71,7 +81,8 @@ Notable changes to Daecore are recorded here. The format follows
   (2026-10-14).** When the models an update needs do not fit on disk, the
   update now refuses before downloading anything and says how much space to
   free. It runs no cleanup first, so the update's own recovery copies stay
-  in place.
+  in place. `daecore update --models` is different: it uses setup's model
+  step, which runs the daily cleanup before it refuses.
 
 - **Changed: plain notices when Daecore is off or not ready (2026-10-14).**
   The MCP relay, its launcher, the server and the command line now use the

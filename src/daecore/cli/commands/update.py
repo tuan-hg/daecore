@@ -925,12 +925,7 @@ def _cmd_update(
     profile_view = execution_profile.load_state()
     profile_record = profile_view.record
     profile_suspect = execution_profile.effective_suspect(execution_profile.active_profile()) is not None
-    profile_activation_unproven = (
-        profile_record is None
-        or profile_record.verification.get('result') != 'pass'
-        or profile_record.acceleration_unfinished is not None
-        or profile_suspect
-    )
+    profile_activation_unproven = not execution_profile.activation_proven()
     try:
         (
             target_profile, requested_mode, requested_source, _,

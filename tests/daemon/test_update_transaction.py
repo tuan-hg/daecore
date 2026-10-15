@@ -1072,6 +1072,150 @@ def test_missing_model_roles_cannot_be_treated_as_a_ready_preparation(installati
     assert runtime.current_target() == item.old
 
 
+def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_holds(
+    installation, monkeypatch, capsys, tmp_path
+):
+    import importlib
+
+    from daecore.inference import model_preparation
+    from daecore.inference.model_preparation import PrepareResult, RolePrepareOutcome
+
+    item = installation
+    transaction._execute(item.payload, item.directory)
+    # An update that skipped its models proves nothing about them.
+    assert 'model_fingerprint' not in json.loads((item.directory / 'result.json').read_bytes())
+    request = SimpleNamespace(**{name: item.payload[name] for name in (
+        'candidate_version', 'requested_mode', 'requested_source', 'restart_daemon', 'new_update_state',
+    )}, skip_models=False, predecessor_exe=str(item.candidate / 'Scripts' / 'daecore.exe'))
+    gpu, reranker, lease_holds, prepared, leased = ['GPU 0'], ['ready'], [True], [], []
+
+    def prepare(config, **kwargs):
+        prepared.append(gpu[0])
+        return PrepareResult(tuple(
+            RolePrepareOutcome(role, reranker[0] if role == 'reranker' else 'ready', role)
+            for role in ('embedder', 'reranker', 'classifier')))
+
+    def lease(config):
+        leased.append(gpu[0])
+        return lease_holds[0]
+
+    monkeypatch.setattr(model_preparation, 'prepare_models', prepare)
+    monkeypatch.setattr(model_preparation, 'lease_prepared_models', lease)
+    monkeypatch.setattr('daecore.inference.hardware.detect_gpu_hardware', lambda: (True, gpu[0]))
+
+    def update(earlier_check=None):
+        payload, directory = transaction._read_request(transaction.prepare_request(request, item.candidate))
+        if earlier_check is not None:
+            # An interrupted attempt of this same update already proved its models.
+            transaction._write(directory / 'state.json',
+                               {**transaction._state(directory), 'model_fingerprint': earlier_check})
+        transaction._execute(payload, directory)
+        result = json.loads((directory / 'result.json').read_bytes())
+        assert result['status'] == 'committed'
+        return result
+
+    proved = update()
+    assert prepared == ['GPU 0'] and leased == [] and 'model_fingerprint' in proved
+    capsys.readouterr()
+    reused = update()
+    assert prepared == ['GPU 0'] and leased == ['GPU 0']
+    assert reused['model_fingerprint'] == proved['model_fingerprint']
+    assert reused['detail'].endswith('models unchanged since the last verified update')
+    assert 'models unchanged since the last verified update' in capsys.readouterr().out
+    # A bundle that no longer verifies is prepared and tested again.
+    lease_holds[0] = False
+    update()
+    assert prepared == ['GPU 0', 'GPU 0']
+    lease_holds[0] = True
+    # Any changed input is tested again: the GPU, a package that loads
+    # models, or one such a package requires. A package unrelated to models,
+    # or one only an optional extra asks for, does not count.
+    gpu[0] = 'GPU 1'
+    changed_gpu = update()
+    assert changed_gpu['model_fingerprint'] != proved['model_fingerprint']
+    site = tmp_path / 'site'
+
+    def install(name, version='1.0', *requires):
+        for old in site.glob(f'{name}-*.dist-info'):
+            (old / 'METADATA').unlink()
+            old.rmdir()
+        probe = site / f'{name}-{version}.dist-info'
+        probe.mkdir(parents=True)
+        (probe / 'METADATA').write_text(
+            f'Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n'
+            + ''.join(f'Requires-Dist: {requirement}\n' for requirement in requires), encoding='utf-8')
+        importlib.invalidate_caches()
+
+    install('unrelated-probe')
+    install('dependency-probe')
+    install('optional-probe')
+    monkeypatch.syspath_prepend(str(site))
+    assert update()['model_fingerprint'] == changed_gpu['model_fingerprint']
+    install('fastembed-probe', '1.0', 'dependency-probe>=1', 'optional-probe; extra == "x"')
+    with_root = update()['model_fingerprint']
+    assert with_root != changed_gpu['model_fingerprint']
+    install('optional-probe', '2.0')
+    install('unrelated-probe', '2.0')
+    assert update()['model_fingerprint'] == with_root
+    install('dependency-probe', '2.0')
+    with_dependency = update()['model_fingerprint']
+    assert with_dependency != with_root
+    # So does Daecore's own code the models load through, such as the
+    # launcher that starts GPU model workers.
+    from daecore import subprocesses
+
+    launcher = Path(subprocesses.__file__)
+    read_bytes = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: read_bytes(path) + (b'#' if path == launcher else b''))
+    assert update()['model_fingerprint'] != with_dependency
+    monkeypatch.setattr(Path, 'read_bytes', read_bytes)
+    assert prepared == ['GPU 0', 'GPU 0', 'GPU 1', 'GPU 1', 'GPU 1', 'GPU 1']
+    # A check that passed only degraded is no evidence, even when an
+    # interrupted attempt of the same update had proved every model ready.
+    reranker[0] = 'degraded'
+    gpu[0] = 'GPU 0'
+    assert 'model_fingerprint' not in update(earlier_check=proved['model_fingerprint'])
+    reranker[0] = 'ready'
+    update()
+    assert prepared == ['GPU 0', 'GPU 0', 'GPU 1', 'GPU 1', 'GPU 1', 'GPU 1', 'GPU 0', 'GPU 0']
+    # Repairing a profile with a suspect role tests the models again, and a
+    # repair whose test fails leaves the fault in place.
+    profile.record_suspect('profile', 'the reranker kept failing')
+    update()
+    assert len(prepared) == 9
+    profile.record_suspect('profile', 'the reranker kept failing')
+    reranker[0] = 'failed'
+    payload, directory = transaction._read_request(transaction.prepare_request(request, item.candidate))
+    transaction._execute(payload, directory)
+    assert json.loads((directory / 'result.json').read_bytes())['status'] == 'failed-restored'
+    assert len(prepared) == 10
+    assert profile.effective_suspect(profile.active_profile()) is not None
+
+
+def test_the_model_fingerprint_covers_every_package_the_inference_code_imports():
+    import ast
+    import re
+    import sys
+    from pathlib import Path
+
+    import daecore.inference
+
+    package = Path(daecore.inference.__file__).parent
+    imported = set()
+    for path in package.rglob('*.py'):
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.partition('.')[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                imported.add(node.module.partition('.')[0])
+    third_party = {name for name in imported
+                   if name not in sys.stdlib_module_names and name not in {'daecore', '__future__'}}
+    assert {'onnxruntime', 'fastembed', 'tokenizers'} <= third_party
+    # A new import there must name its distribution among the fingerprint's roots.
+    assert [name for name in sorted(third_party)
+            if not re.sub(r'[-_.]+', '-', name).lower().startswith(transaction._MODEL_PACKAGES)] == []
+
+
 def test_failed_first_adoption_restores_an_absent_profile(installation, monkeypatch):
     item = installation
     with operation_scope(

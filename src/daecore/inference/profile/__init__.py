@@ -172,6 +172,18 @@ def effective_suspect(
     return markers or None
 
 
+def activation_proven(home: Path | None = None) -> bool:
+    """Whether the operating record holds a passing provider-and-model proof:
+    acceleration finished and no role or profile marked suspect."""
+    record = load_state(home).record
+    return (
+        record is not None
+        and record.verification.get('result') == 'pass'
+        and record.acceleration_unfinished is None
+        and effective_suspect(active_profile(home), home=home) is None
+    )
+
+
 def status_snapshot(
     home: Path | None = None,
     *,
@@ -300,6 +312,7 @@ __all__ = [
     "Resolution",
     "RolePlacement",
     "StateView",
+    "activation_proven",
     "active_profile",
     "embed_compat_mismatch",
     "build_activation_record",

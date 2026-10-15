@@ -559,6 +559,7 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan
+    from daecore.inference.model_preparation import PREPARE_READY, lease_prepared_models
     from daecore.inference.model_progress import prepare_or_refuse
     from daecore.testing.crashpoints import crashpoint
 
@@ -583,6 +584,9 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
                 else "verified by the candidate-owned normal update"
             ),
         )
+        # Taken before this update replaces the record: a profile awaiting
+        # repair must test its models again, never reuse an earlier check.
+        state["models_proven"] = profile.activation_proven()
         state["new_profile"] = record.payload()
         _write(directory / "state.json", state)
     record = profile.record_from_payload(state["new_profile"])
@@ -611,18 +615,34 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
         _detected, gpu_detail = detect_gpu_hardware()
     term.step("info", "Model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
     if not request["skip_models"]:
+        fingerprint = _model_fingerprint(config, record, gpu_detail)
         with measure_update_step('models', update_id=request['id']):
-            _progress_stage("Preparing and verifying the models")
-            prepared = prepare_or_refuse(config, rerun="daecore update", stream=sys.stdout)
-        if prepared is None:
-            raise _ShownFailure("not enough disk space for model preparation")
-        if not prepared.servable:
-            # Each failing model already showed its own row and cause.
-            raise _ShownFailure(
-                "required model preparation failed: "
-                + "; ".join(r.detail for r in prepared.roles if r.state != "ready")
+            # The last passing check already proved these exact models, code,
+            # runtime, profile and GPU; this version only takes over the lease.
+            reused = (
+                state.get("models_proven") is True
+                and fingerprint == _verified_model_fingerprint(paths.home())
+                and lease_prepared_models(config)
             )
-        state["model_preparation"] = [asdict(role) for role in prepared.roles]
+            if not reused:
+                _progress_stage("Preparing and verifying the models")
+                prepared = prepare_or_refuse(config, rerun="daecore update", stream=sys.stdout)
+        if reused:
+            term.step("skip", "Model check", detail="models unchanged since the last verified update", stream=sys.stdout)
+        else:
+            if prepared is None:
+                raise _ShownFailure("not enough disk space for model preparation")
+            if not prepared.servable:
+                # Each failing model already showed its own row and cause.
+                raise _ShownFailure(
+                    "required model preparation failed: "
+                    + "; ".join(r.detail for r in prepared.roles if r.state != "ready")
+                )
+            state["model_preparation"] = [asdict(role) for role in prepared.roles]
+        # Only this attempt's check, when every model passed it, is evidence a
+        # later update may reuse.
+        state["model_fingerprint"] = fingerprint if reused or prepared.state == PREPARE_READY else None
+        state["models_reused"] = reused
         _write(directory / "state.json", state)
     with measure_update_step('data', update_id=request['id']):
         state["projection"] = _converge_data(config, fence, state["checkpoint"]["checkpoint_id"])
@@ -642,6 +662,106 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     state["data_verified"] = True
     _write(directory / "state.json", state)
     crashpoint("update-data-verified")
+
+
+# Distributions the inference code imports to load and run models: the ONNX
+# runtimes and NVIDIA libraries, the embedding and tokenizer libraries, and
+# what they read models and devices through.
+_MODEL_PACKAGES = ('onnxruntime', 'nvidia', 'pynvml', 'fastembed', 'tokenizers', 'numpy',
+                   'huggingface-hub', 'transformers', 'torch', 'psutil')
+
+
+def _model_packages() -> list[tuple[str, str]]:
+    """The installed model-loading distributions and every distribution
+    they require, each with its version. Their code runs whenever a model
+    loads; optional extras do not count."""
+    import importlib.metadata
+
+    def normalized(name) -> str:
+        return re.sub(r"[-_.]+", "-", str(name or "")).lower()
+
+    installed = {}
+    for dist in importlib.metadata.distributions():
+        try:
+            # The first on the path is the one imports load.
+            installed.setdefault(normalized(dist.metadata["Name"]), dist)
+        except Exception:  # noqa: BLE001 - a package without metadata loads no model
+            continue
+    pending = [name for name in installed if name.startswith(_MODEL_PACKAGES)]
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen or name not in installed:
+            continue
+        seen.add(name)
+        try:
+            requirements = installed[name].requires or ()
+        except Exception:  # noqa: BLE001 - unreadable requirements add nothing
+            requirements = ()
+        for requirement in requirements:
+            if "extra" not in requirement.partition(";")[2]:
+                pending.append(normalized(re.match(r"[A-Za-z0-9._-]*", requirement).group()))
+    return sorted((name, installed[name].version) for name in seen)
+
+
+def _model_code() -> str:
+    """Digest of the model-loading code: daecore.inference and every Daecore
+    module it imports, directly or through another, with their packages."""
+    import ast
+
+    import daecore
+
+    root = Path(daecore.__file__).parent.parent
+
+    def module_file(parts):
+        base = root.joinpath(*parts)
+        return next((path for path in (base.with_suffix(".py"), base / "__init__.py") if path.is_file()), None)
+
+    pending = list((root / "daecore" / "inference").rglob("*.py"))
+    seen = {}
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen[path] = source = path.read_bytes()
+        package = path.relative_to(root).parent.parts
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                names = [tuple(alias.name.split(".")) for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                stem = (*(package[:len(package) - node.level + 1] if node.level else ()),
+                        *(node.module.split(".") if node.module else ()))
+                names = [stem, *((*stem, alias.name) for alias in node.names)]
+            else:
+                continue
+            for parts in names:
+                if parts[:1] != ("daecore",):
+                    continue
+                # Importing a module also runs every package above it.
+                pending.extend(filter(None, map(module_file, (parts[:end] for end in range(1, len(parts) + 1)))))
+    code = hashlib.sha256()
+    for path in sorted(seen):
+        code.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        code.update(hashlib.sha256(seen[path]).digest())
+    return code.hexdigest()
+
+
+def _model_fingerprint(config, record, gpu_detail) -> str:
+    """Everything a passing model check proves: the configured models, the
+    candidate's model-loading code, the packages and interpreter it runs on,
+    the execution profile and the GPU."""
+    # Each update builds a fresh environment, so unrelated packages can move
+    # between builds; only a change to one whose code runs as models load
+    # tests again.
+    return _sha({
+        "models": [str(config.embedder_model), str(config.reranker_model)],
+        "model_code": _model_code(),
+        "packages": _model_packages(),
+        "python": sys.version,
+        "profile": [record.active_profile, record.active_runtime["distribution"], record.roles,
+                    record.embedding_compatibility, record.acceleration_unfinished is None],
+        "gpu": gpu_detail,
+    })
 
 
 def _verify_candidate(config, request, state, *, check_data: bool = True) -> None:
@@ -905,10 +1025,11 @@ def _completed_result(home, directory, observations, *, checkpoint_only=False):
             return None
         durations = result.get('phase_durations_ms', {})
         if (set(result) - {'id', 'request_sha256', 'status', 'detail', 'daemon_restarted', 'completed_order',
-                           'phase_durations_ms'}
+                           'phase_durations_ms', 'model_fingerprint'}
                 or not isinstance(result.get('detail'), str) or type(result.get('daemon_restarted')) is not bool
                 or not isinstance(durations, dict)
-                or any(not isinstance(phase, str) or type(ms) not in (int, float) for phase, ms in durations.items())):
+                or any(not isinstance(phase, str) or type(ms) not in (int, float) for phase, ms in durations.items())
+                or not re.fullmatch('[0-9a-f]{64}', str(result.get('model_fingerprint', '0' * 64)))):
             raise RuntimeError('update result has an invalid terminal format')
         child_exit = records.get('child-exit.json')
         if 'child-exit.json' in records:
@@ -1010,6 +1131,13 @@ def _last_committed_result(home):
         return None
     item = _completed_result(home, root / update_id, [])
     return item[3] if item is not None and item[0] == newest else None
+
+
+def _verified_model_fingerprint(home) -> str | None:
+    """What the newest successful update's model check proved, when every
+    model passed it. A newer check that did not pass, or an update that
+    skipped its models, leaves no evidence to reuse."""
+    return (_last_committed_result(home) or {}).get('model_fingerprint')
 
 
 def _update_read_measurement(home):
@@ -1428,12 +1556,16 @@ def _execute(request, directory, *, restart_service: bool = True):
         or (
             "runtime, stored data, and projection verified; model preparation explicitly skipped"
             if request["skip_models"]
+            else "runtime, stored data, and projection verified; models unchanged since the last verified update"
+            if state.get("models_reused")
             else "runtime, models, stored data, and projection verified"
         ),
         "daemon_restarted": restarted,
     }
     if result['status'] == 'committed':
         result['phase_durations_ms'] = timings
+        if state.get('model_fingerprint'):
+            result['model_fingerprint'] = state['model_fingerprint']
         result['completed_order'] = order
         if order is None:
             result['detail'] += '; cleanup could not establish the result order, so this receipt is retained'
