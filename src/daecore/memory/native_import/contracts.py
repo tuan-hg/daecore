@@ -102,6 +102,8 @@ class NativeImportReport:
     skipped: list[SkippedItem] = field(default_factory=list)
     records_withdrawn: int = 0
     records_pending_removal: int = 0
+    # The source folders holding those records, each owed a second look.
+    pending_removal_sources: set[Path] = field(default_factory=set)
     transient_unavailable_sources: int = 0
     errors: list[str] = field(default_factory=list)
     # Telemetry only: files replayed with every chunk byte-unchanged, and the

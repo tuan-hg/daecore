@@ -216,10 +216,12 @@ def test_readable_reconciles_require_two_distinct_epochs(tmp_path, monkeypatch):
     states = store._backend.read_mirror_presence_states()
     assert first.records_imported == 1
     assert first_miss.records_pending_removal == 1
+    assert first_miss.pending_removal_sources == {missing.path}
     assert first_miss.records_withdrawn == 0
     assert retry.records_pending_removal == 1
     assert retry.records_withdrawn == 0
     assert second_miss.records_withdrawn == 1
+    assert second_miss.pending_removal_sources == set()
     assert len(records) == 1
     assert not records[0].is_current
     assert states[records[0].id].missing_readable_epochs == 2

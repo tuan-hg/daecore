@@ -70,6 +70,7 @@ class WatcherService:
         self._native_sync = NativeSync(
             serving, self._lifecycle_stopping,
             on_reconciled=lambda: self._watch_queues.unblock_native_scopes(),
+            on_pending_removal=lambda sources: self._watch_queues.recheck_native_removals(sources),
         )
         self._corpus_mutation = CorpusMutation(self, serving)
         self._watch_queues = WatchQueues(

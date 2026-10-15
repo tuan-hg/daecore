@@ -23,6 +23,11 @@ CORPUS_CHANGE_QUEUE_LIMIT = 2048
 
 NATIVE_CHANGE_QUEUE_LIMIT = 256
 
+# A record missing from a readable source leaves only on a second readable
+# look at least the quiet window later. Without another file event, that look
+# comes this long after the first instead of at the daily discovery pass.
+NATIVE_REMOVAL_RECHECK_SECONDS = 3 * 60
+
 # How long a scope that exhausted its recovery attempts stays blocked before a
 # new change to it re-arms recovery.
 BLOCKED_SCOPE_COOLDOWN_SECONDS = 60.0
@@ -388,6 +393,19 @@ class WatchQueues:
                 )
                 self._native_queue = queue
             return queue
+
+    def recheck_native_removals(self, sources) -> None:
+        """Queue the second look at each source a record awaits removal in.
+
+        Keyed by the source folder, which still exists, the look rereads the
+        source and never counts as a deletion by itself.
+        """
+        queue = self.native_queue(self._serving.config())
+        if queue is None:
+            return
+        for source in sources:
+            queue.enqueue(str(source.path), scope=str(source.path), payload=(source,),
+                          delay_seconds=NATIVE_REMOVAL_RECHECK_SECONDS)
 
     def _scope_workspace_disabled(self, scope: str) -> bool:
         """True when ``scope`` names a registered workspace the operator disabled.

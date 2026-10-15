@@ -310,6 +310,78 @@ def test_returned_workspace_transition_retries_until_the_rebuild_is_accepted(wat
     assert rebuilds == ['ws-test']
 
 
+def test_an_import_leaving_a_record_pending_removal_asks_for_its_second_look(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from daecore.memory import native_import
+    from daecore.server.native_sync import NativeSync
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    source = native_import.NativeMemorySource('codex', tmp_path / 'codex', (), 'imported:codex')
+    other = native_import.NativeMemorySource('claude-code', tmp_path / 'claude', (), 'imported:claude-code')
+    pending = iter([{source.path}, set(), {source.path}])
+
+    def import_sources(_config, _sources, **_kwargs):
+        waiting = next(pending)
+        return native_import.NativeImportReport(
+            records_imported=0, records_updated=0, records_withdrawn=0,
+            records_pending_removal=len(waiting), pending_removal_sources=waiting, transient_unavailable_sources=0,
+            skipped_unchanged=0, errors=[], stage_ms={}, unchanged_replays=0,
+        )
+
+    monkeypatch.setattr(native_import, 'import_native_memory_sources', import_sources)
+    monkeypatch.setattr(native_import, 'refresh_native_memory_source', lambda source: source)
+    serving = SimpleNamespace(
+        memory_store=lambda: None,
+        config=lambda: SimpleNamespace(live_reindex=SimpleNamespace(quiet_window_ms=50)),
+    )
+    owed = []
+    sync = NativeSync(serving, threading.Event(), on_pending_removal=owed.append)
+
+    sync.sync_sources(None, [source, other], startup=False)
+    sync.sync_sources(None, [source, other], startup=False)
+    sync.apply_event(source.path / 'raw_memories.md', (source,))
+
+    # The scheduled pass and the file event each left a record waiting in one
+    # source, which alone is owed a look; the clean pass owes nothing.
+    assert [list(sources) for sources in owed] == [[source], [source]]
+
+
+def test_the_second_look_waits_on_the_native_queue_and_runs_under_admission(monkeypatch, tmp_path):
+    import contextlib
+    import time
+    from types import SimpleNamespace
+
+    from daecore.daemon import quiescence
+    from daecore.memory import native_import
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    units = []
+
+    @contextlib.contextmanager
+    def admitted(name, **_kwargs):
+        units.append(name)
+        yield True
+
+    monkeypatch.setattr(quiescence, 'background_mutation_unit', admitted)
+    looks = []
+    native = SimpleNamespace(apply_event=lambda path, sources: looks.append((path, sources, list(units))) or True)
+    config = SimpleNamespace(live_reindex=SimpleNamespace(quiet_window_ms=50, max_wait_ms=100))
+    queues = watch_queues.WatchQueues(SimpleNamespace(), SimpleNamespace(config=lambda: config),
+                                      stopping=threading.Event(), native_sync=native, mutation=None)
+    source = native_import.NativeMemorySource('codex', tmp_path, (), 'imported:codex')
+
+    queues.recheck_native_removals([source])
+    queue = queues.native_queue(config)
+    try:
+        assert queue.drain_ready(now=time.monotonic() + watch_queues.NATIVE_REMOVAL_RECHECK_SECONDS - 1) == 0
+        assert queue.drain_ready(now=time.monotonic() + watch_queues.NATIVE_REMOVAL_RECHECK_SECONDS + 1) == 1
+    finally:
+        queue.close()
+    # The look rereads the existing source folder, which never counts as a deletion by itself.
+    assert looks == [(tmp_path, (source,), ['native-memory-sync'])]
+
+
 class NativeSyncEventShapeTests:
     """The built event must pass the reindex_events schema.
 

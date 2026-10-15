@@ -901,3 +901,162 @@ def test_request_scope_recovery_rearms_a_blocked_scope_with_fresh_attempts():
     assert "ws-a" in snapshot.dirty_scopes
     assert queue._dirty["ws-a"].attempts == 0
     assert queue._dirty["ws-a"].payload == "CFG-NEW"
+
+
+def test_a_delayed_change_waits_and_leaves_a_buffered_change_alone():
+    clock, applied = _Clock(), []
+    queue = CoalescingChangeQueue(
+        name='delayed', quiet_seconds=1, max_wait_seconds=5, limit=4,
+        apply=lambda key, _scope, payload: applied.append((key, payload)) or QueueOutcome.APPLIED,
+        recover=lambda *_a: QueueOutcome.APPLIED, clock=clock, autostart=False,
+    )
+    queue.enqueue('folder', scope='source', payload='recheck', delay_seconds=180)
+    queue.enqueue('folder', scope='source', payload='later recheck', delay_seconds=180)
+    queue.enqueue('file.md', scope='source', payload='edit')
+    queue.enqueue('file.md', scope='source', payload='recheck', delay_seconds=180)
+
+    clock.now = 5
+    assert queue.drain_ready() == 1
+    assert applied == [('file.md', 'edit')]
+    clock.now = 179
+    assert queue.drain_ready() == 0
+    clock.now = 180
+    assert queue.drain_ready() == 1
+    assert applied == [('file.md', 'edit'), ('folder', 'recheck')]
+
+
+def test_a_change_replaces_a_delayed_request_and_a_stop_drops_one_not_due():
+    clock, applied = _Clock(), []
+    queue = CoalescingChangeQueue(
+        name='delayed', quiet_seconds=1, max_wait_seconds=5, limit=4,
+        apply=lambda key, _scope, payload: applied.append((key, payload)) or QueueOutcome.APPLIED,
+        recover=lambda *_a: QueueOutcome.APPLIED, clock=clock, autostart=False,
+    )
+    queue.enqueue('folder', scope='source', payload='recheck', delay_seconds=180)
+    queue.enqueue('file.md', scope='source', payload='recheck', delay_seconds=180)
+    queue.enqueue('file.md', scope='source', payload='edit')
+
+    clock.now = 1
+    assert queue.drain_ready() == 1
+    assert applied == [('file.md', 'edit')]
+    # Stopping before the look is due does not run it early.
+    queue.close(drain=True, timeout=5)
+    assert applied == [('file.md', 'edit')]
+    assert queue.snapshot().pending_paths == 0
+
+
+def test_a_delayed_request_leaves_a_recovering_or_blocked_scope_alone():
+    clock = _Clock()
+    queue = CoalescingChangeQueue(
+        name='delayed', quiet_seconds=1, max_wait_seconds=5, limit=4,
+        apply=lambda *_a: QueueOutcome.APPLIED, recover=lambda *_a: QueueOutcome.APPLIED,
+        clock=clock, autostart=False,
+    )
+    queue.request_scope_recovery('recovering', payload='inventory')
+    queue.request_scope_recovery('blocked', payload='inventory')
+    queue._blocked['blocked'] = queue._dirty.pop('blocked')
+    queue._blocked['blocked'].not_before = 60.0
+
+    clock.now = 1
+    queue.enqueue('recovering', scope='recovering', payload='look', delay_seconds=180)
+    queue.enqueue('blocked', scope='blocked', payload='look', delay_seconds=180)
+
+    recovering = queue._dirty['recovering']
+    assert (recovering.payload, recovering.last_seen) == ('inventory', 0.0)
+    assert not queue._blocked['blocked'].held_change
+    assert queue.snapshot().pending_paths == 0
+
+
+@pytest.mark.parametrize('change', [False, True])
+def test_delayed_requests_an_overflow_collapses_wait_unless_a_change_joins(change):
+    clock, recovered = _Clock(), []
+    queue = CoalescingChangeQueue(
+        name='delayed', quiet_seconds=1, max_wait_seconds=5, limit=1,
+        apply=lambda *_a: QueueOutcome.APPLIED,
+        recover=lambda scope, _payload: recovered.append(scope) or QueueOutcome.APPLIED,
+        clock=clock, autostart=False,
+    )
+    queue.enqueue('first', scope='first', payload='look', delay_seconds=180)
+    queue.enqueue('second', scope='second', payload='look', delay_seconds=180)
+    assert queue.snapshot().dirty_scopes == ('first',)
+    if change:
+        queue.enqueue('first/file.md', scope='first', payload='edit')
+
+    clock.now = 5
+    assert queue.drain_ready() == int(change)
+    # Stopping before the looks are due recovers nothing more.
+    queue.close(drain=True, timeout=5)
+    assert recovered == (['first'] if change else [])
+
+
+def test_a_scope_retry_does_not_wait_for_a_look_its_own_recovery_asked_for():
+    clock, recovered = _Clock(), []
+
+    def recover(scope, payload):
+        recovered.append(payload)
+        if len(recovered) > 1:
+            return QueueOutcome.APPLIED
+        # The recovery's own reread asks for a later look, then fails.
+        queue.enqueue(scope, scope=scope, payload='look', delay_seconds=180)
+        return QueueOutcome.RETRY
+
+    queue = CoalescingChangeQueue(
+        name='delayed', quiet_seconds=1, max_wait_seconds=5, limit=4,
+        apply=lambda *_a: QueueOutcome.APPLIED, recover=recover, clock=clock, autostart=False,
+    )
+    queue.request_scope_recovery('source', payload='inventory')
+    clock.now = 5
+    assert queue.drain_ready() == 1
+    # The retry, itself a look, keeps its own backoff and takes the look's place.
+    clock.now = 10
+    assert queue.drain_ready() == 1
+    assert len(recovered) == 2
+    snapshot = queue.snapshot()
+    assert (snapshot.pending_paths, snapshot.dirty_scopes) == (0, ())
+
+
+def test_looks_a_failing_recovery_asks_for_never_bring_its_blocked_scope_back():
+    clock, recovered = _Clock(), []
+
+    def recover(scope, payload):
+        recovered.append(payload)
+        queue.enqueue(scope, scope=scope, payload='look', delay_seconds=180)
+        return QueueOutcome.RETRY
+
+    queue = CoalescingChangeQueue(
+        name='delayed', quiet_seconds=1, max_wait_seconds=5, limit=4,
+        apply=lambda *_a: QueueOutcome.APPLIED, recover=recover, clock=clock, autostart=False,
+    )
+    queue.request_scope_recovery('source', payload='inventory')
+    for now in (5, 20, 40):
+        clock.now = now
+        assert queue.drain_ready() == 1
+    assert len(recovered) == 3
+    assert queue.snapshot().blocked_scopes == ('source',)
+    # Only a real change brings a blocked scope back after its cooldown.
+    clock.now = 1000
+    assert queue.drain_ready() == 0
+    assert len(recovered) == 3
+
+
+def test_a_failed_recovery_of_delayed_looks_alone_keeps_its_retry():
+    clock, recovered = _Clock(), []
+
+    def recover(scope, _payload):
+        recovered.append(scope)
+        return QueueOutcome.RETRY if len(recovered) == 1 else QueueOutcome.APPLIED
+
+    queue = CoalescingChangeQueue(
+        name='delayed', quiet_seconds=1, max_wait_seconds=5, limit=1,
+        apply=lambda *_a: QueueOutcome.APPLIED, recover=recover, clock=clock, autostart=False,
+    )
+    queue.enqueue('first', scope='first', payload='look', delay_seconds=180)
+    queue.enqueue('second', scope='second', payload='look', delay_seconds=180)
+    assert queue.snapshot().dirty_scopes == ('first',)
+
+    clock.now = 180
+    assert queue.drain_ready() == 2
+    assert queue.snapshot().dirty_scopes == ('first',)
+    clock.now = 200
+    assert queue.drain_ready() == 1
+    assert recovered == ['first', 'first']

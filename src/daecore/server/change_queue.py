@@ -76,6 +76,9 @@ class _Pending:
     # A blocked scope received a change it has not applied: it re-arms with
     # that change when its cooldown (``not_before``) ends.
     held_change: bool = False
+    # Delayed requests only, still waiting for their time: a look to take
+    # later, with no change of its own to apply.
+    delayed: bool = False
 
 
 class CoalescingChangeQueue:
@@ -152,9 +155,14 @@ class CoalescingChangeQueue:
         self._drain_on_close = False
         self._closed = False
 
-    def enqueue(self, key: str, *, scope: str, payload: Any) -> bool:
+    def enqueue(self, key: str, *, scope: str, payload: Any, delay_seconds: float = 0.0) -> bool:
         """Coalesce ``key`` or collapse its scope to one recovery operation.
 
+        ``delay_seconds`` holds a new change at least that long. A delayed
+        request leaves a change already buffered for ``key``, and a scope
+        already being recovered or blocked, as they are; a change replaces a
+        delayed request. A shutdown drain drops a delayed request that is not
+        due yet; its caller asks again after a restart.
         Returns ``False`` only after the queue has been closed.  Overflow is a
         successful durable handoff to the dirty-scope recovery state, not a
         dropped event.
@@ -168,6 +176,8 @@ class CoalescingChangeQueue:
             if self._closing or self._closed:
                 return False
             blocked = self._blocked.get(scope)
+            if delay_seconds and (blocked is not None or scope in self._dirty):
+                return True
             if blocked is not None and now < blocked.not_before:
                 # Hold the newest change until the cooldown ends; the scope then
                 # re-arms with it, so a repair that arrives early is not lost.
@@ -190,6 +200,9 @@ class CoalescingChangeQueue:
                 rearmed = True
             elif dirty is not None:
                 dirty.last_seen = now
+                if dirty.delayed:
+                    # A change makes a recovery of delayed requests due.
+                    dirty.delayed, dirty.not_before = False, 0.0
                 # A blind newest-event overwrite would discard a payload the
                 # recovery callback deliberately narrowed (a QueueRetry
                 # replacement carrying its two-consecutive-failure standing).
@@ -206,10 +219,15 @@ class CoalescingChangeQueue:
                 dirty.payload = merged if merged is not None else payload
             else:
                 pending = self._pending.get(key)
-                if pending is not None:
-                    pending.last_seen = now
-                    pending.scope = scope
-                    pending.payload = payload
+                if pending is not None and pending.delayed and not delay_seconds:
+                    self._pending[key] = _Pending(
+                        scope=scope, payload=payload, first_seen=now, last_seen=now,
+                    )
+                elif pending is not None:
+                    if not delay_seconds:
+                        pending.last_seen = now
+                        pending.scope = scope
+                        pending.payload = payload
                 elif len(self._pending) >= self._limit:
                     # The bound is global, so collapse the scope consuming the
                     # most slots. Escalating a brand-new one-path workspace
@@ -236,11 +254,18 @@ class CoalescingChangeQueue:
                         self._pending.pop(pending_key, None)
                     latest = max(scoped, key=lambda pair: pair[1].last_seen)[1]
                     collapsed_payload = payload if collapse_scope == scope else latest.payload
+                    # Delayed requests alone collapse into one delayed recovery,
+                    # due with the earliest of them; a change among them is due now.
+                    joins = collapse_scope == scope
+                    delayed = all(item.delayed for _key, item in scoped) and (delay_seconds > 0 or not joins)
+                    due = min([item.not_before for _key, item in scoped] + ([now + delay_seconds] if joins else []))
                     self._dirty[collapse_scope] = _Pending(
                         scope=collapse_scope,
                         payload=collapsed_payload,
                         first_seen=min(item.first_seen for _key, item in scoped),
                         last_seen=now if collapse_scope == scope else latest.last_seen,
+                        not_before=due if delayed else 0.0,
+                        delayed=delayed,
                     )
                     overflow = (collapse_scope, len(scoped))
                     if collapse_scope != scope:
@@ -249,6 +274,8 @@ class CoalescingChangeQueue:
                             payload=payload,
                             first_seen=now,
                             last_seen=now,
+                            not_before=now + delay_seconds,
+                            delayed=delay_seconds > 0,
                         )
                 else:
                     self._pending[key] = _Pending(
@@ -256,6 +283,8 @@ class CoalescingChangeQueue:
                         payload=payload,
                         first_seen=now,
                         last_seen=now,
+                        not_before=now + delay_seconds,
+                        delayed=delay_seconds > 0,
                     )
             self._ensure_worker_locked()
             self._condition.notify_all()
@@ -386,10 +415,18 @@ class CoalescingChangeQueue:
         return len(ready_paths) + len(ready_scopes)
 
     def drain_now(self) -> int:
-        """Force-flush all buffered work, primarily for orderly shutdown/tests."""
+        """Force-flush all buffered work, primarily for orderly shutdown/tests.
+
+        A delayed request that is not due yet is dropped: it holds no change.
+        """
+        now = self._clock()
+
+        def due(item: _Pending) -> bool:
+            return not (item.delayed and item.not_before > now)
+
         with self._condition:
-            ready_paths = list(self._pending.items())
-            ready_scopes = list(self._dirty.items())
+            ready_paths = [(key, item) for key, item in self._pending.items() if due(item)]
+            ready_scopes = [(scope, item) for scope, item in self._dirty.items() if due(item)]
             self._pending.clear()
             self._dirty.clear()
             self._inflight += len(ready_paths) + len(ready_scopes)
@@ -817,8 +854,8 @@ class CoalescingChangeQueue:
                         attempts=attempts,
                         not_before=now + self._blocked_cooldown,
                         # A change that landed during the failed attempt may
-                        # never have been applied.
-                        held_change=len(candidates) > 1,
+                        # never have been applied; a delayed look holds none.
+                        held_change=any(not pending.delayed for pending in candidates[1:]),
                     )
                     reason = (
                         exception_text.reason(error)
@@ -833,10 +870,12 @@ class CoalescingChangeQueue:
                         first_seen=first_seen,
                         last_seen=last_seen,
                         attempts=attempts,
-                        not_before=max(
+                        # A delayed look's time is a schedule, not a backoff:
+                        # this retry looks at the whole scope itself.
+                        not_before=max([
                             now + self._retry_delay(attempts),
-                            *(pending.not_before for pending in candidates),
-                        ),
+                            *(pending.not_before for pending in candidates if not pending.delayed),
+                        ]),
                     )
                     self._ensure_worker_locked()
                     self._condition.notify_all()

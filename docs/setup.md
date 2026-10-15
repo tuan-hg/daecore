@@ -183,7 +183,10 @@ are consumed through generated-memory recall and agent-context tools.
 After consent is recorded, `daecore sync` resynchronizes consented native
 sources without granting new consent. It updates changed chunks and withdraws
 a missing record only after a positive file-removal event or two distinct,
-readable reconciliation passes. An unavailable source directory is retained
+readable reconciliation passes. When no file event brings the second pass,
+Daecore rereads that source about three minutes after the first instead of
+waiting for the daily pass, or when it next starts if it stops sooner. An
+unavailable source directory is retained
 and flagged; it is never treated as deletion. Reappearing unchanged content
 restores the same record and its operator annotations. Later consent uses
 `daecore sync connect SOURCE`; `daecore sync disconnect SOURCE` revokes

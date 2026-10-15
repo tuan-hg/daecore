@@ -15,11 +15,14 @@ NATIVE_DISCOVERY_RETRY_SECONDS = 5 * 60
 
 
 class NativeSync:
-    def __init__(self, serving, stopping, *, on_reconciled=None):
+    def __init__(self, serving, stopping, *, on_reconciled=None, on_pending_removal=None):
         self._serving = serving
         self._lifecycle_stopping = stopping
         # Called after a full sync of every consented source succeeds.
         self._on_reconciled = on_reconciled
+        # Called with the sources an import left a record pending removal in:
+        # that record leaves only on a second readable look.
+        self._on_pending_removal = on_pending_removal
         # Items refused for their size, by file, as the latest-started import of
         # each file found them: (that import's order, its refusals). Imports
         # overlap, so finishing later does not make a judgement newer.
@@ -112,6 +115,8 @@ class NativeSync:
 
         duration_ms = int((time.perf_counter() - t0) * 1000)
         watch_events.append_reindex_event(watch_events._native_sync_event(report, str(abs_path), duration_ms))
+        if report.pending_removal_sources and self._on_pending_removal is not None:
+            self._on_pending_removal([item for item in source_group if item.path in report.pending_removal_sources])
         self._record_scan(source_group)
         # The judged files include an observed deletion, which the refreshed
         # file lists no longer hold.
@@ -210,6 +215,8 @@ class NativeSync:
                 f"({report.records_imported} new, {report.records_updated} updated, "
                 f"{report.records_withdrawn} withdrawn)"
             )
+        if report.pending_removal_sources and self._on_pending_removal is not None:
+            self._on_pending_removal([item for item in sources if item.path in report.pending_removal_sources])
         synchronized = not (report.errors or report.transient_unavailable_sources)
         if synchronized and self._on_reconciled is not None:
             self._on_reconciled()

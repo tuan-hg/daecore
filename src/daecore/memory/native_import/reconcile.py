@@ -129,6 +129,7 @@ def _reconcile_native_records(
                 and not present
             ):
                 report.records_pending_removal += 1
+                report.pending_removal_sources.add(route.path)
                 if reproject_unchanged:
                     # Reconnect must also restore records retained by the
                     # missing-file grace period, which parsing never visits.
