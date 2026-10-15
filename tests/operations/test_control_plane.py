@@ -291,6 +291,72 @@ def test_suppressed_routine_lifecycle_still_records_failures(
     assert [row["kind"] for row in rows] == ["operation.failed"]
 
 
+@pytest.mark.parametrize(("delay", "waited", "fails", "kinds"), [
+    (0.0, 0.0, False, []),
+    (1.2, 0.0, False, ["operation.completed"]),
+    # Waiting for admission before the call is minted makes it slow too.
+    (0.0, 1.2, False, ["operation.completed"]),
+    (0.0, 0.0, True, ["operation.failed"]),
+])
+def test_routine_health_checks_record_only_slow_or_failed_calls(
+    isolated_control: Path,
+    tmp_path: Path,
+    monkeypatch,
+    delay,
+    waited,
+    fails,
+    kinds,
+) -> None:
+    import time
+
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from daecore.operations import runtime
+    from daecore.relay_support.protocol import HEALTH_ROUTE
+    from daecore.server import health as server_health
+    from daecore.server.http.builder import wrap_http_app
+
+    admit = runtime.admit_operation
+
+    def slow_admission(*args, **kwargs):
+        time.sleep(waited)
+        return admit(*args, **kwargs)
+
+    monkeypatch.setattr(runtime, "admit_operation", slow_admission)
+
+    def snapshot(*, include_private):
+        time.sleep(delay)
+        if fails:
+            raise RuntimeError("health failed")
+        return {"version": "test"}
+
+    monkeypatch.setattr(server_health, "build_health_snapshot", snapshot)
+    with TestClient(wrap_http_app(Starlette()), raise_server_exceptions=False) as client:
+        assert client.get(HEALTH_ROUTE).status_code == (500 if fails else 200)
+    event_path = tmp_path / "system-home" / "daemon_events.jsonl"
+    rows = [json.loads(line) for line in event_path.read_text(encoding="utf-8").splitlines()] \
+        if event_path.exists() else []
+    assert [row["kind"] for row in rows if row["kind"].startswith("operation.")] == kinds
+
+
+def test_a_read_only_reader_never_asks_for_a_notable_completion(
+    isolated_control: Path,
+    tmp_path: Path,
+) -> None:
+    asked = []
+    with operation_scope("daecore.cli.doctor.deep", initiator=Initiator.CLI, trace_routine_lifecycle=False):
+        with operation_scope("daecore.mcp.inspect", initiator=Initiator.MCP, trace_routine_lifecycle=False,
+                             trace_completion=lambda duration_ms: asked.append(duration_ms) or True) as reader:
+            assert reader.read_only
+    event_path = tmp_path / "system-home" / "daemon_events.jsonl"
+    rows = [json.loads(line) for line in event_path.read_text(encoding="utf-8").splitlines()] \
+        if event_path.exists() else []
+    # A diagnostic read under Doctor writes nothing, however notable.
+    assert asked == []
+    assert [row["kind"] for row in rows if row["kind"].startswith("operation.")] == []
+
+
 def test_unknown_operation_fails_closed_before_context_mint(
     isolated_control: Path,
 ) -> None:

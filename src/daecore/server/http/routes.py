@@ -24,8 +24,11 @@ async def health(request):
     # stay responsive for concurrent /mcp requests + the drain gate.
     import asyncio as _asyncio
     import functools as _functools
+    import time as _time
 
     from daecore.operations.errors import OperationRefusedError
+
+    arrived = _time.monotonic()
 
     # Two tiers of one document: an unauthenticated reader gets the
     # identity fields the relay and launcher need to recognize a
@@ -38,7 +41,7 @@ async def health(request):
     try:
         snap = await loop.run_in_executor(
             None,
-            lambda: server_http_admission._run_http_operation(HEALTH_ROUTE, build),
+            lambda: server_http_admission._run_http_operation(HEALTH_ROUTE, build, arrived=arrived),
         )
     except OperationRefusedError as exc:
         return server_http_admission._http_operation_refusal(exc)

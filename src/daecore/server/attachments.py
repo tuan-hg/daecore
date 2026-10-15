@@ -112,6 +112,7 @@ async def handle_attach_request(request, json_response, *, action: str):
     carries none is refused here as defense in depth, never re-checked
     against a header.
     """
+    arrived = time.monotonic()
     registry = attachment_registry()
     if registry is None:
         return json_response(
@@ -202,7 +203,7 @@ async def handle_attach_request(request, json_response, *, action: str):
             released = registry.release(attachment_id)
             return {'released': released}, 200
 
-        return server_http_admission._run_http_operation(route, _lease_admitted)
+        return server_http_admission._run_http_operation(route, _lease_admitted, arrived=arrived)
 
     try:
         body, status = await asyncio.wrap_future(get_context().submit_attachment(action, _sync))

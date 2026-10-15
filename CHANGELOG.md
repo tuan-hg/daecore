@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: health checks and session renewals no longer fill the event
+  log (2026-10-15).** Successful health checks and agent-session renewals,
+  which arrive every few seconds, no longer write events; failures,
+  refusals, error answers such as an expired session, and calls slower
+  than one second still do. They had filled about half of Daecore's event
+  log and pushed other records out.
+
 - **Changed: the update backup repeats less work (2026-10-15).** The
   backup before an update checks the assurance ledger once per database
   instead of twice and fingerprints the assurance database once.

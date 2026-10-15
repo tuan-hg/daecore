@@ -50,11 +50,15 @@ def _activate_scope(
     *,
     trace_routine_lifecycle: bool = True,
     trace_failures: bool = True,
+    trace_completion: Callable[[float], bool] | None = None,
 ) -> Iterator[OperationContext]:
     from daecore import read_posture
 
     if context.read_only:
+        # Readers under Doctor stay effect-free. Decide now: closing the
+        # context releases the lease that marks it read-only.
         trace_routine_lifecycle = trace_failures = False
+        trace_completion = None
     active = ActiveOperation(
         operation_type=context.descriptor.operation_type,
         correlation_id=context.correlation_id,
@@ -97,9 +101,16 @@ def _activate_scope(
                                  **({'exit_code': code} if context.initiator is Initiator.CLI else {}))
         raise
     else:
-        if trace_routine_lifecycle:
+        duration_ms = round((time.monotonic() - context.started_monotonic) * 1000, 1)
+        # A quiet call still reports its completion when the caller finds it
+        # notable, such as a slow or refused routine call.
+        try:
+            notable = trace_completion is not None and bool(trace_completion(duration_ms))
+        except Exception:  # noqa: BLE001 - observability must not change execution
+            notable = False
+        if trace_routine_lifecycle or notable:
             emit_operation_event("operation.completed", context,
-                                 duration_ms=round((time.monotonic() - context.started_monotonic) * 1000, 1),
+                                 duration_ms=duration_ms,
                                  outcome="completed",
                                  **({'exit_code': context.cli_exit_code}
                                     if context.cli_exit_code is not None else {}))
@@ -119,11 +130,14 @@ def operation_scope(
     trace_expected_refusals: bool = True,
     trace_routine_lifecycle: bool = True,
     trace_failures: bool = True,
+    trace_completion: Callable[[float], bool] | None = None,
 ) -> Iterator[OperationContext]:
     """Admit, activate, trace, and release one operation.
 
     Cadence workers may omit routine start/completion events. Refusals and
-    failures retain their independent controls and remain observable.
+    failures retain their independent controls and remain observable, and a
+    quiet call still records its completion when ``trace_completion`` returns
+    true for its duration in milliseconds.
     """
     context = admit_operation(
         operation_type,
@@ -137,6 +151,7 @@ def operation_scope(
         context,
         trace_routine_lifecycle=trace_routine_lifecycle,
         trace_failures=trace_failures,
+        trace_completion=trace_completion,
     ) as activated:
         yield activated
 

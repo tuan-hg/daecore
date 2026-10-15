@@ -202,6 +202,40 @@ class AttachAuthenticationTests:
         assert body['retryable'] is True
 
 
+def test_only_refused_or_slow_renewals_reach_the_event_log(isolated_control, tmp_path, monkeypatch, registry):
+    import json
+
+    _pin_ready(monkeypatch)
+    events = tmp_path / 'system-home' / 'daemon_events.jsonl'
+
+    def renewals():
+        rows = ([json.loads(line) for line in events.read_text(encoding='utf-8').splitlines()]
+                if events.exists() else [])
+        return [row['kind'] for row in rows if row.get('operation_type') == 'daecore.http.attach.renew']
+
+    body, status = _call('acquire', payload={'kind': 'conversation'})
+    assert status == 200
+    assert _call('renew', payload={'attachment_id': body['attachment_id']})[1] == 200
+    assert renewals() == []
+    # An expired lease answers 404 without raising; the refusal stays visible.
+    assert _call('renew', payload={'attachment_id': 'no-such-lease'})[1] == 404
+    assert renewals() == ['operation.completed']
+    # Waiting for admission before the renewal is minted makes it slow too.
+    import time
+
+    from daecore.operations import runtime
+
+    admit = runtime.admit_operation
+
+    def slow_admission(*args, **kwargs):
+        time.sleep(1.2)
+        return admit(*args, **kwargs)
+
+    monkeypatch.setattr(runtime, 'admit_operation', slow_admission)
+    assert _call('renew', payload={'attachment_id': body['attachment_id']})[1] == 200
+    assert renewals() == ['operation.completed', 'operation.completed']
+
+
 def test_readiness_waits_cannot_starve_lease_control(registry):
     serving = serving_context()
     occupied, release = threading.Event(), threading.Event()
