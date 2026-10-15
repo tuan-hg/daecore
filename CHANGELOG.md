@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: steadier help and plainer messages (2026-10-14).** Group help
+  lists commands in a fixed order (memory: backup, send, receive, revert),
+  and each command lists its own options before `--dry-run`, `--yes` and
+  `--json`; exit codes wrap only between codes. Root help points to
+  `status -v`, `update`'s help line reads "Update Daecore, or repair the
+  current version", and Doctor ends each finding with a `fix:` line.
+  Messages and docs read more plainly, for example `daecore add <path>`.
+
 - **Changed: `daecore store relocate` is now `daecore relocate`
   (2026-10-14).** With `store prune` gone, the `store` group held only
   this command, so it moved to the top level and the group was removed.

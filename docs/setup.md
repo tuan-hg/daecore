@@ -59,7 +59,7 @@ The hidden accelerator repair option is documented in [troubleshooting](troubles
 Full setup freezes its registered workspace set, resolved source membership,
 configuration and source bytes before approval. A change during approval refuses
 application and requires a new plan. Unavailable sources preserve the last usable
-index. To add a new workspace afterward, run `daecore add "PATH"`; agents can save
+index. To add a new workspace afterward, run `daecore add <path>`; agents can save
 and recall memory without adding workspace files.
 
 ## The Continuity Constitution

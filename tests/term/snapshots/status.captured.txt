@@ -3,13 +3,13 @@ Daecore · 0.2.0
 Installation
            state  online · recall ready
      last update  succeeded
-     last backup  none yet · daecore memory backup PATH
+     last backup  none yet · daecore memory backup <path>
   automatic sync  on
          compute  NVIDIA GeForce RTX 4080 · CUDA
         disk use  unavailable
 
 Agents
-       sessions  2 sessions connected now
+       sessions  2 connected now
       last call  2 min ago · recall
   last 24 hours  75 calls · 8 of 14 tools
 

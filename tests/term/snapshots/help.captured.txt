@@ -14,9 +14,9 @@ Workspaces
 
 Installation
   setup      Set up Daecore for your AI agents
-  update     Install, repair, or confirm the managed Daecore runtime
-  doctor     Check installation, workspace, and memory health
-  status     Show installation and workspace status
+  update     Update Daecore, or repair the current version
+  doctor     Check installation, workspace and memory health
+  status     Show installation and workspace status; -v for details
   enable     Re-enable Daecore entirely, or enable one workspace
   disable    Disable Daecore entirely, or disable one workspace
   uninstall  Remove this Daecore installation while preserving memory

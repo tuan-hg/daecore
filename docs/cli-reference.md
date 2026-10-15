@@ -23,9 +23,9 @@ Catch up sources or control automatic syncing
 | `SOURCE` | Source reference exactly as `daecore sources` shows it |
 | `--auto` | Catch up every source, then enable automatic synchronization |
 | `--off` | Turn off automatic source synchronization; Daecore keeps running |
-| `--json` | Emit a versioned JSON result |
-| `--dry-run` | Show the connect or disconnect plan without writing |
+| `--dry-run` | Preview the connect or disconnect plan without making changes |
 | `--yes` | Approve the resolved changes without prompting |
+| `--json` | Emit a versioned JSON result |
 
 ```bash
 daecore sync
@@ -43,10 +43,10 @@ Add a workspace's files to Daecore
 |---|---|
 | `-h, --help` | Show help |
 | `PATH` | Workspace root to register (default: the current directory) |
-| `--dry-run` | Preview registration and file decisions without making changes |
-| `--json` | Emit a versioned JSON result; applying changes requires --yes |
-| `--yes` | Approve the resolved changes without prompting |
 | `--reattach WORKSPACE` | Move an existing workspace to this path, preserving its identity and source references |
+| `--dry-run` | Preview registration and file decisions without making changes |
+| `--yes` | Approve the resolved changes without prompting |
+| `--json` | Emit a versioned JSON result; applying changes requires --yes |
 
 ```bash
 daecore add .
@@ -64,10 +64,10 @@ Remove a workspace's files from Daecore and stop syncing it. Saved memories keep
 |---|---|
 | `-h, --help` | Show help |
 | `WORKSPACE` | Exact workspace name |
-| `--yes` | Approve the resolved changes without prompting |
 | `--cancel` | Cancel a pending removal before it commits |
-| `--json` | Emit a versioned JSON result |
 | `--dry-run` | Preview indexed file removal without making changes |
+| `--yes` | Approve the resolved changes without prompting |
+| `--json` | Emit a versioned JSON result |
 
 ## `daecore setup`
 
@@ -77,17 +77,17 @@ Prepare and verify Daecore for this user account, then connect your AI agents. U
 |---|---|
 | `-h, --help` | Show help |
 | `--host HOST` | Configure one or more exact host names; repeatable. Use `detected` for the same detected defaults the interactive picker offers. Choices: `claude`, `cursor`, `codex`, `copilot`, `detected`. |
-| `--plan PLAN` | Path to a YAML plan file (`-` for stdin) |
+| `--plan FILE` | Path to a YAML plan file (`-` for stdin) |
 | `--guide` | Print the agent skill and its connection, maintenance and diagnosis references |
-| `--skip SKIP` | Skip a setup stage and leave readiness incomplete; repeatable. Choices: `models`, `setup`, `refresh`, `doctor`. |
+| `--skip STAGE` | Skip a setup stage and leave readiness incomplete; repeatable. Choices: `models`, `setup`, `refresh`, `doctor`. |
 | `--confirm-detected` | Import every newly detected agent-memory source |
 | `--force-virtualized-fs` | Accept the cloud-folder advisory; unsafe filesystems stay blocked |
 | `--emit-plan` | Print a sample plan YAML |
-| `--yes` | Approve the resolved changes without prompting; does not select hosts |
 | `--force` | Replace Daecore-owned content shown in the plan, including customized sections |
 | `--refresh-templates` | Refresh stale Daecore-managed host templates and config blocks |
 | `--check` | Exit 0 if current, 1 if stale |
 | `--allow-editable-runtime` | Allow MCP host configs to use an editable source-checkout runtime; for Daecore development only |
+| `--yes` | Approve the resolved changes without prompting; does not select hosts |
 
 ```bash
 daecore setup
@@ -105,9 +105,9 @@ Remove this Daecore installation while preserving memory
 |---|---|
 | `-h, --help` | Show help |
 | `--purge` | Remove everything, memory included: the store, index, configuration and the rest of `~/.daecore/`. Interactive use asks you to type PURGE; unattended use needs --yes --confirm-purge PURGE |
-| `--dry-run` | Report what would be removed without touching disk |
-| `--yes` | Approve the resolved changes without prompting; purge also needs --confirm-purge PURGE |
 | `--confirm-purge PURGE` | Typed purge intent for unattended use; valid only with --yes and the exact value PURGE |
+| `--dry-run` | Preview what would be removed without making changes |
+| `--yes` | Approve the resolved changes without prompting; purge also needs --confirm-purge PURGE |
 
 ## `daecore disable`
 
@@ -125,7 +125,7 @@ Install the newest stable release, or a local source tree with --source. The new
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `--source SOURCE` | Install from a local source tree instead of the published package |
+| `--source PATH` | Install from a local source tree instead of the published package |
 | `--no-restart` | Leave Daecore stopped after a successful update; by default it restarts so the new version serves right away. For CI and headless runs |
 | `--skip-models` | Skip downloading and verifying models; classification stays unavailable until they are prepared. Not allowed with an accelerator change or profile repair |
 
@@ -149,9 +149,15 @@ Show installation and workspace status
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `--json` | Emit a versioned JSON result; --watch emits one object per changed state |
 | `--watch` | Watch until Ctrl-C; stopping this view leaves ongoing work running |
-| `-v, --verbose` | Show the full storage breakdown |
+| `-v, --verbose` | Also show storage, resources, tool use and recent work |
+| `--json` | Emit a versioned JSON result; --watch emits one object per changed state |
+
+```bash
+daecore status
+daecore status -v
+daecore status --watch
+```
 
 ## `daecore sources`
 
@@ -163,22 +169,22 @@ Show connected sources and stored file decisions
 | `-w, --workspace WORKSPACE` | Workspace name or NAME@SUFFIX (default: all workspaces) |
 | `--path PATH` | Explain a stored file decision; relative to cwd, or the root with -w |
 | `--all` | Show every stored file decision; requires -w WORKSPACE |
-| `--json` | Emit a versioned JSON result |
 | `-v, --verbose` | Include classifier evidence |
+| `--json` | Emit a versioned JSON result |
 
 ## `daecore doctor`
 
-Check installation, workspace, and memory health
+Check installation, workspace and memory health
 
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
+| `-v, --verbose` | Show every check and its evidence |
 | `--json` | Emit a versioned JSON result |
-| `--verbose` | Show every check and its evidence |
 
 ```bash
 daecore doctor
-daecore doctor --verbose
+daecore doctor -v
 daecore doctor --json
 ```
 
@@ -192,15 +198,15 @@ Search memory and workspace files in the same order your agents' recall uses, or
 |---|---|
 | `-h, --help` | Show help |
 | `QUERY` | Natural-language search query |
-| `--inspect REF` | Inspect one exact mem_, imp_, or corp_ result reference |
+| `--inspect REF` | Inspect one exact mem_, imp_ or corp_ result reference |
 | `--focus FOCUS` | Highlight a role without changing result order. Choices: `general`, `decision`, `constraint`, `mechanism`, `procedure`, `trap`. |
 | `-w, --workspace WORKSPACE` | Workspace name or NAME@SUFFIX; repeat to include more workspaces |
 | `--all` | Search files from every enabled workspace |
 | `--type TYPE` | Show only memory, or only workspace files (corpus). Choices: `memory`, `corpus`. |
-| `-v, --verbose` | Show the served request and exact ranking identity |
-| `--json` | Emit a versioned JSON result |
 | `--include-bodies` | With --inspect, include exact predecessor and successor bodies |
 | `--cursor CURSOR` | With --inspect, continue a retained event page |
+| `-v, --verbose` | Show the served request and exact ranking identity |
+| `--json` | Emit a versioned JSON result |
 
 ```bash
 daecore search "why was this approach chosen?"
@@ -253,6 +259,16 @@ Back up, transfer and correct saved memories
 |---|---|
 | `-h, --help` | Show help |
 
+## `daecore memory backup`
+
+Back up saved memories and their history
+
+| Argument | Meaning |
+|---|---|
+| `-h, --help` | Show help |
+| `PATH` | Directory to write the backup to |
+| `--json` | Emit a versioned JSON result |
+
 ## `daecore memory send`
 
 Send this installation's memory to a waiting destination
@@ -274,16 +290,6 @@ Receive memory from another installation into this empty one
 | `--listen HOST[:PORT]` | Address of this machine that the source can reach; the port is chosen by the system when omitted |
 | `--json` | Emit a versioned JSON result |
 
-## `daecore memory backup`
-
-Back up saved memories and their history
-
-| Argument | Meaning |
-|---|---|
-| `-h, --help` | Show help |
-| `PATH` | Directory to write the backup to |
-| `--json` | Emit a versioned JSON result |
-
 ## `daecore memory revert`
 
 Undo a correction and restore the earlier memory
@@ -291,5 +297,5 @@ Undo a correction and restore the earlier memory
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `CORRECTION_ID` | The correction id to revert |
+| `CORRECTION_ID` | The correction ID to revert |
 | `--reason REASON` | Reason recorded with the revert |

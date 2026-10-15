@@ -36,7 +36,36 @@ def _wire_models(models_sub):
 
 def _wire_memory(memory_sub):
     """Wire backup, transfer, correction and exact memory recovery."""
-    # --- Continuity transfer & backup ----------------------------------------
+    # --- Backup and its recovery ---------------------------------------------
+    backup_p = memory_sub.add_parser(
+        'backup',
+        help='Back up saved memories and their history',
+    )
+    backup_p.add_argument('path', help='Directory to write the backup to')
+    backup_p.add_argument(
+        '--json', action='store_true',
+        help='Emit a versioned JSON result',
+    )
+    backup_p.set_defaults(memory_func=lazy('commands.memory.backup', 'cmd_backup'))
+    restore_p = memory_sub.add_parser(
+        'restore',
+        help='Recover from a verified backup; replaces current memory state',
+    )
+    restore_p.add_argument('path', help='Backup directory to restore from')
+    restore_p.add_argument('--dry-run', action='store_true', help='Verify the backup and preview replacement without restoring')
+    restore_p.add_argument(
+        '--yes', action='store_true',
+        help='Approve the resolved changes without prompting',
+    )
+    restore_p.add_argument(
+        '--json', action='store_true',
+        help=(
+            'Emit a versioned JSON result; restoring also requires --yes'
+        ),
+    )
+    restore_p.set_defaults(memory_func=lazy('commands.memory.backup', 'cmd_restore'))
+
+    # --- Continuity transfer -------------------------------------------------
     send_p = memory_sub.add_parser(
         'send',
         help='Send this installation\'s memory to a waiting destination',
@@ -70,33 +99,6 @@ def _wire_memory(memory_sub):
         help='Emit a versioned JSON result',
     )
     receive_p.set_defaults(memory_func=lazy('commands.memory.transfer', 'cmd_receive'))
-    backup_p = memory_sub.add_parser(
-        'backup',
-        help='Back up saved memories and their history',
-    )
-    backup_p.add_argument('path', help='Directory to write the backup to')
-    backup_p.add_argument(
-        '--json', action='store_true',
-        help='Emit a versioned JSON result',
-    )
-    backup_p.set_defaults(memory_func=lazy('commands.memory.backup', 'cmd_backup'))
-    restore_p = memory_sub.add_parser(
-        'restore',
-        help='Recover from a verified backup; replaces current memory state',
-    )
-    restore_p.add_argument('path', help='Backup directory to restore from')
-    restore_p.add_argument('--dry-run', action='store_true', help='Verify the backup and preview replacement without restoring')
-    restore_p.add_argument(
-        '--yes', action='store_true',
-        help='Approve the resolved changes without prompting',
-    )
-    restore_p.add_argument(
-        '--json', action='store_true',
-        help=(
-            'Emit a versioned JSON result; restoring also requires --yes'
-        ),
-    )
-    restore_p.set_defaults(memory_func=lazy('commands.memory.backup', 'cmd_restore'))
 
     memory_reclassify_p = memory_sub.add_parser(
         'reclassify',
@@ -119,7 +121,7 @@ def _wire_memory(memory_sub):
         'revert',
         help='Undo a correction and restore the earlier memory',
     )
-    memory_revert_p.add_argument('correction_id', help='The correction id to revert')
+    memory_revert_p.add_argument('correction_id', help='The correction ID to revert')
     memory_revert_p.add_argument('--reason', help='Reason recorded with the revert')
     memory_revert_p.set_defaults(
         memory_func=lazy('commands.memory.verbs', 'cmd_correction_revert'),

@@ -691,7 +691,7 @@ def render_restored_failure(outcome, *, service: tuple[str, str | None], flow=No
 def _restored_service(outcome, *, remains_disabled: bool, no_restart: bool) -> tuple[str, str | None]:
     """How Daecore was left after a restored update, and the command that resumes it."""
     if outcome.daemon_restarted:
-        return 'Daecore is serving the previous version', None
+        return 'Daecore is running it again', None
     if remains_disabled:
         return 'Daecore stays disabled', 'daecore enable'
     if no_restart:

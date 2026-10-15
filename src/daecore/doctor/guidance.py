@@ -72,9 +72,9 @@ _REASON_ACTIONS = {
         "Restore read access to the affected storage "
         "paths; do not delete unverified files."
     ),
-    "recovery_checkpoint_attempt_failed": "Run `daecore memory backup`.",
-    "recovery_checkpoint_missing": "Run `daecore memory backup`.",
-    "recovery_checkpoint_restore_failed": "Create a new checkpoint with `daecore memory backup`.",
+    "recovery_checkpoint_attempt_failed": "Run `daecore memory backup <path>`.",
+    "recovery_checkpoint_missing": "Run `daecore memory backup <path>`.",
+    "recovery_checkpoint_restore_failed": "Create a new checkpoint with `daecore memory backup <path>`.",
     "repair_execution_active": "Retry `daecore doctor` after the active operation finishes.",
     "required_model_missing": "Run `daecore models prepare`.",
     "reranker_provider_unavailable": _ACCELERATOR_ACTION,

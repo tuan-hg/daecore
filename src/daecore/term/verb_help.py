@@ -26,6 +26,20 @@ def help_text(text: str, *, stream, indent: int = 0) -> str:
                      for row in _wrap_text(line, width))
 
 
+def _clause_text(text: str, *, stream) -> str:
+    """A note of '; '-separated clauses, broken between clauses where they fit,
+    so an exit code never ends one line with its meaning on the next."""
+    width = max(1, min(80, term_width(stream)))
+    parts = _help_chars(text, stream).split('; ')
+    lines: list[str] = []
+    for clause in [part + ';' for part in parts[:-1]] + parts[-1:]:
+        if lines and _visible_len(lines[-1]) + 1 + _visible_len(clause) <= width:
+            lines[-1] += ' ' + clause
+        else:
+            lines.append(clause)
+    return '\n'.join(row for line in lines for row in _wrap_text(line, width))
+
+
 def help_rows(rows, *, stream, accented_labels=()) -> str:
     """Aligned labels at ordinary widths; stacked labels on narrow screens."""
     rows = [(_help_chars(label, stream), _help_chars(detail, stream)) for label, detail in rows]
@@ -111,7 +125,7 @@ def render_verb_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
         lines += ['', heading('Examples', stream=s)]
         lines.extend(help_text(example, stream=s, indent=2) for example in examples)
     if parser.epilog:
-        lines += ['', help_text(parser.epilog, stream=s)]
+        lines += ['', _clause_text(parser.epilog, stream=s)]
     _emit_text(s, '\n'.join(lines) + '\n')
 
 

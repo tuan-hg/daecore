@@ -3,6 +3,6 @@
 
   Next
     Open a new session in your configured AI agent
-    Add your first workspace: daecore add "PATH"
+    Add your first workspace: daecore add <path>
 ┌  Setting up C:\Users\person\.daecore
 └  ✓ Ready on this device — CUDA profile verified · full diagnostics passed  <t>

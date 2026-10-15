@@ -2,7 +2,7 @@ daecore 0.2.0
 one local-first memory for your AI agents
 
   daecore setup         Prepare Daecore and connect your AI agents
-  daecore add <path>    Add another workspace
+  daecore add <path>    Add a workspace's files
   daecore search "..."  Search your agents' memory
 
 'daecore --help' lists all commands

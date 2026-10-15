@@ -225,12 +225,13 @@ def test_owned_check_ignores_unwired_hosts_then_reports_drift_once_owned(
     capsys.readouterr()
 
     assert run_host_setup(['--check']) == 0
-    assert 'All Daecore setup artifacts are current' in capsys.readouterr().out
+    assert 'Agent connection files are current' in capsys.readouterr().out
 
     edited = _edit_installed_section(wired.claude_rule)
 
     assert run_host_setup(['--check']) == 1
-    assert '1 file needs updating' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert '1 file needs updating' in out and 'fix: daecore setup --refresh-templates' in out
     assert wired.claude_rule.read_bytes() == edited
 
 

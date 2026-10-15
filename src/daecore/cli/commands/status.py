@@ -133,7 +133,7 @@ def _agent_rows(snapshot, dot):
     daemon, usage = snapshot.daemon, snapshot.tool_usage
     attachments = (daemon.attachments or {}).get('attachments')
     if isinstance(attachments, dict):
-        sessions = f"{term.count(int(attachments.get('conversation') or 0), 'session')} connected now"
+        sessions = f"{int(attachments.get('conversation') or 0):,} connected now"
     else:
         sessions = 'none while Daecore is stopped' if daemon.state == 'stopped' else 'unavailable'
     rows = [('sessions', sessions)]
@@ -230,7 +230,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         ('state', _installation_state(snapshot).replace('·', dot)),
         ('last update', _last_outcome(snapshot, _LAST_UPDATE, never='none recorded', dot=dot)),
         ('last backup', _last_outcome(snapshot, _LAST_BACKUP, dot=dot,
-                                      never=f'none yet {dot} daecore memory backup PATH')),
+                                      never=f'none yet {dot} daecore memory backup <path>')),
         ('automatic sync', 'unavailable' if snapshot.sync.error else 'on' if snapshot.sync.automatic else 'off'),
         ('compute', compute),
         ('disk use', _disk_label(snapshot.resources.get('disk', {}), dot)),

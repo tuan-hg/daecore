@@ -100,7 +100,7 @@ remain, valid work is reused and existing indexes are repaired when needed. It
 never adds the launch directory. To get started with workspace files:
 
 ```bash
-daecore add "PATH"
+daecore add <path>
 ```
 
 Or enter that folder and run `daecore add`. Agents can already save and recall

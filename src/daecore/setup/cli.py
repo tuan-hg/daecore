@@ -150,13 +150,13 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     selector.add_argument(
-        '--plan', type=Path, help='Path to a YAML plan file (`-` for stdin)',
+        '--plan', type=Path, metavar='FILE', help='Path to a YAML plan file (`-` for stdin)',
     )
     selector.add_argument('--accelerator', choices=('auto', 'cpu', 'cuda', 'vulkan'), help=argparse.SUPPRESS)
     selector.add_argument('--guide', action='store_true', help='Print the agent skill and its connection, maintenance and diagnosis references')
     from daecore.setup import STEP_NAMES
 
-    p.add_argument('--skip', action='append', choices=STEP_NAMES, default=[],
+    p.add_argument('--skip', action='append', choices=STEP_NAMES, default=[], metavar='STAGE',
                    help='Skip a setup stage and leave readiness incomplete; repeatable')
     p.add_argument('--confirm-detected', action='store_true',
                    help='Import every newly detected agent-memory source')
@@ -164,11 +164,6 @@ def build_parser() -> argparse.ArgumentParser:
                    help='Accept the cloud-folder advisory; unsafe filesystems stay blocked')
     focused = p.add_mutually_exclusive_group()
     focused.add_argument('--emit-plan', action='store_true', help='Print a sample plan YAML')
-    p.add_argument(
-        '--yes',
-        action='store_true',
-        help='Approve the resolved changes without prompting; does not select hosts',
-    )
     p.add_argument('--force', action='store_true', help='Replace Daecore-owned content shown in the plan, including customized sections')
     focused.add_argument(
         '--refresh-templates',
@@ -183,6 +178,11 @@ def build_parser() -> argparse.ArgumentParser:
             'Allow MCP host configs to use an editable source-checkout runtime; '
             'for Daecore development only'
         ),
+    )
+    p.add_argument(
+        '--yes',
+        action='store_true',
+        help='Approve the resolved changes without prompting; does not select hosts',
     )
     return p
 
@@ -1404,13 +1404,13 @@ def _do_check(plans: list[HostPlan]) -> int:
         term.report(rows, stream=sys.stdout)
     if stale:
         term.summary(
-            f'{term.count(stale, "file")} {"needs" if stale == 1 else "need"} updating; run '
-            '`daecore setup --refresh-templates`',
+            f'{term.count(stale, "file")} {"needs" if stale == 1 else "need"} updating',
             ok=False,
             stream=sys.stdout,
         )
+        term.fix_hint('daecore setup --refresh-templates', stream=sys.stdout)
         return 1
-    term.summary('All Daecore setup artifacts are current', stream=sys.stdout)
+    term.summary('Agent connection files are current', stream=sys.stdout)
     return 0
 
 

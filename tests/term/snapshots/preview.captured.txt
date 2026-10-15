@@ -1,7 +1,7 @@
 Remove workspace
             workspace  Atlas
                  root  C:/work/Atlas
-  remove from Daecore  986 file chunks · 124 documents
+  remove from Daecore  124 files · 986 chunks
        saved memories  kept with their provenance
        original files  untouched on disk
       removal pending  no

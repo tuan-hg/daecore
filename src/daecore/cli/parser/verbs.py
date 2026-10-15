@@ -50,19 +50,19 @@ def _wire_workspace_verbs(sub):
     )
     sync_p.set_defaults(sync_mode='manual')
     sync_p.add_argument(
-        '--json',
-        action='store_true',
-        help='Emit a versioned JSON result',
-    )
-    sync_p.add_argument(
         '--dry-run',
         action='store_true',
-        help='Show the connect or disconnect plan without writing',
+        help='Preview the connect or disconnect plan without making changes',
     )
     sync_p.add_argument(
         '--yes',
         action='store_true',
         help='Approve the resolved changes without prompting',
+    )
+    sync_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit a versioned JSON result',
     )
     refresh_p = sub.add_parser(
         'refresh',
@@ -96,13 +96,6 @@ def _wire_workspace_verbs(sub):
         nargs='?',
         help='Workspace root to register (default: the current directory)',
     )
-    add_p.add_argument('--dry-run', action='store_true', help='Preview registration and file decisions without making changes')
-    add_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result; applying changes requires --yes')
-    add_p.add_argument(
-        '--yes',
-        action='store_true',
-        help='Approve the resolved changes without prompting',
-    )
     add_p.add_argument(
         '--reattach',
         metavar='WORKSPACE',
@@ -111,6 +104,13 @@ def _wire_workspace_verbs(sub):
             'and source references'
         ),
     )
+    add_p.add_argument('--dry-run', action='store_true', help='Preview registration and file decisions without making changes')
+    add_p.add_argument(
+        '--yes',
+        action='store_true',
+        help='Approve the resolved changes without prompting',
+    )
+    add_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result; applying changes requires --yes')
     remove_p = sub.add_parser(
         'remove',
         help="Remove a workspace's files from Daecore; keep saved memories",
@@ -118,10 +118,10 @@ def _wire_workspace_verbs(sub):
                      'Saved memories keep their source details; the files on disk are untouched.'),
     )
     remove_p.add_argument('workspace', metavar='WORKSPACE', help='Exact workspace name')
-    remove_p.add_argument('--yes', action='store_true', help='Approve the resolved changes without prompting')
     remove_p.add_argument('--cancel', action='store_true', help='Cancel a pending removal before it commits')
-    remove_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
     remove_p.add_argument('--dry-run', action='store_true', help='Preview indexed file removal without making changes')
+    remove_p.add_argument('--yes', action='store_true', help='Approve the resolved changes without prompting')
+    remove_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
 
 
 def _wire_lifecycle_verbs(sub):
@@ -143,9 +143,17 @@ def _wire_lifecycle_verbs(sub):
              'unattended use needs --yes --confirm-purge PURGE',
     )
     uninstall_p.add_argument(
+        '--confirm-purge',
+        metavar='PURGE',
+        help=(
+            'Typed purge intent for unattended use; valid only with --yes and '
+            'the exact value PURGE'
+        ),
+    )
+    uninstall_p.add_argument(
         '--dry-run',
         action='store_true',
-        help='Report what would be removed without touching disk',
+        help='Preview what would be removed without making changes',
     )
     uninstall_p.add_argument(
         '--yes',
@@ -155,22 +163,14 @@ def _wire_lifecycle_verbs(sub):
             'needs --confirm-purge PURGE'
         ),
     )
-    uninstall_p.add_argument(
-        '--confirm-purge',
-        metavar='PURGE',
-        help=(
-            'Typed purge intent for unattended use; valid only with --yes and '
-            'the exact value PURGE'
-        ),
-    )
     relocate_p = sub.add_parser(
         'relocate',
         help='Move the active Daecore home to a local-only path',
     )
-    relocate_p.add_argument('--to', required=True, help='New Daecore home path')
+    relocate_p.add_argument('--to', required=True, metavar='PATH', help='New Daecore home path')
     relocate_p.add_argument(
         '--dry-run', action='store_true',
-        help='Render the resolved plan without moving or activating anything',
+        help='Preview the move without making changes',
     )
     relocate_p.add_argument(
         '--yes', action='store_true',
@@ -203,7 +203,7 @@ def _wire_versioning_verbs(sub):
     restart, enable, status, doctor."""
     update_p = sub.add_parser(
         'update',
-        help='Install, repair, or confirm the managed Daecore runtime',
+        help='Update Daecore, or repair the current version',
         examples=('daecore update',),
         description=(
             'Install the newest stable release, or a local source tree with '
@@ -215,7 +215,7 @@ def _wire_versioning_verbs(sub):
         ),
     )
     update_p.add_argument(
-        '--source',
+        '--source', metavar='PATH',
         help='Install from a local source tree instead of the published package',
     )
     update_p.add_argument(
@@ -254,43 +254,47 @@ def _wire_versioning_verbs(sub):
 
     status_p = sub.add_parser(
         'status',
-        help='Show installation and workspace status',
+        # The root help row points to -v; the verb's own help lists it.
+        help='Show installation and workspace status; -v for details',
+        description='Show installation and workspace status',
+        examples=('daecore status', 'daecore status -v', 'daecore status --watch'),
     )
+    status_p.set_defaults(_skip_autonomous_housekeeping=True)
+    status_p.add_argument('--watch', action='store_true',
+                          help='Watch until Ctrl-C; stopping this view leaves ongoing work running')
+    status_p.add_argument('-v', '--verbose', action='store_true',
+                          help='Also show storage, resources, tool use and recent work')
     status_p.add_argument(
         '--json',
         action='store_true',
         help='Emit a versioned JSON result; --watch emits one object per changed state',
     )
-    status_p.set_defaults(_skip_autonomous_housekeeping=True)
-    status_p.add_argument('--watch', action='store_true',
-                          help='Watch until Ctrl-C; stopping this view leaves ongoing work running')
-    status_p.add_argument('-v', '--verbose', action='store_true', help='Show the full storage breakdown')
 
     sources_p = sub.add_parser('sources', help='Show connected sources and stored file decisions')
     sources_p.add_argument('-w', '--workspace', help='Workspace name or NAME@SUFFIX (default: all workspaces)')
     detail = sources_p.add_mutually_exclusive_group()
     detail.add_argument('--path', help='Explain a stored file decision; relative to cwd, or the root with -w')
     detail.add_argument('--all', action='store_true', help='Show every stored file decision; requires -w WORKSPACE')
-    sources_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
     sources_p.add_argument('-v', '--verbose', action='store_true', help='Include classifier evidence')
+    sources_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
     sources_p.set_defaults(_skip_autonomous_housekeeping=True)
 
     # --- Diagnostics ----------------------------------------------------------
     doctor_p = sub.add_parser(
         'doctor',
-        help='Check installation, workspace, and memory health',
-        examples=('daecore doctor', 'daecore doctor --verbose', 'daecore doctor --json'),
+        help='Check installation, workspace and memory health',
+        examples=('daecore doctor', 'daecore doctor -v', 'daecore doctor --json'),
         epilog='Exit codes: 0 checks completed without failure; 1 failed or incomplete; 130 interrupted',
+    )
+    doctor_p.add_argument(
+        '-v', '--verbose',
+        action='store_true',
+        help='Show every check and its evidence',
     )
     doctor_p.add_argument(
         '--json',
         action='store_true',
         help='Emit a versioned JSON result',
-    )
-    doctor_p.add_argument(
-        '--verbose',
-        action='store_true',
-        help='Show every check and its evidence',
     )
     doctor_p.set_defaults(_skip_autonomous_housekeeping=True)
 
@@ -349,7 +353,7 @@ def _wire_daemon_verbs(sub):
     search_p.add_argument(
         '--inspect',
         metavar='REF',
-        help='Inspect one exact mem_, imp_, or corp_ result reference',
+        help='Inspect one exact mem_, imp_ or corp_ result reference',
     )
     from daecore.retrieval.presentation import FOCUS_VALUES
     search_p.add_argument('--focus', choices=FOCUS_VALUES, default=None, help='Highlight a role without changing result order')
@@ -372,6 +376,15 @@ def _wire_daemon_verbs(sub):
         help='Show only memory, or only workspace files (corpus)',
     )
     search_p.add_argument(
+        '--include-bodies',
+        action='store_true',
+        help='With --inspect, include exact predecessor and successor bodies',
+    )
+    search_p.add_argument(
+        '--cursor',
+        help='With --inspect, continue a retained event page',
+    )
+    search_p.add_argument(
         '-v', '--verbose',
         action='store_true',
         help='Show the served request and exact ranking identity',
@@ -380,15 +393,6 @@ def _wire_daemon_verbs(sub):
         '--json',
         action='store_true',
         help='Emit a versioned JSON result',
-    )
-    search_p.add_argument(
-        '--include-bodies',
-        action='store_true',
-        help='With --inspect, include exact predecessor and successor bodies',
-    )
-    search_p.add_argument(
-        '--cursor',
-        help='With --inspect, continue a retained event page',
     )
     search_p.set_defaults(_skip_autonomous_housekeeping=True)
 

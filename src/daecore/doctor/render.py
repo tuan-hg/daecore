@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Iterable, Mapping
 
@@ -15,6 +16,8 @@ from daecore.doctor.contracts import (
 )
 from daecore.term.safety import safe_text
 
+# Guidance that is only "Run `command`." reads as the bare command on a fix: line.
+_SINGLE_COMMAND = re.compile(r'Run `([^`]+)`\.')
 _PRESENTATION = {
     AreaPresentation.PASS: ("✓", "PASS", ("green",)),
     AreaPresentation.ATTENTION: (
@@ -308,21 +311,20 @@ def check_lines(
     label = check.name if check.verdict is DoctorVerdict.PASS else f'{check.name}: {message}'
     wrapped = term._wrap_text(safe_text(label), max(1, width - 6))
     lines = [f'    {mark} {wrapped[0]}', *('      ' + line for line in wrapped[1:])]
+    # Everything below the row sits under its text, like every other screen's problems.
     if check.verdict is not DoctorVerdict.PASS:
         count_detail = detail_for_counts(check.reason_code, check.counts)
         if count_detail:
             lines.extend(
-                "    " + term.style(line, "dim", stream=stream)
-                for line in term._wrap_text(safe_text(count_detail), max(12, width - 4))
+                "      " + term.style(line, "dim", stream=stream)
+                for line in term._wrap_text(safe_text(count_detail), max(12, width - 6))
             )
         if check.action:
-            lines.extend(
-                "    " + term.style(line, "cyan", stream=stream)
-                for line in term._wrap_text(
-                    safe_text(f"Action: {check.action}"),
-                    max(12, width - 4),
-                )
-            )
+            command = _SINGLE_COMMAND.fullmatch(check.action)
+            action = term._wrap_text(safe_text(command.group(1) if command else check.action), max(12, width - 11))
+            lines.append("      " + term.style("fix:", "cyan", stream=stream) + " "
+                         + term.style(action[0], "dim", stream=stream))
+            lines.extend("           " + term.style(line, "dim", stream=stream) for line in action[1:])
     for detail in check.details:
         lines.extend('      ' + line for line in term._wrap_text(safe_text(detail), max(1, width - 6)))
     if verbose:
@@ -332,8 +334,8 @@ def check_lines(
         if check.evidence_digest:
             evidence.append(f"evidence {check.evidence_digest[:12]}")
         if evidence:
-            lines.extend("    " + term.style(line, "dim", stream=stream)
-                         for line in term._wrap_text(safe_text("; ".join(evidence)), max(1, width - 4)))
+            lines.extend("      " + term.style(line, "dim", stream=stream)
+                         for line in term._wrap_text(safe_text("; ".join(evidence)), max(1, width - 6)))
     return lines
 
 

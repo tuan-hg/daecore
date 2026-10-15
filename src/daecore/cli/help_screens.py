@@ -31,7 +31,7 @@ def render_front_door(*, stream=None) -> None:
              term.style(help_text(term.TAGLINE, stream=s), 'dim', stream=s), '',
              help_rows([
                  ('daecore setup', 'Prepare Daecore and connect your AI agents'),
-                 ('daecore add <path>', 'Add another workspace'),
+                 ('daecore add <path>', "Add a workspace's files"),
                  ('daecore search "..."', "Search your agents' memory"),
              ], stream=s), '',
              term.style(help_text("'daecore --help' lists all commands", stream=s), 'dim', stream=s)]
@@ -76,7 +76,7 @@ def render_group_help(group: str, parser: argparse.ArgumentParser, *, bare=False
     lines = [term.style(help_text(f'daecore {group}', stream=s), 'bold', stream=s),
              help_text(description, stream=s)]
     if help_map:
-        lines += ['', help_rows(sorted(help_map.items()), stream=s), '',
+        lines += ['', help_rows(list(help_map.items()), stream=s), '',
                   term.style(help_text(f"'daecore {group} <subcommand> --help' for details", stream=s),
                              'dim', stream=s)]
     term.block('\n'.join(lines), stream=s, styled=True)

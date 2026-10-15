@@ -150,3 +150,19 @@ def test_doctor_check_data_is_escaped_before_styling(monkeypatch):
     plain = re.sub(r'\x1b\[[0-9;]*m', '', rendered)
     assert '\x1b' not in plain and '\u202e' not in plain
     assert r'\x1b[2J' in plain
+
+
+@pytest.mark.parametrize(('action', 'expected'), [
+    ('Run `daecore update`.', '      fix: daecore update'),
+    ('Retry `daecore doctor` after the active scan finishes.',
+     '      fix: Retry `daecore doctor` after the active scan finishes.'),
+])
+def test_a_problem_ends_with_the_fix_line_under_its_text(action, expected):
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.contracts import CheckResult, DoctorVerdict
+    from daecore.doctor.render import check_lines
+
+    check = CheckResult('test', 'Model inference', next(iter(AssuranceArea)), DoctorVerdict.FAILED,
+                        message='A required model is missing or incomplete.', action=action)
+    lines = check_lines(check, width=100, verbose=False, stream=io.StringIO())
+    assert lines[0].startswith('    ') and lines[-1] == expected

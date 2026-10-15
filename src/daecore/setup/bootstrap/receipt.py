@@ -33,7 +33,7 @@ def _next_steps(plan) -> list:
     steps = (['Open a new session in your configured AI agent'] if plan.setup_hosts
              else [('Connect your MCP-compatible AI agent:', 'daecore setup --guide')])
     if not (plan.refresh is not None and plan.refresh.registry.workspaces):
-        steps.append(('Add your first workspace:', 'daecore add "PATH"'))
+        steps.append(('Add your first workspace:', 'daecore add <path>'))
     return steps
 
 

@@ -85,7 +85,7 @@ first-use choices. Keep Daecore's home on local, non-synced storage.
 ## Add your first workspace
 
 ```bash
-daecore add "PATH"
+daecore add <path>
 ```
 
 Or enter that folder and run `daecore add`. Review the file-intake plan before

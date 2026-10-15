@@ -121,12 +121,11 @@ def cmd_remove(args) -> int:
 
 
 def _render_plan(plan, label: str) -> None:
-    chunks, documents = plan.inventory.chunk_count, len(plan.inventory.documents)
+    chunks, files = plan.inventory.chunk_count, len(plan.inventory.documents)
     term.panel('Remove workspace', [
         ('workspace', label), ('root', plan.entry.root_path),
-        ('remove from Daecore', f'{chunks:,} file chunk{"" if chunks == 1 else "s"} {term.glyph("·", sys.stderr)} '
-                               f'{documents:,} document{"" if documents == 1 else "s"}'),
+        ('remove from Daecore', f'{term.count(files, "file")} {term.glyph("·", sys.stderr)} {term.count(chunks, "chunk")}'),
         ('saved memories', 'kept with their provenance'),
         ('original files', 'untouched on disk'),
-        ('removal pending', 'yes; can be cancelled before publication' if plan.entry.availability == 'removing' else 'no'),
+        ('removal pending', 'yes; can be cancelled until it commits' if plan.entry.availability == 'removing' else 'no'),
     ], stream=sys.stderr)

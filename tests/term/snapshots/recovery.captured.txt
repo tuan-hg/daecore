@@ -1,3 +1,3 @@
 ┌  Updating from C:\Users\person\daecore
 │  ✗ Verifying the new version, models and stored data — the new version did not answer its health check  <t>
-└  ✗ Update failed — Previous version restored · Daecore is serving the previous version  <t>
+└  ✗ Update failed — Previous version restored · Daecore is running it again  <t>
