@@ -24,7 +24,7 @@ from pathlib import Path
 
 from daecore import paths
 from daecore._atomic_file import atomic_write_bytes
-from daecore.daemon.maintenance.events import measure_update_phases
+from daecore.daemon.maintenance.events import measure_update_phases, measure_update_step
 from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
 
 PROTOCOL_VERSION = 1
@@ -436,10 +436,11 @@ def _capture_preimage(config, request, directory, state, fence, *, next_phase) -
     _progress_stage("Backing up memories and settings")
     crashpoint("update-before-checkpoint")
     key = resolve_master(config=config).key
-    checkpoint = CanonicalCheckpointEngine(
-        paths.home(), key,
-        on_manifest_sealed=lambda: next_phase('manifest_to_cutover'),
-    ).ensure_pre_mutation()
+    with measure_update_step('checkpoint', update_id=request['id']):
+        checkpoint = CanonicalCheckpointEngine(
+            paths.home(), key,
+            on_manifest_sealed=lambda: next_phase('manifest_to_cutover'),
+        ).ensure_pre_mutation()
     if checkpoint is None:
         raise RuntimeError("update did not produce a canonical checkpoint")
     _progress_stage("Saving the previous index for recovery")
@@ -447,15 +448,18 @@ def _capture_preimage(config, request, directory, state, fence, *, next_phase) -
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir()
-    core.snapshot_restore_targets(config, staging, journal_id=request["id"], family=_FAMILY)
+    with measure_update_step('preimage', update_id=request['id']):
+        core.snapshot_restore_targets(config, staging, journal_id=request["id"], family=_FAMILY)
     if (directory / "preimage").exists():
         shutil.rmtree(directory / "preimage")
     from daecore.storage.index.snapshots import protect_snapshot_move
 
     with protect_snapshot_move(staging, directory / "preimage"):
         staging.rename(directory / "preimage")
+    with measure_update_step('preimage_digest', update_id=request['id']):
+        preimage_sha256 = _FAMILY.snapshot_sha256(directory / "preimage")
     state.update(
-        preimage_sha256=_FAMILY.snapshot_sha256(directory / "preimage"),
+        preimage_sha256=preimage_sha256,
         checkpoint={**asdict(checkpoint), "path": str(checkpoint.path)},
     )
     _write(directory / "state.json", state)
@@ -473,12 +477,14 @@ def _converge_data(config, fence) -> dict:
     from daecore.storage.index.generations import index_exists
     from daecore.storage.index.pointer import read_pointer
 
+    update_id = fence.manifest.operation_journal_id
     # A readable pre-generation index can carry current model stamps but still
     # needs governed publication. Malformed activated pointers raise; they are
     # never interpreted as an unactivated base file.
     if index_exists(config.index_path) and read_pointer(config.index_path) is None:
         _progress_stage("Rebuilding the search index")
-        rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
+        with measure_update_step('index_rebuild', update_id=update_id):
+            rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
     seen = set()
     while rules := plan_current(config, verify_stamps=True):
         signature = _sha(stored_fingerprints_for(config))
@@ -488,7 +494,8 @@ def _converge_data(config, fence) -> dict:
         command = tuple(rules[0].command)
         if command == ("refresh", "--all"):
             _progress_stage("Rebuilding the search index")
-            rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
+            with measure_update_step('index_rebuild', update_id=update_id):
+                rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
         elif command == ("memory", "reclassify"):
             _progress_stage("Updating memory and document classifications")
             transition = reclassification.owed_classifier_transition(config)
@@ -499,7 +506,7 @@ def _converge_data(config, fence) -> dict:
                 if sys.stdout.isatty() and term.use_color(sys.stdout) and term.use_unicode(sys.stdout)
                 else contextlib.nullcontext(classifier_transition.RecoveryFlow())
             )
-            with flow_context as flow:
+            with flow_context as flow, measure_update_step('reclassify', update_id=update_id):
                 result = classifier_transition.execute_classifier_transition(
                     config,
                     transition=transition,
@@ -520,7 +527,8 @@ def _converge_data(config, fence) -> dict:
             and store.list_records(include_inactive=True)
         ):
             _progress_stage("Building the memory search index")
-            rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
+            with measure_update_step('index_rebuild', update_id=update_id):
+                rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
         embedder = None
 
         def embed(texts):
@@ -530,7 +538,8 @@ def _converge_data(config, fence) -> dict:
             return embedder.embed(texts)
 
         _progress_stage("Updating searchable memories")
-        with term.task("Updating searchable memories", stream=sys.stdout) as progress:
+        with (term.task("Updating searchable memories", stream=sys.stdout) as progress,
+              measure_update_step('projection', update_id=update_id)):
             result = converge_projection(
                 config, store, fence=fence, embed_fn=embed,
                 on_progress=lambda done: progress.set_note(f"{term.count(done, 'change')} applied"),
@@ -558,7 +567,8 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     next_phase('cutover_to_reopen')
     if "new_profile" not in state:
         _progress_stage("Verifying hardware and preparing acceleration support")
-        selected, mode, source, reason = _select_profile(request)
+        with measure_update_step('profile', update_id=request['id']):
+            selected, mode, source, reason = _select_profile(request)
         record = profile.build_activation_record(
             requested_mode=mode,
             requested_source=source,
@@ -596,11 +606,13 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     from daecore.inference.accelerator import model_runtime_notice
     from daecore.inference.hardware import detect_gpu_hardware
 
-    _detected, gpu_detail = detect_gpu_hardware()
+    with measure_update_step('hardware', update_id=request['id']):
+        _detected, gpu_detail = detect_gpu_hardware()
     term.step("info", "Model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
     if not request["skip_models"]:
-        _progress_stage("Preparing and verifying the models")
-        prepared = prepare_or_refuse(config, rerun="daecore update", stream=sys.stdout)
+        with measure_update_step('models', update_id=request['id']):
+            _progress_stage("Preparing and verifying the models")
+            prepared = prepare_or_refuse(config, rerun="daecore update", stream=sys.stdout)
         if prepared is None:
             raise _ShownFailure("not enough disk space for model preparation")
         if not prepared.servable:
@@ -611,18 +623,21 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
             )
         state["model_preparation"] = [asdict(role) for role in prepared.roles]
         _write(directory / "state.json", state)
-    state["projection"] = _converge_data(config, fence)
+    with measure_update_step('data', update_id=request['id']):
+        state["projection"] = _converge_data(config, fence)
     crashpoint("update-projection-converged")
     _progress_stage("Activating the new version")
-    runtime.publish_relay(Path(request["candidate"]))
-    if runtime.current_target() != Path(request["candidate"]):
-        runtime.flip_to(Path(request["candidate"]))
+    with measure_update_step('activation', update_id=request['id']):
+        runtime.publish_relay(Path(request["candidate"]))
+        if runtime.current_target() != Path(request["candidate"]):
+            runtime.flip_to(Path(request["candidate"]))
     crashpoint("update-runtime-selected")
     profile.restore_record(record)
     update_state.write_update_state(update_state.update_state_from_payload(request["new_update_state"]))
     update_state.clear_pending_update_state()
     _progress_stage("Verifying the new version, models and stored data")
-    _verify_candidate(config, request, state)
+    with measure_update_step('verification', update_id=request['id']):
+        _verify_candidate(config, request, state)
     state["data_verified"] = True
     _write(directory / "state.json", state)
     crashpoint("update-data-verified")
@@ -887,8 +902,12 @@ def _completed_result(home, directory, observations, *, checkpoint_only=False):
         if not unstarted and (state.get('decided') is not True or not (forward or restored)):
             observations.append(WorkResult(directory, 'retained', 'failed or unfinished update evidence remains available'))
             return None
-        if (set(result) - {'id', 'request_sha256', 'status', 'detail', 'daemon_restarted', 'completed_order'}
-                or not isinstance(result.get('detail'), str) or type(result.get('daemon_restarted')) is not bool):
+        durations = result.get('phase_durations_ms', {})
+        if (set(result) - {'id', 'request_sha256', 'status', 'detail', 'daemon_restarted', 'completed_order',
+                           'phase_durations_ms'}
+                or not isinstance(result.get('detail'), str) or type(result.get('daemon_restarted')) is not bool
+                or not isinstance(durations, dict)
+                or any(not isinstance(phase, str) or type(ms) not in (int, float) for phase, ms in durations.items())):
             raise RuntimeError('update result has an invalid terminal format')
         child_exit = records.get('child-exit.json')
         if 'child-exit.json' in records:
@@ -967,36 +986,43 @@ def _completed_results(home, *, checkpoint_only=False):
     return sorted(completed, key=lambda item: (item[0] if item[0] is not None else -1, item[1]), reverse=True), observations
 
 
-def _update_read_measurement(home):
-    """Use a verified successful local update; incomplete evidence stays offline."""
-    from daecore.daemon.maintenance.events import measured_update_retry_seconds
-    from daecore.observability.rotate import read_rotated_lines
+def _last_committed_result(home):
+    """The newest successful update's verified receipt. A small record names
+    it, so ordinary updates never scan every historical update directory. The
+    receipt counts only while its completion order is still the newest one
+    recorded, so a record a later success could not replace is never trusted."""
+    root = home / 'recovery' / 'updates'
+
+    def small_record(name):
+        path = root / name
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, 'st_file_attributes', 0) & 0x400 or info.st_size > 64):
+            raise ValueError(f'{name} was replaced or linked')
+        return json.loads(path.read_bytes())
 
     try:
-        lines = read_rotated_lines(home / 'daemon_events.jsonl', tail=10000, errors='replace')
-    except OSError:
+        update_id, newest = small_record('.last-committed'), small_record('.completed-order')
+    except (OSError, ValueError):
         return None
-    events = []
-    for _path, _line, text in lines:
-        try:
-            events.append(json.loads(text))
-        except ValueError:
-            continue
-    # Phase records name their receipt directly. Ordinary updates never scan
-    # every historical update directory to find a retry estimate.
-    update_ids = dict.fromkeys(row.get('update_id') for row in reversed(events)
-                               if isinstance(row, dict) and row.get('kind') == 'update.phase_duration'
-                               and isinstance(row.get('update_id'), str))
-    for update_id in update_ids:
-        if not re.fullmatch('[0-9a-f]{32}', update_id):
-            continue
-        item = _completed_result(home, home / 'recovery' / 'updates' / update_id, [])
-        if item is None:
-            continue
-        result = item[3]
-        if measured_update_retry_seconds(events, result) is not None:
-            return events, result
-    return None
+    if not isinstance(update_id, str) or not re.fullmatch('[0-9a-f]{32}', update_id):
+        return None
+    item = _completed_result(home, root / update_id, [])
+    return item[3] if item is not None and item[0] == newest else None
+
+
+def _update_read_measurement(home):
+    """The newest successful update's own phase timings, kept in its receipt,
+    so normal activity can never push them out of reach. Incomplete evidence
+    stays offline."""
+    from daecore.daemon.maintenance.events import measured_update_retry_seconds
+
+    result = _last_committed_result(home)
+    if result is None:
+        return None
+    events = [{'kind': 'update.phase_duration', 'update_id': result['id'], 'phase': phase, 'duration_ms': value}
+              for phase, value in result.get('phase_durations_ms', {}).items()]
+    return (events, result) if measured_update_retry_seconds(events, result) is not None else None
 
 
 def _update_result_identity(home, directory, *, checkpoint_only=False):
@@ -1204,6 +1230,8 @@ def _execute(request, directory, *, restart_service: bool = True):
 
     state = _state(directory)
     status = read_maintenance_status()
+    # Phase timings a committed receipt keeps for the next update's read window.
+    timings: dict[str, float] = {}
     try:
         config, authority = resolve_daemon_authority()
         configuration_sha256 = authority.content_sha256 if authority.path is not None else None
@@ -1269,7 +1297,7 @@ def _execute(request, directory, *, restart_service: bool = True):
         _progress_stage("Pausing Daecore and waiting for active work to finish")
         with (
             operation_scope(OPERATION, initiator=Initiator.INTERNAL) as operation,
-            measure_update_phases('fence_entry', update_id=request['id']) as next_phase,
+            measure_update_phases('fence_entry', update_id=request['id'], record=timings) as next_phase,
         ):
             try:
                 fence = enter_offline_maintenance(
@@ -1368,10 +1396,22 @@ def _execute(request, directory, *, restart_service: bool = True):
     ):
         _progress_stage("Restarting Daecore and verifying readiness")
         exe = candidate_exe(target)
-        with measure_update_phases('restart', update_id=request['id']):
+        with measure_update_phases('restart', update_id=request['id'], record=timings):
             restarted = restart_runtime_daemon(exe) and verify_activated_daemon(exe, profile_id)
         if not restarted:
             service_error = "data update is complete, but Daecore did not start; retry update to restore service"
+    order = None
+    if state["decision"] == "forward" and not service_error:
+        order = _next_completed_order(paths.home(), directory)
+        if order is None:
+            # Without an order this receipt cannot prove it is the newest, so
+            # the record naming an older receipt must go; recovery stays open
+            # until it does.
+            try:
+                (directory.parent / '.last-committed').unlink(missing_ok=True)
+            except OSError as exc:
+                service_error = (f"data update is complete, but an older update record could not be removed "
+                                 f"({term.reason(exc)}); retry update to finish")
     result = {
         "id": request["id"],
         "request_sha256": _sha(request),
@@ -1392,8 +1432,9 @@ def _execute(request, directory, *, restart_service: bool = True):
         "daemon_restarted": restarted,
     }
     if result['status'] == 'committed':
-        result['completed_order'] = _next_completed_order(paths.home(), directory)
-        if result['completed_order'] is None:
+        result['phase_durations_ms'] = timings
+        result['completed_order'] = order
+        if order is None:
             result['detail'] += '; cleanup could not establish the result order, so this receipt is retained'
         if state.get('cleanup_notes'):
             # Usually the bounded pass ran out of time on an old runtime tree.
@@ -1401,6 +1442,12 @@ def _execute(request, directory, *, restart_service: bool = True):
             # files whose ownership is unproven stay protected.
             result['detail'] += '; cleanup is pending; automatic maintenance or a later update can retry eligible removals'
     _write(directory / "result.json", result)
+    if result['status'] == 'committed' and order is not None:
+        # Without this record the next update only stays offline and tests
+        # its models in full; it never revokes this success. A record left
+        # naming an older receipt is never trusted: its order is older.
+        with contextlib.suppress(OSError, RuntimeError):
+            _write(directory.parent / '.last-committed', request['id'])
     if not service_error:
         active_path().unlink()
         (paths.home() / "runtime" / "current.rollback").unlink(missing_ok=True)

@@ -149,7 +149,8 @@ def test_update_without_initialized_key_refuses_before_cutover(installation, mon
     assert not (item.home / 'keys').exists()
 
 
-@pytest.mark.parametrize('fault', [None, 'unfinished', 'receipt_changed', 'child_failed', 'missing_phase', 'duplicate_phase'])
+@pytest.mark.parametrize('fault', [None, 'unfinished', 'receipt_changed', 'child_failed', 'missing_phase',
+                                   'unknown_phase', 'events_only'])
 def test_read_window_measurement_requires_the_matching_successful_local_receipt(installation, fault, monkeypatch):
     from daecore.daemon import fence
 
@@ -160,9 +161,18 @@ def test_read_window_measurement_requires_the_matching_successful_local_receipt(
     # Feed the real reader a completed restart receipt. Process restart itself
     # is exercised by the update/restart boundary tests, not this timing test.
     receipt['daemon_restarted'] = True
-    transaction._write(result_path, receipt)
     phases = ['fence_entry', 'fence_to_checkpoint_manifest', 'manifest_to_cutover',
               'cutover_to_reopen', 'restart']
+    # The receipt keeps its own timings, so a busy event log can never push
+    # them out of reach; the log alone supplies nothing.
+    receipt['phase_durations_ms'] = dict.fromkeys(phases, 1000)
+    if fault == 'missing_phase':
+        del receipt['phase_durations_ms']['restart']
+    elif fault == 'unknown_phase':
+        receipt['phase_durations_ms']['recovery_convergence'] = 1000
+    elif fault == 'events_only':
+        del receipt['phase_durations_ms']
+    transaction._write(result_path, receipt)
     rows = [dict(kind='update.phase_duration', phase=phase, update_id=item.payload['id'], duration_ms=1000)
             for phase in phases]
     if fault == 'unfinished':
@@ -174,11 +184,8 @@ def test_read_window_measurement_requires_the_matching_successful_local_receipt(
     elif fault == 'child_failed':
         transaction._write(item.directory / 'child-exit.json', {
             'id': item.payload['id'], 'request_sha256': transaction._sha(item.payload), 'returncode': 1})
-    elif fault == 'missing_phase':
-        rows.pop()
-    elif fault == 'duplicate_phase':
-        rows.append(rows[0])
-    (item.home / 'daemon_events.jsonl').write_text('\n'.join(json.dumps(row) for row in rows) + '\n', encoding='utf-8')
+    logged = rows if fault == 'events_only' else []
+    (item.home / 'daemon_events.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in logged), encoding='utf-8')
     request = SimpleNamespace(**{name: item.payload[name] for name in (
         'candidate_version', 'predecessor_exe', 'requested_mode', 'requested_source',
         'skip_models', 'restart_daemon', 'new_update_state',
@@ -201,12 +208,90 @@ def test_read_window_measurement_requires_the_matching_successful_local_receipt(
     if fault is None:
         events, previous = measured
         assert previous == receipt
-        # The public update boundary also emits preparation events for this
-        # next update. Only the completed receipt supplies its timing sample.
-        assert [row for row in events if row.get('kind') == 'update.phase_duration'
-                and row.get('update_id') == receipt['id']] == rows
+        # Only the completed receipt supplies the timing sample, whatever the log holds.
+        assert sorted(events, key=lambda row: row['phase']) == sorted(rows, key=lambda row: row['phase'])
     else:
         assert measured is None
+
+
+def test_the_read_window_trusts_only_the_newest_successful_receipt(installation, monkeypatch):
+    from daecore.daemon import fence
+
+    item = installation
+    request = SimpleNamespace(**{name: item.payload[name] for name in (
+        'candidate_version', 'requested_mode', 'requested_source', 'skip_models', 'restart_daemon',
+        'new_update_state',
+    )}, predecessor_exe=str(item.candidate / 'Scripts' / 'daecore.exe'))
+    write = transaction._write
+
+    def restarted(directory):
+        receipt = json.loads((directory / 'result.json').read_bytes())
+        if receipt['status'] == 'committed':
+            # Record complete restart timings, as a real restart does.
+            receipt['daemon_restarted'] = True
+            receipt['phase_durations_ms'] = dict.fromkeys(
+                ['fence_entry', 'fence_to_checkpoint_manifest', 'manifest_to_cutover', 'cutover_to_reopen',
+                 'restart'], 1000)
+            write(directory / 'result.json', receipt)
+        return receipt['status']
+
+    def update(refused=None):
+        def guarded(path, payload):
+            if Path(path).name == refused:
+                raise OSError(f'{refused} is locked')
+            return write(path, payload)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(transaction, '_write', guarded)
+            payload, directory = transaction._read_request(transaction.prepare_request(request, item.candidate))
+            transaction._execute(payload, directory)
+        return restarted(directory)
+
+    def measured():
+        seen = []
+
+        def observe_entry(*_args, **kwargs):
+            seen.append(kwargs['update_read_measurement'])
+            raise RuntimeError('stop before the next maintenance entry')
+
+        with monkeypatch.context() as patch:
+            patch.setattr(fence, 'enter_offline_maintenance', observe_entry)
+            transaction._execute(*transaction._read_request(transaction.prepare_request(request, item.candidate)))
+        return seen[0]
+
+    transaction._execute(item.payload, item.directory)
+    assert update() == 'committed'
+    assert measured() is not None
+    # A later success that could not replace the record leaves it naming
+    # older evidence, which the newer completion order rules out.
+    assert update(refused='.last-committed') == 'committed'
+    assert measured() is None
+    assert update() == 'committed'
+    assert measured() is not None
+    # A success that could not record its order cannot prove it is the
+    # newest, so it removes the record.
+    assert update(refused='.completed-order') == 'committed'
+    assert not (item.directory.parent / '.last-committed').exists()
+    assert measured() is None
+    # When the record cannot be removed either, recovery stays open, so no
+    # new update can read it until the next attempt finishes the job.
+    assert update() == 'committed'
+    unlink = Path.unlink
+
+    def in_use(path, *args, **kwargs):
+        if path.name == '.last-committed':
+            raise PermissionError('the record is in use')
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'unlink', in_use)
+        assert update(refused='.completed-order') == 'committed-incomplete'
+    with pytest.raises(RuntimeError, match='still needs recovery'):
+        transaction.prepare_request(request, item.candidate)
+    payload, directory = transaction._read_request()
+    transaction._execute(payload, directory)
+    assert restarted(directory) == 'committed'
+    assert measured() is not None
 
 
 @pytest.mark.parametrize('unowned_receipt', [False, True])

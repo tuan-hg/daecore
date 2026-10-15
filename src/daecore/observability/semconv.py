@@ -267,6 +267,11 @@ _DAEMON_EVENTS = {
     }, {
         'update_id': STR,
     }),
+    'update.step_duration': _schema({
+        'step': STR,
+        'duration_ms': NUMBER,
+        'update_id': STR,
+    }),
     'update.installed': _schema({
         'target_version': STR,
         'target_dir': STR,

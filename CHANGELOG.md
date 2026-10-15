@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: updates keep answering reads while they back up
+  (2026-10-15).** Each successful update now keeps its own timings in its
+  receipt, so the next update can serve recall, browse, inspect, timeline
+  and health while it backs up, however busy Daecore's event log has been.
+  The first update after this one still pauses reads, because earlier
+  receipts hold no timings. Updates record how long each step takes, so a
+  slow update shows where its time went.
+
 - **Changed: `daecore memory restore` lists checkpoints (2026-10-14).** With
   no argument it lists the checkpoints Daecore keeps, newest first with when
   and why each was made, and you pick one before the usual preview and

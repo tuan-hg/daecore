@@ -29,6 +29,15 @@ def test_update_records_the_fenced_checkpoint_cutover_and_reopen_intervals(reque
         assert validate_event_record('daemon_events', row, file='daemon_events.jsonl') == []
     result = json.loads((item.directory / 'result.json').read_bytes())
     assert result['status'] == 'committed'
+    # The committed receipt keeps the same phases for the next update's read window.
+    assert result['phase_durations_ms'] == {row['phase']: row['duration_ms'] for row in rows}
+    steps = [row for line in (item.home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()
+             if (row := json.loads(line))['kind'] == 'update.step_duration']
+    assert {'checkpoint', 'preimage', 'preimage_digest', 'hardware', 'data', 'activation',
+            'verification'} <= {row['step'] for row in steps}
+    for row in steps:
+        assert row['update_id'] == item.payload['id'] and row['duration_ms'] >= 0
+        assert validate_event_record('daemon_events', row, file='daemon_events.jsonl') == []
 
 
 @pytest.mark.parametrize('failed', [False, True])

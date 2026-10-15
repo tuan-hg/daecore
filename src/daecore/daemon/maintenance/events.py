@@ -17,12 +17,13 @@ def emit_maintenance_event(kind: str, level: str = "info", **fields: Any) -> Non
 
 
 @contextmanager
-def measure_update_phases(phase: str, *, update_id: str | None = None):
+def measure_update_phases(phase: str, *, update_id: str | None = None, record: dict | None = None):
     """Time consecutive phases without assigning their durable outcomes.
 
     The update receipt and maintenance manifest remain authoritative. Each
-    completed interval, including one interrupted by an error, is only a
-    content-free observation in the existing daemon event stream.
+    completed interval, including one interrupted by an error, is a
+    content-free observation in the daemon event stream and, with ``record``,
+    an entry there that a committed update keeps in its receipt.
     """
     started = time.perf_counter()
 
@@ -30,9 +31,11 @@ def measure_update_phases(phase: str, *, update_id: str | None = None):
         nonlocal phase, started
         now = time.perf_counter()
         if phase is not None:
+            duration_ms = max(0.0, (now - started) * 1000)
+            if record is not None:
+                record[phase] = duration_ms
             emit_maintenance_event(
-                'update.phase_duration', phase=phase,
-                duration_ms=max(0.0, (now - started) * 1000),
+                'update.phase_duration', phase=phase, duration_ms=duration_ms,
                 **({'update_id': update_id} if update_id is not None else {}),
             )
         phase, started = next_phase, now
@@ -43,12 +46,26 @@ def measure_update_phases(phase: str, *, update_id: str | None = None):
         advance(None)
 
 
+@contextmanager
+def measure_update_step(step: str, *, update_id: str):
+    """Time one step inside an update phase, to show where update time goes.
+    Steps never feed the retry estimate, which counts whole phases only."""
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        emit_maintenance_event(
+            'update.step_duration', step=step,
+            duration_ms=max(0.0, (time.perf_counter() - started) * 1000), update_id=update_id,
+        )
+
+
 def measured_update_retry_seconds(events, result, *, elapsed_sec: float = 0.0) -> int | None:
     """Estimate remaining update time from one successful local measurement.
 
-    The caller reads a verified local receipt and this machine's daemon event
-    stream. Timings include failed intervals, so events alone never establish
-    a successful sample. Missing, duplicated, unknown or invalid phase evidence
+    The caller reads a verified local receipt, whose recorded phase timings
+    arrive as these rows. Timings include failed intervals, so rows alone never
+    establish a successful sample. Missing, duplicated, unknown or invalid phase evidence
     means no estimate, not a fixed fallback. Recovery follows a different phase
     sequence and cannot supply this ordinary-update estimate.
 
@@ -100,4 +117,6 @@ def measured_update_retry_seconds(events, result, *, elapsed_sec: float = 0.0) -
     return max(1, math.ceil(total - elapsed))
 
 
-__all__ = ["emit_maintenance_event", "measure_update_phases", "measured_update_retry_seconds"]
+__all__ = [
+    "emit_maintenance_event", "measure_update_phases", "measure_update_step", "measured_update_retry_seconds",
+]
