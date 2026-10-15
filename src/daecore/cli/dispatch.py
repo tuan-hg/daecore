@@ -278,6 +278,14 @@ def _dispatch() -> int:
         if refusal is not None:
             return refusal
         read_only = delegated_args.check or delegated_args.guide or delegated_args.emit_plan
+        if not read_only:
+            # Admission refuses every command while other accounts can change
+            # the control folder, so setup offers that repair before it.
+            from daecore.setup.bootstrap import offer_private_control
+
+            refused = offer_private_control(assume_yes=delegated_args.yes)
+            if refused is not None:
+                return refused
         with operation_scope(operation_type, initiator=Initiator.CLI,
                              trace_expected_refusals=not read_only,
                              trace_routine_lifecycle=not read_only,

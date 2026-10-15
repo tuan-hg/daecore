@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import daecore.setup.bootstrap.planning as planning
 from daecore import term
@@ -62,47 +63,76 @@ def offer_private_home(*, assume_yes: bool) -> int | None:
     owner or an unsafe folder above the home keeps its change by hand.
     """
     from daecore import exit_codes
-    from daecore.approval import ApprovalStatus, approve_binary
     from daecore.paths import home
-    from daecore.private_files import (
-        ControlCustodyError,
-        control_refusal,
-        custody_refusal,
-        restrict_owned_directory,
-    )
+    from daecore.private_files import control_refusal, custody_refusal
 
     path = home()
     refusal = control_refusal(path) if path.is_dir() else None
     if refusal is None:
         return None
+    if refusal.kind != 'write':
+        problem, remedy = custody_refusal(refusal)
+        term.step('fail', problem, path=refusal.path, fix=f'{remedy}, then run daecore setup', stream=sys.stderr)
+        return exit_codes.FAILED
+    return _offer_private_folder(refusal, "Daecore's home folder", assume_yes=assume_yes)
+
+
+def offer_private_control(*, assume_yes: bool) -> int | None:
+    """Before setup is admitted, offer to make Daecore's control folder private
+    when other accounts can change it: until then every command refuses, setup
+    included. None carries on; anything else is the exit code. Admission names
+    any other refusal of the folder and its change by hand.
+    """
+    from daecore.lifecycle_gate import (
+        LifecycleGateError,
+        lifecycle_control_dir,
+        lifecycle_state_dir,
+    )
+    from daecore.private_files import control_refusal
+
+    try:
+        folders = dict.fromkeys((lifecycle_state_dir(), lifecycle_control_dir()))
+    except LifecycleGateError:
+        return None
+    for folder in folders:
+        refusal = control_refusal(folder) if folder.is_dir() else None
+        if refusal is not None and refusal.kind == 'write':
+            refused = _offer_private_folder(refusal, "Daecore's control folder", assume_yes=assume_yes)
+            if refused is not None:
+                return refused
+    return None
+
+
+def _offer_private_folder(refusal, area: str, *, assume_yes: bool) -> int | None:
+    """Make the folder of a ``write`` refusal private to this account once approved."""
+    from daecore import exit_codes
+    from daecore.approval import ApprovalStatus, approve_binary
+    from daecore.private_files import ControlCustodyError, custody_refusal, restrict_owned_directory
+
     problem, remedy = custody_refusal(refusal)
     fix = f'{remedy}, then run daecore setup'
-    if refusal.kind != 'write':
-        term.step('fail', problem, path=refusal.path, fix=fix, stream=sys.stderr)
-        return exit_codes.FAILED
     term.step('warn', problem, path=refusal.path, stream=sys.stdout)
     decision = approve_binary(
-        prompt="Make Daecore's home folder private to your account?",
+        prompt=f'Make {area} private to your account?',
         assume_yes=assume_yes, dry_run=False, stream=sys.stderr,
     )
     if not decision.approved:
         refused = decision.status is ApprovalStatus.REFUSED
-        term.step('fail', "Daecore's home folder was left as it is",
+        term.step('fail', f'{area} was left as it is',
                   detail=decision.detail if refused else None, fix=fix, stream=sys.stderr)
         return exit_codes.USAGE if refused else exit_codes.FAILED
     try:
-        restrict_owned_directory(path)
+        restrict_owned_directory(Path(refusal.path))
     except ControlCustodyError as exc:
         # Owned by a group such as Administrators rather than this account.
         problem, remedy = custody_refusal(exc)
         term.step('fail', problem, path=exc.path, fix=f'{remedy}, then run daecore setup', stream=sys.stderr)
         return exit_codes.FAILED
     except OSError as exc:
-        term.step('fail', "Daecore's home folder could not be made private", detail=term.reason(exc),
-                  path=str(path), fix=fix, stream=sys.stderr)
+        term.step('fail', f'{area} could not be made private', detail=term.reason(exc),
+                  path=refusal.path, fix=fix, stream=sys.stderr)
         return exit_codes.FAILED
-    term.step('ok', "Daecore's home folder is now private to your account", persistent=True,
-              stream=sys.stdout)
+    term.step('ok', f'{area} is now private to your account', persistent=True, stream=sys.stdout)
     return None
 
 

@@ -1,7 +1,8 @@
-"""Setup's first step: make a home this account owns private, once approved.
+"""Setup's first steps: make Daecore's control folder and a home this account
+owns private, once approved.
 
 Only other accounts' access is repaired; a link, another owner or an unsafe
-folder above the home keeps its change by hand.
+folder above keeps its change by hand.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import pytest
 
 from daecore import exit_codes, private_files
 from daecore.approval import ApprovalDecision, ApprovalStatus
-from daecore.setup.bootstrap import offer_private_home
+from daecore.setup.bootstrap import offer_private_control, offer_private_home
 from tests._helpers.access import grant_others_write
 
 
@@ -116,3 +117,64 @@ def test_setup_stops_at_the_refusal_before_planning(home, monkeypatch):
     )
 
     assert install.run_install(opts) == exit_codes.FAILED
+
+@pytest.fixture
+def control(tmp_path, monkeypatch) -> Path:
+    from daecore.lifecycle_gate import lifecycle_state_dir
+    from tests.cli.test_status_scope_contract import _isolate_dispatch_control
+
+    _isolate_dispatch_control(tmp_path, monkeypatch)
+    path = lifecycle_state_dir()
+    path.mkdir(parents=True)
+    return path
+
+
+def test_an_approved_repair_makes_the_control_folder_private(control, capsys):
+    grant_others_write(control)
+
+    assert offer_private_control(assume_yes=True) is None
+
+    assert private_files.control_refusal(control) is None
+    out = capsys.readouterr().out
+    assert str(control) in out
+    assert "Daecore's control folder is now private" in out
+
+
+def test_a_declined_control_repair_names_the_change(control, monkeypatch, capsys):
+    grant_others_write(control)
+    monkeypatch.setattr('daecore.approval.approve_binary',
+                        lambda **_kw: ApprovalDecision(ApprovalStatus.DECLINED, 'declined'))
+
+    assert offer_private_control(assume_yes=False) == exit_codes.FAILED
+
+    refusal = private_files.control_refusal(control)
+    assert refusal.kind == 'write'
+    _problem, remedy = private_files.custody_refusal(refusal)
+    assert f'fix: {remedy}, then run daecore setup' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('kind', ['owner', 'linked', 'ancestor', 'unopenable'])
+def test_other_control_refusals_are_left_to_admission(control, monkeypatch, capsys, kind):
+    _refuse_home_as(monkeypatch, control, kind)
+    monkeypatch.setattr('daecore.approval.approve_binary',
+                        lambda **_kw: pytest.fail('nothing is offered'))
+
+    assert offer_private_control(assume_yes=True) is None
+    assert capsys.readouterr().out == ''
+
+
+def test_setup_repairs_the_control_folder_before_its_admission(control, monkeypatch, capsys):
+    import sys
+
+    import daecore.cli.dispatch as cli_dispatch
+
+    grant_others_write(control)
+    admitted = []
+    monkeypatch.setattr('daecore.cli.commands.setup.cmd_setup',
+                        lambda _args: admitted.append(private_files.control_refusal(control)) or 0)
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'setup', '--yes', '--host', 'codex'])
+
+    assert cli_dispatch._dispatch() == 0
+
+    assert admitted == [None]
+    assert "Daecore's control folder is now private" in capsys.readouterr().out
