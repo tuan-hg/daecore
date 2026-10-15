@@ -258,6 +258,28 @@ def test_uncertain_checkpoint_does_not_block_proven_excess_removal(tmp_path, mon
         assert (broken / 'manifest.json').read_bytes() == b'not a checkpoint manifest'
 
 
+@pytest.mark.usefixtures('artifact_prune_authority')
+def test_census_keeps_readable_checkpoints_beside_a_damaged_manifest(tmp_path):
+    from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.security.key_material import resolve_master
+
+    owner = tmp_path / 'home'
+    engine = checkpoint_engine.CanonicalCheckpointEngine(owner, resolve_master(home=owner).key)
+    now = datetime.now(UTC)
+    write_empty_managed_checkpoint(engine.managed_root / 'cp-good', 'cp-good', now, 'a' * 64,
+                                   master_key=engine.master_key)
+    broken = engine.managed_root / 'cp-broken'
+    write_empty_managed_checkpoint(broken, 'cp-broken', now, 'f' * 64, master_key=engine.master_key)
+    (broken / 'manifest.json').write_bytes(b'not a checkpoint manifest')
+
+    entries, unreadable = engine.managed_census()
+
+    assert [entry.checkpoint_id for entry in entries] == ['cp-good']
+    assert len(unreadable) == 1 and unreadable[0].startswith('cp-broken: ')
+    with pytest.raises(CheckpointError, match='incomplete'):
+        engine.managed_inventory()
+
+
 @pytest.mark.skipif(os.name == 'nt', reason='native POSIX owner and mode checks')
 @pytest.mark.parametrize('existing', [False, True])
 def test_default_checkpoint_controls_use_a_private_user_directory(tmp_path, monkeypatch, existing):

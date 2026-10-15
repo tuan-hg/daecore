@@ -29,6 +29,9 @@ BACKUP_SCHEMA_VERSION = 1
 RESTORE_SCHEMA_VERSION = 3
 """Stable machine contract for `memory restore`."""
 
+# Why Daecore kept a checkpoint, from the last part of its name.
+_CHECKPOINT_REASONS = {'m': 'scheduled', 'p': 'before a change'}
+
 EXCLUDED_SURFACES = (
     'derived search indexes',
     'model bundles',
@@ -311,9 +314,73 @@ def _run_restore(config, engine, plan) -> RestoreOutcome:
     )
 
 
+def _resolve_checkpoint(config, name: str) -> Path:
+    """A backup folder, or the bare name of a checkpoint Daecore keeps."""
+    path = Path(name)
+    if path.exists() or len(path.parts) != 1:
+        return path
+    kept = _checkpoint_engine(config).managed_root / name
+    return kept if kept.is_dir() else path
+
+
+def restore_listing(detail: str, *, checkpoints=(), unreadable=()) -> dict:
+    """`memory restore --json` without a name: the checkpoints Daecore keeps,
+    those it could not read, or why none could be listed. Only a restore
+    result carries `checkpoint`, always the folder it restores from."""
+    return {'schema_version': RESTORE_SCHEMA_VERSION, 'ok': False, 'action': 'list', 'detail': detail,
+            'checkpoints': list(checkpoints), 'unreadable': list(unreadable)}
+
+
+def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
+    """List the checkpoints Daecore keeps, newest first, with when and why:
+    a person picks one; without a terminal the list asks for a name. A
+    checkpoint that cannot be read is named, never offered. An int is the exit
+    code when nothing was picked."""
+    from daecore.backup.checkpoint.contracts import format_timestamp
+
+    try:
+        engine = _checkpoint_engine(config)
+        entries, unreadable = engine.managed_census()
+    except (BackupRestoreError, CheckpointError, OSError) as exc:
+        entries, unreadable = (), (str(exc),)
+    kept = [(entry, _CHECKPOINT_REASONS.get(entry.checkpoint_id.rsplit('-', 1)[-1], 'checkpoint'))
+            for entry in entries]
+    failed = not kept and bool(unreadable)
+    if as_json:
+        data.emit_json(restore_listing(
+            'checkpoints could not be listed' if failed else 'name a checkpoint or backup folder to restore',
+            checkpoints=[{'name': entry.checkpoint_id, 'path': str(entry.path),
+                          'created_at': format_timestamp(entry.created_at), 'reason': reason}
+                         for entry, reason in kept],
+            unreadable=unreadable,
+        ))
+        return exit_codes.FAILED if failed else exit_codes.USAGE
+    if failed:
+        term.step('fail', 'Checkpoints could not be listed', detail='; '.join(unreadable),
+                  fix='daecore memory restore <backup folder>', stream=sys.stderr)
+        return exit_codes.FAILED
+    if unreadable:
+        term.step('warn', 'Some checkpoints could not be read', detail='; '.join(unreadable),
+                  stream=sys.stderr)
+    if not kept:
+        term.step('warn', 'No checkpoints yet', path=str(engine.managed_root),
+                  fix='daecore memory restore <backup folder>', stream=sys.stderr)
+        return exit_codes.USAGE
+    rows = [(entry.checkpoint_id, f'{term.format_when(entry.created_at)} {term.glyph("·", sys.stdout)} {reason}')
+            for entry, reason in kept]
+    try:
+        name = term.choose("Which checkpoint should replace this installation's memory?", rows)
+    except RuntimeError:  # no terminal to answer on
+        term.panel('Checkpoints', rows, stream=sys.stdout)
+        term.fix_hint('daecore memory restore <name>', stream=sys.stdout)
+        return exit_codes.USAGE
+    return engine.managed_root / name
+
+
 def cmd_restore(args) -> int:
     config = load_config()
-    checkpoint = Path(args.path)
+    name = getattr(args, 'path', None)
+    checkpoint = None if name is None else Path(name)
     as_json = bool(getattr(args, 'json', False))
     assume_yes = bool(getattr(args, 'yes', False))
     dry_run = bool(getattr(args, 'dry_run', False))
@@ -321,10 +388,16 @@ def cmd_restore(args) -> int:
     if dry_run and assume_yes:
         detail = '--dry-run cannot approve a restore; omit --yes'
         if as_json:
-            data.emit_json(RestoreOutcome(False, checkpoint, detail).to_dict())
+            data.emit_json(restore_listing(detail) if checkpoint is None
+                           else RestoreOutcome(False, checkpoint, detail).to_dict())
         else:
             term.step('fail', detail, stream=sys.stderr)
         return exit_codes.USAGE
+    if name is None:
+        picked = _pick_checkpoint(config, as_json=as_json)
+        if isinstance(picked, int):
+            return picked
+        checkpoint = picked
     if as_json and not assume_yes and not dry_run:
         # JSON is non-interactive by construction, so it can never carry an
         # approval for a complete replacement of canonical state.
@@ -341,6 +414,8 @@ def cmd_restore(args) -> int:
     from daecore.backup.checkpoint.verify import checkpoint_access
 
     try:
+        if name is not None:
+            checkpoint = _resolve_checkpoint(config, name)
         with checkpoint_access(checkpoint):
             if dry_run:
                 _engine, plan = _plan_restore(config, checkpoint)

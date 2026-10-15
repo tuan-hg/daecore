@@ -205,6 +205,9 @@ def test_every_machine_surface_keeps_its_schema_before_admission(
     if route in {'memory backup', 'memory restore', 'relocate', 'memory send', 'memory receive'}:
         assert payload['detail'] == (str(failure) or 'Command interrupted.')
         assert 'outcome_unknown' not in payload  # the handler never started
+    if route == 'memory restore':
+        # Run without a name, restore answers with its list, never a made-up checkpoint.
+        assert payload['action'] == 'list' and 'checkpoint' not in payload
 
 
 def test_a_custody_handler_crash_does_not_invent_no_change(crash_home, monkeypatch, capsys):

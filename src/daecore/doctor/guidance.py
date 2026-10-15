@@ -14,20 +14,20 @@ _REASON_ACTIONS = {
     "authority_absent": "Run `daecore setup`.",
     "assurance_integrity_failed": (
         "Preserve the affected state and restore a "
-        "trusted checkpoint with `daecore memory restore CHECKPOINT`."
+        "trusted checkpoint with `daecore memory restore`."
     ),
     "assurance_projection_failed": (
         "Preserve the affected state and "
-        "restore a trusted checkpoint with `daecore memory restore CHECKPOINT`."
+        "restore a trusted checkpoint with `daecore memory restore`."
     ),
     "assurance_record_unavailable": (
         "Restore read access from the account that owns the Daecore "
         "home; if the encrypted record remains unreadable, restore a trusted "
-        "checkpoint with `daecore memory restore CHECKPOINT`."
+        "checkpoint with `daecore memory restore`."
     ),
     "breach_active": (
         "Preserve the affected state and restore a "
-        "trusted checkpoint with `daecore memory restore CHECKPOINT`."
+        "trusted checkpoint with `daecore memory restore`."
     ),
     "checkpoint_scratch_unavailable": (
         "Free disk space, wait for the other verification to finish, or make sure the verification "
@@ -128,32 +128,32 @@ _REASON_ACTIONS = {
     "service_unresponsive": "Run `daecore restart`.",
     "storage_breach_detected": (
         "Preserve the affected state and restore a "
-        "trusted checkpoint with `daecore memory restore CHECKPOINT`."
+        "trusted checkpoint with `daecore memory restore`."
     ),
     "storage_integrity_failed": (
         "Preserve the affected state and restore a "
-        "trusted checkpoint with `daecore memory restore CHECKPOINT`."
+        "trusted checkpoint with `daecore memory restore`."
     ),
     "checkpoint_boundary_invalid": (
         "Preserve the Daecore home: the scan could not verify its signed "
         "boundary. Restore a trusted checkpoint with "
-        "`daecore memory restore CHECKPOINT`."
+        "`daecore memory restore`."
     ),
     "checkpoint_chain_invalid": (
         "Preserve the Daecore home for investigation, then restore a trusted "
-        "checkpoint with `daecore memory restore CHECKPOINT`."
+        "checkpoint with `daecore memory restore`."
     ),
     "checkpoint_inclusion_failed": (
         "Preserve the Daecore home for investigation, then restore a trusted "
-        "checkpoint with `daecore memory restore CHECKPOINT`."
+        "checkpoint with `daecore memory restore`."
     ),
     "checkpoint_root_invalid": (
         "Preserve the Daecore home for investigation, then restore a trusted "
-        "checkpoint with `daecore memory restore CHECKPOINT`."
+        "checkpoint with `daecore memory restore`."
     ),
     "checkpoint_signature_invalid": (
         "Preserve the Daecore home for investigation, then restore a trusted "
-        "checkpoint with `daecore memory restore CHECKPOINT`."
+        "checkpoint with `daecore memory restore`."
     ),
     "subject_identity_unverified": "Restore access to the reported state, then repeat the diagnosis.",
     "store_locked": "Restore access to this installation's recorded encryption key; do not create a replacement key.",

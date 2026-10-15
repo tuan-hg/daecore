@@ -171,7 +171,7 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
     'memory restore': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'Integrity findings disclose the exact emergency recovery command; it also works when Doctor cannot run.',
-        owner='doctor/guidance.py', evidence='daecore memory restore CHECKPOINT',
+        owner='doctor/guidance.py', evidence='daecore memory restore',
     ),
 }
 

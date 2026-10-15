@@ -686,6 +686,15 @@ class CanonicalCheckpointEngine:
             raise CheckpointError('managed checkpoint inventory is incomplete: ' + '; '.join(incomplete))
         return entries
 
+    def managed_census(self) -> tuple[tuple[CheckpointInventoryEntry, ...], tuple[str, ...]]:
+        """The managed checkpoints that could be read, newest first, and why any
+        others could not. Each entry authenticated on its own, so a damaged
+        checkpoint never hides the rest; restore still verifies the one picked."""
+        entries, outcomes = self._managed_inventory()
+        return entries, tuple(
+            item.reason if item.path == self.managed_root else f'{item.path.name}: {item.reason}'
+            for item in outcomes if item.status in {'failed', 'deferred'})
+
     def _managed_inventory(self) -> tuple[tuple[CheckpointInventoryEntry, ...], tuple[WorkResult, ...]]:
         """Keep retention evidence separate from excluded or unreadable artifacts."""
         entries: list[CheckpointInventoryEntry] = []

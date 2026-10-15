@@ -82,10 +82,18 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
                                             error=message, code=code,
                                             retryable=bool(fields.get('retryable'))).to_payload()
     elif route in {'memory backup', 'memory restore'}:
-        from daecore.cli.commands.memory.backup import BackupOutcome, RestoreOutcome
+        from daecore.cli.commands.memory.backup import (
+            BackupOutcome,
+            RestoreOutcome,
+            restore_listing,
+        )
 
-        outcome = BackupOutcome if route == 'memory backup' else RestoreOutcome
-        payload = outcome(False, Path(args.path), message).to_dict()
+        if route == 'memory restore' and not args.path:
+            # Without a name, restore answers with its checkpoint list.
+            payload = restore_listing(message)
+        else:
+            outcome = BackupOutcome if route == 'memory backup' else RestoreOutcome
+            payload = outcome(False, Path(args.path), message).to_dict()
     elif route in {'memory send', 'memory receive'}:
         from daecore.transfer.contracts import TransferOutcome
 

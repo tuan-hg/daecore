@@ -27,7 +27,10 @@ def _wire_memory(memory_sub):
         'restore',
         help='Recover from a verified backup; replaces current memory state',
     )
-    restore_p.add_argument('path', help='Backup directory to restore from')
+    restore_p.add_argument(
+        'path', nargs='?',
+        help='Backup folder, or the name of a checkpoint Daecore keeps; omit to choose one',
+    )
     restore_p.add_argument('--dry-run', action='store_true', help='Verify the backup and preview replacement without restoring')
     restore_p.add_argument(
         '--yes', action='store_true',

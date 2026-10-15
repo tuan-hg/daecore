@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: `daecore memory restore` lists checkpoints (2026-10-14).** With
+  no argument it lists the checkpoints Daecore keeps, newest first with when
+  and why each was made, and you pick one before the usual preview and
+  approval. A checkpoint that cannot be read is named but never offered.
+  Without a terminal it lists them and asks for a name; `--json` returns the
+  list. A checkpoint name works as well as a backup folder.
+
 - **Fixed: folder-permission problems name the folder and the fix
   (2026-10-14).** `status` and `doctor` now say exactly why Daecore will not
   write to its home folder: other accounts can change it, another account

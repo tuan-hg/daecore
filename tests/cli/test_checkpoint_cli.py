@@ -273,6 +273,130 @@ def test_restore_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):
     assert captured.err == ""
 
 
+def _kept_checkpoints(tmp_path):
+    """Two checkpoints Daecore kept by itself, newest first, as the engine lists them."""
+    from datetime import UTC, datetime
+
+    from daecore.backup.checkpoint.contracts import CheckpointInventoryEntry
+
+    root = tmp_path / "kept"
+    entries = []
+    for name, hour in (("cp-20261014T141200000000Z-abcdef123456-m", 14),
+                       ("cp-20261013T094000000000Z-123456abcdef-p", 9)):
+        (root / name).mkdir(parents=True)
+        entries.append(CheckpointInventoryEntry(
+            checkpoint_id=name, path=root / name, created_at=datetime(2026, 10, 14, hour, tzinfo=UTC),
+            manifest_digest="a" * 64, source_digest="b" * 64, expires_at=None,
+        ))
+    return root, entries
+
+
+def test_restore_without_a_name_lists_kept_checkpoints_and_asks_for_one(monkeypatch, tmp_path, capsys):
+    root, entries = _kept_checkpoints(tmp_path)
+    _engine_stub(monkeypatch, managed_root=root, managed_census=lambda: (entries, ()),
+                 restore_explicit=lambda *_a: pytest.fail("nothing was picked"))
+
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None, yes=False))
+
+    out = capsys.readouterr().out
+    assert rc == exit_codes.USAGE
+    newest, older = (entry.checkpoint_id for entry in entries)
+    assert out.index(newest) < out.index(older)
+    assert "scheduled" in out and "before a change" in out
+    assert "fix: daecore memory restore <name>" in out
+
+
+def test_restore_without_a_name_restores_the_picked_checkpoint(monkeypatch, tmp_path, capsys):
+    from daecore import term
+
+    root, entries = _kept_checkpoints(tmp_path)
+    restored: list[Path] = []
+    _engine_stub(monkeypatch, managed_root=root, managed_census=lambda: (entries, ()),
+                 restore_explicit=lambda _c, plan: restored.append(plan.path) or _restore_result(plan.path))
+    picked = entries[1].checkpoint_id
+    monkeypatch.setattr(term, "choose", lambda _prompt, options: picked)
+
+    assert backup_commands.cmd_restore(_restore_args(tmp_path, path=None)) == exit_codes.OK
+
+    assert restored == [root / picked]
+
+
+def test_restore_json_without_a_name_lists_kept_checkpoints(monkeypatch, tmp_path, capsys):
+    root, entries = _kept_checkpoints(tmp_path)
+    _engine_stub(monkeypatch, managed_root=root, managed_census=lambda: (entries, ()))
+
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None, json=True))
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == exit_codes.USAGE
+    assert payload["action"] == "list"
+    assert [item["name"] for item in payload["checkpoints"]] == [entry.checkpoint_id for entry in entries]
+    assert [item["reason"] for item in payload["checkpoints"]] == ["scheduled", "before a change"]
+
+
+def test_restore_lists_readable_checkpoints_beside_a_damaged_one(monkeypatch, tmp_path, capsys):
+    root, entries = _kept_checkpoints(tmp_path)
+    damaged = "cp-20261012T090000000000Z-123456abcdef-m: checkpoint manifest is invalid"
+    _engine_stub(monkeypatch, managed_root=root, managed_census=lambda: (entries[:1], (damaged,)),
+                 restore_explicit=lambda *_a: pytest.fail("nothing was picked"))
+
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None, yes=False))
+
+    captured = capsys.readouterr()
+    assert rc == exit_codes.USAGE
+    assert entries[0].checkpoint_id in captured.out and entries[1].checkpoint_id not in captured.out
+    assert "Some checkpoints could not be read" in captured.err and damaged in captured.err
+
+
+@pytest.mark.parametrize("readable", [1, 0])
+def test_restore_json_names_unreadable_checkpoints(monkeypatch, tmp_path, capsys, readable):
+    root, entries = _kept_checkpoints(tmp_path)
+    _engine_stub(monkeypatch, managed_root=root,
+                 managed_census=lambda: (tuple(entries[:readable]), ("cp-x-m: manifest is invalid",)))
+
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None, json=True))
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == (exit_codes.USAGE if readable else exit_codes.FAILED)
+    assert (payload["action"], payload["unreadable"]) == ("list", ["cp-x-m: manifest is invalid"])
+    assert [item["name"] for item in payload["checkpoints"]] == [e.checkpoint_id for e in entries[:readable]]
+    # A list never carries a restore's checkpoint field, so that field stays a string.
+    assert "checkpoint" not in payload
+
+
+def test_restore_json_without_a_name_refuses_as_its_list(monkeypatch, tmp_path, capsys):
+    _engine_stub(monkeypatch, managed_root=tmp_path, managed_census=lambda: pytest.fail("listed"))
+
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None, json=True, dry_run=True))
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == exit_codes.USAGE
+    assert (payload["action"], payload["detail"]) == ("list", "--dry-run cannot approve a restore; omit --yes")
+    assert "checkpoint" not in payload
+
+
+def test_a_bare_checkpoint_name_restores_the_kept_checkpoint(monkeypatch, tmp_path, capsys):
+    root, entries = _kept_checkpoints(tmp_path)
+    restored: list[Path] = []
+    _engine_stub(monkeypatch, managed_root=root,
+                 restore_explicit=lambda _c, plan: restored.append(plan.path) or _restore_result(plan.path))
+    monkeypatch.chdir(tmp_path)
+
+    name = entries[0].checkpoint_id
+    assert backup_commands.cmd_restore(_restore_args(tmp_path, path=name)) == exit_codes.OK
+
+    assert restored == [root / name]
+
+
+def test_restore_without_checkpoints_names_a_backup_folder(monkeypatch, tmp_path, capsys):
+    _engine_stub(monkeypatch, managed_root=tmp_path / "kept", managed_census=lambda: ((), ()))
+
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None))
+
+    assert rc == exit_codes.USAGE
+    assert "fix: daecore memory restore <backup folder>" in capsys.readouterr().err
+
+
 def test_restore_names_where_a_replaced_damaged_store_was_kept(monkeypatch, tmp_path, capsys):
     kept = tmp_path / "home" / "recovery" / "damaged-0"
     _engine_stub(
