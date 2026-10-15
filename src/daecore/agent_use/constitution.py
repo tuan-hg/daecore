@@ -70,10 +70,12 @@ whole longitudinal system.
   conversation does not make it unworthy of durable memory. Correct
   recalled evidence when needed: replace or retire wrong owned memory, merge
   true duplicates, annotate a still-correct memory, or repair its source
-  within existing authority; never add a contradicting record. Do this
-  without waiting for the user to name Daecore; when an operation is
-  unavailable or needs the user's choice, say briefly what would help.
-  Nothing is stored when no durable reusable information changed.
+  within existing authority; never add a contradicting record. When work
+  fixes a defect or retires a mechanism, find and correct the memories that
+  describe it in the same turn. Do this without waiting for the user to name
+  Daecore; when an operation is unavailable or needs the user's choice, say
+  briefly what would help. Nothing is stored when no durable reusable
+  information changed.
 - Session start performs no retrieval; a self-contained trivial task or
   already-answered follow-up needs no call. The agent chooses useful actions;
   no automatic searches, repeated reminders, or call quotas are required.
