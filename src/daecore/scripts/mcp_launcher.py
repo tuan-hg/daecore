@@ -176,15 +176,9 @@ def _exit_if_lifecycle_disabled() -> None:
     state = _lifecycle_state()
     if state == 'enabled':
         return
-    stderr_note(
-        'daecore: disabled by lifecycle sentinel — '
-        'run `daecore enable` to restore. (See `daecore status`.)'
-        if state == 'disabled'
-        else 'daecore: the disable sentinel could not be read — failing '
-        'closed; run `daecore status` and check permissions under the '
-        'Daecore home directory.',
-        bounded=True,
-    )
+    from daecore.relay_support.protocol import STAYS_OFF_NOTICE, TURNED_OFF_NOTICE
+
+    stderr_note(f"daecore: {TURNED_OFF_NOTICE if state == 'disabled' else STAYS_OFF_NOTICE}.", bounded=True)
     raise SystemExit(0)
 
 
@@ -245,7 +239,7 @@ def _route_and_run() -> None:
     try:
         url, host, port, explicit_url = control.resolve_endpoint()
     except (TypeError, ValueError) as exc:
-        stderr_note(f'daecore launcher: invalid daemon endpoint ({exc}).', bounded=True)
+        stderr_note(f'daecore launcher: the Daecore address setting is invalid ({exc}).', bounded=True)
         sys.exit(2)
 
     if identity.tcp_alive(host, port):
@@ -254,8 +248,8 @@ def _route_and_run() -> None:
             return
         if mode == "force":
             _print_launcher_failure(
-                f"daecore launcher: daemon at {host}:{port} is alive but does not "
-                f"match the current launcher environment; refusing to proxy.",
+                f"daecore launcher: the Daecore at {host}:{port} does not match this "
+                "launcher's installation; refusing to connect.",
                 host,
                 port,
             )
@@ -263,7 +257,7 @@ def _route_and_run() -> None:
 
     if mode == "force":
         _print_launcher_failure(
-            f"daecore launcher: DAECORE_DAEMON_MODE=force but no daemon at {host}:{port}.",
+            f"daecore launcher: DAECORE_DAEMON_MODE=force, but Daecore is not running at {host}:{port}.",
             host,
             port,
         )
@@ -271,8 +265,8 @@ def _route_and_run() -> None:
 
     if explicit_url:
         _print_launcher_failure(
-            f"daecore launcher: explicit daemon endpoint {host}:{port} is "
-            "unavailable; start that endpoint and retry.",
+            f"daecore launcher: nothing answers at the configured Daecore address "
+            f"{host}:{port}; start Daecore there and retry.",
             host,
             port,
         )
@@ -280,7 +274,7 @@ def _route_and_run() -> None:
 
     if not control.spawn_and_wait(host, port, explicit_url, recover_untrusted=True):
         _print_launcher_failure(
-            f"daecore launcher: daemon failed to become ready at {host}:{port}.",
+            f"daecore launcher: Daecore did not become ready at {host}:{port}.",
             host,
             port,
         )

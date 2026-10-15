@@ -46,7 +46,7 @@ HOST_ENV = {'DAECORE_DAEMON_PORT': '61234', 'DAECORE_SPAWN_TIMEOUT': '60'}
 REMEDY = 'daecore relay: no daemon at 127.0.0.1:61234 and could not start one; run `daecore restart` and retry.'
 # A relay that answers the host before its server has started names the remedy too.
 ANSWERED_WITHOUT_TOOLS = (
-    'daecore relay: no daemon answers at 127.0.0.1:61234 yet; Daecore tools appear once it starts '
+    'daecore relay: Daecore is not answering at 127.0.0.1:61234 yet; its tools appear once it starts '
     '(run `daecore restart` if they do not).'
 )
 UPDATING = 'daecore relay: a daecore update is in progress; retry after it completes.'

@@ -25,7 +25,7 @@ from daecore.lifecycle_gate import (
     MaintenanceDecision,
     read_lifecycle_decision,
 )
-from daecore.relay_support.protocol import maintenance_refusal
+from daecore.relay_support.protocol import STAYS_OFF_NOTICE, TURNED_OFF_NOTICE, maintenance_refusal
 
 
 @dataclass(frozen=True)
@@ -394,16 +394,13 @@ def user_disabled_spawn_refusal() -> MaintenanceDecision | None:
             active=True,
             operation='disable',
             retryable=False,
-            reason='Daecore is disabled user-wide; run `daecore enable` to restore it',
+            reason=TURNED_OFF_NOTICE,
         )
     return MaintenanceDecision(
         active=True,
         operation='disable',
         retryable=True,
-        reason=(
-            'the user-scope disable sentinel could not be read — failing '
-            'closed; run `daecore status` and check Daecore home permissions'
-        ),
+        reason=STAYS_OFF_NOTICE,
     )
 
 

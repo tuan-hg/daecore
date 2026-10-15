@@ -308,6 +308,13 @@ LIFECYCLE_MAINTENANCE_KIND = "daecore.lifecycle.maintenance"
 LIFECYCLE_DISABLED_KIND = "daecore.lifecycle.disabled"
 UNINSTALL_RECOVERY_KIND = "daecore.lifecycle.uninstall-recovery"
 
+# The words people and agents read about Daecore's on/off state, the same
+# wherever the relay, launcher, server, spawn guard or CLI says it; tests
+# compare these names, so a wording change is one edit here.
+TURNED_OFF_NOTICE = "Daecore is turned off; run `daecore enable` to turn it back on"
+ON_OFF_UNREADABLE = "Daecore cannot read its on/off setting"
+STAYS_OFF_NOTICE = f"{ON_OFF_UNREADABLE}, so it stays off; run `daecore status`"
+
 # Files under the Daecore home the relay reads and the daemon or updater writes.
 PIDFILE_NAME = "daemon.pid"
 UPDATE_LOCK_NAME = "update.lock"

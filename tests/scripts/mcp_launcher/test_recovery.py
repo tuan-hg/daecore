@@ -147,7 +147,7 @@ def test_route_never_spawns_for_an_unavailable_explicit_endpoint(monkeypatch, tm
         launcher.main()
 
     assert exc.value.code == 2
-    assert "explicit daemon endpoint" in capsys.readouterr().err
+    assert "configured Daecore address" in capsys.readouterr().err
 
 
 def test_auto_mode_waits_for_peer_spawn_when_spawn_lock_unavailable(monkeypatch, tmp_path):

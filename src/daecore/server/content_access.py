@@ -369,7 +369,7 @@ def _readiness_failed_error(
     return MCPError(
         code=MCP_TOOL_WARMING_ERROR_CODE,
         message=(
-            f'{tool_name}: daemon readiness failed ({failure}); '
+            f'{tool_name}: Daecore is not ready ({failure}); '
             f'run `{repair_command}`'
             + (f' ({detail})' if detail else '')
         ),

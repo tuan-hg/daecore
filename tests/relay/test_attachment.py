@@ -375,7 +375,7 @@ def test_attachment_auto_spawn_stops_after_one_bounded_recovery_episode(
 
     assert len(attempts) == 3
     assert all(timeout <= attachment._spawn_budget_sec for timeout in attempts)
-    assert capsys.readouterr().err.count("automatic daemon restart stopped") == 1
+    assert capsys.readouterr().err.count("Daecore stopped restarting itself") == 1
 
 
 def test_a_peers_start_is_never_charged_as_the_workers_own_attempt(monkeypatch, capsys):
@@ -405,7 +405,7 @@ def test_a_peers_start_is_never_charged_as_the_workers_own_attempt(monkeypatch, 
     in_flight[0], peer_holds_election[0] = False, True
     attachment._ensure_daemon()
     assert attempts == []
-    assert "automatic daemon restart stopped" not in capsys.readouterr().err
+    assert "Daecore stopped restarting itself" not in capsys.readouterr().err
 
     peer_holds_election[0] = False
     attachment._ensure_daemon()

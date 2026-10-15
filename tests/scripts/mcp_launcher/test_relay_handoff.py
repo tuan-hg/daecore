@@ -174,7 +174,7 @@ def test_proxy_hard_reports_a_failed_readiness_boundary_and_still_serves(
     reporter.join(timeout=5)
 
     stderr = capsys.readouterr().err
-    notice = [line for line in stderr.splitlines() if "readiness failed" in line]
+    notice = [line for line in stderr.splitlines() if "Daecore is not ready" in line]
     assert len(notice) == 1
     assert "daecore models prepare" in notice[0]
     assert "embedder unavailable" in notice[0]
@@ -191,7 +191,7 @@ def test_proxy_hard_stays_quiet_when_readiness_is_unavailable(monkeypatch, tmp_p
     )
     reporter.join(timeout=5)
 
-    assert "readiness failed" not in capsys.readouterr().err
+    assert "is not ready" not in capsys.readouterr().err
     assert not reporter.is_alive()
 
 

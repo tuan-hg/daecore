@@ -314,7 +314,7 @@ def start_readiness_reporter(
         if isinstance(readiness, dict) and readiness.get("phase") == "failed":
             repair = readiness.get("repair") or "daecore doctor"
             detail = readiness.get("detail") or readiness.get("failure_class") or ""
-            diagnostics.stderr_note(f"{label}: daemon readiness failed ({detail}); run `{repair}`.", bounded=True)
+            diagnostics.stderr_note(f"{label}: Daecore is not ready ({detail}); run `{repair}`.", bounded=True)
 
     thread = threading.Thread(
         target=_report,
@@ -468,9 +468,8 @@ class _ConversationAttachment:
             return
         self._spawn_give_up_reported = True
         diagnostics.stderr_note(
-            "daecore relay: automatic daemon restart stopped after its "
-            "bounded recovery attempts; run `daecore restart`, then "
-            "restart the MCP connection.",
+            "daecore relay: Daecore stopped restarting itself after repeated "
+            "failures; run `daecore restart`, then reconnect this MCP server.",
             bounded=True,
         )
 
@@ -1144,15 +1143,9 @@ def _retry_me_error(request_id, message: str | None = None) -> dict:
     global _RETRY_ME_COUNT
     _RETRY_ME_COUNT += 1
     if startup.native_lifecycle_state() == "disabled":
-        message = (
-            "Daecore is disabled; tool calls are fenced until the operator "
-            "runs `daecore enable`."
-        )
+        message = f"{protocol.TURNED_OFF_NOTICE}."
     elif message is None:
-        message = (
-            "daecore daemon was slow or unreachable; the call is "
-            "unconfirmed -- retry it"
-        )
+        message = "Daecore did not answer in time, so this call may not have run; retry it."
     return {
         "jsonrpc": "2.0",
         "id": request_id,
@@ -1174,9 +1167,8 @@ def _unserviceable_error(request_id, reason: str) -> dict:
         "error": {
             "code": _UNSERVICEABLE_ERROR_CODE,
             "message": (
-                f"the process at the daemon address {reason}, so it is not a "
-                "Daecore daemon this relay can serve; stop it with the runtime "
-                "that started it, then run `daecore restart`"
+                f"The program on Daecore's port is not a Daecore this connection can use (it {reason}); "
+                "stop it, then run `daecore restart`."
             ),
         },
     }
@@ -2047,8 +2039,8 @@ def run_relay(
             # Request spans and demand-start recovery remain available, even
             # though quiet-session residency is degraded for this relay.
             diagnostics.stderr_note(
-                f"daecore relay: conversation attachment unavailable ({exc}); tools cannot appear later "
-                "in this session, so reconnect this MCP server once Daecore is running.",
+                f"daecore relay: this session could not attach to Daecore "
+                f"({diagnostics.exception_reason(exc)}); reconnect this MCP server once Daecore is running.",
                 bounded=True,
             )
             attachment = None
@@ -2229,21 +2221,15 @@ def main() -> None:
     try:
         url, host, port, explicit = identity._resolve_daemon_url()
     except (TypeError, ValueError) as exc:
-        diagnostics.stderr_note(f"daecore relay: invalid daemon endpoint ({exc}).", bounded=True)
+        diagnostics.stderr_note(f"daecore relay: the Daecore address setting is invalid ({exc}).", bounded=True)
         sys.exit(2)
     spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
     available = False
     lifecycle = startup.native_lifecycle_state()
     if lifecycle != "enabled":
-        diagnostics.stderr_note(
-            "daecore relay: Daecore is disabled; its tools appear after "
-            "`daecore enable`."
-            if lifecycle == "disabled"
-            else "daecore relay: the disable sentinel could not be read — "
-            "failing closed; run `daecore status`.",
-            bounded=True,
-        )
+        notice = protocol.TURNED_OFF_NOTICE if lifecycle == "disabled" else protocol.STAYS_OFF_NOTICE
+        diagnostics.stderr_note(f"daecore relay: {notice}.", bounded=True)
     elif startup._update_in_progress():
         diagnostics.stderr_note(
             "daecore relay: Daecore is updating; some tools may be unavailable.",
@@ -2252,15 +2238,15 @@ def main() -> None:
     elif not identity.tcp_alive(host, port):
         if explicit:
             diagnostics.stderr_note(
-                f"daecore relay: explicit daemon endpoint {host}:{port} is "
-                "unavailable; start that endpoint and retry.",
+                f"daecore relay: nothing answers at the configured Daecore address "
+                f"{host}:{port}; start Daecore there and retry.",
                 bounded=True,
             )
             sys.exit(2)
         available = _start_daemon_for_handshake(host, port, spawn_timeout)
         if not available:
             diagnostics.stderr_note(
-                f"daecore relay: no daemon answers at {host}:{port} yet; Daecore "
+                f"daecore relay: Daecore is not answering at {host}:{port} yet; its "
                 "tools appear once it starts (run `daecore restart` if they do not).",
                 bounded=True,
             )
@@ -2268,9 +2254,8 @@ def main() -> None:
         host, port, min(5.0, max(0.0, spawn_timeout)),
     ):
         diagnostics.stderr_note(
-            f"daecore relay: {host}:{port} is occupied but does not identify "
-            "as this installation's Daecore daemon; refusing to forward MCP "
-            "payloads.",
+            f"daecore relay: another program is using Daecore's port {host}:{port}; "
+            "stop it, then run `daecore restart`.",
             bounded=True,
         )
         sys.exit(2)

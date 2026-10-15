@@ -206,7 +206,7 @@ def test_attachment_thread_start_failure_does_not_kill_the_pump(
     )
 
     err = capsys.readouterr().err
-    assert "conversation attachment unavailable" in err and "reconnect this MCP server" in err
+    assert "could not attach to Daecore" in err and "reconnect this MCP server" in err
 
 
 def test_without_its_worker_a_relay_refuses_a_handshake_it_cannot_serve(relay, monkeypatch):
@@ -451,7 +451,9 @@ def test_native_maintenance_with_live_lifecycle_owner_is_refused(
         assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 1) == "refused"
     captured = capsys.readouterr()
     if stream_state == 'open':
-        assert json.loads(captured.err) == refusal
+        # One plain sentence for people, then the record itself on one line.
+        sentence, record = captured.err.strip().splitlines()
+        assert sentence.startswith('daecore relay: Daecore ') and json.loads(record) == refusal
     assert captured.out == ''
 
 

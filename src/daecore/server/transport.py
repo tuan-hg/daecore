@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 
 from daecore.relay_support.diagnostics import stderr_note
+from daecore.relay_support.protocol import STAYS_OFF_NOTICE, TURNED_OFF_NOTICE
 from daecore.server import boot as server_boot
 from daecore.server.application import mcp
 from daecore.server.lifecycle import serving_lifetime
@@ -47,22 +48,10 @@ def run_stdio() -> None:
         # sentinel: fail CLOSED. This server admits remember/supersede
         # traffic and entry-path forget sweeps, so it must not start against
         # a workspace whose fence cannot be ruled out.
-        stderr_note(
-            f'daecore: lifecycle check failed ({exc}) — failing closed; '
-            f'see `daecore status`',
-            bounded=True,
-        )
+        stderr_note(f'daecore: {STAYS_OFF_NOTICE} ({exc}).', bounded=True)
         return
     if state != 'enabled':
-        stderr_note(
-            'daecore: disabled by lifecycle sentinel — '
-            'run `daecore enable` to restore. (See `daecore status`.)'
-            if state == 'disabled'
-            else 'daecore: the disable sentinel could not be read — failing '
-            'closed; run `daecore status` and check permissions under the '
-            'Daecore home directory.',
-            bounded=True,
-        )
+        stderr_note(f"daecore: {TURNED_OFF_NOTICE if state == 'disabled' else STAYS_OFF_NOTICE}.", bounded=True)
         return
 
     import anyio

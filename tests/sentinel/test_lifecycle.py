@@ -29,6 +29,7 @@ if str(SRC) not in sys.path:
 
 from daecore import enablement as lifecycle  # noqa: E402
 from daecore import paths  # noqa: E402
+from daecore.relay_support.protocol import STAYS_OFF_NOTICE, TURNED_OFF_NOTICE  # noqa: E402
 
 
 class _SentinelTestBase(unittest.TestCase):
@@ -241,7 +242,7 @@ class ServingPathFailClosedTests(_SentinelTestBase):
         self.assertIsNotNone(decision)
         self.assertTrue(decision.active)
         self.assertTrue(decision.retryable, 'a transient I/O fault clears on retry')
-        self.assertIn('failing closed', decision.reason)
+        self.assertEqual(decision.reason, STAYS_OFF_NOTICE)
 
     def test_spawn_guard_still_refuses_terminally_on_a_real_sentinel(self) -> None:
         from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
@@ -267,7 +268,7 @@ class ServingPathFailClosedTests(_SentinelTestBase):
             with self.assertRaises(SystemExit) as ctx:
                 mcp_launcher.main()
         self.assertEqual(ctx.exception.code, 0)
-        self.assertIn('failing closed', err.getvalue())
+        self.assertIn(STAYS_OFF_NOTICE, err.getvalue())
 
     def test_relay_native_probe_mirrors_the_tri_state(self) -> None:
         from daecore.relay_support import startup
@@ -292,7 +293,7 @@ class ServingPathFailClosedTests(_SentinelTestBase):
             transport.run_stdio()
         boot.assert_not_called()
         serve.assert_not_called()
-        self.assertIn('failing closed', err.getvalue())
+        self.assertIn(STAYS_OFF_NOTICE, err.getvalue())
 
     def test_stdio_transport_never_boots_while_disabled(self) -> None:
         import contextlib
@@ -310,7 +311,7 @@ class ServingPathFailClosedTests(_SentinelTestBase):
             transport.run_stdio()
         boot.assert_not_called()
         serve.assert_not_called()
-        self.assertIn('disabled by lifecycle sentinel', err.getvalue())
+        self.assertIn(TURNED_OFF_NOTICE, err.getvalue())
 
 
 class ScopeValidationTests(_SentinelTestBase):

@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: plain notices when Daecore is off or not ready (2026-10-14).**
+  The MCP relay, its launcher, the server and the command line now use the
+  same plain sentences when Daecore is turned off, cannot read its on/off
+  setting or is not ready, each ending with the command that helps.
+
 - **Changed: clearer `status` (2026-10-14).** `status -v` lists tool calls
   busiest first, shows one model placement when a model's jobs agree, and
   leaves the daemon's own `serve` run out of recent work. Its footnotes say

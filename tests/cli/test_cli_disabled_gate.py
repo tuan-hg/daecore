@@ -19,6 +19,7 @@ from daecore.operations.registry import (
     CLI_ENTRYPOINT_OPERATION_TYPES,
     while_disabled_permission,
 )
+from daecore.relay_support.protocol import ON_OFF_UNREADABLE
 from tests._helpers.workspace_marker import write_workspace_marker
 
 # The gate's whole contract, spelled leaf by leaf. Anything absent refuses.
@@ -504,7 +505,7 @@ def test_gate_fails_closed_when_the_sentinel_probe_raises(
 
     captured = capsys.readouterr()
     assert code == exit_codes.DISABLED
-    assert 'could not be read' in captured.err
+    assert ON_OFF_UNREADABLE in captured.err and 'fix: daecore status' in captured.err
 
 
 def test_indeterminate_state_also_fails_closed(disabled_home, monkeypatch, capsys):
@@ -519,7 +520,7 @@ def test_indeterminate_state_also_fails_closed(disabled_home, monkeypatch, capsy
     )
 
     assert code == exit_codes.DISABLED
-    assert 'could not be read' in capsys.readouterr().err
+    assert ON_OFF_UNREADABLE in capsys.readouterr().err
 
 
 def test_exempt_operations_stay_reachable_on_an_unreadable_sentinel(

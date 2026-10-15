@@ -186,11 +186,9 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
         )
     else:
         code = 'sentinel-indeterminate'
-        message = (
-            f'Daecore\'s disable sentinel could not be read — `{display}` did '
-            f'not run (failing closed). Check filesystem access to the '
-            f'sentinel paths shown by `daecore status`.'
-        )
+        from daecore.relay_support.protocol import ON_OFF_UNREADABLE
+
+        message = f'{ON_OFF_UNREADABLE}, so `{display}` did not run'
     if _machine_output_requested(args):
         from daecore.cli.results import emit_command_failure
         fields = {'code': code}

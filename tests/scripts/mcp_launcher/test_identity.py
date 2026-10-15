@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from daecore.relay_support import identity
+from daecore.relay_support.protocol import TURNED_OFF_NOTICE
 from tests._helpers.workspace_marker import write_workspace_marker
 from tests.scripts.mcp_launcher._support import LAUNCHER, ROOT, load_launcher
 
@@ -34,7 +35,7 @@ def test_user_disabled_launcher_exits_before_proxy_or_spawn(monkeypatch, tmp_pat
         launcher.main()
 
     assert exc.value.code == 0
-    assert "disabled" in capsys.readouterr().err.lower()
+    assert TURNED_OFF_NOTICE in capsys.readouterr().err
 
 
 def test_project_disabled_launcher_exits_without_stopping_shared_daemon(
@@ -52,7 +53,7 @@ def test_project_disabled_launcher_exits_without_stopping_shared_daemon(
         launcher.main()
 
     assert exc.value.code == 0
-    assert "disabled" in capsys.readouterr().err.lower()
+    assert TURNED_OFF_NOTICE in capsys.readouterr().err
 
 
 def test_source_checkout_launcher_exports_src_root_to_child_env(monkeypatch, tmp_path):
@@ -121,7 +122,7 @@ def test_module_execution_cannot_discover_an_ancestor_source_checkout(tmp_path):
                             env={**os.environ, 'DAECORE_HOME': str(home)},
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
-    assert 'disabled' in result.stderr
+    assert TURNED_OFF_NOTICE in result.stderr
     assert Path(result.stdout.strip()) == workspace
 
 
