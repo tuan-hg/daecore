@@ -170,7 +170,9 @@ def recall(
 
     `items` come in rank order: a short `id` (`mem_` owned memory, `imp_`
     imported memory, `corp_` source passage), its words in `content`, and the
-    file and heading in `source_path` and `section_path`. `shortened` with
+    file and heading in `source_path` and `section_path`. A memory shows the
+    day it was saved in `recorded_at` and, when it replaced older memories,
+    the day its claim was first recorded in `first_recorded_at`. `shortened` with
     `original_chars` marks a passage cut to fit (inspect reads it whole);
     `below_relevance_threshold` marks a weak match. Only where they apply:
     `corrected` and optional `correction` (what a `mem_` replaced and why),

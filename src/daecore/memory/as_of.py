@@ -10,7 +10,7 @@ import hashlib
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime
 
-from daecore.memory.correction import correction_summary
+from daecore.memory.correction import correction_summary, first_recorded_at
 from daecore.memory.records.annotations import active_annotations, annotations_at, annotations_match
 from daecore.memory.records.coordinates import governance
 from daecore.memory.records.schema import MemoryRecord
@@ -90,6 +90,7 @@ def _record_labels(
         "classifier_version": record.classifier_version,
         "tau_version": record.tau_version,
         "correction": correction_summary(record),
+        "first_recorded_at": first_recorded_at(record).isoformat() if record.created_at else None,
         "current": record.is_current,
     }
 

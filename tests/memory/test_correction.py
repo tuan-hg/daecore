@@ -216,6 +216,111 @@ def test_revert_refuses_to_overwrite_a_later_revision(store) -> None:
         revert_correction(store, first["correction_id"], now=NOW + timedelta(seconds=3))
 
 
+def test_a_replacement_carries_the_earliest_date_its_claims_were_first_recorded(store) -> None:
+    from daecore.memory.canonical.reference_cleanup import scrub_record_metadata
+    from daecore.memory.correction import first_recorded_at
+
+    admin = _remember(store, "Port 3003 serves the admin API.", now=NOW - timedelta(days=90))
+    api = _remember(store, "Port 3001 serves the API.", now=NOW - timedelta(days=60))
+    moved = _hidden_winner(store, "Port 3002 serves the API.", api.id)
+    supersede_record(store, api.id, reason="The API moved.", winner=moved, winner_created=True,
+                     activate_winner=True, now=NOW)
+    current = store.get(moved.id)
+    assert first_recorded_at(current) == NOW - timedelta(days=60)
+
+    # A chain carries the date on; a merge keeps the earliest of its targets.
+    later = NOW + timedelta(days=1)
+    merged = _hidden_winner(store, "Ports 3002 and 3003 serve the APIs.", moved.id)
+    merge_records(store, [moved.id, admin.id], reason="One port table.", winner=merged,
+                  winner_created=True, activate_winner=True, now=later)
+    winner = store.get(merged.id)
+    assert first_recorded_at(winner) == NOW - timedelta(days=90)
+
+    # Forgetting the replaced memories keeps the date with the count.
+    scrubbed, changed = scrub_record_metadata(winner.metadata, {moved.id, admin.id})
+    assert changed
+    winner.metadata = scrubbed
+    assert correction_summary(winner)["forgotten"] == 2
+    assert first_recorded_at(winner) == NOW - timedelta(days=90)
+
+
+def test_a_correction_onto_an_existing_memory_carries_its_date_until_reverted(store) -> None:
+    from daecore.memory.correction import first_recorded_at
+
+    old = _remember(store, "Port 3001 serves the API.", now=NOW - timedelta(days=60))
+    saved = _remember(store, "Port 3002 serves the API.", now=NOW - timedelta(days=1))
+    other = _remember(store, "Port 3004 serves the API.", now=NOW - timedelta(days=30))
+    # An agent saved first, then corrected the older memory onto that saved one.
+    replaced = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW)
+    assert first_recorded_at(store.get(saved.id)) == NOW - timedelta(days=60)
+    revert_correction(store, replaced["correction_id"], now=NOW + timedelta(minutes=1))
+    assert store.get(saved.id).is_current
+    assert first_recorded_at(store.get(saved.id)) == NOW - timedelta(days=1)
+
+    merged = merge_records(store, [old.id, other.id], reason="One port.", winner=store.get(saved.id),
+                           now=NOW + timedelta(minutes=2))
+    assert first_recorded_at(store.get(saved.id)) == NOW - timedelta(days=60)
+    revert_correction(store, merged["correction_id"], now=NOW + timedelta(minutes=3))
+    assert store.get(saved.id).is_current
+    assert first_recorded_at(store.get(saved.id)) == NOW - timedelta(days=1)
+
+
+@pytest.mark.parametrize("merge", [False, True])
+def test_a_reverted_correction_takes_its_date_back_from_a_retired_memory(store, merge) -> None:
+    from daecore.memory.correction import first_recorded_at
+
+    old = _remember(store, "Port 3001 serves the API.", now=NOW - timedelta(days=60))
+    other = _remember(store, "Port 3004 serves the API.", now=NOW - timedelta(days=30))
+    saved = _remember(store, "Port 3002 serves the API.", now=NOW - timedelta(days=1))
+    if merge:
+        carried = merge_records(store, [old.id, other.id], reason="One port.", winner=saved, now=NOW)
+    else:
+        carried = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW)
+    retired = supersede_record(store, saved.id, reason="Wrong port.", now=NOW + timedelta(minutes=1))
+    revert_correction(store, carried["correction_id"], now=NOW + timedelta(minutes=2))
+    # Bringing the saved memory back must not bring back the reverted date.
+    revert_correction(store, retired["correction_id"], now=NOW + timedelta(minutes=3))
+    assert store.get(saved.id).is_current
+    assert first_recorded_at(store.get(saved.id)) == NOW - timedelta(days=1)
+
+
+def test_reverting_an_earlier_correction_corrects_the_date_a_later_one_carried_on(store) -> None:
+    from daecore.memory.correction import first_recorded_at
+
+    old = _remember(store, "Port 3001 serves the API.", now=NOW - timedelta(days=60))
+    saved = _remember(store, "Port 3002 serves the API.", now=NOW - timedelta(days=10))
+    first = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW)
+    newer = _hidden_winner(store, "Port 3003 serves the API.", saved.id)
+    supersede_record(store, saved.id, reason="It moved again.", winner=newer, winner_created=True,
+                     activate_winner=True, now=NOW + timedelta(minutes=1))
+    assert first_recorded_at(store.get(newer.id)) == NOW - timedelta(days=60)
+
+    revert_correction(store, first["correction_id"], now=NOW + timedelta(minutes=2))
+    assert store.get(old.id).is_current
+    assert first_recorded_at(store.get(newer.id)) == NOW - timedelta(days=10)
+
+
+@pytest.mark.parametrize(("admin_age", "forget"), [(30, False), (90, True)])
+def test_a_later_merge_recomputes_its_date_only_while_it_holds_every_target(store, admin_age, forget) -> None:
+    from daecore.memory.correction import first_recorded_at
+
+    old = _remember(store, "Port 3001 serves the API.", now=NOW - timedelta(days=60))
+    saved = _remember(store, "Port 3002 serves the API.", now=NOW - timedelta(days=10))
+    admin = _remember(store, "Port 3003 serves the admin API.", now=NOW - timedelta(days=admin_age))
+    first = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW)
+    merged = _hidden_winner(store, "Ports 3002 and 3003 serve the APIs.", saved.id)
+    merge_records(store, [saved.id, admin.id], reason="One port table.", winner=merged,
+                  winner_created=True, activate_winner=True, now=NOW + timedelta(minutes=1))
+    if forget:
+        with store._locked():
+            store.backend.commit_erasure({admin.id: admin.incarnation_id})
+
+    revert_correction(store, first["correction_id"], now=NOW + timedelta(minutes=2))
+    # Holding every target, the merge recomputes its date without the reverted one.
+    # A forgotten target's date cannot be read again, so the merge keeps its own.
+    assert first_recorded_at(store.get(merged.id)) == NOW - timedelta(days=admin_age)
+
+
 def test_merge_is_all_or_nothing_and_revert_restores_every_target(store) -> None:
     first = _remember(store, "First fragment.")
     second = _remember(store, "Second fragment.")

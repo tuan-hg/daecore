@@ -222,6 +222,44 @@ def test_owned_only_recall_does_not_invent_a_source_repair_need():
 
 
 @pytest.mark.parametrize('focus', FOCUS_VALUES)
+def test_a_memory_shows_its_dates_under_every_focus(focus):
+    replacement, fresh = atom(1), atom(2)
+    for item, name in ((replacement, 'replacement'), (fresh, 'fresh')):
+        item.update(chunk_id=None, memory_id=mem_ref(name), kind='owned_memory', channel='memory',
+                    source_path=None)
+    # A rewrite saved on 2026-10-08 whose forgotten original was first recorded in July.
+    replacement.update(created_at='2026-10-08T02:20:55Z', first_recorded_at='2026-07-16T10:00:00Z', correction={
+        'reason': 'Commit hashes replaced by dated descriptions.', 'forgotten': 1})
+    fresh.update(created_at='2026-10-15T17:00:00Z', first_recorded_at='2026-10-15T17:00:00Z')
+    packet = packaged(compose([replacement, fresh, atom(3)], focus))
+    rewritten, saved, source = packet['items']
+    assert (rewritten['recorded_at'], rewritten['first_recorded_at']) == ('2026-10-08', '2026-07-16')
+    assert saved['recorded_at'] == '2026-10-15' and 'first_recorded_at' not in saved
+    assert 'recorded_at' not in source
+
+
+def test_a_tight_budget_drops_the_earlier_date_before_the_saved_one(monkeypatch):
+    items = []
+    for i in range(20):
+        item = atom(i)
+        item.update(chunk_id=None, memory_id=mem_ref(str(i)), kind='owned_memory', channel='memory',
+                    created_at='2026-10-08T00:00:00Z', first_recorded_at='2026-07-16T00:00:00Z')
+        items.append(item)
+    bundle = compose(items)
+    # Shrink the allowance until it removes some, but not all, of the earlier dates.
+    for budget in range(RECALL_METADATA_BUDGET_BYTES, 0, -25):
+        monkeypatch.setattr('daecore.server.packets.RECALL_METADATA_BUDGET_BYTES', budget)
+        shown_items = packaged(copy.deepcopy(bundle))['items']
+        earlier = ['first_recorded_at' in item for item in shown_items]
+        if any(earlier) and not all(earlier):
+            break
+    else:
+        pytest.fail('no allowance removed only some of the earlier dates')
+    # No item keeps when its claim was first recorded but loses when it was saved.
+    assert all('recorded_at' in item for item in shown_items)
+
+
+@pytest.mark.parametrize('focus', FOCUS_VALUES)
 def test_metadata_budget_counts_the_serialized_package_for_every_focus(focus):
     items = [atom(i, *FOCUS_VALUES[1:]) for i in range(20)]
     for item in items:

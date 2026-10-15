@@ -52,6 +52,7 @@ from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
     ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
+    CORRECTION_FORGOTTEN_KEY,
     SAC_CORRECTION_PROVENANCE_KEY,
     MemoryEventType,
     forgotten_count,
@@ -81,6 +82,11 @@ SAC_REPLACEMENT_MARKER = '_sac_corrects'
 # because a merged winner has no single predecessor to point at, unlike a 1→1
 # replacement which points back at its one restored target.
 SAC_MERGE_MARKER = '_sac_merges'
+
+# On every correction winner, minted or pre-existing: correction id -> the
+# earliest first-recorded date of the claims that correction replaced. Keyed by
+# correction so a revert takes back exactly its own date.
+SAC_FIRST_RECORDED_KEY = '_sac_first_recorded'
 
 _REASON_MAX = 256
 
@@ -477,6 +483,10 @@ def supersede_record(
                     'correction_id': correction_id,
                     'at': format_time(now),
                 }
+            wmeta[SAC_FIRST_RECORDED_KEY] = {
+                **_first_recorded_dates(wmeta),
+                correction_id: format_time(first_recorded_at(target)),
+            }
             fresh_winner.metadata = wmeta
         citation_events = _cite_winner(
             fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
@@ -643,6 +653,10 @@ def merge_records(
                 'correction_id': correction_id,
                 'at': format_time(now),
             }
+        wmeta[SAC_FIRST_RECORDED_KEY] = {
+            **_first_recorded_dates(wmeta),
+            correction_id: format_time(min(first_recorded_at(target) for target in resolved)),
+        }
         fresh_winner.metadata = wmeta
 
         # All validated — hide each target and emit its SUPERSEDED event (carrying
@@ -718,8 +732,11 @@ def revert_correction(
 
     Restores the TARGET exactly to its pre-supersession state. A winner that
     survives the revert (``new_content`` collapsed onto an existing record)
-    keeps everything except the citations this correction alone introduced;
-    a citation history that no longer replays refuses the whole revert. It
+    keeps everything except the citations this correction alone introduced; a
+    citation history that no longer replays refuses the whole revert. The
+    first-recorded date the correction carried leaves its winner in every
+    state, since a retired winner returns when its own retirement is reverted,
+    and corrections that later replaced the winner carry the changed date on. It
     does not unwind other winner-side residue (the back-link added to a
     replacement's ``linked_memory_ids``, or reinforcement side effects) —
     acceptable because ``linked_memory_ids`` is not a recall filter and a
@@ -821,6 +838,8 @@ def revert_correction(
             )
             if citations_removed:
                 changed.append(winner)
+        if winner is not None and _take_back_first_recorded(winner, correction_id):
+            changed.extend([winner, *_carry_dates_forward(store, get_record, winner)])
         event_out = MemoryEvent(
             record_id=target.id,
             event_type=MemoryEventType.CORRECTION_REVERTED,
@@ -952,7 +971,7 @@ def _revert_merge(
         # on SAC_MERGE_MARKER + this correction's id in the winner's provenance, so a
         # bystander new_content collapsed onto (unmarked) is left untouched, exactly
         # as the single path guards its cycle-back with SAC_REPLACEMENT_MARKER.
-        winner_retired = False
+        winner_retired = dated = False
         citations_removed: list[str] = []
         if winner_id:
             winner = get_record(winner_id)
@@ -978,10 +997,13 @@ def _revert_merge(
                     runtime=runtime, session=session, model=model, now=now,
                 )
                 events_out.extend(citation_events)
+            dated = winner is not None and _take_back_first_recorded(winner, correction_id)
 
         changed = list(resolved)
-        if winner_retired or citations_removed:
+        if winner_retired or citations_removed or dated:
             changed.append(winner)
+        if dated:
+            changed.extend(_carry_dates_forward(store, get_record, winner))
         result = {
             'correction_id': correction_id,
             # `target_id` (scalar) kept for result-shape parity with single revert;
@@ -1015,6 +1037,82 @@ def _set_active_annotations(record: MemoryRecord, entries: list[dict[str, Any]])
     else:
         meta.pop(ANNOTATIONS_KEY, None)
     record.metadata = meta
+
+
+def _first_recorded_dates(metadata) -> dict[str, Any]:
+    """The first-recorded dates corrections carried onto a winner, by correction id."""
+    dates = (metadata or {}).get(SAC_FIRST_RECORDED_KEY)
+    return dict(dates) if isinstance(dates, dict) else {}
+
+
+def _take_back_first_recorded(winner: MemoryRecord, correction_id: str) -> bool:
+    """Remove the date a reverted correction carried onto ``winner``; True when one was there."""
+    dates = _first_recorded_dates(winner.metadata)
+    if dates.pop(correction_id, None) is None:
+        return False
+    meta = dict(winner.metadata or {})
+    if dates:
+        meta[SAC_FIRST_RECORDED_KEY] = dates
+    else:
+        meta.pop(SAC_FIRST_RECORDED_KEY, None)
+    winner.metadata = meta
+    return True
+
+
+def _carry_dates_forward(store: Any, get_record, record: MemoryRecord) -> list[MemoryRecord]:
+    """After ``record``'s first-recorded date changed, recompute the date each
+    later correction that replaced it carried on, along its successors. A
+    correction that cannot account for every memory it replaced keeps its date."""
+    changed: list[MemoryRecord] = []
+    seen = {record.id}
+    while record.superseded_by and record.superseded_by not in seen:
+        successor = get_record(record.superseded_by)
+        retirements = [event for event in store.subject_events_for_record(record.id)
+                       if event.event_type == MemoryEventType.SUPERSEDED
+                       and (event.metadata or {}).get('winner_id') == record.superseded_by]
+        if successor is None or not retirements:
+            break
+        retirement = retirements[-1].metadata
+        correction_id = retirement.get('correction_id')
+        dates = _first_recorded_dates(successor.metadata)
+        targets = [get_record(event.metadata.get('target_id'))
+                   for event in store.backend.correction_events(correction_id)
+                   if event.event_type == MemoryEventType.SUPERSEDED]
+        if correction_id not in dates or not targets or any(target is None for target in targets):
+            break
+        if retirement.get('merge') and not _names_every_target(successor, correction_id, targets):
+            break
+        carried = format_time(min(first_recorded_at(target) for target in targets))
+        if dates[correction_id] == carried:
+            break
+        successor.metadata = {**(successor.metadata or {}), SAC_FIRST_RECORDED_KEY: {**dates, correction_id: carried}}
+        changed.append(successor)
+        seen.add(successor.id)
+        record = successor
+    return changed
+
+
+def _names_every_target(winner: MemoryRecord, correction_id: str, targets: list[MemoryRecord]) -> bool:
+    """Whether ``targets`` are every memory a merge replaced. Erasure deletes a
+    forgotten target's events; only the winner a merge minted names its targets,
+    and erasure turns a forgotten one there into a count."""
+    provenance = (winner.metadata or {}).get(SAC_CORRECTION_PROVENANCE_KEY)
+    return (isinstance(provenance, dict) and provenance.get('correction_id') == correction_id
+            and CORRECTION_FORGOTTEN_KEY not in provenance
+            and sorted(provenance.get('target_ids') or ()) == sorted(target.id for target in targets))
+
+
+def first_recorded_at(record: MemoryRecord) -> datetime:
+    """When ``record``'s claim was first recorded: the earliest creation among the
+    memories corrections replaced with it, else its own. The date outlives those
+    memories being forgotten, and a revert takes back what its correction carried."""
+    earliest = record.created_at
+    for carried in _first_recorded_dates(record.metadata).values():
+        try:
+            earliest = min(earliest, parse_time(carried))
+        except (TypeError, ValueError):
+            continue
+    return earliest
 
 
 def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:

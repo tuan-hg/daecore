@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
-from daecore.memory.correction import correction_summary
+from daecore.memory.correction import correction_summary, first_recorded_at
 from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.records.annotations import annotation_previews
 from daecore.memory.records.coordinates import Origin, governance
@@ -119,6 +119,10 @@ def _memory_item(
         'incarnation_id': record.incarnation_id,
         'created_at': (
             record.created_at.isoformat() if record.created_at else None
+        ),
+        # The earliest date corrections carried from the memories it replaced.
+        'first_recorded_at': (
+            first_recorded_at(record).isoformat() if record.created_at else None
         ),
         'text': record.content,
         'header_length': mirrored_header_length(record),
