@@ -32,9 +32,9 @@ def _plan_payload(plan) -> dict:
 def _render_plan(plan, payload) -> None:
     from daecore.workspace.reattach import ReattachPlan
 
-    rows = [('workspace', payload['workspace']), ('root', payload['root'])]
+    rows = [('workspace', payload['workspace']), ('root', str(Path(payload['root'])))]
     if isinstance(plan, ReattachPlan):
-        rows.extend([('old root', plan.old_root), ('identity', 'preserved'),
+        rows.extend([('old root', str(Path(plan.old_root))), ('identity', 'preserved'),
                      ('source references', 'preserved; indexed files rebuilt at the new root')])
         rows.extend(('changes', note) for note in plan.unpreserved)
     else:
@@ -151,7 +151,7 @@ def _run(args, flow) -> tuple[int, str, dict]:
         payload = _plan_payload(plan)
         if isinstance(plan, intake.UnchangedIntake):
             return exit_codes.OK if plan.complete else exit_codes.PARTIAL, plan.detail, payload
-        flow.stage('resolved', 'Resolved workspace intake', detail=payload['root'])
+        flow.stage('resolved', 'Resolved workspace intake', detail=str(Path(payload['root'])))
         if not as_json:
             _render_plan(plan, payload)
         if preview:

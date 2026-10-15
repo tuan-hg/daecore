@@ -34,7 +34,7 @@ def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width
     flattened = ' '.join(text.split())
     assert 'disabled for this profile' in flattened
     assert 'not yet measured' in flattened and 'not yet recorded' in flattened
-    assert '60 min' in flattened and '256 MiB RSS' in flattened
+    assert 'daemon uptime 1 h ' in flattened and '256 MiB RSS' in flattened
     assert '\x1b' not in text
 
 
@@ -54,7 +54,60 @@ def test_usage_window_and_lifetime_are_distinct_and_unattributed_calls_stay_unkn
     assert '100 calls' not in ordinary
     render_status(snapshot, verbose=True)
     detailed = capsys.readouterr().out
-    assert '100 calls' in detailed and '2.0 ms average' in detailed and 'unknown' in detailed
+    assert '100 calls' in detailed and '2 ms avg.' in detailed and 'unknown' in detailed
+
+
+def test_verbose_lists_the_busiest_first_and_the_newest_work_first(capsys):
+    snapshot = status_snapshot()
+    rows = [{'name': name, 'calls': calls, 'duration_ms': 2500.0 * calls} for name, calls in
+            (('annotate_memory', 3), ('browse', 1), ('inspect', 3), ('recall', 7))]
+    snapshot = replace(snapshot, tool_usage={
+        'state': 'available', 'started_at': 1700000000, 'coverage': 'Recorded MCP calls only.',
+        'recent': {'calls': 0, 'tools': 0, 'complete_window': True},
+        'all_time': {'calls': 14, 'duration_ms': 35000.0, 'by_tool': rows, 'by_outcome': rows, 'by_agent': rows},
+    }, operations={'gaps': False, 'active': None, 'last': {}, 'recent': [
+        {'operation': 'daecore.cli.store.prune', 'outcome': 'succeeded', 'recorded_at': None},
+        {'operation': 'daecore.cli.update', 'outcome': 'succeeded', 'recorded_at': None},
+        {'operation': 'daecore.cli.serve', 'outcome': 'running', 'recorded_at': None}]})
+    render_status(snapshot, verbose=True)
+    lines = [' '.join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    tools = [line for line in lines if line.endswith('2.5s avg.')]
+    # The read keeps name order; the screen ranks by calls, equal counts by name.
+    assert [line.split()[0] for line in tools] == ['recall', 'annotate_memory', 'inspect', 'browse']
+    outcomes = lines[lines.index('Outcomes') + 1:lines.index('Outcomes') + 5]
+    assert [line.split()[0] for line in outcomes] == ['recall', 'annotate_memory', 'inspect', 'browse']
+    # The background service is not work a reader looks back on; Serving shows it.
+    work = lines[lines.index('Recent work') + 1:]
+    assert work[:2] == ['update — succeeded', 'store prune — succeeded'] and 'serve' not in ' '.join(work)
+
+
+@pytest.mark.parametrize(('providers', 'expected'), [
+    (('CUDAExecutionProvider', 'CUDAExecutionProvider'), 'on CUDAExecutionProvider'),
+    (('CPUExecutionProvider', 'CUDAExecutionProvider'), 'bulk on CPUExecutionProvider; writes on CUDAExecutionProvider'),
+    ((None, None), 'placement unavailable'),
+])
+def test_verbose_names_one_provider_when_a_models_jobs_agree(providers, expected, capsys):
+    snapshot = status_snapshot()
+    jobs = dict(zip(('bulk_classification', 'write_classification'), providers, strict=True))
+    snapshot = replace(snapshot, models=replace(snapshot.models, roles=(
+        {'role': 'classifier', 'model_id': 'GLiClass', 'state': 'ready'},)),
+        daemon=replace(snapshot.daemon, execution_profile={
+            'mode': 'cuda', 'roles': {job: {'provider': provider} for job, provider in jobs.items() if provider}}))
+    render_status(snapshot, verbose=True)
+    row = next(line for line in capsys.readouterr().out.splitlines() if 'GLiClass' in line)
+    assert row.endswith(f'ready · {expected}')
+
+
+@pytest.mark.parametrize(('roots', 'expected'), [
+    (['/home/a/.daecore/models', '/home/a/.daecore'], 'Measured in /home/a/.daecore'),
+    (['/data/models', '/home/a/.daecore'], 'Measured in /home/a/.daecore and /data/models'),
+])
+def test_verbose_disk_note_names_only_folders_counted_on_their_own(roots, expected, capsys):
+    snapshot = replace(status_snapshot(), daecore_home='/home/a/.daecore', resources={'disk': {
+        'state': 'available', 'observed_at': '2026-10-14T00:00:00+00:00', 'unique_file_bytes': 2048,
+        'categories': {'Models': 1024, 'Memory': 1024}, 'roots': roots, 'issues': []}})
+    render_status(snapshot, verbose=True)
+    assert f'{expected} — shared files counted once' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(('scope', 'runtime', 'daemon', 'expected'), [

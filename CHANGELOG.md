@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: clearer `status` (2026-10-14).** `status -v` lists tool calls
+  busiest first, shows one model placement when a model's jobs agree, and
+  leaves the daemon's own `serve` run out of recent work. Its footnotes say
+  which folders disk use measures and that tool times exclude network
+  delivery. Status and the add, remove, enable and disable screens spell
+  folders the way your system does.
+
 - **Fixed: database and model errors are named (2026-10-14).** A database
   or model runtime failure that read "unexpected error" now says "database
   error" or "model runtime error".

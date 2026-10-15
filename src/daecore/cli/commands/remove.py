@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 from contextlib import ExitStack
+from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
@@ -123,7 +124,7 @@ def cmd_remove(args) -> int:
 def _render_plan(plan, label: str) -> None:
     chunks, files = plan.inventory.chunk_count, len(plan.inventory.documents)
     term.panel('Remove workspace', [
-        ('workspace', label), ('root', plan.entry.root_path),
+        ('workspace', label), ('root', str(Path(plan.entry.root_path))),
         ('remove from Daecore', f'{term.count(files, "file")} {term.glyph("·", sys.stderr)} {term.count(chunks, "chunk")}'),
         ('saved memories', 'kept with their provenance'),
         ('original files', 'untouched on disk'),

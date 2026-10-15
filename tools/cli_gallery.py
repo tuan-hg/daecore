@@ -106,7 +106,8 @@ def doctor():
 def preview():
     from daecore.cli.commands.remove import _render_plan
 
-    _render_plan(SimpleNamespace(entry=SimpleNamespace(root_path='C:/work/Atlas', availability='active'),
+    # A string path keeps one spelling on every platform.
+    _render_plan(SimpleNamespace(entry=SimpleNamespace(root_path=r'C:\work\Atlas', availability='active'),
                                 inventory=SimpleNamespace(chunk_count=986, documents=range(124))), 'Atlas')
     term.summary('Preview only; nothing changed')
 

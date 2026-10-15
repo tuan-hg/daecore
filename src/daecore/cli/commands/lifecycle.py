@@ -332,7 +332,7 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
     term.step(
         'ok',
         f'workspace {state_word}' + (' (already)' if already else ''),
-        detail=f'{label} ({entry.root_path})',
+        detail=f'{label} ({Path(entry.root_path)})',
         stream=sys.stdout,
     )
     if warning:
