@@ -654,8 +654,9 @@ def _update_receipt(
     rows.append(('Daecore', daemon_state.replace('·', term.glyph('·', sys.stdout))))
     if flow is not None:
         flow.complete_stage()
-    term.panel('' if flow is not None else 'Update Daecore', rows, stream=sys.stdout)
-    if flow is None:
+        term.brand_panel(rows, stream=sys.stdout)
+    else:
+        term.panel('Update Daecore', rows, stream=sys.stdout)
         term.summary(
             'Updated',
             elapsed=elapsed, stream=sys.stdout,
@@ -1215,9 +1216,9 @@ def _cmd_update(
                 flow.finish('failed', detail=detail)
             return exit_codes.FAILED
         if flow is not None:
-            term.panel('', [('Version', _human_version(pre_installed_version) or 'unavailable', ('cyan', 'bold'))], stream=sys.stdout)
+            term.brand_panel([('Version', _human_version(pre_installed_version) or 'unavailable', ('cyan', 'bold'))],
+                             stream=sys.stdout)
             flow.finish('complete', title='Stored data updated' if reconcile_pending else 'Configuration refreshed')
-            term.brand_banner(version='', stream=sys.stdout)
         else:
             term.summary(f'Already up to date {term.glyph("·", sys.stdout)} {_human_version(pre_installed_version) or "version unavailable"}', ok=True, stream=sys.stdout)
         return exit_codes.OK
@@ -1578,8 +1579,6 @@ def _cmd_update(
             title='Updated' if final_rc == exit_codes.OK else 'Update applied; completion needs attention',
             detail=None if final_rc == exit_codes.OK else failure_detail,
         )
-    if final_rc == exit_codes.OK:
-        term.brand_banner(version='', stream=sys.stdout)
     return final_rc
 
 

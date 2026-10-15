@@ -209,7 +209,7 @@ def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
     """A blank line then a bold ``title`` with ``subtitle`` right-aligned dim.
 
     Flat-minimal register: hierarchy comes from weight and dimming alone — no
-    accent mark, no border. The brand wordmark belongs to ``brand_banner`` (rare
+    accent mark, no border. The brand wordmark belongs to ``brand_panel`` (rare
     moments); everyday verbs stay typographic.
     """
     s = _resolve(stream)
@@ -626,15 +626,17 @@ def panel(
     *,
     title_styles=('bold',),
     label_styles=('dim',),
+    subtitle: str | None = None,
     stream=None,
 ) -> None:
     """A flat titled block: a bold title, then aligned ``label  value`` rows.
 
     The box border is retired (flat-minimal register) — hierarchy comes from
-    weight and dimming. Each row is ``(label, value)`` or ``(label, value,
-    value_styles)``; the third element colors just that value (e.g. green
-    ``ready`` / red ``down``). Labels render dim and right-align to one
-    column. Narrow terminals wrap or stack complete fields; pipes keep full rows.
+    weight and dimming. A ``subtitle`` renders dim beneath the title. Each row
+    is ``(label, value)`` or ``(label, value, value_styles)``; the third
+    element colors just that value (e.g. green ``ready`` / red ``down``).
+    Labels render dim and right-align to one column. Narrow terminals wrap or
+    stack complete fields; pipes keep full rows.
     """
     s = _resolve(stream)
     norm = [
@@ -650,8 +652,11 @@ def panel(
         is_tty = bool(s.isatty())
     except Exception:  # noqa: BLE001 - unknown streams keep complete captured rows
         is_tty = False
-    titles = (_wrap_text(safe_text(title), tw - 1) if is_tty else [safe_text(title)]) if title else []
-    out = ['', *(style(t, *title_styles, stream=s) for t in titles)]
+    def heading(text):
+        return (_wrap_text(safe_text(text), tw - 1) if is_tty else [safe_text(text)]) if text else []
+
+    out = ['', *(style(t, *title_styles, stream=s) for t in heading(title)),
+           *(style(t, 'dim', stream=s) for t in heading(subtitle))]
     for k, v, vstyles in norm:
         prefix = '  ' + ' ' * (label_w - _visible_len(k)) + k + '  '
         prefix_width = _visible_len(prefix)

@@ -1,15 +1,15 @@
 ┌  Setting up C:\Users\person\.daecore
-│  CUDA profile verified · full diagnostics passed
+│
+│    D A E C ◈ R E
+│    one local-first memory for your AI agents
+│    Version  0.2.0
 └  ✓ Ready on this device                                                  <t>
-
-  D A E C ◉ R E   v0.2.0
-  one local-first memory for your AI agents
 
   Next
     Open a new session in your configured AI agent
     Add your first workspace: daecore add <path>
 ┌  Setting up C:\Users\person\.daecore
-│  CUDA profile verified · full diagnostics passed
+│
+│    D A E C ◈ R E
+│    Version  0.2.0
 └  ✓ Ready on this device                                                  <t>
-
-  D A E C ◉ R E   v0.2.0

@@ -146,37 +146,29 @@ class PromptSuiteTests(unittest.TestCase):
             term.choose('x?', ['a'], default='zzz', stream=Plain(), input_fn=lambda: '1')
 
 
-class BrandBannerTests(unittest.TestCase):
-    def test_silent_on_captured_stream(self):
-        s = Plain()
-        term.brand_banner(stream=s)
-        self.assertEqual(s.getvalue(), '')  # chrome never reaches pipes
+class BrandPanelTests(unittest.TestCase):
+    ROWS = [('Version', '9.9.9', ('cyan', 'bold'))]
 
-    def test_tty_renders_one_wordmark_line_with_version_and_no_tagline(self):
+    def test_captured_stream_receives_the_rows_alone(self):
+        s = Plain()
+        self.assertFalse(term.brand_panel(self.ROWS, tagline=True, stream=s))
+        self.assertEqual(s.getvalue(), '\n  Version  9.9.9\n')  # chrome never reaches pipes
+
+    def test_tty_puts_the_wordmark_directly_above_the_rows_in_their_label_column(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             s = ColorTTY()
-            term.brand_banner(version='9.9.9', stream=s)
+            self.assertTrue(term.brand_panel(self.ROWS, stream=s))
         text = s.getvalue()
-        plain = strip_ansi(text)
-        self.assertIn('D A E C ◉ R E', plain)
-        self.assertEqual(plain.count('◉'), 1)
-        self.assertNotIn('⣿', plain)
-        self.assertNotIn('[DC]', plain)
-        self.assertNotIn('╭', plain)
-        self.assertIn('\x1b[36;1mD A E C ◉ R E', text)
-        self.assertIn('v9.9.9', text)
-        self.assertNotIn('one local-first memory', text)
-        self.assertEqual([line for line in plain.splitlines() if line.strip()], ['  D A E C ◉ R E   v9.9.9'])
+        self.assertIn('\x1b[36;1m  D A E C ◈ R E', text)
+        lines = [line for line in strip_ansi(text).splitlines() if line.strip()]
+        self.assertEqual(lines, ['  D A E C ◈ R E', '  Version  9.9.9'])
 
     def test_tagline_follows_the_wordmark_only_when_asked(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             s = ColorTTY()
-            term.brand_banner(version='', tagline=True, stream=s)
+            term.brand_panel(self.ROWS, tagline=True, stream=s)
         lines = [line for line in strip_ansi(s.getvalue()).splitlines() if line.strip()]
-        self.assertEqual(lines, ['  D A E C ◉ R E', '  ' + term.TAGLINE])
-        piped = Plain()
-        term.brand_banner(tagline=True, stream=piped)
-        self.assertEqual(piped.getvalue(), '')
+        self.assertEqual(lines, ['  D A E C ◈ R E', '  ' + term.TAGLINE, '  Version  9.9.9'])
 
     def test_wordmark_falls_back_to_plain_name_off_utf8(self):
         class _AsciiTTY(io.StringIO):
@@ -186,18 +178,18 @@ class BrandBannerTests(unittest.TestCase):
                 return True
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
             s = _AsciiTTY()
-            term.brand_banner(version='1.0.0', stream=s)
+            term.brand_panel(self.ROWS, stream=s)
         text = s.getvalue()
         self.assertIn('D A E C O R E', text)
-        self.assertNotIn('[DC]', text)
-        self.assertNotIn('◉', text)
-        self.assertNotIn('╭', text)
+        self.assertNotIn('◈', text)
 
-    def test_never_raises_on_broken_stream(self):
-        class _Broken:
+    def test_a_stream_that_cannot_answer_isatty_receives_the_rows_alone(self):
+        class _Unknown(io.StringIO):
             def isatty(self):
                 raise OSError('gone')
-        term.brand_banner(stream=_Broken())  # must not raise
+        s = _Unknown()
+        term.brand_panel(self.ROWS, stream=s)  # must not raise
+        self.assertEqual(s.getvalue(), '\n  Version  9.9.9\n')
 
 
 class StepShapeTests(unittest.TestCase):

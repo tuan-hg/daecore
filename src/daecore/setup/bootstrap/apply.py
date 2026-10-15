@@ -760,15 +760,14 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
         1 if any(result.status == 'failed' for result in results) else readiness.exit_code,
         steps=tuple(results), readiness=readiness, host_activations=host_activations,
     )
-    from daecore.setup.bootstrap.receipt import completion_verdict
+    from daecore.setup.bootstrap.receipt import close_flow
 
-    status, title, detail = completion_verdict(plan, result, stream=sys.stdout)
-    flow.finish(status, title=title, detail=detail)
+    close_flow(plan, result, flow, stream=sys.stdout)
     return result
 
 
 def _print_step_header(name: str) -> None:
-    # A lightweight step marker, not a second banner: the wordmark banner owns
+    # A lightweight step marker, not a second header: the rail's header owns
     # the one header for the whole command (the house one-header-per-verb
     # style); each step is a `[name]` line above its delegated output. Install
     # deliberately does not use `term.section` — that renders a titled band

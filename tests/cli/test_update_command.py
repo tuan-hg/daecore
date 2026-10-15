@@ -730,10 +730,10 @@ class CmdUpdateFlowTests:
         rendered = output.getvalue()
         assert rc == 0
         assert rendered.count('D A E C') == 1
-        assert rendered.index('Updating from ') < rendered.index('Updated')
-        assert rendered.index('Updated') < rendered.index('D A E C')
         assert rendered.count('9.9.9') == 1
-        assert '9.9.9' not in rendered[rendered.index('D A E C'):]
+        # The wordmark sits inside the flow, directly above the new version.
+        assert (rendered.index('Updating from ') < rendered.index('D A E C')
+                < rendered.index('9.9.9') < rendered.rindex('Updated'))
 
     def test_required_migration_finishes_inside_one_update_verdict(self):
         output = io.StringIO()

@@ -1,48 +1,38 @@
 """The quiet Daecore wordmark closing successful interactive install and update flows.
 
-The banner has no separate emblem. Capable terminals render the tracked
-``D A E C ◉ R E`` name in accent cyan; legacy code pages replace the core
-glyph with ``O``. The tagline follows the wordmark once, on a device's first
-setup. Captured, piped, and CI streams remain silent so machine output never
-acquires decoration.
+The wordmark has no separate emblem. Capable terminals render the tracked
+``D A E C ◈ R E`` name in accent cyan; legacy code pages replace the core
+glyph with ``O``. It sits inside the flow, directly above the closing result
+rows and aligned with their labels. The tagline follows it once, on a device's
+first setup. Captured, piped, and CI streams receive the rows alone so machine
+output never acquires decoration.
 """
 from __future__ import annotations
 
 import sys
 
-from .capabilities import style, use_unicode
-from .rendering import block, paragraph
-from .safety import safe_text
+from .capabilities import glyph
+from .rendering import panel
 
 TAGLINE = 'one local-first memory for your AI agents'
 
 
-def _version() -> str:
-    from daecore import __version__
-    return __version__
-
-
-def _wordmark(stream) -> str:
-    core = '◉' if use_unicode(stream) else 'O'
-    return style(f'D A E C {core} R E', 'cyan', 'bold', stream=stream)
-
-
-def brand_banner(*, version: str | None = None, tagline: bool = False, stream=None) -> None:
-    """Render the one-line Daecore wordmark, and the tagline beneath it when
-    asked, only to interactive output."""
+def brand_panel(rows, *, tagline: bool = False, stream=None) -> bool:
+    """Show a successful flow's closing ``rows``. Interactive output puts the
+    wordmark above them, and the tagline beneath it when asked. Returns
+    whether the wordmark was shown."""
     s = stream if stream is not None else sys.stdout
     try:
-        if not bool(s.isatty()):
-            return
+        interactive = bool(s.isatty())
     except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
-        return
+        interactive = False
+    if not interactive:
+        panel('', rows, stream=s)
+        return False
+    # The two-space indent matches the rows' label column.
+    panel(f'  D A E C {glyph("◈", s)} R E', rows, title_styles=('cyan', 'bold'),
+          subtitle=f'  {TAGLINE}' if tagline else None, stream=s)
+    return True
 
-    ver = safe_text(version if version is not None else _version())
-    ver_part = ('   ' + style(f'v{ver}', 'dim', stream=s)) if ver else ''
-    block('', stream=s)
-    paragraph(_wordmark(s) + ver_part, indent=2, stream=s, styled=True)
-    if tagline:
-        paragraph(style(TAGLINE, 'dim', stream=s), indent=2, stream=s, styled=True)
 
-
-__all__ = ['TAGLINE', 'brand_banner']
+__all__ = ['TAGLINE', 'brand_panel']

@@ -828,9 +828,6 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
     'src/daecore/observability/usage.py:reader:version=0': LiteralExclusion(
         1, 'uninitialized SQLite database sentinel',
     ),
-    "src/daecore/cli/commands/update.py:constructor:version=''": LiteralExclusion(
-        2, 'unknown installed-version display value',
-    ),
     "src/daecore/daemon/profile_setup.py:reader:version='+'": LiteralExclusion(
         1, 'local-version string inspection',
     ),

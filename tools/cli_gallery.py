@@ -155,7 +155,6 @@ def update():
             _update_receipt('0.2.0', '0.2.0', '2m 40s', host_rc=0, restarted=not disabled,
                             ok=True, flow=flow, source_refresh=True, remains_disabled=disabled)
             flow.finish('complete', title='Updated')
-        term.brand_banner(version='')
 
 
 def recovery():
@@ -265,7 +264,7 @@ SCREENS = {'front': render_front_door,
            'sources': sources, 'status': status, 'doctor': doctor,
            'preview': preview, 'errors': errors, 'prompts': prompts,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
-           'refused': refused, 'progress': progress, 'setup': setup, 'brand': term.brand_banner}
+           'refused': refused, 'progress': progress, 'setup': setup}
 # Timed demonstrations: never part of 'all' or the snapshot set.
 DEMOS = {'live': live}
 

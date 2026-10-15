@@ -1,8 +1,12 @@
 ┌  Setting up C:\Users\person\.daecore
+│
+│    Version  0.2.0
 └  ✓ Ready on this device — CUDA profile verified · full diagnostics passed  <t>
 
   Next
     Open a new session in your configured AI agent
     Add your first workspace: daecore add <path>
 ┌  Setting up C:\Users\person\.daecore
+│
+│    Version  0.2.0
 └  ✓ Ready on this device — CUDA profile verified · full diagnostics passed  <t>

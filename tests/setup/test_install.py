@@ -755,7 +755,9 @@ def _ambient_operation_authority():
 
 
 def test_interactive_install_closes_with_one_wordmark(monkeypatch, install_project):
+    from daecore import __version__
     from daecore.setup import bootstrap as install
+    from daecore.setup.bootstrap.receipt import close_flow
     from tests.cli.test_update_progress_composition import _InteractiveStream
 
     output = _InteractiveStream()
@@ -763,11 +765,12 @@ def test_interactive_install_closes_with_one_wordmark(monkeypatch, install_proje
 
     def apply(plan, *, flow):
         assert plan.runtime_config.config.repo_root != install_project
-        flow.finish("ready", detail="ready for agent sessions")
-        return install_types.InstallResult(
+        result = install_types.InstallResult(
             exit_code=0, steps=(install_types.StepResult('doctor', 'ok'),),
             readiness=install_types.InstallReadiness('ready', True, 0, 'ready for agent sessions'),
         )
+        close_flow(plan, result, flow, stream=output)
+        return result
 
     monkeypatch.setattr(install, "apply_install", apply)
     opts = install_types.InstallOptions(
@@ -778,8 +781,12 @@ def test_interactive_install_closes_with_one_wordmark(monkeypatch, install_proje
     assert install.run_install(opts) == 0
     rendered = output.getvalue()
     assert rendered.count("D A E C") == 1
+    # The wordmark sits inside the flow, directly above the installed version,
+    # and the verdict follows with no diagnosis line.
     assert (
         rendered.index("Setting up ")
-        < rendered.index("ready for agent sessions")
         < rendered.index("D A E C")
+        < rendered.index(f"Version  {__version__}")
+        < rendered.index("Ready on this device")
     )
+    assert "diagnostics passed" not in rendered

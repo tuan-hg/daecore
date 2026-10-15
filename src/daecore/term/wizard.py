@@ -46,7 +46,7 @@ def progress_frame(*, title, elapsed, measured, activity, completed, height, str
     from rich.text import Text
 
     dot = glyph('·', stream)
-    rows = [Text(f'D A E C {glyph("◉", stream)} R E', style='bold cyan'), Text(''),
+    rows = [Text(f'D A E C {glyph("◈", stream)} R E', style='bold cyan'), Text(''),
             Spinner('circleHalves' if use_unicode(stream) else 'line',
                     text=Text.assemble(f'{title}...  ', (_fmt_secs(elapsed), 'dim')), style='cyan', speed=0.4)]
     if measured is not None:

@@ -667,8 +667,9 @@ outcome and any refusal or error code, the duration, the reply size, the
 records read and the argument and filter names used, never an argument value,
 query, id or body. Both row kinds have closed schemas.
 
-Successful interactive install and update flows finish with the Daecore wordmark
-and the tagline "local-first agent memory continuity" after the final receipt.
+Successful interactive install and update flows show the Daecore wordmark inside
+the flow, directly above the closing Version row and aligned with it; a device's
+first setup adds the tagline "one local-first memory for your AI agents" beneath it.
 Active loading rows put `...` before elapsed time. Captured output omits the wordmark.
 The terminal facade keeps row ownership while spinners lend their place to progress
 bars. Diagnostics print above the active renderer; prompts and inherited subprocess

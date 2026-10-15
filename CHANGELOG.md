@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the wordmark sits inside the closing result (2026-10-15).**
+  After a successful update or setup in a terminal, the wordmark, now
+  `D A E C ◈ R E`, appears inside the result, directly above the Version
+  line, instead of after it. Setup's result now shows the installed version,
+  including in captured output. In a terminal, setup's verdict follows
+  the version on its own; captured output keeps the diagnosis on the
+  verdict line.
+
 - **Changed: health checks and session renewals no longer fill the event
   log (2026-10-15).** Successful health checks and agent-session renewals,
   which arrive every few seconds, no longer write events; failures,
