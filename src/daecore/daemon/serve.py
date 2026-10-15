@@ -19,9 +19,11 @@ from daecore.storage.database import read_virtualization_ack
 from daecore.term import diagnostic_text
 
 
-def _daemon_note(label: str, *, detail=None) -> None:
-    """Daemon diagnostics are best-effort notes, never terminal command results."""
-    stderr_note(f'{label}: {detail}' if detail else label, bounded=True)
+def _daemon_note(status: str, label: str, *, detail=None) -> None:
+    """Daemon diagnostics are best-effort notes, never terminal command results.
+    Each starts with the mark a command step shows for its status."""
+    text = f'{label}: {detail}' if detail else label
+    stderr_note(f'{term.status_mark(status, sys.stderr)} {text}', bounded=True)
 
 
 def _ensure_daemon_store_filesystems(_config) -> None:
@@ -52,7 +54,7 @@ def _start_noncritical_daemon_services(
         services.start_scheduler(config=config, stop_event=stop_event)
     except Exception as exc:  # noqa: BLE001 — background tasks fail independently
         _daemon_note(
-            'scheduler startup skipped', detail=str(exc),
+            'warn', 'scheduler startup skipped', detail=str(exc),
         )
 
     if stop_event.is_set():
@@ -68,7 +70,7 @@ def _start_noncritical_daemon_services(
         )
     except Exception as exc:  # noqa: BLE001 — background tasks fail independently
         _daemon_note(
-            'assurance monitor startup skipped',
+            'warn', 'assurance monitor startup skipped',
             detail=str(exc),
         )
 
@@ -81,7 +83,7 @@ def _start_noncritical_daemon_services(
         )
     except Exception as exc:  # noqa: BLE001 — background tasks fail independently
         _daemon_note(
-            'convergence executor startup skipped',
+            'warn', 'convergence executor startup skipped',
             detail=str(exc),
         )
 
@@ -314,15 +316,16 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
         ):
             outcome = recover()
             if outcome.status == 'corrupt':
-                _daemon_note(f'{label} needs repair', detail=outcome.detail)
+                _daemon_note('fail', f'{label} needs repair', detail=outcome.detail)
                 return exit_codes.FAILED
             if outcome.status != 'none':
                 _daemon_note(
+                    'warn' if outcome.status == 'pending' else 'ok',
                     f'{label} recovery: {outcome.status}', detail=outcome.detail or None,
                 )
     except Exception as exc:  # noqa: BLE001 - render one fail-closed boundary
         _daemon_note(
-            'configuration transaction recovery failed',
+            'fail', 'configuration transaction recovery failed',
             detail=diagnostic_text(exc),
         )
         return exit_codes.FAILED
@@ -372,7 +375,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                 keep_running = bool(_daemon_cfg.daemon.keep_running)
             except Exception as exc:  # noqa: BLE001 - any configuration failure refuses daemon startup
                 _daemon_note(
-                    'could not load the configuration authority',
+                    'fail', 'could not load the configuration authority',
                     detail=diagnostic_text(exc),
                 )
                 return exit_codes.FAILED
@@ -381,7 +384,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                 _ensure_daemon_store_filesystems(_daemon_cfg)
             except StoreFsUnsafeError as exc:
                 _daemon_note(
-                    'daemon store filesystem is unsafe', detail=str(exc),
+                    'fail', 'daemon store filesystem is unsafe', detail=str(exc),
                 )
                 raise SystemExit(exit_codes.USAGE) from None
             _bootstrap_cfg = _daemon_cfg
@@ -407,7 +410,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                 )
             except Exception as exc:  # noqa: BLE001 - posture is observed; boot never depends on it
                 _daemon_note(
-                    'home posture unverified',
+                    'warn', 'home posture unverified',
                     detail=diagnostic_text(exc),
                 )
             else:
@@ -415,7 +418,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                     # A POSIX path another user owns cannot be repaired from
                     # here: say so at boot rather than serving silently.
                     _daemon_note(
-                        'home posture not private',
+                        'warn', 'home posture not private',
                         detail=posture_report.concerns,
                     )
             from daecore.security import lock_state as _lock_state
@@ -433,13 +436,13 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                 )
                 if not _encrypted_existing:
                     _daemon_note(
-                        'daemon keystore is unavailable', detail=str(exc),
+                        'fail', 'daemon keystore is unavailable', detail=str(exc),
                     )
                     raise SystemExit(exit_codes.USAGE) from None
                 _master_key = None
                 _lock_state.set_locked(str(exc))
                 _daemon_note(
-                    'daemon started in locked diagnostic mode',
+                    'warn', 'daemon started in locked diagnostic mode',
                     detail=(
                         'master key unavailable; health remains available, '
                         'content tools are refused. Check this home\'s key '
@@ -455,7 +458,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                     and startup_refresh_required(_daemon_cfg)
                 ):
                     _daemon_note(
-                        'requested index/model configuration is not published',
+                        'fail', 'requested index/model configuration is not published',
                         detail='run `daecore refresh` before starting the daemon',
                     )
                     return exit_codes.FAILED
@@ -463,7 +466,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
 
             if not write_runtime_config_stamp(_daemon_authority_doc):
                 _daemon_note(
-                    'could not record the daemon configuration authority',
+                    'fail', 'could not record the daemon configuration authority',
                 )
                 return exit_codes.FAILED
             # The serving context resolves this installation's authority when
@@ -473,7 +476,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
             if host not in ('127.0.0.1', 'localhost', '::1'):
                 if not allow_remote:
                     _daemon_note(
-                        'remote daemon bind refused',
+                        'fail', 'remote daemon bind refused',
                         detail=(
                             f'{host} is outside localhost; the daemon uses '
                             'local-user trust; remote access needs explicit authorization'
@@ -482,7 +485,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                     stderr_note('    fix: daecore serve', bounded=True)
                     raise SystemExit(exit_codes.USAGE)
                 _daemon_note(
-                    'remote daemon bind',
+                    'warn', 'remote daemon bind',
                     detail=(
                         f'{host}; pinned TLS and local-user tickets do not provide multi-user isolation'
                     ),
@@ -497,7 +500,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                 probe.bind((host, port))
             except OSError as e:
                 _daemon_note(
-                    f'cannot bind {host}:{port}',
+                    'fail', f'cannot bind {host}:{port}',
                     detail=(
                         f'{e}; another daemon may already be running. Check the '
                         'pidfile before stopping any process'
@@ -510,7 +513,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
             from daecore.relay_support.protocol import http_url as _http_url
 
             _daemon_note(
-                'starting Daecore daemon',
+                'info', 'starting Daecore daemon',
                 detail=(
                     f'pid={_os.getpid()} bind={_http_url(host, port, "/mcp")} '
                     f'keep_running={keep_running} pidfile={pidfile}'
@@ -546,7 +549,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                     trusted_principals=configured_trusted_principals(_daemon_cfg), host_sandboxes=sandboxes,
                 )
             except (OSError, RuntimeError) as exc:
-                _daemon_note('credential privacy could not be established', detail=str(exc))
+                _daemon_note('fail', 'credential privacy could not be established', detail=str(exc))
                 return exit_codes.FAILED
 
             tls_certificate, tls_private_key = generate_identity()
@@ -646,7 +649,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                                 write_pidfile(pidfile, pidfile_data, readers=pidfile_readers)
                             except OSError as e:
                                 _daemon_note(
-                                    f'cannot write pidfile {pidfile}', detail=str(e),
+                                    'warn', f'cannot write pidfile {pidfile}', detail=str(e),
                                 )
                             else:
                                 published = True
@@ -680,7 +683,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                             # unreachable daemon holding the port and the daemon
                             # lock forever.
                             _daemon_note(
-                                f'{host}:{port} was not live within 30s',
+                                'warn', f'{host}:{port} was not live within 30s',
                                 detail='skipping pidfile write',
                             )
                         # Begin lifetime accounting and arm the final-detach
@@ -720,7 +723,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                             # final-detach grace. Reuse the pidfile-publication
                             # thread as the evaluator; it needs no new resource.
                             _daemon_note(
-                                'lifetime evaluator thread unavailable',
+                                'warn', 'lifetime evaluator thread unavailable',
                                 detail=f'{exc}; supervising on the startup worker',
                             )
                             attachments.supervise_in_current_thread(
@@ -736,7 +739,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                                 )
                             except RuntimeError as exc:
                                 _daemon_note(
-                                    'background service launch skipped',
+                                    'warn', 'background service launch skipped',
                                     detail=str(exc),
                                 )
                     finally:
@@ -771,7 +774,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
         # launcher's wait-for-pidfile retry resolves against the live daemon
         # without producing a confusing OSError.
         _daemon_note(
-            'another daemon instance owns startup',
+            'info', 'another daemon instance owns startup',
             detail=f'{_lock_path} is held; exiting',
         )
         publish_spawn_outcome('peer-startup')
@@ -915,7 +918,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
 
     if not same_env or not config_match:
         _daemon_note(
-            'pidfile claims a different interpreter or config',
+            'fail', 'pidfile claims a different interpreter or config',
             detail=f'refusing to start; manually clear {pidfile} to override',
         )
         return 2
@@ -934,7 +937,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
             health_pid = None
         if not identity.health_identifies_daecore(health) or health_pid != pid:
             _daemon_note(
-                'pidfile and daemon listener do not prove one process',
+                'fail', 'pidfile and daemon listener do not prove one process',
                 detail=(
                     f'{claimed_host}:{claimed_port} is bound, but /health did '
                     f'not identify pid {pid}; refusing singleton adoption'
@@ -1005,7 +1008,7 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         if reason == 'final-detach' else ''
     )
     _daemon_note(
-        'daemon shutting down',
+        'info', 'daemon shutting down',
         detail=f'{reason}{successor}',
     )
     controller = get_controller()
@@ -1036,7 +1039,7 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
             except Exception:  # noqa: BLE001 - diagnostic publication only
                 pass
         _daemon_note(
-            'daemon shutdown deferred',
+            'warn', 'daemon shutdown deferred',
             detail='an admitted request did not finish inside the drain budget',
         )
         return False
@@ -1081,7 +1084,7 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         # than corrupting admitted work or leaving the listener in a permanent
         # drain. The shutdown caller can retry after admission is restored.
         _daemon_note(
-            'daemon shutdown deferred',
+            'warn', 'daemon shutdown deferred',
             detail=active,
         )
         return False
@@ -1094,7 +1097,7 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
             started_mono = serving.snapshot().started_mono
         close_serving()
     except Exception as exc:  # noqa: BLE001 - quiescence already protected writes; report cleanup and finish exit
-        _daemon_note('daemon resource cleanup incomplete', detail=str(exc))
+        _daemon_note('warn', 'daemon resource cleanup incomplete', detail=str(exc))
     try:
         from daecore.daemon.pidfile import remove_pidfile
 
@@ -1174,7 +1177,7 @@ def _shutdown_daemon_if_lifecycle_fenced(pidfile, *, exit_process=None) -> bool:
             if not _lifecycle_indeterminate_warned:
                 _lifecycle_indeterminate_warned = True
                 _daemon_note(
-                    'lifecycle sentinel unreadable',
+                    'warn', 'lifecycle sentinel unreadable',
                     detail='background mutations stay fenced until it can be read',
                 )
         else:

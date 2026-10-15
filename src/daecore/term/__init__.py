@@ -59,6 +59,7 @@ from daecore.term.rendering import (  # noqa: F401
     report,
     section,
     state_notice,
+    status_mark,
     step,
     summary,
 )

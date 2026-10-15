@@ -125,7 +125,7 @@ class CmdServeLockWiringTests:
         assert rc == exit_codes.FAILED
         assert model_posture == ['read-only']
         rendered = capsys.readouterr().err
-        assert 'configuration authority' in rendered
+        assert '✗ could not load the configuration authority' in rendered
         assert 'falling back' not in rendered
 
     def test_cmd_serve_refuses_an_unapplied_hard_configuration(
@@ -192,7 +192,7 @@ class CmdServeLockWiringTests:
         assert acquired_paths[0] == tmp_path / 'daemon.lock'
         assert (tmp_path / 'runtime-config-stamp.json').is_file()
         rendered = capsys.readouterr().err
-        assert 'starting Daecore daemon' in rendered
+        assert '· starting Daecore daemon' in rendered
         assert 'complete' not in rendered.lower()
         assert '0.0s' not in rendered
 
@@ -411,3 +411,28 @@ class LockContractIntegrationTests:
         # Lock must be released — re-acquire immediately in the same process.
         with acquire_exclusive(home() / 'daemon.lock'):
             pass
+
+
+def test_the_boot_log_keeps_status_marks_without_utf8(monkeypatch, tmp_path):
+    import io
+    import sys
+
+    from daecore.inference.model import assets
+    from daecore.server import transport as srv_mod
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(assets, 'enforce_read_only_model_home', lambda: None)
+
+    def invalid_config():
+        raise ValueError('invalid configuration authority')
+
+    monkeypatch.setattr(configuration, 'resolve_daemon_authority', invalid_config)
+    _neutralise_cmd_serve_side_effects(monkeypatch, srv_mod)
+    # The daemon's boot log is its stderr, which is rarely UTF-8 on Windows.
+    log = io.TextIOWrapper(io.BytesIO(), encoding='cp1252', errors='backslashreplace')
+    monkeypatch.setattr(sys, 'stderr', log)
+
+    serve_command.cmd_serve(_make_args(tmp_path))
+
+    log.flush()
+    assert 'x could not load the configuration authority: ' in log.buffer.getvalue().decode('cp1252')

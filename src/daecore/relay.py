@@ -2890,7 +2890,7 @@ def _spawn_recovery_snapshot(home: Path):
         # and subsequent cancellation must not restart the recovery allowance.
         payload = {'attempt': uuid.uuid4().hex}
         damaged = True
-        reason = 'pending reservation is unreadable'
+        reason = 'its start record is unreadable'
     attempt = None
     state = None
     raw_state = {}
@@ -2904,14 +2904,14 @@ def _spawn_recovery_snapshot(home: Path):
         try:
             state = raw_state = attempt._read()
         except (OSError, ValueError, KeyError, TypeError):
-            reason = 'spawn state is missing or unreadable'
+            reason = 'its progress record is missing or unreadable'
             try:
                 if attempt.state_path.stat().st_size <= 16384:
                     raw_state = json.loads(attempt.state_path.read_text(encoding='utf-8'))
             except (OSError, ValueError):
                 pass
     else:
-        reason = payload.get('recovery_reason') or reason or 'spawn state reference is unreadable'
+        reason = payload.get('recovery_reason') or reason or 'its start record is incomplete'
     if not isinstance(raw_state, dict):
         raw_state = {}
     owner = payload.get('owner', raw_state.get('owner'))
@@ -2936,13 +2936,13 @@ def _spawn_recovery_snapshot(home: Path):
     child_statuses = [_spawn_record_status(child) for child in children]
     if state is not None:
         if state.get('settling'):
-            reason = 'settlement was interrupted'
+            reason = 'cleanup after it failed was interrupted'
         elif state.get('launching'):
-            reason = 'dispatch was interrupted'
+            reason = 'launching its process was interrupted'
         elif 'unknown' in child_statuses:
-            reason = 'child identity is unobservable'
+            reason = 'a process it launched cannot be identified'
         elif owner_status == 'unknown':
-            reason = 'owner identity is unobservable'
+            reason = 'the process that began it cannot be identified'
     return {
         'path': path, 'payload': payload, 'attempt': attempt, 'state': state,
         'owner': owner_status, 'children': children, 'child_statuses': child_statuses,
@@ -2972,16 +2972,17 @@ def pending_spawn_message(home: Path) -> str | None:
     try:
         snapshot = _spawn_recovery_snapshot(home)
     except OSError:
-        return f'daecore: startup reservation {_pending_spawn_path(home)} is unreadable; remaining wait unknown (I/O failure).'
+        return (f'daecore: the record of an earlier Daecore start cannot be read '
+                f'({_pending_spawn_path(home)}), so how long to wait is unknown.')
     if snapshot is None:
         return None
-    reason = snapshot['reason'] or 'the elected spawner has not finished'
+    reason = snapshot['reason'] or 'it has not finished'
     if snapshot['owner'] == 'live':
-        reason = 'the recorded owner is still alive'
+        reason = 'the process that began it is still running'
     elif 'live' in snapshot['child_statuses']:
-        reason = 'a recorded child still needs settlement'
-    return (f"daecore: startup reservation {snapshot['path']} keeps Daecore from starting; "
-            f"remaining wait {math.ceil(snapshot['remaining'])}s minimum ({reason}).")
+        reason = 'a process it launched is still running'
+    return (f"daecore: an earlier Daecore start is still in progress ({reason}); a new start "
+            f"waits at least {math.ceil(snapshot['remaining'])}s more. Its record: {snapshot['path']}.")
 
 
 def settle_pending_spawn(home: Path) -> bool:
@@ -3043,9 +3044,9 @@ def settle_pending_spawn(home: Path) -> bool:
             # later contender can repeatedly announce the same stale record.
             path.unlink()
             log_home = attempt.path.parent.parent if attempt is not None else home
-            message = (f'daecore: released abandoned startup reservation {path}; '
-                       f"reason={snapshot['reason'] or 'startup ownership could not be proved'}; "
-                       f"waited {snapshot['payload']['startup_allowance_sec']:g}s")
+            message = (f"daecore: cleared the record of an abandoned Daecore start after "
+                       f"{snapshot['payload']['startup_allowance_sec']:g}s "
+                       f"({snapshot['reason'] or 'no running process could be shown to own it'}): {path}")
             try:
                 with boot_log_path(log_home).open('ab') as stream:
                     stream.write((message + '\n').encode('utf-8'))
@@ -3182,7 +3183,7 @@ class DaemonSpawnAttempt:
                     log = boot_log_path(self.path.parent.parent)
                     try:
                         with log.open('ab') as stream:
-                            stream.write(b'daecore: daemon start failed or timed out; stopping owned children before releasing spawn election\n')
+                            stream.write(b'daecore: Daecore failed to start or timed out; stopping the processes this start launched\n')
                     except OSError:
                         pass
                     settled = [
@@ -3467,7 +3468,7 @@ def finish_spawn_attempt(process) -> None:
     if isinstance(process, DaemonSpawnAttempt) and not process.finish():
         stderr_note(
             pending_spawn_message(process.path.parent.parent) or
-              f'daecore: Daecore start could not be settled: {process.path}',
+              f'daecore: a failed Daecore start could not be fully cleaned up; the next start retries ({process.path})',
             bounded=True,
         )
 
@@ -3850,7 +3851,7 @@ def _run_daemon_spawn_broker(request_path: Path) -> int:
         if log_handle is not None:
             try:
                 log_handle.write(
-                    f"daecore spawn broker failed: {exception_diagnostic(exc)}\n".encode(
+                    f"daecore: could not launch the Daecore process: {exception_diagnostic(exc)}\n".encode(
                         "utf-8", "replace",
                     )
                 )

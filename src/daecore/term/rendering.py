@@ -37,6 +37,11 @@ _STATUS = {
 }
 
 
+def status_mark(status: str, stream=None) -> str:
+    """The uncolored mark ``step`` shows for ``status``, for log notes written without it."""
+    return glyph(_STATUS[status][0], stream)
+
+
 _COMMAND_T0: ContextVar[float | None] = ContextVar('daecore_command_t0', default=None)
 
 

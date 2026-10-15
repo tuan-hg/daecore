@@ -245,9 +245,9 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             from daecore.paths import home
 
             if startup.pending_spawn_message(home()):
-                # The coordinator already rendered the reservation and its
+                # The coordinator already named the earlier start and its
                 # remaining wait. Preserve that cause instead of replacing it.
-                step.stop('fail', detail='startup reservation blocked')
+                step.stop('fail', detail='an earlier start is still in progress')
                 return exit_codes.FAILED
             if peer_starting:
                 step.stop('fail', detail='the other start did not become healthy')

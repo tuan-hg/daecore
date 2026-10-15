@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -85,9 +86,9 @@ def test_unprovable_abandoned_start_releases_at_its_bound_once(recovery, fault):
     with relay.daemon_spawn_election(home) as elected:
         assert elected
     lines = relay.boot_log_path(home).read_text().splitlines()
-    released = [line for line in lines if 'released abandoned startup reservation' in line]
+    released = [line for line in lines if 'cleared the record of an abandoned Daecore start' in line]
     assert len(released) == 1
-    assert 'reason=' in released[0] and 'spawn-pending.json' in released[0]
+    assert re.search(r' after \d+s \(.+\): .+spawn-pending\.json$', released[0])
 
 
 @pytest.mark.parametrize('fault', ['dispatch', 'missing', 'corrupt', 'oversized', 'settling'])
@@ -194,7 +195,7 @@ def test_reservation_records_owner_time_and_preserves_them_on_cancel(recovery):
     assert later['written_at'] == initial['written_at']
     assert later['owner'] == initial['owner']
     assert later['startup_allowance_sec'] == 1200
-    assert 'remaining wait 1100s' in relay.pending_spawn_message(recovery[1])
+    assert 'a new start waits at least 1100s more' in relay.pending_spawn_message(recovery[1])
 
 
 def test_expired_live_owner_block_releases_only_after_owner_exit(recovery):
@@ -341,4 +342,4 @@ def test_relay_reports_the_blocking_reservation_and_remaining_wait(recovery, mon
     assert not relay.maybe_spawn_daemon('127.0.0.1', 12345, .02)
     error = capsys.readouterr().err
     assert error.count('spawn-pending.json') == 1
-    assert 'remaining wait 915s' in error
+    assert 'a new start waits at least 915s more' in error
