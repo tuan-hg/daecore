@@ -466,7 +466,7 @@ def _capture_preimage(config, request, directory, state, fence, *, next_phase) -
     crashpoint("update-checkpoint-sealed")
 
 
-def _converge_data(config, fence) -> dict:
+def _converge_data(config, fence, checkpoint: str) -> dict:
     from daecore import term
     from daecore.daemon import classifier_transition
     from daecore.memory import reclassification
@@ -514,6 +514,7 @@ def _converge_data(config, fence) -> dict:
                     flow=flow,
                     stream=sys.stdout,
                     fence=fence,
+                    checkpoint=checkpoint,
                 )
             if result != classifier_transition.ClassifierTransitionStatus.COMPLETED:
                 raise RuntimeError("classifier transition did not complete")
@@ -624,7 +625,7 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
         state["model_preparation"] = [asdict(role) for role in prepared.roles]
         _write(directory / "state.json", state)
     with measure_update_step('data', update_id=request['id']):
-        state["projection"] = _converge_data(config, fence)
+        state["projection"] = _converge_data(config, fence, state["checkpoint"]["checkpoint_id"])
     crashpoint("update-projection-converged")
     _progress_stage("Activating the new version")
     with measure_update_step('activation', update_id=request['id']):

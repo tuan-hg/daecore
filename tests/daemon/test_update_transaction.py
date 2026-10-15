@@ -1222,6 +1222,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
     from daecore.inference.roles import classifier, classifier_artifacts
     from daecore.memory.index_projection import project_record
     from daecore.memory.store import MemoryStore
+    from daecore.paths import home
     from daecore.storage.index import connections, metadata, model_policy
     from tests.memory.test_reclassification import (
         _allow_current_test_workspace_configs,
@@ -1326,8 +1327,13 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
     else:
         assert runtime.current_target() == item.candidate, transaction._state(item.directory)
         assert memory_after.classifier_version == Model.version
+        # An unstamped document is classified whether or not the index
+        # anchors this classifier.
         assert corpus_after["classifier_version"] == Model.version
         assert memory_after.declared_types == memory_before["declared_types"]
+        # The update's own checkpoint holds the store, so reclassification
+        # makes no second copy.
+        assert not list((home() / "backups").glob("reclassify-*"))
     assert corpus_after["vec_embedding"] == corpus_before["vec_embedding"]
     conn = connections.open_db_readonly(config.index_path, allow_wal=True)
     try:

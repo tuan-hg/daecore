@@ -1,6 +1,8 @@
 """Classifier-transition coordinator: one owed transition restamps generated memory
 and corpus facets, then anchors the classifier version, under the offline
-maintenance fence."""
+maintenance fence. Memories the live classifier already stamped keep their
+stamps, and a corpus whose index anchors the packaged classifier reclassifies
+only the documents still missing a classification."""
 from __future__ import annotations
 
 import json
@@ -36,9 +38,12 @@ def preview_classifier_transition(config, plan: ClassifierTransitionPlan) -> dic
     finally:
         if store is not None:
             store.close()
-    corpus_rows, _ = _corpus_reclassify_scope(config)
+    anchored = _corpus_anchored(config, plan.target_version)
+    corpus_rows, _ = _corpus_reclassify_scope(config, owed_only=anchored)
     if corpus_rows:
-        _resolve_corpus_reclassify_configs(config, corpus_rows)
+        workspace_configs = _resolve_corpus_reclassify_configs(config, corpus_rows)
+        if anchored:
+            corpus_rows = _classifiable(corpus_rows, workspace_configs)
     return classifier_transition_payload(
         plan,
         disposition='previewed',
@@ -55,7 +60,18 @@ def preview_classifier_transition(config, plan: ClassifierTransitionPlan) -> dic
     )
 
 
-def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
+def _corpus_anchored(config, target: str) -> bool:
+    """Whether the index anchors ``target``. The anchor moves only after a
+    completed corpus pass, and builds stamp new chunks with the classifier
+    they run, so an anchored corpus owes only the documents a build stamped
+    while the classifier was unavailable."""
+    from daecore.reconcile import index_fingerprints
+
+    _fingerprints, anchor, has_index = index_fingerprints(config)
+    return has_index and anchor == target
+
+
+def _corpus_reclassify_scope(config, *, owed_only: bool = False) -> tuple[list[dict], int]:
     """Corpus chunk AND overflow-parent rows in scope for `reclassify`,
     reconstructed into the ingest-time chunk-dict shape
     `classify_and_stamp_facets` expects (id + source + source_path +
@@ -76,63 +92,51 @@ def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
     A genuinely absent index is an empty corpus scope. Once an index exists,
     schema or read failures are hard preflight failures: treating a populated
     unreadable index as empty would publish a false global anchor.
+
+    ``owed_only`` narrows the scope, after those checks covered every row,
+    to the documents holding a row without a complete stamp (the memory
+    rule), every row of each, so overflow passages still inherit their
+    parent's stamp.
     """
-    from daecore.storage.index import connections
+    from daecore.memory.records.coordinates import has_complete_facet_stamp
+    from daecore.storage.index import chunk_projection, connections
     from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.payloads import hydrate_text_rows
 
     if not index_exists(config.index_path):
         return [], 0
     columns = (
-        "id, source, source_path, section_path, content_ref, "
-        "metadata, workspace_id, parent_id"
+        "id, source, source_path, section_path, content_ref, metadata, workspace_id, "
+        "parent_id, content_types, facet_posteriors, classifier_version, tau_version"
     )
     conn = connections.open_db_readonly(config.index_path, allow_wal=True)
     try:
-        rows: list[tuple[str, object]] = []
-        out_of_scope = 0
-        for table in ("chunks", "chunk_parents"):
-            fetched = conn.execute(
-                f"SELECT {columns} FROM {table} WHERE memory_id IS NULL"
-            ).fetchall()
-            from daecore.storage.index.payloads import hydrate_text_rows
-
-            rows.extend((table, row) for row in hydrate_text_rows(conn, fetched))
+        rows = [
+            (table, row)
+            for table in ("chunks", "chunk_parents")
+            for row in conn.execute(f"SELECT {columns} FROM {table} WHERE memory_id IS NULL").fetchall()
+        ]
+        _refuse_noncurrent_corpus_rows(rows)
+        if owed_only:
+            owed = {
+                (row['workspace_id'], row['source_path']) for _table, row in rows
+                if not has_complete_facet_stamp(
+                    chunk_projection.decode_content_types(row['content_types']),
+                    chunk_projection.decode_posteriors(row['facet_posteriors']),
+                    row['classifier_version'], row['tau_version'],
+                )
+            }
+            rows = [(table, row) for table, row in rows if (row['workspace_id'], row['source_path']) in owed]
+        # Text is read only for the rows in scope.
+        rows = [
+            (table, row)
+            for table in ("chunks", "chunk_parents")
+            for row in hydrate_text_rows(conn, [row for row_table, row in rows if row_table == table])
+        ]
     finally:
         conn.close()
 
-    parent_rows = {
-        str(row['id']): row
-        for table, row in rows
-        if table == 'chunk_parents'
-    }
-    for table, row in rows:
-        row_id = str(row['id'])
-        workspace_id = str(row['workspace_id'] or '').strip()
-        if not workspace_id:
-            raise ValueError(
-                f'corpus row {row_id!r} has no workspace identity; '
-                'run `daecore refresh --all` before reclassification'
-            )
-        if table != 'chunks' or row['parent_id'] is None:
-            continue
-        parent_id = str(row['parent_id'])
-        # A fitting semantic unit is its own parent identity and has no
-        # separate chunk_parents row. Only overflow passages point elsewhere.
-        if parent_id == row_id:
-            continue
-        parent = parent_rows.get(parent_id)
-        if parent is None:
-            raise ValueError(
-                f'corpus row {row_id!r} names missing parent {parent_id!r}; '
-                'run `daecore refresh --all` before reclassification'
-            )
-        if str(parent['workspace_id'] or '').strip() != workspace_id:
-            raise ValueError(
-                f'corpus row {row_id!r} and parent {parent_id!r} belong to '
-                'different workspaces; run `daecore refresh --all` before '
-                'reclassification'
-            )
-
+    out_of_scope = 0
     disabled_ids: set[str] = set()
     try:
         from daecore.workspace.registry import load_registry
@@ -170,6 +174,44 @@ def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
             'parent_id': r['parent_id'] if table == 'chunks' else None,
         })
     return chunks, max(0, out_of_scope)
+
+
+def _refuse_noncurrent_corpus_rows(rows) -> None:
+    """Refuse corpus rows outside the current index contract: no workspace
+    identity, or an overflow passage whose parent is missing or belongs to
+    another workspace."""
+    parent_rows = {
+        str(row['id']): row
+        for table, row in rows
+        if table == 'chunk_parents'
+    }
+    for table, row in rows:
+        row_id = str(row['id'])
+        workspace_id = str(row['workspace_id'] or '').strip()
+        if not workspace_id:
+            raise ValueError(
+                f'corpus row {row_id!r} has no workspace identity; '
+                'run `daecore refresh --all` before reclassification'
+            )
+        if table != 'chunks' or row['parent_id'] is None:
+            continue
+        parent_id = str(row['parent_id'])
+        # A fitting semantic unit is its own parent identity and has no
+        # separate chunk_parents row. Only overflow passages point elsewhere.
+        if parent_id == row_id:
+            continue
+        parent = parent_rows.get(parent_id)
+        if parent is None:
+            raise ValueError(
+                f'corpus row {row_id!r} names missing parent {parent_id!r}; '
+                'run `daecore refresh --all` before reclassification'
+            )
+        if str(parent['workspace_id'] or '').strip() != workspace_id:
+            raise ValueError(
+                f'corpus row {row_id!r} and parent {parent_id!r} belong to '
+                'different workspaces; run `daecore refresh --all` before '
+                'reclassification'
+            )
 
 
 def _resolve_corpus_reclassify_configs(config, corpus_rows: list[dict]) -> dict[str, object]:
@@ -214,6 +256,16 @@ def _resolve_corpus_reclassify_configs(config, corpus_rows: list[dict]) -> dict[
     return resolved
 
 
+def _classifiable(corpus_rows: list[dict], workspace_configs: dict[str, object]) -> list[dict]:
+    """The rows the classifier stamps: those of each workspace's eligible
+    sources. A source that opted out stays unclassified by design."""
+    eligible = {
+        workspace_id: {s.name for s in workspace_config.sources if getattr(s, 'embedding_eligible', False)}
+        for workspace_id, workspace_config in workspace_configs.items()
+    }
+    return [row for row in corpus_rows if row['source'] in eligible[str(row['workspace_id'])]]
+
+
 def _restamp_corpus_chunks(
     config,
     corpus_rows: list[dict],
@@ -221,6 +273,7 @@ def _restamp_corpus_chunks(
     classifier,
     on_progress=None,
     workspace_configs: dict[str, object] | None = None,
+    whole_corpus: bool = True,
 ) -> int:
     """Re-run the classifier over `corpus_rows` (see `_corpus_reclassify_scope`,
     which yields both `chunks` and `chunk_parents` rows) and write the resolved
@@ -241,6 +294,7 @@ def _restamp_corpus_chunks(
     necessarily the number whose stamps actually changed). When
     Every group must have an explicit ingest-time configuration. The scope
     reader rejects unattributed rows before this mutation path is reached.
+    A pass over only some documents reads only their stamps.
     """
     import time
 
@@ -251,7 +305,12 @@ def _restamp_corpus_chunks(
     from daecore.storage.index.schema import FACET_STAMP_COLUMNS as stamp_fields
     conn = connections.open_db(config.index_path)
     try:
-        facet_cache = read_existing_facets(conn)
+        if whole_corpus:
+            facet_cache = read_existing_facets(conn)
+        else:
+            facet_cache = {}
+            for workspace_id, source_path in {(row['workspace_id'], row['source_path']) for row in corpus_rows}:
+                facet_cache.update(read_existing_facets(conn, workspace_id=workspace_id, source_path=source_path))
         by_workspace: dict[str | None, list[dict]] = {}
         for row in corpus_rows:
             by_workspace.setdefault(row.get('workspace_id'), []).append(row)
@@ -430,12 +489,15 @@ def execute_classifier_transition(
     stream,
     operation_type: str = 'daecore.cli.memory.reclassify.apply',
     fence=None,
+    checkpoint: str | None = None,
 ) -> ClassifierTransitionStatus:
     """Execute one already-owed transition under its recovery fence.
 
     The coordinator controls the global scope, lock, backup, cutover, and
     recovery evidence. A containing update can supply its active fence; the
     same owned work then returns without reopening that caller's transaction.
+    The update also names the ``checkpoint`` it sealed before changing
+    anything, which stands in for the transition's own store backup.
     """
     from daecore.daemon.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.records import MaintenancePhase
@@ -477,6 +539,7 @@ def execute_classifier_transition(
                             flow=flow,
                             fence=fence,
                             stream=stream,
+                            checkpoint=checkpoint,
                         )
                 except GenerationLeaseHeldError as exc:
                     term.step(
@@ -566,17 +629,17 @@ def execute_classifier_transition(
 
 
 def _execute_classifier_transition_locked(
-    *, config, store, expected_transition, flow, fence, stream,
+    *, config, store, expected_transition, flow, fence, stream, checkpoint=None,
 ) -> ClassifierTransitionStatus:
     """Re-stamp installation-wide memory and corpus through the classifier,
     then anchor the classifier
     version so `daecore update`'s reconcile registry can detect a future
     classifier swap (the self-reconciling reconcile registry).
 
-    Classify-only backfill, now a full re-stamp: every in-scope record/chunk
-    is re-classified, not just the restamp-pending ones, so a classifier or
-    embedder update can be rolled onto memory the same way an embedder swap
-    rolls onto the indexed corpus. The classifier is the sole source of
+    Classify-only backfill: every in-scope record/chunk without the live
+    classifier's stamp is re-classified, not just the restamp-pending ones,
+    so a classifier or embedder update can be rolled onto memory the same way
+    an embedder swap rolls onto the indexed corpus. The classifier is the sole source of
     routing facets; a record's declared types are preserved as
     ``declared_types`` provenance. Lifecycle state is untouched: deadlines
     and attention are orthogonal to semantic facets. ``refresh`` may classify
@@ -585,12 +648,17 @@ def _execute_classifier_transition_locked(
     This coordinator updates both durable facet populations without
     re-embedding either one.
 
-    Every run re-stamps every generated-memory record and every enabled corpus
-    workspace; ``workspace_id`` is provenance, not a caller-selected scope.
-    The coordinator is single-writer and backup-first (the memory store; corpus facet
-    columns are a plain idempotent UPDATE with no separate backup), and
-    idempotent in effect. Preview is owned by the read-only entry path and
-    never reaches this locked mutation coordinator.
+    Every run covers every generated-memory record and every enabled corpus
+    workspace, and once the index anchors the packaged classifier, only that
+    corpus's documents still missing a classification; ``workspace_id`` is
+    provenance, not a caller-selected scope. The stamp is the cache key: a
+    record the live classifier already stamped completely keeps that stamp,
+    whatever withdrew the store's anchor.
+    The coordinator is single-writer and backup-first (the memory store, or
+    a containing update's sealed checkpoint; corpus facet columns are a plain
+    idempotent UPDATE with no separate backup), and idempotent in effect.
+    Preview is owned by the read-only entry path and never reaches this
+    locked mutation coordinator.
     """
     from datetime import datetime
 
@@ -674,7 +742,30 @@ def _execute_classifier_transition_locked(
     # Store-owned memory is installation-global. Reclassification must never
     # interpret provenance workspace_id as a membership boundary.
     memory_records = list(records)
-    corpus_rows, corpus_out_of_scope = _corpus_reclassify_scope(config)
+    corpus_anchored = _corpus_anchored(config, current_transition.target_version)
+    corpus_rows, corpus_out_of_scope = _corpus_reclassify_scope(config, owed_only=corpus_anchored)
+    workspace_configs = None
+    if corpus_rows:
+        flow.stage(
+            'preflight',
+            'Resolving per-workspace classification policies',
+            detail='reusing each in-scope corpus workspace ingest contract',
+        )
+        try:
+            workspace_configs = _resolve_corpus_reclassify_configs(config, corpus_rows)
+        except (OSError, ValueError) as exc:
+            term.step(
+                'fail',
+                'Corpus workspace policy resolution failed',
+                detail=(
+                    f'{exc}; {_UNCHANGED}'
+                ),
+                stream=sys.stderr,
+            )
+            term.fix_hint('daecore refresh --all', stream=sys.stderr)
+            return ClassifierTransitionStatus.FAILED
+        if corpus_anchored:
+            corpus_rows = _classifiable(corpus_rows, workspace_configs)
 
     flow.stage(
         'resolved',
@@ -697,7 +788,10 @@ def _execute_classifier_transition_locked(
     term.step(
         'info', 'Corpus scope',
         detail=(
-            f'{term.count(len(corpus_rows), "chunk")} in scope' if index_exists(config.index_path)
+            f'{term.count(len(corpus_rows), "chunk")} in documents without a classification'
+            if corpus_anchored and corpus_rows
+            else 'classifier unchanged; chunk stamps kept' if corpus_anchored
+            else f'{term.count(len(corpus_rows), "chunk")} in scope' if index_exists(config.index_path)
             else 'no index yet — workspaces skipped; run `daecore refresh` first'
         ),
         stream=stream,
@@ -711,8 +805,9 @@ def _execute_classifier_transition_locked(
 
     if not memory_records and not corpus_rows:
         # Vacuously current: an empty store+corpus trivially matches any
-        # classifier version. Anchor now so the reconcile registry does not
-        # re-plan the transition forever on an empty/new project.
+        # classifier version, and repaid stamp debt owes only the anchor.
+        # Anchor now so the reconcile registry does not re-plan the
+        # transition forever.
         try:
             begin_authoritative_restamp()
             flow.stage(
@@ -744,27 +839,6 @@ def _execute_classifier_transition_locked(
         flow.finish('complete', detail='nothing to reclassify')
         return ClassifierTransitionStatus.COMPLETED
 
-    workspace_configs = None
-    if corpus_rows:
-        flow.stage(
-            'preflight',
-            'Resolving per-workspace classification policies',
-            detail='reusing each in-scope corpus workspace ingest contract',
-        )
-        try:
-            workspace_configs = _resolve_corpus_reclassify_configs(config, corpus_rows)
-        except (OSError, ValueError) as exc:
-            term.step(
-                'fail',
-                'Corpus workspace policy resolution failed',
-                detail=(
-                    f'{exc}; {_UNCHANGED}'
-                ),
-                stream=sys.stderr,
-            )
-            term.fix_hint('daecore refresh --all', stream=sys.stderr)
-            return ClassifierTransitionStatus.FAILED
-
     flow.stage(
         'preflight',
         'Loading classifier',
@@ -792,9 +866,16 @@ def _execute_classifier_transition_locked(
             ),
         )
 
+    # The stamp is the cache key: a memory the live classifier already
+    # stamped completely keeps that stamp.
+    memory_records = [
+        r for r in memory_records
+        if needs_facet_restamp(r)
+        or (r.classifier_version, r.tau_version) != (classifier.version, classifier.tau_version)
+    ]
     stamp = datetime.now(tz=UTC).strftime('%Y%m%dT%H%M%SZ')
     backup_dir = home() / 'backups' / f'reclassify-{stamp}'
-    if memory_records:
+    if memory_records and checkpoint is None:
         flow.stage(
             'apply',
             'Creating rollback backup',
@@ -827,6 +908,15 @@ def _execute_classifier_transition_locked(
                 stream=sys.stderr,
             )
             return ClassifierTransitionStatus.FAILED
+    elif memory_records:
+        # The containing update sealed a checkpoint of this store before
+        # changing anything, and restores the store itself if it fails.
+        term.step(
+            'skip',
+            'Store backup',
+            detail=f"the update's checkpoint {checkpoint} holds the store",
+            stream=stream,
+        )
     else:
         # Nothing in the memory store is about to move this run (corpus-only
         # work) -- `backup_store` refuses to "succeed" over zero data files
@@ -840,9 +930,9 @@ def _execute_classifier_transition_locked(
             stream=stream,
         )
     backup_summary = (
-        str(backup_dir)
-        if memory_records
-        else 'skipped — no installation-global memory records'
+        f'checkpoint {checkpoint}' if memory_records and checkpoint is not None
+        else str(backup_dir) if memory_records
+        else 'skipped — no memory needed a new stamp'
     )
 
     # The ONLY writes to this stream between open and close are
@@ -879,6 +969,7 @@ def _execute_classifier_transition_locked(
                     classifier=classifier,
                     on_progress=bar.update,
                     workspace_configs=workspace_configs,
+                    whole_corpus=not corpus_anchored,
                 )
             crashpoint('classifier-corpus-restamped')
     except KeyboardInterrupt:
@@ -887,7 +978,7 @@ def _execute_classifier_transition_locked(
         # re-stamped or wholly unchanged, never a half-written record.
         state_note = (
             'memory and corpus re-stamps are each all-or-nothing; '
-            f'backup retained at {backup_dir}; safe to re-run'
+            f'backup: {backup_summary}; safe to re-run'
             if memory_records
             else 'corpus transaction rolls back; safe to re-run'
         )
@@ -904,29 +995,19 @@ def _execute_classifier_transition_locked(
     try:
         _anchor_classifier_version(config, store)
     except KeyboardInterrupt:
-        backup_note = (
-            f'backup retained at {backup_dir}'
-            if memory_records
-            else 'backup skipped because no memory records were in scope'
-        )
         return _report_reclassify_interrupted(
             flow=flow,
             detail=(
                 'data reclassification committed, but classifier anchor '
                 'publication interrupted; the anchors may be split and '
-                f'are still owed; {backup_note}; '
+                f'are still owed; backup: {backup_summary}; '
                 'safe to re-run `daecore memory reclassify`'
             ),
         )
     except OSError as exc:
-        backup_note = (
-            f'backup retained at {backup_dir}'
-            if memory_records
-            else 'backup skipped because no memory records were in scope'
-        )
         return _render_reclassify_anchor_io_failure(
             exc,
-            backup_note=backup_note,
+            backup_note=f'backup: {backup_summary}',
             empty_state=False,
         )
 

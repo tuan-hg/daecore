@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a few unclassified memories no longer reclassify everything
+  (2026-10-15).** An update now reclassifies only the memories and
+  documents the current classifier has not already classified, and every
+  document only when the classifier changed. Before, one memory saved
+  while the classifier was unavailable made the next update reclassify
+  every memory and document, which took minutes on a large store. Inside
+  an update, reclassification no longer makes its own copy of the memory
+  store, because the update's checkpoint already holds it.
+
 - **Changed: the wordmark sits inside the closing result (2026-10-15).**
   After a successful update or setup in a terminal, the wordmark, now
   `D A E C ◈ R E`, appears inside the result, directly above the Version

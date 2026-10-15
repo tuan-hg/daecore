@@ -569,11 +569,101 @@ def test_current_anchor_plus_incomplete_record_is_journaled_stamp_debt(
     assert reclassification.owed_classifier_transition(_config(args)) is None
 
 
+@pytest.mark.parametrize('index_anchor', ['packaged', 'older'])
+def test_reclassification_keeps_stamps_the_live_classifier_wrote_and_an_anchored_corpus(
+    tmp_path, monkeypatch, index_anchor,
+) -> None:
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
+    from daecore.memory import reclassification
+    from daecore.memory.facet_restamp import read_store_meta
+    from daecore.memory.records.schema import MemoryRecord
+    from daecore.storage.index import chunk_projection, connections, metadata
+
+    args = _args(tmp_path, monkeypatch)
+    unstamped_chunk = _seed_corpus_chunk(args, source_path='docs/unstamped.md', content='The ledger uses Postgres.')
+    stamped_chunk = _seed_corpus_chunk(args, source_path='docs/stamped.md', content='The queue uses NATS.')
+    damaged_chunk = _seed_corpus_chunk(args, source_path='docs/damaged.md', content='The cache uses Redis.')
+    contents = {
+        'current': 'Record current chose SQLite for the cache.',
+        'stale': 'Record stale chose Kafka for events.',
+        'unstamped': 'Record unstamped chose Redis for sessions.',
+    }
+    decision = {facet: 0.9 if facet == 'decision' else 0.02 for facet in FACETS}
+    store = MemoryStore(_config(args))
+    try:
+        # No store anchor: an incomplete write, or a released hold whose
+        # complete stamp came from an older classifier, withdraws it.
+        set_exact_record_state(store, [
+            MemoryRecord(
+                id=memory_id(contents['current']), content=contents['current'], content_types=['decision'],
+                declared_types=['decision'], facet_posteriors=decision,
+                classifier_version=_Classifier.version, tau_version=_Classifier.tau_version,
+            ),
+            MemoryRecord(
+                id=memory_id(contents['stale']), content=contents['stale'], content_types=['decision'],
+                declared_types=['decision'], facet_posteriors=decision,
+                classifier_version='older-classifier@1', tau_version='older-tau',
+            ),
+            MemoryRecord(
+                id=memory_id(contents['unstamped']), content=contents['unstamped'], content_types=['decision'],
+                declared_types=['decision'],
+            ),
+        ])
+    finally:
+        store.close()
+    conn = connections.open_db(_config(args).index_path)
+    try:
+        # One document the live classifier stamped, one a build saved while
+        # the classifier was unavailable, and one whose stamp was damaged.
+        for chunk in (stamped_chunk, damaged_chunk):
+            chunk_projection.update_chunk_classifier_stamp(
+                conn, chunk, content_type='decision', content_types=['decision'], facet_confidence=0.9,
+                corpus_date=None, corpus_date_basis=None, facet_posteriors=decision,
+                classifier_version=_Classifier.version, tau_version=_Classifier.tau_version, now_epoch=1,
+            )
+        conn.execute("UPDATE chunks SET facet_posteriors = '{}' WHERE id = ?", (damaged_chunk,))
+        metadata.set_meta(conn, 'classifier_version', (
+            CLASSIFIER_BUNDLE.classifier_version if index_anchor == 'packaged' else 'older-classifier'))
+        conn.commit()
+    finally:
+        conn.close()
+
+    transition = reclassification.owed_classifier_transition(_config(args))
+    assert transition is not None and transition.reason == 'version_transition'
+    anchored = index_anchor == 'packaged'
+    _allow_current_test_workspace_configs(args, monkeypatch)
+    stamped_before = _read_chunk(args, stamped_chunk)
+    _install_classifier(monkeypatch)
+    assert run_classifier_transition(args) == 0
+
+    after = {name: _read_record(args, memory_id(content)) for name, content in contents.items()}
+    # The stamp is the cache key: missing and other classifiers' stamps are
+    # redone, while a stamp the live classifier already wrote is kept.
+    assert after['unstamped'].classifier_version == _Classifier.version
+    assert after['stale'].classifier_version == _Classifier.version
+    assert after['current'].content_types == ['decision']
+    # Documents follow the same key: the unstamped and damaged ones are
+    # classified, and the stamped one keeps its stamp; an index that anchors
+    # the packaged classifier does not even rewrite it.
+    assert _read_chunk(args, unstamped_chunk)['classifier_version'] == _Classifier.version
+    assert chunk_projection.decode_content_types(_read_chunk(args, damaged_chunk)['content_types']) == ['constraint']
+    assert _read_chunk(args, stamped_chunk)['content_types'] == stamped_before['content_types']
+    if anchored:
+        assert _read_chunk(args, stamped_chunk) == stamped_before
+    store = MemoryStore(_config(args), create=False)
+    try:
+        assert read_store_meta(store)['classifier_version'] == CLASSIFIER_BUNDLE.classifier_version
+    finally:
+        store.close()
+    assert reclassification.owed_classifier_transition(_config(args)) is None
+
+
+@pytest.mark.parametrize('anchored', [False, True])
 @pytest.mark.parametrize('defect', ['unattributed', 'missing_parent', 'metadata'])
 def test_corpus_scope_refuses_noncurrent_rows_before_reclassification(
-    tmp_path, monkeypatch, defect,
+    tmp_path, monkeypatch, defect, anchored,
 ) -> None:
-    from daecore.storage.index import connections
+    from daecore.storage.index import connections, metadata
 
     args = _args(tmp_path, monkeypatch)
     chunk_id = _seed_corpus_chunk(
@@ -601,6 +691,9 @@ def test_corpus_scope_refuses_noncurrent_rows_before_reclassification(
                 ('{malformed', chunk_id),
             )
             match = 'has malformed metadata'
+        if anchored:
+            # An index that already anchors the target still checks every row.
+            metadata.set_meta(conn, 'classifier_version', 'new')
         conn.commit()
     finally:
         conn.close()

@@ -41,7 +41,9 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
     tmp_path, monkeypatch, failure_stage,
 ):
     config = SimpleNamespace(index_path=tmp_path / 'missing-index.db', memory_root=tmp_path / 'projects')
-    record = SimpleNamespace(content_type='observation', content='record')
+    # An older classifier's stamp keeps the record in scope.
+    record = SimpleNamespace(content_type='observation', content='record',
+                             classifier_version='old', tau_version='old-tau')
 
     def _records(include_inactive):
         assert include_inactive
@@ -100,7 +102,7 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
     )
     monkeypatch.setattr(
         'daecore.inference.roles.classifier.load_default',
-        lambda: SimpleNamespace(version='test'),
+        lambda: SimpleNamespace(version='test', tau_version='test-tau'),
     )
     monkeypatch.setattr('daecore.paths.home', lambda: tmp_path)
 
