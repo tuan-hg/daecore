@@ -147,9 +147,9 @@ def _managed_runtime_status() -> tuple[RuntimeStatus, str | None]:
 
 def _home_unsafe(path: Path) -> bool:
     """True when control writes would refuse this existing home."""
-    from daecore.private_files import control_writes_refused
+    from daecore.private_files import control_refusal
 
-    return path.is_dir() and control_writes_refused(path)
+    return path.is_dir() and control_refusal(path) is not None
 
 
 def setup_absent() -> bool:
@@ -314,7 +314,9 @@ def build_status_snapshot(
         degradation.append("runtime_rollback_unreadable")
     if deferred:
         degradation.append("index_rebuild_deferred")
-    if maintenance.get("integrity") not in {None, "ok"}:
+    if maintenance.get("integrity") == "control_unsafe":
+        degradation.append("control_unsafe")
+    elif maintenance.get("integrity") not in {None, "ok"}:
         degradation.append("maintenance_evidence_invalid")
     if models is None or models.posture == "unavailable":
         degradation.append("models_unavailable")

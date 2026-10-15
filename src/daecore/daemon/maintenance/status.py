@@ -49,6 +49,30 @@ def _age_seconds(created_at: str) -> int | None:
     return max(0, int((utc_now() - parsed).total_seconds()))
 
 
+def _unreadable(exc: BaseException, detail: str, *, operation: str | None = None) -> MaintenanceStatus:
+    """A record that cannot be read: a control folder other accounts can
+    change says so and names its fix; anything else is an invalid record."""
+    from daecore.private_files import custody_cause, custody_refusal
+
+    custody = custody_cause(exc)
+    if custody is None:
+        return _invalid(detail, operation=operation)
+    problem, remedy = custody_refusal(custody)
+    return MaintenanceStatus(
+        active=True,
+        integrity="control_unsafe",
+        operation=None,
+        posture=None,
+        daemon_was_running=None,
+        phase="unknown",
+        frozen_at=None,
+        recovery_required=True,
+        age_seconds=None,
+        detail=f"{problem}: {custody.path}",
+        action=f"{remedy}, then run the command again",
+    )
+
+
 def _invalid(detail: str, *, operation: str | None = None) -> MaintenanceStatus:
     return MaintenanceStatus(
         active=True,
@@ -109,16 +133,32 @@ def _owner_is_live(
     )
 
 
+def maintenance_custody_refusal():
+    """Why other accounts' access keeps a maintenance record unreadable, if it
+    does: the folder or the record file, exactly as the reader refused it."""
+    from daecore.private_files import custody_cause
+
+    for read in (read_maintenance_intent, read_maintenance_manifest):
+        try:
+            read()
+        except (MaintenanceIntentIntegrityError, MaintenanceManifestIntegrityError) as exc:
+            custody = custody_cause(exc)
+            if custody is not None:
+                return custody
+    return None
+
+
 def read_maintenance_status() -> MaintenanceStatus:
     """Read durable maintenance records without mutating or repairing them."""
     try:
         intent = read_maintenance_intent()
     except MaintenanceIntentIntegrityError as exc:
-        return _invalid(f"maintenance intent is invalid: {exc}")
+        return _unreadable(exc, f"maintenance intent is invalid: {exc}")
     try:
         manifest = read_maintenance_manifest()
     except MaintenanceManifestIntegrityError as exc:
-        return _invalid(
+        return _unreadable(
+            exc,
             f"maintenance operation manifest is invalid: {exc}",
             operation=None if intent is None else intent.operation,
         )
@@ -220,4 +260,4 @@ def read_maintenance_status() -> MaintenanceStatus:
     )
 
 
-__all__ = ["MaintenanceStatus", "read_maintenance_status"]
+__all__ = ["MaintenanceStatus", "maintenance_custody_refusal", "read_maintenance_status"]

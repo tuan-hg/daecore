@@ -223,10 +223,17 @@ _REASON_MESSAGES = {
     "runtime_provider_unavailable": "The configured inference runtime is unavailable.",
     "runtime_provider_unsupported": "The installed ONNX Runtime offers DirectML, which is not supported.",
     "service_identity_missing": "Daecore is running without a trusted identity record.",
-    "home_unsafe": (
-        "Other accounts can change the Daecore home, or it is reached through a link; "
-        "Daecore will not write there."
+    "home_unsafe": "Other accounts can change the Daecore home folder, so Daecore will not write there.",
+    "home_foreign_owner": "Another account owns the Daecore home folder, so Daecore will not write there.",
+    "home_linked": (
+        "The Daecore home is reached through a link or is not a real folder, so Daecore "
+        "will not write there."
     ),
+    "home_ancestor_unsafe": (
+        "Other accounts can change a folder above the Daecore home, so Daecore will not "
+        "write there."
+    ),
+    "home_unopenable": "Daecore cannot open its home folder, so it will not write there.",
     "home_posture_exposed": (
         "The Daecore home, relay directory, or pidfile grants access beyond the owning user."
     ),

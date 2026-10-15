@@ -304,6 +304,7 @@ def maintenance_artifact_spawn_refusal() -> MaintenanceDecision | None:
         MaintenanceManifestError,
         read_maintenance_manifest,
     )
+    from daecore.private_files import custody_cause
 
     try:
         intent = read_maintenance_intent()
@@ -317,6 +318,7 @@ def maintenance_artifact_spawn_refusal() -> MaintenanceDecision | None:
                 "maintenance intent unavailable: "
                 f"{_reason(exc)}"
             ),
+            cause=custody_cause(exc),
         )
     try:
         manifest = read_maintenance_manifest()
@@ -330,6 +332,7 @@ def maintenance_artifact_spawn_refusal() -> MaintenanceDecision | None:
                 "maintenance manifest unavailable: "
                 f"{_reason(exc)}"
             ),
+            cause=custody_cause(exc),
         )
     if intent is None and manifest is None:
         return None

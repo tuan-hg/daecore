@@ -410,6 +410,66 @@ def test_a_home_the_custody_walk_cannot_open_is_reported_unsafe(tmp_path, monkey
     assert 'home_unsafe' in json.loads(capsys.readouterr().out)['degradation']
 
 
+def test_status_names_the_unsafe_home_and_its_one_fix(tmp_path, monkeypatch, capsys) -> None:
+    """A home only other accounts' access makes unsafe names the folder and setup."""
+    import daecore.cli.dispatch as cli_dispatch
+    from daecore.config import packaged_authority_template_bytes
+    from daecore.private_files import control_refusal, custody_refusal
+
+    home = _isolate_dispatch_control(tmp_path, monkeypatch)
+    _bound_owners(monkeypatch)
+    home.mkdir()
+    (home / 'daecore.toml').write_bytes(packaged_authority_template_bytes())
+    grant_others_write(home)
+
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'status'])
+    cli_dispatch._dispatch()
+    out = capsys.readouterr().out
+    problem, _remedy = custody_refusal(control_refusal(home))
+    assert problem in out
+    assert str(home) in out
+    assert 'fix: daecore setup' in out
+
+
+@pytest.mark.parametrize(('kind', 'reason'), [
+    ('write', 'home_unsafe'),
+    ('owner', 'home_foreign_owner'),
+    ('linked', 'home_linked'),
+    ('ancestor', 'home_ancestor_unsafe'),
+    ('unopenable', 'home_unopenable'),
+])
+def test_doctor_names_each_way_the_home_refuses_control_writes(
+    tmp_path, monkeypatch, capsys, kind, reason,
+) -> None:
+    import daecore.cli.dispatch as cli_dispatch
+    from daecore import private_files
+    from daecore.config import packaged_authority_template_bytes
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.render import message_for_reason
+
+    home = _isolate_dispatch_control(tmp_path, monkeypatch)
+    _bound_owners(monkeypatch)
+    home.mkdir()
+    (home / 'daecore.toml').write_bytes(packaged_authority_template_bytes())
+    walk = private_files.control_directory
+
+    def refusing(path, **kwargs):
+        if Path(path) == home:
+            if kind == 'unopenable':
+                raise PermissionError(13, 'Permission denied', str(path))
+            raise private_files.ControlCustodyError('refused', path, kind)
+        return walk(path, **kwargs)
+
+    monkeypatch.setattr(private_files, 'control_directory', refusing)
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'doctor', '--json'])
+    cli_dispatch._dispatch()
+    checks = [check for area in json.loads(capsys.readouterr().out)['areas'] for check in area['checks']]
+    assert reason in {check['reason_code'] for check in checks}
+    assert action_for_reason(reason) is not None
+    # Its own sentence, not the fallback built from the code.
+    assert message_for_reason(reason) != reason.replace('_', ' ').capitalize() + '.'
+
+
 def test_status_and_doctor_name_setup_before_anything_is_set_up(tmp_path, monkeypatch, capsys) -> None:
     """Before setup, both commands name the one prerequisite instead of symptoms."""
     import daecore.cli.dispatch as cli_dispatch

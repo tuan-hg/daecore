@@ -23,7 +23,6 @@ _AGENT_APPS = (('claude-code', 'Claude Code'), ('codex', 'Codex'), ('cursor', 'C
                ('github-copilot', 'GitHub Copilot'), ('copilot', 'GitHub Copilot'))
 # Degradation codes in the words a person would use; JSON keeps the codes.
 _DEGRADATION = {
-    'home_unsafe': 'the Daecore home is not private',
     'workspace_registry_unreadable': 'the workspace list cannot be read',
     'sync_policy_unreadable': 'the sync setting cannot be read',
     'background_task_status_unreadable': 'background task status cannot be read',
@@ -42,6 +41,18 @@ _DEGRADATION = {
     'maintenance_evidence_invalid': 'maintenance records need attention',
     'models_unavailable': 'local models are unavailable',
 }
+
+
+def _render_custody_refusal(refusal, stream, *, setup_repairs: bool = False) -> None:
+    """Why control writes refuse a folder or file, where, and its one fix: setup
+    makes a home your account owns private; anything else is a change by hand."""
+    from daecore.private_files import custody_refusal
+
+    if refusal is None:  # repaired since the snapshot
+        return
+    problem, remedy = custody_refusal(refusal)
+    term.step('warn', problem, path=refusal.path,
+              fix='daecore setup' if setup_repairs and refusal.kind == 'write' else remedy, stream=stream)
 
 
 def _recall_state(daemon):
@@ -385,7 +396,12 @@ def render_status(snapshot, *, verbose=False, stream=None):
     if snapshot.runtime.rollback_error:
         term.step('warn', 'Rollback evidence unavailable',
                   detail=f'{snapshot.runtime.rollback_error}; model cleanup paused', stream=stream)
-    if snapshot.maintenance.get('active'):
+    if 'control_unsafe' in snapshot.degradation:
+        # Unreadable maintenance records, because others can change their folder or file.
+        from daecore.daemon.maintenance.status import maintenance_custody_refusal
+
+        _render_custody_refusal(maintenance_custody_refusal(), stream)
+    elif snapshot.maintenance.get('active'):
         term.panel('Work in progress', [
             ('operation', _operation_name(snapshot.maintenance.get('operation'))),
             ('phase', str(snapshot.maintenance.get('phase') or 'unknown').replace('_', ' ')),
@@ -414,10 +430,16 @@ def render_status(snapshot, *, verbose=False, stream=None):
         term.step('warn', 'Daecore is not set up for this account yet', stream=stream)
         term.fix_hint('daecore setup', stream=stream)
     else:
-        if snapshot.degradation:
+        if 'home_unsafe' in snapshot.degradation:
+            from daecore.private_files import control_refusal
+
+            _render_custody_refusal(control_refusal(Path(snapshot.daecore_home)), stream, setup_repairs=True)
+        # Folder custody shows as its own row with its own fix.
+        others = [item for item in snapshot.degradation if item not in {'home_unsafe', 'control_unsafe'}]
+        if others:
             term.step('warn', 'Needs attention', detail='; '.join(
-                _DEGRADATION.get(item, item.replace('_', ' ')) for item in snapshot.degradation), stream=stream)
-        if snapshot.degradation or _incomplete(snapshot):
+                _DEGRADATION.get(item, item.replace('_', ' ')) for item in others), stream=stream)
+        if others or _incomplete(snapshot):
             term.fix_hint('daecore doctor', stream=stream)
     summary = ('workspace total unavailable' if 'workspace_registry_unreadable' in snapshot.degradation
                else term.count(len(snapshot.workspaces), 'workspace'))

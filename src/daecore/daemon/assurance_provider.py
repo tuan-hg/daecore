@@ -36,6 +36,14 @@ _KINDS = frozenset({
     "mcp_continuity.recovered",
 })
 _BASE_FIELDS = frozenset({"timestamp", "kind", "level", "correlation_id"})
+# Each way the home fails control-write custody, as its own Doctor finding.
+_HOME_REFUSALS = {
+    "write": "home_unsafe",
+    "owner": "home_foreign_owner",
+    "linked": "home_linked",
+    "ancestor": "home_ancestor_unsafe",
+    "unopenable": "home_unopenable",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -700,13 +708,14 @@ class RuntimeConfigurationProvider:
     def observe(self, health: HealthContract) -> ProviderResult:
         if health.provider_id != self.provider_id:
             raise ValueError("runtime provider received the wrong health contract")
-        from daecore.private_files import control_writes_refused
+        from daecore.private_files import control_refusal
 
         # The same check every control write makes before writing here.
-        if self._home.is_dir() and control_writes_refused(self._home):
+        refusal = control_refusal(self._home) if self._home.is_dir() else None
+        if refusal is not None:
             return self._result(
                 ObservationVerdict.FAIL,
-                "home_unsafe",
+                _HOME_REFUSALS[refusal.kind],
                 {"configuration_files": 0, "runtime_pointer": 0},
             )
         config_path = self._home / "daecore.toml"

@@ -91,9 +91,21 @@ _REASON_ACTIONS = {
     "runtime_provider_unavailable": _ACCELERATOR_ACTION,
     "runtime_provider_unsupported": _ACCELERATOR_ACTION,
     "service_identity_missing": "Run `daecore restart`.",
-    "home_unsafe": (
-        "Give only your account write access to the Daecore home and open it by its real path, "
-        "not through a link, then rerun `daecore doctor`."
+    # Setup makes a home your account owns private once you approve.
+    "home_unsafe": "Run `daecore setup`.",
+    "home_foreign_owner": (
+        "Make your account the owner of the Daecore home folder, then rerun `daecore doctor`."
+    ),
+    "home_linked": (
+        "Open the Daecore home by its real folder path, not through a link, then rerun "
+        "`daecore doctor`."
+    ),
+    "home_ancestor_unsafe": (
+        "Remove other accounts' write access to the folders above the Daecore home, then "
+        "rerun `daecore doctor`."
+    ),
+    "home_unopenable": (
+        "Give your account access to the Daecore home folder, then rerun `daecore doctor`."
     ),
     "home_posture_exposed": (
         "Restrict the Daecore home, its `relay` directory, and `daemon.pid` to "

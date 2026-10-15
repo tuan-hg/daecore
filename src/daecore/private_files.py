@@ -29,8 +29,9 @@ class ControlCustodyError(OSError):
 
     ``kind`` names the refusal: ``write`` when other accounts can change the
     path, ``owner`` when another account owns it, ``linked`` for a link or
-    file where a folder must be, and ``ancestor`` when other accounts can
-    change a folder above it. :func:`custody_refusal` words it for people.
+    file where a folder must be, ``ancestor`` when other accounts can
+    change a folder above it, and ``unopenable`` when the custody walk
+    cannot open it at all. :func:`custody_refusal` words it for people.
     """
 
     def __init__(self, message: str, path, kind: str, *, directory: bool = True) -> None:
@@ -62,6 +63,8 @@ def custody_refusal(exc: ControlCustodyError) -> tuple[str, str]:
     if exc.kind == 'ancestor':
         return (f'Another account can change a folder that holds {area}',
                 "remove other accounts' write access to the folders above it")
+    if exc.kind == 'unopenable':
+        return f'{area[:1].upper()}{area[1:]} cannot be opened', f'give your account access to that {item}'
     return f'Another account can change files in {area}', f"remove other accounts' write access to that {item}"
 
 
@@ -249,17 +252,25 @@ def control_directory(path: Path, *, create: bool = False, trusted: bool = False
         raise
 
 
-def control_writes_refused(path: Path) -> bool:
-    """True when control writes would refuse this directory, for whatever reason the walk fails.
+def custody_cause(exc: BaseException) -> ControlCustodyError | None:
+    """The folder-custody refusal behind ``exc``, when that is what it was."""
+    return next((error for error in (exc, exc.__cause__) if isinstance(error, ControlCustodyError)), None)
+
+
+def control_refusal(path: Path) -> ControlCustodyError | None:
+    """Why control writes would refuse this directory, or None when they would not.
 
     A walk that cannot even open the path (another owner's 0700 home, a denied
-    listing) refuses every control write just as a link or a shared grant does.
+    listing) refuses every control write just as a link or a shared grant does;
+    its kind is ``unopenable``.
     """
     try:
         with control_directory(path, trusted=True):
-            return False
+            return None
+    except ControlCustodyError as exc:
+        return exc
     except OSError:
-        return True
+        return ControlCustodyError('control directory cannot be opened', path, 'unopenable')
 
 
 @contextmanager
@@ -443,7 +454,7 @@ def restrict_owned_directory(path: Path) -> None:
             if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                 raise OSError(f'private work directory changed: {path}')
             if opened.st_uid != os.getuid():
-                raise OSError(f'private work directory has a foreign owner: {path}')
+                raise ControlCustodyError('private work directory has a foreign owner', path, 'owner')
             os.fchmod(fd, 0o700)
         finally:
             os.close(fd)
@@ -470,7 +481,7 @@ def restrict_owned_directory(path: Path) -> None:
             security_info = win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION
             old = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT, security_info)
             if old.GetSecurityDescriptorOwner() != desired.GetSecurityDescriptorOwner():
-                raise OSError(f'private work directory has a foreign owner: {path}')
+                raise ControlCustodyError('private work directory has a foreign owner', path, 'owner')
             try:
                 _verify_descriptor(old, desired)
             except OSError:
@@ -482,9 +493,12 @@ def restrict_owned_directory(path: Path) -> None:
                 _verify_descriptor(win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT, security_info), desired)
         finally:
             handle.Close()
+    except ControlCustodyError:
+        raise
     except Exception as exc:
         raise OSError(f'could not protect private work directory: {path}: {exc}') from exc
 
 
-__all__ = ['ControlCustodyError', 'control_descriptor', 'control_directory', 'control_writes_refused', 'custody_refusal',
+__all__ = ['ControlCustodyError', 'control_descriptor', 'control_directory', 'control_refusal', 'custody_cause',
+           'custody_refusal',
            'open_private', 'posix_custody_kind', 'read_control_bytes', 'restrict_owned_directory']

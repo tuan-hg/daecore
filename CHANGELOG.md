@@ -6,6 +6,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: folder-permission problems name the folder and the fix
+  (2026-10-14).** `status` and `doctor` now say exactly why Daecore will not
+  write to its home folder: other accounts can change it, another account
+  owns it, it is reached through a link, a folder above it is open to
+  others, or Daecore cannot open it. When your account owns the home and
+  only other accounts' access is wrong, the fix is `daecore setup`: its
+  first step offers to make the home private to your account (`--yes`
+  approves). A command refused because Daecore's control folder, or a record
+  in it, is open to other accounts now names it and the fix, instead of
+  reporting "Daecore maintenance is active", and `status` shows the same.
+
 - **Changed: `daecore update --models` repairs the models (2026-10-14).** It
   verifies every model file, downloads any that is missing or damaged, tests
   each model and restarts a running Daecore to load them. It changes no code

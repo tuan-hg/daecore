@@ -97,14 +97,17 @@ def test_durable_intent_blocks_new_background_units() -> None:
     assert snapshot.active_units == ()
 
 
-def test_pending_uninstall_pauses_new_background_units(monkeypatch) -> None:
+# An unsafe control folder stays refused until someone changes its access,
+# so background work waits quietly instead of failing on every tick.
+@pytest.mark.parametrize("code", ["operation.uninstall_pending", "operation.control_unsafe"])
+def test_a_paused_installation_pauses_new_background_units(monkeypatch, code) -> None:
     from daecore.operations import runtime
     from daecore.operations.errors import OperationRefusal, OperationRefusedError
 
     @contextmanager
     def refused_scope(*_args, **_kwargs):
         raise OperationRefusedError(OperationRefusal(
-            code="operation.uninstall_pending",
+            code=code,
             requested_operation="daecore.background.projection_outbox",
             blocked_by="uninstall",
             posture="offline",

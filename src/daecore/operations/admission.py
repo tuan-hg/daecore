@@ -66,6 +66,22 @@ def _maintenance_refusal(
     decision = maintenance_artifact_spawn_refusal()
     if decision is None:
         return None
+    if decision.cause is not None:
+        # A control folder other accounts can change is not maintenance:
+        # name the folder and the change that clears it.
+        from daecore.private_files import custody_refusal
+
+        problem, remedy = custody_refusal(decision.cause)
+        return _refuse(
+            "operation.control_unsafe",
+            operation_type,
+            initiator=initiator,
+            reason=problem,
+            blocked_by=decision.cause.path,
+            posture=Posture.OFFLINE,
+            recovery_action=f"{remedy}, then run the command again",
+            trace=trace,
+        )
     from daecore.daemon.maintenance.status import read_maintenance_status
 
     status_action = read_maintenance_status().action

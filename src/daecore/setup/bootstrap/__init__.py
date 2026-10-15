@@ -55,10 +55,64 @@ def run_from_args(args, *, commands: InstallCommands) -> int:
     return run_install(opts)
 
 
+def offer_private_home(*, assume_yes: bool) -> int | None:
+    """Setup's first step: offer to make the home private when other accounts'
+    access to a home this account owns is all that stops Daecore writing
+    there. None carries on; anything else is the exit code. A link, another
+    owner or an unsafe folder above the home keeps its change by hand.
+    """
+    from daecore import exit_codes
+    from daecore.approval import ApprovalStatus, approve_binary
+    from daecore.paths import home
+    from daecore.private_files import (
+        ControlCustodyError,
+        control_refusal,
+        custody_refusal,
+        restrict_owned_directory,
+    )
+
+    path = home()
+    refusal = control_refusal(path) if path.is_dir() else None
+    if refusal is None:
+        return None
+    problem, remedy = custody_refusal(refusal)
+    fix = f'{remedy}, then run daecore setup'
+    if refusal.kind != 'write':
+        term.step('fail', problem, path=refusal.path, fix=fix, stream=sys.stderr)
+        return exit_codes.FAILED
+    term.step('warn', problem, path=refusal.path, stream=sys.stdout)
+    decision = approve_binary(
+        prompt="Make Daecore's home folder private to your account?",
+        assume_yes=assume_yes, dry_run=False, stream=sys.stderr,
+    )
+    if not decision.approved:
+        refused = decision.status is ApprovalStatus.REFUSED
+        term.step('fail', "Daecore's home folder was left as it is",
+                  detail=decision.detail if refused else None, fix=fix, stream=sys.stderr)
+        return exit_codes.USAGE if refused else exit_codes.FAILED
+    try:
+        restrict_owned_directory(path)
+    except ControlCustodyError as exc:
+        # Owned by a group such as Administrators rather than this account.
+        problem, remedy = custody_refusal(exc)
+        term.step('fail', problem, path=exc.path, fix=f'{remedy}, then run daecore setup', stream=sys.stderr)
+        return exit_codes.FAILED
+    except OSError as exc:
+        term.step('fail', "Daecore's home folder could not be made private", detail=term.reason(exc),
+                  path=str(path), fix=fix, stream=sys.stderr)
+        return exit_codes.FAILED
+    term.step('ok', "Daecore's home folder is now private to your account", persistent=True,
+              stream=sys.stdout)
+    return None
+
+
 def run_install(opts: InstallOptions) -> int:
     """Use one interactive wizard or the ordinary captured-text workflow."""
     from daecore.setup.bootstrap import wizard as ui
 
+    refused = offer_private_home(assume_yes=opts.yes)
+    if refused is not None:
+        return refused
     if ui.available(opts):
         wizard = ui.InstallWizard()
         try:

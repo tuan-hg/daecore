@@ -13,9 +13,13 @@ def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
     Normal CLI output leads with what happened and what the operator can do;
     ``--debug`` additionally exposes the transport-neutral fields.
     """
+    path = None
     if refusal.code == 'operation.admission_busy':
         title = 'Daecore is temporarily busy'
         detail = 'Another Daecore task is active. Wait a moment, then try again.'
+    elif refusal.code == 'operation.control_unsafe':
+        # The problem, then the folder on its own line; the fix follows.
+        title, detail, path = refusal.reason, None, refusal.blocked_by
     elif refusal.code == 'operation.maintenance_active':
         title = 'Daecore maintenance is active'
         detail = (
@@ -42,6 +46,7 @@ def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
         'warn' if refusal.retryable else 'fail',
         title,
         detail=detail,
+        path=path,
         stream=sys.stderr,
     )
     if refusal.recovery_action:

@@ -57,6 +57,9 @@ class MaintenanceDecision:
     owner_start_identity: str | None = None
     correlation_id: str | None = None
     reason: str = ''
+    # A control folder other accounts can change, when that is why the
+    # maintenance records could not be read; never serialized.
+    cause: OSError | None = field(default=None, compare=False)
 
     def as_dict(self) -> dict[str, Any]:
         return {

@@ -254,6 +254,7 @@ def background_mutation_unit(
             raise
         if exc.refusal.code not in {
             "operation.maintenance_active",
+            "operation.control_unsafe",
             "operation.admission_busy",
             "operation.uninstall_pending",
         }:

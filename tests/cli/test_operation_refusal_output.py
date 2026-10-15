@@ -48,6 +48,54 @@ def test_operation_refusal_is_rendered_without_a_crash_frame(
     assert "unexpected error" not in stderr
 
 
+@pytest.mark.parametrize("argv", [["daecore", "search", "needle"], ["daecore", "status"]],
+                         ids=["refused", "status"])
+@pytest.mark.parametrize("unsafe", ["folder", "record"])
+def test_a_control_folder_others_can_change_is_named_instead_of_maintenance(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv,
+    unsafe,
+) -> None:
+    """Commands refuse with the folder or record and its fix; status shows the same row."""
+    from daecore.daemon.maintenance.intent import maintenance_intent_path
+    from daecore.lifecycle_gate import lifecycle_state_dir
+    from daecore.private_files import control_refusal, custody_refusal
+    from tests._helpers.access import grant_others_write
+    from tests.cli.test_status_scope_contract import _isolate_dispatch_control
+
+    _isolate_dispatch_control(tmp_path, monkeypatch)
+    state = lifecycle_state_dir()
+    state.mkdir(parents=True)
+    if unsafe == "folder":
+        grant_others_write(state)
+        problem, remedy = custody_refusal(control_refusal(state))
+        place = state
+    else:
+        # The folder stays private; only the record file is open to others.
+        place = maintenance_intent_path()
+        place.write_text("{}", encoding="utf-8")
+        grant_others_write(place)
+        from daecore.private_files import ControlCustodyError
+
+        problem, remedy = custody_refusal(ControlCustodyError("refused", place, "write", directory=False))
+    monkeypatch.setattr(sys, "argv", argv)
+
+    with pytest.raises(SystemExit) as raised:
+        cli_entry.main()
+
+    refused = argv[1] != "status"
+    assert raised.value.code == (1 if refused else 0)
+    captured = capsys.readouterr()
+    shown = captured.err if refused else captured.out
+    assert problem in shown
+    assert str(place) in shown
+    assert f"fix: {remedy}" in shown
+    for misleading in ("maintenance is active", "Preserve the maintenance artifacts", "Work in progress"):
+        assert misleading not in captured.out + captured.err
+
+
 def test_busy_deep_doctor_returns_the_typed_immediate_result(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
