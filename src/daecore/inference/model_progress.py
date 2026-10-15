@@ -8,6 +8,33 @@ import threading
 from daecore.term import format_bytes
 
 
+def refuse_disk_shortfall(plan, *, rerun: str, stream) -> None:
+    """Refuse a model download that cannot fit, naming the space to free first."""
+    from daecore import term
+
+    term.step(
+        'fail', 'Not enough disk space for model preparation',
+        detail=(f'requires at least {format_bytes(plan.known_required_disk_bytes)} but only '
+                f'{format_bytes(plan.free_disk_bytes)} is free; nothing was downloaded'),
+        fix=(f'free {format_bytes(plan.known_required_disk_bytes - plan.free_disk_bytes)} '
+             f'on the model volume, then run {rerun}'),
+        stream=stream,
+    )
+
+
+def prepare_or_refuse(config, *, rerun: str, stream):
+    """Prepare the models, or refuse before any byte moves when the download
+    cannot fit; ``None`` after a refusal. Nothing is cleaned up to make room:
+    an update's own recovery copies must survive it."""
+    from daecore.inference.model_preparation import preparation_plan, prepare_models
+
+    plan = preparation_plan(config)
+    if plan.disk_sufficient is False:
+        refuse_disk_shortfall(plan, rerun=rerun, stream=stream)
+        return None
+    return prepare_models(config, observe=model_preparation_observer(config, rerun=rerun))
+
+
 def _staging_note(
     task, bundle, stop: threading.Event, note_lock: threading.Lock,
 ) -> None:

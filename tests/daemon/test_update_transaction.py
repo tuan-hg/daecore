@@ -953,6 +953,27 @@ def test_only_supported_optional_model_degradation_can_commit(
     assert runtime.current_target() == (item.candidate if expected == "committed" else item.old)
 
 
+def test_a_model_download_that_cannot_fit_is_refused_before_any_byte_moves(installation, monkeypatch, capsys):
+    from daecore.inference.model_preparation import PlannedTransfer, PreparePlan
+
+    item = installation
+    item.payload["skip_models"] = False
+    owed = PlannedTransfer("embedder", "example", ("model.onnx",), 3 * 2**30, 3 * 2**30)
+    monkeypatch.setattr("daecore.inference.model_preparation.preparation_plan",
+                        lambda config: PreparePlan(transfers=(owed,), free_disk_bytes=2**30))
+    monkeypatch.setattr("daecore.inference.model_preparation.prepare_models",
+                        lambda *args, **kwargs: pytest.fail("models were prepared without the space"))
+    # The update's own recovery copies must survive a refusal.
+    monkeypatch.setattr("daecore.artifact_cleanup.reclaim_space",
+                        lambda *args, **kwargs: pytest.fail("cleanup ran inside the update"))
+    transaction._execute(item.payload, item.directory)
+    assert json.loads((item.directory / "result.json").read_text())["status"] == "failed-restored"
+    assert runtime.current_target() == item.old
+    out = capsys.readouterr().out
+    assert "Not enough disk space for model preparation" in out
+    assert "on the model volume, then run daecore update" in out
+
+
 def test_missing_model_roles_cannot_be_treated_as_a_ready_preparation(installation, monkeypatch):
     from daecore.inference.model_preparation import PrepareResult
 

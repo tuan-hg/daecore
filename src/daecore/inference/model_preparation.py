@@ -67,6 +67,16 @@ class PrepareResult:
             default=PREPARE_READY,
         )
 
+    @property
+    def servable(self) -> bool:
+        """Each of the three roles prepared once, every one ready but the
+        reranker, which may serve its documented degraded posture."""
+        return (len(self.roles) == 3
+                and {outcome.role for outcome in self.roles} == {'embedder', 'reranker', 'classifier'}
+                and all(outcome.state == PREPARE_READY
+                        or (outcome.role == 'reranker' and outcome.state == PREPARE_DEGRADED)
+                        for outcome in self.roles))
+
 
 def _probe_embedder(instance, *, expected_dim: int | None = None) -> None:
     """Execute one real embedding and reject incomplete or non-finite output."""

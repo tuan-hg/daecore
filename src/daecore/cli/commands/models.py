@@ -127,21 +127,9 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
             term.step('warn', 'Cleanup incomplete', detail=cleanup['errors'][0], stream=sys.stderr)
         plan = preparation_plan(config)
     if plan.disk_sufficient is False:
-        term.step(
-            'fail',
-            'Not enough disk space for model preparation',
-            detail=(
-                f'requires at least {format_bytes(plan.known_required_disk_bytes)} '
-                f'but only {format_bytes(plan.free_disk_bytes)} is free; nothing '
-                'was downloaded'
-            ),
-            stream=sys.stderr,
-        )
-        term.fix_hint(
-            f'free {format_bytes(plan.known_required_disk_bytes - plan.free_disk_bytes)} '
-            'on the model volume, then run the command again',
-            stream=sys.stderr,
-        )
+        from daecore.inference.model_progress import refuse_disk_shortfall
+
+        refuse_disk_shortfall(plan, rerun='the command again', stream=sys.stderr)
         return exit_codes.FAILED
     lifecycle = (
         nullcontext(None)

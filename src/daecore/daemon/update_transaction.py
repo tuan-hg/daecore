@@ -549,8 +549,7 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan
-    from daecore.inference.model_preparation import prepare_models
-    from daecore.inference.model_progress import model_preparation_observer
+    from daecore.inference.model_progress import prepare_or_refuse
     from daecore.testing.crashpoints import crashpoint
 
     _capture_preimage(config, request, directory, state, fence, next_phase=next_phase)
@@ -601,15 +600,10 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     term.step("info", "Model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
     if not request["skip_models"]:
         _progress_stage("Preparing and verifying the models")
-        prepared = prepare_models(config, observe=model_preparation_observer(config, rerun="daecore update"))
-        if (
-            len(prepared.roles) != 3
-            or {r.role for r in prepared.roles} != {"embedder", "reranker", "classifier"}
-            or any(
-                r.state not in ({"ready", "degraded"} if r.role == "reranker" else {"ready"})
-                for r in prepared.roles
-            )
-        ):
+        prepared = prepare_or_refuse(config, rerun="daecore update", stream=sys.stdout)
+        if prepared is None:
+            raise _ShownFailure("not enough disk space for model preparation")
+        if not prepared.servable:
             # Each failing model already showed its own row and cause.
             raise _ShownFailure(
                 "required model preparation failed: "

@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: an update stops before a model download that cannot fit
+  (2026-10-14).** When the models an update needs do not fit on disk, the
+  update now refuses before downloading anything and says how much space to
+  free. It runs no cleanup first, so the update's own recovery copies stay
+  in place.
+
 - **Changed: plain notices when Daecore is off or not ready (2026-10-14).**
   The MCP relay, its launcher, the server and the command line now use the
   same plain sentences when Daecore is turned off, cannot read its on/off
