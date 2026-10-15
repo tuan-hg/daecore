@@ -514,6 +514,27 @@ class HomeRelocationRecoveryTests:
             assert (backup / name).read_bytes() == b'before relocation'
         assert (source / 'daemon_events.jsonl.2').read_bytes() == b'older diagnostics'
 
+    def test_a_recovering_commands_own_record_never_conflicts_with_the_backup(
+        self, relocate_authority, interrupted_move, monkeypatch,
+    ) -> None:
+        # Guards the keep list: every home-root file a command's start record
+        # writes changes again while recovery runs, so rollback must keep it live.
+        from daecore.operations.trace import emit_operation_event
+
+        config, source, backup, _target = interrupted_move
+        monkeypatch.setenv('DAECORE_HOME', str(source))
+        context = current_operation_context()
+        before = set(source.rglob('*'))
+        emit_operation_event('operation.started', context)
+        written = [path for path in source.rglob('*') if path.is_file() and path not in before]
+        assert {'daemon_events.jsonl', 'command-history.jsonl'} <= {path.name for path in written}
+        for path in written:
+            shutil.copy2(path, backup / path.relative_to(source))
+        emit_operation_event('operation.started', context)
+        plan = ADAPTER.inspect(config, _request())
+
+        ADAPTER.apply(config, plan, operation_context=context)
+
     def test_retry_refuses_a_directory_disguised_as_the_process_lock(
         self, relocate_authority, interrupted_move,
     ) -> None:
