@@ -295,22 +295,50 @@ def test_cpu_notice_explains_the_nvidia_recommendation_without_changing_selectio
     assert profile_for_mode("cpu").mode == "cpu"
 
 
-@pytest.mark.parametrize('vendor,mode', [('0x1002', 'vulkan'), ('0x8086', 'vulkan'), ('0x10de', 'cuda'), ('0xffff', 'cpu')])
-def test_linux_drm_vendor_detection_feeds_profile_resolution(tmp_path, monkeypatch, vendor, mode):
-    from daecore.inference import hardware, profile
+def _linux_drm(tmp_path, monkeypatch, *adapters):
+    """Detect a GPU from render nodes given as (vendor, device) PCI ids in node
+    order; None leaves that file out."""
+    from daecore.inference import hardware
 
-    identity = tmp_path / 'vendor'
-    identity.write_text(vendor + '\n', encoding='ascii')
+    nodes = []
+    for index, ids in enumerate(adapters):
+        folder = tmp_path / f'renderD{128 + index}' / 'device'
+        folder.mkdir(parents=True)
+        for name, value in zip(('vendor', 'device'), ids, strict=True):
+            if value is not None:
+                (folder / name).write_text(value + '\n', encoding='ascii')
+        nodes.append(folder)
     monkeypatch.setattr(hardware.sys, 'platform', 'linux')
     monkeypatch.setattr('daecore.relay_support.startup.find_executable', lambda _name: None)
     original = Path.glob
     def glob(path, pattern):
         if str(path).replace('\\', '/') == '/sys/class/drm':
-            assert pattern == 'renderD*/device/vendor'
-            return iter([identity])
+            assert pattern == 'renderD*/device'
+            return iter(reversed(nodes))
         return original(path, pattern)
     monkeypatch.setattr(Path, 'glob', glob)
-    detected, detail = hardware.detect_gpu_hardware()
+    return hardware.detect_gpu_hardware()
+
+
+@pytest.mark.parametrize('vendor,mode', [('0x1002', 'vulkan'), ('0x8086', 'vulkan'), ('0x10de', 'cuda'), ('0xffff', 'cpu')])
+def test_linux_drm_vendor_detection_feeds_profile_resolution(tmp_path, monkeypatch, vendor, mode):
+    from daecore.inference import profile
+
+    detected, detail = _linux_drm(tmp_path, monkeypatch, (vendor, '0x1234'))
     snapshot = profile.HardwareSnapshot('linux', 'X86_64', detected, detail,
         profile.classify_gpu_vendor(detail))
     assert profile.resolve_auto(snapshot).profile.mode == mode
+
+
+def test_linux_drm_names_the_adapter_model_so_a_replacement_reads_differently(tmp_path, monkeypatch):
+    # The update's model check is reused only for the same GPU description.
+    installed = _linux_drm(tmp_path / 'before', monkeypatch,
+                           ('0x8086', '0x56a0'), ('0x1002', '0x744c'), ('0x1002', '0x73bf'))
+    replaced = _linux_drm(tmp_path / 'after', monkeypatch, ('0x1002', '0x73bf'))
+    assert installed == (True, 'AMD GPU 1002:744c (Linux DRM)')
+    assert replaced == (True, 'AMD GPU 1002:73bf (Linux DRM)')
+
+
+def test_linux_drm_finds_an_adapter_whose_model_id_cannot_be_read(tmp_path, monkeypatch):
+    assert _linux_drm(tmp_path, monkeypatch, ('0x10de', None), ('0x8086', '0x56a0')) == (
+        True, 'NVIDIA GPU 10de (Linux DRM)')

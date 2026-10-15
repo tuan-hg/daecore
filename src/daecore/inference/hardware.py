@@ -117,18 +117,28 @@ def detect_gpu_hardware() -> tuple[bool, str | None]:
     if sys.platform == 'linux':
         # DRM identifies render-capable adapters without an optional utility
         # or importing an inference runtime. Device creation still qualifies
-        # the driver before any accelerated profile can be activated.
+        # the driver before any accelerated profile can be activated. The PCI
+        # device id names the adapter model, so an update's model check runs
+        # again when a different model replaces the adapter.
         try:
-            vendors = {
-                path.read_text(encoding='ascii').strip().lower()
-                for path in Path('/sys/class/drm').glob('renderD*/device/vendor')
-            }
+            adapters = [(_sysfs_id(node / 'vendor'), _sysfs_id(node / 'device'))
+                        for node in sorted(Path('/sys/class/drm').glob('renderD*/device'))]
         except OSError:
-            vendors = set()
+            adapters = []
         for pci_id, vendor in (('0x10de', 'NVIDIA'), ('0x1002', 'AMD'), ('0x8086', 'Intel')):
-            if pci_id in vendors:
-                return True, f'{vendor} GPU (Linux DRM)'
+            for vendor_id, device_id in adapters:
+                if vendor_id == pci_id:
+                    model = f':{device_id.removeprefix("0x")}' if device_id else ''
+                    return True, f'{vendor} GPU {pci_id[2:]}{model} (Linux DRM)'
     return False, None
+
+
+def _sysfs_id(path: Path) -> str:
+    """One PCI id from sysfs, or '' when that file cannot be read."""
+    try:
+        return path.read_text(encoding='ascii').strip().lower()
+    except OSError:
+        return ''
 
 
 def _windows_registry_vram_gb() -> float | None:
