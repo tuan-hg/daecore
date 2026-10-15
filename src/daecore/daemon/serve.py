@@ -394,33 +394,30 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
             # stay private to the owning user. POSIX mode bits are repaired
             # and reported here. Windows access-control lists are observed
             # only, and judging them needs the managed hosts' sandbox
-            # principals, which the daemon plans off the startup path; the
-            # daemon reports them there and Doctor reads the same judgment.
+            # principals: the daemon judges them once after planning those
+            # at boot, the same judgment health and Doctor read.
             from daecore.paths import home as _daecore_home
             from daecore.security.posture import (
                 configured_trusted_principals,
                 inspect_posture,
             )
 
-            try:
-                posture_report = inspect_posture(
-                    _daecore_home(),
-                    enforce=True,
-                    trusted_principals=configured_trusted_principals(_daemon_cfg),
-                )
-            except Exception as exc:  # noqa: BLE001 - posture is observed; boot never depends on it
-                _daemon_note(
-                    'warn', 'home posture unverified',
-                    detail=diagnostic_text(exc),
-                )
-            else:
-                if not posture_report.private and _os.name != 'nt':
-                    # A POSIX path another user owns cannot be repaired from
-                    # here: say so at boot rather than serving silently.
+            if _os.name != 'nt':
+                try:
+                    posture_report = inspect_posture(_daecore_home(), enforce=True)
+                except Exception as exc:  # noqa: BLE001 - posture is observed; boot never depends on it
                     _daemon_note(
-                        'warn', 'home posture not private',
-                        detail=posture_report.concerns,
+                        'warn', 'home posture unverified',
+                        detail=diagnostic_text(exc),
                     )
+                else:
+                    if not posture_report.private:
+                        # A path another user owns cannot be repaired from
+                        # here: say so at boot rather than serving silently.
+                        _daemon_note(
+                            'warn', 'home posture not private',
+                            detail=posture_report.concerns,
+                        )
             from daecore.security import lock_state as _lock_state
             from daecore.security.key_material import KeyMaterialUnavailableError
             _lock_state.clear_locked()
