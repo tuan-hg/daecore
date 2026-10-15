@@ -32,7 +32,11 @@ from daecore.memory.canonical.reference_cleanup import (
     durable_event_references,
     durable_record_references,
 )
-from daecore.memory.canonical.retry_outcome_schema import MUTATION_TOOLS, RETRY_WINDOW_MS
+from daecore.memory.canonical.retry_outcome_schema import (
+    MUTATION_TOOLS,
+    RETRY_WINDOW_MS,
+    canonical_json,
+)
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 
@@ -55,10 +59,6 @@ class MutationRetryError(ValueError):
 
 def _now_ms() -> int:
     return time.time_ns() // 1_000_000
-
-
-def _canonical(value) -> str:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
 
 
 def _delete_invocations(connection, selection: str, parameters=()) -> None:
@@ -141,7 +141,7 @@ class MutationInvocation:
         # Attribution scopes recognition to one agent and workspace; it
         # authenticates nothing.
         try:
-            encoded = _canonical({
+            encoded = canonical_json({
                 'operation': operation, 'arguments': arguments, 'agent': agent, 'workspace': workspace_id,
             }).encode('utf-8')
         except (TypeError, ValueError) as exc:
@@ -280,7 +280,7 @@ class MutationInvocation:
 
     @staticmethod
     def _revision(record) -> str:
-        return hashlib.sha256(_canonical(record.to_dict()).encode('utf-8')).hexdigest()
+        return hashlib.sha256(canonical_json(record.to_dict()).encode('utf-8')).hexdigest()
 
     def complete(self, packet: dict, record_ids):
         """Save an already validated, body-free successful outcome atomically."""
@@ -306,7 +306,7 @@ class MutationInvocation:
         if self.connection.execute(
             'UPDATE mutation_invocations SET outcome=?,result_json=? '
             'WHERE request_digest=? AND outcome IS NULL AND created_ms>?',
-            (packet['outcome'], _canonical(packet) if available else None, self.request_digest,
+            (packet['outcome'], canonical_json(packet) if available else None, self.request_digest,
              _now_ms() - RETRY_WINDOW_MS),
         ).rowcount != 1:
             self.connection.rollback()

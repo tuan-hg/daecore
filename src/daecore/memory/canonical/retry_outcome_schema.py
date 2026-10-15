@@ -1,4 +1,6 @@
 """Encrypted, installation-local outcomes for recognized memory-mutation retries."""
+import json
+
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
 
 MUTATION_TOOLS = frozenset({
@@ -6,6 +8,11 @@ MUTATION_TOOLS = frozenset({
     'annotate_memory', 'revert_correction',
 })
 RETRY_WINDOW_MS = 60 * 60 * 1000
+
+
+def canonical_json(value) -> str:
+    """The one encoding of retry bindings and saved results."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
 
 
 def _hex_digest(column: str) -> str:
@@ -56,7 +63,9 @@ def redact_invocation_results(connection, record_ids) -> None:
 
     Retain the opaque request binding and original disposition, so a retry
     can report that it committed without disclosing or reapplying erased data.
-    This participates in the caller's canonical erasure/disconnect transaction.
+    A save's neighbors are candidates, not part of its result: a removed one
+    leaves only its own entry. This participates in the caller's canonical
+    erasure/disconnect transaction.
     """
     ordered = sorted(set(record_ids))
     for offset in range(0, len(ordered), 400):
@@ -69,3 +78,21 @@ def redact_invocation_results(connection, record_ids) -> None:
         for digest in affected:
             connection.execute('UPDATE mutation_invocations SET result_json=NULL WHERE request_digest=?', (digest,))
             connection.execute('DELETE FROM mutation_invocation_references WHERE request_digest=?', (digest,))
+    erased = set(ordered)
+    if not erased:
+        return
+    for digest, saved in connection.execute(
+        'SELECT request_digest, result_json FROM mutation_invocations WHERE result_json LIKE ?',
+        ('%"neighbors":%',),
+    ).fetchall():
+        result = json.loads(saved)
+        neighbors = result.get('neighbors')
+        if not isinstance(neighbors, list) or erased.isdisjoint(neighbors):
+            continue
+        if kept := [memory_id for memory_id in neighbors if memory_id not in erased]:
+            result['neighbors'] = kept
+        else:
+            del result['neighbors']
+        connection.execute(
+            'UPDATE mutation_invocations SET result_json=? WHERE request_digest=?', (canonical_json(result), digest),
+        )

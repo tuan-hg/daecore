@@ -24,6 +24,7 @@ from daecore.server.packets import (
     PendingToolResult,
     RememberPacket,
     citations_packet,
+    memory_neighbors,
     remember_packet,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
@@ -63,11 +64,10 @@ def remember(
     of memory: the conversation ends. Skip transient progress, guesses, and
     what memory or the cited sources already say.
 
-    No recall is required first. Exact repeats reuse their ID; similar text
-    is saved separately with a possible-duplicate hint. To change
-    stored knowledge use `annotate_memory` (added context),
+    If this changes something already saved, correct the old memory instead
+    of adding beside it: `annotate_memory` (added context),
     `supersede_memory` (a wrong core claim) or `merge_memories` (actual
-    duplicates) rather than writing a contradiction.
+    duplicates). Exact repeats reuse their ID; other text is always saved.
 
     One decision or finding per call: a bundle can only be corrected whole.
     A handoff records what a later session must know to continue (state,
@@ -80,9 +80,12 @@ def remember(
 
     Returns `outcome` `created` or `reaffirmed` (the same text was already
     saved), the memory's short `id`, its `citations_revision` for update_citations,
-    and `notices` only when something needs attention. A `similar_memory` notice suggests
-    an item to inspect; it never merges claims. An identical retry within an
-    hour replays the committed result (`retry.replayed`);
+    and `notices` only when something needs attention. A new memory also
+    lists up to three `neighbors`, the closest current memories with their
+    dates and opening words: candidates to compare, never detected
+    duplicates; correct one whose claim this changes. A `similar_memory`
+    notice marks a nearly identical one; it never merges claims. An identical
+    retry within an hour replays the committed result (`retry.replayed`);
     `mutation_outcome_unconfirmed` or `mutation_in_progress` means retry the
     identical call, and other refusals name what to fix.
     """
@@ -197,7 +200,7 @@ def _remember_result(outcome, *, notices=()):
     return PendingToolResult(remember_packet(
         outcome=outcome.disposition.value, duration_ms=0,
         memory_id=stored.id, citations_revision=citations_revision_for(stored) if stored.is_owned else None,
-        notices=notices,
+        notices=notices, neighbors=memory_neighbors(outcome.neighbors),
     ))
 
 

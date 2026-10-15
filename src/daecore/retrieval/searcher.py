@@ -509,29 +509,29 @@ class SemanticSearcher:
     # Retrieval primitives — return ordered lists of chunk rowids
     # ------------------------------------------------------------------
 
-    def probe_memory_duplicate(self, content: str, embedder, *, on_embedding=None) -> tuple[str, float] | None:
-        """Find the closest projected owned memory using raw dense similarity.
+    def probe_memory_neighbors(self, content: str, embedder, *, limit: int, on_embedding=None) -> list[tuple[str, float]]:
+        """Find the closest projected owned memories using raw dense similarity.
 
+        Returns up to ``limit`` ``(memory_id, cosine)`` pairs, nearest first.
         Corpus rows cannot crowd a memory out of this ranking. The caller owns
         the already-resident embedder; empty memory membership skips inference.
-        Canonical eligibility is rechecked by the memory writer before reuse.
+        Canonical eligibility is rechecked by the memory writer before use.
         """
         selection = ChunkSelection.memory() & ChunkSelection("c.memory_id GLOB 'mem_*'")
         with self.read_snapshot(workspace_ids=()):
             if not selection.exists(self.conn):
-                return None
+                return []
             if self._drift is not None and not self._drift.dense_usable:
                 raise RuntimeError('similarity vectors do not match the active model')
             embedding = next(iter(embedder.embed([content], input_role='passage')))
             if on_embedding is not None:
                 on_embedding(embedding)
-            dense = self._dense_retrieve(embedding, top_n=1, selection=selection)
+            dense = self._dense_retrieve(embedding, top_n=limit, selection=selection)
             if not dense:
                 raise RuntimeError('projected memories have no usable similarity vectors')
-            rowid, cosine = dense[0]
-            rows = self._fetch_rows([int(rowid)], selection=selection)
-            memory_id = self._row_get(rows[0], 'memory_id') if rows else None
-            return (memory_id, float(cosine)) if memory_id else None
+            rows = self._fetch_rows([int(rowid) for rowid, _cosine in dense], selection=selection)
+            return [(memory_id, float(cosine)) for (_rowid, cosine), row in zip(dense, rows, strict=True)
+                    if (memory_id := self._row_get(row, 'memory_id'))]
 
     def _dense_retrieve(self, query_embedding, top_n, *, selection=None):
         return self._dense_retrieve_many([query_embedding], top_n, selection=selection)[0]

@@ -173,7 +173,7 @@ def test_similarity_hint_keeps_authorship_on_the_new_memory(tools) -> None:
     ctx = _codex_ctx()
     created = _packet(tools['remember'].fn(content='The connection pool has eight slots.', model='creator', ctx=ctx))
     record_id = stored(store, created['id'])
-    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: (record_id, 0.99))
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(record_id, 0.99)])
 
     repeated = _packet(tools['remember'].fn(content='Eight slots are available in the pool.', model='contributor', ctx=ctx))
 

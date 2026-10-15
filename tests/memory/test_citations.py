@@ -175,7 +175,7 @@ def test_similar_memory_hint_keeps_citations_on_the_new_body(tmp_path) -> None:
     store = MemoryStore(_config(tmp_path))
     existing = store.remember('the pool size is eight connections').record
     evidence = store.remember('pool sizing was measured under load').record
-    store.configure_similar_memory_probe(threshold=0.5, probe=lambda _content: (existing.id, 0.99))
+    store.configure_similar_memory_probe(threshold=0.5, probe=lambda _content: [(existing.id, 0.99)])
     result = store.remember('the pool size is 8 connections', citations=(CitationInput(evidence.id),))
     assert result.record.id != existing.id
     assert result.similar_memory_id == existing.id

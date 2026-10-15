@@ -984,9 +984,18 @@ class MutationPacket(ToolPacket):
     notices: NotRequired[list[Notice]]
 
 
+class MemoryNeighbor(TypedDict):
+    # A current memory close to a new one: a candidate to compare, not a duplicate.
+    id: str
+    recorded_at: str
+    first_recorded_at: NotRequired[str]
+    excerpt: str
+
+
 class RememberPacket(MutationPacket):
     id: NotRequired[str]
     citations_revision: NotRequired[str]
+    neighbors: NotRequired[list[MemoryNeighbor]]
 
 
 class CitationsPacket(MutationPacket):
@@ -1013,15 +1022,39 @@ class AnnotationPacket(MutationPacket):
 
 
 def remember_packet(*, memory_id: str | None = None, citations_revision: str | None = None,
-                    notices=(), **status) -> RememberPacket:
+                    notices=(), neighbors=(), **status) -> RememberPacket:
     packet = envelope('remember', **status)
     if memory_id is not None:
         packet['id'] = memory_id
     if citations_revision is not None:
         packet['citations_revision'] = citations_revision
+    if neighbors:
+        packet['neighbors'] = list(neighbors)
     if notices:
         packet['notices'] = list(notices)
     return packet
+
+
+NEIGHBOR_EXCERPT_CHARS = 160
+
+
+def memory_neighbors(records) -> list[MemoryNeighbor]:
+    """Candidates to compare with a new memory: id, dates and the opening words."""
+    from daecore.memory.correction import first_recorded_at
+    from daecore.time_utils import format_time
+
+    shown = []
+    for record in records:
+        excerpt = ' '.join(record.content.split())
+        if len(excerpt) > NEIGHBOR_EXCERPT_CHARS:
+            excerpt = excerpt[:NEIGHBOR_EXCERPT_CHARS - 1].rstrip() + '…'
+        item: MemoryNeighbor = {'id': record.id, 'recorded_at': format_time(record.created_at)[:10],
+                                'excerpt': excerpt}
+        first = format_time(first_recorded_at(record))[:10]
+        if first < item['recorded_at']:
+            item['first_recorded_at'] = first
+        shown.append(item)
+    return shown
 
 
 def correction_packet(tool: str, *, correction_id: str | None = None, target_ids=(),
@@ -1245,6 +1278,6 @@ __all__ = [
     'ExploreItem', 'ExploreLink', 'ExplorePacket', 'HealthPacket', 'InspectionPacket', 'RecallPacket',
     'RememberPacket', 'StatsPacket', 'TimelinePacket',
     'ToolPacket', 'activity_packet', 'annotation_packet', 'browse_packet', 'citations_packet',
-    'correction_packet', 'envelope', 'explore_packet', 'inspection_result', 'recall_error_packet', 'recall_packet',
-    'remember_packet', 'reply_body', 'stats_packet', 'timeline_packet', 'PendingToolResult',
+    'correction_packet', 'envelope', 'explore_packet', 'inspection_result', 'memory_neighbors', 'recall_error_packet',
+    'recall_packet', 'remember_packet', 'reply_body', 'stats_packet', 'timeline_packet', 'PendingToolResult',
 ]

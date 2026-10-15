@@ -684,7 +684,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         replacement = 'Production deployment uses blue-green with a ten-minute bake.'
         store._engine._similar_memory_enabled = True
         store._engine._similar_memory_threshold = 0.94
-        store._engine._similar_memory_probe = lambda _content: (bystander.id, 0.97)
+        store._engine._similar_memory_probe = lambda _content: [(bystander.id, 0.97)]
 
         result = _text(server_tools_correction.supersede_memory(model='claude-test',
             target_memory_id=target.id,
@@ -816,7 +816,7 @@ class MergeToolTests(_CorrectionToolCase):
         replacement = 'Production uses blue-green with a ten-minute bake.'
         store._engine._similar_memory_enabled = True
         store._engine._similar_memory_threshold = 0.94
-        store._engine._similar_memory_probe = lambda _content: (bystander.id, 0.97)
+        store._engine._similar_memory_probe = lambda _content: [(bystander.id, 0.97)]
 
         result = _text(server_tools_correction.merge_memories(model='claude-test',
             target_memory_ids=[first.id, second.id],

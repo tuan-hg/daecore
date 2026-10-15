@@ -19,7 +19,7 @@ from daecore.server.attribution import (
     resolve_model_attribution,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.packets import PendingToolResult, envelope
+from daecore.server.packets import PendingToolResult, envelope, memory_neighbors
 from daecore.server.scoping import resolve_request_workspace
 
 # Only compact committed facts enter the durable replay ledger. Body text and
@@ -73,6 +73,14 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                 replay = envelope(tool_name, outcome=invocation.replay['outcome'], duration_ms=0.0)
                 replay.update({key: value for key, value in invocation.replay.items()
                                if key not in replay and key != '_authoring_notices'})
+                if replay.get('neighbors'):
+                    # The ledger keeps neighbors by id; show those still current as they read now.
+                    from daecore.memory.policy import may_earn_lifecycle_events
+
+                    current = [store.get(memory_id) for memory_id in replay.pop('neighbors')]
+                    if shown := memory_neighbors(
+                            record for record in current if record is not None and may_earn_lifecycle_events(record)):
+                        replay['neighbors'] = shown
                 # A retry reports the original write, including its unknown or
                 # conflicting attribution. New host evidence cannot relabel it.
                 attribution_notices = invocation.replay.get('_authoring_notices', [])
@@ -95,7 +103,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
             result.validate(function)
             if replayed:
                 return audited(result)
-            unexpected = result.packet.keys() - _OUTCOME_FIELDS - {'duration_ms', 'notices', 'retry'}
+            unexpected = result.packet.keys() - _OUTCOME_FIELDS - {'duration_ms', 'notices', 'retry', 'neighbors'}
             if unexpected:
                 raise ValueError('mutation result has no approved replay disclosure for: ' + ', '.join(sorted(unexpected)))
             retained = {key: value for key, value in result.packet.items() if key in _OUTCOME_FIELDS}
@@ -106,6 +114,11 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                 references.add(retained['id'])
             for name in ('retired', 'restored'):
                 references.update(retained.get(name, ()))
+            if result.packet.get('neighbors'):
+                # An excerpt is body text, so only the ids enter the ledger. They
+                # are not references: forgetting one removes its id from the
+                # saved result and never hides the save itself.
+                retained['neighbors'] = [item['id'] for item in result.packet['neighbors']]
             invocation.complete(retained, references)
             if invocation.availability == 'unavailable':
                 retry = {**result.packet['retry'], 'result_availability': 'unavailable'}

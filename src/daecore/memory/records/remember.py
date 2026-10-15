@@ -38,6 +38,9 @@ class RememberWriteResult:
     classification: ClassificationState
     warnings: tuple[str, ...] = ()
     similar_memory_id: str | None = None
+    # The closest current memories, nearest first, as read under the writer
+    # lock: candidates to compare, never detected duplicates.
+    neighbors: tuple[MemoryRecord, ...] = ()
 
     @property
     def workspace_id(self) -> str | None:

@@ -25,7 +25,7 @@ def test_a_hint_saves_distinct_text_without_changing_its_match(store):
     first = store.remember('Retain requests for seven days.', workspace_id='ws-first').record
     before = first.to_dict()
     events_before = [event for event in store.list_events() if event.record_id == first.id]
-    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: (first.id, 0.99))
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: [(first.id, 0.99)])
 
     result = store.remember('Retain requests for fourteen days.', workspace_id='ws-second')
 
@@ -46,7 +46,7 @@ def test_a_hint_saves_distinct_text_without_changing_its_match(store):
 @pytest.mark.parametrize('score,expected', [(0.939, False), (0.94, True), (1.0, True)])
 def test_hint_threshold_controls_only_the_suggestion(store, score, expected):
     first = store.remember('First exact body.').record
-    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: (first.id, score))
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: [(first.id, score)])
     result = store.remember('Second exact body.')
     assert result.record.id == memory_id('Second exact body.')
     assert result.similar_memory_id == (first.id if expected else None)
@@ -66,7 +66,7 @@ def test_hint_threshold_controls_only_the_suggestion(store, score, expected):
     (('wrong',), True),
 ])
 def test_absent_or_invalid_probe_never_blocks_or_redirects_a_write(store, hit, warning):
-    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: hit)
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: None if hit is None else [hit])
     result = store.remember('Distinct evidence must be durable.')
     assert result.disposition is RememberDisposition.CREATED
     assert result.record.id == memory_id('Distinct evidence must be durable.')
@@ -104,7 +104,7 @@ def test_dormant_match_is_suggested_without_reaffirming_it(store):
     first.dormant_at = utc_now() - timedelta(days=1)
     set_exact_record_state(store, [first])
     before = store.get(first.id).to_dict()
-    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: (first.id, 1.0))
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: [(first.id, 1.0)])
     result = store.remember('A different current assertion.')
     assert result.similar_memory_id == first.id
     assert store.get(first.id).to_dict() == before
@@ -116,7 +116,7 @@ def test_match_retired_during_probe_is_not_suggested(store):
 
     def probe(text):
         supersede_record(store, first.id, reason='The assertion was withdrawn.')
-        return first.id, 1.0
+        return [(first.id, 1.0)]
 
     store.configure_similar_memory_probe(threshold=0.94, probe=probe)
     result = store.remember('New evidence after retirement.')
@@ -137,7 +137,7 @@ def test_held_candidate_is_not_exposed_or_changed(store):
         current_runtime_identity=runtime_identity(),
     )
     connection.commit()
-    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: (first.id, 1.0))
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: [(first.id, 1.0)])
 
     result = store.remember('Independent evidence can still be saved.')
 
@@ -165,7 +165,7 @@ def test_probe_stays_outside_writer_lock_and_uses_indexed_record_reads(store, mo
 
     def probe(text):
         assert not held
-        return first.id, 1.0
+        return [(first.id, 1.0)]
 
     monkeypatch.setattr(store, '_locked', observed_lock)
     monkeypatch.setattr(store.backend, 'read_records', lambda: pytest.fail('remember scanned all records'))
@@ -188,6 +188,21 @@ def test_concurrent_exact_write_is_reaffirmed_and_keeps_probe_warning(store):
     assert result.warnings == ('similar_memory_probe_unavailable',)
     assert result.similar_memory_id is None
     assert len(store.list_records()) == 1
+
+
+def test_a_new_memory_lists_its_closest_current_neighbors_nearest_first(store):
+    near, retired, far, middle, extra, faint = (store.remember(text).record for text in (
+        'Near neighbor.', 'A neighbor that will retire.', 'Farther neighbor.', 'Middle neighbor.',
+        'One more neighbor.', 'A faint neighbor.'))
+    supersede_record(store, retired.id, reason='Withdrawn.')
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: [
+        (near.id, 0.96), (retired.id, 0.9), (far.id, 0.6), (middle.id, 0.55), (extra.id, 0.5), (faint.id, 0.39)])
+
+    result = store.remember('The new claim.')
+
+    assert [record.id for record in result.neighbors] == [near.id, far.id, middle.id]
+    assert result.similar_memory_id == near.id
+    assert store.remember('The new claim.').neighbors == (), 'an exact repeat compares nothing'
 
 
 def test_unconfigured_store_saves_without_a_hint_or_warning(store):

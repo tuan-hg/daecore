@@ -303,6 +303,26 @@ def test_erasure_between_a_successful_noop_and_its_result_commit_wins_disclosure
         assert 'id' not in replay.replay and 'annotation_event_id' not in replay.replay
 
 
+def test_erasing_a_neighbor_removes_only_its_id_from_a_saved_result(store):
+    neighbors = [store.remember(f'An older memory close to the new one, number {n}.').record for n in (1, 2)]
+    with MutationInvocation(store, 'remember', {'content': BODY}, agent='claude-code') as invocation:
+        saved = store.remember(BODY).record
+        invocation.complete({'tool': 'remember', 'ok': True, 'outcome': 'created', 'duration_ms': 0.0,
+                             'id': saved.id, 'neighbors': [record.id for record in neighbors]}, [saved.id])
+
+    def erase(record):
+        with store._locked():
+            store.backend.commit_erasure({record.id: record.incarnation_id})
+
+    # A neighbor is a candidate, not part of the result: the save stays disclosed.
+    admitted(erase, neighbors[0])
+    replay, replayed, availability = remember(store)
+    assert replayed and availability == 'unchanged'
+    assert (replay['id'], replay['neighbors']) == (saved.id, [neighbors[1].id])
+    admitted(erase, neighbors[1])
+    assert 'neighbors' not in remember(store)[0]
+
+
 def test_non_json_arguments_refuse_before_any_write(store):
     with pytest.raises(MutationRetryError) as refusal:
         MutationInvocation(store, 'remember', {'content': float('nan')})

@@ -99,11 +99,13 @@ def test_projection_wakeup_failure_keeps_the_successful_write(monkeypatch):
 def test_similarity_notice_names_the_match_while_saving_the_new_text():
     store = get_context().memory_store()
     kept = store.remember('the existing memory text', content_types=['observation']).record
-    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: (kept.id, 0.99))
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(kept.id, 0.99)])
     packet = write('An alternate phrasing of the existing memory.')
     assert packet['outcome'] == 'created'
     body = json.dumps(packet)
-    assert body.count(shown(kept.id)) == 1
+    assert body.count(shown(kept.id)) == 2, 'the notice and the neighbor list each name the match once'
+    assert packet['neighbors'] == [{'id': shown(kept.id), 'recorded_at': kept.created_at.date().isoformat(),
+                                    'excerpt': 'the existing memory text'}]
     assert 'Saved separately' in body and 'Inspect' in body
     assert 'merge' in body and 'supersede' in body and 'length:' not in body
     assert len(store.list_records()) == 2
@@ -111,10 +113,32 @@ def test_similarity_notice_names_the_match_while_saving_the_new_text():
     events_before = store.list_events()
     replay = write('An alternate phrasing of the existing memory.')
     assert replay['id'] == packet['id'] and replay['outcome'] == 'created'
-    # Retry history keeps committed facts, not a possibly obsolete suggestion.
+    # Retry history keeps committed facts, not the suggestion; neighbors are read again.
     assert 'notices' not in replay
+    assert replay['neighbors'] == packet['neighbors']
     assert replay['retry']['replayed'] is True
     assert store.list_events() == events_before
+
+
+def test_a_retried_save_returns_its_neighbors_as_they_stand_now():
+    from daecore.server.tools import correction
+
+    store = get_context().memory_store()
+    kept = store.remember('the neighbor that stays current', content_types=['observation']).record
+    gone = store.remember('the neighbor that is withdrawn later', content_types=['observation']).record
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(kept.id, 0.6), (gone.id, 0.5)])
+    packet = write('A new memory beside two older ones.')
+    assert [item['id'] for item in packet['neighbors']] == [shown(kept.id), shown(gone.id)]
+    assert 'similar_memory' not in json.dumps(packet.get('notices', [])), 'candidates, not a duplicate notice'
+
+    ctx, _ = request_context('claude-code')
+    retired = shown_packet(correction.supersede_memory(
+        target_memory_id=gone.id, correction_reason='Withdrawn.', model='claude-test', ctx=ctx))
+    assert retired['outcome'] == 'retired'
+    replay = write('A new memory beside two older ones.')
+    # The save itself is unchanged; only the candidates are read as they are now.
+    assert replay['retry'] == {'replayed': True, 'result_availability': 'unchanged'}
+    assert [item['id'] for item in replay['neighbors']] == [shown(kept.id)]
 
 
 @pytest.mark.parametrize('failure', [

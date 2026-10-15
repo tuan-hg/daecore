@@ -24,14 +24,19 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 @pytest.fixture
 def duplicate_context(tmp_path, monkeypatch):
-    def prepare(*, project_memory=True, canonical_memory=True, corpus=0, imported=0, threshold=0.94, vectors=True):
+    def prepare(*, project_memory=True, canonical_memory=True, corpus=0, imported=0, threshold=0.94, vectors=True,
+                others=(), unstored=()):
         config = config_for_index(tmp_path / 'index.db')
         config = replace(config, memory=replace(config.memory, similar_memory_threshold=threshold))
         record = make_record('existing durable memory')
+        # More current memories, each projected with its own similarity vector,
+        # and memories the index still holds after the store let them go.
+        projected = [(make_record(text), vector) for text, vector in others]
+        leftover = [(make_record(text), vector) for text, vector in unstored]
         with closing(MemoryStore(config)) as store:
             store.has_records()
             if canonical_memory:
-                commit_test_records(store.backend, [record])
+                commit_test_records(store.backend, [record, *(item for item, _vector in projected)])
         create_index(config.index_path)
         from tests._helpers.execution_profile import stamp_embedding_execution
 
@@ -51,6 +56,8 @@ def duplicate_context(tmp_path, monkeypatch):
                     chunk_projection.upsert_memory_chunk(conn, chunk=chunk, embedding=[0.8, 0.2] + [0.0] * 766, now_epoch=1)
                 else:
                     chunk_projection.stage_chunk(conn, chunk=chunk, now_epoch=1)
+            for item, vector in (*projected, *leftover):
+                chunk_projection.upsert_memory_chunk(conn, chunk=record_to_chunk(item), embedding=vector, now_epoch=1)
             conn.commit()
         context = lifecycle.ServingContext(config)
         contexts.append(context)
@@ -111,6 +118,40 @@ def test_write_uses_raw_memory_cosine_and_keeps_degraded_paths_available(duplica
         assert calls == [], 'no native inference is needed for this write'
     else:
         assert calls == [(('a different phrasing',), 'passage')]
+
+
+def _toward(cosine):
+    from math import sqrt
+
+    return [cosine, sqrt(1 - cosine * cosine)] + [0.0] * 766
+
+
+def _remember_beside(duplicate_context, monkeypatch, **memories):
+    context, store, _record = duplicate_context(project_memory=False, **memories)
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
+        embed=lambda texts, **_kwargs: [[1.0] + [0.0] * 767 for _ in texts]))
+    context.readiness.begin()
+    assert context.readiness.wait(5).ready
+    return store.remember('a new memory', content_types=['observation'])
+
+
+def test_a_new_memory_lists_its_nearest_current_memories_above_the_floor(duplicate_context, monkeypatch):
+    # Inserted farthest first, so the order shown comes from similarity.
+    result = _remember_beside(duplicate_context, monkeypatch, others=[
+        ('a distant memory', _toward(0.35)), ('a related memory', _toward(0.7)), ('a close memory', _toward(0.9)),
+    ])
+
+    assert [neighbor.content for neighbor in result.neighbors] == ['a close memory', 'a related memory']
+    assert result.similar_memory_id is None
+
+
+def test_memories_only_the_index_still_holds_leave_room_for_current_neighbors(duplicate_context, monkeypatch):
+    result = _remember_beside(duplicate_context, monkeypatch, unstored=[
+        ('a forgotten memory', _toward(0.95)), ('a retired memory', _toward(0.92)),
+    ], others=[('a close memory', _toward(0.9)), ('a related memory', _toward(0.7)), ('a near-topic memory', _toward(0.6))])
+
+    assert [neighbor.content for neighbor in result.neighbors] == [
+        'a close memory', 'a related memory', 'a near-topic memory']
 
 
 def test_write_does_not_run_inference_during_initial_warmup(duplicate_context, monkeypatch):

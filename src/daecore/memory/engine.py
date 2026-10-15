@@ -59,6 +59,18 @@ if TYPE_CHECKING:
     from daecore.memory.facet_restamp import FacetRestamp
     from daecore.memory.store import MemoryStore
 
+# A new memory's reply lists its closest current memories as candidates to
+# compare. Calibrated 2026-10-15 on 54 known pairs (a replacement or a fix note
+# beside the memory it updates): 49 ranked in the top three, and every one that
+# did scored at least 0.44, while unrelated memories scored 0.27 at the median.
+# The floor drops only clearly unrelated neighbors; a topically dense store
+# leaves near-topic ones, which the agent judges.
+NEIGHBORS_SHOWN = 3
+NEIGHBOR_MIN_COSINE = 0.40
+# The probe returns more than it shows: the index can still hold memories that
+# are held, retired or forgotten, which the writer leaves out.
+NEIGHBOR_CANDIDATES = 8
+
 # Soft caps so re-assertion loops cannot bloat per-record metadata: producer
 # history is durable but bounded.
 _PRODUCER_HISTORY_CAP = 32
@@ -336,55 +348,52 @@ class Engine:
     def _similar_memory_probe_result(
         self,
         content: str,
-    ) -> tuple[str | None, str | None]:
-        """Return a projected candidate id and fail-soft degradation code.
+    ) -> tuple[tuple[tuple[str, float], ...], str | None]:
+        """Return projected neighbors and a fail-soft degradation code.
 
-        Consults the injected probe (which embeds ``content`` and returns the
-        nearest projected memory's ``(record_id, cosine)`` or None). The caller
-        invokes this before taking the canonical writer lock, then performs an
-        indexed re-fetch under that lock before accepting the candidate.
+        Consults the injected probe, which embeds ``content`` and returns the
+        nearest projected memories as ``(record_id, cosine)`` pairs, nearest
+        first. The caller invokes this before taking the canonical writer
+        lock, then re-fetches every candidate under that lock before using it.
 
-          * probe raised, returned None, or returned no id      -> None
-          * cosine below the configured threshold               -> None
+          * probe raised, or returned any malformed pair          -> unavailable
+          * no pairs, an idless pair, or a cosine below the floor -> skipped
         """
+        neighbors: list[tuple[str, float]] = []
         try:
-            hit = self._similar_memory_probe(content)
-            if not hit:
-                return None, None
             # A malformed probe return (non-2-tuple, non-float cosine) must
             # fail soft to INSERT, never raise out of the write path — so the
             # unpack + validation stay INSIDE this guard, not after it.
-            matched_id, cosine = hit
-            # Keep the id check ahead of the cosine parse: an idless hit must
-            # stay a plain no-match, not a parse failure reported as probe
-            # unavailability.
-            if not matched_id:
-                return None, None
-            from daecore.evidence_identity import EvidenceKind, require_canonical_kind
+            for matched_id, cosine in self._similar_memory_probe(content) or ():
+                # Keep the id check ahead of the cosine parse: an idless hit must
+                # stay a plain no-match, not a parse failure reported as probe
+                # unavailability.
+                if not matched_id:
+                    continue
+                from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 
-            matched_id = require_canonical_kind(
-                matched_id, EvidenceKind.MEMORY, operation='similar memory hint',
-            ).text
-            observed = float(cosine)
-            if isinstance(cosine, bool) or not math.isfinite(observed) or not -1.0 <= observed <= 1.0:
-                raise ValueError('similarity probe returned an invalid cosine')
-            if observed < float(self._similar_memory_threshold):
-                return None, None
+                matched_id = require_canonical_kind(
+                    matched_id, EvidenceKind.MEMORY, operation='similar memory hint',
+                ).text
+                observed = float(cosine)
+                if isinstance(cosine, bool) or not math.isfinite(observed) or not -1.0 <= observed <= 1.0:
+                    raise ValueError('similarity probe returned an invalid cosine')
+                if observed >= min(NEIGHBOR_MIN_COSINE, float(self._similar_memory_threshold)):
+                    neighbors.append((matched_id, observed))
         except Exception:  # noqa: BLE001 — a probe error must never block a write
-            return None, 'similar_memory_probe_unavailable'
-        return matched_id, None
+            return (), 'similar_memory_probe_unavailable'
+        return tuple(neighbors), None
 
     @contextmanager
-    def _remember_write_state(self, record_id: str, candidate_id: str | None):
-        """Hold the writer lock and read the exact record and suggested match.
+    def _remember_write_state(self, record_id: str, candidate_ids):
+        """Hold the writer lock and read the exact record and suggested matches.
 
-        Both are read under the lock, so an insert, forget, or correction that
+        All are read under the lock, so an insert, forget, or correction that
         landed after the unlocked preflight decides this write.
         """
         with self._store._locked():
             existing = self._b.get_record(record_id)
-            matched = self._b.get_record(candidate_id) if candidate_id is not None else None
-            yield existing, matched
+            yield existing, {candidate: self._b.get_record(candidate) for candidate in candidate_ids}
 
     def remember(
         self,
@@ -477,7 +486,7 @@ class Engine:
                                    operation='pending correction winner')
             if _pending_winner_for == record_id:
                 raise ValueError('a pending winner must name another memory')
-        candidate_id: str | None = None
+        neighbors: tuple[tuple[str, float], ...] = ()
         warnings: list[str] = []
 
         # Keep inference outside the writer lock.
@@ -493,11 +502,13 @@ class Engine:
             if self._similar_memory_probe is None:
                 warnings.append('similar_memory_probe_unavailable')
             else:
-                candidate_id, degradation = self._similar_memory_probe_result(content)
+                neighbors, degradation = self._similar_memory_probe_result(content)
                 if degradation is not None:
                     warnings.append(degradation)
 
-        with self._remember_write_state(record_id, candidate_id) as (existing, matched):
+        with self._remember_write_state(record_id, [candidate for candidate, _cosine in neighbors]) as (
+            existing, matched,
+        ):
             # Admission, inference and lock waits can span another write. Use
             # the actual commit clock, while preserving an explicit test/import
             # timestamp verbatim for the chronological refusal below.
@@ -551,11 +562,14 @@ class Engine:
                     classification=self._classification_state(reinforced),
                     warnings=tuple(warnings),
                 )
-            # Re-fetch under the lock so a retired, held or erased candidate
-            # cannot become a usable hint. The hint grants no lifecycle credit.
+            # Re-fetched under the lock, so a retired, held or erased candidate
+            # never becomes a hint or a neighbor. Neither grants lifecycle credit.
+            eligible = [(matched[candidate], cosine) for candidate, cosine in neighbors
+                        if matched[candidate] is not None and may_earn_lifecycle_events(matched[candidate])]
             similar_memory_id = (
-                matched.id if matched is not None and may_earn_lifecycle_events(matched) else None
+                eligible[0][0].id if eligible and eligible[0][1] >= float(self._similar_memory_threshold) else None
             )
+            closest = tuple(record for record, cosine in eligible if cosine >= NEIGHBOR_MIN_COSINE)
             resolved_content_type = (
                 content_type or _primary_content_type(resolved_content_types)
             )
@@ -639,6 +653,7 @@ class Engine:
                 classification=self._classification_state(record),
                 warnings=tuple(warnings),
                 similar_memory_id=similar_memory_id,
+                neighbors=closest[:NEIGHBORS_SHOWN],
             )
 
     def _classification_state(self, record: MemoryRecord) -> ClassificationState:

@@ -95,7 +95,9 @@ AGENT_USE_POLICY = AgentUsePolicy(
             "AUP-4",
             "Use authoritative memory preflight",
             "Choose a memory action from evidence already available for the task; a "
-            "compulsory extra recall is not required. The server owns duplicate and "
+            "compulsory extra recall is not required. A new memory's reply lists its "
+            "closest current memories as candidates to compare; correct one whose claim "
+            "it changes. The server owns duplicate and "
             "target checks, mechanical preflight, and commit revalidation. Retrieve "
             "only when a material evidence need remains.",
         ),

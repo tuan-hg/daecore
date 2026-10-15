@@ -524,9 +524,11 @@ class ServingContext:
                     record_id=memory_id(content),
                 )
 
+            from daecore.memory.engine import NEIGHBOR_CANDIDATES
+
             # The probe owns its read snapshot through inference. A concurrent
             # reader retirement reaches the writer's optional-probe handler.
-            return searcher.probe_memory_duplicate(content, model, on_embedding=save_vector)
+            return searcher.probe_memory_neighbors(content, model, limit=NEIGHBOR_CANDIDATES, on_embedding=save_vector)
 
 
     def _get_model(self, *, wait: bool = False):

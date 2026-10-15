@@ -147,7 +147,7 @@ def test_suggested_candidate_clock_does_not_block_independent_creation(store, re
     if retired:
         supersede_record(store, candidate.id, reason='Retired.', now=LATE)
     before = store.get(candidate.id).to_dict()
-    store.configure_similar_memory_probe(threshold=0.9, probe=lambda _content: (candidate.id, 1.0))
+    store.configure_similar_memory_probe(threshold=0.9, probe=lambda _content: [(candidate.id, 1.0)])
 
     result = store.remember('An independent earlier observation.', now=EARLY)
 
@@ -166,7 +166,7 @@ def test_concurrent_exact_winner_ignores_the_unused_suggested_candidate_clock(st
             # The exact record appears after the optimistic lookup but before
             # admission. It alone owns the ensuing reaffirmation.
             concurrent.remember(content, now=EARLY)
-            return candidate.id, 1.0
+            return [(candidate.id, 1.0)]
 
         store.configure_similar_memory_probe(threshold=0.9, probe=probe)
         result = store.remember('The concurrently saved exact body.', now=EARLY)
