@@ -431,6 +431,23 @@ def test_status_names_the_unsafe_home_and_its_one_fix(tmp_path, monkeypatch, cap
     assert 'fix: daecore setup' in out
 
 
+def test_status_names_an_unsafe_home_before_setup_as_well(tmp_path, monkeypatch, capsys) -> None:
+    import daecore.cli.dispatch as cli_dispatch
+    from daecore.private_files import control_refusal, custody_refusal
+
+    home = _isolate_dispatch_control(tmp_path, monkeypatch)
+    _bound_owners(monkeypatch)
+    home.mkdir()
+    grant_others_write(home)
+
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'status'])
+    cli_dispatch._dispatch()
+    out = capsys.readouterr().out
+    problem, _remedy = custody_refusal(control_refusal(home))
+    assert problem in out and str(home) in out
+    assert 'Daecore is not set up for this account yet' in out
+
+
 @pytest.mark.parametrize(('kind', 'reason'), [
     ('write', 'home_unsafe'),
     ('owner', 'home_foreign_owner'),

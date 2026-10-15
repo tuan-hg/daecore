@@ -425,15 +425,16 @@ def render_status(snapshot, *, verbose=False, stream=None):
             (name.replace('_', ' '), 'last run failed; automatic retry planned')
             for name in snapshot.background_tasks['failed_tasks']
         ], stream=stream)
+    if 'home_unsafe' in snapshot.degradation:
+        # Its own row, before setup as well: setup repairs a home your account owns.
+        from daecore.private_files import control_refusal
+
+        _render_custody_refusal(control_refusal(Path(snapshot.daecore_home)), stream, setup_repairs=True)
     if 'not_set_up' in snapshot.degradation:
         # Everything else follows from the missing setup; name the one prerequisite.
         term.step('warn', 'Daecore is not set up for this account yet', stream=stream)
         term.fix_hint('daecore setup', stream=stream)
     else:
-        if 'home_unsafe' in snapshot.degradation:
-            from daecore.private_files import control_refusal
-
-            _render_custody_refusal(control_refusal(Path(snapshot.daecore_home)), stream, setup_repairs=True)
         # Folder custody shows as its own row with its own fix.
         others = [item for item in snapshot.degradation if item not in {'home_unsafe', 'control_unsafe'}]
         if others:
