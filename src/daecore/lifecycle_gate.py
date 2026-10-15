@@ -25,6 +25,11 @@ from daecore.relay_support import protocol, startup
 
 _SCHEMA_VERSION = 1
 _HEARTBEAT_SECONDS = 2.0
+# A heartbeat rewrites a held lease's metadata in place, so another process
+# can read it half written. Such a reader rereads briefly before calling the
+# owner unverified; metadata that stays unreadable is still unverified.
+_TORN_METADATA_REREADS = 2
+_TORN_METADATA_PAUSE_SECONDS = 0.01
 
 
 class LifecycleMode(str, Enum):
@@ -210,6 +215,11 @@ def _read_lease_decision(path: Path, *, label: str) -> MaintenanceDecision:
             else f'{label} lease is free'
         )
         return MaintenanceDecision(active=False, reason=reason)
+    for _ in range(_TORN_METADATA_REREADS):
+        if payload is not None:
+            break
+        time.sleep(_TORN_METADATA_PAUSE_SECONDS)
+        payload = _read_payload(path)
 
     mode: LifecycleMode | None = None
     if payload is not None:

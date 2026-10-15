@@ -132,6 +132,46 @@ def test_maintenance_lease_publishes_structured_owner_and_releases(
     assert read_lifecycle_decision().active is False
 
 
+@pytest.mark.parametrize('rewrite_finishes', [True, False], ids=['rewrite-finishes', 'stays-torn'])
+def test_a_half_written_heartbeat_is_reread_before_the_owner_is_unverified(
+    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rewrite_finishes: bool,
+) -> None:
+    from daecore import lifecycle_gate
+
+    monkeypatch.setattr(lifecycle_gate, '_HEARTBEAT_SECONDS', 3600.0)
+    attempt = acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation='runtime-update')
+    assert attempt.lease is not None
+    path = lifecycle_lock_path()
+    intact = path.read_bytes()
+    pauses = []
+
+    def pause(_seconds: float) -> None:
+        pauses.append(_seconds)
+        if rewrite_finishes:
+            path.write_bytes(intact)
+
+    try:
+        # A shorter rewrite caught midway: new bytes in front of the old tail.
+        with open(path, 'r+b') as handle:
+            handle.write(b'{"state":"active"}')
+        with monkeypatch.context() as patched:
+            patched.setattr(lifecycle_gate.time, 'sleep', pause)
+            decision = read_lifecycle_decision()
+    finally:
+        attempt.lease.release()
+
+    assert decision.active is True
+    if rewrite_finishes:
+        assert decision.mode is LifecycleMode.MAINTENANCE
+        assert decision.owner_pid == os.getpid()
+        assert len(pauses) == 1
+    else:
+        assert decision.mode is None and decision.owner_pid is None
+        assert len(pauses) == 2
+
+
 def test_second_entrant_gets_structured_maintenance_refusal(
     isolated_control: Path,
 ) -> None:
