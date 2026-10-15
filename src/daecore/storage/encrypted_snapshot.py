@@ -82,6 +82,7 @@ def backup_encrypted_store(
     key: bytes,
     *,
     owner_home: Path | None = None,
+    expected_digest: str | None = None,
 ) -> Path:
     """Create a consistent SQLCipher online snapshot and publish it atomically.
 
@@ -90,6 +91,8 @@ def backup_encrypted_store(
     writer may continue committing without a split main-file/WAL race. The
     destination is checkpointed, cipher-verified, and compared with the pinned
     source using a full user-table semantic digest before durable publication.
+    A caller that already took that digest of the same source passes it as
+    ``expected_digest``; a source changed since then refuses the copy.
     Ciphertext bytes are not expected to match because the destination has its
     own page encryption state.
 
@@ -100,11 +103,12 @@ def backup_encrypted_store(
     source_path = Path(source_path)
     if not source_path.exists():
         raise BackupRestoreError(f'encrypted store not found: {source_path}')
-    return _copy_encrypted_store(None, source_path, dest_path, key, owner_home=owner_home)
+    return _copy_encrypted_store(None, source_path, dest_path, key, owner_home=owner_home,
+                                 expected_digest=expected_digest)
 
 
 def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes,
-                          *, owner_home: Path | None) -> Path:
+                          *, owner_home: Path | None, expected_digest: str | None = None) -> Path:
     from daecore.storage.database import open_encrypted_db, verify_page_integrity
 
     dest_path = Path(dest_path)
@@ -136,7 +140,7 @@ def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes
             try:
                 if source is None:
                     source = readers.enter_context(EncryptedStoreSnapshot(source_path, key))._connection
-                source_digest = semantic_database_digest(source)
+                source_digest = expected_digest or semantic_database_digest(source)
                 destination = open_encrypted_db(
                     partial_path,
                     key,

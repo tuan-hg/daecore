@@ -420,8 +420,9 @@ def _verify_meta(
         if not verify_page_integrity(conn):
             raise CheckpointError("checkpoint meta cipher integrity failed")
         ledger = AssuranceLedger(lambda: conn, lock)
-        head = ledger.verify_integrity()
-        projection_digest = ledger.verify_projection_consistency()
+        # One pass proves the chain, the heartbeat journal and the projection
+        # replay; the separate integrity check would only repeat the first two.
+        head, projection_digest, _events = ledger.verify_projection_consistency_boundary()
         semantic_digest = semantic_database_digest(conn)
         schema_row = conn.execute(
             "SELECT value FROM daecore_meta WHERE key='encrypted_meta_schema_version'"

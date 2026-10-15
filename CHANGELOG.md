@@ -6,6 +6,10 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the update backup repeats less work (2026-10-15).** The
+  backup before an update checks the assurance ledger once per database
+  instead of twice and fingerprints the assurance database once.
+
 - **Changed: updates keep answering reads while they back up
   (2026-10-15).** Each successful update now keeps its own timings in its
   receipt, so the next update can serve recall, browse, inspect, timeline

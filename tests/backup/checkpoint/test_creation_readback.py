@@ -60,6 +60,60 @@ def test_creation_reuses_source_metadata_and_reads_the_destination_once(tmp_path
     assert not list(result.path.rglob('*-wal')) and not list(result.path.rglob('*-shm'))
 
 
+def test_creation_proves_each_ledger_once_and_digests_the_meta_source_once(tmp_path, monkeypatch):
+    from daecore.assurance.ledger import AssuranceLedger
+    from daecore.storage import encrypted_snapshot
+
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    proofs, digests = [], []
+
+    def counting(name):
+        method = getattr(AssuranceLedger, name)
+
+        def counted(self, *args, **kwargs):
+            proofs.append(name)
+            return method(self, *args, **kwargs)
+
+        return counted
+
+    for name in ('verify_integrity', 'verify_projection_consistency_boundary'):
+        monkeypatch.setattr(AssuranceLedger, name, counting(name))
+    digest = encrypted_snapshot.semantic_database_digest
+
+    def count_digest(conn, **kwargs):
+        digests.append(True)
+        return digest(conn, **kwargs)
+
+    monkeypatch.setattr(encrypted_snapshot, 'semantic_database_digest', count_digest)
+    owner.ensure_pre_mutation()
+    # The live meta store's inspection and its copy's verification each prove
+    # the ledger chain once, together with the projection replay.
+    assert proofs == ['verify_projection_consistency_boundary'] * 2
+    # Copying digests the project source and both copies; the meta source
+    # reuses the digest its inspection already took.
+    assert len(digests) == 3
+
+
+def test_meta_changed_after_inspection_refuses_the_checkpoint(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    backup = engine.backup_encrypted_store
+    changed = []
+
+    def change_after_inspection(source, *args, **kwargs):
+        if Path(source).name == 'meta.enc':
+            _seed_governed_state(home)
+            changed.append(True)
+        return backup(source, *args, **kwargs)
+
+    monkeypatch.setattr(engine, 'backup_encrypted_store', change_after_inspection)
+    with pytest.raises(CheckpointError, match='differs'):
+        owner.ensure_pre_mutation()
+    assert changed == [True]
+    assert not list(owner.managed_root.glob('cp-*'))
+
+
 def test_changed_source_cannot_be_certified_by_an_old_inspection(tmp_path, monkeypatch):
     home = tmp_path / 'home'
     owner = _prepared(home)

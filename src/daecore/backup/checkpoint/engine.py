@@ -421,6 +421,7 @@ class CanonicalCheckpointEngine:
                     destination,
                     derive_meta_key(self.master_key),
                     owner_home=self.home,
+                    expected_digest=source.meta.semantic_sha256,
                 )
             except BackupRestoreError as exc:
                 raise CheckpointError(str(exc)) from exc
