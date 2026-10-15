@@ -68,13 +68,11 @@ def _run_http_operation(path: str, fn, *, arrived: float | None = None):
     def notable(duration_ms: float) -> bool:
         # An expired renewal answers with an error status instead of raising.
         status = result[1] if isinstance(result, tuple) and len(result) == 2 else None
-        if arrived is not None:
-            duration_ms = max(duration_ms, (time.monotonic() - arrived) * 1000)
         return duration_ms >= _SLOW_ROUTINE_MS or (isinstance(status, int) and status >= 400)
 
     routine = path in _ROUTINE_ROUTES
     with operation_scope(operation_type, initiator=Initiator.HTTP, trace_routine_lifecycle=not routine,
-                         trace_completion=notable if routine else None):
+                         trace_completion=notable if routine else None, arrived=arrived):
         result = fn()
     return result
 

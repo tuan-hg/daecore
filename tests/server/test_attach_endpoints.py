@@ -234,6 +234,9 @@ def test_only_refused_or_slow_renewals_reach_the_event_log(isolated_control, tmp
     monkeypatch.setattr(runtime, 'admit_operation', slow_admission)
     assert _call('renew', payload={'attachment_id': body['attachment_id']})[1] == 200
     assert renewals() == ['operation.completed', 'operation.completed']
+    rows = [json.loads(line) for line in events.read_text(encoding='utf-8').splitlines()]
+    slow = [row for row in rows if row.get('operation_type') == 'daecore.http.attach.renew'][-1]
+    assert slow['duration_ms'] >= 1000, 'its recorded duration counts the wait for admission'
 
 
 def test_readiness_waits_cannot_starve_lease_control(registry):
