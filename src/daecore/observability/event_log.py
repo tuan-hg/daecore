@@ -23,6 +23,7 @@ All three are tailed by ``daecore doctor`` with ``level >= "error"`` filtering.
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -44,6 +45,11 @@ _LEVEL_RANK: dict[str, int] = {
 }
 
 _DEFAULT_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB per log file
+
+# A producer whose event the registry rejects is a bug. One note per log file
+# and event name per process makes it visible without repeating on every emit.
+_REJECTION_NOTED: set[tuple[str, str]] = set()
+_REJECTION_LOCK = threading.Lock()
 
 
 def _daecore_home() -> Path:
@@ -83,7 +89,8 @@ def append_event(
 
     Returns ``True`` when the event was appended. Events targeting a known
     Daecore log file are validated against the semantic-convention registry;
-    unknown event names or invalid payloads are dropped.
+    unknown event names or invalid payloads are dropped with one stderr note
+    per log file and event name per process.
     """
     if read_posture.active():
         return False
@@ -95,7 +102,15 @@ def append_event(
     if action_hint is not None:
         record["action_hint"] = action_hint
     record.update(fields)
-    if runtime_issues_for_path(path, record):
+    issues = runtime_issues_for_path(path, record)
+    if issues:
+        noted = (path.name, str(kind))
+        with _REJECTION_LOCK:
+            first = noted not in _REJECTION_NOTED
+            _REJECTION_NOTED.add(noted)
+        if first:
+            stderr_note(f'daecore event_log: dropped a {kind} event for {path.name}: {issues[0].message}',
+                        bounded=True)
         return False
     line = json.dumps(record, default=str) + "\n"
     try:

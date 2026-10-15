@@ -159,6 +159,19 @@ def test_append_event_drops_unknown_names_for_known_logs(tmp_path) -> None:
     assert rows[0]['kind'] == 'read_audit'
 
 
+def test_a_dropped_event_name_is_noted_once_per_process(tmp_path, capsys) -> None:
+    from daecore.observability.event_log import append_event
+
+    path = tmp_path / 'mcp_events.jsonl'
+    assert append_event(path, 'unregistered_note_probe', 'info') is False
+    assert append_event(path, 'unregistered_note_probe', 'info') is False
+
+    notes = [line for line in capsys.readouterr().err.splitlines() if 'unregistered_note_probe' in line]
+    assert len(notes) == 1
+    assert 'dropped' in notes[0] and 'mcp_events.jsonl' in notes[0]
+    assert not path.exists()
+
+
 def test_append_reindex_event_wrapper_uses_semconv(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
