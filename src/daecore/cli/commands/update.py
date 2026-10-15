@@ -704,9 +704,11 @@ def _repair_models(args) -> int:
     """`update --models`: setup's model step for the installed version. Every
     model file is verified, a missing or damaged one is downloaded again and
     each model is probed; no update source is resolved and no code changes, so
-    every installation can repair its models. A running Daecore restarts to
-    load them."""
-    from daecore import exit_codes
+    every installation can repair its models. On a GPU profile a maintenance
+    lease refuses every other start until the test ends, and a running Daecore
+    stops first: its models hold the device memory the probes need. A running
+    Daecore then starts again to load the models."""
+    from daecore import envconf, exit_codes
     from daecore.cli.commands.models import cmd_models_prepare
     from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 
@@ -714,22 +716,57 @@ def _repair_models(args) -> int:
         term.step('fail', '--models repairs the installed version on its own',
                   detail='leave out --source and --skip-models', stream=sys.stderr)
         return exit_codes.USAGE
-    rc = cmd_models_prepare(args, rerun=MODEL_REPAIR_COMMAND)
-    if (rc not in {exit_codes.OK, exit_codes.PARTIAL} or getattr(args, 'no_restart', False)
-            or _installation_fenced_for_update()):
-        return rc
     from daecore.daemon import runtime
+    from daecore.daemon.activation import request_daemon_stop
     from daecore.daemon.status import build_snapshot
     from daecore.daemon.switching import restart_runtime_daemon
+    from daecore.inference.profile import active_profile
+    from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 
-    # Daecore loads models only when it starts: a running one restarts to use
-    # the repair, and a stopped one loads it when next started.
-    current = runtime.current_target()
-    daecore_exe = str(_exe(current if current is not None else _venv_root(), 'daecore'))
-    if build_snapshot().get('alive') and not restart_runtime_daemon(daecore_exe):
-        term.step('fail', 'Restarting Daecore', detail='Daecore did not restart with the repaired models',
-                  fix='daecore restart', stream=sys.stderr)
-        return exit_codes.FAILED
+    lease = None
+    if active_profile().profile.mode != 'cpu':
+        # Held until the test ends, the maintenance lease refuses every other
+        # start of Daecore and waits out one already under way.
+        try:
+            attempt = acquire_lifecycle_lease(
+                LifecycleMode.MAINTENANCE, operation='model test',
+                timeout_sec=float(envconf.get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC')),
+            )
+            lease = attempt.lease
+            if lease is None:
+                raise RuntimeError(attempt.decision.reason or 'another lifecycle operation is active')
+        except (OSError, RuntimeError, ValueError) as exc:
+            term.step('fail', 'Holding off other starts of Daecore', detail=term.reason(exc), stream=sys.stderr)
+            return exit_codes.FAILED
+    running = stopped = False
+    rc = exit_codes.FAILED
+    try:
+        running = bool(build_snapshot().get('alive'))
+        if lease is not None and running:
+            # A stop can fail after Daecore exited, so once asked for it counts.
+            stopped = True
+            try:
+                if request_daemon_stop():
+                    term.step('info', 'Stopped Daecore', detail='its models hold GPU memory the model test needs',
+                              stream=sys.stdout)
+            except (OSError, RuntimeError) as exc:
+                term.step('fail', 'Stopping Daecore', detail=term.reason(exc), stream=sys.stderr)
+                return exit_codes.FAILED
+        rc = cmd_models_prepare(args, rerun=MODEL_REPAIR_COMMAND)
+    finally:
+        if lease is not None:
+            lease.release()
+        # Daecore loads models only when it starts: a running one starts again
+        # to use the repair, and one this step stopped starts again even after
+        # a failure or an error. A stopped one loads them when next started.
+        if (running and (stopped or rc in {exit_codes.OK, exit_codes.PARTIAL})
+                and not getattr(args, 'no_restart', False) and not _installation_fenced_for_update()):
+            current = runtime.current_target()
+            daecore_exe = str(_exe(current if current is not None else _venv_root(), 'daecore'))
+            if not restart_runtime_daemon(daecore_exe):
+                term.step('fail', 'Restarting Daecore', detail='Daecore did not start again after the model test',
+                          fix='daecore restart', stream=sys.stderr)
+                rc = exit_codes.FAILED
     return rc
 
 

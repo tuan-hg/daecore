@@ -227,8 +227,9 @@ def _wire_versioning_verbs(sub):
     update_p.add_argument(
         '--models', action='store_true',
         help="Only repair the installed version's models: download missing or "
-             'damaged files and test each model. Not allowed with --source or '
-             '--skip-models',
+             'damaged files and test each model. With GPU acceleration a running '
+             'Daecore stops for the repair and then starts again. Not allowed '
+             'with --source or --skip-models',
     )
     update_p.add_argument(
         '--skip-models', action='store_true', dest='skip_models',

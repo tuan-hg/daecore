@@ -958,44 +958,106 @@ class CmdUpdateFlowTests:
         assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
         assert len(calls) == 1, calls   # the setup refresh only — no install pipeline
 
-    def _run_models(self, *, step=0, running=True, restarted=True, **args):
-        """Run `update --models`, which never resolves an update source."""
+    def _run_models(self, *, step=0, running=True, restarted=True, mode='cpu', calls=None, stop_error=None, **args):
+        """Run `update --models`, which never resolves an update source, and
+        return its code with the daemon stops, model steps and restarts in
+        order, each marked when any other start of Daecore was refused."""
+        from daecore.lifecycle_gate import read_lifecycle_decision
+        from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
+
+        calls = [] if calls is None else calls
+
+        def note(name):
+            calls.append(name + (' (starts refused)' if read_lifecycle_decision().active else ''))
+
+        def prepare(_args, **kwargs):
+            assert kwargs == {'rerun': MODEL_REPAIR_COMMAND}
+            note('prepare')
+            if isinstance(step, BaseException):
+                raise step
+            return step
+
+        def stop():
+            note('stop')
+            if stop_error is not None:
+                raise stop_error
+            return running
+
         with mock.patch.object(up, 'build_plan', side_effect=AssertionError('resolved a source')), \
              mock.patch.object(up, '_installation_fenced_for_update', return_value=False), \
-             mock.patch('daecore.cli.commands.models.cmd_models_prepare', return_value=step) as prepare, \
+             mock.patch('daecore.cli.commands.models.cmd_models_prepare', side_effect=prepare), \
              mock.patch('daecore.daemon.switching.restart_runtime_daemon',
-                        return_value=restarted) as restart, \
+                        side_effect=lambda _exe: note('restart') or restarted), \
+             mock.patch('daecore.daemon.activation.request_daemon_stop', side_effect=stop), \
+             mock.patch('daecore.inference.profile.active_profile',
+                        return_value=SimpleNamespace(profile=SimpleNamespace(mode=mode))), \
              mock.patch('daecore.daemon.status.build_snapshot', return_value={'alive': running}):
             rc = up.cmd_update(self._args(models=True, **args))
-        return rc, prepare, restart
+        return rc, calls
 
     @pytest.mark.parametrize(('no_restart', 'running'), [(False, True), (True, True), (False, False)])
     def test_models_repairs_without_an_update_source_then_restarts(self, no_restart, running):
-        from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
+        rc, calls = self._run_models(no_restart=no_restart, running=running)
 
-        rc, prepare, restart = self._run_models(no_restart=no_restart, running=running)
-
-        assert rc == 0
-        assert prepare.call_args.kwargs == {'rerun': MODEL_REPAIR_COMMAND}
         # Daecore loads models only when it starts: only a running daemon restarts.
-        assert restart.call_count == (1 if running and not no_restart else 0)
+        assert (rc, calls) == (0, ['prepare', 'restart'] if running and not no_restart else ['prepare'])
 
     def test_models_returns_the_model_step_code_or_a_failed_restart(self):
         from daecore import exit_codes
 
         assert self._run_models(step=exit_codes.PARTIAL)[0] == exit_codes.PARTIAL
-        rc, _prepare, restart = self._run_models(step=exit_codes.FAILED)
-        assert (rc, restart.call_count) == (exit_codes.FAILED, 0)
+        assert self._run_models(step=exit_codes.FAILED) == (exit_codes.FAILED, ['prepare'])
         assert self._run_models(restarted=False)[0] == exit_codes.FAILED
+
+    @pytest.mark.parametrize('step', [0, 1])
+    @pytest.mark.parametrize(('no_restart', 'running'), [(False, True), (True, True), (False, False)])
+    def test_models_on_a_gpu_profile_test_with_daecore_stopped(self, step, no_restart, running):
+        # A running daemon holds its models in GPU memory, which could fail the
+        # test. No start can bring one up during the test, a running one stops
+        # first, and it starts again even when the test fails.
+        rc, calls = self._run_models(step=step, no_restart=no_restart, running=running, mode='cuda')
+
+        restart = ['restart'] if running and not no_restart else []
+        stop = ['stop (starts refused)'] if running else []
+        assert (rc, calls) == (step, stop + ['prepare (starts refused)'] + restart)
+
+    @pytest.mark.parametrize('mode', ['cpu', 'cuda'])
+    def test_models_restarts_a_stopped_daecore_when_the_model_step_errors(self, mode):
+        calls = []
+        with pytest.raises(RuntimeError, match='probe crashed'):
+            self._run_models(step=RuntimeError('probe crashed'), mode=mode, calls=calls)
+
+        # Only a Daecore this step stopped starts again; a running one keeps its models.
+        assert calls == (['stop (starts refused)', 'prepare (starts refused)', 'restart']
+                         if mode == 'cuda' else ['prepare'])
+
+    @pytest.mark.parametrize('error', [RuntimeError('the pidfile changed ownership'), OSError('pidfile in use')])
+    def test_models_starts_daecore_again_when_its_stop_fails_partway(self, error):
+        from daecore import exit_codes
+
+        rc, calls = self._run_models(mode='cuda', stop_error=error)
+
+        # The stop may have ended Daecore before failing, so it starts again.
+        assert (rc, calls) == (exit_codes.FAILED, ['stop (starts refused)', 'restart'])
+
+    def test_models_on_a_gpu_profile_refuses_while_another_lifecycle_operation_runs(self, monkeypatch):
+        from daecore import exit_codes
+        from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
+
+        monkeypatch.setenv('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', '0')
+        other = acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation='disable').lease
+        try:
+            rc, calls = self._run_models(mode='cuda')
+        finally:
+            other.release()
+        # Busy lifecycle control leaves Daecore running and untouched.
+        assert (rc, calls) == (exit_codes.FAILED, [])
 
     @pytest.mark.parametrize('other', [{'source': 'C:/src'}, {'skip_models': True}])
     def test_models_refuses_the_update_options(self, other):
         from daecore import exit_codes
 
-        rc, prepare, _restart = self._run_models(**other)
-
-        assert rc == exit_codes.USAGE
-        prepare.assert_not_called()
+        assert self._run_models(**other) == (exit_codes.USAGE, [])
 
     def test_current_runtime_artifact_publication_controls_the_update_verdict(self, subtests):
         from daecore import exit_codes

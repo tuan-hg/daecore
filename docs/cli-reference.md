@@ -127,7 +127,7 @@ Install the newest stable release, or a local source tree with --source. The new
 | `-h, --help` | Show help |
 | `--source PATH` | Install from a local source tree instead of the published package |
 | `--no-restart` | Leave Daecore stopped after a successful update; by default it restarts so the new version serves right away. For CI and headless runs |
-| `--models` | Only repair the installed version's models: download missing or damaged files and test each model. Not allowed with --source or --skip-models |
+| `--models` | Only repair the installed version's models: download missing or damaged files and test each model. With GPU acceleration a running Daecore stops for the repair and then starts again. Not allowed with --source or --skip-models |
 | `--skip-models` | Skip downloading and verifying models; classification stays unavailable until daecore update --models prepares them. Not allowed with an accelerator change or profile repair |
 
 ```bash
