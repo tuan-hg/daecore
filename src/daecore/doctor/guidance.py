@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
+
 # `--accelerator` is hidden from help, so the action lists every accepted mode.
 _ACCELERATOR_ACTION = "Run `daecore setup --accelerator <auto|cpu|cuda|vulkan>`."
+_MODEL_REPAIR_ACTION = f"Run `{MODEL_REPAIR_COMMAND}`."
 
 _REASON_ACTIONS = {
     "background_tasks_failed": "Run `daecore status` for failed tasks and their planned retries.",
@@ -30,7 +33,7 @@ _REASON_ACTIONS = {
         "Free disk space, wait for the other verification to finish, or make sure the verification "
         "scratch folder belongs to your account and no program holds its files, then rerun `daecore doctor`."
     ),
-    "classifier_model_unavailable": "Run `daecore models prepare`.",
+    "classifier_model_unavailable": _MODEL_REPAIR_ACTION,
     "native_memory_items_skipped": (
         "Run `daecore sources` to see which items were skipped; they mirror once smaller."
     ),
@@ -55,7 +58,7 @@ _REASON_ACTIONS = {
     "memory_consistency_failed": "Preserve the affected memory store and restore a verified backup if repair is needed.",
     "memory_projection_pending": "Run `daecore sync`.",
     "missing_intent": "Run `daecore setup`.",
-    "model_functional_probe_failed": "Run `daecore models prepare`.",
+    "model_functional_probe_failed": _MODEL_REPAIR_ACTION,
     "model_probe_unavailable": "Wait for GPU work or memory pressure to clear, then rerun `daecore doctor`.",
     "profile_activation_unfinished": _ACCELERATOR_ACTION,
     "profile_rebuild_pending": "Run `daecore update`.",
@@ -76,7 +79,7 @@ _REASON_ACTIONS = {
     "recovery_checkpoint_missing": "Run `daecore memory backup <path>`.",
     "recovery_checkpoint_restore_failed": "Create a new checkpoint with `daecore memory backup <path>`.",
     "repair_execution_active": "Retry `daecore doctor` after the active operation finishes.",
-    "required_model_missing": "Run `daecore models prepare`.",
+    "required_model_missing": _MODEL_REPAIR_ACTION,
     "reranker_provider_unavailable": _ACCELERATOR_ACTION,
     "retrieval_generation_inconsistent": "Run `daecore refresh --all`.",
     "retrieval_generation_missing": "Run `daecore refresh --all`.",

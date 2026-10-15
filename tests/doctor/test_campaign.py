@@ -266,6 +266,7 @@ def test_provider_crash_is_partial_and_does_not_create_success_shaped_evidence()
 
 def test_unavailable_model_proof_keeps_independent_results_and_retry_action() -> None:
     from daecore.assurance.providers import ObservationUnavailable
+    from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 
     missing = 'models.inference.provider'
     detail = 'corpus-embedder: Available GPU memory is below the estimated requirement for this batch.'
@@ -281,7 +282,7 @@ def test_unavailable_model_proof_keeps_independent_results_and_retry_action() ->
     assert not check.available and not record.counts and record.evidence_digest is None
     assert record.terminal.value == 'missing' and check.details == (detail,)
     assert 'rerun `daecore doctor`' in check.action
-    assert 'models prepare' not in check.action
+    assert MODEL_REPAIR_COMMAND not in check.action
     observed = {action[1] for action in runner.store.actions if action[0] == 'observation'}
     assert observed == {health.health_id for health in catalog.health_contracts.values()
                         if health.provider_id != missing}

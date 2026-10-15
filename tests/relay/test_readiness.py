@@ -169,7 +169,7 @@ def test_attach_ready_returns_a_failed_boundary_payload_unchanged(
         "phase": "failed",
         "posture": "model-backed",
         "failure_class": "embedder_unavailable",
-        "repair": "daecore models prepare",
+        "repair": "daecore update",
         "detail": "no execution profile",
     }
     with _stub_daemon(_readiness_daemon(seen, failed)) as (host, port):

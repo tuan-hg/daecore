@@ -122,8 +122,8 @@ def _own_handler(parser: argparse.ArgumentParser, path: tuple[str, ...]):
     default. Only an own declaration counts.
 
     The key must also be the one its own group dispatches. Every route under a
-    group — nested ones included, so ``models prepare`` uses
-    ``models_func`` — is invoked as ``args.<group>_func``, so a leaf wired with
+    group — nested ones included, so ``memory restore`` uses
+    ``memory_func`` — is invoked as ``args.<group>_func``, so a leaf wired with
     a sibling group's key (an easy copy-paste) is registered nowhere: accepting
     any ``*_func`` spelling would pass construction and raise ``AttributeError``
     at dispatch instead.

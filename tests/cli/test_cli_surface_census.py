@@ -150,18 +150,18 @@ def test_option_value_errors_are_not_filtered_as_command_suggestions(capsys):
 def test_a_parent_parser_handler_does_not_count_as_owned():
     """``parents=[...]`` may share flags, never dispatch ownership."""
     common = _SuggestiveParser(add_help=False)
-    common.set_defaults(models_func=lambda _args: 0)
+    common.set_defaults(memory_func=lambda _args: 0)
     parser = _SuggestiveParser(prog='daecore')
     root = parser.add_subparsers(dest='cmd', required=True)
-    models = root.add_parser('models')
-    children = models.add_subparsers(dest='models_cmd', required=True)
-    children.add_parser('prepare', parents=[common])
+    memory = root.add_parser('memory')
+    children = memory.add_subparsers(dest='memory_cmd', required=True)
+    children.add_parser('restore', parents=[common])
 
     route = next(
         item for item in command_routes(
-            parser, top_level_handlers={'models': lambda _args: 0},
+            parser, top_level_handlers={'memory': lambda _args: 0},
         )
-        if item.spelling == 'models prepare'
+        if item.spelling == 'memory restore'
     )
     assert route.handler is None
 

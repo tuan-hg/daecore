@@ -72,11 +72,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'doctor': VisibilityClass.OPERATOR,
     # Noun groups
     'memory': VisibilityClass.OPERATOR,
-    # Model custody is automatic: install and update prepare bundles, status
-    # summarizes serving readiness, and Doctor owns the evidence. The group
-    # survives only to carry the exact hidden recovery leaf, so it never
-    # appears in any help inventory.
-    'models': VisibilityClass.INTERNAL,
     # `serve` is the daemon body itself, spawned by the launcher and relay
     # (name FROZEN). Nobody types it: a hand-started daemon bypasses the spawn
     # guard and the lifecycle lease, so it never appears in any help mode.
@@ -84,12 +79,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Update probes this exact-runtime bridge. It is machinery, not an
     # operator or developer command, and never appears in help.
     '_drift-plan': VisibilityClass.INTERNAL,
-}
-
-_MODELS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    # Exact recovery: Doctor findings and readiness refusals print the full
-    # runnable spelling; no help mode, completion, or suggestion offers it.
-    'prepare': VisibilityClass.INTERNAL,
 }
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -107,7 +96,6 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 # instead of publishing its members by default.
 _GROUP_VISIBILITY: Mapping[tuple[str, ...], Mapping[str, VisibilityClass]] = {
     (): _TOP_LEVEL_VISIBILITY,
-    ('models',): _MODELS_COMMAND_VISIBILITY,
     ('memory',): _MEMORY_COMMAND_VISIBILITY,
 }
 
@@ -172,13 +160,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         'Classifier drift findings print the exact journal recovery command.',
         owner='reconcile.py',
         evidence="command=['memory', 'reclassify']",
-    ),
-    'models prepare': RecoveryDisclosure(
-        DiscoveryKind.FINDING,
-        'Doctor model findings and daemon readiness refusals print the '
-        'complete runnable command.',
-        owner='server/readiness.py',
-        evidence='daecore models prepare',
     ),
     'relocate': RecoveryDisclosure(
         DiscoveryKind.FINDING,

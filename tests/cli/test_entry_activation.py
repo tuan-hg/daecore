@@ -79,6 +79,7 @@ def test_update_exposes_one_direct_operator_surface():
         "--help",
         "--source",
         "--no-restart",
+        "--models",
         "--skip-models",
     }
     for retired in ("--auto", "--check", "--json", "--full", "--project-root"):

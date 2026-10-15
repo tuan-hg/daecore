@@ -64,7 +64,7 @@ def assurance_declarations() -> FeatureDeclarations:
         applicability=ApplicabilityPolicy.REQUIRED,
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_MODEL_PROVIDER,
-        entrypoint_refs=("cli:models prepare",),
+        entrypoint_refs=(),
         persisted_authority_refs=(),
     )
     acceleration = CapabilityContract(
@@ -105,8 +105,8 @@ def assurance_declarations() -> FeatureDeclarations:
                 family_id="models.inference",
                 capability_id=_MODELS_ID,
                 title="Local inference models",
-                purpose="Inspect or prepare the installed model bundles used by retrieval.",
-                use_when="model readiness or integrity prevents recall, or an explicit model preparation is required.",
+                purpose="Report whether the local models used by retrieval are present and verified.",
+                use_when="model readiness or integrity prevents recall.",
                 avoid_when="models are already ready and the task does not concern inference diagnostics.",
             ),
             AgentCapabilityDeclaration(

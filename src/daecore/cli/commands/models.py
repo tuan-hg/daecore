@@ -1,10 +1,9 @@
-"""The hidden exact `models prepare` recovery command.
+"""Setup's model step: disclose the transfer, then prepare the models.
 
-Installation and update prepare models before activation, and startup
-never downloads or stages; this route exists for guided recovery when
-Doctor or a readiness refusal proves bundles are missing or corrupt.
-Explicit invocation is consent — the command disclosed what it is, and
-the run starts by disclosing exactly what it would transfer.
+Setup and update prepare models before activation, and startup never
+downloads or stages. The step starts by disclosing exactly what it would
+transfer. A failed step is retried with `daecore setup`; on an installed
+system `daecore update --models` runs this step to repair the models.
 """
 from __future__ import annotations
 
@@ -16,14 +15,15 @@ from daecore import exit_codes
 from daecore.term import format_bytes
 
 
-def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -> int:
+def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
+                       rerun: str = 'daecore setup') -> int:
     """Download, verify, and probe the configured models; report honestly.
 
     A rendering shell over the ONE shared orchestration
-    (`inference.model_preparation.prepare_models`) — install calls this command,
-    update runs it through the new runtime, and Doctor names this exact command
-    when diagnosis proves it is needed. All mutation owners produce the same
-    on-disk state for the same fault. Exit codes: 0 when every configured role was delivered,
+    (`inference.model_preparation.prepare_models`) — setup calls this step,
+    `update --models` runs it for the installed version and a code update
+    prepares through the same function, so all produce the same on-disk state
+    for the same fault; a failure names ``rerun``. Exit codes: 0 when every configured role was delivered,
     byte-verified, and functionally probed; 4 when a documented degradation
     stands (no supported reranker accelerator, or the classifier could not
     stage — fusion-only search / deterministic stamping); 1 when a required
@@ -31,7 +31,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     failure still prepares the classifier before exiting 1. Probing runs on
     EVERY invocation, even when the bytes already
     verify: byte identity cannot prove a session still constructs after a
-    runtime change, and update runs this through the new runtime for exactly
+    runtime change, and update prepares through the new runtime for exactly
     that proof. The daemon owns in-memory loading in
     the background — a successful run means verified, servable bytes on
     disk, never a warm daemon.
@@ -158,13 +158,13 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
             )
         t0 = time.perf_counter()
         result = prepare_models(
-            config, observe=model_preparation_observer(config, rerun='daecore models prepare'),
+            config, observe=model_preparation_observer(config, rerun=rerun),
         )
         failed = [o for o in result.roles if o.state == PREPARE_FAILED]
         degraded = [o.role for o in result.roles if o.state == PREPARE_DEGRADED]
-        # A refused folder already closed its row with the fix that names this command.
+        # A refused folder already closed its row with the fix that names the rerun.
         if (failed or degraded) and not any(o.remedy for o in result.roles):
-            term.fix_hint('daecore models prepare', stream=sys.stdout)
+            term.fix_hint(rerun, stream=sys.stdout)
         elapsed = term._fmt_secs(time.perf_counter() - t0)
         cache = result.cache
         if cache is not None and (cache.deleted or cache.errors or cache.blockers):

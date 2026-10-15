@@ -112,8 +112,8 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
     """
     # Session startup opens verified installed models only. Arm process-wide
     # read-only model opens FIRST so no boot or request path can download,
-    # stage, or repair model artifacts; preparation belongs to install,
-    # update, and explicit `daecore models prepare`.
+    # stage, or repair model artifacts; preparation belongs to setup and
+    # update.
     from daecore.inference.model.assets import enforce_read_only_model_home
     from daecore.security.lock_state import snapshot as _lock_snapshot
     enforce_read_only_model_home()

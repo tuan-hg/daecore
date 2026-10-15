@@ -343,7 +343,7 @@ class ModelAssetsReadOnly(RuntimeError):
     Raised instead of downloading. The daemon session arms process-level
     enforcement at boot: session startup may open verified installed bundles
     but never downloads, stages, or repairs them — preparation belongs to
-    install, update, and explicit ``daecore models prepare``.
+    setup and update.
     """
 
 
@@ -656,7 +656,7 @@ def _stage_lock_path(dest: Path) -> Path:
 
 # A waiter parks behind a running stage, but never forever: on Windows a
 # filesystem that refuses byte-range locks surfaces as permanent contention,
-# and an unbounded 10 Hz spin would hang `models prepare` silently. The bound
+# and an unbounded 10 Hz spin would hang model preparation silently. The bound
 # is generous because the legitimate wait is another process's full download.
 _STAGE_WAIT_TIMEOUT = 4 * 3600.0
 # `model_stage_in_progress` briefly holds the REAL lock (there is no test-only

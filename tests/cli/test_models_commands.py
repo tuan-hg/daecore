@@ -1,4 +1,4 @@
-"""The hidden `daecore models prepare` recovery command's behavior.
+"""Setup's model step: `cmd_models_prepare`'s behavior.
 
 Prepare must disclose the owed transfers, sizes, and available disk before
 any byte moves and refuse on a provable shortfall; it maps full readiness,
@@ -15,8 +15,6 @@ from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-
-import pytest
 
 from daecore import exit_codes
 from daecore.inference.model.cache import CacheCollectionReport
@@ -94,7 +92,7 @@ def test_embedder_failure_fails_the_run_with_the_detail_and_retry(capsys):
     assert rc == exit_codes.FAILED
     assert '\u2717' in captured.out
     assert 'network down' in captured.out
-    assert 'fix: daecore models prepare' in captured.out
+    assert 'fix: daecore setup' in captured.out
     reranker.assert_not_called()
     assert captured.err == ''
 
@@ -125,9 +123,9 @@ def test_hard_reranker_failure_is_failure_not_degradation(capsys):
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
     assert 'graph refused to load' in captured.out
-    assert 'fix: daecore models prepare' in captured.out
+    assert 'fix: daecore setup' in captured.out
     # One shared orchestration: the same fault leaves the same disk state
-    # whether prepare ran via the CLI, install, update, or Doctor repair —
+    # whether setup or update prepared the models —
     # the classifier still stages behind a hard reranker failure.
     classifier.assert_called_once()
 
@@ -145,7 +143,7 @@ def test_classifier_staging_failure_is_warn_and_degraded_exit(capsys):
     assert rc == exit_codes.PARTIAL
     assert '\u25b2' in captured.out
     assert 'facet stamping degraded' in captured.out
-    assert 'fix: daecore models prepare' in captured.out
+    assert 'fix: daecore setup' in captured.out
     assert captured.err == ''
 
 
@@ -168,15 +166,6 @@ def test_release_model_mismatch_refuses_before_any_work(capsys):
     embedder.assert_not_called()
     assert 'Model identity mismatch' in out
     assert 'fix: daecore status' in out
-
-
-def test_models_verbs_skip_dispatch_housekeeping():
-    # `prepare` runs inside install and update flows — it may not execute the
-    # dispatch-time forget sweep's durable deletions or the drift-snapshot
-    # write as a side effect.
-    from daecore.cli.parser import build_parser
-    args = build_parser().parse_args(['models', 'prepare'])
-    assert args._skip_autonomous_housekeeping is True
 
 
 def test_connected_mode_stays_quiet_for_the_install_rail(capsys):
@@ -284,10 +273,9 @@ def test_prepare_proceeds_when_the_daily_cleanup_frees_enough_space(capsys):
     embedder.assert_called_once()
 
 
-@pytest.mark.parametrize('operation', ['daecore.cli.models.prepare', 'daecore.cli.install'])
-def test_the_disk_space_cleanup_runs_the_daily_owners_under_each_caller(tmp_path, operation):
-    """`models prepare` and setup's model step hold the authority the
-    daily cleanup needs, and it reaches the configured index."""
+def test_the_disk_space_cleanup_runs_the_daily_owners_under_setup(tmp_path):
+    """Setup's model step holds the authority the daily cleanup needs, and
+    it reaches the configured index."""
     from daecore.artifact_cleanup import reclaim_space
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
@@ -303,7 +291,7 @@ def test_the_disk_space_cleanup_runs_the_daily_owners_under_each_caller(tmp_path
     logs = [diagnostics / f'failure-{number:020d}.log' for number in range(7)]
     for number, log in enumerate(logs):
         log.write_text(f'failure {number}')
-    with operation_scope(operation, initiator=Initiator.CLI):
+    with operation_scope('daecore.cli.install', initiator=Initiator.CLI):
         report = reclaim_space(tmp_path, index_path=index)
     assert report['errors'] == ()
     assert not rejected.exists() and not orphan.exists()

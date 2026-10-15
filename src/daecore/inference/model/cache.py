@@ -35,6 +35,7 @@ from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.inference.model._locking import retry_exclusive
 from daecore.paths import home, models_home
+from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 
 _LEASE_SCHEMA = "daecore.model-runtime-lease.v1"
 _ABSENCE_SCHEMA = "daecore.model-runtime-absence.v1"
@@ -526,7 +527,7 @@ def _protection_state() -> tuple[set[Path], tuple[str, ...]]:
         if lease is None:
             blockers.append(
                 f"runtime {runtime_path} has no valid model lease; collection stays "
-                "paused. Run `daecore models prepare` if this is the active "
+                f"paused. Run `{MODEL_REPAIR_COMMAND}` if this is the active "
                 "runtime; an older rollback runtime remains protected until it "
                 "is replaced"
             )
@@ -553,7 +554,7 @@ def _protection_state() -> tuple[set[Path], tuple[str, ...]]:
         if parsed is None:
             blockers.append(
                 f"model lease is invalid or unreadable: {lease_path}; run "
-                "`daecore models prepare` from each runtime sharing this model "
+                f"`{MODEL_REPAIR_COMMAND}` from each runtime sharing this model "
                 "home, then remove this file only after confirming no installed "
                 "runtime owns it"
             )

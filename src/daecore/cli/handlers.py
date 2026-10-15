@@ -52,7 +52,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'doctor': LazyHandler('commands.doctor', 'cmd_doctor'),
         # Noun groups
         'memory': _dispatch_group,
-        'models': _dispatch_group,
         # Host-internal, never advertised.
         '_drift-plan': LazyHandler('commands.drift', 'cmd_drift_plan'),
         # Hidden (DEV_ONLY)

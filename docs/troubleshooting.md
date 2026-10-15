@@ -160,7 +160,7 @@ and classifier are evaluated as one product stack and bound to immutable
 artifact manifests.
 
 **Fix:** remove `[embedder]`, `[reranker]`, and any `lora_dir` settings, then
-run `daecore models prepare`. Official model changes arrive with a Daecore
+run `daecore update --models`. Official model changes arrive with a Daecore
 update, which keeps the previous runtime's exact bundles protected until the
 update verifies and commits; an update that cannot complete restores that
 previous runtime and its bundles automatically. If that automatic restoration
@@ -171,9 +171,8 @@ transition journal — re-run `daecore update` to resume recovery.
 
 Newly prepared model bundles use private copies of verified cache bytes. Their
 storage identity differs from older bundles that shared hard links. Before
-activating a runtime with this contract, prepare its models through the normal
-update preparation or `daecore models prepare` path and allow enough free space
-for the separate copies. Keep the previous runtime and its bundles until the
+activating a runtime with this contract, prepare its models with
+`daecore update` and allow enough free space for the separate copies. Keep the previous runtime and its bundles until the
 update is verified; existing model files are not converted in place.
 
 ### Doctor says model cache collection is constrained
@@ -183,9 +182,9 @@ one or more bundles. Missing, unreadable, malformed, or manifest-inconsistent
 lease evidence fails safe; Daecore keeps the bytes instead of risking an
 offline rollback or another installation sharing `DAECORE_MODELS_HOME`.
 
-**Fix:** run `daecore models prepare` from each current runtime sharing that
-model home. The command replaces an invalid lease with the exact bundles it can
-prove now. An older installed runtime may predate ownership records; in that
+**Fix:** run `daecore update --models` in each installation sharing that model home.
+It replaces a missing or invalid lease with the exact bundles it can prove
+now. An older installed runtime may predate ownership records; in that
 case collection stays safely constrained until that runtime is replaced or
 collected. Do not delete a lease merely to recover disk space. The exact reason
 and path appear in the `model-cache` finding of `daecore doctor --verbose`.
@@ -345,9 +344,8 @@ processes first, back up the empty `index.db`, then copy the populated
 **Cause:** model download in progress. fastembed/HF lazy-fetch on first
 use, so the process can look idle while the model downloads.
 
-**Fix:** wait. If you want determinism, run `daecore models prepare` first
-(it pre-downloads and verifies, and shows what is already on disk before
-transferring anything). For repeated indexing of fastembed-native models without
+**Fix:** wait. If you want determinism, run `daecore update --models` first: it
+downloads and verifies any missing model before indexing needs it. For repeated indexing of fastembed-native models without
 re-download, `HF_HOME` or `HF_HUB_CACHE` should point at a
 persistent location; the managed default bundles live under
 `~/.daecore/models/managed/` regardless.
@@ -425,10 +423,10 @@ repeated consecutive failures latch the role suspect instead of hammering a
 failing device. Under the CPU profile, fusion-only is the designed serving
 posture, not a degradation.
 
-**Fix:** run `daecore doctor --verbose` for the exact failed role, then run
-`daecore models prepare`. That command verifies the staged artifact with a
-real maximum-shape inference and clears the breaker on success. If the active
-execution profile itself is wrong, use `daecore setup --accelerator auto` (or
+**Fix:** run `daecore doctor --verbose` for the exact failed role. When it
+reports a missing or damaged model, run `daecore update --models`: it verifies the
+model with a real maximum-shape inference, then restarts Daecore, which
+clears the breaker. If the active execution profile itself is wrong, use `daecore setup --accelerator auto` (or
 the exact profile Doctor names). Model identities come from the Daecore
 release and cannot be overridden in `~/.daecore/daecore.toml`. No profile
 change or index rebuild happens automatically on a steady-state GPU failure.

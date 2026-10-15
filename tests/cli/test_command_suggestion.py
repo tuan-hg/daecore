@@ -72,12 +72,12 @@ class CommandSuggestionTests(unittest.TestCase):
         self.assertIn("'runtime' is not a", out)
         self.assertNotIn('did you mean', out)
 
-    def test_hidden_models_leaf_never_surfaces_as_a_suggestion(self):
-        # `models prepare` is callable by exact spelling only; a near-miss
+    def test_hidden_memory_leaf_never_surfaces_as_a_suggestion(self):
+        # `memory restore` is callable by exact spelling only; a near-miss
         # must not advertise it.
-        code, out = self._err(['models', 'prepar'])
+        code, out = self._err(['memory', 'restor'])
         self.assertEqual(code, 2)
-        self.assertIn("'prepar' is not a", out)
+        self.assertIn("'restor' is not a", out)
         self.assertNotIn('did you mean', out)
 
 

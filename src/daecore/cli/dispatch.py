@@ -50,16 +50,6 @@ def _maybe_release_notice(args) -> None:
         return
 
 
-# How a refusal names the work that did not run. Most verbs refuse whole, so
-# the command name is the honest subject; a verb whose exemption is
-# mode-scoped has to name the mode the operator typed, not the verb whose
-# other modes still work. Display only — the gate itself resolves through
-# `while_disabled_permission`.
-_REFUSAL_DISPLAY = {
-    'daecore.cli.models.prepare': 'models prepare',
-}
-
-
 def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
     """Refuse an operational verb while a lifecycle sentinel holds Daecore off.
 
@@ -104,7 +94,7 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
     if state == 'enabled':
         return None
     args._daecore_lifecycle_fenced = True
-    from daecore.operations.registry import while_disabled_permission
+    from daecore.operations.registry import cli_entrypoint_path, while_disabled_permission
     active_update_child = False
     try:
         from daecore.daemon.update import (
@@ -127,7 +117,8 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
     ):
         return None
 
-    display = _REFUSAL_DISPLAY.get(operation_type, command)
+    # A group member names itself: its siblings may still run while it is refused.
+    display = cli_entrypoint_path(args)
     if state == 'disabled':
         code = 'disabled'
         try:

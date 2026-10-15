@@ -22,6 +22,7 @@ import pytest
 
 from daecore.daemon import process_control as control
 from daecore.relay_support import identity, transport
+from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 from tests._helpers.broken_stream import BrokenStream, full_stderr_pipe
 from tests.relay._attachment_support import current_pidfile_document, write_pidfile
 from tests.relay._http import install_json_transport
@@ -164,7 +165,7 @@ def test_proxy_hard_reports_a_failed_readiness_boundary_and_still_serves(
     monkeypatch.setattr(identity, 'read_daemon_health',
                         lambda *_a, **_k: {'pid': 4321, 'version': 'test', 'drain': {}})
     install_json_transport(monkeypatch, lambda path, _payload, _timeout: (
-        200, {'readiness': {'phase': 'failed', 'repair': 'daecore models prepare',
+        200, {'readiness': {'phase': 'failed', 'repair': MODEL_REPAIR_COMMAND,
                             'detail': 'embedder unavailable'}},
     ))
 
@@ -176,7 +177,7 @@ def test_proxy_hard_reports_a_failed_readiness_boundary_and_still_serves(
     stderr = capsys.readouterr().err
     notice = [line for line in stderr.splitlines() if "Daecore is not ready" in line]
     assert len(notice) == 1
-    assert "daecore models prepare" in notice[0]
+    assert MODEL_REPAIR_COMMAND in notice[0]
     assert "embedder unavailable" in notice[0]
     assert not reporter.is_alive()
 

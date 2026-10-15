@@ -120,17 +120,19 @@ Without a workspace, turn Daecore off: the MCP server refuses work and Daecore s
 
 ## `daecore update`
 
-Install the newest stable release, or a local source tree with --source. The new runtime is installed beside the current one; update then refreshes agent connections, finishes any index rebuild or memory reclassification it needs, verifies the result and restarts Daecore. It reuses earlier work and never starts a from-scratch rebuild on its own.
+Install the newest stable release, or a local source tree with --source. The new runtime is installed beside the current one; update then refreshes agent connections, finishes any index rebuild or memory reclassification it needs, verifies the result and restarts Daecore. It reuses earlier work and never starts a from-scratch rebuild on its own. With --models it only repairs the installed version's models.
 
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
 | `--source PATH` | Install from a local source tree instead of the published package |
 | `--no-restart` | Leave Daecore stopped after a successful update; by default it restarts so the new version serves right away. For CI and headless runs |
-| `--skip-models` | Skip downloading and verifying models; classification stays unavailable until they are prepared. Not allowed with an accelerator change or profile repair |
+| `--models` | Only repair the installed version's models: download missing or damaged files and test each model. Not allowed with --source or --skip-models |
+| `--skip-models` | Skip downloading and verifying models; classification stays unavailable until daecore update --models prepares them. Not allowed with an accelerator change or profile repair |
 
 ```bash
 daecore update
+daecore update --models
 ```
 
 ## `daecore enable`

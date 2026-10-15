@@ -19,6 +19,7 @@ from daecore.inference.model.cache import (
     record_runtime_lease,
 )
 from daecore.inference.model_preparation import PREPARE_DEGRADED, prepare_models
+from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 from tests._helpers.model_cache import protect_runtimes
 
 _REV_A = "a" * 40
@@ -66,7 +67,7 @@ def test_tampered_lease_fails_closed_and_the_owner_can_repair_it(
     report = collect_model_cache(now=10_000.0, grace_seconds=0)
     assert report.deleted_bundles == 0
     assert any(str(lease) in blocker for blocker in report.blockers)
-    assert any("models prepare" in blocker for blocker in report.blockers)
+    assert any(MODEL_REPAIR_COMMAND in blocker for blocker in report.blockers)
 
     record_runtime_lease((bundle,), runtime_path=runtime)
     repaired = collect_model_cache(now=10_000.0, grace_seconds=0)

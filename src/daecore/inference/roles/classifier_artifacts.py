@@ -830,8 +830,8 @@ def resolve_model_dir() -> Path | None:
     callers degrade to deterministic/observation stamping.
 
     This stays cheap + offline-safe: it never calls `stage_classifier_bundle`
-    (which would download). Staging happens in `daecore models prepare` (and
-    the install/update/daemon paths that share it); resolution happens here."""
+    (which would download). Staging happens in setup and update model
+    preparation; resolution happens here."""
     if classifier_bundle_ready():
         return CLASSIFIER_BUNDLE.managed_bundle().dir()
     return None

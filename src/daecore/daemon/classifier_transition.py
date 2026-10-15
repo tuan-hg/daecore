@@ -10,6 +10,7 @@ from enum import IntEnum
 
 from daecore import exception_text, term
 from daecore.memory.reclassification import ClassifierTransitionPlan
+from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 
 
 class ClassifierTransitionStatus(IntEnum):
@@ -774,7 +775,7 @@ def _execute_classifier_transition_locked(
             classifier = cc.load_default()
             if classifier is None:
                 t.stop('fail', detail='unavailable')
-                term.fix_hint('daecore models prepare', stream=stream)
+                term.fix_hint(MODEL_REPAIR_COMMAND, stream=stream)
                 flow.finish(
                     'failed',
                     detail=(

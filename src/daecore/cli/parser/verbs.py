@@ -204,14 +204,15 @@ def _wire_versioning_verbs(sub):
     update_p = sub.add_parser(
         'update',
         help='Update Daecore, or repair the current version',
-        examples=('daecore update',),
+        examples=('daecore update', 'daecore update --models'),
         description=(
             'Install the newest stable release, or a local source tree with '
             '--source. The new runtime is installed beside the current one; '
             'update then refreshes agent connections, finishes any index '
             'rebuild or memory reclassification it needs, verifies the result '
             'and restarts Daecore. It reuses earlier work and never starts a '
-            'from-scratch rebuild on its own.'
+            'from-scratch rebuild on its own. With --models it only repairs the '
+            "installed version's models."
         ),
     )
     update_p.add_argument(
@@ -224,10 +225,16 @@ def _wire_versioning_verbs(sub):
              'restarts so the new version serves right away. For CI and headless runs',
     )
     update_p.add_argument(
+        '--models', action='store_true',
+        help="Only repair the installed version's models: download missing or "
+             'damaged files and test each model. Not allowed with --source or '
+             '--skip-models',
+    )
+    update_p.add_argument(
         '--skip-models', action='store_true', dest='skip_models',
         help='Skip downloading and verifying models; classification stays '
-             'unavailable until they are prepared. Not allowed with an accelerator '
-             'change or profile repair',
+             'unavailable until daecore update --models prepares them. Not '
+             'allowed with an accelerator change or profile repair',
     )
     sub.add_parser(
         'restart',

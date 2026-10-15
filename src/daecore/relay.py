@@ -473,6 +473,10 @@ UNINSTALL_RECOVERY_KIND = "daecore.lifecycle.uninstall-recovery"
 TURNED_OFF_NOTICE = "Daecore is turned off; run `daecore enable` to turn it back on"
 ON_OFF_UNREADABLE = "Daecore cannot read its on/off setting"
 STAYS_OFF_NOTICE = f"{ON_OFF_UNREADABLE}, so it stays off; run `daecore status`"
+# The readiness failure Daecore reports when a model will not load, and the
+# one command that repairs missing or damaged local models.
+READINESS_MODELS_MISSING = "models-missing"
+MODEL_REPAIR_COMMAND = "daecore update --models"
 
 # Files under the Daecore home the relay reads and the daemon or updater writes.
 PIDFILE_NAME = "daemon.pid"

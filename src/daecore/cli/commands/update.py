@@ -699,6 +699,39 @@ def _restored_service(outcome, *, remains_disabled: bool, no_restart: bool) -> t
     return 'Daecore did not restart', 'daecore restart'
 
 
+def _repair_models(args) -> int:
+    """`update --models`: setup's model step for the installed version. Every
+    model file is verified, a missing or damaged one is downloaded again and
+    each model is probed; no update source is resolved and no code changes, so
+    every installation can repair its models. A running Daecore restarts to
+    load them."""
+    from daecore import exit_codes
+    from daecore.cli.commands.models import cmd_models_prepare
+    from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
+
+    if getattr(args, 'source', None) or getattr(args, 'skip_models', False):
+        term.step('fail', '--models repairs the installed version on its own',
+                  detail='leave out --source and --skip-models', stream=sys.stderr)
+        return exit_codes.USAGE
+    rc = cmd_models_prepare(args, rerun=MODEL_REPAIR_COMMAND)
+    if (rc not in {exit_codes.OK, exit_codes.PARTIAL} or getattr(args, 'no_restart', False)
+            or _installation_fenced_for_update()):
+        return rc
+    from daecore.daemon import runtime
+    from daecore.daemon.status import build_snapshot
+    from daecore.daemon.switching import restart_runtime_daemon
+
+    # Daecore loads models only when it starts: a running one restarts to use
+    # the repair, and a stopped one loads it when next started.
+    current = runtime.current_target()
+    daecore_exe = str(_exe(current if current is not None else _venv_root(), 'daecore'))
+    if build_snapshot().get('alive') and not restart_runtime_daemon(daecore_exe):
+        term.step('fail', 'Restarting Daecore', detail='Daecore did not restart with the repaired models',
+                  fix='daecore restart', stream=sys.stderr)
+        return exit_codes.FAILED
+    return rc
+
+
 def _unfinished_update_detail(
     *,
     host_rc: int = 0,
@@ -839,11 +872,16 @@ def _cmd_update(
 
     Exit codes: OK only after code, launcher, host configuration, and package
     data agree; FAILED when any installation or convergence step fails; USAGE
-    for a bad ``--source``.
+    for a bad ``--source``. ``--models`` runs only the model step and returns
+    its code.
     """
     from daecore import exit_codes
 
     flow = None
+
+    if getattr(args, 'models', False):
+        finish_checking()
+        return _repair_models(args)
 
     try:
         plan = build_plan(args)

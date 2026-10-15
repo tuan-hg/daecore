@@ -32,7 +32,6 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.update',
     'daecore.cli.setup.accelerator',
     'daecore.cli.setup.guide',
-    'daecore.cli.models.prepare',
     'daecore.cli.forget.status',
     'daecore.cli.forget.undo',
     'daecore.cli.uninstall.preview',
@@ -58,7 +57,6 @@ _EXEMPT_ARGV = [
     ['daecore', 'update', '--source', 'C:\\candidate'],
     ['daecore', 'setup', '--accelerator', 'cpu'],
     ['daecore', 'setup', '--guide'],
-    ['daecore', 'models', 'prepare'],
     ['daecore', 'forget', 'status'],
     ['daecore', 'forget', 'undo', 'fg_' + '0' * 32],
     ['daecore', 'uninstall', '--dry-run'],
@@ -221,7 +219,8 @@ def test_mutating_leaves_run_when_enabled(enabled_home, monkeypatch):
     # Kills a mutant that refuses the leaves unconditionally instead of only
     # while the sentinel is set (or unreadable).
     for argv in (
-        ['daecore', 'models', 'prepare'],
+        ['daecore', 'sync'],
+        ['daecore', 'sync', '--auto'],
     ):
         reached: list[str] = []
 

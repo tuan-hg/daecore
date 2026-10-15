@@ -1,4 +1,4 @@
-"""Noun-group wiring: memory and hidden model recovery.
+"""Noun-group wiring: memory.
 
 Each function attaches one group's subcommands to its subparsers handle in the
 group's canonical registration order (the order its help inventory renders in).
@@ -8,30 +8,6 @@ order is independent of where its members were wired historically.
 from __future__ import annotations
 
 from daecore.cli.handlers import LazyHandler as lazy
-
-
-def _wire_group_parents(sub):
-    """Create the hidden model recovery group."""
-    models_p = sub.add_parser(
-        'models',
-        help='Recover the local model bundles',
-    )
-    return models_p.add_subparsers(dest='models_cmd', required=True)
-
-
-def _wire_models(models_sub):
-    """Models group, single member: the exact `prepare` recovery route."""
-    models_prepare_p = models_sub.add_parser(
-        'prepare',
-        help='Restore missing or corrupt release model bundles',
-    )
-    # `prepare` runs inside install/update flows through the new runtime — it
-    # may not carry the dispatch-time forget sweep's durable deletions or the
-    # drift-snapshot write as a side effect.
-    models_prepare_p.set_defaults(
-        models_func=lazy('commands.models', 'cmd_models_prepare'),
-        _skip_autonomous_housekeeping=True,
-    )
 
 
 def _wire_memory(memory_sub):

@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: `daecore update --models` repairs the models (2026-10-14).** It
+  verifies every model file, downloads any that is missing or damaged, tests
+  each model and restarts a running Daecore to load them. It changes no code
+  and needs no update source, so every installation can use it. Every model
+  message now says `fix: daecore update --models`, and the hidden
+  `daecore models prepare` command is removed.
+
 - **Fixed: an update stops before a model download that cannot fit
   (2026-10-14).** When the models an update needs do not fit on disk, the
   update now refuses before downloading anything and says how much space to
@@ -54,10 +61,10 @@ Notable changes to Daecore are recorded here. The format follows
   on two distinct days in one active period make it long (it was three).
   Returns at ranks 6 to 10 before this change stay uncredited.
 
-- **Removed: `daecore store prune` (2026-10-14).** When model preparation
-  finds too little disk space, in `daecore models prepare` or during
-  setup, it now runs the cleanup the daemon runs every day, recorded in
-  `~/.daecore/prune_audit.jsonl`, and checks again. If space is still
+- **Removed: `daecore store prune` (2026-10-14).** When setup's model
+  step finds too little disk space, it now runs the cleanup the daemon
+  runs every day, recorded in `~/.daecore/prune_audit.jsonl`, and checks
+  again. If space is still
   short, it says how much to free. The separate cleanup command is gone.
 
 - **Fixed: a failed update keeps its traceback (2026-10-14).** When the
@@ -89,8 +96,8 @@ Notable changes to Daecore are recorded here. The format follows
   another account can change or owns a folder Daecore keeps private,
   Daecore says so in plain words, shows the folder on its own line, and
   ends with the fix: remove that access, then run the command again. This
-  covers the model folder during `update` and `models prepare` and any
-  command that stops on such a folder. Before, the message read "control
+  covers the model folder during `update` and setup and any command that
+  stops on such a folder. Before, the message read "control
   path has untrusted write access" and named no fix.
 
 - **Changed: tidier closing screens (2026-10-14).** A failed update that

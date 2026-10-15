@@ -224,10 +224,10 @@ decision sits beside it. Above them run the sessions of the shared accelerator
 worker, then the three model roles in `inference.roles`, which own their
 inference sessions and consume the substrate's bytes (`roles.lora_reranker` is
 the historical module name of the managed ONNX cross-encoder). Last come the
-flows that probe the roles: model preparation behind `daecore models prepare`,
-install and update; the read-only per-role model status every reporting
-surface consumes; preparation progress; and the assurance plug-ins. Doctor
-names the preparation command without running it, and the daemon recovers the
+flows that probe the roles: model preparation behind setup and update; the
+read-only per-role model status every reporting surface consumes;
+preparation progress; and the assurance plug-ins. Doctor names
+`daecore update --models` without running it, and the daemon recovers the
 embedder and reranker on first use through the staging layer directly. Code
 outside inference, tests and eval included, imports only the modules inference
 publishes, and the execution profile only through its interface. The named

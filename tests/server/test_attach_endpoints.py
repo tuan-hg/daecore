@@ -20,6 +20,7 @@ import types
 
 import pytest
 
+from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 from daecore.server import attachments as server_attachments
 from daecore.server import auth_gate
 from daecore.server import maintenance as server_maintenance
@@ -330,7 +331,7 @@ class AttachAcquireTests:
         assert status == 200
         assert isinstance(body['attachment_id'], str)
         assert body['readiness']['failure_class'] == 'models-missing'
-        assert body['readiness']['repair'] == 'daecore models prepare'
+        assert body['readiness']['repair'] == MODEL_REPAIR_COMMAND
         assert registry.snapshot()['attachments']['conversation'] == 1
 
     def test_a_warming_daemon_grants_immediately_without_waiting_for_models(
@@ -469,7 +470,7 @@ class AttachReadyTests:
 
         assert status == 200
         assert body['readiness']['phase'] == 'failed'
-        assert body['readiness']['repair'] == 'daecore models prepare'
+        assert body['readiness']['repair'] == MODEL_REPAIR_COMMAND
 
     def test_an_unparseable_wait_falls_back_to_the_cap(
         self, monkeypatch, registry,

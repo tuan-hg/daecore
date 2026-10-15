@@ -1,10 +1,9 @@
 """Shared model preparation: download, verify, and functionally probe.
 
 One operation prepares the three configured model roles, and every surface
-that needs prepared models — the ``daecore models prepare`` command, install,
-and update — calls these functions rather than owning a private staging path.
-Doctor diagnoses and names the command; it never prepares models. The daemon's
-first-use
+that needs prepared models — setup and update — calls these functions rather
+than owning a private staging path. Doctor diagnoses and names
+``daecore update --models``; it never prepares models. The daemon's first-use
 loaders use the staging layer directly and add the exact bundle they select to
 the runtime lease.
 
@@ -361,8 +360,8 @@ def _null_observe(role: str, detail: str):
 def prepare_models(config, *, observe=None) -> PrepareResult:
     """Prepare every configured role; report what actually happened.
 
-    THE preparation orchestration: ``daecore models prepare``, install, and
-    update all run their roles through this function, so the same fault yields
+    THE preparation orchestration: setup and update both run their roles
+    through this function, so the same fault yields
     the same on-disk state everywhere. The release-model
     refusal raises ``ValueError`` before any network use — callers surface it
     as a failure with the offending id. Per-role outcomes never collapse into

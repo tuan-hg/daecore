@@ -3,8 +3,8 @@
 Session startup opens already-installed, verified model bundles and constructs
 their in-memory sessions; it never downloads, stages, selects, or repairs
 model artifacts (the daemon process enforces read-only model opens, so any
-staging attempt fails instead of reaching the network). Install, update, and
-explicit ``daecore models prepare`` own preparation.
+staging attempt fails instead of reaching the network). Setup and update own
+preparation; ``daecore update --models`` repairs a missing or damaged model.
 
 The required model posture comes from the installed execution-profile record:
 
@@ -13,7 +13,7 @@ The required model posture comes from the installed execution-profile record:
   the critical recall path (embedder + searcher, with the reranker primed or
   in its qualified fusion-only fallback) must open before readiness
   completes, and missing or corrupt required bundles are an integrity
-  failure naming ``daecore models prepare`` — never a cold-start mode;
+  failure naming ``daecore update --models`` — never a cold-start mode;
 - a corrupt profile record fails closed the same way rather than silently
   serving a prepared installation cold;
 - only an installation with no profile record has never prepared models; it
@@ -33,6 +33,7 @@ import time
 from dataclasses import dataclass
 
 from daecore import exception_text
+from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND, READINESS_MODELS_MISSING
 
 PHASE_PENDING = 'pending'
 PHASE_WARMING = 'warming'
@@ -43,13 +44,11 @@ POSTURE_FULL = 'full'
 POSTURE_RERANKER_FALLBACK = 'reranker-fallback'
 POSTURE_MODEL_FREE = 'model-free'
 
-FAILURE_MODELS_MISSING = 'models-missing'
+FAILURE_MODELS_MISSING = READINESS_MODELS_MISSING
 FAILURE_LOCKED = 'locked'
 FAILURE_PROFILE_INVALID = 'profile-invalid'
 FAILURE_STARTUP = 'startup-failed'
 FAILURE_INDEX_UNAVAILABLE = 'index-unavailable'
-
-MODELS_MISSING_REPAIR = 'daecore models prepare'
 
 
 class IndexUnavailable(RuntimeError):
@@ -252,7 +251,7 @@ class ReadinessCoordinator:
                                 'required model verification failed: '
                                 f'{exception_text.reason(exc)}'
                             ),
-                            repair=MODELS_MISSING_REPAIR,
+                            repair=MODEL_REPAIR_COMMAND,
                         )
                         return
                     if missing is not None:
@@ -260,7 +259,7 @@ class ReadinessCoordinator:
                             PHASE_FAILED,
                             failure_class=FAILURE_MODELS_MISSING,
                             detail=missing,
-                            repair=MODELS_MISSING_REPAIR,
+                            repair=MODEL_REPAIR_COMMAND,
                         )
                         return
 
@@ -275,7 +274,7 @@ class ReadinessCoordinator:
                             PHASE_FAILED,
                             failure_class=FAILURE_MODELS_MISSING,
                             detail='recall path failed to open after warm-up',
-                            repair=MODELS_MISSING_REPAIR,
+                            repair=MODEL_REPAIR_COMMAND,
                         )
                     elif cold == 'reranker':
                         self._finish(
@@ -315,7 +314,7 @@ class ReadinessCoordinator:
                                 'failure classification also failed: '
                                 f'{exception_text.reason(classification_exc)}'
                             ),
-                            repair=MODELS_MISSING_REPAIR,
+                            repair=MODEL_REPAIR_COMMAND,
                         )
                         return
                     staging_refusal = False
@@ -324,7 +323,7 @@ class ReadinessCoordinator:
                         PHASE_FAILED,
                         failure_class=FAILURE_MODELS_MISSING,
                         detail=exception_text.reason(exc),
-                        repair=MODELS_MISSING_REPAIR,
+                        repair=MODEL_REPAIR_COMMAND,
                     )
                 elif required:
                     # A required path that raised has not proved it can serve

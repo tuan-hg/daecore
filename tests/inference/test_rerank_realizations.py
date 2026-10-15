@@ -98,7 +98,7 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
         return 0
 
     monkeypatch.setattr(assets, 'bundle_staging_bytes', progress)
-    with model_preparation_observer(config, rerun='daecore models prepare')('reranker', 'ready') as report:
+    with model_preparation_observer(config, rerun='daecore update')('reranker', 'ready') as report:
         assert progress_seen.wait(3), 'reranker staging progress did not run'
         report(RolePrepareOutcome('reranker', 'ready', 'ready'))
     assert progress_paths and set(progress_paths) == {spec.managed_bundle().dir()}

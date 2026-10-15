@@ -29,6 +29,7 @@ import pytest
 from mcp.shared.exceptions import MCPError
 
 from daecore.inference.profile import PROFILE_STATE_REPAIR
+from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 from daecore.server import content_access, readiness, tool_requests, tool_runtime
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE, MCP_TOOL_WARMING_ERROR_CODE
@@ -189,7 +190,7 @@ class CoordinatorPostureTests:
         snap = coordinator.wait(5.0)
         assert snap.phase == readiness.PHASE_FAILED
         assert snap.failure_class == readiness.FAILURE_MODELS_MISSING
-        assert snap.repair == 'daecore models prepare'
+        assert snap.repair == MODEL_REPAIR_COMMAND
         assert 'test/embedder' in snap.detail
 
     def test_a_corrupt_profile_record_fails_before_the_warm_thread(
@@ -235,7 +236,7 @@ class CoordinatorPostureTests:
 
         assert snap.phase == readiness.PHASE_FAILED
         assert snap.failure_class == readiness.FAILURE_MODELS_MISSING
-        assert snap.repair == 'daecore models prepare'
+        assert snap.repair == MODEL_REPAIR_COMMAND
         assert 'bundle manifest unreadable' in (snap.detail or '')
         assert warm.calls == 0
 
@@ -361,7 +362,7 @@ class WarmOutcomeTests:
         assert snap.terminal is True
         assert snap.phase == readiness.PHASE_FAILED
         assert snap.failure_class == readiness.FAILURE_MODELS_MISSING
-        assert snap.repair == 'daecore models prepare'
+        assert snap.repair == MODEL_REPAIR_COMMAND
         assert 'warm path failed' in (snap.detail or '')
         assert 'partial runtime' in (snap.detail or '')
 
@@ -377,7 +378,7 @@ class WarmOutcomeTests:
 
         assert snap.phase == readiness.PHASE_FAILED
         assert snap.failure_class == readiness.FAILURE_MODELS_MISSING
-        assert snap.repair == 'daecore models prepare'
+        assert snap.repair == MODEL_REPAIR_COMMAND
         assert 'recall path' in snap.detail
 
     def test_an_unprimed_reranker_is_ready_in_the_fusion_only_fallback(
@@ -405,7 +406,7 @@ class WarmOutcomeTests:
 
         assert snap.phase == readiness.PHASE_FAILED
         assert snap.failure_class == readiness.FAILURE_MODELS_MISSING
-        assert snap.repair == 'daecore models prepare'
+        assert snap.repair == MODEL_REPAIR_COMMAND
         assert snap.detail == 'daemon model opens are read-only'
 
     def test_a_concurrent_stagers_busy_signal_is_the_same_refusal(
@@ -420,7 +421,7 @@ class WarmOutcomeTests:
 
         assert snap.phase == readiness.PHASE_FAILED
         assert snap.failure_class == readiness.FAILURE_MODELS_MISSING
-        assert snap.repair == 'daecore models prepare'
+        assert snap.repair == MODEL_REPAIR_COMMAND
 
     def test_any_other_required_warm_up_fault_fails_readiness(
         self, monkeypatch, warm,
@@ -700,8 +701,8 @@ class ReadinessGateTests:
         assert error.code == MCP_TOOL_WARMING_ERROR_CODE
         assert error.data['models_missing'] is True
         assert error.data['retryable'] is False
-        assert error.data['repair'] == 'daecore models prepare'
-        assert 'daecore models prepare' in error.message
+        assert error.data['repair'] == MODEL_REPAIR_COMMAND
+        assert MODEL_REPAIR_COMMAND in error.message
 
     def test_unbegun_readiness_does_not_park_direct_calls(self):
         assert not serving_context().readiness.begun

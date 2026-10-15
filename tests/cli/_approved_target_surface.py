@@ -48,7 +48,6 @@ APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
 APPROVED_WITHOUT_NORMAL_HELP: frozenset[str] = frozenset({
     'refresh',
     'restart',
-    'models prepare',
     'memory reclassify',
     'memory restore',
     'relocate',

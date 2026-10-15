@@ -52,7 +52,6 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
     "memory restore": "daecore.cli.store.restore",
     "relocate": "daecore.cli.store.relocate",
     "sources": "daecore.cli.reports.sources",
-    "models prepare": "daecore.cli.models.prepare",
     "sync": "daecore.cli.sync",
     "refresh": REFRESH_OPERATION_TYPE,
     "add": "daecore.cli.absorb",
@@ -428,25 +427,14 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     },
     # Read-only surfaces.
     "sources": _SAFE_READ,
-    # Not read-only despite their reporting/runtime framing: backup seals a
-    # recovery artifact and appends its assurance receipt, while model
-    # preparation materializes bundle bytes and, short of disk space, first
-    # runs the daily cleanup, which destroys superseded recovery artifacts
-    # and index generations.
+    # Not read-only despite its reporting framing: backup seals a recovery
+    # artifact and appends its assurance receipt.
     "memory backup": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.MUTATE),
             (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
             (Authority.KEY_MATERIAL, Effect.OBSERVE),
-        ),
-    },
-    "models prepare": {
-        "claims": _claims(
-            (Authority.CONFIGURATION, Effect.OBSERVE),
-            (Authority.RUNTIME, Effect.MUTATE),
-            (Authority.INDEX_GENERATION, Effect.DESTROY),
-            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
         ),
     },
     "search": _READ,
@@ -1052,15 +1040,6 @@ _UPDATE_WHILE_DISABLED_PERMITTED = _permits(
     (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
     (Authority.KEY_MATERIAL, Effect.OBSERVE),
 )
-_MODEL_PREPARE_WHILE_DISABLED_PERMITTED = _permits(
-    (Authority.CONFIGURATION, Effect.OBSERVE),
-    (Authority.RUNTIME, Effect.MUTATE),
-    # A disk-space refusal first runs the daily cleanup. It removes only
-    # superseded recovery artifacts and index generations, reads no user
-    # content and starts nothing, so the disabled posture holds.
-    (Authority.INDEX_GENERATION, Effect.DESTROY),
-    (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
-)
 
 
 def _checked_while_disabled_policy(
@@ -1142,9 +1121,6 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
             _UPDATE_WHILE_DISABLED_PERMITTED,
         ),
         "daecore.cli.setup.guide": WhileDisabledRule(_READ_PERMITTED | _OBSERVE_PERMITTED),
-        "daecore.cli.models.prepare": WhileDisabledRule(
-            _MODEL_PREPARE_WHILE_DISABLED_PERMITTED,
-        ),
         # These are not general disabled-mode escapes. Dispatch admits them
         # only for a marked candidate child while this installation's live
         # updater still owns update.lock. Together they let an explicit update
@@ -1255,10 +1231,7 @@ def policy_binding_for(operation_type: str) -> OperationPolicyBinding:
 
 def cli_entrypoint_path(args: Any) -> str:
     cmd = str(getattr(args, "cmd", "") or "")
-    if cmd in {
-        "models",
-        "memory",
-    }:
+    if cmd == "memory":
         child = getattr(args, f"{cmd}_cmd", None)
         return f"{cmd} {child}".strip()
     return cmd

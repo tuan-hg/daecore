@@ -339,7 +339,7 @@ def _models_missing_error(
     repair: str | None,
 ) -> MCPError:
     """Terminal integrity refusal: required model bytes are absent or broken."""
-    repair_command = repair or 'daecore models prepare'
+    repair_command = repair or protocol.MODEL_REPAIR_COMMAND
     return MCPError(
         code=MCP_TOOL_WARMING_ERROR_CODE,
         message=(
