@@ -200,6 +200,45 @@ def test_due_work_can_be_bounded_without_starving_later_health_checks(tmp_path) 
         store.close()
 
 
+def test_a_replaced_subject_reads_pending_and_takes_the_next_slot_without_starving_others(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict
+
+    class ReplacedSubject(StubProvider):
+        changed_at = None
+
+        def evidence_changed_at(self, _counts, _reason_code):
+            return self.changed_at
+
+    fast = StubProvider("test.provider.fast", _pass_result())
+    slow = ReplacedSubject("test.provider.slow", _pass_result("b" * 64))
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(_catalog(), _registry(fast, slow), store.assurance_ledger(), clock=clock)
+        monitor.run_due()
+        now[0] += timedelta(seconds=15)
+        slow.changed_at = now[0] - timedelta(seconds=5)
+
+        # Only the fast check is due by cadence; the replaced subject goes first.
+        assert monitor.due_health_ids() == ("test.health.slow", "test.health.fast")
+        recorded = monitor.recorded_snapshot("test.health.slow")
+        pending = monitor.current_evidence(recorded)
+        assert (pending.verdict, pending.reason_code) == (ObservationVerdict.WARN, "evidence_changed")
+        overdue = monitor.current_evidence(recorded, now=slow.changed_at + timedelta(seconds=91))
+        assert (overdue.verdict, overdue.reason_code) == (ObservationVerdict.FAIL, "evidence_recheck_overdue")
+
+        assert [item.health_id for item in monitor.run_due(max_checks=1)] == ["test.health.slow"]
+        # Publications keep arriving: the next slot still goes to ordinary due work.
+        assert monitor.due_health_ids() == ("test.health.fast", "test.health.slow")
+        slow.changed_at = None
+        assert monitor.current_evidence(monitor.recorded_snapshot("test.health.slow")).verdict is (
+            ObservationVerdict.PASS
+        )
+    finally:
+        store.close()
+
+
 def test_missing_required_provider_fails_immediately_and_opens_finding(tmp_path) -> None:
     from daecore.assurance.monitoring import AssuranceMonitor
     from daecore.assurance.providers import ObservationVerdict
