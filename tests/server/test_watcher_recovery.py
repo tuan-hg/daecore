@@ -613,6 +613,37 @@ def test_older_replay_acknowledgement_does_not_consume_a_new_publication(watched
     assert queues.pending_replays() == []
 
 
+@pytest.mark.usefixtures('generation_publication_authority')
+@pytest.mark.parametrize('owed_before', [False, True])
+def test_a_retry_owed_during_an_apply_survives_its_success(watched_corpus, monkeypatch, owed_before):
+    from daecore.server.change_queue import QueueOutcome
+
+    harness = watched_corpus
+    _publish_as_a_refresh(harness)
+    _give_up_on_bad(harness, monkeypatch)
+    queues = harness.serving.watchers._watch_queues
+    assert queues.pending_replays() == []
+    if owed_before:
+        # The apply starts owing an older retry, which the newer one replaces.
+        _publish_as_a_refresh(harness)
+        assert len(queues.pending_replays()) == 1
+    bad = harness.root / 'docs' / 'bad.md'
+    owed = []
+
+    def delta(config, path, **_kwargs):
+        # A refresh publishes while this apply still runs, so the new generation owes a retry.
+        _publish_as_a_refresh(harness)
+        owed.extend(queues.pending_replays())
+        return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
+                'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
+
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
+    config = harness.serving.watchers._config_for_event_path(bad)
+    assert queues._apply_corpus_queued_event(str(bad), 'ws-test', config) is QueueOutcome.APPLIED
+    assert len(owed) == 1
+    assert queues.pending_replays() == owed
+
+
 def test_a_concurrent_new_path_keeps_its_first_retry_when_an_old_path_gives_up(watched_corpus, monkeypatch):
     harness = watched_corpus
     monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)

@@ -417,11 +417,16 @@ class WatchQueues:
         # A live edit coalesced onto the same key before that first attempt is
         # attributed to the replay, the conservative reading for the same rule.
         replay = self.consume_replay_claim(abs_path)
+        key = os.path.normcase(str(abs_path))
+        # Success settles only the retry owed when this apply began. A
+        # publication during the apply owes a newer retry, which must survive.
+        with self._change_queues_lock:
+            owed = self._pending_replays.get(key)
         applied = self._mutation.apply_delta_event(abs_path, config, replay=replay)
         if applied:
-            key = os.path.normcase(str(abs_path))
             with self._change_queues_lock:
-                self._pending_replays.pop(key, None)
+                if owed is not None and self._pending_replays.get(key) is owed:
+                    self._pending_replays.pop(key)
                 for held in self._given_up.values():
                     if held.pop(key, None) is not None:
                         # The maintenance tick saves resolutions together.
