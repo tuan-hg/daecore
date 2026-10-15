@@ -40,11 +40,14 @@ def search_channels(
     workspace_selector='current',
     resolved_scoping=None,
     result_type: str | None = None,
+    period=None,
 ):
     """Rank both channels and read their coverage within one index snapshot.
 
     Canonical memory remains global. Unprojected memory is reported as absent,
-    and cannot enter the ranked prefix through a second retrieval.
+    and cannot enter the ranked prefix through a second retrieval. A ``period``
+    selection keeps both channels to evidence dated inside it, after coverage
+    is read, so an empty period is an empty ranking, never absent memory.
     """
 
 
@@ -73,10 +76,13 @@ def search_channels(
                 workspace_ids=resolved_scoping.workspace_ids if result_type != 'memory' else (),
                 include_memory=result_type != 'corpus',
             ):
+                def dated(selection):
+                    return selection if period is None else selection & period
+
                 channels = []
                 if result_type != 'memory':
                     channels.append(RerankChannel(
-                        name='corpus', selection=ChunkSelection.corpus() & workspace_scope,
+                        name='corpus', selection=dated(ChunkSelection.corpus() & workspace_scope),
                     ))
                 memory_scope = ChunkSelection.memory()
                 memory_backend = None
@@ -94,7 +100,7 @@ def search_channels(
                         memory_backend = None
                         memory_unavailable = True
                 if result_type != 'corpus':
-                    channels.append(RerankChannel(name='memory', selection=memory_scope))
+                    channels.append(RerankChannel(name='memory', selection=dated(memory_scope)))
                 ranked = searcher.fused_channel_search(
                     query_text, query_embedding, channels=channels,
                     query_variants=query_pairs,

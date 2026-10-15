@@ -156,6 +156,13 @@ def recall(
         'selected evidence as they stood then, disclosing gaps in `historical_gaps`. It does not search a past '
         'corpus or rebuild old source bytes. Omit for current evidence.'
     ))] = None,
+    recorded_from: Annotated[str | None, Field(description=(
+        'Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or after it, a memory by the day it was saved '
+        "and a passage by its own or its document's date; an undated passage falls outside. Not with `as_of`."
+    ))] = None,
+    recorded_to: Annotated[str | None, Field(description=(
+        'Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or before it, read as `recorded_from` is.'
+    ))] = None,
     ctx: Context | None = None,
 ) -> RecallPacket:
     """Search prior evidence by relevance: indexed source passages and saved memory, ranked together.
@@ -237,13 +244,16 @@ def recall(
             as_of_dt = parse_as_of(as_of)
         except ValueError as e:
             return _invalid_request(str(e), started=t0)
+        if recorded_from is not None or recorded_to is not None:
+            return _invalid_request('as_of cannot be combined with recorded_from or recorded_to', started=t0)
 
     from daecore.retrieval.contracts import RetrievalRequest
     from daecore.server.reads.service import execute_search
 
     try:
         request = RetrievalRequest.search(query, workspaces=workspaces, focus=resolved_focus,
-                                          result_type=resolved_type, cwd=request_cwd)
+                                          result_type=resolved_type, cwd=request_cwd,
+                                          recorded_from=recorded_from, recorded_to=recorded_to)
     except ValueError as e:
         return _invalid_request(str(e), started=t0)
     execution = execute_search(request, focus=resolved_focus)

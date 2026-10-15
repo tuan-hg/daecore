@@ -143,6 +143,20 @@ class ChunkSelection:
     def source(cls, source: str) -> ChunkSelection:
         return cls('c.source=?', (source,))
 
+    @classmethod
+    def recorded_between(cls, lower: str | None, upper: str | None) -> ChunkSelection:
+        """Occurrences dated inside inclusive sortable UTC bounds: a memory by when
+        it was saved, a passage by its own or its document's date. A passage
+        known only by when it was indexed has no date, so it falls outside."""
+        from daecore.storage.index.search_atoms import dated_position_sql
+
+        position = dated_position_sql('c')
+        given = [(f'{position} {operator} ?', bound)
+                 for operator, bound in (('>=', lower), ('<=', upper)) if bound is not None]
+        if not given:
+            return cls(f'{position} IS NOT NULL')
+        return cls(' AND '.join(clause for clause, _bound in given), tuple(bound for _clause, bound in given))
+
     def atom_predicate(self, atom_column: str) -> str:
         """The column name belongs to the caller's static SQL, never user input."""
         return (

@@ -708,11 +708,29 @@ def test_recall_can_be_restricted_to_memory_or_sources(fused_recall, monkeypatch
 
 @pytest.mark.parametrize('arguments', [
     {'result_type': 'documents'}, {'result_type': 7}, {'result_type': 'memory', 'workspaces': 'all'},
+    {'recorded_from': '2026-13-01'}, {'recorded_from': '2026-10-15', 'recorded_to': '2026-10-01'},
+    {'recorded_from': '2026-10-01', 'as_of': '2026-10-02T00:00:00Z'},
 ])
 def test_recall_restriction_refuses_unknown_values_and_a_memory_only_scope(fused_recall, arguments):
     fused_recall()
     refused = shown_packet(server_tools_recall.recall('how does the deploy pipeline work?', **arguments))
     assert refused['ok'] is False and refused['code'] == 'invalid_request' and refused['items'] == []
+
+
+def test_a_recall_period_ranks_only_evidence_dated_inside_it(fused_recall):
+    from daecore.time_utils import utc_now
+
+    fused_recall()
+    query = 'how does the deploy pipeline work?'
+    today = utc_now().date().isoformat()
+    # The fixture's memories were saved today; its passages carry no date of their own.
+    within = shown_packet(server_tools_recall.recall(query, recorded_from=today, recorded_to=today))
+    assert within['ok'] and within['items']
+    assert all(item['id'].startswith('mem_') and item['recorded_at'] == today for item in within['items'])
+    # A period without evidence is an empty ranking, not memory missing from the index.
+    empty = shown_packet(server_tools_recall.recall(query, recorded_to='2000-01-01'))
+    assert empty['ok'] and empty['items'] == []
+    assert 'no_memory_index_rows' not in json.dumps(empty)
 
 
 def test_recall_still_degrades_visibly_when_the_store_is_unavailable(

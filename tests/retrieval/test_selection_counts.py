@@ -1,6 +1,71 @@
 """Occurrence counts share ranking's compact, transactionally maintained records."""
+from datetime import UTC, datetime
+
 from daecore.retrieval.selection import ChunkSelection
 from tests.retrieval.test_unique_text_ranking import _put
+
+
+def test_a_period_keeps_memory_by_its_saved_day_and_passages_by_their_date(native_text_searcher):
+    from daecore.memory.index_projection import record_to_chunk
+    from daecore.storage.index import chunk_projection
+    from daecore.time_utils import utc_date_bound
+    from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.records import make_record
+
+    conn = native_text_searcher.conn
+    for name, date in (('dated', '2026-07-16'), ('undated', None)):
+        chunk = project_chunks([make_chunk(f'{name} passage', source='docs', source_path=f'docs/{name}.md',
+                                           date=date, workspace_id='a')], source_name='docs')[0]
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
+    saved = {}
+    for day in (16, 20):
+        record = make_record(f'A memory saved on July {day}.', created_at=datetime(2026, 7, day, 23, 30, tzinfo=UTC))
+        chunk_projection.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=[1.0, 0.0, 0.0],
+                                             now_epoch=1)
+        saved[record.id] = day
+    conn.commit()
+
+    def selected(lower, upper):
+        period = ChunkSelection.recorded_between(utc_date_bound(lower), utc_date_bound(upper, upper=True))
+        rows = conn.execute('SELECT c.memory_id, k.source_path FROM search_occurrences c '
+                            f'JOIN chunks k ON k.id=c.id WHERE {period.sql}', period.parameters).fetchall()
+        return sorted((saved[memory] if memory else path for memory, path in rows), key=str)
+
+    assert selected('2026-07-16', '2026-07-16') == [16, 'docs/dated.md']
+    assert selected('2026-07-17', None) == [20]
+    assert selected(None, '2026-07-15') == []
+    assert ChunkSelection.recorded_between(None, None).count(conn) == 3, 'only the undated passage falls outside'
+
+
+def test_a_period_applies_before_the_channels_nominate_candidates(native_text_searcher):
+    from daecore.retrieval.channel_fusion import RERANK_MAX
+    from daecore.storage.index import chunk_projection
+    from daecore.time_utils import utc_date_bound
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    conn = native_text_searcher.conn
+
+    def put(text, date, vector):
+        chunk = project_chunks([make_chunk(text, source='docs', source_path=f'docs/{text}.md', date=date,
+                                           workspace_id='a')], source_name='docs')[0]
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=vector, now_epoch=1)
+
+    # More stronger matches outside the period than either channel nominates.
+    for n in range(RERANK_MAX + 5):
+        put(f'anchor anchor anchor strong {n}', '2026-07-20', [1.0, 0.0, 0.0])
+    put('anchor weak', '2026-07-16', [0.6, 0.8, 0.0])
+    conn.commit()
+
+    def ranked(day):
+        period = ChunkSelection.recorded_between(utc_date_bound(day), utc_date_bound(day, upper=True))
+        return [row['text'] for row in native_text_searcher.hybrid_search(
+            'anchor', [1.0, 0.0, 0.0], selection=ChunkSelection.corpus() & period, top_k=5)]
+
+    assert ranked('2026-07-16') == ['anchor weak']
+    # The same query under another period reads that period, not a cached one.
+    other = ranked('2026-07-20')
+    assert len(other) == 5 and 'anchor weak' not in other
+    assert ranked('2026-07-16') == ['anchor weak']
 
 
 def test_counts_follow_duplicates_sealing_and_deletion_without_reading_bodies(native_text_searcher):

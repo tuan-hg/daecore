@@ -54,11 +54,11 @@ def _is_instant_sql(column: str) -> str:
     )
 
 
-def _timeline_choice_sql(day: str, instant: str, otherwise: str) -> str:
+def _timeline_choice_sql(day: str, instant: str, otherwise: str, *, columns=('date', 'corpus_date')) -> str:
     """One CASE over the timeline's sources: the passage's own date, then the
     document's date, then when the current revision was first seen."""
     arms = []
-    for column in ('date', 'corpus_date'):
+    for column in columns:
         arms.append(f'WHEN {_is_day_sql(column)} THEN {day.format(column=column)}')
         arms.append(f'WHEN {_is_instant_sql(column)} THEN {instant.format(column=column)}')
     return f"CASE {' '.join(arms)} ELSE {otherwise} END"
@@ -66,15 +66,25 @@ def _timeline_choice_sql(day: str, instant: str, otherwise: str) -> str:
 
 # Every occurrence has a timeline position. A day sorts at its UTC midnight; a
 # written text that is neither a day nor a UTC instant is not a date at all.
-_TIMELINE_AT_SQL = _timeline_choice_sql(
-    "{column} || 'T00:00:00.000000Z'",
-    "CASE WHEN length({column}) = 20 THEN substr({column}, 1, 19) || '.000000Z' ELSE {column} END",
-    'updated_at',
-)
+_DAY_POSITION = "{column} || 'T00:00:00.000000Z'"
+_INSTANT_POSITION = "CASE WHEN length({column}) = 20 THEN substr({column}, 1, 19) || '.000000Z' ELSE {column} END"
+_TIMELINE_AT_SQL = _timeline_choice_sql(_DAY_POSITION, _INSTANT_POSITION, 'updated_at')
 _TIMELINE_BASIS_SQL = _timeline_choice_sql("'{column}'", "'{column}'", "'updated_at'")
 _TIMELINE_PRECISION_SQL = _timeline_choice_sql("'day'", "'instant'", "'instant'")
 
-_VECTOR_VIEW_DDL = """CREATE VIEW IF NOT EXISTS chunk_vectors AS
+
+def dated_position_sql(alias: str) -> str:
+    """The timeline position of a dated row under ``alias``: a passage's own or its
+    document's date, or a memory's saved time; NULL for a passage known only by
+    when it was indexed. It reads columns that ``chunks`` and ``search_occurrences``
+    share, so one selection predicate holds on either."""
+    return _timeline_choice_sql(
+        _DAY_POSITION, _INSTANT_POSITION, f'CASE WHEN {alias}.memory_id IS NOT NULL THEN {alias}.updated_at END',
+        columns=(f'{alias}.date', f'{alias}.corpus_date'),
+    )
+
+
+_VECTOR_VIEW_DDL ="""CREATE VIEW IF NOT EXISTS chunk_vectors AS
     SELECT chunks.rowid AS rowid, vec_chunks.embedding_ref AS embedding_ref
     FROM chunks JOIN chunk_search_atoms ON chunk_search_atoms.chunk_id=chunks.id
     JOIN vec_chunks ON vec_chunks.rowid=chunk_search_atoms.atom_id"""

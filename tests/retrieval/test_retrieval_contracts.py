@@ -455,7 +455,20 @@ def test_search_response_requires_reference_kind_and_channel_to_agree(tmp_path) 
 
 
 def test_request_schema_constant_is_current() -> None:
-    assert RETRIEVAL_REQUEST_SCHEMA_VERSION == 2
+    assert RETRIEVAL_REQUEST_SCHEMA_VERSION == 3
+
+
+@pytest.mark.parametrize(('bounds', 'problem'), [
+    ({'recorded_from': '2026-10-1'}, 'YYYY-MM-DD'), ({'recorded_to': '2026-02-30'}, 'calendar'),
+    ({'recorded_from': '2026-10-15', 'recorded_to': '2026-10-01'}, 'after'),
+])
+def test_a_search_period_is_two_inclusive_days_in_order(tmp_path, bounds, problem):
+    with pytest.raises(RetrievalContractError, match=problem):
+        RetrievalRequest.search('query', cwd=str(tmp_path), **bounds)
+    request = RetrievalRequest.search('query', cwd=str(tmp_path), recorded_from='2026-10-01', recorded_to='2026-10-01')
+    assert RetrievalRequest.from_payload(request.to_payload()) == request
+    with pytest.raises(RetrievalContractError, match='inspect mode'):
+        RetrievalRequest(mode='inspect', reference='mem_x', recorded_from='2026-10-01')
 
 
 @pytest.mark.parametrize('field', ['mode', 'result_type', 'focus', 'workspaces'])

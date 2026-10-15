@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-RETRIEVAL_REQUEST_SCHEMA_VERSION = 2
+RETRIEVAL_REQUEST_SCHEMA_VERSION = 3
 RETRIEVAL_RESPONSE_SCHEMA_VERSION = 5
 
 RetrievalMode = Literal['search', 'inspect']
@@ -31,6 +31,8 @@ _REQUEST_KEYS = frozenset({
     'cwd',
     'include_bodies',
     'cursor',
+    'recorded_from',
+    'recorded_to',
 })
 _RESPONSE_KEYS = frozenset({
     'schema_version',
@@ -433,9 +435,21 @@ class RetrievalRequest:
     cwd: str | None = None
     include_bodies: bool = False
     cursor: str | None = None
+    # Inclusive YYYY-MM-DD days that bound a search to evidence dated inside them.
+    recorded_from: str | None = None
+    recorded_to: str | None = None
 
     def __post_init__(self) -> None:
         from daecore.retrieval.presentation import FOCUS_VALUES
+        from daecore.time_utils import utc_date_bound
+
+        for name in ('recorded_from', 'recorded_to'):
+            try:
+                utc_date_bound(getattr(self, name))
+            except ValueError as exc:
+                raise RetrievalContractError(f'{name}: {exc}') from None
+        if self.recorded_from and self.recorded_to and self.recorded_from > self.recorded_to:
+            raise RetrievalContractError('recorded_from must not be after recorded_to')
 
         if self.mode not in ('search', 'inspect'):
             raise RetrievalContractError("mode must be 'search' or 'inspect'")
@@ -469,13 +483,15 @@ class RetrievalRequest:
         else:
             if self.reference is None:
                 raise RetrievalContractError('inspect requires a non-empty reference')
-            if self.query is not None or scope != 'current' or self.focus != 'general' or self.result_type is not None:
+            if (self.query is not None or scope != 'current' or self.focus != 'general' or self.result_type is not None
+                    or self.recorded_from is not None or self.recorded_to is not None):
                 raise RetrievalContractError('search options do not belong to inspect mode')
 
     @classmethod
-    def search(cls, query: str, *, workspaces='current', focus='general', result_type=None, cwd=None):
+    def search(cls, query: str, *, workspaces='current', focus='general', result_type=None, cwd=None,
+               recorded_from=None, recorded_to=None):
         return cls(mode='search', query=query, workspaces=workspaces, focus=focus,
-                   result_type=result_type, cwd=cwd)
+                   result_type=result_type, cwd=cwd, recorded_from=recorded_from, recorded_to=recorded_to)
 
     @classmethod
     def inspect(cls, reference: str, *, include_bodies=False, cursor=None, cwd=None):
@@ -498,6 +514,7 @@ class RetrievalRequest:
             'workspaces': list(self.workspaces) if isinstance(self.workspaces, tuple) else self.workspaces,
             'focus': self.focus, 'result_type': self.result_type, 'cwd': self.cwd,
             'include_bodies': self.include_bodies, 'cursor': self.cursor,
+            'recorded_from': self.recorded_from, 'recorded_to': self.recorded_to,
         }
 
 

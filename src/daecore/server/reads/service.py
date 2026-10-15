@@ -156,6 +156,13 @@ def _memory_context(
             item.update(metadata)
             if 'score_kind' in metadata:
                 item.setdefault('evidence', {})['score_kind'] = metadata['score_kind']
+        if request.recorded_from is not None or request.recorded_to is not None:
+            # A just-saved memory answers only a period that includes its UTC day.
+            context['pending'] = [
+                item for item in context.get('pending') or []
+                if (request.recorded_from or '') <= str(item.get('created_at') or '')[:10]
+                <= (request.recorded_to or '9999-12-31')
+            ]
     except Exception as exc:  # noqa: BLE001 - corpus can still answer
         context = _memory_unavailable(
             'memory_context_unavailable',
@@ -348,6 +355,14 @@ def _execute_search(
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.database import ReadPoolUnavailable
 
+    period = None
+    if request.recorded_from is not None or request.recorded_to is not None:
+        from daecore.retrieval.selection import ChunkSelection
+        from daecore.time_utils import utc_date_bound
+
+        period = ChunkSelection.recorded_between(
+            utc_date_bound(request.recorded_from), utc_date_bound(request.recorded_to, upper=True),
+        )
     try:
         corpus_results, memory_hits, memory_rank_metadata = (
             search_channels(
@@ -357,6 +372,7 @@ def _execute_search(
                 workspace_selector=request.workspaces,
                 resolved_scoping=resolved_scoping,
                 result_type=request.result_type,
+                period=period,
             )
         )
     except ServingWarming:
