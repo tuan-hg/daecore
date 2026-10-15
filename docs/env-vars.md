@@ -26,7 +26,7 @@ applies.
 | `DAECORE_SEED_VENV` | Path | _(unset)_ | Set by the entry stub on the redirected child: the pipx seed venv this invocation came through, read by seed-drift detection (process plumbing, not an operator knob) |
 | `DAECORE_SERVE_HANDOFF` | str | _(unset)_ | Set by an outdated installation on the serve successor it spawned from runtime/current, so a successor that still diverges refuses instead of hopping again (loop breaker; process plumbing, not an operator knob) |
 | `DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH` | str | _(unset)_ | Developer escape hatch for deliberately serving an old installation; a stale daemon can read/write retired artifact formats. Also set to 1 by product launchers when selection uses the committed update target or newest intact runtime instead of runtime/current: retained serve guards must serve that validated fallback without handing back to the rejected pointer. Current guards still select and refuse broken managed state before consulting this marker |
-| `DAECORE_SPAWN_TIMEOUT` | int | `60` | Daemon spawn /health probe timeout (sec); ONNX cold start can take 30-60s on first daemon spawn, so 15s was insufficient |
+| `DAECORE_SPAWN_TIMEOUT` | float | `60.0` | Daemon spawn /health probe timeout (sec); ONNX cold start can take 30-60s on first daemon spawn, so 15s was insufficient |
 | `DAECORE_UPDATE_CHECK` | bool | `True` | Allow passive stable-release checks and notices; set to 0 to disable. Explicit daecore update always checks live. |
 | `DAECORE_UPDATE_CONVERGENCE` | str | _(unset)_ | Set only on candidate-runtime children launched by a live update. The disabled-command gate also requires a live update-lock owner, so this marker alone grants nothing (process plumbing, not an operator knob) |
 

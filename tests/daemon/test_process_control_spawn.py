@@ -508,6 +508,22 @@ class SpawnAndWaitBackoffTests:
         assert recorded == pytest.approx([2.0, 4.0, 8.0])
         assert len(spawn_calls) == 1
 
+    @pytest.mark.parametrize(('raw', 'seconds'), [('1.5', 1.5), ('soon', 60.0), ('nan', 60.0)])
+    def test_the_spawn_timeout_reads_as_the_relay_reads_it(self, monkeypatch, raw, seconds):
+        # A fraction counts; anything but a finite number means the 60 s default.
+        recorded = []
+        monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", raw)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
+        monkeypatch.setattr(control, "spawn_detached", lambda *_a, **_k: None)
+        monkeypatch.setattr(
+            control, "wait_for_daemon",
+            lambda host, port, timeout_sec, **_k: recorded.append(timeout_sec) or True,
+        )
+
+        assert control.spawn_and_wait(HOST, PORT, False) is True
+        assert recorded == pytest.approx([seconds])
+        assert control.peer_spawn_wait_timeout() == pytest.approx(seconds)
+
     def test_an_exited_spawn_is_not_retried_as_a_slow_start(self, monkeypatch):
         process = mock.Mock(spec=subprocess.Popen)
         process.poll.return_value = 9

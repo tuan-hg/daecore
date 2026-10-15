@@ -20,6 +20,7 @@ and are called through it so one stub covers every caller.
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import signal
 import subprocess
@@ -1131,12 +1132,18 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
         yield False
 
 
+def _spawn_timeout() -> float:
+    """``DAECORE_SPAWN_TIMEOUT`` read as the relay reads it: anything but a finite number means the default."""
+    try:
+        seconds = float(_env_get('DAECORE_SPAWN_TIMEOUT'))
+    except (TypeError, ValueError):
+        seconds = math.nan
+    return seconds if math.isfinite(seconds) else float(envconf.REGISTRY['DAECORE_SPAWN_TIMEOUT'].default)
+
+
 def peer_spawn_wait_timeout() -> float:
     """Bounded wait budget when another spawner owns the spawn lock."""
-    try:
-        return min(float(_env_get('DAECORE_SPAWN_TIMEOUT')), 300.0)
-    except (TypeError, ValueError):
-        return 60.0
+    return min(_spawn_timeout(), 300.0)
 
 
 def wait_for_peer_daemon(
@@ -1228,7 +1235,7 @@ def spawn_and_wait(
     )
 
     _ATTEMPT_CEILING = 300.0
-    base_timeout = float(_env_get('DAECORE_SPAWN_TIMEOUT'))
+    base_timeout = _spawn_timeout()
     budget = SpawnBudget(
         float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
         if budget_sec is None

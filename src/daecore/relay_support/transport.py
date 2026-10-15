@@ -85,6 +85,7 @@ reader can act on an out-of-band cancel while a call is outstanding.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import threading
@@ -124,9 +125,11 @@ def _env_float(name: str, default: float) -> float:
     if not raw:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         return default
+    # "nan" and "inf" parse, but no setting can use them.
+    return value if math.isfinite(value) else default
 
 
 def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:

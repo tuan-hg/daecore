@@ -93,6 +93,13 @@ def test_resolve_daemon_url_defaults(monkeypatch, tmp_path):
     assert (host, port, explicit) == ("127.0.0.1", 7424, False)
 
 
+@pytest.mark.parametrize(("raw", "seconds"), [("90.5", 90.5), ("nan", 60.0), ("inf", 60.0), ("soon", 60.0)])
+def test_a_numeric_setting_reads_anything_but_a_finite_number_as_its_default(monkeypatch, raw, seconds):
+    relay = _load_relay()
+    monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", raw)
+    assert relay._env_float("DAECORE_SPAWN_TIMEOUT", 60.0) == seconds
+
+
 def test_daecore_serve_commands_use_env_cli_without_a_runtime(monkeypatch, tmp_path):
     relay = _load_relay()
     cli = tmp_path / "daecore.exe"

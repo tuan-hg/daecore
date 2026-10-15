@@ -388,7 +388,7 @@ _REGISTRY: dict[str, EnvVar] = {
         'Daemon HTTP port', OwnerCategory.DAEMON,
     ),
     'DAECORE_SPAWN_TIMEOUT': EnvVar(
-        'DAECORE_SPAWN_TIMEOUT', int, 60,
+        'DAECORE_SPAWN_TIMEOUT', float, 60.0,
         'Daemon spawn /health probe timeout (sec); ONNX cold start can take '
         '30-60s on first daemon spawn, so 15s was insufficient',
         OwnerCategory.DAEMON,
