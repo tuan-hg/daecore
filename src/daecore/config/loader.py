@@ -556,9 +556,13 @@ def _build_config(
         raise ConfigError(
             f"mcp.rate_limit_per_min must be >= 1 (got {rate_limit_per_min})"
         )
-    if tool_timeout_sec < 0:
+    from daecore.relay_support.protocol import MAX_TOOL_TIMEOUT_SEC
+
+    # Not a number fails the range too; a larger value never means no deadline.
+    if not 0 <= tool_timeout_sec <= MAX_TOOL_TIMEOUT_SEC:
         raise ConfigError(
-            f"mcp.tool_timeout_sec must be >= 0 (got {tool_timeout_sec})"
+            f"mcp.tool_timeout_sec must be from 0 (no deadline) to {MAX_TOOL_TIMEOUT_SEC:g} seconds "
+            f"(got {tool_timeout_sec})"
         )
     mcp_cfg = McpConfig(
         rate_limit_per_min=rate_limit_per_min,

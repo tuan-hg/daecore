@@ -26,6 +26,7 @@ from mcp.shared.exceptions import MCPError
 
 from daecore import envconf, exception_text, read_posture
 from daecore.relay_support import protocol
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import content_access, tool_audit
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_codes import (
@@ -42,6 +43,8 @@ _MAX_ACTIVE_TIMED_WORKERS = 4
 
 _ACTIVE_LOCK = threading.Lock()
 _ACTIVE_TIMED_WORKERS = 0
+# Override text already reported as unusable; guarded by _ACTIVE_LOCK.
+_UNUSABLE_TIMEOUTS_NOTED: set[str] = set()
 
 _TOOL_REQUEST: ContextVar[tuple[float, float] | None] = ContextVar(
     'daecore_tool_request', default=None,
@@ -440,15 +443,29 @@ def _operation_refusal_error(exc) -> MCPError:
 def resolve_tool_timeout_seconds() -> float:
     """Resolve timeout with env > config > default precedence; 0.0 sets no deadline.
 
-    A value the relay could not outwait sets none either (``protocol.enforced_tool_timeout``), so the
-    daemon publishes, and both sides hold, the same deadline.
+    A deadline runs from 0 to ``protocol.MAX_TOOL_TIMEOUT_SEC``, the longest the relay can outwait. The
+    configuration loader refuses any other value. An override outside that range, or not a number,
+    keeps the default deadline with one note per value, never the absence of one. The daemon publishes
+    the result, so both sides hold the same deadline.
     """
     default = float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
     configured = default
     if 'DAECORE_MCP_TOOL_TIMEOUT_SEC' in os.environ:
         try:
             configured = float(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC'))
-        except Exception:  # noqa: BLE001 - a malformed override falls back to the default
+        except Exception:  # noqa: BLE001 - malformed text is checked as not a number below
+            configured = math.nan
+        if not 0 <= configured <= protocol.MAX_TOOL_TIMEOUT_SEC:
+            raw = os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC']
+            with _ACTIVE_LOCK:
+                first = raw not in _UNUSABLE_TIMEOUTS_NOTED
+                _UNUSABLE_TIMEOUTS_NOTED.add(raw)
+            if first:
+                stderr_note(
+                    f'daecore: DAECORE_MCP_TOOL_TIMEOUT_SEC={raw!r} is not from 0 to '
+                    f'{protocol.MAX_TOOL_TIMEOUT_SEC:g} seconds; keeping the {default:g}-second deadline',
+                    bounded=True,
+                )
             return default
     else:
         try:
@@ -459,8 +476,7 @@ def resolve_tool_timeout_seconds() -> float:
                 configured = float(cfg_timeout)
         except Exception:  # noqa: BLE001 - no readable served config: the default applies
             pass
-    # A NaN is malformed, not a request for no deadline.
-    return default if math.isnan(configured) else protocol.enforced_tool_timeout(configured)
+    return configured if 0 <= configured <= protocol.MAX_TOOL_TIMEOUT_SEC else default
 
 
 def _resolve_timeout_hard_exit_seconds() -> float:

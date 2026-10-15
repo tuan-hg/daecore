@@ -654,8 +654,10 @@ Index rebuild is operator-owned through `daecore refresh`; the MCP surface canno
 Every MCP tool is wrapped by the server-side runtime guard. The default
 deadline is 30 seconds (`[mcp].tool_timeout_sec` or
 `DAECORE_MCP_TOOL_TIMEOUT_SEC`), with `0` reserved for explicit local
-debugging. A value above 999,985 seconds, which the relay could not outwait,
-sets no deadline either, and the daemon publishes it to the relay as `0`.
+debugging. The longest deadline is 999,985 seconds, which the relay can still
+outwait: the configuration refuses a larger, negative or non-numeric value,
+and such an environment override keeps the 30-second default with one note in
+the daemon log. The daemon publishes its deadline to the relay.
 Timeout and saturated-worker events are written to
 `~/.daecore/mcp_events.jsonl`. Every MCP tool call, including one refused for
 an unknown argument name, an invalid value or a missing tool name, leaves

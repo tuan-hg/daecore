@@ -266,13 +266,16 @@ def test_resolve_tool_timeout_prefers_pidfile(monkeypatch, tmp_path):
     assert relay._resolve_tool_timeout() == 120.0
 
 
-def test_resolve_tool_timeout_falls_back_to_env(monkeypatch, tmp_path):
+@pytest.mark.parametrize("override", ["90", "0", "2e6", "-1", "nan"])
+def test_resolve_tool_timeout_falls_back_to_env(monkeypatch, tmp_path, override):
     """Before any daemon writes a pidfile (cold start), the env is the fallback
-    -- it mirrors the daemon's own highest-precedence input."""
+    -- it mirrors the daemon's own highest-precedence input, and like the daemon
+    keeps the default for an override outside 0 to the ceiling."""
     relay = _load_relay()
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "empty"))
-    monkeypatch.setenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", "90")
-    assert relay._resolve_tool_timeout() == 90.0
+    monkeypatch.setenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", override)
+    usable = 0 <= float(override) <= relay.MAX_TOOL_TIMEOUT_SEC
+    assert relay._resolve_tool_timeout() == (float(override) if usable else relay._DEFAULT_TOOL_TIMEOUT_SEC)
 
 
 def test_resolve_tool_timeout_default_when_unset(monkeypatch, tmp_path):

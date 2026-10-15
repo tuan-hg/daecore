@@ -593,18 +593,26 @@ def test_a_timeout_raised_inside_the_tool_is_the_tools_own_error(monkeypatch, tm
     assert tool_runtime._active_worker_count() == 0
 
 
-@pytest.mark.parametrize(('configured', 'deadline'), [
-    ('30', 30.0), (str(protocol.MAX_TOOL_TIMEOUT_SEC), protocol.MAX_TOOL_TIMEOUT_SEC),
-    (str(protocol.MAX_TOOL_TIMEOUT_SEC + 1), 0.0), ('1e20', 0.0), ('inf', 0.0), ('nan', 30.0), ('-1', 0.0),
+@pytest.mark.parametrize(('configured', 'deadline', 'noted'), [
+    ('30', 30.0, False), ('0', 0.0, False),
+    (str(protocol.MAX_TOOL_TIMEOUT_SEC), protocol.MAX_TOOL_TIMEOUT_SEC, False),
+    (str(protocol.MAX_TOOL_TIMEOUT_SEC + 1), 30.0, True), ('1e20', 30.0, True), ('inf', 30.0, True),
+    ('nan', 30.0, True), ('-1', 30.0, True), ('soon', 30.0, True),
 ])
-def test_a_deadline_the_relay_cannot_outwait_sets_none(monkeypatch, configured, deadline):
-    """The daemon resolves its deadline by the relay's rule (``protocol.enforced_tool_timeout``)."""
+def test_an_override_the_relay_cannot_outwait_keeps_the_default_deadline(
+    monkeypatch, capsys, configured, deadline, noted,
+):
+    """Only 0 sets no deadline; an unusable override keeps the default and says so once."""
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', configured)
+    monkeypatch.setattr(tool_runtime, '_UNUSABLE_TIMEOUTS_NOTED', set())
     monkeypatch.setattr(serving_context().tool_limits, 'check', lambda *_args, **_kwargs: None)
 
     assert tool_runtime.resolve_tool_timeout_seconds() == deadline
+    assert tool_runtime.resolve_tool_timeout_seconds() == deadline
     assert tool_runtime.run_mcp_tool('health', None, lambda: 'done') == 'done'
     assert tool_runtime._active_worker_count() == 0
+    notes = [line for line in capsys.readouterr().err.splitlines() if 'DAECORE_MCP_TOOL_TIMEOUT_SEC' in line]
+    assert len(notes) == (1 if noted else 0)
 
 
 @pytest.mark.parametrize(('configured', 'grace'), [

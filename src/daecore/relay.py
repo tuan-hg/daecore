@@ -185,13 +185,13 @@ RELAY_PROTOCOL_VERSION = 1
 DEFAULT_DAEMON_HOST = "127.0.0.1"
 DEFAULT_DAEMON_PORT = 7424
 # The longest per-tool deadline the daemon enforces and the relay outwaits: the relay reads 15 seconds past
-# it, within the 1e6-second wait Daecore supports on every platform. A longer, non-finite or non-positive
-# value sets no deadline on either side.
+# it, within the 1e6-second wait Daecore supports on every platform. Zero sets no deadline. Configuration
+# refuses any value outside 0 to this ceiling, and both sides keep the default for such an override.
 MAX_TOOL_TIMEOUT_SEC = 999_985.0
 
 
 def enforced_tool_timeout(seconds: float) -> float:
-    """The per-tool deadline a configured value sets on both sides, or 0.0 for none."""
+    """The per-tool deadline a published value sets, or 0.0 for none or a value no daemon publishes."""
     return seconds if 0 < seconds <= MAX_TOOL_TIMEOUT_SEC else 0.0
 
 
@@ -4774,11 +4774,12 @@ def _resolve_tool_timeout() -> float:
          relay start.
       2. ``DAECORE_MCP_TOOL_TIMEOUT_SEC`` env -- a cold-start fallback for the
          window before any daemon has written a pidfile (the env mirrors the
-         daemon's #1 precedence input, so it is a faithful estimate).
+         daemon's #1 precedence input, so it is a faithful estimate). Like the
+         daemon, it keeps the default for an override outside 0 to the ceiling.
       3. the hardcoded default.
 
-    A non-positive value disables the per-tool cap daemon-side; the relay then
-    falls back to a fixed generous read timeout (see _read_timeout_from_pidfile).
+    Zero disables the per-tool cap daemon-side; the relay then falls back to a
+    fixed generous read timeout (see _read_timeout_from_pidfile).
     """
     pidfile = _read_pidfile()
     if pidfile is not None:
@@ -4788,7 +4789,8 @@ def _resolve_tool_timeout() -> float:
                 return float(recorded)
             except (TypeError, ValueError, OverflowError):
                 pass
-    return _env_float("DAECORE_MCP_TOOL_TIMEOUT_SEC", _DEFAULT_TOOL_TIMEOUT_SEC)
+    configured = _env_float("DAECORE_MCP_TOOL_TIMEOUT_SEC", _DEFAULT_TOOL_TIMEOUT_SEC)
+    return configured if 0 <= configured <= MAX_TOOL_TIMEOUT_SEC else _DEFAULT_TOOL_TIMEOUT_SEC
 
 
 _DISABLED_TIMEOUT_READ_SEC = 90.0
@@ -4804,10 +4806,9 @@ def _read_timeout_from_pidfile() -> float:
     relay racing a daemon that now enforces a LARGER cap. The reconnect path
     therefore re-reads the now-current pidfile value here.
 
-    A value that sets no deadline (``protocol.enforced_tool_timeout``, the rule
-    the daemon applies too) leaves the daemon without a per-tool cap; the relay
-    then uses a fixed generous read timeout rather than blocking unbounded on a
-    single POST.
+    A value that sets no deadline (``protocol.enforced_tool_timeout``) leaves
+    the daemon without a per-tool cap; the relay then uses a fixed generous
+    read timeout rather than blocking unbounded on a single POST.
     """
     tool_timeout = enforced_tool_timeout(_resolve_tool_timeout())
     if tool_timeout:
