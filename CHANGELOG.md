@@ -6,6 +6,10 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: database and model errors are named (2026-10-14).** A database
+  or model runtime failure that read "unexpected error" now says "database
+  error" or "model runtime error".
+
 - **Changed: steadier help and plainer messages (2026-10-14).** Group help
   lists commands in a fixed order (memory: backup, send, receive, revert),
   and each command lists its own options before `--dry-run`, `--yes` and

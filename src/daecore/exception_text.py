@@ -51,7 +51,17 @@ def error_kind(exc: BaseException) -> str:
         (OSError, 'system error'),
         (UnicodeError, 'text encoding error'),
     )
-    return next((text for kind, text in kinds if isinstance(exc, kind)), 'unexpected error')
+    kind = next((text for kind, text in kinds if isinstance(exc, kind)), None)
+    if kind is not None:
+        return kind
+    # Matched by module, so naming a cause never imports a native library.
+    # The encrypted store's driver errors do not derive from sqlite3.Error.
+    module = type(exc).__module__
+    if module.startswith('daecore_core.sqlcipher'):
+        return 'database error'
+    if module.startswith('onnxruntime'):
+        return 'model runtime error'
+    return 'unexpected error'
 
 
 __all__ = ['diagnostic_text', 'error_kind', 'reason', 'type_name']

@@ -568,3 +568,11 @@ class TestCopyHelpers:
         assert term.error_kind(sqlite3.OperationalError("private text")) == "database error"
         assert term.error_kind(ConnectionRefusedError()) == "connection refused"
         assert term.error_kind(ValueError("private text")) == "unexpected error"
+
+    def test_error_kind_names_native_driver_errors_without_importing_them(self):
+        # Stand-ins carry the modules the encrypted-store driver and ONNX
+        # Runtime define their errors in; neither derives from a stdlib type.
+        driver = type("OperationalError", (Exception,), {"__module__": "daecore_core.sqlcipher.dbapi2"})
+        runtime = type("Fail", (Exception,), {"__module__": "onnxruntime.capi.onnxruntime_pybind11_state"})
+        assert term.error_kind(driver("private text")) == "database error"
+        assert term.error_kind(runtime("CUDA failure 2: out of memory")) == "model runtime error"
