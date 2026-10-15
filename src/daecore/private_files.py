@@ -65,6 +65,19 @@ def custody_refusal(exc: ControlCustodyError) -> tuple[str, str]:
     return f'Another account can change files in {area}', f"remove other accounts' write access to that {item}"
 
 
+_POSIX_REFUSALS = {'owner': 'ownership', 'write': 'write access'}
+
+
+def posix_custody_kind(info: os.stat_result, uid: int, *, private: bool) -> str | None:
+    """Why a POSIX control path fails custody: another account owns it, or
+    other accounts can change it (or, when ``private``, open it)."""
+    if info.st_uid != uid:
+        return 'owner'
+    if info.st_mode & (0o077 if private else 0o022):
+        return 'write'
+    return None
+
+
 def _windows_descriptor(readers, *, directory=False):
     import ntsecuritycon
     import win32security
@@ -184,9 +197,9 @@ def control_directory(path: Path, *, create: bool = False, trusted: bool = False
                         raise
                     held.callback(os.close, fd)
                 if trusted:
-                    info = os.fstat(fd)
-                    if info.st_uid != os.getuid() or info.st_mode & (0o077 if private else 0o022):
-                        raise ControlCustodyError('control directory has untrusted write access', path, 'write')
+                    kind = posix_custody_kind(os.fstat(fd), os.getuid(), private=private)
+                    if kind is not None:
+                        raise ControlCustodyError(f'control directory has untrusted {_POSIX_REFUSALS[kind]}', path, kind)
                 yield fd
             else:
                 import ntsecuritycon
@@ -274,8 +287,10 @@ def control_descriptor(path: Path, *, create: bool = False, writable: bool = Fal
                     or getattr(info, 'st_file_attributes', 0) & 0x400):
                 raise OSError(f'control file is not a single regular file: {path}')
             if os.name != 'nt':
-                if info.st_uid != os.getuid() or info.st_mode & (0o077 if private else 0o022):
-                    raise ControlCustodyError('control file has untrusted write access', path, 'write', directory=False)
+                kind = posix_custody_kind(info, os.getuid(), private=private)
+                if kind is not None:
+                    raise ControlCustodyError(f'control file has untrusted {_POSIX_REFUSALS[kind]}', path, kind,
+                                              directory=False)
             else:
                 import msvcrt
 
@@ -472,4 +487,4 @@ def restrict_owned_directory(path: Path) -> None:
 
 
 __all__ = ['ControlCustodyError', 'control_descriptor', 'control_directory', 'control_writes_refused', 'custody_refusal',
-           'open_private', 'read_control_bytes', 'restrict_owned_directory']
+           'open_private', 'posix_custody_kind', 'read_control_bytes', 'restrict_owned_directory']

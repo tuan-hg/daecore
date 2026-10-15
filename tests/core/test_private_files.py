@@ -145,3 +145,19 @@ def test_a_custody_refusal_names_where_it_is_and_what_clears_it(
     path = tmp_path / 'elsewhere' if where is None else home() / where
     refusal = ControlCustodyError('control path refused', path, kind, directory=directory)
     assert custody_refusal(refusal) == (problem, remedy)
+
+
+@pytest.mark.parametrize(('owner', 'mode', 'private', 'kind'), [
+    (1000, 0o700, True, None),
+    (1000, 0o755, False, None),
+    # A folder another account owns (left by `sudo`, say) needs ownership back,
+    # not a permission change, so it is told apart from shared write access.
+    (0, 0o700, True, 'owner'),
+    (1000, 0o775, False, 'write'),
+    (1000, 0o750, True, 'write'),
+])
+def test_posix_custody_tells_another_owner_from_shared_write_access(owner, mode, private, kind):
+    from daecore.private_files import posix_custody_kind
+
+    info = os.stat_result((0o040000 | mode, 0, 0, 1, owner, owner, 0, 0, 0, 0))
+    assert posix_custody_kind(info, 1000, private=private) == kind

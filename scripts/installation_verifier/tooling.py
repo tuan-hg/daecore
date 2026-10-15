@@ -101,6 +101,10 @@ def ensure_root(path: Path | None = None) -> Path:
         created = True
     except FileExistsError:
         pass
+    if not created and os.name != 'nt' and stat.S_ISDIR(root.lstat().st_mode):
+        # Name the folder and its fix before holding it refuses group or
+        # world write there as an untrusted directory; links stay with the walk.
+        _require_root_custody(root, None)
     with _held_directory(root):
         user_sid = sandbox._windows_user_sid() if os.name == 'nt' else None
         if created and user_sid is not None:

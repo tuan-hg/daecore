@@ -41,15 +41,10 @@ def test_forged_marker_cannot_adopt_a_writable_tooling_root(tmp_path, monkeypatc
     (root / tooling.SENTINEL_NAME).write_text(json.dumps(tooling._sentinel_payload(root)), encoding='utf-8')
     _grant_write(root)
     monkeypatch.setattr(tooling, '_pipx_version', lambda *_: pytest.fail('untrusted interpreter was invoked'))
-    with pytest.raises(tooling.ToolingError) as refused:
+    with pytest.raises(tooling.ToolingCustodyError, match='private') as refused:
         with tooling.ensure_pipx(root):
             pytest.fail('untrusted runtime was admitted')
-    if os.name == 'nt':
-        assert isinstance(refused.value, tooling.ToolingCustodyError)
-        assert refused.value.path == str(root)
-    else:
-        # Holding the folder refuses group or world write before the custody check runs.
-        assert str(refused.value) == f'verifier tooling has an untrusted directory: {root}'
+    assert refused.value.path == str(root)
 
 
 def test_tooling_directory_alias_is_refused_before_any_probe(tmp_path, monkeypatch):
