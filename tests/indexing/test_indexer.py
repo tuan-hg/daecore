@@ -273,7 +273,7 @@ class RefreshScopeLabelTests:
                 )
             assert auto.call_args.kwargs.get('scope_label') is None
 
-    def test_retired_key_in_authority_is_not_autodetected(self):
+    def test_an_invalid_authority_is_not_autodetected(self):
         from daecore.config import ConfigError
         from daecore.workspace.registry import WorkspaceEntry
         from tests._authority_fixtures import write_stanzas
@@ -281,20 +281,20 @@ class RefreshScopeLabelTests:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_stanzas(
-                {'ws-retired': ''},
-                top_level='[live_reindex]\nenabled = true',
+                {'ws-invalid': ''},
+                top_level='[daemon]\nkeep_runing = true',
             )
             entry = WorkspaceEntry(
-                workspace_id='ws-retired',
-                display_name='retired-sync-key',
+                workspace_id='ws-invalid',
+                display_name='misspelt-setting',
                 root_path=str(root),
             )
 
             with mock.patch.object(
                 workspace_resolution,
                 'autodetect_workspace_config',
-                side_effect=AssertionError('retired-key config must not fall back'),
-            ), pytest.raises(ConfigError, match='delete live_reindex.enabled'):
+                side_effect=AssertionError('an invalid config must not fall back'),
+            ), pytest.raises(ConfigError, match='did you mean daemon.keep_running'):
                 workspace_resolution.resolve_workspace_config(entry, embedder_model='m')
 
 

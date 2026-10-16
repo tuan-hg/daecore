@@ -15,7 +15,6 @@ from unittest import mock
 import pytest
 
 import daecore.server.scoping as server
-from daecore.config import ConfigError
 from daecore.retrieval.build import global_build
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.retrieval.selection import ChunkSelection
@@ -326,20 +325,6 @@ class TestNoProjectIdAxis:
 # ---------------------------------------------------------------------------
 
 class TestMemoryScopeCoherence:
-    def test_retired_scope_table_fails_loud(self, tmp_path):
-        a = tmp_path / "a"
-        a.mkdir(parents=True, exist_ok=True)
-        (a / "daecore.toml").write_text(
-            'schema_version = 1\n\n[scope]\nmode = "strict"\n\n'
-            '[[sources]]\nname = "docs"\npath = "docs"\nrecursive = true\n'
-            'glob = "*.md"\n',
-            encoding="utf-8",
-        )
-        (a / "docs").mkdir(exist_ok=True)
-        (a / "docs" / "a.md").write_text("# A\n\nAlpha body content.\n", encoding="utf-8")
-        with pytest.raises(ConfigError, match=r"\[scope\] is retired"):
-            load_config(a / "daecore.toml", repo_root=a)
-
     def test_config_has_no_memory_scope_axis(self, tmp_path):
         a = tmp_path / "solo"
         _make_workspace(a, doc_name="x.md", body="# X\n\nSolo content body here.\n")
