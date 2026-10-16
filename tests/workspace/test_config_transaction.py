@@ -109,20 +109,22 @@ def test_happy_path_lands_both_writes_and_releases_the_journal():
     assert (home() / 'daecore.toml.last-valid').read_bytes() == active
 
 
-def test_installed_v2_intake_journal_drains_through_current_recovery():
+def test_an_older_journal_schema_is_reported_and_left_in_place():
+    # Intake and reattachment recovery share this reader.
     _seed_installation()
     entry = load_registry().get('ws-existing')
     _write_registered_journal(entry)
     path = txn.config_transaction_path()
     predecessor = json.loads(path.read_text())
     predecessor['schema_version'] = 2
-    predecessor['entry'] = {key: value for key, value in predecessor['entry'].items()
-                            if key not in txn._OBSERVATION_KEYS}
     predecessor['record_sha256'] = txn._record_sha256(predecessor)
     path.write_text(json.dumps(predecessor), encoding='utf-8')
-    assert txn.recover_config_transaction().status == 'released'
-    assert not path.exists()
-    assert load_registry().get(entry.workspace_id) == entry
+    before = path.read_bytes()
+
+    outcome = txn.recover_config_transaction()
+
+    assert outcome.status == 'corrupt' and 'unsupported intake journal schema' in outcome.detail
+    assert path.read_bytes() == before
 
 
 def test_prior_recovery_and_new_intake_share_one_writer_lock_scope(monkeypatch):

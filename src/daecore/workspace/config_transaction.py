@@ -148,21 +148,10 @@ def _read_journal_record(
         raise ValueError(
             f'{path}: {label} journal fields do not match the current schema'
         )
-    if type(record.get('schema_version')) is not int or record['schema_version'] not in {2, schema_version}:
+    if type(record.get('schema_version')) is not int or record['schema_version'] != schema_version:
         raise ValueError(f'{path}: unsupported {label} journal schema')
     if record.get('record_sha256') != _record_sha256(record):
         raise ValueError(f'{path}: {label} journal integrity check failed')
-    if record['schema_version'] == 2:
-        # Drain interrupted transactions from the installed predecessor using
-        # this same recovery owner. New removal/observation fields are v3 only.
-        # Retire this reader when v2 installations leave update support.
-        images = [record['entry']] if 'entry' in record else [
-            record['entry_preimage'], record['entry_postimage'],
-        ]
-        if any(not isinstance(entry, dict) or set(entry) != _ENTRY_KEYS for entry in images):
-            raise ValueError(f'{path}: predecessor {label} journal entry fields are invalid')
-        record['schema_version'] = schema_version
-        record['record_sha256'] = _record_sha256(record)
     return record
 
 

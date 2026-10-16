@@ -327,16 +327,7 @@ def load_registry() -> Registry:
         raise ValueError(
             f'daecore registry at {path} requires registry_version to be an integer'
         )
-    # The installed predecessor owns v2 registrations. Read those same core
-    # fields into the current model; the next authorized write emits only v3.
-    # Retire this bootstrap reader when v2 installations leave update support.
-    if raw_version not in {2, REGISTRY_VERSION}:
-        if raw_version == 1:
-            raise ValueError(
-                f'daecore registry at {path} uses registry_version=1; convert '
-                'the installation native-source state before opening it with '
-                'this runtime. The file was left unchanged'
-            )
+    if raw_version != REGISTRY_VERSION:
         raise ValueError(
             f'daecore registry at {path} has registry_version={raw_version}; '
             f'this Daecore expects {REGISTRY_VERSION}'
@@ -352,10 +343,7 @@ def load_registry() -> Registry:
             raise ValueError(
                 f'daecore registry at {path} requires workspaces[{index}] to be a table'
             )
-        allowed = _WORKSPACE_KEYS
-        if raw_version == 2:
-            allowed = allowed - {'availability', 'missing_since', 'root_identity', 'availability_revision'}
-        unknown = sorted(set(raw) - allowed)
+        unknown = sorted(set(raw) - _WORKSPACE_KEYS)
         if unknown:
             raise ValueError(
                 f'daecore registry at {path} requires workspaces[{index}] to '

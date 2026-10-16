@@ -30,7 +30,7 @@ def test_candidate_import_is_config_pure_but_boot_requires_current_authority(tmp
     established_home = tmp_path / 'established-home'
     established_home.mkdir()
     (established_home / 'config.toml').write_text(
-        'registry_version = 2\n', encoding='utf-8',
+        'registry_version = 3\n', encoding='utf-8',
     )
     env = {'DAECORE_HOME': str(established_home), 'PYTHONPATH': str(SRC)}
 

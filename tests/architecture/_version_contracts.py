@@ -794,9 +794,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/config/application.py:writer:schema_version=1': 2,
         'src/daecore/setup/plan_file.py:default:version=1': 1,
         'src/daecore/setup/plan_file.py:reader:version=1': 1,
-        'src/daecore/workspace/registry.py:reader:raw_version=1': 1,
-        'src/daecore/workspace/registry.py:reader:raw_version=2': 1,
-        'src/daecore/workspace/config_transaction.py:reader:schema_version=2': 1,
     }),
     **_literal_group(disposition='transfer', rows={
         # The sealed receipt and the two maintenance-evidence documents.

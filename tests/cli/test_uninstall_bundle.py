@@ -325,7 +325,7 @@ def test_reduce_proceeds_with_real_registry_config(tmp_path):
     target = tmp_path / 'daecore-home'
     target.mkdir()
     (target / 'config.toml').write_text(
-        'registry_version = 1\n\n'
+        'registry_version = 3\n\n'
         '[[workspaces]]\n'
         'workspace_id = "ws-abc"\n'
         'root_path = "C:/x"\n',

@@ -260,20 +260,18 @@ class TestMalformed:
 
     def test_entry_missing_required_field_raises(self):
         registry_path().write_text(
-            "registry_version = 2\n\n[[workspaces]]\ndisplay_name = \"x\"\n",
+            "registry_version = 3\n\n[[workspaces]]\ndisplay_name = \"x\"\n",
             encoding="utf-8",
         )
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match='workspace_id'):
             load_registry()
 
-    def test_predecessor_registry_names_the_required_conversion(self):
-        original = 'registry_version = 1\nworkspaces = []\n'
+    @pytest.mark.parametrize('version', [1, 2])
+    def test_an_older_registry_version_is_refused_and_left_unchanged(self, version):
+        original = f'registry_version = {version}\nworkspaces = []\n'
         registry_path().write_text(original, encoding='utf-8')
 
-        with pytest.raises(
-            ValueError,
-            match='convert the installation native-source state',
-        ):
+        with pytest.raises(ValueError, match=f'has registry_version={version}; this Daecore expects 3'):
             load_registry()
 
         assert registry_path().read_text(encoding='utf-8') == original

@@ -263,13 +263,13 @@ def test_sources_reports_corrupt_consent_as_a_failure_without_crashing(
     assert 'consent is unreadable' in rendered.out + rendered.err
 
 
-def test_sources_reports_predecessor_registry_without_a_crash_frame(
+def test_sources_reports_an_unreadable_registry_without_a_crash_frame(
     monkeypatch,
     capsys,
 ):
     message = (
-        'daecore registry uses registry_version=1; convert the installation '
-        'native-source state before opening it with this runtime'
+        'daecore registry at C:/home/config.toml has registry_version=2; '
+        'this Daecore expects 3'
     )
     with (
         patch(

@@ -390,24 +390,6 @@ class TestRecovery:
         assert recover_reattach().status == 'pending'
         assert not reattach_journal_path().exists()
 
-    def test_installed_v2_root_moved_journal_drains_without_rebuilding(self, tmp_path):
-        from daecore.workspace import config_transaction as txn
-
-        entry, plan = self._interrupted(tmp_path)
-        path = reattach_journal_path()
-        record = json.loads(path.read_text())
-        record['schema_version'] = 2
-        record['phase'] = 'root_moved'
-        for name in ('entry_preimage', 'entry_postimage'):
-            record[name] = {key: value for key, value in record[name].items()
-                            if key not in txn._OBSERVATION_KEYS}
-        record['record_sha256'] = txn._record_sha256(record)
-        path.write_text(json.dumps(record), encoding='utf-8')
-        assert recover_reattach().status == 'pending'
-        moved = load_registry().get(entry.workspace_id)
-        assert Path(moved.root_path) == Path(plan.new_root) and moved.availability == 'catchup'
-        assert not path.exists()
-
     def test_disabled_recovery_preserves_disable_and_does_not_hold_the_journal(self, tmp_path):
         entry, _plan = self._interrupted(tmp_path)
         from daecore.workspace.config_transaction import set_workspace_disabled
