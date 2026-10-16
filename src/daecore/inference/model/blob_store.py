@@ -25,9 +25,6 @@ from daecore.work import replace_file
 _BLOB_LOCK_TIMEOUT = 60.0
 _BLOB_LOCK_POLL = 0.05
 _LINK_RESIDUE_RE = re.compile(r"^\.([0-9a-f]{64})\.link-[0-9a-f]{32}$")
-_ATOMIC_RESIDUE_RE = re.compile(
-    r"^\.([0-9a-f]{64})\.verified\.json\.[^.]+\.tmp$"
-)
 _RECEIPT_RE = re.compile(r"^([0-9a-f]{64})\.verified\.json$")
 
 _THREAD_LOCKS: dict[str, threading.Lock] = {}
@@ -181,8 +178,8 @@ def iter_blob_paths() -> Iterator[Path]:
 def iter_blob_residue_paths() -> Iterator[tuple[Path, str]]:
     """Yield pool-side crash residue with the digest whose stripe owns it.
 
-    A hard-killed publication can strand a private copy or an earlier hard link/atomic-write
-    temporary. A receipt whose payload disappeared in a prior interrupted
+    An interrupted publication can leave a ``.link-*`` copy temporary. A
+    receipt whose payload disappeared in a prior interrupted
     collection is residue too. Exact names keep unrelated operator files out
     of the collector.
     """
@@ -192,8 +189,6 @@ def iter_blob_residue_paths() -> Iterator[tuple[Path, str]]:
             if not path.is_file() or path.is_symlink():
                 continue
             match = _LINK_RESIDUE_RE.fullmatch(path.name)
-            if match is None:
-                match = _ATOMIC_RESIDUE_RE.fullmatch(path.name)
             if match is not None and match.group(1).startswith(prefix.name):
                 yield path, match.group(1)
                 continue

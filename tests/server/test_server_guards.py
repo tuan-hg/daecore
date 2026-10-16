@@ -36,8 +36,8 @@ class BackgroundRebuildEmptySwapGuardTests:
                 side_effect=EmptyRebuildError('empty candidate'),
             ),
             # Patch the index publication primitive, not process-global
-            # os.replace: keystore and residency-profile writes use bare
-            # os.replace and would register here as false swaps. Necessary but
+            # os.replace: unrelated atomic publications use bare os.replace
+            # and would register here as false swaps. Necessary but
             # not sufficient — a background index build that outlives its own
             # test publishes through this exact primitive, so
             # tests/server/conftest.py quiesces abandoned writers as well.

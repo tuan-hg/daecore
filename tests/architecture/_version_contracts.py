@@ -747,7 +747,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     **_literal_group(disposition='backup-custody', rows={
         'src/daecore/home_activation.py:reader:version=1': 1,
         'src/daecore/home_activation.py:writer:version=1': 1,
-        'src/daecore/storage/janitor.py:reader:schema=1': 1,
         'src/daecore/backup/checkpoint/inspection.py:reader:version=1': 1,
         'src/daecore/backup/checkpoint/restore.py:writer:schema_version=1': 2,
         'src/daecore/backup/checkpoint/verify.py:reader:version=1': 1,

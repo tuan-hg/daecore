@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -183,19 +182,6 @@ def capture_build_memory(model_id: str, *, embedder_providers=None, classifier_c
                                      embedder_target='cpu' if lead == CPU_PROVIDER else 'accelerator')
 
 
-def retire_legacy_profile(config) -> None:
-    """Retire the obsolete throughput proof at its former read boundary.
-
-    The build residency owner also serves CLI/daemon preflight. Remove only
-    this one retired artifact; an unreadable or locked file never decides fit.
-    """
-    path = Path(config.index_path).parent / 'residency-profile.json'
-    try:
-        path.unlink(missing_ok=True)
-    except OSError as exc:
-        logging.getLogger(__name__).warning('Legacy residency profile cleanup failed: %s', exc)
-
-
 def residency_gate(config: Config, build_class, *, embedder_providers=None):
     """Decide model residency for a resource-heavy build BEFORE any model session
     can exist, escalating to the offline maintenance path when a live build
@@ -209,7 +195,6 @@ def residency_gate(config: Config, build_class, *, embedder_providers=None):
     machine, but an offline verdict still refuses because the fence cannot
     manufacture memory. DELTA/scoped builds are never gated (an incremental
     update never escalates); see `build_workspace_index`."""
-    retire_legacy_profile(config)
     memory = capture_build_memory(
         getattr(config, 'embedder_model', None) or model_policy.EMBED_MODEL,
         embedder_providers=embedder_providers,

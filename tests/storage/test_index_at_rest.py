@@ -438,21 +438,6 @@ def test_orphaned_plaintext_index_sidecars_excludes_the_active_generation(
     assert residues == []
 
 
-def test_orphaned_plaintext_index_sidecars_covers_bak_and_rebuild(tmp_path) -> None:
-    from daecore.storage.index.key import orphaned_plaintext_index_sidecars
-
-    base = tmp_path / 'index.db'
-    bak_wal = tmp_path / 'index.db.bak-wal'
-    rebuild_shm = tmp_path / 'index.db.rebuild-shm'
-    bak_wal.touch()
-    rebuild_shm.touch()
-    active = tmp_path / 'index.db.gen-0001'
-
-    residues = orphaned_plaintext_index_sidecars(base, active=active)
-
-    assert set(residues) == {bak_wal, rebuild_shm}
-
-
 def test_sidecars_with_a_verified_encrypted_parent_are_not_plaintext_residue(
     tmp_path, monkeypatch,
 ) -> None:

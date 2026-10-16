@@ -322,13 +322,13 @@ def test_prepare_reranker_rejects_non_finite_probe_scores(model_home, monkeypatc
         prepare_mod.prepare_reranker('daecore/ettin-150m-memory-reranker-ft-v1')
 
 
-def test_prepare_models_preserves_legacy_assets_for_offline_rollback(
+def test_prepare_models_leaves_unrelated_model_home_files_alone(
     model_home, config, monkeypatch, prepared_model_ownership,
 ):
-    legacy = model_home / 'models' / 'staged' / 'legacy-model'
-    legacy.mkdir(parents=True)
-    graph = legacy / 'model.onnx'
-    graph.write_bytes(b'rollback bytes')
+    unrelated = model_home / 'models' / 'operator-copy'
+    unrelated.mkdir(parents=True)
+    graph = unrelated / 'model.onnx'
+    graph.write_bytes(b'operator bytes')
     marker = model_home / 'warm-state.json'
     marker.write_text('{}', encoding='utf-8')
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda _model_id: None)
@@ -336,5 +336,5 @@ def test_prepare_models_preserves_legacy_assets_for_offline_rollback(
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
 
     assert prepare_models(config, collect=CacheCollectionReport).state == PREPARE_READY
-    assert graph.read_bytes() == b'rollback bytes'
+    assert graph.read_bytes() == b'operator bytes'
     assert marker.is_file()

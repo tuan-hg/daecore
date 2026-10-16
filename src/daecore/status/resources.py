@@ -41,7 +41,7 @@ def measure_disk(roots: tuple[tuple[str, Path], ...], *, index_base: Path | None
         # this namespace make coverage partial rather than silently vanish.
         suffix = (r'(?:-wal|-shm|\.gen-\d+(?:\.quarantined-\d+)?(?:-wal|-shm)?'
                   r'|\.objects-[0-9a-f]{32}\.enc(?:-wal|-shm|\.roots)?'
-                  r'|\.rebuild(?:-wal|-shm)?|\.generation\.lock'
+                  r'|\.generation\.lock'
                   '|' + re.escape(POINTER_SUFFIX) + '|' + re.escape(ACTIVATION_SUFFIX) + ')?')
         index_pattern = re.compile(re.escape(index_base.name) + suffix, re.IGNORECASE if os.name == 'nt' else 0)
     walk_roots = (*roots, *((('Indexes', index_base.parent),) if index_base is not None else ()))

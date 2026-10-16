@@ -55,46 +55,7 @@ def _refresh_args(**flags):
 
 
 def _cfg():
-    # An absent index parent has no legacy profile to retire.
     return SimpleNamespace(index_path="does-not-exist-xyz/index.db")
-
-
-def test_preflight_retires_only_legacy_profile_even_when_invalid(tmp_path, monkeypatch):
-    profile = tmp_path / 'residency-profile.json'
-    profile.write_bytes(b'invalid legacy record')
-    neighbour = tmp_path / 'retained.json'
-    neighbour.write_bytes(b'retained')
-    monkeypatch.setattr(build_residency, 'capture_build_memory', lambda *_a, **_k: build_memory())
-    cfg = SimpleNamespace(index_path=tmp_path / 'index.db')
-    for _ in range(2):
-        operation, decision = rp.resolve_cli_residency(
-            REFRESH_OPERATION_TYPE, _refresh_args(rebuild_global=True, cold=True), cfg,
-        )
-        assert operation == REFRESH_OPERATION_TYPE and decision.mode is ResidencyMode.CORESIDENT
-        assert not profile.exists()
-        assert neighbour.read_bytes() == b'retained'
-
-
-def test_locked_legacy_profile_is_logged_and_retried_without_deciding_fit(tmp_path, monkeypatch, caplog):
-    from pathlib import Path
-    profile = tmp_path / 'residency-profile.json'
-    profile.write_bytes(b'obsolete')
-    cfg = SimpleNamespace(index_path=tmp_path / 'index.db')
-    monkeypatch.setattr(build_residency, 'capture_build_memory', lambda *_a, **_k: build_memory())
-    unlink = Path.unlink
-    def locked(path, **kwargs):
-        if path == profile:
-            raise PermissionError('synthetic file lock')
-        return unlink(path, **kwargs)
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, 'unlink', locked)
-        operation, decision = rp.resolve_cli_residency(
-            REFRESH_OPERATION_TYPE, _refresh_args(rebuild_global=True, cold=True), cfg,
-        )
-    assert profile.exists() and 'cleanup failed' in caplog.text
-    assert operation == REFRESH_OPERATION_TYPE and decision.mode is ResidencyMode.CORESIDENT
-    rp.resolve_cli_residency(REFRESH_OPERATION_TYPE, _refresh_args(rebuild_global=True, cold=True), cfg)
-    assert not profile.exists()
 
 
 # --- classify_refresh_build -------------------------------------------------

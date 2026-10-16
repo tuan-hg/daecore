@@ -304,41 +304,6 @@ real, post-resolve path.)
 There is no containment override. Add the external material to a registered
 workspace of its own, or place an intentional copy inside this workspace.
 
-### `OSError: [Errno 16] Resource busy: index.db.bak`
-
-**Cause:** Windows had a stale `index.db.bak` from a crashed prior
-refresh.
-
-**Fix:**
-
-```bash
-# Close any process holding the index (Claude Code, daecore-mcp).
-del "%USERPROFILE%\.claude\daecore\index.db.bak"   # PowerShell / CMD
-# OR
-rm <repo_root>/.daecore/index.db.bak                  # bash
-daecore refresh
-```
-
-If the `.bak` keeps reappearing on every refresh, the build is failing
-midway and the backup-restore is firing every time. Run with `-v`
-verbosity to find the underlying error (typically OOM or model
-download failure).
-
-### MCP recall times out and `index.db` has 0 chunks while `index.db.bak` is populated
-
-**Cause:** an older Daecore process was killed during a legacy in-place
-full rebuild. The rebuild had already reset `index.db`, but the exception
-handler that restores `index.db.bak` never ran because the process exited
-hard. The result is a valid but empty active index and a populated backup.
-
-**Fix:** update to a build with the atomic MCP rebuild path. Current
-Daecore restores a populated `.bak` over an empty active index before
-opening recall. Stale MCP reads serve the existing snapshot by default;
-they do not start rebuild work unless `DAECORE_AUTO_REFRESH_ON_STALE=1`
-is explicitly set. If you must repair manually, stop `daecore-mcp`/daemon
-processes first, back up the empty `index.db`, then copy the populated
-`index.db.bak` to `index.db`.
-
 ### Refresh hangs at "embedding chunks..."
 
 **Cause:** model download in progress. fastembed/HF lazy-fetch on first

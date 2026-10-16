@@ -616,7 +616,7 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
 
     Keeps the ``keep`` newest generations (the pointer's current one always
     survives regardless of numbering). Once a pointer exists the direct bare
-    ``index.db`` and orphaned ``.rebuild`` temps are retired too. Every unlink
+    ``index.db`` and its sidecars are retired too. Every unlink
     is best-effort: a file held open (Windows sharing violation) is skipped
     silently and reclaimed by a later prune — pruning never blocks or fails a
     build that already committed.
@@ -643,7 +643,7 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     except GenerationActivationError:
         gens = sorted(numeric_generations(base))
         doomed = [path for _, path in gens[:-1]]
-        doomed.extend([base, base.with_name(base.name + '.rebuild')])
+        doomed.append(base)
         return _unlink_generation_set(doomed) + _sweep_orphaned_sidecars(base)
     if ptr is None:
         return 0
@@ -653,9 +653,9 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     survivors.add(ptr.generation)
 
     doomed = [p for g, p in gens if g not in survivors]
-    # The direct base file, its sidecars, and any orphaned build temp are
-    # superseded the moment a pointer exists.
-    doomed.extend([base, base.with_name(base.name + '.rebuild')])
+    # The direct base file and its sidecars are superseded the moment a
+    # pointer exists.
+    doomed.append(base)
     return _unlink_generation_set(doomed) + _sweep_orphaned_sidecars(base)
 
 

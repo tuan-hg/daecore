@@ -425,9 +425,9 @@ def test_is_hard_excluded_direct_assertions(tmp_path):
     assert janitor._is_hard_excluded(tmp_path / 'queries.jsonl')
     assert not janitor._is_hard_excluded(tmp_path / 'write_queue.wal.deadletter')
     assert janitor._is_hard_excluded(tmp_path / 'reindex_events.jsonl.2')
-    assert janitor._is_hard_excluded(tmp_path / 'models' / 'staged' / 'bundle' / 'model.onnx')
+    assert janitor._is_hard_excluded(tmp_path / 'models' / 'managed' / 'bundle' / 'model.onnx')
     assert janitor._is_hard_excluded(
-        tmp_path / 'models' / 'staged' / 'bundle' / 'leftover.bak512'
+        tmp_path / 'models' / 'managed' / 'bundle' / 'leftover.bak512'
     )
     assert not janitor._is_hard_excluded(tmp_path / 'backups' / 'reclassify-20200101T000000Z')
     assert not janitor._is_hard_excluded(
@@ -922,14 +922,8 @@ def test_delivered_audit_keeps_pending_bookkeeping_visible(pending_audit, monkey
     assert audit.read_bytes() == original
 
 
-@pytest.mark.parametrize('legacy', [False, True])
-def test_delayed_audit_replay_is_not_limited_to_the_log_tail(pending_audit, legacy):
+def test_delayed_audit_replay_is_not_limited_to_the_log_tail(pending_audit):
     audit, pending = pending_audit
-    if legacy:
-        job = json.loads(pending.read_bytes())
-        job['schema'] = 1
-        job.pop('delivery', None)
-        pending.write_text(json.dumps(job))
     delivered = audit.read_bytes()
     # Model cleanup is another writer of this same log. It can append records
     # while a failed janitor acknowledgement leaves the receipt pending.
@@ -944,11 +938,10 @@ def test_delayed_audit_replay_is_not_limited_to_the_log_tail(pending_audit, lega
     assert not pending.exists()
 
 
-def test_legacy_audit_search_makes_persisted_progress_in_small_pages(pending_audit, monkeypatch):
+def test_a_replaced_audit_log_is_searched_with_persisted_progress_in_small_pages(pending_audit, monkeypatch):
     audit, pending = pending_audit
     job = json.loads(pending.read_bytes())
-    job['schema'] = 1
-    job.pop('delivery', None)
+    job['delivery'] = {'file': [0, 0], 'offset': 0, 'seen': []}  # the log this job saw was replaced
     pending.write_text(json.dumps(job))
     original = audit.read_bytes()
     history = (json.dumps({'kind': 'older-model-cache-entry'}) + '\n').encode() * 12

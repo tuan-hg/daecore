@@ -38,20 +38,14 @@ def superseded_plaintext_index_artifacts(
     """Non-serving plaintext index artifacts of the logical ``base``.
 
     The one candidate set every plaintext-at-rest surface must agree on —
-    the bare base, legacy ``.bak`` / ``.rebuild`` siblings, and every
-    ``.gen-*`` generation — excluding the actively-served file, keeping only
+    the bare base and every ``.gen-*`` generation — excluding the actively-served file, keeping only
     extant files with a plaintext SQLite header. Sidecar (``-wal``/``-shm``)
     handling stays with the caller: doctor reports them independently, while
     this probe counts only the databases.
     """
     base = Path(base)
     active = Path(active).resolve(strict=False)
-    candidates = [
-        base,
-        base.with_suffix(base.suffix + '.bak'),
-        base.with_name(base.name + '.rebuild'),
-        *base.parent.glob(base.name + '.gen-*'),
-    ]
+    candidates = [base, *base.parent.glob(base.name + '.gen-*')]
     return [
         candidate
         for candidate in candidates
@@ -75,11 +69,7 @@ def orphaned_plaintext_index_sidecars(
     """
     base = Path(base)
     active = Path(active).resolve(strict=False)
-    fixed_stems = [
-        base,
-        base.with_suffix(base.suffix + '.bak'),
-        base.with_name(base.name + '.rebuild'),
-    ]
+    fixed_stems = [base]
     out: list[Path] = []
 
     def _verified_non_plaintext_parent(stem: Path) -> bool:

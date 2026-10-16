@@ -200,15 +200,13 @@ _NEVER_TOUCH_PREFIXES = (
 
 
 def _under_managed_models(path: Path) -> bool:
-    """True beneath a model bundle root the janitor must never plan against.
+    """True beneath the managed model bundle root the janitor never plans against.
 
-    ``models/managed`` is the current managed-bundle layout; ``models/staged``
-    is the retired predecessor layout retained for offline recovery. The
-    janitor stays out of both so model bytes and resumable download scratch
-    are never mistaken for crash orphans."""
+    The janitor stays out of ``models/managed`` so model bytes and resumable
+    download scratch are never mistaken for crash orphans."""
     parts = path.parts
     return any(
-        parts[i] == 'models' and parts[i + 1] in ('managed', 'staged')
+        parts[i] == 'models' and parts[i + 1] == 'managed'
         for i in range(len(parts) - 1)
     )
 
@@ -773,9 +771,8 @@ def _validate_audit_job(job):
     """One format for persisted results and their bounded replay."""
     if (
         not isinstance(job, dict) or type(job.get('schema')) is not int
-        or job['schema'] not in {1, _AUDIT_SCHEMA_VERSION}
-        or set(job) != {'schema', 'audit_file', 'phase', 'run_id', 'events'} | (
-            {'delivery'} if job['schema'] == _AUDIT_SCHEMA_VERSION else set())
+        or job['schema'] != _AUDIT_SCHEMA_VERSION
+        or set(job) != {'schema', 'audit_file', 'phase', 'run_id', 'events', 'delivery'}
         or not isinstance(job['phase'], str) or job['phase'] not in {'prepared', 'completed'}
         or not isinstance(job['audit_file'], str) or not job['audit_file'] or Path(job['audit_file']).name != job['audit_file']
         or not isinstance(job['run_id'], str) or re.fullmatch(r'[0-9a-f]{32}', job['run_id']) is None
@@ -794,19 +791,12 @@ def _validate_audit_job(job):
     if job['phase'] == 'prepared' and (len(job['events']) != 1
             or job['events'][0]['kind'] != 'cleanup_interrupted' or job['events'][0]['bytes'] != 0):
         raise WorkError('unfinished cleanup cannot claim a completed removal')
-    if job['schema'] == 1:
-        # The sole supported earlier consumer is a pending pre-offset receipt.
-        # Locate its existing rows in bounded, persisted pages, then retire it.
-        job = {**job, 'schema': _AUDIT_SCHEMA_VERSION,
-               'delivery': {'file': None, 'offset': 0, 'seen': []}}
     delivery = job['delivery']
     if (not isinstance(delivery, dict) or set(delivery) != {'file', 'offset', 'seen'}
             or type(delivery['offset']) is not int or delivery['offset'] < 0
-            or delivery['file'] is not None and (
-                not isinstance(delivery['file'], list) or len(delivery['file']) != 2
-                or any(type(value) is not int or value < 0 for value in delivery['file']))
+            or not isinstance(delivery['file'], list) or len(delivery['file']) != 2
+            or any(type(value) is not int or value < 0 for value in delivery['file'])
             or not isinstance(delivery['seen'], list)
-            or delivery['file'] is None and (delivery['offset'] != 0 or delivery['seen'])
             or any(type(value) is not int or not 0 <= value < len(job['events']) for value in delivery['seen'])
             or len(set(delivery['seen'])) != len(delivery['seen'])):
         raise WorkError('cleanup audit delivery position is invalid')
@@ -829,7 +819,7 @@ def _append_audit_events(audit_path, job, pending):
                 or delivery['offset'] > info.st_size):
             # A home copy or log replacement invalidates only the saved
             # position. Re-find this run's exact receipts in the new stream;
-            # progress is persisted in bounded pages just as for older jobs.
+            # progress is persisted in bounded pages.
             delivery = {'file': None, 'offset': 0, 'seen': []}
             seen.clear()
         handle.seek(delivery['offset'])

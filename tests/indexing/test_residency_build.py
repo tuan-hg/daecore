@@ -259,22 +259,6 @@ def test_gate_live_offline_raises_and_carries_the_decision(tmp_path, monkeypatch
     assert excinfo.value.decision.mode is residency.ResidencyMode.OFFLINE_REQUIRED
 
 
-# --------------------------------------------------------------------------
-# Gate: stored coresidency proof consulted only under THIS build's embedder
-# --------------------------------------------------------------------------
-@pytest.mark.parametrize('model_id', ['current/model', 'retired/model'])
-def test_legacy_throughput_profile_never_widens_live_admission(tmp_path, monkeypatch, model_id):
-    import json
-    cfg = SimpleNamespace(index_path=tmp_path / 'index.db', embedder_model='current/model')
-    (tmp_path / 'residency-profile.json').write_text(json.dumps({
-        'version': 1, 'perf_sig': model_id + '|seq512|cpu|-',
-        'coresident_proven': True, 'measured_at': 1.0,
-    }))
-    monkeypatch.setattr(build_residency, 'capture_build_memory', lambda *_a, **_k: _MID)
-    assert build_residency.residency_gate(cfg, residency.BuildClass.FULL).mode is residency.ResidencyMode.SEQUENTIAL
-    assert not (tmp_path / 'residency-profile.json').exists()
-
-
 def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
     events: list = []
     clf = _StubClassifier(events=events)

@@ -97,10 +97,9 @@ def classify_refresh_build(
 
 def _decide_for_build_class(build_class: BuildClass, config: Any) -> ResidencyDecision:
     """Use the build kernel's capacity owner before choosing the operation lane."""
-    from daecore.retrieval.build.residency import capture_build_memory, retire_legacy_profile
+    from daecore.retrieval.build.residency import capture_build_memory
     from daecore.storage.index import model_policy
 
-    retire_legacy_profile(config)
     memory = capture_build_memory(
         getattr(config, 'embedder_model', None) or model_policy.EMBED_MODEL,
         classifier_cpu=envconf.get('DAECORE_RESIDENCY') == 'cpu',
