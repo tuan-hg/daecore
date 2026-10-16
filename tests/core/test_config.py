@@ -47,20 +47,6 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(cfg.sources[0].name, 'docs')
         self.assertEqual(cfg.sources[0].parser, 'auto')
 
-    def test_parser_field_is_rejected(self):
-        f = self._write(
-            'schema_version = 1\n'
-            '[[sources]]\n'
-            'name = "docs"\n'
-            'path = "docs"\n'
-            'parser = "auto"\n'
-        )
-        with self.assertRaisesRegex(
-            config.ConfigError,
-            r"sources\[0\]\.parser is not configurable",
-        ):
-            load_test_config(f)
-
     def test_schema_version_mismatch_raises(self):
         f = self._write('schema_version = 999\n[[sources]]\nname = "x"\npath = "x"\n')
         with self.assertRaises(config.ConfigError):
@@ -78,15 +64,6 @@ class LoadConfigTests(unittest.TestCase):
             '[[sources]]\nname = "x"\npath = "b"\n'
         )
         with self.assertRaises(config.ConfigError):
-            load_test_config(f)
-
-    def test_retired_fusion_settings_are_rejected(self):
-        f = self._write(
-            'schema_version = 1\n'
-            '[fusion]\nmode = "rrf"\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        with self.assertRaisesRegex(config.ConfigError, 'is retired'):
             load_test_config(f)
 
     def test_retired_model_env_overrides_are_inert(self):
@@ -115,20 +92,6 @@ class LoadConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = load_test_config(f, repo_root=tmp)
             self.assertEqual(cfg.index_path, (Path(tmp) / 'daecore' / 'index.db').resolve())
-
-    def test_retired_tables_are_rejected_with_guidance(self):
-        for table in ('graph', 'embedder', 'induce'):
-            f = self._write(
-                'schema_version = 1\n'
-                '[[sources]]\nname = "x"\npath = "x"\n'
-                f'[{table}]\nenabled = true\n'
-            )
-            with self.assertRaises(config.ConfigError) as caught:
-                load_test_config(f)
-            message = str(caught.exception)
-            self.assertIn('retired configuration table', message)
-            self.assertIn(table, message)
-            self.assertIn('delete the table', message)
 
     def test_default_fallback_when_no_user_config(self):
         # A fresh home falls back to the packaged authority template — no
@@ -185,15 +148,6 @@ class LoadConfigTests(unittest.TestCase):
         )
         self.assertIs(load_test_config(f).daemon.keep_running, True)
 
-    def test_daemon_idle_timeout_is_retired(self):
-        # The retired lifetime knob fails naming its precise replacement.
-        f = self._write(
-            'schema_version = 1\n[daemon]\nidle_timeout_sec = 3600\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        with self.assertRaisesRegex(Exception, r'idle_timeout_sec is retired.*keep_running'):
-            load_test_config(f)
-
     def test_mcp_section_parses(self):
         f = self._write(
             'schema_version = 1\n'
@@ -205,37 +159,6 @@ class LoadConfigTests(unittest.TestCase):
         cfg = load_test_config(f)
         self.assertEqual(cfg.mcp.rate_limit_per_min, 7)
         self.assertEqual(cfg.mcp.tool_timeout_sec, 12.5)
-
-    def test_retired_update_auto_is_rejected(self):
-        f = self._write(
-            'schema_version = 1\n[update]\nauto = true\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        with self.assertRaisesRegex(config.ConfigError, r'update\.auto is retired'):
-            load_test_config(f)
-
-    def test_retired_update_auto_reconcile_is_rejected(self):
-        # The daemon's automatic-reconciliation executor is retired: migrations
-        # are always explicit, so the gate has nothing left to configure and a
-        # leftover key must fail loudly instead of silently parsing.
-        f = self._write(
-            'schema_version = 1\n[update]\nauto_reconcile = false\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        with self.assertRaisesRegex(
-            config.ConfigError, r'update\.auto_reconcile is retired',
-        ):
-            load_test_config(f)
-
-    def test_retired_security_table_is_rejected(self):
-        # Encryption is mandatory; the [security] opt-in table is retired and
-        # must fail closed with guidance instead of silently parsing.
-        f = self._write(
-            'schema_version = 1\n[security]\nencrypt_at_rest = true\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        with self.assertRaisesRegex(config.ConfigError, r'\[security\] is retired'):
-            load_test_config(f)
 
     def test_mcp_rate_limit_per_min_must_be_positive(self):
         f = self._write(
@@ -254,18 +177,6 @@ class LoadConfigTests(unittest.TestCase):
         )
         with self.assertRaises(config.ConfigError):
             load_test_config(f)
-
-    def test_retired_scope_table_is_rejected(self):
-        for mode in ('strict', 'relaxed', 'all'):
-            with self.subTest(mode=mode):
-                f = self._write(
-                    'schema_version = 1\n'
-                    '[scope]\n'
-                    f'mode = "{mode}"\n'
-                    '[[sources]]\nname = "x"\npath = "x"\n'
-                )
-                with self.assertRaisesRegex(config.ConfigError, r'\[scope\] is retired'):
-                    load_test_config(f)
 
     def test_retired_memory_home_env_is_inert(self):
         # DAECORE_MEMORY_HOME retired with the selector sweep: memory lives

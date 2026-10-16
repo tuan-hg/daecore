@@ -3,8 +3,9 @@
 The installation's single configuration authority is ``~/.daecore/daecore.toml``
 (``schema_version = 2``): installation-wide tables plus exactly one
 ``[workspace."ws-<id>"]`` stanza per registered workspace. These tests pin the
-document model: strict schema gating, the stanza allow-list, source parsing
-through the shared ``[[sources]]`` rules, and registry cross-validation.
+document model: strict typing, source parsing through the shared
+``[[sources]]`` rules, and registry cross-validation. Unknown keys and the
+near-miss rule belong to tests/config/test_unknown_keys.py.
 """
 from __future__ import annotations
 
@@ -122,24 +123,6 @@ def test_source_name_cannot_end_with_a_newline():
         parse_authority_document(payload, source=None)
 
 
-def test_stanza_rejects_installation_wide_table() -> None:
-    payload = (
-        b'schema_version = 2\n'
-        b'[workspace."ws-alpha".embedder]\nmodel = "x"\n'
-    )
-    with pytest.raises(AuthorityConfigError, match="embedder"):
-        parse_authority_document(payload, source=None)
-
-
-def test_stanza_ignore_allows_only_patterns() -> None:
-    payload = (
-        b'schema_version = 2\n'
-        b'[workspace."ws-alpha".ignore]\nglobs = ["x"]\n'
-    )
-    with pytest.raises(AuthorityConfigError, match="patterns"):
-        parse_authority_document(payload, source=None)
-
-
 def test_stanza_ignore_patterns_must_be_strings() -> None:
     payload = (
         b'schema_version = 2\n'
@@ -149,18 +132,12 @@ def test_stanza_ignore_patterns_must_be_strings() -> None:
         parse_authority_document(payload, source=None)
 
 
-def test_stanza_discovery_allows_only_cascade_bool() -> None:
+def test_stanza_discovery_cascade_must_be_a_boolean() -> None:
     payload = (
         b'schema_version = 2\n'
         b'[workspace."ws-alpha".discovery]\ncascade = "yes"\n'
     )
     with pytest.raises(AuthorityConfigError, match="cascade"):
-        parse_authority_document(payload, source=None)
-    payload = (
-        b'schema_version = 2\n'
-        b'[workspace."ws-alpha".discovery]\nlane = true\n'
-    )
-    with pytest.raises(AuthorityConfigError, match="lane"):
         parse_authority_document(payload, source=None)
 
 
@@ -210,23 +187,6 @@ def test_stanza_sources_use_shared_source_rules() -> None:
         parse_authority_document(non_table, source=None)
 
 
-def test_top_level_sources_rejected() -> None:
-    payload = (
-        b'schema_version = 2\n'
-        b'[[sources]]\nname = "docs"\npath = "docs"\n'
-    )
-    with pytest.raises(AuthorityConfigError, match="workspace"):
-        parse_authority_document(payload, source=None)
-
-
-def test_unknown_top_level_key_is_rejected() -> None:
-    with pytest.raises(AuthorityConfigError, match="embeder"):
-        parse_authority_document(
-            b'schema_version = 2\n[embeder]\nmodel = "typo"\n',
-            source=None,
-        )
-
-
 @pytest.mark.parametrize(
     ('body', 'field'),
     [
@@ -237,22 +197,12 @@ def test_unknown_top_level_key_is_rejected() -> None:
         ('[daemon]\nkeep_running = "yes"\n', 'daemon.keep_running'),
         ('[posture]\ntrusted_principals = "Everyone"\n', 'posture.trusted_principals'),
         ('[mcp]\ntool_timeout_sec = "30"\n', 'mcp.tool_timeout_sec'),
-        ('[setup.daemon]\nbind_host = ""\n', 'setup.daemon.bind_host'),
+        ('[setup.daemon]\nport = "7424"\n', 'setup.daemon.port'),
     ],
 )
 def test_global_scalar_types_are_strict(body: str, field: str) -> None:
     payload = f'schema_version = 2\n{body}'.encode()
     with pytest.raises(AuthorityConfigError, match=field.replace('.', r'\.')):
-        parse_authority_document(payload, source=None)
-
-
-def test_unknown_source_key_is_rejected() -> None:
-    payload = (
-        b'schema_version = 2\n'
-        b'[[workspace."ws-alpha".sources]]\n'
-        b'name = "docs"\npath = "docs"\nrecusrive = true\n'
-    )
-    with pytest.raises(AuthorityConfigError, match="recusrive"):
         parse_authority_document(payload, source=None)
 
 
@@ -291,7 +241,6 @@ def test_archive_pattern_limits_accept_the_boundary_and_refuse_excess(patterns, 
     [
         ('parser_options', '""'),
         ('exclude_globs', '""'),
-        ('examples', '""'),
         ('sealed_globs', '""'),
     ],
 )
@@ -318,7 +267,7 @@ def test_parser_options_must_be_finite_and_identity_serializable(
         '[[workspace."ws-alpha".sources]]\n'
         'name = "docs"\npath = "docs"\n'
         '[workspace."ws-alpha".sources.parser_options]\n'
-        f'value = {value}\n'
+        f'lead_field = {value}\n'
     ).encode()
 
     with pytest.raises(AuthorityConfigError, match='parser_options'):
@@ -342,7 +291,6 @@ def test_semantically_invalid_supported_table_is_rejected() -> None:
         ('[mcp]\nrate_limit_per_min = 0\n', 'mcp.rate_limit_per_min'),
         ('[live_reindex]\nquiet_window_ms = -1\n', 'live_reindex.quiet_window_ms'),
         ('[live_reindex]\nmax_wait_ms = -1\n', 'live_reindex.max_wait_ms'),
-        ('[daemon]\nidle_timeout_sec = 60\n', 'daemon.idle_timeout_sec'),
     ],
 )
 def test_global_numeric_ranges_are_validated(body: str, field: str) -> None:
@@ -351,15 +299,6 @@ def test_global_numeric_ranges_are_validated(body: str, field: str) -> None:
     )
     with pytest.raises(AuthorityConfigError, match=field.replace('.', r'\.')):
         validate_authority_document(doc, _registry())
-
-
-@pytest.mark.parametrize('table', ('embedder', 'reranker', 'induce', 'fusion', 'recall'))
-def test_removed_tables_get_precise_authority_errors(table: str) -> None:
-    with pytest.raises(AuthorityConfigError, match=rf'\[{table}\] is retired'):
-        parse_authority_document(
-            f'schema_version = 2\n[{table}]\nenabled = true\n'.encode(),
-            source=Path('daecore.toml'),
-        )
 
 
 def test_global_ignore_rejects_empty_pattern() -> None:
@@ -380,9 +319,11 @@ def test_global_ignore_rejects_noncanonical_pattern_entries(pattern: str) -> Non
         parse_authority_document(payload, source=None)
 
 
-def test_non_finite_numeric_value_is_rejected() -> None:
-    payload = b'schema_version = 2\n[memory]\nsimilar_memory_threshold = nan\n'
-    with pytest.raises(AuthorityConfigError, match='finite'):
+@pytest.mark.parametrize('value', ['nan', 'inf', '9' * 400])
+def test_non_finite_numeric_value_is_rejected(value: str) -> None:
+    # The 400-digit integer is valid TOML but has no float, as the runtime needs.
+    payload = f'schema_version = 2\n[memory]\nsimilar_memory_threshold = {value}\n'.encode()
+    with pytest.raises(AuthorityConfigError, match='memory.similar_memory_threshold must be a finite number'):
         parse_authority_document(payload, source=None)
 
 

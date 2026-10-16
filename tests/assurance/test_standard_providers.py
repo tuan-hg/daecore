@@ -4,6 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+# A parsed settings file that carries no ignored keys.
+_VALID_DOCUMENT = SimpleNamespace(unknown_keys=())
+
 
 def _health(health_id: str):
     from daecore.assurance_runtime.builtin import build_builtin_catalog
@@ -44,13 +47,48 @@ def test_runtime_provider_validates_one_capped_authority_file(tmp_path) -> None:
     loaded = []
     provider = RuntimeConfigurationProvider(
         tmp_path,
-        document_loader=lambda path: loaded.append(path),
+        document_loader=lambda path: loaded.append(path) or _VALID_DOCUMENT,
     )
 
     result = provider.observe(_health("runtime.configuration.health"))
 
     assert result.verdict is ObservationVerdict.PASS
     assert loaded == [config]
+
+
+def test_runtime_provider_names_the_keys_the_settings_file_carries_in_vain(tmp_path) -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+
+    (tmp_path / "daecore.toml").write_text(
+        'schema_version = 2\n[old_table]\nvalue = 1\n[setup.daemon]\nbind_host = "x"\n',
+        encoding="utf-8",
+    )
+
+    result = RuntimeConfigurationProvider(tmp_path).observe(
+        _health("runtime.configuration.health")
+    )
+
+    assert (result.verdict, result.reason_code) == (
+        ObservationVerdict.WARN, "configuration_keys_ignored",
+    )
+    assert result.counts["ignored_keys"] == 2
+    assert result.details == ("old_table", "setup.daemon.bind_host")
+
+
+def test_runtime_provider_bounds_any_number_and_length_of_ignored_keys(tmp_path) -> None:
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+
+    long_stanza = f'[workspace.ws-{"a" * 600}]\n' + ''.join(f'old_{n} = 1\n' for n in range(25))
+    (tmp_path / "daecore.toml").write_text('schema_version = 2\n' + long_stanza, encoding="utf-8")
+
+    result = RuntimeConfigurationProvider(tmp_path).observe(
+        _health("runtime.configuration.health")
+    )
+
+    assert result.counts["ignored_keys"] == 25
+    assert len(result.details) == 20 and result.details[-1] == "and 6 more"
+    assert all(len(detail) <= 512 for detail in result.details)
 
 
 def test_runtime_provider_reports_a_stale_runtime_artifact_for_attention(
@@ -71,7 +109,7 @@ def test_runtime_provider_reports_a_stale_runtime_artifact_for_attention(
     stable = relay_script_path(tmp_path)
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# relay v1\n")
-    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: None)
+    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
 
     stale = provider.observe(_health("runtime.configuration.health"))
     stable.write_bytes(b"# relay v2\n")
@@ -443,7 +481,7 @@ def test_runtime_provider_fails_a_pointer_that_selects_an_incomplete_runtime(
     root = tmp_path / "runtime" / "daecore-1"
     root.mkdir(parents=True)
     (tmp_path / "runtime" / "current").write_text(str(root), encoding="utf-8")
-    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: None)
+    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
 
     result = provider.observe(_health("runtime.configuration.health"))
 
@@ -465,7 +503,7 @@ def test_missing_runtime_artifacts_cannot_trigger_the_pointer_only_repair(tmp_pa
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
     _intact_runtime(tmp_path)  # launchable, but its package carries no relay module
 
-    result = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: None).observe(
+    result = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT).observe(
         _health("runtime.configuration.health"),
     )
 
@@ -498,7 +536,7 @@ def test_runtime_provider_reuses_its_artifact_verdict_until_an_input_changes(
     stable = relay_script_path(tmp_path)
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# relay v1\n")
-    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: None)
+    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
     counting = mock.Mock(wraps=runtime.artifact_currency)
 
     with mock.patch("daecore.daemon.runtime.artifact_currency", counting):
@@ -533,7 +571,7 @@ def test_runtime_provider_notices_an_install_completed_under_an_existing_lib(
     stable = relay_script_path(tmp_path)
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# completed relay\n")
-    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: None)
+    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
     for _ in range(3):
         assert provider.observe(_health("runtime.configuration.health")).verdict is ObservationVerdict.FAIL
 
@@ -572,7 +610,7 @@ def test_runtime_provider_never_vouches_for_a_relay_replaced_during_its_read(
     stable = relay_script_path(tmp_path)
     stable.parent.mkdir(parents=True)
     stable.write_bytes(published_first)
-    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: None)
+    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
     real = runtime.artifact_currency
 
     def replaced_during_read(target, *, home):

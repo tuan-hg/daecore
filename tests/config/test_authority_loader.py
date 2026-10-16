@@ -20,7 +20,6 @@ from daecore.config import (
     AuthorityConfigError,
     AuthorityMissingError,
     Config,
-    ConfigError,
     load_authority,
     load_config,
     registry_signature,
@@ -70,10 +69,15 @@ def test_bare_load_reads_the_authority_file(_isolate_config_env) -> None:
     ),
 )
 def test_model_selection_is_release_managed(_isolate_config_env, table) -> None:
+    from daecore.config import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL, load_authority_document
+
     home = _isolate_config_env
     write_authority(home, top_level=table)
-    with pytest.raises(ConfigError, match='is retired'):
-        load_config()
+
+    cfg = load_config()
+
+    assert (cfg.embedder_model, cfg.reranker_model) == (DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL)
+    assert load_authority_document().unknown_keys == (table.split(']')[0].lstrip('[').split('.')[0],)
 
 
 def test_workspace_authority_cache_is_scoped_to_the_home_path(
@@ -211,16 +215,19 @@ def test_missing_stanza_for_registered_workspace_fails_loud(
         load_config()
 
 
-def test_authority_file_with_top_level_sources_is_rejected(
+def test_top_level_sources_are_ignored_because_sources_live_in_a_stanza(
     _isolate_config_env,
 ) -> None:
+    from daecore.config import load_authority_document
+
     home = _isolate_config_env
     (home / 'daecore.toml').write_text(
         'schema_version = 2\n[[sources]]\nname = "docs"\npath = "docs"\n',
         encoding='utf-8',
     )
-    with pytest.raises(ConfigError, match='workspace'):
-        load_config()
+
+    assert load_config().sources == ()
+    assert load_authority_document().unknown_keys == ('sources',)
 
 
 def test_named_legacy_importer_parses_workspace_input(

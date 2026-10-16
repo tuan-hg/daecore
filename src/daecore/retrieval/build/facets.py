@@ -6,7 +6,7 @@ two bounded sweeps over the candidate:
 
 1. `prepare_missing_facets` stamps everything that needs no model forward —
    deterministic facets, warm-cache hits against the serving generation, and
-   the observation default for classifier-ineligible sections — and counts
+   the observation default for sections no classifier stamps — and counts
    the sections that do need the model.
 2. `classify_missing_facets` runs the batched model pass over exactly those
    sections and stamps them (passages under an overflow parent inherit the
@@ -719,10 +719,9 @@ def _section_text(group: list[dict]) -> str:
 def _load_ingest_classifier(config: Config, *, providers=None, resident=False):
     """The classifier for this ingest pass, or None.
 
-    Sources are `embedding_eligible` by default, so this normally defers to the
-    serving module's `available()` check: a workspace with no model bundle pays
-    only the cheap directory probe and gets None (deterministic/NULL stamping).
-    Returns None early only when every source has opted out.
+    Defers to the serving module's `available()` check: a workspace with no
+    model bundle pays only the cheap directory probe and gets None
+    (deterministic/NULL stamping). Returns None early when there is no source.
 
     `providers` pins the classifier's ONNX execution providers; the build passes
     the CPU list under sequential-cpu-classifier residency so the classifier
@@ -732,7 +731,7 @@ def _load_ingest_classifier(config: Config, *, providers=None, resident=False):
     Only live watchers request `resident` reuse. Index builds keep a separate
     classifier whose session they release between stages.
     """
-    if not any(getattr(s, 'embedding_eligible', False) for s in config.sources):
+    if not config.sources:
         return None
     from daecore.inference.roles import classifier as cc
     return cc.load_default(providers=providers, resident=resident)
@@ -759,8 +758,8 @@ def _plan_facets(
 
     Labels are the classifier's. A declared type -- a frontmatter ``type``
     naming a current facet, else a source named for one -- is kept as
-    provenance and never stands in for classification. Every section of an
-    ``embedding_eligible`` source goes to `clf_idx` (the classifier, run
+    provenance and never stands in for classification. Every section of a
+    configured source goes to `clf_idx` (the classifier, run
     later), declared or not; a warm `facet_cache` hit reuses a well-formed
     prior stamp verbatim (keyed by the workspace-scoped chunk id, invalidated
     on a classifier/tau version change). A section no classifier stamps keeps
@@ -778,12 +777,9 @@ def _plan_facets(
 
     groups = build_source.group_logical_sections(chunks)
 
-    # Sources whose chunks may be CLASSIFIER-stamped — eligible by default; a
-    # source opts out with `embedding_eligible = false`. A declaration is
-    # recorded for every source, eligible or not; it gates nothing.
-    eligible_sources = {
-        s.name for s in config.sources if getattr(s, 'embedding_eligible', False)
-    }
+    # Every configured source's chunks are CLASSIFIER-stamped. A declaration
+    # is recorded for every source; it gates nothing.
+    source_names = {s.name for s in config.sources}
     from daecore.retrieval.corpus_date import resolve_corpus_date
 
     fm_cache: dict = {}
@@ -828,12 +824,12 @@ def _plan_facets(
     # the cached version mismatched, so those sections re-classify.
     clf_idx: list[int] = []
     clf_stamps: dict[int, object] = {}
-    if classifier is not None and eligible_sources:
+    if classifier is not None and source_names:
         cache = facet_cache or {}
         cur_ver = getattr(classifier, 'version', None)
         cur_tau = getattr(classifier, 'tau_version', None)
         for i, group in enumerate(groups):
-            if group[0].get('source') not in eligible_sources:
+            if group[0].get('source') not in source_names:
                 continue
             first = group[0]
             # Workspace-aware key: in the global index the stored chunk id is
@@ -879,7 +875,7 @@ def _run_classify(
     ONE batched pass and scatter the stamps back into each plan's `clf_stamps`.
 
     `plans` is a list of `_plan_facets` results (one per workspace) — the
-    classifier is a global singleton, so all workspaces' eligible sections
+    classifier is a global singleton, so all workspaces' pending sections
     classify together in a single model pass. With `progress` given, advance
     that SHARED bar across `[progress_base, progress_base + progress_span]`
     (the global core's unified `ingesting` bar); otherwise own a private

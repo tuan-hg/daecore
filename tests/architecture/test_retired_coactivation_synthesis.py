@@ -5,11 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.config import (
-    AuthorityConfigError,
-    MaintenanceConfig,
-    parse_authority_document,
-)
+from daecore.config import MaintenanceConfig, parse_authority_document
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
 _SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
@@ -42,7 +38,7 @@ def test_no_product_activation_surface_remains() -> None:
 
 
 @pytest.mark.parametrize('key', ['synthesis_enabled = true', 'interval_sec = 60'])
-def test_retired_configuration_key_is_refused(key: str) -> None:
+def test_a_retired_configuration_key_arms_nothing_and_is_reported(key: str) -> None:
     payload = b'\n'.join([
         b'schema_version = 2',
         b'[maintenance]',
@@ -50,5 +46,7 @@ def test_retired_configuration_key_is_refused(key: str) -> None:
         b'',
     ])
 
-    with pytest.raises(AuthorityConfigError, match=key.split()[0]):
-        parse_authority_document(payload, source=None)
+    doc = parse_authority_document(payload, source=None)
+
+    assert doc.unknown_keys == (f'maintenance.{key.split()[0]}',)
+    assert doc.raw['maintenance'] == {}

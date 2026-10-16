@@ -257,13 +257,12 @@ def _resolve_corpus_reclassify_configs(config, corpus_rows: list[dict]) -> dict[
 
 
 def _classifiable(corpus_rows: list[dict], workspace_configs: dict[str, object]) -> list[dict]:
-    """The rows the classifier stamps: those of each workspace's eligible
-    sources. A source that opted out stays unclassified by design."""
-    eligible = {
-        workspace_id: {s.name for s in workspace_config.sources if getattr(s, 'embedding_eligible', False)}
+    """The rows the classifier stamps: those of each workspace's current sources."""
+    sources = {
+        workspace_id: {s.name for s in workspace_config.sources}
         for workspace_id, workspace_config in workspace_configs.items()
     }
-    return [row for row in corpus_rows if row['source'] in eligible[str(row['workspace_id'])]]
+    return [row for row in corpus_rows if row['source'] in sources[str(row['workspace_id'])]]
 
 
 def _restamp_corpus_chunks(
@@ -280,7 +279,7 @@ def _restamp_corpus_chunks(
     facets back via `chunk_projection.update_chunk_classifier_stamp` --
     No re-embedding or keyword reindexing. Reuses the same
     ingest-time planner (`classify_and_stamp_facets`), so every section of a
-    classifier-eligible source moves exactly as ingest would move it, whatever
+    source moves exactly as ingest would move it, whatever
     its source declares (the declaration recorded at ingest stays in the row's
     metadata), and an unchanged section under the SAME classifier is a
     warm-cache hit (no GPU work) via `read_existing_facets` -- the same

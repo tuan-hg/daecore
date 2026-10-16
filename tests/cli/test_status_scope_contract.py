@@ -326,6 +326,37 @@ def test_status_dispatch_creates_no_product_state(
     assert json.loads(output)['degradation'][0] == 'not_set_up'
 
 
+@pytest.mark.parametrize(('settings', 'error', 'ignored'), [
+    ('[old_table]\nvalue = 1\n', None, ['old_table']),
+    ('[daemon]\nkeep_runing = true\n', 'did you mean daemon.keep_running?', []),
+    (f'[mcp]\ntool_timeout_sec = {"9" * 400}\n', 'mcp.tool_timeout_sec must be a finite number', []),
+])
+def test_status_reports_the_settings_file_as_every_reader_sees_it(
+    tmp_path, monkeypatch, capsys, settings, error, ignored,
+) -> None:
+    import daecore.cli.dispatch as cli_dispatch
+
+    home = _isolate_dispatch_control(tmp_path, monkeypatch)
+    _bound_owners(monkeypatch)
+    home.mkdir()
+    (home / 'daecore.toml').write_text('schema_version = 2\n' + settings, encoding='utf-8')
+
+    from daecore import exit_codes
+
+    monkeypatch.setattr(sys, "argv", ["daecore", "status", "--json"])
+    # Memory totals need the settings, so an invalid file leaves them out.
+    assert cli_dispatch._dispatch() == (exit_codes.OK if error is None else exit_codes.PARTIAL)
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['settings']['unknown_keys'] == ignored
+    if error is None:
+        assert payload['settings']['error'] is None
+        assert 'settings_invalid' not in payload['degradation']
+    else:
+        assert payload['settings']['error'].endswith(error)
+        assert 'settings_invalid' in payload['degradation']
+
+
 def test_an_unsafe_home_is_explained_without_raw_logging_notes(tmp_path, monkeypatch, capsys) -> None:
     """Control writes refuse a home other accounts can change; both commands say so plainly."""
     import daecore.cli.dispatch as cli_dispatch

@@ -178,6 +178,49 @@ def test_tool_use_grammar(calls, tools, expected):
     assert f'{tools} of {len(MCP_ENTRYPOINT_OPERATION_TYPES)} tools' in text
 
 
+def test_settings_rows_name_the_ignored_keys_and_an_invalid_file_once(capsys):
+    snapshot = status_snapshot()
+    snapshot = replace(snapshot, degradation=('settings_invalid',), settings={
+        'path': 'C:/home/daecore.toml',
+        'error': 'C:/home/daecore.toml: daemon.keep_runing is not a known setting; '
+                 'did you mean daemon.keep_running?',
+        'unknown_keys': ['old_table', 'setup.daemon.bind_host'],
+    })
+
+    render_status(snapshot)
+
+    out = capsys.readouterr().out
+    text = ' '.join(out.split())
+    assert 'Settings file invalid' in text and 'did you mean daemon.keep_running?' in text
+    assert 'Unknown settings ignored' in text and 'old_table, setup.daemon.bind_host' in text
+    # Each row names the file once, on its own line.
+    assert [line.strip() for line in out.splitlines()].count('C:/home/daecore.toml') == 2
+    assert 'Needs attention' not in text
+
+
+@pytest.mark.parametrize('inventory_error', [
+    'C:/home/daecore.toml: daemon.keep_runing is not a known setting; did you mean daemon.keep_running?',
+    'memory.similar_memory_threshold must be in [0,1] (got 2.0)',
+])
+def test_an_invalid_settings_file_gives_its_reason_once(capsys, inventory_error):
+    # Memory totals need the settings, so they fail with the same reason,
+    # read with or without the file's path.
+    reason = inventory_error.removeprefix('C:/home/daecore.toml: ')
+    snapshot = status_snapshot()
+    snapshot = replace(
+        snapshot, degradation=('settings_invalid',),
+        settings={'path': 'C:/home/daecore.toml', 'error': f'C:/home/daecore.toml: {reason}', 'unknown_keys': []},
+        inventory={**snapshot.inventory, 'memory': {
+            'state': 'unavailable', 'observed_at': None, 'data': None, 'error': inventory_error}},
+    )
+
+    render_status(snapshot)
+
+    text = ' '.join(capsys.readouterr().out.split())
+    assert text.count(reason) == 1
+    assert re.search(r'Memory totals unavailable \S+ the settings file is invalid', text)
+
+
 @pytest.mark.parametrize('error', ['interrupted', None])
 def test_missing_memory_totals_are_named_once(capsys, error):
     """With a reason the note names the gap; without one the bare line does."""

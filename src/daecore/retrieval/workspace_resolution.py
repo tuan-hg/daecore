@@ -309,8 +309,8 @@ def sources_to_manifest_data(sources) -> dict:
     """Serialize a resolved source tuple to a source-payload `data` dict.
 
     Emits exactly the fields `config.parse_sources` reads, so a round-trip through
-    `config_from_source_payload` reproduces the same SourceConfig set. `parser` is omitted (it
-    is internal/always `auto`; emitting it would trip the parser-pin warning).
+    `config_from_source_payload` reproduces the same SourceConfig set. `parser` is omitted: it
+    is internal and always `auto`.
     """
     from daecore.config import SOURCE_CONFIG_SCHEMA_VERSION
     out: list[dict] = []
@@ -318,7 +318,6 @@ def sources_to_manifest_data(sources) -> dict:
         d: dict = {
             'name': s.name,
             'recursive': bool(s.recursive),
-            'embedding_eligible': bool(s.embedding_eligible),
             'sealed': bool(s.sealed),
             'origin': s.origin,
             'origin_subtype': s.origin_subtype,
@@ -335,10 +334,6 @@ def sources_to_manifest_data(sources) -> dict:
             d['sealed_globs'] = list(s.sealed_globs)
         if s.parser_options:
             d['parser_options'] = dict(s.parser_options)
-        if s.purpose:
-            d['purpose'] = s.purpose
-        if s.examples:
-            d['examples'] = list(s.examples)
         out.append(d)
     return {'schema_version': SOURCE_CONFIG_SCHEMA_VERSION, 'sources': out}
 

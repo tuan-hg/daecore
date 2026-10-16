@@ -108,25 +108,12 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
             ),
             'bad_source_name': 'schema_version=1\n[[sources]]\nname="Bad-Name"\npath="x"\n',
             'source_missing_path': 'schema_version=1\n[[sources]]\nname="a"\n',
-            'retired_fusion': (
-                'schema_version=1\n[fusion]\nmode="rrf"\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
             'negative_quiet_window': (
                 'schema_version=1\n[live_reindex]\nquiet_window_ms=-1\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),
             'negative_max_wait': (
                 'schema_version=1\n[live_reindex]\nmax_wait_ms=-1\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
-            'retired_idle_timeout': (
-                'schema_version=1\n[daemon]\nidle_timeout_sec=3600\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
-            'bad_graph_type': (
-                'schema_version=1\n[graph]\nenabled=true\n'
-                '[[graph.patterns]]\ntype="bogus"\nregex="x"\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),
             'mcp_rate_limit_zero': (
@@ -145,14 +132,6 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
                 'schema_version=1\n[mcp]\ntool_timeout_sec=nan\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),
-            'retired_scope_table': (
-                'schema_version=1\n[scope]\nmode="halfway"\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
-            'retired_induction_table': (
-                'schema_version=1\n[induce]\nenabled=true\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
         }
         for label, toml_text in cases.items():
             with self.subTest(case=label):
@@ -164,55 +143,8 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
             self._load('schema_version=1\n[mcp]\ntool_timeout_sec=1e9\n[[sources]]\nname="a"\npath="x"\n')
 
 
-class RetiredConfigTablesTests(ConfigLoaderTestBase):
-    """`[[overrides]]` and `[[roots]]` are retired: a config still carrying
-    them must refuse loudly, naming the table — never silently ignore it or
-    resurrect the dissolved authority/lifecycle pins."""
-
+class MaintenanceConfigTests(ConfigLoaderTestBase):
     _BASE = 'schema_version=1\n[[sources]]\nname="a"\npath="x"\n'
-
-    def test_retired_tables_refuse_by_name(self) -> None:
-        cases = {
-            'overrides': '[[overrides]]\npath_glob="docs/**"\nauthority="local"\n',
-            'roots': '[[roots]]\npath="docs"\nauthority="local"\n',
-            'graph': '[graph]\nenabled=true\n',
-        }
-        for label, frag in cases.items():
-            with self.subTest(case=label):
-                with self.assertRaisesRegex(ConfigError, label):
-                    self._load(self._BASE + frag)
-
-    def test_clean_config_has_no_retired_attributes(self) -> None:
-        config = self._load(self._BASE)
-        self.assertFalse(hasattr(config, 'overrides'))
-        self.assertFalse(hasattr(config, 'roots'))
-
-    def test_live_reindex_enabled_is_rejected_with_the_file_to_edit(self) -> None:
-        with self.assertRaisesRegex(
-            ConfigError,
-            r'delete live_reindex\.enabled from .*daecore\.toml',
-        ):
-            self._load(
-                self._BASE
-                + '[live_reindex]\n'
-                + 'enabled = true\n'
-                + 'quiet_window_ms = 500\n'
-            )
-
-    def test_maintenance_decay_enabled_is_rejected_rather_than_ignored(self) -> None:
-        # Real installations carry this key: it was documented and shipped.
-        # Silently accepting it would be worse than the generic unsupported-key
-        # error, because the operator would keep believing a sweep they armed
-        # is still running when no such sweep exists any more.
-        with self.assertRaisesRegex(
-            ConfigError, r'delete maintenance\.decay_enabled',
-        ):
-            self._load(
-                self._BASE
-                + '[maintenance]\n'
-                + 'decay_enabled = true\n'
-                + 'interval_sec = 3600\n'
-            )
 
     def test_the_surviving_maintenance_keys_still_load(self) -> None:
         config = self._load(

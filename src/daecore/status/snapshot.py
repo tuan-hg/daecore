@@ -7,7 +7,7 @@ from typing import Any
 
 from daecore import exception_text
 
-STATUS_SCHEMA_VERSION = 11
+STATUS_SCHEMA_VERSION = 12
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +90,7 @@ class SystemStatusSnapshot:
     version: str | None = None
     resources: dict[str, Any] = field(default_factory=dict)
     tool_usage: dict[str, Any] = field(default_factory=dict)
+    settings: dict[str, Any] = field(default_factory=dict)
 
     schema_version = STATUS_SCHEMA_VERSION
 
@@ -115,6 +116,7 @@ class SystemStatusSnapshot:
             "version": self.version,
             "resources": self.resources,
             "tool_usage": self.tool_usage,
+            "settings": self.settings,
         }
 
 
@@ -160,6 +162,28 @@ def setup_absent() -> bool:
     return not authority_config_path().exists() and not memory_store_present(home())
 
 
+def _settings(registry) -> dict[str, Any]:
+    """Whether the settings file is valid as every consumer reads it, and the
+    keys it carries that this release ignores."""
+    from daecore.config import (
+        AuthorityConfigError,
+        authority_config_path,
+        load_authority_document,
+        validate_authority_document,
+    )
+
+    path = authority_config_path()
+    unknown: list[str] = []
+    try:
+        doc = load_authority_document(path)
+        unknown = list(doc.unknown_keys)
+        if registry is not None:
+            validate_authority_document(doc, registry)
+    except (AuthorityConfigError, OSError) as exc:
+        return {'path': str(path), 'error': exception_text.reason(exc), 'unknown_keys': unknown}
+    return {'path': str(path), 'error': None, 'unknown_keys': unknown}
+
+
 def build_status_snapshot(
     *,
     requested_root: Path | str | None = None,
@@ -182,6 +206,7 @@ def build_status_snapshot(
         requested = Path(requested_root or Path.cwd()).absolute()
     registry_error: str | None = None
     workspace_rows = ()
+    registry = None
     try:
         from daecore.workspace.availability import status_rows
         from daecore.workspace.registry import load_registry_cached
@@ -280,7 +305,11 @@ def build_status_snapshot(
     except Exception:  # noqa: BLE001 - status leaves out a model summary it cannot read
         models = None
 
-    degradation: list[str] = ['not_set_up'] if setup_absent() else []
+    not_set_up = setup_absent()
+    settings = {} if not_set_up else _settings(registry)
+    degradation: list[str] = ['not_set_up'] if not_set_up else []
+    if settings.get('error'):
+        degradation.append('settings_invalid')
     if _home_unsafe(Path(lifecycle.daecore_home)):
         degradation.append('home_unsafe')
     if registry_error:
@@ -333,6 +362,7 @@ def build_status_snapshot(
         observed_at=utc_now().isoformat(),
         operations=read_operation_status(),
         live_updates=dict(daemon_raw.get('live_updates') or {}),
+        settings=settings,
         workspaces=workspace_rows,
         daemon=daemon,
         runtime=runtime,

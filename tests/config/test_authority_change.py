@@ -76,14 +76,14 @@ def test_archive_rules_change_only_their_workspace_and_empty_defaults_do_not_reb
     assert changed.stanzas['ws-alpha'].archive.live_globs == ('docs/archive/README.md',)
 
 
-def test_source_routing_metadata_edit_targets_its_workspace() -> None:
+def test_an_edit_to_ignored_keys_is_a_semantic_noop() -> None:
     source = '''
 [[workspace."ws-alpha".sources]]
 name = "docs"
 path = "docs"
 purpose = "answers setup questions"
 '''
-    edited = source.replace('setup questions', 'deployment questions')
+    edited = source.replace('setup questions', 'deployment questions') + '\n[old_table]\nvalue = 1\n'
 
     change = classify_change(
         _doc(BASE + source),
@@ -91,8 +91,7 @@ purpose = "answers setup questions"
         _registry('ws-alpha', 'ws-beta'),
     )
 
-    assert change.changed_workspaces == ('ws-alpha',)
-    assert change.semantic_noop is False
+    assert change.semantic_noop is True
 
 
 def test_global_ignore_edit_touches_every_workspace() -> None:
@@ -157,6 +156,6 @@ def test_new_stanza_counts_as_changed_workspace() -> None:
 def test_every_global_authority_table_has_a_response_class() -> None:
     assert GLOBAL_TABLE_NAMES == {
         'index', 'setup',
-        'daemon', 'update', 'mcp', 'live_reindex',
+        'daemon', 'mcp', 'live_reindex',
         'memory', 'maintenance', 'posture',
     }

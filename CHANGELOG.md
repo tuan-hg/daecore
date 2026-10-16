@@ -6,6 +6,19 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: settings ignore keys this release does not use and catch
+  misspellings (2026-10-16).** A key in `daecore.toml` that this release
+  does not read, such as one an older release used, no longer stops
+  Daecore: it is ignored, and `daecore status` and `daecore doctor` list it
+  by its full path. A key that looks like a misspelling of a real key in the
+  same table, such as `keep_runing`, is an error that names the key it
+  resembles, because ignoring it could silently reverse a choice. Sources
+  drop `purpose`, `examples` and `embedding_eligible` (every source is now
+  classified) and `[setup.daemon]` drops `bind_host`; files that still
+  carry them keep working. Status also reports an invalid settings file
+  with its reason. `status --json` is schema version 12, with a `settings`
+  section.
+
 - **Changed: the full model test also runs the classifier (2026-10-16).**
   After proving where the classifier runs, the test loads it the way the
   daemon does and classifies one text on the CPU, so a broken classifier

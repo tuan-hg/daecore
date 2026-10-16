@@ -284,7 +284,6 @@ schema_version = 2
 
 [setup.daemon]
 port = 7424                   # changes propagate to every MCP registration
-bind_host = "127.0.0.1"       # do not expose remotely without auth
 
 [setup.codex]
 approval_mode = "approve"     # or "auto"; rendered into every Codex tool block

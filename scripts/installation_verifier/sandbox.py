@@ -858,7 +858,6 @@ def write_product_authority(
         'schema_version = 2\n\n'
         '[setup.daemon]\n'
         f'port = {sandbox.port}\n'
-        'bind_host = "127.0.0.1"\n'
     )
     if keep_daemon_running:
         content += '\n[daemon]\nkeep_running = true\n'

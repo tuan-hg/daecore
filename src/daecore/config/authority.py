@@ -8,14 +8,15 @@ choice. The registry (``config.toml``) stays machine-owned membership only.
 Repository-local ``daecore.toml`` / ``.daecoreignore`` files are unsupported
 leftovers and first workspace intake refuses them rather than importing them.
 
-This module owns the document model: byte-exact identity, strict parsing,
-the stanza allow-list, and registry cross-validation. Effective per-workspace
+This module owns the document model: byte-exact identity, strict typing,
+unknown-key reporting, and registry cross-validation. Effective per-workspace
 policy (ignore composition and the canonical policy hash) also lives here so
 every consumer — live reconciliation, cold-start staleness, build receipts,
 publication rechecks — reads one identity function.
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import math
@@ -27,13 +28,8 @@ from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 
-from daecore.config.schema import (
-    RETIRED_GLOBAL_CONFIG_MESSAGES,
-    ArchiveConfig,
-    ConfigError,
-    SourceConfig,
-)
-from daecore.config.source_parsing import parse_sources
+from daecore.config.schema import ArchiveConfig, ConfigError, SourceConfig
+from daecore.config.source_parsing import PARSER_OPTION_KEYS, SOURCE_KEYS, parse_sources
 
 AUTHORITY_SCHEMA_VERSION = 2
 GLOBAL_CONFIG_FILENAME = 'daecore.toml'
@@ -42,41 +38,22 @@ RECOVERY_FILENAME = 'daecore.toml.last-valid'
 WORKSPACE_ID_RE = re.compile(r'^ws-[a-z0-9]+$')
 STANZA_ALLOWED_TABLES = frozenset({'sources', 'ignore', 'discovery', 'archive'})
 
-# The authority schema is deliberately closed and strictly typed. A
-# misspelled setting or quoted number must never be accepted by the observer
-# and then coerced into a different runtime value. Nested mappings describe child tables; scalar
-# leaves carry their exact TOML type. Numeric fields accept TOML integers or
-# floats where the runtime consumes a real number, but never booleans (Python's
-# ``bool`` is an ``int`` subclass).
+# The authority schema is strictly typed: a quoted number or a wrong scalar
+# type is an error, never coerced into a different runtime value. Nested
+# mappings describe child tables; scalar leaves carry their exact TOML type.
+# Numeric fields accept TOML integers or floats where the runtime consumes a
+# real number, but never booleans (Python's ``bool`` is an ``int`` subclass).
 _NUMBER = (int, float)
 _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
     'index': {'path': str},
-    'live_reindex': {
-        'quiet_window_ms': int,
-        'max_wait_ms': int,
-        # Retained only so the loader can emit its precise retired-key error.
-        'enabled': bool,
-    },
-    'daemon': {
-        'keep_running': bool,
-        # Retained only so the loader can emit its precise retired-key error.
-        'idle_timeout_sec': int,
-    },
+    'live_reindex': {'quiet_window_ms': int, 'max_wait_ms': int},
+    'daemon': {'keep_running': bool},
     'posture': {'trusted_principals': list},
-    'update': {
-        # Retained only so the loader can emit its precise retired-key errors.
-        'auto': bool,
-        'auto_reconcile': bool,
-    },
     'mcp': {'rate_limit_per_min': int, 'tool_timeout_sec': _NUMBER},
     'memory': {'similar_memory_hints': bool, 'similar_memory_threshold': _NUMBER},
-    'maintenance': {
-        'artifact_prune_enabled': bool,
-        # Retained only so the loader can emit its precise retired-key error.
-        'decay_enabled': bool,
-    },
+    'maintenance': {'artifact_prune_enabled': bool},
     'setup': {
-        'daemon': {'port': int, 'bind_host': str},
+        'daemon': {'port': int},
         'codex': {'approval_mode': str},
     },
 }
@@ -85,7 +62,14 @@ _TOP_LEVEL_KEYS = frozenset(
     {'schema_version', 'workspace', 'ignore', *_GLOBAL_TABLE_SCHEMA}
 )
 
-_RETIRED_TOP_LEVEL_TABLES = RETIRED_GLOBAL_CONFIG_MESSAGES
+# A key the schema does not know is reported and ignored, so a setting that a
+# later release retires never stops Daecore from starting. A near-miss of a
+# known key in the same table is an error instead: ignoring a misspelt opt-out
+# would silently invert it. The cutoff is measured: it catches any
+# one-character slip in a key of four or more characters and matches no
+# retired key (tests/config/test_unknown_keys.py).
+NEAR_MISS_CUTOFF = 0.75
+_BARE_KEY_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 
 
 class AuthorityConfigError(ConfigError):
@@ -112,13 +96,18 @@ class WorkspaceStanza:
 
 @dataclass(frozen=True)
 class AuthorityDocument:
-    """Parsed and validated configuration document."""
+    """Parsed and validated configuration document.
+
+    ``raw`` holds only the keys the schema knows; ``unknown_keys`` names each
+    ignored key by its full path, sorted.
+    """
 
     path: Path | None
     raw: dict = field(repr=False)
     content_sha256: str = ''
     global_ignore_patterns: tuple[str, ...] = ()
     stanzas: dict[str, WorkspaceStanza] = field(default_factory=dict)
+    unknown_keys: tuple[str, ...] = ()
 
 
 def _where(source: Path | None) -> str:
@@ -127,6 +116,47 @@ def _where(source: Path | None) -> str:
 
 def _fail(source: Path | None, message: str) -> AuthorityConfigError:
     return AuthorityConfigError(f'{_where(source)}: {message}')
+
+
+def _key_path(where: str, key: str) -> str:
+    """Join a key to its table path, quoting it as TOML would when needed.
+
+    The quoted form is ASCII-only, so a key can never smuggle a control
+    character into a terminal, and a pathological path is shortened in the
+    middle, keeping its table and key, so it fits a Doctor detail.
+    """
+    shown = key if _BARE_KEY_RE.fullmatch(key) else json.dumps(key)
+    path = f'{where}.{shown}' if where else shown
+    return path if len(path) <= 200 else f'{path[:97]}...{path[-100:]}'
+
+
+def _similarity(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, a.lower(), b.lower()).ratio()
+
+
+def _drop_unknown(
+    table: dict,
+    known,
+    *,
+    where: str,
+    source: Path | None,
+    unknown: list[str],
+) -> None:
+    """Remove the keys ``known`` lacks from ``table``, recording each one.
+
+    A key close enough to a known key to be its misspelling is an error that
+    names the likely intended key.
+    """
+    for key in [key for key in table if key not in known]:
+        score, guess = max((_similarity(key, name), name) for name in sorted(known))
+        if score >= NEAR_MISS_CUTOFF:
+            raise _fail(
+                source,
+                f'{_key_path(where, key)} is not a known setting; '
+                f'did you mean {_key_path(where, guess)}?',
+            )
+        unknown.append(_key_path(where, key))
+        del table[key]
 
 
 def validate_ignore_pattern(
@@ -162,28 +192,25 @@ def _pattern_list(raw: object, *, where: str, source: Path | None) -> tuple[str,
     )
 
 
-def _validate_closed_table(
+def _validate_table(
     raw: object,
     schema: dict[str, object],
     *,
     where: str,
     source: Path | None,
+    unknown: list[str],
 ) -> None:
     if not isinstance(raw, dict):
         raise _fail(source, f'{where} must be a table')
-    unknown = sorted(set(raw) - set(schema))
-    if unknown:
-        raise _fail(
-            source,
-            f'{where} carries unsupported key(s) {", ".join(unknown)}',
-        )
+    _drop_unknown(raw, schema, where=where, source=source, unknown=unknown)
     for key, child_schema in schema.items():
         if key not in raw:
             continue
         child_where = f'{where}.{key}'
         if isinstance(child_schema, dict):
-            _validate_closed_table(
+            _validate_table(
                 raw[key], child_schema, where=child_where, source=source,
+                unknown=unknown,
             )
             continue
 
@@ -204,32 +231,36 @@ def _validate_closed_table(
                 source,
                 f'{child_where} must be a {label} (got {value!r})',
             )
-        if isinstance(value, float) and not math.isfinite(value):
-            raise _fail(source, f'{child_where} must be finite (got {value!r})')
+        if expected == _NUMBER:
+            try:
+                finite = math.isfinite(value)
+            except OverflowError:  # an integer too large for the float it becomes
+                finite = False
+            if not finite:
+                raise _fail(source, f'{child_where} must be a finite number')
         if expected is str and not value.strip():
             raise _fail(source, f'{child_where} must not be empty')
 
 
 def _parse_stanza(
-    workspace_id: str, table: object, *, source: Path | None
+    workspace_id: str, table: object, *, source: Path | None, unknown: list[str],
 ) -> WorkspaceStanza:
     where = f'workspace."{workspace_id}"'
     if not isinstance(table, dict):
         raise _fail(source, f'{where} must be a table')
-    unknown = sorted(set(table) - STANZA_ALLOWED_TABLES)
-    if unknown:
-        raise _fail(
-            source,
-            f'{where} carries unsupported key(s) {", ".join(unknown)}; '
-            'workspace stanzas hold only sources, ignore, discovery, and archive — '
-            'installation-wide settings belong at top level',
-        )
+    _drop_unknown(
+        table, STANZA_ALLOWED_TABLES, where=where, source=source, unknown=unknown,
+    )
 
     ignore_patterns: tuple[str, ...] = ()
     ignore_table = table.get('ignore')
     if ignore_table is not None:
-        if not isinstance(ignore_table, dict) or set(ignore_table) - {'patterns'}:
-            raise _fail(source, f'{where}.ignore accepts only a patterns list')
+        if not isinstance(ignore_table, dict):
+            raise _fail(source, f'{where}.ignore must be a table')
+        _drop_unknown(
+            ignore_table, {'patterns'}, where=f'{where}.ignore', source=source,
+            unknown=unknown,
+        )
         ignore_patterns = _pattern_list(
             ignore_table.get('patterns', []), where=f'{where}.ignore', source=source
         )
@@ -240,13 +271,10 @@ def _parse_stanza(
     if discovery_table is not None:
         if not isinstance(discovery_table, dict):
             raise _fail(source, f'{where}.discovery must be a table')
-        unknown = sorted(set(discovery_table) - {'cascade'})
-        if unknown:
-            raise _fail(
-                source,
-                f'{where}.discovery carries unsupported key(s) '
-                f'{", ".join(unknown)}; only cascade is configurable',
-            )
+        _drop_unknown(
+            discovery_table, {'cascade'}, where=f'{where}.discovery',
+            source=source, unknown=unknown,
+        )
         if 'cascade' in discovery_table:
             raw_cascade = discovery_table['cascade']
             if not isinstance(raw_cascade, bool):
@@ -259,6 +287,21 @@ def _parse_stanza(
     if raw_sources is not None:
         if not isinstance(raw_sources, list):
             raise _fail(source, f'{where}.sources must be an array of tables')
+        for index, raw_source in enumerate(raw_sources):
+            if not isinstance(raw_source, dict):
+                continue
+            source_where = f'{where}.sources[{index}]'
+            _drop_unknown(
+                raw_source, SOURCE_KEYS, where=source_where, source=source,
+                unknown=unknown,
+            )
+            options = raw_source.get('parser_options')
+            if isinstance(options, dict):
+                _drop_unknown(
+                    options, PARSER_OPTION_KEYS,
+                    where=f'{source_where}.parser_options', source=source,
+                    unknown=unknown,
+                )
         try:
             sources = parse_sources(raw_sources)
         except AuthorityConfigError:
@@ -267,8 +310,8 @@ def _parse_stanza(
             raise AuthorityConfigError(f'{_where(source)}: {where}.{exc}') from exc
 
     archive_table = table.get('archive', {})
-    _validate_closed_table(archive_table, {'sealed_globs': list, 'live_globs': list},
-                           where=f'{where}.archive', source=source)
+    _validate_table(archive_table, {'sealed_globs': list, 'live_globs': list},
+                    where=f'{where}.archive', source=source, unknown=unknown)
     try:
         archive = ArchiveConfig(**{name: tuple(values) for name, values in archive_table.items()})
     except ValueError as exc:
@@ -312,36 +355,23 @@ def parse_authority_document(
             'migrate older configuration layouts',
         )
 
-    if 'sources' in data:
-        raise _fail(
-            source,
-            'top-level [[sources]] is not supported; corpus sources live in '
-            '[workspace."ws-<id>"] stanzas',
-        )
-
-    retired = sorted(set(data).intersection(_RETIRED_TOP_LEVEL_TABLES))
-    if retired:
-        raise _fail(
-            source,
-            '; '.join(_RETIRED_TOP_LEVEL_TABLES[name] for name in retired),
-        )
-    unknown_top = sorted(set(data) - _TOP_LEVEL_KEYS)
-    if unknown_top:
-        raise _fail(
-            source,
-            'unsupported top-level key(s) ' + ', '.join(unknown_top),
-        )
+    unknown: list[str] = []
+    _drop_unknown(data, _TOP_LEVEL_KEYS, where='', source=source, unknown=unknown)
     for table, schema in _GLOBAL_TABLE_SCHEMA.items():
         if table in data:
-            _validate_closed_table(
-                data[table], schema, where=table, source=source
+            _validate_table(
+                data[table], schema, where=table, source=source, unknown=unknown,
             )
 
     global_ignore: tuple[str, ...] = ()
     ignore_table = data.get('ignore')
     if ignore_table is not None:
-        if not isinstance(ignore_table, dict) or set(ignore_table) - {'patterns'}:
-            raise _fail(source, '[ignore] accepts only a patterns list')
+        if not isinstance(ignore_table, dict):
+            raise _fail(source, 'ignore must be a table')
+        _drop_unknown(
+            ignore_table, {'patterns'}, where='ignore', source=source,
+            unknown=unknown,
+        )
         global_ignore = _pattern_list(
             ignore_table.get('patterns', []), where='ignore', source=source
         )
@@ -358,7 +388,9 @@ def parse_authority_document(
                     f'[workspace."{key}"] is not a workspace id; stanza keys '
                     'are stable ids of the form ws-<id> (see the registry)',
                 )
-            stanzas[key] = _parse_stanza(key, value, source=source)
+            stanzas[key] = _parse_stanza(
+                key, value, source=source, unknown=unknown,
+            )
 
     return AuthorityDocument(
         path=source,
@@ -366,6 +398,7 @@ def parse_authority_document(
         content_sha256=hashlib.sha256(payload).hexdigest(),
         global_ignore_patterns=global_ignore,
         stanzas=stanzas,
+        unknown_keys=tuple(sorted(unknown)),
     )
 
 
@@ -459,10 +492,7 @@ def _source_policy_payload(source: SourceConfig) -> dict:
     """Normalized source identity for hashing — mirrors ``index_signature``.
 
     Parsed (not raw) fields, so an omitted default and an explicit default
-    hash identically. ``purpose``/``examples`` are generation-pinned routing
-    metadata. They do not change chunks, but including them ensures an
-    accepted edit reaches serving through the same atomic publication
-    boundary as the source set.
+    hash identically.
     """
     return {
         'name': source.name,
@@ -473,9 +503,6 @@ def _source_policy_payload(source: SourceConfig) -> dict:
         'parser': source.parser,
         'parser_options': source.parser_options,
         'exclude_globs': list(source.exclude_globs),
-        'purpose': source.purpose,
-        'examples': list(source.examples),
-        'embedding_eligible': source.embedding_eligible,
         'sealed': source.sealed,
         'sealed_globs': list(source.sealed_globs),
         'origin': source.origin,

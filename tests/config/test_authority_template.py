@@ -39,6 +39,7 @@ def test_commented_workspace_example_works_when_uncommented(tmp_path) -> None:
         workspace_id='ws-example', display_name='example', root_path=str(tmp_path),
     ),))
     validate_authority_document(doc, registry)
+    assert doc.unknown_keys == ()
     stanza = doc.stanzas['ws-example']
     assert stanza.sources[0].path == 'docs/notes'
     assert stanza.archive.live_globs == ('docs/archive/README.md',)

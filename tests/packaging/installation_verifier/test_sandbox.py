@@ -218,6 +218,8 @@ def test_product_authority_persists_the_run_port_for_host_rendering(box) -> None
 
 
 def test_update_authority_keeps_only_its_sandbox_daemon_resident(box) -> None:
+    from daecore.config import parse_authority_document
+
     authority = sandbox.write_product_authority(
         box,
         keep_daemon_running=True,
@@ -225,6 +227,8 @@ def test_update_authority_keeps_only_its_sandbox_daemon_resident(box) -> None:
 
     parsed = tomllib.loads(authority.read_text(encoding='utf-8'))
     assert parsed['daemon']['keep_running'] is True
+    # An ignored key would surface as Doctor attention the verifier refuses.
+    assert parse_authority_document(authority.read_bytes(), source=authority).unknown_keys == ()
 
 
 def test_partial_sandbox_creation_is_reclaimed(tmp_path, monkeypatch) -> None:

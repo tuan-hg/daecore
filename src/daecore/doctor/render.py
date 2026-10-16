@@ -143,6 +143,7 @@ _REASON_MESSAGES = {
     ),
     "classifier_model_unavailable": "The optional memory classifier is not installed.",
     "configuration_authority_invalid": "The Daecore configuration is invalid.",
+    "configuration_keys_ignored": "The settings file has keys this release ignores.",
     "configuration_authority_missing": "The Daecore configuration file is missing.",
     "configuration_authority_unreadable": "The Daecore configuration could not be read.",
     "continuity_evidence_invalid": "The tool-transport continuity record is invalid.",

@@ -49,7 +49,6 @@ from daecore.config.schema import (
     McpConfig,
     MemoryConfig,
     PostureConfig,
-    RetiredConfigKeyError,
     validate_current_config_data,
 )
 from daecore.config.source_parsing import parse_sources
@@ -91,13 +90,6 @@ def _parse_maintenance(d: dict) -> MaintenanceConfig:
     default = MaintenanceConfig()
     if not d:
         return default
-    if "decay_enabled" in d:
-        raise RetiredConfigKeyError(
-            "delete maintenance.decay_enabled; owned-memory lifecycle is "
-            "derived from delivery, reaffirmation, and correction events "
-            "against a dormancy deadline, so there is no decay sweep to arm "
-            "or disarm"
-        )
     artifact_prune_enabled = d.get(
         "artifact_prune_enabled",
         default.artifact_prune_enabled,
@@ -481,13 +473,6 @@ def _build_config(
     )
 
     lr_section = data.get("live_reindex") or {}
-    if "enabled" in lr_section:
-        location = config_path or (repo_root / "daecore.toml")
-        raise RetiredConfigKeyError(
-            f"delete live_reindex.enabled from {location}; automatic source "
-            "sync is installation-wide and is controlled with "
-            "`daecore sync --auto` or `daecore sync --off`"
-        )
     quiet_window_ms = int(lr_section.get("quiet_window_ms", 10000))
     max_wait_ms = int(lr_section.get("max_wait_ms", 60000))
     if quiet_window_ms < 0:
@@ -512,12 +497,6 @@ def _build_config(
     memory_root = home() / 'memory'
 
     daemon_section = data.get("daemon") or {}
-    if "idle_timeout_sec" in daemon_section:
-        raise ConfigError(
-            "daemon.idle_timeout_sec is retired: the daemon is demand-lived and "
-            "stops a fixed 30s after its final attachment; set "
-            "`[daemon] keep_running = true` for a resident daemon"
-        )
     raw_keep_running = daemon_section.get("keep_running")
     if raw_keep_running is not None and not isinstance(raw_keep_running, bool):
         raise ConfigError(
@@ -526,19 +505,6 @@ def _build_config(
     daemon_cfg = DaemonConfig(
         keep_running=bool(raw_keep_running) if raw_keep_running is not None else False,
     )
-
-    update_section = data.get("update") or {}
-    if "auto" in update_section:
-        raise ConfigError(
-            "update.auto is retired because Daecore never installs code "
-            "unattended; remove it and run `daecore update` explicitly"
-        )
-    if "auto_reconcile" in update_section:
-        raise ConfigError(
-            "update.auto_reconcile is retired because package-data migrations "
-            "are always explicit (`daecore refresh --all`, `daecore memory "
-            "reclassify`); the daemon only reports owed migrations"
-        )
 
     mcp_section = data.get("mcp") or {}
     _default_mcp = McpConfig()
@@ -569,17 +535,6 @@ def _build_config(
         tool_timeout_sec=tool_timeout_sec,
     )
 
-    if "security" in data:
-        raise ConfigError(
-            "[security] is retired: generated memory and retrieval indexes are "
-            "always encrypted; remove the table"
-        )
-
-    if "scope" in data:
-        raise ConfigError(
-            "[scope] is retired: workspace selection filters corpus only, and "
-            "store-owned memory is installation-global. Remove the [scope] table."
-        )
     memory_cfg = _parse_memory(data.get("memory") or {})
     maintenance_cfg = _parse_maintenance(data.get("maintenance") or {})
     discovery_cfg = _parse_discovery(data.get("discovery") or {})

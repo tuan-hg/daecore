@@ -32,9 +32,8 @@ def test_serialize_rebuild_round_trips_every_source_field(tmp_path):
             recursive=True,
             parser_options={"k": "v", "n": 2},
             exclude_globs=("a/b.md", "c/[x].md"),
-            purpose="answers the X intent",
-            examples=("how do I X?", "where is Y?"),
-            embedding_eligible=False,
+            sealed=True,
+            sealed_globs=("docs/x/old/*.md",),
         ),
         SourceConfig(name="globonly", path_glob="docs/**/*.md", recursive=False),
     )
@@ -45,6 +44,19 @@ def test_serialize_rebuild_round_trips_every_source_field(tmp_path):
         repo_root=tmp_path,
         trusted_provenance=True,
     )
+
+    assert rebuilt.sources == sources
+
+
+def test_a_manifest_from_an_earlier_release_still_loads(tmp_path):
+    # Published generations keep the source fields their release wrote,
+    # including ones a later release dropped; serving must not lose them.
+    sources = (SourceConfig(name="notes", path="docs", glob="*.md"),)
+    data = workspace_resolution.sources_to_manifest_data(sources)
+    for source in data["sources"]:
+        source.update(purpose="answers X", examples=["how?"], embedding_eligible=True)
+
+    rebuilt = config_from_source_payload(data, repo_root=tmp_path, trusted_provenance=True)
 
     assert rebuilt.sources == sources
 

@@ -38,6 +38,7 @@ _REASON_ACTIONS = {
         "Run `daecore sources` to see which items were skipped; they mirror once smaller."
     ),
     "configuration_authority_invalid": "Run `daecore setup`.",
+    "configuration_keys_ignored": "Correct or remove the listed keys in `daecore.toml`.",
     "configuration_authority_missing": "Run `daecore setup`.",
     "configuration_authority_unreadable": "Run `daecore setup --check`.",
     "continuity_evidence_invalid": "Reconnect the MCP client.",

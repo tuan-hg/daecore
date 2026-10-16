@@ -60,19 +60,15 @@ class EmbedderPrecedenceTests:
 
     @_PROFILE
     @given(toml_model=_MODEL_NAME)
-    def test_toml_model_selection_is_refused(self, toml_model: str) -> None:
+    def test_toml_model_selection_has_no_effect(self, toml_model: str) -> None:
         os.environ.pop('DAECORE_EMBED_MODEL', None)
         path = _write(
             self._root,
             f'schema_version=1\n[embedder]\nmodel="{toml_model}"\n'
             '[[sources]]\nname="a"\npath="x"\n',
         )
-        if toml_model == DEFAULT_EMBED_MODEL:
-            loaded = load_config(config_path=path, repo_root=self._root)
-            assert loaded.embedder_model == DEFAULT_EMBED_MODEL
-        else:
-            with pytest.raises(ValueError, match='release-fixed'):
-                load_config(config_path=path, repo_root=self._root)
+        loaded = load_config(config_path=path, repo_root=self._root)
+        assert loaded.embedder_model == DEFAULT_EMBED_MODEL
 
     def test_default_used_when_neither_set(self) -> None:
         os.environ.pop('DAECORE_EMBED_MODEL', None)

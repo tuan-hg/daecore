@@ -130,12 +130,6 @@ def _render_workspace_stanza(
             lines.append(f'parser_options = {_toml_value(source.parser_options)}')
         if source.exclude_globs:
             lines.append(f'exclude_globs = {_toml_value(list(source.exclude_globs))}')
-        if source.purpose:
-            lines.append(f'purpose = {_toml_value(source.purpose)}')
-        if source.examples:
-            lines.append(f'examples = {_toml_value(list(source.examples))}')
-        if not source.embedding_eligible:
-            lines.append('embedding_eligible = false')
         if source.sealed:
             lines.append('sealed = true')
         if source.sealed_globs:

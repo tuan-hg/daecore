@@ -101,11 +101,7 @@ def test_retired_frontmatter_label_is_not_reinterpreted(tmp_path) -> None:
 
 
 def test_unclassified_content_gets_observation_residual(tmp_path) -> None:
-    source = SourceConfig(
-        name="notes",
-        path_glob="notes/**/*.md",
-        embedding_eligible=False,
-    )
+    source = SourceConfig(name="notes", path_glob="notes/**/*.md")
     chunk = _chunk("notes", "notes/freeform.md", "Lunch notes by the river.")
 
     facets.classify_and_stamp_facets(_config(tmp_path, source=source), [chunk])

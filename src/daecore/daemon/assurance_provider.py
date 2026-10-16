@@ -745,7 +745,7 @@ class RuntimeConfigurationProvider:
                 {"configuration_files": 1, "runtime_pointer": 0},
             )
         try:
-            self._document_loader(config_path)
+            ignored_keys = self._document_loader(config_path).unknown_keys
         except Exception:  # noqa: BLE001 - invalid authority is the evidence
             return self._result(
                 ObservationVerdict.FAIL,
@@ -796,13 +796,20 @@ class RuntimeConfigurationProvider:
                         "checked_artifacts": checked,
                     },
                 )
+        counts = {"configuration_files": 1, "runtime_pointer": int(pointer_present)}
+        if ignored_keys:
+            # Names only, never values: a key path is structure, not content.
+            shown = ignored_keys if len(ignored_keys) <= 20 else (
+                *ignored_keys[:19], f"and {len(ignored_keys) - 19} more"
+            )
+            return self._result(
+                ObservationVerdict.WARN,
+                "configuration_keys_ignored",
+                {**counts, "ignored_keys": len(ignored_keys)},
+                details=tuple(shown),
+            )
         return self._result(
-            ObservationVerdict.PASS,
-            "runtime_configuration_verified",
-            {
-                "configuration_files": 1,
-                "runtime_pointer": int(pointer_present),
-            },
+            ObservationVerdict.PASS, "runtime_configuration_verified", counts,
         )
 
     def _result(
@@ -810,6 +817,8 @@ class RuntimeConfigurationProvider:
         verdict: ObservationVerdict,
         reason: str,
         counts: dict[str, int],
+        *,
+        details: tuple[str, ...] = (),
     ) -> ProviderResult:
         return ProviderResult(
             verdict,
@@ -817,6 +826,7 @@ class RuntimeConfigurationProvider:
             reason_code=reason,
             counts=counts,
             observed_at=self._clock(),
+            details=details,
         )
 
 

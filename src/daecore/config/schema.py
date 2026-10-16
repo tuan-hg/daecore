@@ -29,57 +29,9 @@ class ConfigError(ValueError):
     """Raised when configuration input is invalid."""
 
 
-class RetiredConfigKeyError(ConfigError):
-    """An explicit configuration still contains a removed setting."""
-
-
-RETIRED_GLOBAL_CONFIG_MESSAGES = {
-    "fusion": (
-        "[fusion] is retired: the release owns ranking; remove the table"
-    ),
-    "recall": (
-        "[recall] is retired: each request supplies its workspace scope; "
-        "remove the table"
-    ),
-    "embedder": (
-        "[embedder] is retired: Daecore ships one release-fixed embedder; "
-        "remove the table"
-    ),
-    "reranker": (
-        "[reranker] is retired: Daecore ships one release-fixed reranker; "
-        "remove the table"
-    ),
-    "induce": (
-        "[induce] is retired: structural parsing and parser provenance are "
-        "deterministic, and the former rule-mining metadata had no retrieval "
-        "consumer; remove the table"
-    ),
-}
-RETIRED_GLOBAL_CONFIG_TABLES = frozenset(RETIRED_GLOBAL_CONFIG_MESSAGES)
-RETIRED_CONFIG_KEYS = frozenset({"graph", "overrides", "roots"})
-
-
 def validate_current_config_data(data: dict[str, Any]) -> None:
     """Validate structural fields owned by the current configuration schema."""
 
-    retired = sorted(RETIRED_CONFIG_KEYS.intersection(data))
-    if retired:
-        raise ConfigError(
-            "daecore.toml: retired configuration table(s): "
-            + ", ".join(retired)
-            + " — these features were removed; delete the table(s) to proceed"
-        )
-    retired_global = sorted(RETIRED_GLOBAL_CONFIG_TABLES.intersection(data))
-    if retired_global:
-        raise ConfigError(
-            "daecore.toml: retired configuration table(s): "
-            + ", ".join(retired_global)
-            + " — "
-            + "; ".join(
-                RETIRED_GLOBAL_CONFIG_MESSAGES[name] for name in retired_global
-            )
-            + "; delete the table(s) to proceed"
-        )
     sources = data.get("sources", [])
     if not isinstance(sources, list):
         raise ConfigError("daecore.toml: [[sources]] must be an array of tables")
@@ -111,25 +63,6 @@ class SourceConfig:
     # (drafts, ephemera). Exclusion happens AFTER `_ensure_within_repo`,
     # so it's a coverage filter not a security boundary.
     exclude_globs: tuple[str, ...] = ()
-    # Agent-facing description of what intent this source answers.
-    # Surfaces in the per-tool docstring, MCP `instructions`, and the
-    # zero-result routing nudge so an agent picks the right recall tool
-    # for the question it actually has. Excluded from the workspace-local
-    # chunk signature, but included in the authority publication identity so
-    # edits become visible only with the matching generation.
-    purpose: str = ""
-    examples: tuple[str, ...] = ()
-    # Whether this source's chunks are eligible for CLASSIFIER
-    # stamping of the content_types facet set. Default ON: the promoted
-    # classifier is the portable, content-based facet authority. The
-    # Deterministic frontmatter ``type`` still wins
-    # when present and are UNGATED; this flag only governs the learned
-    # generalization. Set False to opt a source OUT (e.g. synthetic/generated
-    # data whose inferred facets would be noise). With no model bundle the
-    # pass falls back to deterministic/NULL, so default-ON costs a model-less
-    # workspace only a cheap availability check. Part of index_signature
-    # (a change re-stamps facets).
-    embedding_eligible: bool = True
     sealed: bool = False
     sealed_globs: tuple[str, ...] = ()
     # Resolved admission provenance. These fields are internal build facts,
@@ -261,8 +194,8 @@ class DiscoveryConfig:
 
     A workspace authority stanza with ``[[sources]]`` keeps those sources
     sovereign:
-    they bypass the admission cascade entirely (operator intent: purpose
-    lines, facet seeds, parser routing, authority). `cascade` controls
+    they bypass the admission cascade entirely (operator intent: facet
+    seeds, parser routing, authority). `cascade` controls
     whether a SECOND discovery lane ALSO sweeps the remainder of the repo
     (every path not already resolved by a declared source, minus the composed
     authority ignore policy) through the same admission cascade a source-less
@@ -517,7 +450,6 @@ class Config:
                     'parser': s.parser,
                     'parser_options': s.parser_options,
                     'exclude_globs': list(s.exclude_globs),
-                    'embedding_eligible': s.embedding_eligible,
                     'sealed': s.sealed,
                     'sealed_globs': list(s.sealed_globs),
                     'origin': s.origin,
@@ -542,7 +474,6 @@ class SetupConfig:
     """Parsed authority ``[setup.*]`` block, with defaults applied."""
 
     daemon_port: int = 7424
-    daemon_bind_host: str = '127.0.0.1'
     # `[setup.codex] approval_mode` — rendered into every Daecore tool block in
     # the Codex config.toml template. This is the ONLY way to change it: the
     # rendered block is Daecore-owned, and `daecore setup` / `daecore update`
@@ -563,6 +494,5 @@ def build_setup_config(setup_section: dict, *, approval_source: Path) -> SetupCo
         )
     return SetupConfig(
         daemon_port=int(daemon_section.get('port', 7424)),
-        daemon_bind_host=str(daemon_section.get('bind_host', '127.0.0.1')),
         codex_approval_mode=codex_approval_mode,
     )

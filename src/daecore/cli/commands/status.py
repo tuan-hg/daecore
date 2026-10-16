@@ -268,7 +268,7 @@ def _render_resource_details(snapshot, stream):
     term.step('info', 'Recorded MCP calls only', detail='times exclude network delivery', stream=stream)
 
 
-def _inventory_notes(section, counted: str, totals: str, *, verbose: bool, stream) -> None:
+def _inventory_notes(section, counted: str, totals: str, *, settings, verbose: bool, stream) -> None:
     """Beneath its block: when a count was taken (-v), and why its totals are retained or missing."""
     if section is None:
         return
@@ -278,8 +278,11 @@ def _inventory_notes(section, counted: str, totals: str, *, verbose: bool, strea
         age = max(0, int((utc_now() - parse_time(section['observed_at'])).total_seconds()))
         term.step('info', f'{counted} counted {term.format_ago(age)}', stream=stream)
     if section['error']:
+        # The settings row already gives an invalid file's reason, with or without its path.
+        reason = settings.get('error')
+        shared = reason and section['error'] in {reason, reason.removeprefix(f"{settings['path']}: ")}
         term.step('warn', f"{totals} totals {'retained from an earlier observation' if section['data'] else 'unavailable'}",
-                  detail=section['error'], stream=stream)
+                  detail='the settings file is invalid' if shared else section['error'], stream=stream)
 
 
 def _render_recent_work(snapshot, stream, dot):
@@ -371,7 +374,8 @@ def render_status(snapshot, *, verbose=False, stream=None):
     elif not memory.get('error'):
         # With an error, the notes below name the same gap and its reason.
         term.step('warn', 'Memory totals unavailable', stream=stream)
-    _inventory_notes(snapshot.inventory.get('memory'), 'Memory', 'Memory', verbose=verbose, stream=stream)
+    _inventory_notes(snapshot.inventory.get('memory'), 'Memory', 'Memory', settings=snapshot.settings,
+                     verbose=verbose, stream=stream)
     corpus = snapshot.inventory.get('corpus', {}).get('data')
     by_workspace = {row['workspace_id']: row for row in corpus['workspaces']} if corpus else {}
     rows = []
@@ -392,7 +396,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         rows.append((workspace['name'], detail))
     if rows:
         term.panel('Workspaces', rows, stream=stream)
-    _inventory_notes(snapshot.inventory.get('corpus'), 'Workspace files', 'Workspace file',
+    _inventory_notes(snapshot.inventory.get('corpus'), 'Workspace files', 'Workspace file', settings=snapshot.settings,
                      verbose=verbose, stream=stream)
     if verbose:
         _render_resource_details(snapshot, stream)
@@ -433,6 +437,14 @@ def render_status(snapshot, *, verbose=False, stream=None):
             term.step('warn', 'Operation state unavailable', stream=stream)
     if verbose:
         _render_recent_work(snapshot, stream, dot)
+    settings = snapshot.settings
+    if settings.get('error'):
+        # The reason opens with the file; the path gets its own line, as below.
+        term.step('warn', 'Settings file invalid', detail=settings['error'].removeprefix(f"{settings['path']}: "),
+                  path=settings['path'], fix='correct the file and save it', stream=stream)
+    if settings.get('unknown_keys'):
+        term.step('warn', 'Unknown settings ignored', detail=', '.join(settings['unknown_keys']),
+                  path=settings['path'], fix='correct or remove them', stream=stream)
     from daecore.cli.source_output import render_watcher
 
     render_watcher(snapshot.live_updates, pending_unknown=False, stream=stream)
@@ -451,8 +463,9 @@ def render_status(snapshot, *, verbose=False, stream=None):
         term.step('warn', 'Daecore is not set up for this account yet', stream=stream)
         term.fix_hint('daecore setup', stream=stream)
     else:
-        # Folder custody shows as its own row with its own fix.
-        others = [item for item in snapshot.degradation if item not in {'home_unsafe', 'control_unsafe'}]
+        # Folder custody and the settings file show as their own rows with their own fixes.
+        others = [item for item in snapshot.degradation
+                  if item not in {'home_unsafe', 'control_unsafe', 'settings_invalid'}]
         if others:
             term.step('warn', 'Needs attention', detail='; '.join(
                 _DEGRADATION.get(item, item.replace('_', ' ')) for item in others), stream=stream)

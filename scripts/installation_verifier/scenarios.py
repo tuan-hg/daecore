@@ -104,7 +104,7 @@ def poll_until(
 
 
 def published_index_chunks(outcome: runner.Outcome) -> int | None:
-    """Verify the served index count that `status --json` (schema 11) reports."""
+    """Verify the served index count that `status --json` (schema 12) reports."""
     if not outcome.ok:
         return None
     try:
@@ -123,7 +123,7 @@ def published_index_chunks(outcome: runner.Outcome) -> int | None:
     chunks = data.get('chunks')
     if (
         type(payload.get("schema_version")) is int
-        and payload["schema_version"] == 11
+        and payload["schema_version"] == 12
         and payload.get("ok") is True
         and type(chunks) is int
         and chunks > 0

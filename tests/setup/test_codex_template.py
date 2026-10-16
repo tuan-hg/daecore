@@ -269,7 +269,7 @@ def test_global_setup_leaves_govern_despite_workspace_file(monkeypatch, tmp_path
     system_home = tmp_path / 'system-home'
     system_home.mkdir()
     (system_home / 'daecore.toml').write_text(
-        'schema_version = 2\n[setup.daemon]\nport = 7001\nbind_host = "127.0.0.2"\n'
+        'schema_version = 2\n[setup.daemon]\nport = 7001\n'
         '\n[setup.codex]\napproval_mode = "auto"\n',
         encoding='utf-8',
     )
@@ -285,7 +285,6 @@ def test_global_setup_leaves_govern_despite_workspace_file(monkeypatch, tmp_path
     setup_config = load_setup_config()
 
     assert setup_config.daemon_port == 7001
-    assert setup_config.daemon_bind_host == '127.0.0.2'
     assert setup_config.codex_approval_mode == 'auto'
 
 

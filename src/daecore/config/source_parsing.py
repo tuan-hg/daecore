@@ -1,4 +1,9 @@
-"""Source-table parsing shared by authority documents and normalized inputs."""
+"""Source-table parsing shared by authority documents and normalized inputs.
+
+The parser reads only the fields it knows. Reporting an unknown key in an
+operator's file belongs to the authority parser, and a source manifest written
+by an earlier release still loads without the fields it has since dropped.
+"""
 from __future__ import annotations
 
 import json
@@ -7,11 +12,18 @@ import re
 from daecore.config.schema import ConfigError, SourceConfig
 
 _SOURCE_NAME_RE = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
-_SOURCE_ALLOWED_KEYS = frozenset({
-    'name', 'path', 'path_glob', 'glob', 'recursive', 'parser',
-    'parser_options', 'exclude_globs', 'purpose', 'examples',
-    'embedding_eligible', 'sealed', 'sealed_globs', 'origin',
-    'origin_subtype',
+# The keys an operator may write in a source table. Admission provenance
+# (``origin``, ``origin_subtype``) is resolved by the build, never authored.
+SOURCE_KEYS = frozenset({
+    'name', 'path', 'path_glob', 'glob', 'recursive', 'parser_options',
+    'exclude_globs', 'sealed', 'sealed_globs',
+})
+# The options the shipped parsers read (tests/config/test_unknown_keys.py keeps
+# the two in step).
+PARSER_OPTION_KEYS = frozenset({
+    'chunking', 'csv_rows_per_chunk', 'date_field', 'date_from_filename',
+    'doc_title_from_first_h1', 'labels', 'lead_field', 'title_field',
+    'title_from_filename',
 })
 
 
@@ -22,11 +34,6 @@ def _parse_source(
     allow_internal_provenance: bool = False,
 ) -> SourceConfig:
     where = f"sources[{idx}]"
-    unknown = sorted(set(d) - _SOURCE_ALLOWED_KEYS)
-    if unknown:
-        raise ConfigError(
-            f"{where}: unsupported key(s) {', '.join(unknown)}"
-        )
     if "name" not in d:
         raise ConfigError(f"{where}: missing required field 'name'")
     name = d["name"]
@@ -52,15 +59,6 @@ def _parse_source(
             raise ConfigError(f"{where}.{key} must be a string")
         if isinstance(d.get(key), str) and not d[key].strip():
             raise ConfigError(f"{where}.{key} must not be empty")
-    # `parser` is internal and fixed: every source is chunked by the universal
-    # `auto` parser, which detects each file's shape and dispatches to the
-    # matching extractor. Reject the retired TOML field so the file cannot
-    # claim to configure behavior that the runtime ignores.
-    if "parser" in d:
-        raise ConfigError(
-            f"{where}.parser is not configurable; remove the field"
-        )
-    parser = "auto"
     raw_parser_options = d.get('parser_options', {})
     if not isinstance(raw_parser_options, dict):
         raise ConfigError(f"{where}.parser_options must be a table")
@@ -86,20 +84,6 @@ def _parse_source(
             f"{where}.exclude_globs must be a list of non-empty strings "
             f"(got {raw_excludes!r})"
         )
-    raw_purpose = d.get("purpose", "")
-    if not isinstance(raw_purpose, str):
-        raise ConfigError(f"{where}.purpose must be a string (got {raw_purpose!r})")
-    if "purpose" in d and not raw_purpose.strip():
-        raise ConfigError(f"{where}.purpose must not be empty")
-    raw_examples = d.get("examples", [])
-    if not isinstance(raw_examples, list) or not all(
-        isinstance(example, str) and example.strip()
-        for example in raw_examples
-    ):
-        raise ConfigError(
-            f"{where}.examples must be a list of non-empty strings "
-            f"(got {raw_examples!r})"
-        )
     raw_sealed_globs = d.get("sealed_globs", [])
     if not isinstance(raw_sealed_globs, list) or not all(
         isinstance(pattern, str) and pattern.strip()
@@ -122,12 +106,8 @@ def _parse_source(
         path_glob=d.get("path_glob"),
         glob=d.get("glob"),
         recursive=_bool("recursive", False),
-        parser=parser,
         parser_options=dict(raw_parser_options),
         exclude_globs=tuple(raw_excludes),
-        purpose=raw_purpose,
-        examples=tuple(raw_examples),
-        embedding_eligible=_bool("embedding_eligible", True),
         sealed=_bool("sealed", False),
         sealed_globs=tuple(raw_sealed_globs),
         origin=str(d.get("origin") or "declared"),

@@ -74,7 +74,7 @@ from daecore.config.schema import (
     build_setup_config,
     effective_embedder_max_seq,
 )
-from daecore.config.source_parsing import parse_sources
+from daecore.config.source_parsing import PARSER_OPTION_KEYS, SOURCE_KEYS, parse_sources
 
 __all__ = [
     # models and constants
@@ -108,6 +108,8 @@ __all__ = [
     # the authority document
     "AUTHORITY_SCHEMA_VERSION",
     "GLOBAL_TABLE_NAMES",
+    "PARSER_OPTION_KEYS",
+    "SOURCE_KEYS",
     "AuthorityConfigError",
     "AuthorityMissingError",
     "WorkspaceStanza",

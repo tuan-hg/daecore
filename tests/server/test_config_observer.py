@@ -672,8 +672,9 @@ def test_loader_invalid_save_is_not_backed_up_or_applied():
     recorder = _Recorder()
     observer = _observer(recorder)
 
+    # A misspelt setting is invalid, never ignored.
     (home() / 'daecore.toml').write_bytes(
-        original + b'\n[fusion]\nmode = "not-a-mode"\n'
+        original + b'\n[daemon]\nkeep_runing = true\n'
     )
     _settle(observer)
 

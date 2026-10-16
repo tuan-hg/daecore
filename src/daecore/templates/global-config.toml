@@ -14,7 +14,9 @@
 # - Settings after a [table] belong to that table until the next table header.
 # - Use forward slashes in paths, e.g. "C:/notes", or TOML literal strings
 #   such as 'C:\notes' to avoid accidental backslash escapes.
-# - Unknown keys and invalid values are errors, not ignored settings.
+# - An invalid value is an error. A key this release does not use is ignored
+#   and listed by `daecore status` and `daecore doctor`, but a near-miss of a
+#   real key, such as `cascde` for `cascade`, is an error.
 #
 # While the daemon runs, a valid source-policy save queues indexing when
 # automatic sync is enabled. Existing search results stay available until

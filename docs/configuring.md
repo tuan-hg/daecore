@@ -67,9 +67,14 @@ its pattern list empty. Later authored rules may still deliberately re-allow a
 default with `!`. Runtime tuning defaults are omitted so upgrades can improve
 them without rewriting operator intent.
 
-The schema is closed and strictly typed. Unknown tables, misspelled keys,
-quoted numbers, wrong scalar types, unknown workspace IDs, missing stanzas,
-and duplicate source names fail validation instead of being ignored.
+Values are strictly typed. Quoted numbers, wrong scalar types, unknown
+workspace IDs, missing stanzas, and duplicate source names fail validation. A
+key this release does not use, such as one from an older release, is ignored;
+`daecore status` and `daecore doctor` list it by its full path so you can
+correct or remove it. A near-miss of a real key in the same table, such as
+`keep_runing` for `keep_running`, fails validation and names the key it
+resembles, because ignoring a misspelt setting could silently reverse your
+choice.
 
 Save as UTF-8 without BOM and keep `schema_version` as the integer `2`.
 Edit the stanza that `daecore add` created instead of copying the example
@@ -86,9 +91,9 @@ template improves; new settings remain optional.
 
 ## Workspace sources and discovery
 
-A workspace stanza accepts only `sources`, `ignore`, `discovery`, and `archive`.
-Installation-wide model, index, daemon, retrieval, and setup settings are not
-valid inside a workspace stanza.
+A workspace stanza holds only `sources`, `ignore`, `discovery`, and `archive`.
+An installation-wide setting placed inside a workspace stanza is ignored and
+listed like any other unknown key.
 
 When a stanza has no `[[sources]]`, convention discovery chooses knowledge
 documents through the admission cascade. When it has declared sources:
@@ -127,15 +132,12 @@ Supported source fields are:
 | `glob` | string | File pattern within a directory source. |
 | `recursive` | boolean | Walk nested directories; default `false`. |
 | `exclude_globs` | list of strings | Per-source exclusions. |
-| `parser_options` | table | Shape-specific parser options, such as `labels`. |
-| `purpose` | string | Human-readable source intent. |
-| `examples` | list of strings | Representative questions or uses. |
-| `embedding_eligible` | boolean | Whether the source participates in dense embedding. |
+| `parser_options` | table | Shape-specific parser options: `labels`, `chunking`, `lead_field`, `title_field`, `date_field`, `date_from_filename`, `doc_title_from_first_h1`, `title_from_filename` and `csv_rows_per_chunk`. |
 | `sealed` | boolean | Mark the whole source as sealed evidence. |
 | `sealed_globs` | list of strings | Mark matching paths within the source as sealed. |
 
-The parser is always selected automatically; a `parser` field is rejected.
-Source paths must remain inside the registered workspace root. There is no
+The parser is always selected automatically, so a source has no `parser`
+setting. Source paths must remain inside the registered workspace root. There is no
 containment override. Overlapping declared sources are discouraged because
 incremental updates use first-match ownership; `daecore doctor` reports
 overlaps.
@@ -229,7 +231,7 @@ The authority accepts these top-level tables:
 | `[mcp]` | `rate_limit_per_min`, `tool_timeout_sec` | daemon restart |
 | `[memory]` | `similar_memory_hints`, `similar_memory_threshold` | daemon restart |
 | `[maintenance]` | `artifact_prune_enabled` | daemon restart |
-| `[setup.daemon]` | `port`, `bind_host` | `daecore setup` |
+| `[setup.daemon]` | `port` | `daecore setup` |
 | `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
 
 `[posture] trusted_principals` lists the principals you have deliberately
@@ -251,17 +253,11 @@ a Codex sandbox mechanism, and removing it is undone by Codex. The daemon
 learns which hosts it manages at start and again when a host file changes,
 so a setup change is recognised on a later health read without a restart.
 
-`[embedder]`, `[reranker]`, `[induce]`,
-`live_reindex.enabled`, `update.auto`, `update.auto_reconcile`,
-`maintenance.decay_enabled`, and
-`maintenance.synthesis_enabled` are retired and rejected. Package-data
-migrations are always explicit: the daemon and the affected commands report
-an owed `daecore refresh --all` or `daecore memory reclassify`, and
-the operator runs it. The former
-`maintenance.interval_sec` setting is also rejected because no configurable
-periodic memory task remains. `daemon.idle_timeout_sec` is retired and
-rejected: the daemon is demand-lived and stops a fixed 30 seconds after its
-final attachment; `daemon.keep_running = true` is the one residency choice.
+Package-data migrations are always explicit: the daemon and the affected
+commands report an owed `daecore refresh --all` or `daecore memory
+reclassify`, and the operator runs it. The daemon is demand-lived and stops a
+fixed 30 seconds after its final attachment; `daemon.keep_running = true` is
+the one residency choice.
 The three model roles are fixed by each Daecore release; model/provider
 artifacts cannot be substituted through configuration or environment
 variables, even by repeating the release model ID. Installation selects the
@@ -278,9 +274,9 @@ moves that deadline.
 
 Generated/imported memory remains installation-global. Corpus scope follows
 each request's `workspaces` argument; it defaults to the current workspace.
-Ranking is fixed by the release. Configuration must use the current schema
-before update starts. One-time cleanup of retired settings is performed
-separately; the normal updater does not rewrite authored configuration.
+Ranking is fixed by the release. The updater never rewrites authored
+configuration: a setting an older release used is ignored and listed until
+you remove it.
 
 See [environment variables](env-vars.md) for the remaining process and
 operational controls. Retired model, index, and config-path overrides are not
