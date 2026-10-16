@@ -41,11 +41,11 @@ def _emit_status_pending(
         counter_labels = {
             'queue_depth': 'queued',
             'inflight': 'in flight',
-            'dirty_scopes': 'full rescans owed',
             'blocked_scopes': 'blocked',
         }
         detail = f' {term.glyph("·", stream)} '.join(
-            f'{value} {counter_labels[field]}'
+            f'{term.count(value, "full rescan")} owed' if field == 'dirty_scopes'
+            else f'{value:,} {counter_labels[field]}'
             for field, value in counters.items()
         )
         marker = 'warn' if counters.get('blocked_scopes', 0) else 'info'

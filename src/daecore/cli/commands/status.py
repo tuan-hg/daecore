@@ -368,7 +368,8 @@ def render_status(snapshot, *, verbose=False, stream=None):
                 *[(provider['name'], f"{provider['usable']:,} usable {dot} {provider['retained']:,} retained")
                   for provider in counts['providers'].values()],
             ], stream=stream)
-    else:
+    elif not memory.get('error'):
+        # With an error, the notes below name the same gap and its reason.
         term.step('warn', 'Memory totals unavailable', stream=stream)
     _inventory_notes(snapshot.inventory.get('memory'), 'Memory', 'Memory', verbose=verbose, stream=stream)
     corpus = snapshot.inventory.get('corpus', {}).get('data')

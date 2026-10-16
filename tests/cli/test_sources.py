@@ -440,3 +440,14 @@ def test_sources_keeps_its_decisions_when_the_searchable_count_fails(source_home
     assert row['searchable_files'] is None
     assert cmd_sources(Namespace(workspace='Alpha')) == 0
     assert 'Alpha' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(('owed', 'expected'), [(1, '1 full rescan owed'), (2, '2 full rescans owed')])
+def test_owed_rescans_read_in_the_right_number(owed, expected):
+    import io
+
+    from daecore.cli.source_output import render_watcher
+
+    stream = io.StringIO()
+    render_watcher({'corpus': {'state': 'active', 'dirty_scopes': owed}}, pending_unknown=False, stream=stream)
+    assert expected in stream.getvalue()

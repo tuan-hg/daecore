@@ -176,3 +176,15 @@ def test_tool_use_grammar(calls, tools, expected):
     text = ' '.join(stream.getvalue().split())
     assert f'last 24 hours {expected} ' in text
     assert f'{tools} of {len(MCP_ENTRYPOINT_OPERATION_TYPES)} tools' in text
+
+
+@pytest.mark.parametrize('error', ['interrupted', None])
+def test_missing_memory_totals_are_named_once(capsys, error):
+    """With a reason the note names the gap; without one the bare line does."""
+    snapshot = status_snapshot()
+    snapshot = replace(snapshot, inventory={**snapshot.inventory, 'memory': {
+        'state': 'unavailable', 'observed_at': None, 'data': None, 'error': error}})
+    render_status(snapshot)
+    named = [line for line in capsys.readouterr().out.splitlines() if 'Memory totals unavailable' in line]
+    assert len(named) == 1
+    assert (error in named[0]) if error else named[0].rstrip().endswith('Memory totals unavailable')
