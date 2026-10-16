@@ -356,18 +356,7 @@ def ingestion_entries_for_parse(config, source, path, outcome, chunks):
         source_path = logical_relative_path(path, config.repo_root)
     except ValueError:
         source_path = resolved_logical_path(path).as_posix()
-    input_hash = outcome.input_content_hash if outcome is not None else None
-    input_bytes = outcome.input_bytes if outcome is not None else None
-    if outcome is None:
-        from daecore.parsers import resolve_source_path
-
-        try:
-            parser_input = resolve_source_path(path).read_bytes()
-        except OSError:
-            pass
-        else:
-            input_hash = hashlib.sha256(parser_input).hexdigest()
-            input_bytes = len(parser_input)
+    input_hash = outcome.input_content_hash
     if source.origin == "declared":
         admission = IngestionReportEntry(
             workspace_id=workspace_id,
@@ -387,14 +376,9 @@ def ingestion_entries_for_parse(config, source, path, outcome, chunks):
         # overlap is visible without duplicating or inventing admission votes.
         admission = None
 
-    parser_reason = outcome.reason if outcome is not None else "parser was not run"
-    parser_disposition = outcome.disposition if outcome is not None else "unsupported"
-    if (
-        outcome is not None
-        and outcome.disposition == "parsed"
-        and outcome.chunks
-        and not chunks
-    ):
+    parser_reason = outcome.reason
+    parser_disposition = outcome.disposition
+    if outcome.disposition == "parsed" and outcome.chunks and not chunks:
         parser_reason = "all_chunks_removed_by_security_filter"
         parser_disposition = "empty"
     parser = IngestionReportEntry(
@@ -406,15 +390,15 @@ def ingestion_entries_for_parse(config, source, path, outcome, chunks):
         origin_subtype=source.origin_subtype,
         reason=parser_reason,
         parser_name=source.parser,
-        parser_shape=outcome.verdict.shape if outcome is not None else None,
-        parser_band=outcome.verdict.band if outcome is not None else None,
+        parser_shape=outcome.verdict.shape,
+        parser_band=outcome.verdict.band,
         parser_disposition=parser_disposition,
         input_content_sha256=input_hash,
-        input_bytes=input_bytes,
-        records_seen=outcome.records_seen if outcome is not None else 0,
-        records_emitted=outcome.records_emitted if outcome is not None else 0,
-        skipped_records=outcome.skipped_records if outcome is not None else 0,
-        malformed_records=outcome.malformed_records if outcome is not None else 0,
+        input_bytes=outcome.input_bytes,
+        records_seen=outcome.records_seen,
+        records_emitted=outcome.records_emitted,
+        skipped_records=outcome.skipped_records,
+        malformed_records=outcome.malformed_records,
         chunk_count=len(chunks),
     )
     return [entry for entry in (admission, parser) if entry is not None]

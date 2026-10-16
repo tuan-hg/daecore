@@ -5,16 +5,16 @@ These are the regex extractors the single `auto` dispatcher
 NOT selectable parsers — `auto` is the only parser key an authority source
 names; it detects the shape per file and calls the matching extractor here:
 
-  parse_dated_entries     `- TYPE (date): body` bullets, configurable label set.
-  parse_dated_incidents   `## YYYY-MM-DD - Title` + `- **Label:**` bullets.
-  parse_sections          Generic `## H2` chunker. Plain-markdown default / safe
-                          superset for low-confidence detections.
-  parse_titled_sections   H1/frontmatter doc-title + H2 section chunker. ADR-style
-                          with optional YAML frontmatter handling.
-  parse_jsonl_records     One chunk per JSONL record (`.jsonl`/`.ndjson`).
-  parse_csv_records       Strict header-aware CSV row groups (`.csv`).
-  parse_json_document     JSON-pointer document/record units (`.json`).
-  parse_plaintext_blocks  Fixed-size overlapping blocks (`.txt`).
+  parse_dated_entries          `- TYPE (date): body` bullets, configurable label set.
+  parse_dated_incidents        `## YYYY-MM-DD - Title` + `- **Label:**` bullets.
+  parse_sections               Generic `## H2` chunker. Plain-markdown default / safe
+                               superset for low-confidence detections.
+  parse_titled_sections        H1/frontmatter doc-title + H2 section chunker. ADR-style
+                               with optional YAML frontmatter handling.
+  parse_jsonl_records_outcome  One chunk per JSONL record (`.jsonl`/`.ndjson`).
+  parse_csv_records_outcome    Strict header-aware CSV row groups (`.csv`).
+  parse_json_document_outcome  JSON-pointer document/record units (`.json`).
+  parse_plaintext_blocks       Fixed-size overlapping blocks (`.txt`).
 """
 from __future__ import annotations
 
@@ -921,17 +921,6 @@ def parse_jsonl_records_outcome(
     return ExtractionOutcome([], 'unsupported', 'jsonl_no_object_records', **counts)
 
 
-def parse_jsonl_records(
-    filepath: Path,
-    source_name: str,
-    options: dict[str, Any],
-    repo_root: Path,
-) -> list[ChunkDict]:
-    """Compatibility surface returning only emitted JSONL chunks."""
-    return parse_jsonl_records_outcome(
-        filepath, source_name, options, repo_root,
-    ).chunks
-
 
 # ----------------------------------------------------------------------------
 # csv_records — strict header-aware groups of tabular rows.
@@ -1180,17 +1169,6 @@ def parse_csv_records_outcome(
     return ExtractionOutcome(chunks, 'parsed', 'chunks_emitted', **counts)
 
 
-def parse_csv_records(
-    filepath: Path,
-    source_name: str,
-    options: dict[str, Any],
-    repo_root: Path,
-) -> list[ChunkDict]:
-    """Compatibility surface returning only emitted CSV chunks."""
-    return parse_csv_records_outcome(
-        filepath, source_name, options, repo_root,
-    ).chunks
-
 
 # ----------------------------------------------------------------------------
 # json_document — ordinary JSON as deterministic JSON-pointer units.
@@ -1387,17 +1365,6 @@ def parse_json_document_outcome(
         records_emitted=records_emitted,
     )
 
-
-def parse_json_document(
-    filepath: Path,
-    source_name: str,
-    options: dict[str, Any],
-    repo_root: Path,
-) -> list[ChunkDict]:
-    """Compatibility surface returning only emitted ordinary-JSON chunks."""
-    return parse_json_document_outcome(
-        filepath, source_name, options, repo_root,
-    ).chunks
 
 
 # ----------------------------------------------------------------------------

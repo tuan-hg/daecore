@@ -19,7 +19,7 @@ def test_log_dispatch_matches_plaintext_parser(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    via_auto = auto.parse_auto(path, "results", {}, tmp_path)
+    via_auto = auto.parse_auto_outcome(path, "results", {}, tmp_path).chunks
     direct = builtin.parse_plaintext_blocks(path, "results", {}, tmp_path)
 
     assert _strip_parser_trace(via_auto) == direct

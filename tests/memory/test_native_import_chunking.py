@@ -9,7 +9,7 @@ import pytest
 from daecore.chunking.structural import MAX_SECTION_CHARS
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
 from daecore.parsers import builtin
-from daecore.parsers.auto import parse_auto
+from daecore.parsers.auto import parse_auto_outcome
 from tests._helpers.native_import import _import_native_file, _in_file_order
 
 
@@ -197,7 +197,7 @@ def test_default_options_keep_the_windowed_geometry(tmp_path) -> None:
     still opens with the bare title, keeps its head in the body, and pays no
     description lead."""
     path = _write_memory_file(tmp_path)
-    chunks = parse_auto(path, 'docs', {}, tmp_path)
+    chunks = parse_auto_outcome(path, 'docs', {}, tmp_path).chunks
     assert chunks
     lead = 'Recall-path trace — Where the recall path was traced and what it found'
     assert all(chunk['content'].startswith('Recall-path trace\n') for chunk in chunks)

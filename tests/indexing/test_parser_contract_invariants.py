@@ -16,8 +16,8 @@ across the whole built-in extractor family at once:
 
 Post-cutover: only 'auto' is registered in the parsers registry; the named
 extractors (parse_dated_entries, parse_dated_incidents, parse_sections,
-parse_titled_sections, parse_jsonl_records, parse_csv_records,
-parse_json_document, parse_plaintext_blocks) are
+parse_titled_sections, parse_jsonl_records_outcome, parse_csv_records_outcome,
+parse_json_document_outcome, parse_plaintext_blocks) are
 auto's internal dispatch targets. This suite calls them directly.
 """
 from __future__ import annotations
@@ -28,6 +28,12 @@ import pytest
 
 from daecore import parsers
 from daecore.parsers import builtin
+
+
+def _chunks_of(outcome_parser):
+    """Adapt an outcome extractor to the chunk-list calls this table makes."""
+    return lambda *args: outcome_parser(*args).chunks
+
 
 # shape_name -> (extractor_fn, filename, file body). Each body is the minimal
 # representative input that clears the extractor's own content floors.
@@ -64,18 +70,18 @@ _REPRESENTATIVE_INPUTS: dict[str, tuple] = {
         'Context body that should become its own chunk in the output.\n',
     ),
     'jsonl_records': (
-        builtin.parse_jsonl_records,
+        _chunks_of(builtin.parse_jsonl_records_outcome),
         'records.jsonl',
         '{"issue": "the service failed in production and caused substantial data loss", '
         '"date": "2026-01-01"}\n',
     ),
     'csv_records': (
-        builtin.parse_csv_records,
+        _chunks_of(builtin.parse_csv_records_outcome),
         'records.csv',
         'id,issue,date\n1,the service failed in production and data was lost,2026-01-01\n',
     ),
     'json_document': (
-        builtin.parse_json_document,
+        _chunks_of(builtin.parse_json_document_outcome),
         'records.json',
         '{"issue": "the service failed in production and caused substantial data loss", '
         '"date": "2026-01-01"}\n',

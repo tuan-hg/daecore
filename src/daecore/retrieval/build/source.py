@@ -151,21 +151,10 @@ def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
 
 
 def parse_source_path(source, path: Path, repo_root: Path):
-    """Parse one path and consume any evidence-bearing parser outcome."""
+    """Parse one path and consume its evidence-bearing parser outcome."""
     from daecore.parsers import get as get_parser
-    from daecore.parsers import get_outcome
 
-    outcome_parser = get_outcome(source.parser)
-    if outcome_parser is None:
-        parser = get_parser(source.parser)
-        return list(parser(
-            path,
-            source.name,
-            source.parser_options,
-            repo_root,
-        )), None
-
-    outcome = outcome_parser(
+    outcome = get_parser(source.parser)(
         path,
         source.name,
         source.parser_options,

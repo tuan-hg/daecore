@@ -332,13 +332,13 @@ class RecordTimeTests(unittest.TestCase):
             b'{"created_at": "2026-09-22T23:30:00", "issue": "a time with no offset"}',
         ]
         for suffix, data, parser in [
-            ('jsonl', b'\n'.join(records), builtin.parse_jsonl_records),
-            ('json', b'[' + b','.join(records) + b']', builtin.parse_json_document),
+            ('jsonl', b'\n'.join(records), builtin.parse_jsonl_records_outcome),
+            ('json', b'[' + b','.join(records) + b']', builtin.parse_json_document_outcome),
         ]:
             with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
                 f = Path(tmp) / ('records.' + suffix)
                 f.write_bytes(data)
-                chunks = parser(f, 'errors', {}, Path(tmp))
+                chunks = parser(f, 'errors', {}, Path(tmp)).chunks
                 self.assertEqual(
                     [c['date'] for c in chunks],
                     ['2026-09-23T06:30:00.123456Z', '2026-09-22', '2026-09-22'],
@@ -997,7 +997,7 @@ class OversizedEntrySplitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / 'records.jsonl'
             f.write_text(rec + '\n', encoding='utf-8')
-            chunks = builtin.parse_jsonl_records(f, 'errors', {}, Path(tmp))
+            chunks = builtin.parse_jsonl_records_outcome(f, 'errors', {}, Path(tmp)).chunks
         self.assertGreater(len(chunks), 1, 'oversized record should split into parts')
         for c in chunks:
             self.assertLessEqual(len(c['content']), builtin.MAX_SECTION_CHARS)

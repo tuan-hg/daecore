@@ -672,7 +672,7 @@ class DeltaDurabilityTests:
         # production projection must distinguish the two section occurrences.
         from daecore.parsers import get as get_parser
         self.a.write_text(f"## Dup\n\n{dup_body}\n\n## Dup\n\n{dup_body}\n")
-        parsed = list(get_parser("auto")(self.a, "docs", {}, self.repo))
+        parsed = list(get_parser("auto")(self.a, "docs", {}, self.repo).chunks)
         ids = [
             chunk_projection.chunk_id(c["content"], c.get("source_path", ""), c.get("section_path"))
             for c in parsed

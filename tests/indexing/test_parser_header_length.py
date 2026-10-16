@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from daecore.parsers import builtin
-from daecore.parsers.auto import parse_auto
+from daecore.parsers.auto import parse_auto_outcome
 
 
 def _write(tmp_path: Path, name: str, text: str) -> Path:
@@ -85,5 +85,5 @@ def test_plain_text_and_record_passages_carry_no_frame(tmp_path) -> None:
     records = _write(tmp_path, 'rows.jsonl', '{"title": "t", "body": "Some record words."}\n')
 
     for path in (text, records):
-        chunks = parse_auto(path, 'docs', {}, tmp_path)
+        chunks = parse_auto_outcome(path, 'docs', {}, tmp_path).chunks
         assert chunks and all(chunk.get('header_length', 0) == 0 for chunk in chunks)

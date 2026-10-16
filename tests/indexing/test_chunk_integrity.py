@@ -281,9 +281,9 @@ def test_structured_continuations_expose_record_pointer_and_segment_identity(tmp
         json.dumps({"id": "A-17", "detail": giant}) + "\n",
     )
 
-    csv_chunks = builtin.parse_csv_records(csv_path, "fixtures", {}, tmp_path)
-    json_chunks = builtin.parse_json_document(json_path, "fixtures", {}, tmp_path)
-    jsonl_chunks = builtin.parse_jsonl_records(jsonl_path, "fixtures", {}, tmp_path)
+    csv_chunks = builtin.parse_csv_records_outcome(csv_path, "fixtures", {}, tmp_path).chunks
+    json_chunks = builtin.parse_json_document_outcome(json_path, "fixtures", {}, tmp_path).chunks
+    jsonl_chunks = builtin.parse_jsonl_records_outcome(jsonl_path, "fixtures", {}, tmp_path).chunks
 
     for chunks in (csv_chunks, json_chunks, jsonl_chunks):
         _assert_bounded(chunks)
@@ -318,7 +318,7 @@ def test_jsonl_multiple_giant_fields_keep_distinct_field_identity(tmp_path):
         json.dumps({"id": "A-17", "alpha": alpha, "beta": beta}) + "\n",
     )
 
-    chunks = builtin.parse_jsonl_records(path, "fixtures", {}, tmp_path)
+    chunks = builtin.parse_jsonl_records_outcome(path, "fixtures", {}, tmp_path).chunks
 
     _assert_bounded(chunks)
     assert all("record: 1" in chunk["content"] for chunk in chunks)
@@ -340,7 +340,7 @@ def test_jsonl_giant_key_preserves_the_complete_record(tmp_path):
         json.dumps({key: "retained-value"}) + "\n",
     )
 
-    chunks = builtin.parse_jsonl_records(path, "fixtures", {}, tmp_path)
+    chunks = builtin.parse_jsonl_records_outcome(path, "fixtures", {}, tmp_path).chunks
 
     _assert_bounded(chunks)
     assert all("record: 1" in chunk["content"] for chunk in chunks)

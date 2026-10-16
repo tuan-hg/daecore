@@ -32,7 +32,7 @@ def _peak_bytes(call) -> tuple[object, int]:
     return result, peak
 
 
-def test_parse_auto_preserves_list_compatibility_and_deterministic_outcome(tmp_path):
+def test_parse_auto_outcome_is_deterministic_and_names_its_input(tmp_path):
     path = _write(
         tmp_path / "guide.md",
         "# Guide\n\n## Retries\n\n3\n\n"
@@ -43,7 +43,6 @@ def test_parse_auto_preserves_list_compatibility_and_deterministic_outcome(tmp_p
     second = _outcome(path)
 
     assert first == second
-    assert first.chunks == auto.parse_auto(path, "fixtures", {}, tmp_path)
     assert first.disposition == "parsed"
     assert first.reason == "chunks_emitted"
     assert first.input_content_hash == hashlib.sha256(path.read_bytes()).hexdigest()

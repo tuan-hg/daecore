@@ -2,8 +2,9 @@
 
 `auto` (parsers/auto.py) is the sole registered parser: it detects each
 file's shape and dispatches to a per-shape extractor in `builtin.py`. A parser
-is a callable taking (path, source_name, options, repo_root) and yielding chunk
-dicts with the contract `storage.index.chunk_projection.insert_chunk` expects: `source` (str),
+is a callable taking (path, source_name, options, repo_root) and returning a
+parse outcome whose chunks follow the contract
+`storage.index.chunk_projection.insert_chunk` expects: `source` (str),
 `source_path` (str, repo-relative posix), `content` (str), and optional `date`,
 `type`, `title`, `section_path`, `metadata`.
 
@@ -39,13 +40,11 @@ from daecore.filesystem_walk import (
 from daecore.input_budget import bounded_text_lines, charge
 
 ChunkDict = dict[str, Any]
-Parser = Callable[[Path, str, dict[str, Any], Path], list[ChunkDict]]
 ParseDisposition = Literal['parsed', 'empty', 'unreadable', 'malformed', 'unsupported']
-OutcomeParser = Callable[[Path, str, dict[str, Any], Path], Any]
+Parser = Callable[[Path, str, dict[str, Any], Path], Any]
 PARSER_CONTRACT_VERSION = 8
 
 _REGISTRY: dict[str, Parser] = {}
-_OUTCOME_REGISTRY: dict[str, OutcomeParser] = {}
 _SOURCE_PATH_OVERRIDES: ContextVar[Mapping[Path, Path] | None] = ContextVar(
     'daecore_source_text_overrides',
     default=None,
@@ -151,16 +150,6 @@ def register(name: str):
     return _decorator
 
 
-def register_outcome(name: str):
-    """Register the evidence-bearing companion for a list-compatible parser."""
-    def _decorator(fn: OutcomeParser) -> OutcomeParser:
-        if name in _OUTCOME_REGISTRY:
-            raise ValueError(f"parser outcome {name!r} already registered")
-        _OUTCOME_REGISTRY[name] = fn
-        return fn
-    return _decorator
-
-
 def get(name: str) -> Parser:
     """Look up a parser by name. Raises KeyError if missing."""
     if name not in _REGISTRY:
@@ -168,11 +157,6 @@ def get(name: str) -> Parser:
             f"parser {name!r} is not registered. Available: {sorted(_REGISTRY)}"
         )
     return _REGISTRY[name]
-
-
-def get_outcome(name: str) -> OutcomeParser | None:
-    """Return a parser's evidence-bearing companion when it provides one."""
-    return _OUTCOME_REGISTRY.get(name)
 
 
 def names() -> list[str]:

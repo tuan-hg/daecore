@@ -56,7 +56,7 @@ def test_date_heading_prose_survives_auto_dispatch(tmp_path, filename, prefix, b
     path.write_text(prefix + f'## 2026-09-20\n\n{body_prefix}{first}\n\n'
                     f'## 2026-09-27\n\n{body_prefix}{second}\n', encoding='utf-8')
 
-    outcome = parsers.get_outcome('auto')(path, 'notes', {}, tmp_path)
+    outcome = parsers.get('auto')(path, 'notes', {}, tmp_path)
 
     assert outcome.verdict.shape == shape
     assert outcome.disposition == 'parsed'
@@ -73,7 +73,7 @@ def test_date_heading_dash_entries_keep_existing_bullet_dispatch(tmp_path, inden
                     f'## 2026-09-20\n\n{indent}- The first deployment completed.\n\n'
                     f'## 2026-09-27\n\n{indent}- The next deployment awaits review.\n', encoding='utf-8')
 
-    outcome = parsers.get_outcome('auto')(path, 'notes', {}, tmp_path)
+    outcome = parsers.get('auto')(path, 'notes', {}, tmp_path)
 
     assert outcome.verdict.shape == 'dated_entries'
     assert [chunk['date'] for chunk in outcome.chunks] == ['2026-09-20', '2026-09-27']
@@ -182,7 +182,7 @@ class ShapeDetectorTests(unittest.TestCase):
 
 
 class ParseAutoDispatchTests(unittest.TestCase):
-    """parse_auto produces byte-identical chunks to the dispatched extractor.
+    """parse_auto_outcome produces byte-identical chunks to the dispatched extractor.
 
     Parity is asserted modulo `metadata['parser_trace']`, which is structural
     provenance added unconditionally by the sole `auto` parser. Structural
@@ -206,7 +206,7 @@ class ParseAutoDispatchTests(unittest.TestCase):
                 '- TRAP (2026-01-01): a long enough trap entry to clear the 20-char floor\n'
                 '- PATTERN (2026-01-02): a long enough pattern entry to also pass\n'
             )
-            via_auto = auto.parse_auto(f, 'lessons', {}, Path(tmp))
+            via_auto = auto.parse_auto_outcome(f, 'lessons', {}, Path(tmp)).chunks
             direct = builtin.parse_dated_entries(f, 'lessons', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
@@ -217,7 +217,7 @@ class ParseAutoDispatchTests(unittest.TestCase):
                 '- **Issue:** The thing broke in production\n'
                 '- **Fix:** Added the check\n'
             )
-            via_auto = auto.parse_auto(f, 'errors', {}, Path(tmp))
+            via_auto = auto.parse_auto_outcome(f, 'errors', {}, Path(tmp)).chunks
             direct = builtin.parse_dated_incidents(f, 'errors', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
@@ -250,7 +250,7 @@ class ParseAutoDispatchTests(unittest.TestCase):
                 '## Decision\n\n'
                 'Decision body that also survives the chunk floor.\n'
             )
-            via_auto = auto.parse_auto(f, 'decisions', {}, Path(tmp))
+            via_auto = auto.parse_auto_outcome(f, 'decisions', {}, Path(tmp)).chunks
             direct = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
@@ -260,7 +260,7 @@ class ParseAutoDispatchTests(unittest.TestCase):
                 '## Section\n\n'
                 'Body long enough to survive the 30-char chunk floor by far.\n'
             )
-            via_auto = auto.parse_auto(f, 'decisions', {}, Path(tmp))
+            via_auto = auto.parse_auto_outcome(f, 'decisions', {}, Path(tmp)).chunks
             direct = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
@@ -272,7 +272,7 @@ class ParseAutoDispatchTests(unittest.TestCase):
                 '## Step One\n\n'
                 'Detail long enough to survive the chunk floor.\n'
             )
-            via_auto = auto.parse_auto(f, 'docs', {}, Path(tmp))
+            via_auto = auto.parse_auto_outcome(f, 'docs', {}, Path(tmp)).chunks
             direct = builtin.parse_sections(f, 'docs', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
@@ -284,20 +284,20 @@ class ParseAutoDispatchTests(unittest.TestCase):
                 'A long-form note without any markdown structure that still '
                 'survives the 30-char chunk floor easily.\n'
             )
-            via_auto = auto.parse_auto(f, 'docs', {}, Path(tmp))
+            via_auto = auto.parse_auto_outcome(f, 'docs', {}, Path(tmp)).chunks
             direct = builtin.parse_sections(f, 'docs', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
     def test_empty_file_yields_no_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 'empty.md', '')
-            chunks = auto.parse_auto(f, 'docs', {}, Path(tmp))
+            chunks = auto.parse_auto_outcome(f, 'docs', {}, Path(tmp)).chunks
         self.assertEqual(chunks, [])
 
     def test_whitespace_only_yields_no_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 'ws.md', '   \n\n   \n')
-            chunks = auto.parse_auto(f, 'docs', {}, Path(tmp))
+            chunks = auto.parse_auto_outcome(f, 'docs', {}, Path(tmp)).chunks
         self.assertEqual(chunks, [])
 
 
@@ -307,11 +307,11 @@ class AutoRegistryTests(unittest.TestCase):
 
     def test_auto_is_callable_via_registry(self):
         fn = parsers.get('auto')
-        self.assertIs(fn, auto.parse_auto)
+        self.assertIs(fn, auto.parse_auto_outcome)
 
 
 class JsonlRecordsTests(unittest.TestCase):
-    """parse_jsonl_records: per-record chunking, typed metadata, nested objects."""
+    """parse_jsonl_records_outcome: per-record chunking, typed metadata, nested objects."""
 
     def _write(self, tmp, name, content):
         p = Path(tmp) / name
@@ -324,7 +324,7 @@ class JsonlRecordsTests(unittest.TestCase):
                 '{"ts": "2026-04-22T14:33:00Z", "service": "queue-monitor", "summary": "Alert spam from noisy threshold"}\n'
                 '{"ts": "2026-04-23T09:00:00Z", "service": "job-router", "summary": "Provider returned 503 retried twice"}\n'
             )
-            chunks = builtin.parse_jsonl_records(f, 'events', {}, Path(tmp))
+            chunks = builtin.parse_jsonl_records_outcome(f, 'events', {}, Path(tmp)).chunks
         self.assertEqual(len(chunks), 2)
         # A timestamp that names its offset keeps its UTC instant on the date field.
         self.assertEqual(chunks[0]['date'], '2026-04-22T14:33:00Z')
@@ -338,7 +338,7 @@ class JsonlRecordsTests(unittest.TestCase):
             f = self._write(tmp, 'inc.jsonl',
                 '{"event": "incident", "cause": {"category": "config-drift", "detail": "threshold diverged between stage and prod"}, "impact": {"users": 47, "duration_min": 8}}\n'
             )
-            chunks = builtin.parse_jsonl_records(f, 'inc', {}, Path(tmp))
+            chunks = builtin.parse_jsonl_records_outcome(f, 'inc', {}, Path(tmp)).chunks
         self.assertEqual(len(chunks), 1)
         c = chunks[0]['content']
         self.assertIn('cause.category: config-drift', c)
@@ -351,7 +351,7 @@ class JsonlRecordsTests(unittest.TestCase):
             f = self._write(tmp, 'tags.jsonl',
                 '{"summary": "Decision record with multiple alternatives rejected for cause", "alternatives_rejected": ["Wise-first", "Round-robin", "Manual routing"]}\n'
             )
-            chunks = builtin.parse_jsonl_records(f, 'adr', {}, Path(tmp))
+            chunks = builtin.parse_jsonl_records_outcome(f, 'adr', {}, Path(tmp)).chunks
         c = chunks[0]['content']
         self.assertIn('alternatives_rejected[0]: Wise-first', c)
         self.assertIn('alternatives_rejected[1]: Round-robin', c)
@@ -364,7 +364,7 @@ class JsonlRecordsTests(unittest.TestCase):
             f = self._write(tmp, 'find.jsonl',
                 '{"finding_id": "AUDIT-2026-Q2-017", "category": "tenant-isolation", "severity": "medium", "title": "Missing tenant_id predicate in query"}\n'
             )
-            chunks = builtin.parse_jsonl_records(f, 'audit', {}, Path(tmp))
+            chunks = builtin.parse_jsonl_records_outcome(f, 'audit', {}, Path(tmp)).chunks
         self.assertEqual(chunks[0]['type'], 'medium')
         self.assertEqual(chunks[0]['title'], 'Missing tenant_id predicate in query')
 
@@ -377,7 +377,7 @@ class JsonlRecordsTests(unittest.TestCase):
                 '"just-a-string"\n'
                 '{"valid": true, "summary": "Third valid record with enough text to clear floor"}\n'
             )
-            chunks = builtin.parse_jsonl_records(f, 's', {}, Path(tmp))
+            chunks = builtin.parse_jsonl_records_outcome(f, 's', {}, Path(tmp)).chunks
         self.assertEqual(len(chunks), 2)
         self.assertEqual(chunks[0]['title'], 'First valid record with enough text to clear floor')
         self.assertEqual(chunks[1]['title'], 'Third valid record with enough text to clear floor')
@@ -387,7 +387,7 @@ class JsonlRecordsTests(unittest.TestCase):
         # a valid row would erase both its content and its source-row identity.
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 's.jsonl', '{"x": 1}\n')
-            chunks = builtin.parse_jsonl_records(f, 's', {}, Path(tmp))
+            chunks = builtin.parse_jsonl_records_outcome(f, 's', {}, Path(tmp)).chunks
         self.assertEqual(len(chunks), 1)
         self.assertEqual(chunks[0]['content'], 'x: 1')
         self.assertEqual(chunks[0]['section_path'], 'record_1')
@@ -397,7 +397,7 @@ class JsonlRecordsTests(unittest.TestCase):
             f = self._write(tmp, 't.jsonl',
                 '{"created_at": "2026-05-13T12:30:45.123Z", "summary": "Record with a full ISO timestamp"}\n'
             )
-            chunks = builtin.parse_jsonl_records(f, 's', {}, Path(tmp))
+            chunks = builtin.parse_jsonl_records_outcome(f, 's', {}, Path(tmp)).chunks
         self.assertEqual(chunks[0]['date'], '2026-05-13T12:30:45.123000Z')
 
     def test_section_path_indexes_records(self):
@@ -407,13 +407,13 @@ class JsonlRecordsTests(unittest.TestCase):
                 '{"summary": "second record long enough for floor"}\n'
                 '{"summary": "third record long enough for floor"}\n'
             )
-            chunks = builtin.parse_jsonl_records(f, 's', {}, Path(tmp))
+            chunks = builtin.parse_jsonl_records_outcome(f, 's', {}, Path(tmp)).chunks
         paths = [c['section_path'] for c in chunks]
         self.assertEqual(paths, ['record_1', 'record_2', 'record_3'])
 
 
 class CsvRecordsTests(unittest.TestCase):
-    """parse_csv_records: strict tabular parsing with header context."""
+    """parse_csv_records_outcome: strict tabular parsing with header context."""
 
     def _write(self, tmp, name, content):
         p = Path(tmp) / name
@@ -429,7 +429,7 @@ class CsvRecordsTests(unittest.TestCase):
                 'A-17,"North yard, bay 2",open,"Seal inspection is overdue"\n'
                 'A-18,South yard,closed,"Replacement completed and verified"\n',
             )
-            chunks = builtin.parse_csv_records(f, 'assets', {}, Path(tmp))
+            chunks = builtin.parse_csv_records_outcome(f, 'assets', {}, Path(tmp)).chunks
         self.assertEqual(len(chunks), 1)
         self.assertIn('asset_id: A-17', chunks[0]['content'])
         self.assertIn('location: North yard, bay 2', chunks[0]['content'])
@@ -445,8 +445,8 @@ class CsvRecordsTests(unittest.TestCase):
                 '2,Second record contains enough descriptive material\n',
             )
             options = {'csv_rows_per_chunk': 1}
-            first = builtin.parse_csv_records(f, 'records', options, Path(tmp))
-            second = builtin.parse_csv_records(f, 'records', options, Path(tmp))
+            first = builtin.parse_csv_records_outcome(f, 'records', options, Path(tmp)).chunks
+            second = builtin.parse_csv_records_outcome(f, 'records', options, Path(tmp)).chunks
         self.assertEqual(first, second)
         self.assertEqual([chunk['section_path'] for chunk in first], ['rows_1_1', 'rows_2_2'])
 
@@ -457,12 +457,12 @@ class CsvRecordsTests(unittest.TestCase):
                 'broken.csv',
                 'id,name,status\n1,one,open\n2,two\n',
             )
-            chunks = builtin.parse_csv_records(f, 'records', {}, Path(tmp))
+            chunks = builtin.parse_csv_records_outcome(f, 'records', {}, Path(tmp)).chunks
         self.assertEqual(chunks, [])
 
 
 class JsonDocumentTests(unittest.TestCase):
-    """parse_json_document: deterministic JSON-pointer record units."""
+    """parse_json_document_outcome: deterministic JSON-pointer record units."""
 
     def _write(self, tmp, name, content):
         p = Path(tmp) / name
@@ -477,7 +477,7 @@ class JsonDocumentTests(unittest.TestCase):
                 '{"name":"Orion catalog","owner":{"team":"field systems"},'
                 '"status":"active","summary":"Tracks deployed sensor packages"}',
             )
-            chunks = builtin.parse_json_document(f, 'catalog', {}, Path(tmp))
+            chunks = builtin.parse_json_document_outcome(f, 'catalog', {}, Path(tmp)).chunks
         self.assertEqual(len(chunks), 1)
         self.assertEqual(chunks[0]['section_path'], 'json /')
         self.assertIn('/owner/team: field systems', chunks[0]['content'])
@@ -491,7 +491,7 @@ class JsonDocumentTests(unittest.TestCase):
                 '[{"id":1,"summary":"First customer issue with enough detail"},'
                 '{"id":2,"summary":"Second customer issue with enough detail"}]',
             )
-            chunks = builtin.parse_json_document(f, 'tickets', {}, Path(tmp))
+            chunks = builtin.parse_json_document_outcome(f, 'tickets', {}, Path(tmp)).chunks
         self.assertEqual(len(chunks), 2)
         self.assertEqual([chunk['section_path'] for chunk in chunks], ['json /0', 'json /1'])
         self.assertIn('/0/summary: First customer issue', chunks[0]['content'])
@@ -501,11 +501,11 @@ class JsonDocumentTests(unittest.TestCase):
             malformed = self._write(tmp, 'bad.json', '{not-json')
             scalar = self._write(tmp, 'scalar.json', '"not a document collection"')
             self.assertEqual(
-                builtin.parse_json_document(malformed, 'json', {}, Path(tmp)),
+                builtin.parse_json_document_outcome(malformed, 'json', {}, Path(tmp)).chunks,
                 [],
             )
             self.assertEqual(
-                builtin.parse_json_document(scalar, 'json', {}, Path(tmp)),
+                builtin.parse_json_document_outcome(scalar, 'json', {}, Path(tmp)).chunks,
                 [],
             )
 
@@ -606,7 +606,7 @@ class ShapeDetectorExtensionTests(unittest.TestCase):
 
 
 class JsonlPlaintextDispatchTests(unittest.TestCase):
-    """parse_auto routes .jsonl / .ndjson / .txt to the matching parser.
+    """parse_auto_outcome routes .jsonl / .ndjson / .txt to the matching parser.
 
     Same parity-modulo-`parser_trace` contract as ParseAutoDispatchTests.
     """
@@ -624,8 +624,8 @@ class JsonlPlaintextDispatchTests(unittest.TestCase):
                 '{"date": "2026-04-22", "summary": "first record long enough for floor"}\n'
                 '{"date": "2026-04-23", "summary": "second record long enough for floor"}\n'
             )
-            via_auto = auto.parse_auto(f, 'events', {}, Path(tmp))
-            direct = builtin.parse_jsonl_records(f, 'events', {}, Path(tmp))
+            via_auto = auto.parse_auto_outcome(f, 'events', {}, Path(tmp)).chunks
+            direct = builtin.parse_jsonl_records_outcome(f, 'events', {}, Path(tmp)).chunks
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
     def test_dispatch_to_plaintext_blocks(self):
@@ -633,7 +633,7 @@ class JsonlPlaintextDispatchTests(unittest.TestCase):
             f = self._write(tmp, 'note.txt',
                 'A plain-text note that survives the chunk floor easily.\n'
             )
-            via_auto = auto.parse_auto(f, 'notes', {}, Path(tmp))
+            via_auto = auto.parse_auto_outcome(f, 'notes', {}, Path(tmp)).chunks
             direct = builtin.parse_plaintext_blocks(f, 'notes', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
@@ -642,8 +642,8 @@ class JsonlPlaintextDispatchTests(unittest.TestCase):
             f = self._write(tmp, 'stream.ndjson',
                 '{"summary": "valid record with enough text to clear the chunk floor"}\n'
             )
-            via_auto = auto.parse_auto(f, 'stream', {}, Path(tmp))
-            direct = builtin.parse_jsonl_records(f, 'stream', {}, Path(tmp))
+            via_auto = auto.parse_auto_outcome(f, 'stream', {}, Path(tmp)).chunks
+            direct = builtin.parse_jsonl_records_outcome(f, 'stream', {}, Path(tmp)).chunks
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
     def test_dispatch_to_csv_records(self):
@@ -653,8 +653,8 @@ class JsonlPlaintextDispatchTests(unittest.TestCase):
                 'records.csv',
                 'id,summary\n1,First record has enough useful descriptive text\n',
             )
-            via_auto = auto.parse_auto(f, 'records', {}, Path(tmp))
-            direct = builtin.parse_csv_records(f, 'records', {}, Path(tmp))
+            via_auto = auto.parse_auto_outcome(f, 'records', {}, Path(tmp)).chunks
+            direct = builtin.parse_csv_records_outcome(f, 'records', {}, Path(tmp)).chunks
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
     def test_dispatch_to_json_document(self):
@@ -664,13 +664,13 @@ class JsonlPlaintextDispatchTests(unittest.TestCase):
                 'records.json',
                 '{"summary":"One ordinary JSON document with useful descriptive text"}',
             )
-            via_auto = auto.parse_auto(f, 'records', {}, Path(tmp))
-            direct = builtin.parse_json_document(f, 'records', {}, Path(tmp))
+            via_auto = auto.parse_auto_outcome(f, 'records', {}, Path(tmp)).chunks
+            direct = builtin.parse_json_document_outcome(f, 'records', {}, Path(tmp)).chunks
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
 
 class ShapeVerdictContractTests(unittest.TestCase):
-    """Shape-detection verdict: detect_shape returns a ShapeVerdict; parse_auto
+    """Shape-detection verdict: detect_shape returns a ShapeVerdict; parse_auto_outcome
     stamps it into parser_trace and fail-loud-dispatches an ABSTAIN file to the
     safe-superset.
     """
@@ -717,7 +717,7 @@ class ShapeVerdictContractTests(unittest.TestCase):
                             '# Title\n\n## Overview\nA reasonably long overview '
                             'paragraph describing the section so it clears the '
                             'chunk floor.\n')
-            chunks = auto.parse_auto(p, 'docs', {}, Path(tmp))
+            chunks = auto.parse_auto_outcome(p, 'docs', {}, Path(tmp)).chunks
         self.assertTrue(chunks)
         trace = chunks[0]['metadata']['parser_trace']
         self.assertEqual(trace['band'], 'CONFIDENT')
@@ -731,7 +731,7 @@ class ShapeVerdictContractTests(unittest.TestCase):
             p = self._write(tmp, 'plain.md',
                             'Just a paragraph of prose with no headers, no '
                             'bullets, and no frontmatter at all.\n')
-            chunks = auto.parse_auto(p, 'docs', {}, Path(tmp))
+            chunks = auto.parse_auto_outcome(p, 'docs', {}, Path(tmp)).chunks
             direct = builtin.parse_sections(p, 'docs', {}, Path(tmp))
         self.assertTrue(chunks)  # not dropped
         trace = chunks[0]['metadata']['parser_trace']

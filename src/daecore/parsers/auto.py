@@ -3,8 +3,9 @@
 The detector classifies each file's shape from its raw text and dispatches to
 the matching per-shape extractor in `builtin.py`
 (`parse_dated_entries` / `parse_dated_incidents` / `parse_sections` /
-`parse_titled_sections`, plus `parse_jsonl_records` / `parse_csv_records` /
-`parse_json_document` / `parse_plaintext_blocks` by extension).
+`parse_titled_sections`, plus `parse_jsonl_records_outcome` /
+`parse_csv_records_outcome` / `parse_json_document_outcome` /
+`parse_plaintext_blocks` by extension).
 
 The current scope is shape detection plus dispatch to the existing regex
 extractors. Future extractors can replace the regex implementation behind the
@@ -34,7 +35,6 @@ from daecore.parsers import (
     builtin,
     held_source_text,
     register,
-    register_outcome,
     resolve_source_path,
     source_text_overrides,
 )
@@ -62,7 +62,7 @@ Band = Literal['CONFIDENT', 'LOW', 'ABSTAIN']
 # `sections` is the safe-superset shape an ABSTAIN file dispatches to: its
 # extractor (`parse_sections` → `_build_section_chunks` →
 # `_split_long_body`) splits any over-cap body into `part N/M` chunks, so it
-# never emits an oversized blob. This is already `parse_auto`'s `else`-branch
+# never emits an oversized blob. This is already `parse_auto_outcome`'s `else`-branch
 # fallback for `unknown`, so routing ABSTAIN here is no behaviour change.
 SAFE_SUPERSET_SHAPE: Shape = 'sections'
 
@@ -279,7 +279,7 @@ def detect_shape(path: Path, content: str) -> ShapeVerdict:
     Deterministic, no MDAST / embedding. Non-markdown shapes dispatch by
     extension; markdown shapes are scored by `score_shapes` and the argmax wins,
     with the top-2 relative margin setting the confidence band. Below the
-    low-margin floor (or when no signal fires) the verdict ABSTAINs — `parse_auto`
+    low-margin floor (or when no signal fires) the verdict ABSTAINs — `parse_auto_outcome`
     then routes to the safe-superset `sections` extractor and flags loud, never a
     silent mis-chunk. `.shape` is the dispatch contract; the rest rides in
     `parser_trace` (parity-safe: never embedded / FTS / BM25-scored).
@@ -378,7 +378,7 @@ def _extract_for_verdict(
     )
 
 
-@register_outcome('auto')
+@register('auto')
 @bounded_parse
 def parse_auto_outcome(
     filepath: Path,
@@ -522,13 +522,3 @@ def _parse_inspected(
         input_text=input_text,
     )
 
-
-@register('auto')
-def parse_auto(
-    filepath: Path,
-    source_name: str,
-    options: dict[str, Any],
-    repo_root: Path,
-) -> list[ChunkDict]:
-    """Compatibility surface returning only chunks from ``parse_auto_outcome``."""
-    return parse_auto_outcome(filepath, source_name, options, repo_root).chunks
