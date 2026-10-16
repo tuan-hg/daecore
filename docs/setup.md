@@ -117,8 +117,8 @@ inspection reminder. None of this help performs a search or correction itself.
 The compact map names the callable families, each one's trigger, and its
 tools without duplicating each tool's exact contract. Read and change tools
 are separated so a family-level evidence trigger never authorizes a write.
-The stable, digest-bound agent-use policy for cross-capability behavior, the
-avoid-when guidance, and the full content-free projection are available at
+The full constitution, which owns cross-capability behavior, the avoid-when
+guidance, and the full content-free projection are available at
 `daecore://capabilities`. It labels a family `callable`, `suggest-only`,
 `report-only`, or `unavailable`, lists exact MCP operations and effects,
 records whether an operator-mediated path exists without publishing CLI

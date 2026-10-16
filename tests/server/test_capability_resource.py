@@ -13,8 +13,7 @@ from daecore.agent_use.capabilities import (
     AdoptionCatalogError,
     build_adoption_snapshot,
 )
-from daecore.agent_use.constitution import constitution_identity
-from daecore.agent_use.policy import policy_identity
+from daecore.agent_use.constitution import constitution_identity, render_constitution
 from daecore.server.tool_inventory import (
     PUBLIC_MCP_TOOL_NAMES,
     registered_mcp_tool_names,
@@ -56,22 +55,17 @@ def test_capability_resource_is_content_free_and_intent_resolved(
     assert payload["intent_status"] == "absent"
     assert payload["intent_revision"] == 0
     assert payload["constitution_identity"] == constitution_identity()
-    assert payload["policy_identity"] == policy_identity()
     assert payload["catalog_digest"] == build_adoption_snapshot().catalog_digest
     assert len(payload["capabilities"]) == 11
     encoded = server_application.resource_capabilities()
     assert len(encoded.encode("utf-8")) <= MAX_CAPABILITY_RESOURCE_BYTES
     assert list(_string_values({"probe": [str(tmp_path)]})) == [str(tmp_path)]
     assert all(str(tmp_path) not in value for value in _string_values(payload))
-    # Content-free means no content-bearing fields anywhere in the payload.
-    # The agent-use policy prose legitimately talks about excerpts, so that
-    # subtree is checked by key name; everything else is checked by value too,
-    # so a leaked excerpt or query string in any other field still fails.
-    without_policy = {k: v for k, v in payload.items() if k != "agent_use_policy"}
-    encoded_without_policy = json.dumps(without_policy)
+    # Content-free means no content-bearing fields anywhere in the payload,
+    # checked by key name and by value, constitution text included.
     keys = set(_dict_keys(payload))
     for forbidden in ("record_content", "query_text", "excerpt", "workspace_root"):
-        assert forbidden not in encoded_without_policy
+        assert forbidden not in json.dumps(payload)
         assert forbidden not in keys
 
 
@@ -117,23 +111,18 @@ def test_server_instructions_are_bounded_and_point_to_on_demand_detail() -> None
     assert len(instructions.encode("utf-8")) <= server.MCP_INSTRUCTIONS_MAX_BYTES
     assert "daecore://capabilities" in instructions
     assert build_adoption_snapshot().catalog_digest[:16] in instructions
-    assert "when the full map or the agent-use policy matters" in instructions.lower()
+    assert "for the full constitution and capability map" in instructions.lower()
 
 
-def test_capability_resource_carries_the_complete_agent_use_policy(
+def test_capability_resource_serves_the_complete_constitution(
     monkeypatch, tmp_path,
 ) -> None:
-    from daecore.agent_use.policy import AGENT_USE_POLICY
-
+    """A host without persistent instructions still reaches every rule."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     server, _ = configured_server(_BASIC_TOML)
     payload = json.loads(server_application.resource_capabilities())
-    policy = payload["agent_use_policy"]
-    assert policy["policy_id"] == AGENT_USE_POLICY.policy_id
-    assert [clause["clause_id"] for clause in policy["clauses"]] == [
-        clause.clause_id for clause in AGENT_USE_POLICY.clauses
-    ]
-    assert all(clause["body"] for clause in policy["clauses"])
+    assert payload["constitution"] == render_constitution()
+    assert payload["constitution"].rstrip().endswith(constitution_identity())
 
 
 def test_broken_capability_guidance_degrades_instructions_not_the_server(

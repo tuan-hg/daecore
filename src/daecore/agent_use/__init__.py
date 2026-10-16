@@ -1,1 +1,1 @@
-"""Agent-facing capability guidance, policy, and Continuity Constitution."""
+"""Agent-facing capability guidance and the Continuity Constitution."""

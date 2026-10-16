@@ -62,7 +62,7 @@ memory that proves wrong. It performs no retrieval at session start.
 On MCP-capable local surfaces, Daecore's server instructions repeat the
 constitution identity and its procedural sentences and add a compact
 capability map compiled from shipped feature declarations, within a bounded
-block. `daecore://capabilities` exposes the full agent-use policy, the
+block. `daecore://capabilities` exposes the full constitution, the
 content-free map, and current delivery and intent posture on demand. This does
 not upgrade the VS Code surface to Constitution-bound status; that host still
 receives only the MCP side of the integration.

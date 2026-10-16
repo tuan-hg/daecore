@@ -8,9 +8,9 @@ metadata:
 # Manage Daecore
 
 Check whether Daecore's MCP tools are already connected. If they are, use
-`health` to inspect readiness before changing configuration. Follow the
-agent-use policy in `daecore://capabilities`; this skill covers installation,
-connections and maintenance, not ordinary memory use.
+`health` to inspect readiness before changing configuration. This skill
+covers installation, connections and maintenance; the Daecore continuity
+instructions and tool descriptions cover ordinary memory use.
 
 If the CLI is absent, install it in an isolated environment with Python 3.12
 to 3.14: `pipx install daecore`. Then run `daecore setup`. Review the exact

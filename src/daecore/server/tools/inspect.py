@@ -52,7 +52,8 @@ def inspect(
     ))] = False,
     workspaces: Annotated[str | list[str], Field(description=(
         'With links only: whose documents count, `current` (default: the request\'s own workspace, which the '
-        'reply names in `workspace`), `all`, or a list of exact workspace names.'
+        'reply names in `workspace`), `all`, or a list of exact workspace names. Broaden only for a reason in '
+        'the task; an empty result alone is not one.'
     ))] = 'current',
     ctx: Context | None = None,
 ) -> InspectionPacket:

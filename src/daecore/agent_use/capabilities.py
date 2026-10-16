@@ -21,7 +21,7 @@ from typing import Any, Protocol
 # identity and procedure. Claude Code was measured cutting that block at about
 # 2,000 characters, so the summary carries only what changes behaviour: each
 # callable family's trigger and its tool names. Avoid-when guidance, the
-# non-callable families, and the full agent-use policy live on the resource.
+# non-callable families, and the full constitution live on the resource.
 # This budget plus the block's fixed prefix must fit the block's own bound
 # (`daecore.server.MCP_INSTRUCTIONS_MAX_BYTES`); a test pins the sum.
 MAX_COMPACT_SUMMARY_BYTES = 1_000
@@ -612,8 +612,8 @@ def render_compact_capability_summary(snapshot: AdoptionSnapshot) -> str:
             )
         lines.append(line)
     lines.append(
-        "Read `daecore://capabilities` when the full map or the agent-use "
-        "policy matters."
+        "Read `daecore://capabilities` for the full constitution and "
+        "capability map."
     )
     rendered = "\n".join(lines) + "\n"
     size = len(rendered.encode("utf-8"))

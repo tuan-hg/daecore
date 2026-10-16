@@ -29,8 +29,8 @@ the markers is preserved verbatim across updates.
 After MCP connects, Daecore's server instructions repeat the constitution
 identity and its procedural sentences and add a compact capability map
 compiled from shipped feature declarations, within a bounded block. Codex
-can read `daecore://capabilities` when it needs the full agent-use policy,
-the complete content-free map, or current delivery and intent posture; it
+can read `daecore://capabilities` when it needs the full constitution, the
+complete content-free map, or current delivery and intent posture; it
 should not fetch that resource for every task.
 
 MCP registrations prefer a stable interpreter outside the Daecore virtualenv

@@ -51,10 +51,9 @@ After MCP connects, Daecore's server instructions repeat the constitution
 identity and its procedural sentences and add a compact capability map
 compiled from shipped feature declarations. The block is kept under 1,900
 bytes because Claude Code shows the model only the first ~2,000 characters
-of a server's instructions. The full agent-use policy lives in the
-`daecore://capabilities` resource, which Claude can read when it needs the
-complete content-free map or current delivery and intent posture; it should
-not fetch that resource for every task.
+of a server's instructions. The `daecore://capabilities` resource holds the
+full constitution, the complete content-free map and current delivery and
+intent posture; Claude can read it when it needs them, not for every task.
 
 To hold one workspace out of Daecore without unwiring the host, use
 `daecore disable <workspace>`.

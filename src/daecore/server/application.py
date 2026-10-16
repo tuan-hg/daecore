@@ -41,11 +41,11 @@ def _configured_source_entries(
 
 # Hosts cut long MCP instruction text before the model sees it. Claude Code was
 # measured cutting this block at character 2,033 of a 6,441-character
-# rendering, which dropped every agent-use policy clause. The block therefore
-# carries only what changes behaviour, in priority order: the constitution
-# identity, the procedure with the evidence posture, and the callable
-# capability map. The full policy and the complete map are read on demand
-# through `daecore://capabilities`. The bound is enforced where the block is
+# rendering, which dropped everything after it. The block therefore carries
+# only what changes behaviour, in priority order: the constitution identity,
+# the procedure with the evidence posture, and the callable capability map.
+# The full constitution and the complete map are read on demand through
+# `daecore://capabilities`. The bound is enforced where the block is
 # built: a map that outgrows it is replaced by a pointer, never shipped for
 # the host to cut.
 MCP_INSTRUCTIONS_MAX_BYTES = 1_900
@@ -103,7 +103,7 @@ def _build_instructions() -> str:
 
 
 # Build instructions before MCPServer construction: `instructions` is a
-# read-only property post-init. The policy is package-owned and does not read
+# read-only property post-init. The guidance is package-owned and does not read
 # installation configuration, so importing the candidate server remains a
 # pure readiness probe; actual daemon boot resolves configuration fail-closed.
 _INSTRUCTIONS = _build_instructions()
@@ -179,8 +179,7 @@ def resource_capabilities() -> str:
         AdoptionCatalogError,
         build_adoption_snapshot,
     )
-    from daecore.agent_use.constitution import constitution_identity
-    from daecore.agent_use.policy import policy_identity, policy_payload
+    from daecore.agent_use.constitution import constitution_identity, render_constitution
     from daecore.security.lock_state import snapshot as lock_snapshot
     from daecore.server.tool_inventory import registered_mcp_tool_names
 
@@ -190,10 +189,9 @@ def resource_capabilities() -> str:
     )
     payload = snapshot.as_dict()
     payload["constitution_identity"] = constitution_identity()
-    payload["policy_identity"] = policy_identity()
-    # The rendered clauses left the size-bounded instruction block; this is
-    # where an agent reads the complete agent-use policy on demand.
-    payload["agent_use_policy"] = policy_payload()
+    # The instruction block carries only the constitution's procedure; a host
+    # without persistent instructions reads the complete text here.
+    payload["constitution"] = render_constitution()
     locked = lock_snapshot().locked
     payload["runtime_admission"] = {
         "store_locked": locked,

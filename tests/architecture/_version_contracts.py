@@ -313,13 +313,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='semantic-identity', compatibility='digest-identity', disposition='current',
-        test_owner='tests/agent_use/test_policy.py', rows={
-            'src/daecore/agent_use/policy.py:POLICY_SCHEMA_VERSION':
-                'agent-use.policy-shape',
-        },
-    ),
-    **_group(
         kind='semantic-identity', compatibility='golden-vector', disposition='current',
         test_owner='tests/indexing/build/test_contract.py', rows={
             'src/daecore/inference/model/registry.py:EMBEDDING_CONTRACT_VERSION':
