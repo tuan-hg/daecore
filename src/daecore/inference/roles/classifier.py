@@ -7,8 +7,10 @@ routing: stamps come from what the text SAYS, never from where it lives. Provena
 epistemic class) stays deterministic-bridge-only; the classifier writes WHAT,
 never WHERE-FROM.
 
-Serving supports three explicitly identified artifact architectures:
-  - ``nli-pair`` preserves the promoted pairwise NLI contract exactly:
+Serving supports three explicitly identified artifact architectures. The
+release classifier is ``gliclass-single-pass``; ``nli-pair`` and metadata-free
+bundles remain for evaluation parity:
+  - ``nli-pair`` preserves the earlier pairwise NLI contract exactly:
     premise = first PREMISE_CHARS characters, one per-facet hypothesis pass,
     and posterior = softmax(logits)[entailment];
   - ``direct-multilabel`` tokenizes each text once, runs one forward pass per

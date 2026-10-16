@@ -43,9 +43,9 @@ def test_effective_max_seq_reads_spec_for_known_model():
 
 
 def test_effective_max_seq_falls_back_for_unknown_model():
-    from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
+    from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
 
-    assert effective_embedder_max_seq('not-a-real-model') == DENSE_SEQUENCE_BUDGET
+    assert effective_embedder_max_seq('not-a-real-model') == RETRIEVAL_PASSAGE_TOTAL_TOKENS
 
 
 # --- clamp change flips the signature (model id + dim held constant) ---
@@ -60,9 +60,9 @@ def test_clamp_change_flips_signature(tmp_path, monkeypatch):
     from daecore.inference import sequence_budget
 
     cfg = _unregistered_embedder_config(tmp_path)
-    monkeypatch.setattr(sequence_budget, 'DENSE_SEQUENCE_BUDGET', 512)
+    monkeypatch.setattr(sequence_budget, 'RETRIEVAL_PASSAGE_TOTAL_TOKENS', 512)
     sig_512 = cfg.index_signature()
-    monkeypatch.setattr(sequence_budget, 'DENSE_SEQUENCE_BUDGET', 1024)
+    monkeypatch.setattr(sequence_budget, 'RETRIEVAL_PASSAGE_TOTAL_TOKENS', 1024)
     sig_1024 = cfg.index_signature()
     assert sig_512 != sig_1024, 'a dense clamp change must flip the index signature'
 
@@ -71,7 +71,7 @@ def test_same_clamp_is_stable(tmp_path, monkeypatch):
     from daecore.inference import sequence_budget
 
     cfg = _unregistered_embedder_config(tmp_path)
-    monkeypatch.setattr(sequence_budget, 'DENSE_SEQUENCE_BUDGET', 1024)
+    monkeypatch.setattr(sequence_budget, 'RETRIEVAL_PASSAGE_TOTAL_TOKENS', 1024)
     assert cfg.index_signature() == cfg.index_signature()
 
 
@@ -81,9 +81,9 @@ def test_fallback_budget_leaves_a_registered_embedder_alone(tmp_path, monkeypatc
     # A registered embedder's clamp comes from its spec, so changing only the
     # fallback budget must leave its signature unchanged.
     cfg = _load(tmp_path)
-    monkeypatch.setattr(sequence_budget, 'DENSE_SEQUENCE_BUDGET', 512)
+    monkeypatch.setattr(sequence_budget, 'RETRIEVAL_PASSAGE_TOTAL_TOKENS', 512)
     sig_512 = cfg.index_signature()
-    monkeypatch.setattr(sequence_budget, 'DENSE_SEQUENCE_BUDGET', 1024)
+    monkeypatch.setattr(sequence_budget, 'RETRIEVAL_PASSAGE_TOTAL_TOKENS', 1024)
     assert cfg.index_signature() == sig_512
 
 

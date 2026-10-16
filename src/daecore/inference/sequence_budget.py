@@ -23,10 +23,6 @@ RERANK_PAIR_ORDER = "query-passage"
 RERANK_SCORE_SEMANTICS = "single-logit-descending"
 RERANK_SCORE_TRANSFORM = "identity"
 
-# Backward-compatible name used by the dense model registry. It describes the
-# single-passage total, not a reranker pair total.
-DENSE_SEQUENCE_BUDGET = RETRIEVAL_PASSAGE_TOTAL_TOKENS
-
 # Normalized content-tokenizer fingerprint of the pinned Ettin ModernBERT
 # tokenizer. Padding, truncation, decoding,
 # and pair-template settings are excluded; the pair template is measured and
@@ -326,7 +322,6 @@ def tokenize_hf_rerank_pairs(
 
 
 __all__ = [
-    "DENSE_SEQUENCE_BUDGET",
     "MODERNBERT_CONTENT_TOKENIZER_SHA256",
     "MODERNBERT_PAIR_TEMPLATE_SHA256",
     "RERANK_PAIR_TEMPLATE_TOKENS",

@@ -111,10 +111,6 @@ def _record(conn: sqlite3.Connection, row: dict, duration: float) -> None:
                 if statement.strip():
                     conn.execute(statement)
             conn.execute('INSERT INTO tracking VALUES (?, NULL)', (now,))
-        elif version == 1:
-            # Recent calls gained their outcome so status can count a day's errors.
-            conn.execute('ALTER TABLE recent ADD COLUMN outcome TEXT')
-            conn.execute('PRAGMA user_version = 2')
         elif version != 2:
             raise ValueError('unsupported usage schema')
         for dimension, raw in (('tool', row['tool']), ('outcome', row['outcome']),
@@ -164,7 +160,7 @@ def read_usage(home: Path) -> dict:
             conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             conn.execute('BEGIN')
             version = conn.execute('PRAGMA user_version').fetchone()[0]
-            if version not in (1, 2):
+            if version != 2:
                 raise ValueError('unsupported usage schema')
             started, evicted = conn.execute('SELECT started, evicted_through FROM tracking').fetchone()
             totals = conn.execute('SELECT dimension, name, calls, duration_ms FROM totals ORDER BY dimension, name').fetchall()
@@ -175,9 +171,8 @@ def read_usage(home: Path) -> dict:
             last = conn.execute('SELECT at, tool FROM recent ORDER BY at DESC LIMIT 1').fetchone()
             recall = sorted(row[0] for row in conn.execute(
                 "SELECT duration_ms FROM recent WHERE tool = 'recall' AND at >= ? AND at <= ?", (now - _WINDOW, now)))
-            # A store still on the first schema has not recorded outcomes yet.
             errors = conn.execute("SELECT COUNT(*) FROM recent WHERE outcome = 'error' AND at >= ? AND at <= ?",
-                                  (now - _WINDOW, now)).fetchone()[0] if version == 2 else None
+                                  (now - _WINDOW, now)).fetchone()[0]
         groups = {dimension: [] for dimension in ('tool', 'outcome', 'agent')}
         for dimension, name, calls, elapsed in totals:
             if dimension not in groups or type(calls) is not int or calls < 1 or not math.isfinite(elapsed) or elapsed < 0:

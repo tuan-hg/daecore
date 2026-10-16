@@ -207,22 +207,22 @@ def effective_embedder_max_seq(embedder_model: str) -> int:
 
     Reads the per-embedder ``EmbedModelSpec.max_seq_len`` -- the effective
     clamp the encoder is actually staged at -- NOT the global
-    ``inference.sequence_budget.DENSE_SEQUENCE_BUDGET`` constant. The budget is
+    ``inference.sequence_budget.RETRIEVAL_PASSAGE_TOTAL_TOKENS`` constant. The budget is
     per-embedder: a ModernBERT-family default is clamped at 1024 (rotary
     positions generalize past the tuned length), while a BERT-family bundle
     stays at its native 512. Reading the spec keeps the fingerprint correct and
     forward-compatible regardless of which embedder is configured.
 
-    Falls back to ``DENSE_SEQUENCE_BUDGET`` when the model has no registered
+    Falls back to ``RETRIEVAL_PASSAGE_TOTAL_TOKENS`` when the model has no registered
     spec (a fastembed-native id, or a bare test string), so the value is always
     defined. Imported lazily so ``config`` carries no model-layer import at
     module load, and so a ``max_seq_len`` change in the registry flows straight
     into this fingerprint with no config-side edit.
     """
     from daecore.inference.model.registry import get_embed_spec
-    from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
+    from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
     spec = get_embed_spec(embedder_model)
-    return spec.max_seq_len if spec is not None else DENSE_SEQUENCE_BUDGET
+    return spec.max_seq_len if spec is not None else RETRIEVAL_PASSAGE_TOTAL_TOKENS
 
 
 def _reranker_passage_geometry_identity(reranker_model: str) -> str | None:
@@ -375,7 +375,7 @@ class Config:
         embedder model id AND dim are identical, so neither the `embedder_model`
         field here nor `_read_existing_embeddings` (which keys on model-id/dim)
         observes the change. Without this a clamp change (e.g.
-        `DENSE_SEQUENCE_BUDGET` 512->1024) would read the index as fresh and
+        `RETRIEVAL_PASSAGE_TOTAL_TOKENS` 512->1024) would read the index as fresh and
         permanently mix 512- and 1024-truncated vectors on the deep tail.
 
         Behavior note: `embedder_model` is the release-resolved value. A

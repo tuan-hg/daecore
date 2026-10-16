@@ -5,8 +5,8 @@ installation-wide tables at top level, plus exactly one
 ``[workspace."ws-<id>"]`` stanza per registered workspace carrying that
 workspace's declared ``[[sources]]``, ``ignore`` patterns, and ``discovery``
 choice. The registry (``config.toml``) stays machine-owned membership only.
-Repository-local ``daecore.toml`` / ``.daecoreignore`` files are unsupported
-leftovers and first workspace intake refuses them rather than importing them.
+Repository-local ``daecore.toml`` / ``.daecoreignore`` files are not
+consulted.
 
 This module owns the document model: byte-exact identity, strict typing,
 unknown-key reporting, and registry cross-validation. Effective per-workspace

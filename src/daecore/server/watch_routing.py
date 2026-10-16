@@ -165,7 +165,7 @@ def corpus_event_route(config: Config, abs_path: Path) -> str | None:
 
 
 def _corpus_event_is_ignored(config: Config, abs_path: Path) -> bool:
-    """Distinguish an ignored deleted path from the legacy delete fallback."""
+    """True when a deleted path matches ignore rules, so no delete is routed for it."""
 
     from daecore.ignore_policy import is_ignored
 

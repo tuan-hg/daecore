@@ -183,7 +183,7 @@ def test_proxy_hard_reports_a_failed_readiness_boundary_and_still_serves(
 
 
 def test_proxy_hard_stays_quiet_when_readiness_is_unavailable(monkeypatch, tmp_path, capsys):
-    """A pre-schema daemon has no boundary (``None``); that is not a failure."""
+    """A newer-schema daemon has no boundary (``None``); that is not a failure."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     write_pidfile(tmp_path, current_pidfile_document(schema=999, port=1))
 

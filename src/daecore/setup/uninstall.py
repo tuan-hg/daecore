@@ -967,9 +967,8 @@ def remove_bundle_payload(
     A store directory that is itself a link (the operator relocated it by
     symlink/junction) is unlinked as a link — the contents at the physical
     location are NOT deleted through it; the report says so loudly. The purge
-    contract is that nothing of this home survives; a legacy shared keychain
-    entry, if present, is retained and reported. Linked store bytes are not
-    that permitted exception and require operator removal.
+    contract is that nothing of this home survives. Linked store bytes require
+    manual removal; purge then stays incomplete and keeps their key.
     """
     from daecore.paths import memory_store_dirs
 
@@ -1045,9 +1044,8 @@ def remove_home_root(
     daecore_home: Path | None = None, *, dry_run: bool = False,
 ) -> UninstallReport:
     """`--purge` final step: remove the (bundle-stripped) home directory itself
-    so nothing of this home survives; a legacy shared keychain entry, if
-    present, is retained and reported. This includes the now-empty
-    ``projects/`` and the home dir. Best-effort: a busy runtime remnant on
+    so nothing of this home survives, including the now-empty ``projects/``
+    and the home dir. Best-effort: a busy runtime remnant on
     Windows reports ``error`` with
     the pipx hint rather than raising. It runs only after payload absence,
     exact key deletion, and custody-directory removal have been proved, so a

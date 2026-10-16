@@ -4260,10 +4260,10 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
     A TCP-open port is NOT readiness: the boundary returns only after the
     daemon's required recall services resolved. Returns the readiness payload
     (``phase``/``posture``/``failure_class``/``repair``), or ``None`` when the
-    boundary cannot be waited on, in which case the caller proceeds with the
-    legacy behavior. Permanently unanswerable states fail FAST instead of
-    burning the whole budget in silence: a pre-schema or older daemon (no
-    boundary, or no ``/attach/ready`` route → 404), a current record with no
+    boundary cannot be waited on, in which case the caller proceeds without
+    waiting. Permanently unanswerable states fail FAST instead of burning the
+    whole budget in silence: a newer-schema daemon, a daemon without an
+    ``/attach/ready`` route (404), a current record with no
     token, repeated token rejections (a stale snapshot of a replaced
     daemon), and a live daemon with no readable pidfile at all (an explicit
     ``DAECORE_DAEMON_URL`` aimed at a foreign home).
@@ -4311,7 +4311,7 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
             target_host = published_host
             target_port = published_port
         elif record is not None:
-            # Pre-schema (or newer-schema) daemon: no boundary to wait on.
+            # A newer-schema daemon: no boundary this client can wait on.
             return None
         if not _usable_attach_token(token):
             if record is not None and record["state"] == PIDFILE_STATE_SHUTDOWN_INCOMPLETE:

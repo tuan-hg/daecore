@@ -7,9 +7,9 @@ import inspect
 from daecore.inference.model import registry as model_registry
 from daecore.inference.roles import lora_reranker as reranker
 from daecore.inference.sequence_budget import (
-    DENSE_SEQUENCE_BUDGET,
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
     PRODUCTION_RERANK_SEQUENCE_PROFILE,
+    RETRIEVAL_PASSAGE_TOTAL_TOKENS,
 )
 from daecore.storage.index import model_policy
 from tests._helpers.rerank_staging import _fixture_realization
@@ -36,7 +36,7 @@ class SharedSequenceBudgetAlignmentTests:
             reranker.LoraOnnxReranker.__init__
         ).parameters["max_length"].default
         assert default == 512
-        assert default != DENSE_SEQUENCE_BUDGET
+        assert default != RETRIEVAL_PASSAGE_TOTAL_TOKENS
 
     def test_rerank_bundle_spec_default_is_the_bert_family_floor(self):
         spec = reranker.RerankBundleSpec(
@@ -46,13 +46,13 @@ class SharedSequenceBudgetAlignmentTests:
             revision="deadbeef",
         )
         assert spec.max_seq_len == 512
-        assert spec.max_seq_len != DENSE_SEQUENCE_BUDGET
+        assert spec.max_seq_len != RETRIEVAL_PASSAGE_TOTAL_TOKENS
 
     def test_daecore_modernbert_bundle_uses_the_active_cuda_fp16_profile(self):
         spec = reranker.RERANK_BUNDLE_SPECS[model_policy.DEFAULT_RERANKER_MODEL]
         assert spec.max_seq_len == PRODUCTION_RERANK_PAIR_TOTAL_TOKENS
         assert spec.sequence_profile is PRODUCTION_RERANK_SEQUENCE_PROFILE
-        assert PRODUCTION_RERANK_SEQUENCE_PROFILE.passage_total_tokens == DENSE_SEQUENCE_BUDGET
+        assert PRODUCTION_RERANK_SEQUENCE_PROFILE.passage_total_tokens == RETRIEVAL_PASSAGE_TOTAL_TOKENS
         assert PRODUCTION_RERANK_PAIR_TOTAL_TOKENS == 1153
 
     def test_production_profile_aligns_passage_with_embedder(self):
@@ -60,7 +60,7 @@ class SharedSequenceBudgetAlignmentTests:
             model_policy.DEFAULT_EMBED_MODEL
         ].max_seq_len
         assert embed_len == PRODUCTION_RERANK_SEQUENCE_PROFILE.passage_total_tokens
-        assert embed_len == DENSE_SEQUENCE_BUDGET
+        assert embed_len == RETRIEVAL_PASSAGE_TOTAL_TOKENS
 
     def test_ranking_contract_is_independent_of_serving_realization(self):
         spec = reranker.RERANK_BUNDLE_SPECS[model_policy.DEFAULT_RERANKER_MODEL]

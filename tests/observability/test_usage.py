@@ -163,10 +163,22 @@ def test_usage_records_no_contents_sessions_or_arguments(tmp_path):
     assert 'PRIVATE SESSION' not in json.dumps(usage.read_usage(tmp_path))
 
 
-def test_first_schema_store_migrates_and_counts_a_days_errors(tmp_path, monkeypatch):
+def test_recent_window_counts_errors_and_reports_the_last_call_and_recall_time(tmp_path, monkeypatch):
     clock = [100_000.0]
     monkeypatch.setattr(usage.time, 'time', lambda: clock[0])
-    with sqlite3.connect(tmp_path / usage.FILENAME) as conn:
+    _call(tmp_path, outcome='error')
+    _call(tmp_path, tool='inspect', duration_ms=3.0)
+    recent = usage.read_usage(tmp_path)['recent']
+    assert recent['errors'] == 1
+    assert recent['last_call'] == {'at': 100_000.0, 'tool': 'inspect'}
+    assert recent['recall_ms'] == {'calls': 1, 'median': 12.5, 'slowest': 12.5}
+    clock[0] += 86_401
+    assert usage.read_usage(tmp_path)['recent']['errors'] == 0
+
+
+def test_an_older_usage_store_is_refused_and_left_unchanged(tmp_path):
+    path = tmp_path / usage.FILENAME
+    with sqlite3.connect(path) as conn:
         conn.executescript(
             'CREATE TABLE tracking (started REAL NOT NULL, evicted_through REAL);'
             'CREATE TABLE totals (dimension TEXT NOT NULL, name TEXT NOT NULL, calls INTEGER NOT NULL,'
@@ -176,13 +188,9 @@ def test_first_schema_store_migrates_and_counts_a_days_errors(tmp_path, monkeypa
             'CREATE INDEX recent_at ON recent(at);'
             'INSERT INTO tracking VALUES (0, NULL);'
             'PRAGMA user_version = 1;')
-    # Before any new call, the first schema simply cannot count errors.
-    assert usage.read_usage(tmp_path)['recent']['errors'] is None
-    _call(tmp_path, outcome='error')
-    _call(tmp_path, tool='inspect', duration_ms=3.0)
-    recent = usage.read_usage(tmp_path)['recent']
-    assert recent['errors'] == 1
-    assert recent['last_call'] == {'at': 100_000.0, 'tool': 'inspect'}
-    assert recent['recall_ms'] == {'calls': 1, 'median': 12.5, 'slowest': 12.5}
-    clock[0] += 86_401
-    assert usage.read_usage(tmp_path)['recent']['errors'] == 0
+    _call(tmp_path)  # Recording refuses rather than migrating.
+    assert usage.read_usage(tmp_path) == {'state': 'unavailable', 'detail': 'unsupported usage schema'}
+    with sqlite3.connect(path) as conn:
+        assert conn.execute('PRAGMA user_version').fetchone()[0] == 1
+        assert conn.execute('SELECT started, evicted_through FROM tracking').fetchall() == [(0.0, None)]
+        assert 'outcome' not in {row[1] for row in conn.execute('PRAGMA table_info(recent)')}

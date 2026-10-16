@@ -474,7 +474,7 @@ def _read_existing_embeddings(
     Cache is invalidated (returned empty) if the stored embedder model,
     dim, or dense sequence-budget geometry (`embedder_max_seq`) doesn't
     match the current one — old vectors aren't comparable. A clamp change
-    (e.g. `DENSE_SEQUENCE_BUDGET` 512->1024) alters neither model id nor
+    (e.g. `RETRIEVAL_PASSAGE_TOTAL_TOKENS` 512->1024) alters neither model id nor
     dim, so the geometry check is what catches it; a missing
     `embedder_max_seq` (an index built before this field existed) is
     treated as a mismatch so a pre-fix index self-heals its geometry on
@@ -580,8 +580,8 @@ def read_existing_facets(
         )
         out[r['id']] = stamp
         # Overflow storage ids bind logical atom identity. Facet planning runs
-        # on canonical units before passage projection, so retain the legacy
-        # content key as a cache alias for that pre-projection boundary.
+        # on canonical units before passage projection, so the stamp is also
+        # keyed by the canonical unit's content id for that boundary.
         out[chunk_projection.chunk_id(
             r['content'],
             r['source_path'] or '',

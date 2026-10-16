@@ -351,9 +351,8 @@ def _read_rollback() -> tuple[Path | None, str | None]:
 def _read_pid_state() -> tuple[str, int] | None:
     """Classified ``daemon.pid`` read via the one schema-aware parser.
 
-    Returns ``(state, pid)``: schema-2 records carry ``"running"`` /
-    ``"draining"``; ``pid`` is 0 when the record carries none. None on
-    missing / unparseable / empty.
+    Returns ``(state, pid)`` with the parser's state; ``pid`` is 0 when the
+    record carries none. None on missing / unparseable / empty.
     """
     from daecore.daemon.pidfile import read_pidfile
 

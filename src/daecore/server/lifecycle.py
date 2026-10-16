@@ -389,13 +389,11 @@ class ServingContext:
         with self._singleton_lock:
             self._ensure_open()
             if self._config is None:
-                # Resolve the SERVER's config: in global multi-workspace mode this is
-                # daecore's own global config + index + index-matched embedder, not
-                # the workspace that launched the daemon. Resolution is lazy so a
-                # side-by-side candidate can be imported before an old updater runs
-                # the authority migration; actual boot and every config consumer still
-                # fail closed. Single-repo mode (no registry) is identical to
-                # `load_config()`.
+                # Resolve the SERVER's config: daecore's own global config + index
+                # + index-matched embedder, not the workspace that launched the
+                # daemon. Resolution is lazy so a side-by-side candidate can be
+                # imported without reading the settings; boot and every config
+                # consumer still fail closed.
                 from daecore.config import load_daemon_config
                 self._config = load_daemon_config()
             return self._config

@@ -36,7 +36,7 @@ def _embedder_seq_len(model_id: str | None) -> int:
     """The sequence window `model_id`'s embedder actually runs at — the driver of
     memory planning and progress estimates. Delegates to the
     single source of truth (`config.effective_embedder_max_seq`), which
-    reads the model spec's `max_seq_len` or falls back to DENSE_SEQUENCE_BUDGET."""
+    reads the model spec's `max_seq_len` or falls back to RETRIEVAL_PASSAGE_TOTAL_TOKENS."""
     from daecore.config import effective_embedder_max_seq
     return effective_embedder_max_seq(model_id or model_policy.EMBED_MODEL)
 

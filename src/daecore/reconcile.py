@@ -290,9 +290,9 @@ def store_classifier_state(config) -> tuple[str | None, bool]:
     try:
         # recovery_ro=True is the STRONGER read-only open (read-only URI,
         # query_only=ON, no WAL, never mints key material). `create=False` alone
-        # still opens active/writable and can promote legacy key material, which
-        # would violate this probe's read-only contract -- it runs from doctor,
-        # boot detection, and update probes.
+        # still opens the store active and writable, which would violate this
+        # probe's read-only contract -- it runs from doctor, boot detection, and
+        # update probes.
         store = MemoryStore(config, create=False, recovery_ro=True)
         try:
             return read_store_meta(store).get('classifier_version'), True

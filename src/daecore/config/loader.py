@@ -7,8 +7,7 @@ policy live in per-workspace stanzas there, never in repository-local
 files. A fresh home (no registry, no index, no memory store) falls back to
 the packaged configuration template; an established installation with a
 missing authority file fails closed. Repository-local ``daecore.toml``
-files are leftover configuration and are refused at first workspace
-intake; they are not imported.
+files are not consulted.
 
 Internal normalized source shape (used by frozen build inputs and tests;
 sections are optional unless marked required). The index always lives at

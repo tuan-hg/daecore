@@ -12,7 +12,7 @@ from daecore.admission import identity
 from daecore.config import DEFAULT_EMBED_MODEL
 from daecore.inference.model import registry as mr
 from daecore.inference.sequence_budget import (
-    DENSE_SEQUENCE_BUDGET,
+    RETRIEVAL_PASSAGE_TOTAL_TOKENS,
 )
 from daecore.storage.index import model_policy
 
@@ -39,7 +39,7 @@ class SpecConsistencyTests:
         assert mr.EMBED_MODEL_SPECS[MODEL].onnx_file == "model.onnx"
 
     def test_release_max_seq_len_reads_the_dense_passage_budget(self):
-        assert mr.EMBED_MODEL_SPECS[MODEL].max_seq_len == DENSE_SEQUENCE_BUDGET
+        assert mr.EMBED_MODEL_SPECS[MODEL].max_seq_len == RETRIEVAL_PASSAGE_TOTAL_TOKENS
 
     def test_release_revision_and_content_tokenizer_are_pinned(self):
         spec = mr.EMBED_MODEL_SPECS[MODEL]

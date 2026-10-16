@@ -764,7 +764,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/status/resources.py:writer:schema=1': 1,
     }),
     **_literal_group(disposition='query-surfaces', test_owner='tests/observability/test_usage.py', rows={
-        'src/daecore/observability/usage.py:reader:version=1': 1,
         'src/daecore/observability/usage.py:reader:version=2': 2,
     }),
     **_literal_group(disposition='query-surfaces', rows={

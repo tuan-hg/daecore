@@ -22,8 +22,6 @@ class CatalogCoverageError(CatalogValidationError):
 
 class ExclusionReason(str, Enum):
     IMPLEMENTATION_DETAIL = "implementation_detail"
-    NON_HEALTH_SURFACE = "non_health_surface"
-    MIGRATION_ONLY = "migration_only"
 
 
 @dataclass(frozen=True, slots=True)
