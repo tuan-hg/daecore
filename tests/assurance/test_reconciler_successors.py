@@ -222,6 +222,10 @@ def test_event_schema_provider_passes_clean_report_and_sanitizes_crash(tmp_path)
     clean = EventSchemaProvider(tmp_path, report_supplier=lambda: clean_report).observe(
         _event_health()
     )
+    grown_report = SimpleNamespace(**{**vars(clean_report), "files_checked": 3, "records_checked": 70})
+    grown = EventSchemaProvider(tmp_path, report_supplier=lambda: grown_report).observe(
+        _event_health()
+    )
 
     def crash():
         raise OSError(r"private C:\operator\events")
@@ -232,6 +236,11 @@ def test_event_schema_provider_passes_clean_report_and_sanitizes_crash(tmp_path)
         "pass",
         "event_schema_verified",
     )
+    # Scanning more of the growing logs is not changed health: the totals
+    # are measures, outside the stored facts and their evidence digest.
+    assert dict(clean.measures) == {"files_checked": 2, "records_checked": 7}
+    assert dict(grown.measures) == {"files_checked": 3, "records_checked": 70}
+    assert (grown.counts, grown.evidence_digest) == (clean.counts, clean.evidence_digest)
     assert (failed.verdict.value, failed.reason_code) == (
         "fail",
         "event_schema_probe_crashed",

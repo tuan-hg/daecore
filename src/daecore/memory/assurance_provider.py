@@ -409,8 +409,8 @@ def inspect_memory_lifecycle_full(home: Path, master_key: bytes) -> MemoryInspec
 
 class MemoryLifecycleProvider:
     provider_id = "memory.lifecycle.provider"
-    # 5: canonical return history replaces receipt-settlement observations.
-    provider_version = "5"
+    # 6: record and event totals are measures, not observation facts.
+    provider_version = "6"
 
     def __init__(
         self,
@@ -447,37 +447,22 @@ class MemoryLifecycleProvider:
             "correction_faults": inspection.correction_faults,
             "consistency_faults": inspection.consistency_faults,
             "event_faults": inspection.event_faults,
-            "events": inspection.event_count,
             "hold_faults": inspection.hold_faults,
             "holds": inspection.hold_count,
             "payload_faults": inspection.payload_faults,
             "projection_faults": inspection.projection_faults,
             "projection_backlog": inspection.projection_outbox_count,
-            "records": inspection.record_count,
         }
+        measures = {"events": inspection.event_count, "records": inspection.record_count}
         if inspection.consistency_faults:
-            return self._result(
-                ObservationVerdict.FAIL,
-                "memory_consistency_failed",
-                counts,
-            )
-        if not inspection.present:
-            return self._result(
-                ObservationVerdict.NOT_APPLICABLE,
-                "memory_not_initialized",
-                counts,
-            )
-        if inspection.projection_outbox_count:
-            return self._result(
-                ObservationVerdict.WARN,
-                "memory_projection_pending",
-                counts,
-            )
-        return self._result(
-            ObservationVerdict.PASS,
-            "memory_lifecycle_verified",
-            counts,
-        )
+            verdict, reason = ObservationVerdict.FAIL, "memory_consistency_failed"
+        elif not inspection.present:
+            verdict, reason = ObservationVerdict.NOT_APPLICABLE, "memory_not_initialized"
+        elif inspection.projection_outbox_count:
+            verdict, reason = ObservationVerdict.WARN, "memory_projection_pending"
+        else:
+            verdict, reason = ObservationVerdict.PASS, "memory_lifecycle_verified"
+        return self._result(verdict, reason, counts, measures)
 
     def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         self._require_health(health)
@@ -508,6 +493,7 @@ class MemoryLifecycleProvider:
         verdict: ObservationVerdict,
         reason: str,
         counts: dict[str, int],
+        measures: dict[str, int],
     ) -> ProviderResult:
         return ProviderResult(
             verdict,
@@ -515,6 +501,7 @@ class MemoryLifecycleProvider:
             reason_code=reason,
             counts=counts,
             observed_at=self._clock(),
+            measures=measures,
         )
 
 

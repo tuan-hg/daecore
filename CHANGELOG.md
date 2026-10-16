@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: background health checks no longer grow the assurance ledger
+  as stores grow (2026-10-15).** Running totals such as records checked
+  are now measures, kept apart from the fault counts that describe health,
+  so a growing store leaves an unchanged check as a cheap heartbeat instead
+  of a new permanent record. A smaller ledger keeps backups and Doctor
+  fast. Doctor's JSON shows the totals as `measures` on each check and
+  provider.
+
 - **Changed: `daecore doctor --json` uses schema 6 (2026-10-15).** Doctor
   runs one full check, so the constant `tier` field is gone and a busy
   check reports `doctor_scan_busy`. Doctor runs are recorded as

@@ -166,3 +166,16 @@ def test_a_problem_ends_with_the_fix_line_under_its_text(action, expected):
                         message='A required model is missing or incomplete.', action=action)
     lines = check_lines(check, width=100, verbose=False, stream=io.StringIO())
     assert lines[0].startswith('    ') and lines[-1] == expected
+
+
+def test_a_problem_detail_shows_how_much_the_check_scanned():
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.contracts import CheckResult, DoctorVerdict
+    from daecore.doctor.render import check_lines
+
+    check = CheckResult('observability.event-schema.health', 'Event records', next(iter(AssuranceArea)),
+                        DoctorVerdict.ATTENTION, reason_code='event_schema_drift',
+                        counts={'issues': 2}, measures={'records_checked': 1234})
+    lines = check_lines(check, width=100, verbose=False, stream=io.StringIO())
+    assert '      2 schema issues · 1,234 events checked' in lines
+    assert check.as_dict()['measures'] == {'records_checked': 1234}

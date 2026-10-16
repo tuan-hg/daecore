@@ -92,6 +92,16 @@ class DeferredAssuranceEvent:
 
 @dataclass(frozen=True, slots=True)
 class ProviderResult:
+    """One health observation.
+
+    ``counts`` are health facts: they enter the evidence digest and the
+    stored observation, so a change is a new observation. ``measures`` are
+    running totals, such as records scanned, that change without any change
+    in health. They never enter the evidence digest, the routine stored
+    observation or the comparison that decides a new one; Doctor reports
+    them, and its sealed campaign records cover them.
+    """
+
     verdict: ObservationVerdict
     evidence_digest: str
     reason_code: str | None = None
@@ -100,6 +110,7 @@ class ProviderResult:
     observed_at: datetime | None = None
     deferred_events: tuple[DeferredAssuranceEvent, ...] = ()
     details: tuple[str, ...] = ()
+    measures: Mapping[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "details", normalize_details(self.details))
@@ -109,6 +120,9 @@ class ProviderResult:
             validate_opaque_ref(self.reason_code, field="reason_code")
         validate_scope_ref(self.scope_ref)
         object.__setattr__(self, "counts", normalize_counts(self.counts))
+        object.__setattr__(self, "measures", normalize_counts(self.measures))
+        if self.counts.keys() & self.measures.keys():
+            raise ValueError("a provider value is either a health fact or a measure")
         if self.observed_at is not None:
             if self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None:
                 raise ValueError("provider observed_at must be timezone-aware")

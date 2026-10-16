@@ -64,6 +64,7 @@ class _Provider:
             counts={"artifacts": 3},
             observed_at=datetime(2026, 8, 14, tzinfo=UTC),
             deferred_events=self.deferred_events,
+            measures={"scanned": 7},
         )
 
     def identity_digest(self, _health):
@@ -200,6 +201,14 @@ def test_complete_campaign_runs_catalog_order_and_seals_one_integrity_proof() ->
     assert all(dict(record.counts) == {"artifacts": 3} for record in result.scan.providers)
     assert all(
         dict(check.counts) == {"artifacts": 3}
+        for area in result.areas
+        for check in area.checks
+    )
+    # How much each check scanned reaches the operator and the sealed
+    # campaign records, though the routine observation never stores it.
+    assert all(dict(record.measures) == {"scanned": 7} for record in result.scan.providers)
+    assert all(
+        check.as_dict()["measures"] == {"scanned": 7}
         for area in result.areas
         for check in area.checks
     )

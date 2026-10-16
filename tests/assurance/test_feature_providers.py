@@ -307,7 +307,11 @@ def test_retrieval_provider_names_generation_consistency_faults() -> None:
     assert result.counts["config_hash_faults"] == 1
     assert result.counts["fts_faults"] == 1
     assert result.counts["authority_hash_faults"] == 1
+    # Freshness reads the recorded generation to notice a replaced index, so
+    # it stays a stored fact; corpus totals are measures.
     assert result.counts["generation"] == 29
+    assert dict(result.measures) == {"chunks": 17_441, "sources": 304}
+    assert not result.counts.keys() & {"chunks", "sources", "reports"}
 
 
 def test_retrieval_campaign_identity_ignores_empty_sqlite_wal_creation(
@@ -492,7 +496,17 @@ def test_host_provider_warns_when_a_host_stops_sending_the_model(latest_without,
 
     assert result.reason_code == reason
     assert result.verdict.value == ("warn" if latest_without else "pass")
-    assert (result.counts["model_evidence_writes"], result.counts["writes_without_model_evidence"]) == (3, 1)
+    assert (result.measures["model_evidence_writes"], result.counts["writes_without_model_evidence"]) == (3, 1)
+    busier = HostIntegrationsProvider(
+        inspector=lambda: HostInspection(
+            managed_hosts=1, targets=2, drifted_targets=0, customized_targets=0,
+            planning_failures=0, identity_digest="b" * 64,
+        ),
+        evidence_inspector=lambda: ModelEvidenceInspection(
+            writes=9, without_evidence=1, latest_without_evidence=latest_without),
+    ).observe(_health(provider.provider_id))
+    # More recent writes in the window is not changed health.
+    assert (busier.counts, busier.evidence_digest) == (result.counts, result.evidence_digest)
 
 
 def test_model_evidence_reads_only_writes_from_hosts_that_send_the_model(tmp_path) -> None:

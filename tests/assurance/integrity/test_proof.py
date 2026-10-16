@@ -14,7 +14,7 @@ def _event_semantics(verdict="pass", reason="event_schema_verified"):
         ObservationVerdict(verdict),
         "e" * 64,
         reason_code=reason,
-        counts={"records_checked": 3},
+        measures={"records_checked": 3},
     )
 
 

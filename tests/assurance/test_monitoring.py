@@ -545,6 +545,71 @@ def test_unchanged_evaluations_compact_into_bounded_heartbeats(tmp_path) -> None
         store.close()
 
 
+def test_growing_measures_leave_an_unchanged_observation_to_heartbeats(tmp_path) -> None:
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    catalog = _catalog(fast_cadence=1.0, slow_cadence=1.0)
+    provider = StubProvider(
+        "test.provider.fast", replace(_pass_result(), measures={"records_checked": 100}),
+    )
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        ledger = store.assurance_ledger()
+        monitor = AssuranceMonitor(catalog, _registry(provider), ledger, clock=clock)
+        monitor.run_health("test.health.fast")
+        provider.result = replace(provider.result, measures={"records_checked": 180})
+        now[0] += timedelta(seconds=20)
+        monitor.run_health("test.health.fast")
+
+        assert [event.event_type for event in ledger.events()] == [
+            AssuranceEventType.OBSERVATION_RECORDED,
+        ]
+        assert ledger.heartbeat_journal_size() == 1
+        assert "records_checked" not in ledger.monitor_states()[0]["payload"]
+    finally:
+        store.close()
+
+
+def test_a_changed_fault_count_is_a_new_observation_with_the_same_verdict(tmp_path) -> None:
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict, ProviderResult, digest_evidence
+
+    def drift(issues: int) -> ProviderResult:
+        counts = {"issues": issues}
+        return ProviderResult(
+            ObservationVerdict.WARN,
+            digest_evidence("test.provider.fast", ObservationVerdict.WARN, "drift", counts),
+            reason_code="drift",
+            counts=counts,
+        )
+
+    catalog = _catalog(fast_cadence=1.0, slow_cadence=1.0)
+    provider = StubProvider("test.provider.fast", drift(1))
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        ledger = store.assurance_ledger()
+        monitor = AssuranceMonitor(catalog, _registry(provider), ledger, clock=clock)
+        monitor.run_health("test.health.fast")
+        provider.result = drift(2)
+        now[0] += timedelta(seconds=20)
+        monitor.run_health("test.health.fast")
+
+        observations = [
+            event for event in ledger.events()
+            if event.event_type is AssuranceEventType.OBSERVATION_RECORDED
+        ]
+        assert [event.payload["counts"] for event in observations] == [
+            {"issues": 1}, {"issues": 2},
+        ]
+        assert ledger.heartbeat_journal_size() == 0
+    finally:
+        store.close()
+
+
 def test_provider_version_change_is_a_durable_observation_not_a_heartbeat(
     tmp_path,
 ) -> None:

@@ -56,6 +56,7 @@ class CheckResult:
     counts: Mapping[str, int] = field(default_factory=dict)
     available: bool = True
     details: tuple[str, ...] = ()
+    measures: Mapping[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.check_id.strip() or not self.name.strip():
@@ -63,6 +64,7 @@ class CheckResult:
         if type(self.available) is not bool or not self.available and self.verdict is not DoctorVerdict.FAILED:
             raise ValueError('unavailable checks cannot claim observed health')
         object.__setattr__(self, "counts", normalize_counts(self.counts))
+        object.__setattr__(self, "measures", normalize_counts(self.measures))
         object.__setattr__(self, "details", normalize_details(self.details))
 
     @property
@@ -79,6 +81,7 @@ class CheckResult:
             "evidence_digest": self.evidence_digest,
             "observed_at": self.observed_at,
             "counts": dict(self.counts),
+            "measures": dict(self.measures),
             "available": self.available,
             "details": list(self.details),
         }
@@ -167,6 +170,7 @@ class ProviderRecord:
     reason_code: str | None = None
     counts: Mapping[str, int] = field(default_factory=dict)
     details: tuple[str, ...] = ()
+    measures: Mapping[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.verdict is not None:
@@ -181,6 +185,7 @@ class ProviderRecord:
         if self.reason_code is not None:
             _require_id(self.reason_code, "reason_code")
         object.__setattr__(self, "counts", normalize_counts(self.counts))
+        object.__setattr__(self, "measures", normalize_counts(self.measures))
         object.__setattr__(self, "details", normalize_details(self.details))
         if any(
             isinstance(value, bool) or not isinstance(value, int) or value < 0
@@ -196,7 +201,7 @@ class ProviderRecord:
                 raise ValueError("observed Doctor proof requires an evidence verdict")
         elif self.verdict is not None:
             raise ValueError("unobserved Doctor proof cannot carry an evidence verdict")
-        elif self.counts:
+        elif self.counts or self.measures:
             raise ValueError("unobserved Doctor proof cannot carry evidence counters")
 
     def as_dict(self) -> dict[str, object]:
@@ -210,6 +215,7 @@ class ProviderRecord:
             "identity_digest": self.identity_digest,
             "evidence_digest": self.evidence_digest,
             "counts": dict(self.counts),
+            "measures": dict(self.measures),
             "details": list(self.details),
             "work": {
                 "completed": self.completed_units,

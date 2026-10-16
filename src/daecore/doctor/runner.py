@@ -138,6 +138,7 @@ class CampaignRunner:
             reason_code=result.reason_code,
             counts=result.counts,
             details=result.details,
+            measures=result.measures,
         )
 
     @staticmethod
@@ -169,6 +170,7 @@ class CampaignRunner:
             counts={} if result is None else result.counts,
             available=record.terminal in {ScanTerminal.OBSERVED, ScanTerminal.NOT_APPLICABLE},
             details=record.details,
+            measures={} if result is None else result.measures,
         )
 
     def _result(
@@ -265,6 +267,7 @@ class CampaignRunner:
                     evidence_digest=None,
                     reason_code=reason_code,
                     counts={},
+                    measures={},
                     details=(),
                 )
             interrupted_records.append(existing)
@@ -512,6 +515,7 @@ class CampaignRunner:
                         evidence_digest=None,
                         reason_code=identity_reason,
                         counts={},
+                        measures={},
                         details=(),
                     )
                     for record in ordered_records

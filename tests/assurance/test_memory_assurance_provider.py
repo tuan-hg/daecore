@@ -466,10 +466,19 @@ def test_memory_provider_reports_verified_lifecycle_as_pass() -> None:
     )
 
     result = provider.observe(_memory_health())
+    grown = MemoryLifecycleProvider(
+        ".",
+        b"m" * 32,
+        inspector=lambda: MemoryInspection(present=True, record_count=4, event_count=9),
+    ).observe(_memory_health())
 
     assert result.verdict.value == "pass"
     assert result.reason_code == "memory_lifecycle_verified"
-    assert result.counts["records"] == 3
+    assert result.measures["records"] == 3
+    # Totals that only grow are measures: the health facts and their digest
+    # stay equal, so a busier store does not read as changed health.
+    assert dict(grown.measures) == {"events": 9, "records": 4}
+    assert (grown.counts, grown.evidence_digest) == (result.counts, result.evidence_digest)
 
 def test_memory_lifecycle_validator_faults_a_tampered_archived_note() -> None:
     """An archived note is one exact version of its chain, not merely a known event id."""

@@ -320,7 +320,7 @@ def check_lines(
     lines = [f'    {mark} {wrapped[0]}', *('      ' + line for line in wrapped[1:])]
     # Everything below the row sits under its text, like every other screen's problems.
     if check.verdict is not DoctorVerdict.PASS:
-        count_detail = detail_for_counts(check.reason_code, check.counts)
+        count_detail = detail_for_counts(check.reason_code, {**check.counts, **check.measures})
         if count_detail:
             lines.extend(
                 "      " + term.style(line, "dim", stream=stream)

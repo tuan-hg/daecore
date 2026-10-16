@@ -177,7 +177,8 @@ def inspect_model_evidence(home: Path | None = None) -> ModelEvidenceInspection:
 
 class HostIntegrationsProvider:
     provider_id = "host.integrations.provider"
-    provider_version = "4"
+    # 5: the recent writes counted are a measure, not an observation fact.
+    provider_version = "5"
 
     def __init__(
         self,
@@ -200,38 +201,22 @@ class HostIntegrationsProvider:
             "managed_hosts": inspection.managed_hosts,
             "planning_failures": inspection.planning_failures,
             "targets": inspection.targets,
-            "model_evidence_writes": evidence.writes,
             "writes_without_model_evidence": evidence.without_evidence,
         }
+        # The window of recent writes moves with every call, so how many it
+        # holds is a measure; the writes that lacked their model stay a fact.
+        measures = {"model_evidence_writes": evidence.writes}
         if inspection.planning_failures:
-            return self._result(
-                ObservationVerdict.FAIL,
-                "host_plan_failed",
-                counts,
-            )
-        if not inspection.managed_hosts and not inspection.targets:
-            return self._result(
-                ObservationVerdict.NOT_APPLICABLE,
-                "host_integration_not_installed",
-                counts,
-            )
-        if inspection.drifted_targets or inspection.customized_targets:
-            return self._result(
-                ObservationVerdict.WARN,
-                "host_integration_drift",
-                counts,
-            )
-        if evidence.latest_without_evidence:
-            return self._result(
-                ObservationVerdict.WARN,
-                "host_model_evidence_missing",
-                counts,
-            )
-        return self._result(
-            ObservationVerdict.PASS,
-            "host_integrations_verified",
-            counts,
-        )
+            verdict, reason = ObservationVerdict.FAIL, "host_plan_failed"
+        elif not inspection.managed_hosts and not inspection.targets:
+            verdict, reason = ObservationVerdict.NOT_APPLICABLE, "host_integration_not_installed"
+        elif inspection.drifted_targets or inspection.customized_targets:
+            verdict, reason = ObservationVerdict.WARN, "host_integration_drift"
+        elif evidence.latest_without_evidence:
+            verdict, reason = ObservationVerdict.WARN, "host_model_evidence_missing"
+        else:
+            verdict, reason = ObservationVerdict.PASS, "host_integrations_verified"
+        return self._result(verdict, reason, counts, measures)
 
     def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         self._require_health(health)
@@ -251,6 +236,7 @@ class HostIntegrationsProvider:
         verdict: ObservationVerdict,
         reason: str,
         counts: dict[str, int],
+        measures: dict[str, int],
     ) -> ProviderResult:
         return ProviderResult(
             verdict,
@@ -258,6 +244,7 @@ class HostIntegrationsProvider:
             reason_code=reason,
             counts=counts,
             observed_at=self._clock(),
+            measures=measures,
         )
 
 

@@ -364,7 +364,8 @@ def inspect_retrieval_generation_full(
 
 class RetrievalProvider:
     provider_id = "index.retrieval.provider"
-    provider_version = "2"
+    # 3: chunk, source and report totals are measures, not observation facts.
+    provider_version = "3"
 
     def __init__(
         self,
@@ -428,7 +429,6 @@ class RetrievalProvider:
         if self._workspace_count is not None:
             counts['workspaces'] = self._workspace_count
         optional_counts = {
-            "chunks": inspection.chunk_count,
             "config_hash_faults": inspection.config_hash_faults,
             "fts_faults": inspection.fts_faults,
             "payload_faults": inspection.payload_faults,
@@ -436,8 +436,6 @@ class RetrievalProvider:
             "report_faults": inspection.report_faults,
             "functional_probe_faults": inspection.functional_probe_faults,
             "publication_faults": inspection.publication_faults,
-            "reports": inspection.report_count,
-            "sources": inspection.source_count,
             "source_coverage_faults": inspection.source_coverage_faults,
         }
         counts.update(
@@ -445,33 +443,31 @@ class RetrievalProvider:
             for name, value in optional_counts.items()
             if value is not None
         )
+        # Freshness reads the generation to detect a replaced subject, so it
+        # stays a fact; the totals below only grow with the corpus.
         if inspection.generation is not None:
             counts["generation"] = inspection.generation
+        measures = {
+            name: value
+            for name, value in (
+                ("chunks", inspection.chunk_count),
+                ("reports", inspection.report_count),
+                ("sources", inspection.source_count),
+            )
+            if value is not None
+        }
         if not inspection.present:
             if self._workspace_count is None:
-                return self._result(ObservationVerdict.FAIL, 'workspace_registry_unavailable', counts)
-            verdict = (
-                ObservationVerdict.FAIL
-                if self._workspace_count
-                else ObservationVerdict.NOT_APPLICABLE
-            )
-            reason = (
-                "retrieval_generation_missing"
-                if self._workspace_count
-                else "retrieval_not_initialized"
-            )
-            return self._result(verdict, reason, counts)
-        if inspection.consistency_faults:
-            return self._result(
-                ObservationVerdict.FAIL,
-                "retrieval_generation_inconsistent",
-                counts,
-            )
-        return self._result(
-            ObservationVerdict.PASS,
-            "retrieval_generation_verified",
-            counts,
-        )
+                verdict, reason = ObservationVerdict.FAIL, 'workspace_registry_unavailable'
+            elif self._workspace_count:
+                verdict, reason = ObservationVerdict.FAIL, "retrieval_generation_missing"
+            else:
+                verdict, reason = ObservationVerdict.NOT_APPLICABLE, "retrieval_not_initialized"
+        elif inspection.consistency_faults:
+            verdict, reason = ObservationVerdict.FAIL, "retrieval_generation_inconsistent"
+        else:
+            verdict, reason = ObservationVerdict.PASS, "retrieval_generation_verified"
+        return self._result(verdict, reason, counts, measures)
 
     def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         self._require_health(health)
@@ -526,6 +522,7 @@ class RetrievalProvider:
         verdict: ObservationVerdict,
         reason: str,
         counts: dict[str, int],
+        measures: dict[str, int],
     ) -> ProviderResult:
         return ProviderResult(
             verdict,
@@ -533,6 +530,7 @@ class RetrievalProvider:
             reason_code=reason,
             counts=counts,
             observed_at=self._clock(),
+            measures=measures,
         )
 
 

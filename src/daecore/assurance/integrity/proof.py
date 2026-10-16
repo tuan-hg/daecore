@@ -353,7 +353,7 @@ class AssuranceIntegrityOwner:
         }
         if event_semantics is not None:
             counts["event_records_verified"] = int(
-                event_semantics.counts.get("records_checked", 0)
+                event_semantics.measures.get("records_checked", 0)
             )
         return IntegrityProof(
             IntegrityProofLevel.FULL,

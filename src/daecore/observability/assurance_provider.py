@@ -156,7 +156,8 @@ class EventSchemaProvider:
     """Verify retained event rows without persisting names or payloads."""
 
     provider_id = "observability.event-schema.provider"
-    provider_version = "2"
+    # 3: files and records scanned are measures, not observation facts.
+    provider_version = "3"
     persistent_threshold = 3
     persistent_window = timedelta(hours=24)
 
@@ -192,6 +193,10 @@ class EventSchemaProvider:
         try:
             report = report_supplier()
             counts = self._classify(report)
+            measures = {
+                "files_checked": _nonnegative_int(_value(report, "files_checked")),
+                "records_checked": _nonnegative_int(_value(report, "records_checked")),
+            }
         except Exception:  # noqa: BLE001 - provider result must remain content-free
             return self._result(
                 ObservationVerdict.FAIL,
@@ -212,12 +217,10 @@ class EventSchemaProvider:
             f"{_value(issue, 'log_name')}: line {_value(issue, 'line')}, {_value(issue, 'code')}"[:512]
             for issue in _value(report, 'issues')[:20]
         )
-        return replace(self._result(verdict, reason, counts), details=details)
+        return replace(self._result(verdict, reason, counts, measures), details=details)
 
     def _classify(self, report: Any) -> dict[str, int]:
         issues = _value(report, "issues")
-        files_checked = _nonnegative_int(_value(report, "files_checked"))
-        records_checked = _nonnegative_int(_value(report, "records_checked"))
         if not isinstance(issues, list | tuple):
             raise ValueError("event verification report has no issue sequence")
         window_end = parse_time(_value(report, "verified_at")) or self._clock()
@@ -237,13 +240,11 @@ class EventSchemaProvider:
             if window_start <= occurred_at <= window_end:
                 unknown_counts[name] = unknown_counts.get(name, 0) + 1
         return {
-            "files_checked": files_checked,
             "integrity_failures": integrity_failures,
             "issues": len(issues),
             "persistent_unknown_names": sum(
                 count >= self.persistent_threshold for count in unknown_counts.values()
             ),
-            "records_checked": records_checked,
             "unknown_name_issues": sum(unknown_counts.values()),
         }
 
@@ -252,6 +253,7 @@ class EventSchemaProvider:
         verdict: ObservationVerdict,
         reason: str,
         counts: Mapping[str, int],
+        measures: Mapping[str, int] | None = None,
     ) -> ProviderResult:
         return ProviderResult(
             verdict,
@@ -259,6 +261,7 @@ class EventSchemaProvider:
             reason_code=reason,
             counts=counts,
             observed_at=self._clock(),
+            measures=measures or {},
         )
 
 
