@@ -19,15 +19,6 @@ from daecore.inference.execution import AcceleratorError
 from daecore.time_utils import utc_now
 
 
-def accelerator_label(provider: str) -> str:
-    """The operator-facing name of an execution provider."""
-    from daecore.inference.accelerator import _ACCEL_PROVIDER_LABELS
-
-    return _ACCEL_PROVIDER_LABELS.get(
-        provider, provider.removesuffix('ExecutionProvider'),
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class ModelInventory:
     configured_models: int

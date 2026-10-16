@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.inference import model_preparation as prepare_mod
+from daecore.inference.model.cache import CacheCollectionReport
 from daecore.inference.model_preparation import (
     PREPARE_DEGRADED,
     PREPARE_FAILED,
@@ -28,7 +29,7 @@ def test_prepare_models_reports_full_readiness(model_home, config, monkeypatch, 
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
-    result = prepare_models(config)
+    result = prepare_models(config, collect=CacheCollectionReport)
     assert result.state == PREPARE_READY
     assert [outcome.state for outcome in result.roles] == [PREPARE_READY] * 3
 
@@ -42,7 +43,7 @@ def test_embedder_failure_fails_the_run_and_stops(model_home, config, monkeypatc
     monkeypatch.setattr(
         prepare_mod, 'prepare_reranker', lambda model_id: touched.append('reranker'),
     )
-    result = prepare_models(config)
+    result = prepare_models(config, collect=CacheCollectionReport)
     assert result.state == PREPARE_FAILED
     assert [outcome.role for outcome in result.roles] == ['embedder']
     assert 'download refused' in result.roles[0].detail
@@ -59,7 +60,7 @@ def test_a_refused_model_folder_carries_its_path_and_remedy(model_home, config, 
         raise ControlCustodyError('control path has untrusted write access', managed, 'write')
 
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', refuse)
-    result = prepare_models(config)
+    result = prepare_models(config, collect=CacheCollectionReport)
     assert result.state == PREPARE_FAILED
     [outcome] = result.roles
     assert outcome.detail == "Another account can change files in Daecore's model folder"
@@ -78,7 +79,7 @@ def test_provider_unavailable_reranker_is_supported_degradation(
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', unavailable)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
-    result = prepare_models(config)
+    result = prepare_models(config, collect=CacheCollectionReport)
     assert result.state == PREPARE_DEGRADED
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_DEGRADED
@@ -95,7 +96,7 @@ def test_other_reranker_failure_is_a_failure_not_a_degradation(
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', boom)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
-    result = prepare_models(config)
+    result = prepare_models(config, collect=CacheCollectionReport)
     assert result.state == PREPARE_FAILED
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_FAILED
@@ -111,7 +112,7 @@ def test_classifier_failure_degrades_but_names_its_cause(
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', boom)
-    result = prepare_models(config)
+    result = prepare_models(config, collect=CacheCollectionReport)
     assert result.state == PREPARE_DEGRADED
     classifier = result.roles[-1]
     assert classifier.state == PREPARE_DEGRADED
@@ -136,7 +137,7 @@ def test_a_broken_failure_classifier_reports_the_original_fault(
     monkeypatch.setattr(
         lora_reranker, 'RerankerProviderUnavailable', object(),  # not a type
     )
-    result = prepare_models(config)
+    result = prepare_models(config, collect=CacheCollectionReport)
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_FAILED
     assert 'the real fault' in by_role['reranker'].detail
@@ -155,7 +156,7 @@ def test_prepare_models_refuses_disallowed_ids_before_any_work(
         lambda model_id: (_ for _ in ()).throw(AssertionError('must not run')),
     )
     with pytest.raises(ValueError):
-        prepare_models(config)
+        prepare_models(config, collect=CacheCollectionReport)
 
 
 def test_prepare_models_reports_every_outcome_through_the_observer(
@@ -178,7 +179,7 @@ def test_prepare_models_reports_every_outcome_through_the_observer(
         yield received.append
         seen.append((role, received[0].state))
 
-    result = prepare_models(config, observe=observe)
+    result = prepare_models(config, observe=observe, collect=CacheCollectionReport)
     assert result.state == PREPARE_FAILED
     assert seen == [
         ('embedder', PREPARE_READY),
@@ -300,6 +301,6 @@ def test_prepare_models_preserves_legacy_assets_for_offline_rollback(
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda _model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
 
-    assert prepare_models(config).state == PREPARE_READY
+    assert prepare_models(config, collect=CacheCollectionReport).state == PREPARE_READY
     assert graph.read_bytes() == b'rollback bytes'
     assert marker.is_file()

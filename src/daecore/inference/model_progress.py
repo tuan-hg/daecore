@@ -22,17 +22,20 @@ def refuse_disk_shortfall(plan, *, rerun: str, stream) -> None:
     )
 
 
-def prepare_or_refuse(config, *, rerun: str, stream):
+def prepare_or_refuse(config, *, rerun: str, stream, collect):
     """Prepare the models, or refuse before any byte moves when the download
     cannot fit; ``None`` after a refusal. Nothing is cleaned up to make room:
-    an update's own recovery copies must survive it."""
+    an update's own recovery copies must survive it. ``collect`` is
+    ``prepare_models``' bound cache collection."""
     from daecore.inference.model_preparation import preparation_plan, prepare_models
 
     plan = preparation_plan(config)
     if plan.disk_sufficient is False:
         refuse_disk_shortfall(plan, rerun=rerun, stream=stream)
         return None
-    return prepare_models(config, observe=model_preparation_observer(config, rerun=rerun))
+    return prepare_models(
+        config, observe=model_preparation_observer(config, rerun=rerun), collect=collect,
+    )
 
 
 def _staging_note(

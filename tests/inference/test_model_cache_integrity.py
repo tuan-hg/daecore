@@ -7,6 +7,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
+from daecore.daemon.runtime import lease_runtime_targets
 from daecore.inference.model import blob_store
 from daecore.inference.model._file_identity import file_stamp
 from daecore.inference.model.blob_store import blob_path
@@ -115,7 +116,7 @@ def test_collection_acquires_one_lock_per_blob_stripe(
             yield
 
     monkeypatch.setattr(blob_store, "blob_guard", observe_guard)
-    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
 
     assert calls == [first]
     assert report.deleted_blobs == 2

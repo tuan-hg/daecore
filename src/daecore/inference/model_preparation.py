@@ -153,7 +153,7 @@ def prepare_embedder(model_id: str) -> None:
         specific_path,
         expected_dim=spec.dim,
     )
-    from daecore.inference.assurance_provider import accelerator_label
+    from daecore.inference.accelerator import accelerator_label
     from daecore.inference.placement import placement_failure, profiled_provider
 
     accelerated = profiled_provider(corpus_providers)
@@ -193,7 +193,7 @@ def prepare_reranker(model_id: str) -> None:
         providers=rerank_providers(),
     )
     _probe_reranker(instance)
-    from daecore.inference.assurance_provider import accelerator_label
+    from daecore.inference.accelerator import accelerator_label
     from daecore.inference.placement import placement_failure
 
     # Prove the chain the realization declares: its accelerated provider,
@@ -357,7 +357,7 @@ def _null_observe(role: str, detail: str):
     yield lambda outcome: None
 
 
-def prepare_models(config, *, observe=None) -> PrepareResult:
+def prepare_models(config, *, observe=None, collect) -> PrepareResult:
     """Prepare every configured role; report what actually happened.
 
     THE preparation orchestration: setup and update both run their roles
@@ -374,7 +374,12 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
     detail)`` must return a context manager entered around that role's work,
     whose value is called with the final :class:`RolePrepareOutcome` before
     exit. No exception escapes into the observer — classification into
-    outcomes happens here, once."""
+    outcomes happens here, once.
+
+    ``collect`` runs cache collection once this runtime's ownership is
+    recorded. Collection must know the runtimes that runtime custody selects,
+    which loading code never imports, so every caller supplies it already
+    bound."""
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     from daecore.private_files import ControlCustodyError, custody_refusal
     from daecore.storage.index import model_policy
@@ -448,7 +453,7 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
     # Preparation publishes one complete runtime snapshot before it collects.
     # Successful live loaders also add their selected bundle, so a later
     # provider change cannot leave daemon ownership frozen at this snapshot.
-    from daecore.inference.model.cache import collect_model_cache, record_runtime_lease
+    from daecore.inference.model.cache import record_runtime_lease
 
     by_role = {row.role: row for row in outcomes}
 
@@ -489,7 +494,7 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
             ),
         )
     try:
-        cache = collect_model_cache()
+        cache = collect()
     except Exception as exc:  # noqa: BLE001 - collection remains advisory
         cache = CacheCollectionReport(
             errors=(exception_text.reason(exc),),

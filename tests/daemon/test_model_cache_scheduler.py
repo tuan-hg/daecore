@@ -27,12 +27,13 @@ def test_artifact_janitor_failure_does_not_suppress_model_collection(
     called = []
     monkeypatch.setattr(
         'daecore.inference.model.cache.collect_model_cache',
-        lambda: called.append(True) or CacheCollectionReport(),
+        lambda *, runtime_targets: called.append(runtime_targets) or CacheCollectionReport(),
     )
     stop = threading.Event()
     stop.set()  # This test exercises the synchronous cleanup/release pass.
 
     import daecore.daemon.services as daemon_services
+    from daecore.daemon.runtime import lease_runtime_targets
 
     scheduler = daemon_services.start_scheduler(
         config=_config(), stop_event=stop, wake_sec=9999,
@@ -40,7 +41,8 @@ def test_artifact_janitor_failure_does_not_suppress_model_collection(
     stop.set()
 
     assert scheduler is not None
-    assert called == [True]
+    # Runtime custody tells collection which runtimes' leases to honour.
+    assert called == [lease_runtime_targets]
     assert scheduler.last_run('artifact_prune') is not None
 
 
@@ -58,7 +60,7 @@ def test_model_collection_failure_does_not_suppress_artifact_janitor(
     )
     monkeypatch.setattr(
         'daecore.inference.model.cache.collect_model_cache',
-        lambda: (_ for _ in ()).throw(RuntimeError('model cleanup failed')),
+        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError('model cleanup failed')),
     )
     stop = threading.Event()
     stop.set()  # This test exercises the synchronous cleanup/release pass.
@@ -89,7 +91,7 @@ def test_returned_cleanup_errors_receive_the_same_short_retry(monkeypatch, tmp_p
     )
     monkeypatch.setattr(
         'daecore.inference.model.cache.collect_model_cache',
-        lambda: CacheCollectionReport(errors=('disk full',) if owner == 'model' else ()),
+        lambda **_kwargs: CacheCollectionReport(errors=('disk full',) if owner == 'model' else ()),
     )
     stop = threading.Event()
     stop.set()  # This test exercises the synchronous cleanup/release pass.

@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -45,6 +46,11 @@ MODEL_CACHE_GRACE_SECONDS = 7 * 86400.0
 _ADDRESSED_BUNDLE_RE = re.compile(r"^[0-9a-f]{12}-[0-9a-f]{12}(?:-private)?$")
 
 _CACHE_THREAD_LOCK = threading.Lock()
+
+# The selected and rollback runtimes, whose leases collection must honour.
+# Runtime custody owns that answer, so callers pass its reader in; an
+# exception from it blocks deletion like any other ambiguity.
+RuntimeTargets = Callable[[], Iterable[Path]]
 
 
 class ModelCacheScanError(RuntimeError):
@@ -422,16 +428,8 @@ def _staging_dirs() -> list[tuple[Path, Path]]:
     return result
 
 
-def _protected_runtime_paths() -> tuple[Path, ...]:
-    paths = {_runtime_path()}
-    from daecore.daemon import runtime
-
-    state = runtime.health()
-    if state.rollback_error is not None:
-        raise RuntimeError(state.rollback_error)
-    for candidate in (state.current_target, state.rollback_target):
-        if candidate is not None:
-            paths.add(Path(candidate).resolve())
+def _protected_runtime_paths(runtime_targets: RuntimeTargets) -> tuple[Path, ...]:
+    paths = {_runtime_path(), *(Path(target).resolve() for target in runtime_targets())}
     return tuple(sorted(paths, key=lambda value: os.path.normcase(str(value))))
 
 
@@ -511,11 +509,11 @@ def _runtime_path_posture(path: Path) -> bool | None:
     return True
 
 
-def _protection_state() -> tuple[set[Path], tuple[str, ...]]:
+def _protection_state(runtime_targets: RuntimeTargets) -> tuple[set[Path], tuple[str, ...]]:
     protected: set[Path] = set()
     blockers: list[str] = []
     try:
-        runtime_paths = _protected_runtime_paths()
+        runtime_paths = _protected_runtime_paths(runtime_targets)
     except Exception as exc:  # noqa: BLE001 - ambiguity must block deletion
         return set(), (
             "runtime current/rollback state could not be read; model collection "
@@ -728,13 +726,13 @@ def _inode_key(path: Path) -> tuple[object, ...]:
     return ("path", os.path.normcase(str(path.resolve())))
 
 
-def _inventory(now: float, grace: float) -> CacheInventory:
+def _inventory(now: float, grace: float, runtime_targets: RuntimeTargets) -> CacheInventory:
     from daecore.inference.model.blob_store import (
         iter_blob_paths,
         iter_blob_residue_paths,
     )
 
-    protected, ownership_blockers = _protection_state()
+    protected, ownership_blockers = _protection_state(runtime_targets)
     bundle_dirs = _bundle_dirs()
     blockers = (*ownership_blockers, *_bundle_metadata_notices(bundle_dirs))
     records: list[BundleRecord] = []
@@ -790,11 +788,12 @@ def _inventory(now: float, grace: float) -> CacheInventory:
 
 def inspect_model_cache(
     *,
+    runtime_targets: RuntimeTargets,
     now: float | None = None,
     grace_seconds: float = MODEL_CACHE_GRACE_SECONDS,
 ) -> CacheInventory:
     """Read-only cache accounting; hashes no model payloads."""
-    return _inventory(time.time() if now is None else now, grace_seconds)
+    return _inventory(time.time() if now is None else now, grace_seconds, runtime_targets)
 
 
 def _safe_tree_remove(path: Path, *, allowed_root: Path) -> int:
@@ -977,6 +976,7 @@ def _reconcile_absent_leases(
 
 def collect_model_cache(
     *,
+    runtime_targets: RuntimeTargets,
     now: float | None = None,
     grace_seconds: float = MODEL_CACHE_GRACE_SECONDS,
 ) -> CacheCollectionReport:
@@ -1039,7 +1039,7 @@ def collect_model_cache(
         skipped += lease_skipped
         report_blockers.extend(absence_blockers)
         errors.extend(absence_errors)
-        protected, ownership_blockers = _protection_state()
+        protected, ownership_blockers = _protection_state(runtime_targets)
         report_blockers.extend(ownership_blockers)
         for residue in gc_dirs:
             if not _old_enough(residue, current_time, grace_seconds):

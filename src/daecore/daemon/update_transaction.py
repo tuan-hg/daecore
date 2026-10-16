@@ -624,12 +624,18 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
             # runtime, profile and GPU; this version only takes over the lease.
             reused = (
                 state.get("models_proven") is True
+                and fingerprint is not None
                 and fingerprint == _verified_model_fingerprint(paths.home())
                 and lease_prepared_models(config)
             )
             if not reused:
+                from daecore.inference.model.cache import collect_model_cache
+
                 _progress_stage("Preparing and verifying the models")
-                prepared = prepare_or_refuse(config, rerun="daecore update", stream=sys.stdout)
+                prepared = prepare_or_refuse(
+                    config, rerun="daecore update", stream=sys.stdout,
+                    collect=lambda: collect_model_cache(runtime_targets=runtime.lease_runtime_targets),
+                )
         if reused:
             term.step("skip", "Model check", detail="models unchanged since the last verified update", stream=sys.stdout)
         else:
@@ -707,9 +713,12 @@ def _model_packages() -> list[tuple[str, str]]:
     return sorted((name, installed[name].version) for name in seen)
 
 
-def _model_code() -> str:
-    """Digest of the model-loading code: daecore.inference and every Daecore
-    module it imports, directly or through another, with their packages."""
+def _model_code_sources() -> dict[str, bytes]:
+    """The code a model check runs, by path: the preparation and every Daecore
+    module it imports, directly or through another, with their packages. That
+    code imports no terminal, daemon or health-check module, so changing those
+    alone leaves the last check valid. Serving code the check never runs, such
+    as the classifier's loader, is outside it too."""
     import ast
 
     import daecore
@@ -720,7 +729,8 @@ def _model_code() -> str:
         base = root.joinpath(*parts)
         return next((path for path in (base.with_suffix(".py"), base / "__init__.py") if path.is_file()), None)
 
-    pending = list((root / "daecore" / "inference").rglob("*.py"))
+    # A runtime without this source names nothing, and no check is reused.
+    pending = list(filter(None, [module_file(("daecore", "inference", "model_preparation"))]))
     seen = {}
     while pending:
         path = pending.pop()
@@ -742,23 +752,36 @@ def _model_code() -> str:
                     continue
                 # Importing a module also runs every package above it.
                 pending.extend(filter(None, map(module_file, (parts[:end] for end in range(1, len(parts) + 1)))))
+    return {path.relative_to(root).as_posix(): source for path, source in seen.items()}
+
+
+def _model_code() -> str | None:
+    """Digest of the code :func:`_model_code_sources` names, or ``None``
+    when this runtime has none to read."""
+    sources = _model_code_sources()
+    if not sources:
+        return None
     code = hashlib.sha256()
-    for path in sorted(seen):
-        code.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
-        code.update(hashlib.sha256(seen[path]).digest())
+    for name, source in sorted(sources.items()):
+        code.update(name.encode("utf-8") + b"\0")
+        code.update(hashlib.sha256(source).digest())
     return code.hexdigest()
 
 
-def _model_fingerprint(config, record, gpu_detail) -> str:
+def _model_fingerprint(config, record, gpu_detail) -> str | None:
     """Everything a passing model check proves: the configured models, the
-    candidate's model-loading code, the packages and interpreter it runs on,
-    the execution profile and the GPU."""
+    code the check runs, the packages and interpreter it runs on, the
+    execution profile and the GPU. ``None`` when the preparation source is
+    absent, so nothing can show that the code is unchanged."""
+    model_code = _model_code()
+    if model_code is None:
+        return None
     # Each update builds a fresh environment, so unrelated packages can move
     # between builds; only a change to one whose code runs as models load
     # tests again.
     return _sha({
         "models": [str(config.embedder_model), str(config.reranker_model)],
-        "model_code": _model_code(),
+        "model_code": model_code,
         "packages": _model_packages(),
         "python": sys.version,
         "profile": [record.active_profile, record.active_runtime["distribution"], record.roles,

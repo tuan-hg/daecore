@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore._exclusive_lock import LockHeldError
+from daecore.daemon.runtime import lease_runtime_targets
 from daecore.inference import model_preparation as prepare_mod
 from daecore.inference.model import cache as cache_mod
 from daecore.inference.model.assets import ArtifactFile, ManagedBundle, stage_managed_bundle
@@ -64,13 +65,13 @@ def test_tampered_lease_fails_closed_and_the_owner_can_repair_it(
     lease.write_text(json.dumps(payload), encoding="utf-8")
     protect_runtimes(monkeypatch, runtime.resolve())
 
-    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
     assert report.deleted_bundles == 0
     assert any(str(lease) in blocker for blocker in report.blockers)
     assert any(MODEL_REPAIR_COMMAND in blocker for blocker in report.blockers)
 
     record_runtime_lease((bundle,), runtime_path=runtime)
-    repaired = collect_model_cache(now=10_000.0, grace_seconds=0)
+    repaired = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
     assert not any(str(lease) in blocker for blocker in repaired.blockers)
 
 
@@ -83,7 +84,7 @@ def test_bundle_inventory_accepts_a_lexically_unresolved_models_home(
     aliased = models_home / "unused-component" / ".."
     monkeypatch.setattr(cache_mod, "models_home", lambda: aliased)
 
-    inventory = inspect_model_cache()
+    inventory = inspect_model_cache(runtime_targets=lease_runtime_targets)
     assert inventory.managed_bundles == 1
     assert inventory.partial_bundles == 0
     assert inventory.logical_bundle_bytes == len(b"payload")
@@ -107,7 +108,7 @@ def test_degraded_lease_write_preserves_prior_valid_bundles(
         first.dir().resolve(), second.dir().resolve(),
     }
     protect_runtimes(monkeypatch, runtime)
-    assert inspect_model_cache().protected_bundles == 2
+    assert inspect_model_cache(runtime_targets=lease_runtime_targets).protected_bundles == 2
 
 
 def test_degraded_prepare_replaces_an_invalid_prior_lease(
@@ -124,7 +125,7 @@ def test_degraded_prepare_replaces_an_invalid_prior_lease(
     assert Path(payload["runtime_path"]) == runtime.resolve()
     assert payload["bundles"] == []
     protect_runtimes(monkeypatch, runtime)
-    assert collect_model_cache().blockers == ()
+    assert collect_model_cache(runtime_targets=lease_runtime_targets).blockers == ()
 
 
 def test_prepare_marks_a_supported_degradation_as_lease_preserving(
@@ -151,11 +152,7 @@ def test_prepare_marks_a_supported_degradation_as_lease_preserving(
         "record_runtime_lease",
         lambda bundles, **kwargs: calls.append((tuple(bundles), kwargs)),
     )
-    monkeypatch.setattr(
-        cache_mod, "collect_model_cache", lambda: cache_mod.CacheCollectionReport(),
-    )
-
-    result = prepare_models(config)
+    result = prepare_models(config, collect=cache_mod.CacheCollectionReport)
 
     assert result.state == PREPARE_DEGRADED
     assert calls and calls[0][1]["preserve_existing"] is True
@@ -172,7 +169,7 @@ def test_unreadable_cache_directory_stops_before_any_deletion(
         return real_children(path)
 
     monkeypatch.setattr(Path, "iterdir", unreadable)
-    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
     assert report.deleted == 0
     assert len(report.blockers) == 1 and "managed cache denied" in report.blockers[0]
     assert report.errors == report.blockers

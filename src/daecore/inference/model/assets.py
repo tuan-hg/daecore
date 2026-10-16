@@ -906,8 +906,8 @@ def _staging_output_guard():
     if not staging_progress_allowed():
         return contextlib.nullcontext()
     try:
-        from daecore import term
-        return term.suspend_live_output(stream=sys.stderr)
+        from daecore import live_output
+        return live_output.suspended()
     except Exception:  # noqa: BLE001 — cosmetic guard, never fail staging
         return contextlib.nullcontext()
 

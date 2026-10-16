@@ -7,10 +7,12 @@ renders through them.
 """
 from __future__ import annotations
 
+import sys
 import time
 from contextlib import suppress
 from contextvars import ContextVar
 
+from daecore import live_output
 from daecore.exception_text import reason
 from daecore.term.capabilities import (
     _resolve,
@@ -723,3 +725,8 @@ def suspend_live_output(*, stream=None) -> _SuspendedLiveOutput:
     child process or third-party library writes directly to the same stream.
     """
     return _SuspendedLiveOutput(stream)
+
+
+# Model downloads draw their progress bar on stderr and ask for this through
+# the leaf, so model loading code never imports the renderer.
+live_output.register(lambda: suspend_live_output(stream=sys.stderr))

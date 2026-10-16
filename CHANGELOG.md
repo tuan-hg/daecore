@@ -28,15 +28,16 @@ Notable changes to Daecore are recorded here. The format follows
   check reports `doctor_scan_busy`. Doctor runs are recorded as
   `daecore.cli.doctor`; earlier records still show as doctor.
 
-- **Changed: an update skips the model test when nothing that loads the
-  models changed (2026-10-15).** When the models, the model-loading code
-  and the Daecore code it uses, the packages that run it (ONNX Runtime,
-  FastEmbed, tokenizers, NumPy and their kin) and every package those
-  depend on, the execution profile and the GPU all match the last update,
-  every model passed its test then and none has been marked failing since,
-  an update only records the new version's claim on the model files. This
-  saves the 15 to 20 seconds of file checks and test runs.
-  `daecore update --models` still tests every model.
+- **Changed: an update skips the model test when nothing the test covers
+  changed (2026-10-15).** When the models, the Daecore code the
+  model test runs (the terminal display, the daemon, the health checks and
+  other code the test never runs no longer count), the packages that run
+  it (ONNX Runtime, FastEmbed, tokenizers, NumPy and their kin) and every
+  package those depend on, the execution profile and the GPU all match the
+  last update, every model passed its test then and none has been marked
+  failing since, an update only records the new version's claim on the
+  model files. This saves the 15 to 20 seconds of file checks and test
+  runs. `daecore update --models` still tests every model.
 
 - **Fixed: a few unclassified memories no longer reclassify everything
   (2026-10-15).** An update now reclassifies only the memories and

@@ -11,9 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.inference import assurance_provider, placement
-from daecore.inference.assurance_provider import (
-    accelerator_label,
-)
+from daecore.inference.accelerator import accelerator_label
 from daecore.inference.placement import inspect_placement as placement_failure
 from tests._helpers.placement import _FakeSession, fake_ort
 

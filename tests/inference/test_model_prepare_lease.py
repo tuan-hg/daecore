@@ -81,11 +81,10 @@ def test_prepare_leases_the_ready_release_reranker(monkeypatch) -> None:
         "record_runtime_lease",
         lambda bundles, **_kwargs: leased.extend(bundles),
     )
-    monkeypatch.setattr(
-        cache_mod, "collect_model_cache", lambda: CacheCollectionReport(),
-    )
+    report = CacheCollectionReport()
 
-    result = prepare_mod.prepare_models(config)
+    result = prepare_mod.prepare_models(config, collect=lambda: report)
 
     assert result.state == prepare_mod.PREPARE_READY
     assert {bundle.label for bundle in leased} == {"cuda", "classifier"}
+    assert result.cache is report, 'the caller-bound collection runs once ownership is recorded'

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore.daemon.runtime import lease_runtime_targets
 from daecore.inference.model.assets import (
     BUNDLE_SENTINEL,
     ArtifactFile,
@@ -95,7 +96,7 @@ def test_new_revision_reuses_verified_bytes_without_sharing_mutable_files(
     assert (first.dir() / 'model.onnx').read_bytes() == content
     assert (second.dir() / 'model.onnx').read_bytes() == content
 
-    inventory = inspect_model_cache(grace_seconds=10**9)
+    inventory = inspect_model_cache(runtime_targets=lease_runtime_targets, grace_seconds=10**9)
     assert inventory.logical_bundle_bytes == len(content) * 2
     assert inventory.unique_bundle_bytes == len(content) * 2
     assert inventory.hardlink_savings_bytes == 0
@@ -135,7 +136,7 @@ def test_private_materialization_and_collection_preserve_the_legacy_rollback_bun
     assert not os.path.samefile(fresh / 'model.onnx', pooled)
     record_runtime_lease((bundle,), runtime_path=current)
     protect_runtimes(monkeypatch, current.resolve(), rollback.resolve())
-    report = collect_model_cache(now=10**10, grace_seconds=0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10**10, grace_seconds=0)
     assert report.deleted_bundles == 0
     assert (legacy / 'model.onnx').read_bytes() == content
     assert (legacy / 'model.onnx').stat().st_ino == original_inode
@@ -187,7 +188,7 @@ def test_collection_keeps_current_and_rollback_leases_only(
     for bundle in (current, rollback, obsolete):
         _age_tree(bundle.dir(), old)
 
-    report = collect_model_cache(now=10_000.0, grace_seconds=1.0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=1.0)
     assert report.deleted_bundles == 1
     assert current.dir().is_dir()
     assert rollback.dir().is_dir()
@@ -213,7 +214,7 @@ def test_missing_rollback_lease_blocks_complete_bundle_collection(
     record_runtime_lease((current,), runtime_path=current_runtime)
     protect_runtimes(monkeypatch, current_runtime.resolve(), rollback_runtime.resolve())
 
-    report = collect_model_cache(now=10_000.0, grace_seconds=1.0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=1.0)
     assert report.deleted_bundles == 0
     assert obsolete.dir().exists()
     assert any("older rollback runtime remains protected" in reason for reason in report.blockers)
@@ -237,7 +238,7 @@ def test_existing_runtime_in_a_shared_model_home_protects_its_bundle(
     _age_tree(shared.dir(), 1_000.0)
     protect_runtimes(monkeypatch, current_runtime.resolve())
 
-    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
     assert report.deleted_bundles == 0
     assert shared.dir().is_dir()
 
@@ -254,9 +255,9 @@ def test_lease_is_collected_only_after_its_runtime_is_gone_and_grace_passes(
     retired_runtime.rmdir()
     protect_runtimes(monkeypatch, current_runtime.resolve())
 
-    first = collect_model_cache(now=10_000.0, grace_seconds=1.0)
+    first = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=1.0)
     assert first.deleted_leases == 0 and retired_lease.exists()
-    report = collect_model_cache(now=10_002.0, grace_seconds=1.0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_002.0, grace_seconds=1.0)
     assert report.deleted_leases == 1
     assert report.lease_bytes_removed > 0
     assert not retired_lease.exists()
@@ -272,7 +273,7 @@ def test_unreadable_runtime_pointer_state_blocks_collection(
     _age_tree(bundle.dir(), 1_000.0)
     monkeypatch.setattr("daecore.daemon.runtime.health", lambda: (_ for _ in ()).throw(RuntimeError("pointer unreadable")))
 
-    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
     assert report.deleted_bundles == 0
     assert bundle.dir().is_dir()
     assert any("could not be read" in reason for reason in report.blockers)
@@ -299,7 +300,7 @@ def test_damaged_rollback_marker_pauses_collection_until_removed(
     state = runtime.health()
     assert state.rollback_error is not None
     assert not state.has_rollback
-    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
     assert report.deleted == 0
     assert any("rollback marker" in reason for reason in report.blockers)
     assert bundle.dir().is_dir()
@@ -308,7 +309,7 @@ def test_damaged_rollback_marker_pauses_collection_until_removed(
     # An absent marker is an ordinary installation without a predecessor.
     marker.unlink()
     assert runtime.health().rollback_error is None
-    cleared = collect_model_cache(now=10_000.0, grace_seconds=0)
+    cleared = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
     assert not cleared.blockers
     assert cleared.deleted_bundles == 1
     assert not bundle.dir().exists()
@@ -338,7 +339,7 @@ def test_active_stage_is_never_collected(models_home, monkeypatch, tmp_path) -> 
     thread.start()
     assert held.wait(10)
     try:
-        report = collect_model_cache(now=10_000.0, grace_seconds=1.0)
+        report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=1.0)
     finally:
         release.set()
         thread.join(timeout=10)
@@ -348,6 +349,6 @@ def test_active_stage_is_never_collected(models_home, monkeypatch, tmp_path) -> 
 
 def test_read_only_model_home_never_collects(models_home, monkeypatch) -> None:
     monkeypatch.setenv("DAECORE_MODELS_READ_ONLY", "1")
-    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
     assert report.deleted == 0
     assert report.blockers == ("model home is read-only",)

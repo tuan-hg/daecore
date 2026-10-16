@@ -111,6 +111,7 @@ def start_scheduler(
 
         def _prune_task():
             from daecore.artifact_cleanup import reclaim_space
+            from daecore.daemon.runtime import lease_runtime_targets
             from daecore.inference.model.cache import collect_model_cache
             from daecore.paths import home
             failures = []
@@ -140,7 +141,7 @@ def start_scheduler(
                     exception_text.diagnostic_text(exc),
                 )
             try:
-                model_report = collect_model_cache()
+                model_report = collect_model_cache(runtime_targets=lease_runtime_targets)
                 if model_report.errors:
                     failures.append(RuntimeError('; '.join(model_report.errors)))
                 if (

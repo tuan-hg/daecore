@@ -1160,11 +1160,25 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
             + ''.join(f'Requires-Dist: {requirement}\n' for requirement in requires), encoding='utf-8')
         importlib.invalidate_caches()
 
+    from daecore import subprocesses
+
+    package = Path(subprocesses.__file__).parent
+    read_bytes = Path.read_bytes
+
+    def edit(*edited):
+        monkeypatch.setattr(Path, 'read_bytes', lambda path: read_bytes(path) + (
+            b'#' if path.is_relative_to(package) and path.relative_to(package).as_posix().startswith(edited)
+            else b''))
+
     install('unrelated-probe')
     install('dependency-probe')
     install('optional-probe')
     monkeypatch.syspath_prepend(str(site))
+    # Nor does Daecore code the check never runs: the terminal, the daemon,
+    # operation control and the health checks.
+    edit('term/', 'daemon/', 'operations/', 'assurance/', 'doctor/', 'inference/assurance', 'time_utils.py')
     assert update()['model_fingerprint'] == changed_gpu['model_fingerprint']
+    monkeypatch.setattr(Path, 'read_bytes', read_bytes)
     install('fastembed-probe', '1.0', 'dependency-probe>=1', 'optional-probe; extra == "x"')
     with_root = update()['model_fingerprint']
     assert with_root != changed_gpu['model_fingerprint']
@@ -1174,35 +1188,43 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     install('dependency-probe', '2.0')
     with_dependency = update()['model_fingerprint']
     assert with_dependency != with_root
-    # So does Daecore's own code the models load through, such as the
-    # launcher that starts GPU model workers.
-    from daecore import subprocesses
-
-    launcher = Path(subprocesses.__file__)
-    read_bytes = Path.read_bytes
-    monkeypatch.setattr(Path, 'read_bytes', lambda path: read_bytes(path) + (b'#' if path == launcher else b''))
-    assert update()['model_fingerprint'] != with_dependency
+    # So does the code the check runs: the preparation itself, a module it
+    # imports on load, a loader it imports when called, and the launcher
+    # deeper down that starts GPU model workers.
+    loading = ('inference/model_preparation.py', 'inference/model/assets.py', 'inference/roles/embedding.py',
+               'subprocesses.py')
+    for name in loading:
+        edit(name)
+        assert update()['model_fingerprint'] != with_dependency, name
     monkeypatch.setattr(Path, 'read_bytes', read_bytes)
-    assert prepared == ['GPU 0', 'GPU 0', 'GPU 1', 'GPU 1', 'GPU 1', 'GPU 1']
+    tested = ['GPU 0', 'GPU 0', 'GPU 1', 'GPU 1', 'GPU 1', *['GPU 1'] * len(loading)]
+    assert prepared == tested
     # A check that passed only degraded is no evidence, even when an
     # interrupted attempt of the same update had proved every model ready.
     reranker[0] = 'degraded'
     gpu[0] = 'GPU 0'
     assert 'model_fingerprint' not in update(earlier_check=proved['model_fingerprint'])
     reranker[0] = 'ready'
+    # With no evidence left, a runtime without the preparation source still
+    # tests its models: a missing fingerprint never matches missing evidence.
+    preparation = package / 'inference' / 'model_preparation.py'
+    is_file = Path.is_file
+    monkeypatch.setattr(Path, 'is_file', lambda path, **kwargs: path != preparation and is_file(path, **kwargs))
+    assert 'model_fingerprint' not in update()
+    monkeypatch.setattr(Path, 'is_file', is_file)
     update()
-    assert prepared == ['GPU 0', 'GPU 0', 'GPU 1', 'GPU 1', 'GPU 1', 'GPU 1', 'GPU 0', 'GPU 0']
+    assert prepared == [*tested, 'GPU 0', 'GPU 0', 'GPU 0']
     # Repairing a profile with a suspect role tests the models again, and a
     # repair whose test fails leaves the fault in place.
     profile.record_suspect('profile', 'the reranker kept failing')
     update()
-    assert len(prepared) == 9
+    assert len(prepared) == len(tested) + 4
     profile.record_suspect('profile', 'the reranker kept failing')
     reranker[0] = 'failed'
     payload, directory = transaction._read_request(transaction.prepare_request(request, item.candidate))
     transaction._execute(payload, directory)
     assert json.loads((directory / 'result.json').read_bytes())['status'] == 'failed-restored'
-    assert len(prepared) == 10
+    assert len(prepared) == len(tested) + 5
     assert profile.effective_suspect(profile.active_profile()) is not None
 
 

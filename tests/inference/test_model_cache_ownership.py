@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore._exclusive_lock import LockHeldError
+from daecore.daemon.runtime import lease_runtime_targets
 from daecore.inference import model_preparation as prepare_mod
 from daecore.inference.model import _locking, blob_store
 from daecore.inference.model import assets as assets_mod
@@ -85,7 +86,7 @@ def test_runtime_bundle_claim_is_additive_and_proved_under_the_cache_guard(
         first.dir().resolve(), second.dir().resolve(),
     }
     protect_runtimes(monkeypatch, runtime)
-    assert inspect_model_cache().protected_bundles == 2
+    assert inspect_model_cache(runtime_targets=lease_runtime_targets).protected_bundles == 2
 
 
 def test_an_unchanged_claim_needs_no_lease_rewrite(
@@ -174,13 +175,9 @@ def test_failed_ownership_publication_degrades_prepare_and_skips_collection(
         "record_runtime_lease",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("disk full")),
     )
-    monkeypatch.setattr(
-        cache_mod,
-        "collect_model_cache",
-        lambda: pytest.fail("collection must not run without ownership proof"),
+    result = prepare_mod.prepare_models(
+        config, collect=lambda: pytest.fail("collection must not run without ownership proof"),
     )
-
-    result = prepare_mod.prepare_models(config)
 
     assert result.state == prepare_mod.PREPARE_DEGRADED
     assert result.roles[-1].role == "model ownership"
@@ -199,17 +196,17 @@ def test_runtime_return_clears_the_old_absence_window(
     lease = record_runtime_lease((), runtime_path=other)
     protect_runtimes(monkeypatch, current.resolve())
     other.rmdir()
-    assert collect_model_cache(now=100.0, grace_seconds=10.0).deleted_leases == 0
+    assert collect_model_cache(runtime_targets=lease_runtime_targets, now=100.0, grace_seconds=10.0).deleted_leases == 0
     absence = lease.with_suffix(".absent")
     assert absence.is_file()
 
     other.mkdir()
-    collect_model_cache(now=200.0, grace_seconds=10.0)
+    collect_model_cache(runtime_targets=lease_runtime_targets, now=200.0, grace_seconds=10.0)
     assert not absence.exists()
     other.rmdir()
-    assert collect_model_cache(now=300.0, grace_seconds=10.0).deleted_leases == 0
+    assert collect_model_cache(runtime_targets=lease_runtime_targets, now=300.0, grace_seconds=10.0).deleted_leases == 0
     assert lease.is_file()
-    assert collect_model_cache(now=311.0, grace_seconds=10.0).deleted_leases == 1
+    assert collect_model_cache(runtime_targets=lease_runtime_targets, now=311.0, grace_seconds=10.0).deleted_leases == 1
 
 
 def test_absent_runtime_keeps_its_bundle_until_absence_exceeds_grace(
@@ -228,9 +225,9 @@ def test_absent_runtime_keeps_its_bundle_until_absence_exceeds_grace(
     protect_runtimes(monkeypatch, current.resolve())
     other.rmdir()
 
-    first = collect_model_cache(now=10_000.0, grace_seconds=10.0)
+    first = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=10.0)
     assert first.deleted_bundles == 0 and bundle.dir().is_dir()
-    second = collect_model_cache(now=10_011.0, grace_seconds=10.0)
+    second = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_011.0, grace_seconds=10.0)
     assert second.deleted_leases == 1 and second.deleted_bundles == 1
     assert not bundle.dir().exists()
 
@@ -252,7 +249,7 @@ def test_invalid_absence_evidence_keeps_the_lease_and_bundle(
     protect_runtimes(monkeypatch, current.resolve())
     other.rmdir()
 
-    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
 
     assert lease.is_file() and bundle.dir().is_dir()
     assert any("absence evidence is invalid" in blocker for blocker in report.blockers)
@@ -273,7 +270,7 @@ def test_unknown_bundle_is_reported_without_disabling_safe_blob_cleanup(
     record_runtime_lease((), runtime_path=runtime)
     protect_runtimes(monkeypatch, runtime.resolve())
 
-    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
 
     assert unknown.is_dir()
     assert report.deleted_blobs == 1
@@ -294,8 +291,8 @@ def test_pool_crash_residue_is_counted_and_collected(
     record_runtime_lease((), runtime_path=runtime)
     protect_runtimes(monkeypatch, runtime.resolve())
 
-    assert inspect_model_cache().blob_bytes >= residue.stat().st_size
-    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    assert inspect_model_cache(runtime_targets=lease_runtime_targets).blob_bytes >= residue.stat().st_size
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
 
     assert report.deleted_blobs == 1
     assert report.blob_bytes_removed == len(b"orphaned-hard-link")
@@ -320,7 +317,7 @@ def test_blob_collection_does_not_hold_the_global_cache_guard(
         yield None
 
     monkeypatch.setattr(blob_store, "blob_guard", guard)
-    assert collect_model_cache(now=10_000.0, grace_seconds=0).deleted_blobs == 1
+    assert collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0).deleted_blobs == 1
 
 
 def test_failed_recursive_removal_never_restores_a_partial_serving_bundle(
@@ -341,7 +338,7 @@ def test_failed_recursive_removal_never_restores_a_partial_serving_bundle(
 
     real_rmtree = cache_mod.shutil.rmtree
     monkeypatch.setattr(cache_mod.shutil, "rmtree", partial_failure)
-    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
 
     assert not bundle.dir().exists()
     residues = list(bundle.dir().parent.glob(f".{bundle.dir().name}.gc-*"))
@@ -349,7 +346,7 @@ def test_failed_recursive_removal_never_restores_a_partial_serving_bundle(
     assert any("interrupted recursive delete" in error for error in report.errors)
     monkeypatch.setattr(cache_mod.shutil, "rmtree", real_rmtree)
     _age(residues[0], 1_000.0)
-    repaired = collect_model_cache(now=10_000.0, grace_seconds=0)
+    repaired = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
     assert repaired.deleted_staging == 1 and not residues[0].exists()
 
 

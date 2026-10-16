@@ -9,9 +9,6 @@
  "daemon->status": [
   "daemon/services.py"
  ],
- "inference->daemon": [
-  "inference/model/cache.py"
- ],
  "memory->daemon": [
   "memory/canonical/record_holds.py",
   "memory/forget.py",

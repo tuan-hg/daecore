@@ -38,6 +38,8 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
     """
     from daecore import term
     from daecore.config import load_config
+    from daecore.daemon.runtime import lease_runtime_targets
+    from daecore.inference.model.cache import collect_model_cache
     from daecore.inference.model_preparation import (
         PREPARE_DEGRADED,
         PREPARE_FAILED,
@@ -159,6 +161,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
         t0 = time.perf_counter()
         result = prepare_models(
             config, observe=model_preparation_observer(config, rerun=rerun),
+            collect=lambda: collect_model_cache(runtime_targets=lease_runtime_targets),
         )
         failed = [o for o in result.roles if o.state == PREPARE_FAILED]
         degraded = [o.role for o in result.roles if o.state == PREPARE_DEGRADED]

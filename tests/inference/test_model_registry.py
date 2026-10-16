@@ -375,7 +375,7 @@ class StagingProgressTests:
     def test_download_suspends_the_rail_only_while_progress_is_visible(
         self, model_home, monkeypatch, suppressed,
     ):
-        from daecore import term
+        import importlib
 
         spec, contents = _fixture_spec()
         bundle = ma.ManagedBundle("progress", spec.hf_repo, spec.revision, spec.artifacts)
@@ -401,7 +401,8 @@ class StagingProgressTests:
             return download(*args, **kwargs)
 
         monkeypatch.delenv("HF_HUB_DISABLE_PROGRESS_BARS", raising=False)
-        monkeypatch.setattr(term, "suspend_live_output", suspend)
+        # Staging reaches the renderer only through the hook it registers on load.
+        monkeypatch.setattr(importlib.import_module("daecore.term.lifecycle"), "suspend_live_output", suspend)
         monkeypatch.setattr(sys, "stderr", _FakeTTY())
         monkeypatch.setattr("huggingface_hub.hf_hub_download", observed_download)
         if suppressed:

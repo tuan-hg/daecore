@@ -36,6 +36,13 @@ _ACCEL_PROVIDER_LABELS = {
 }
 
 
+def accelerator_label(provider: str) -> str:
+    """The operator-facing name of an execution provider."""
+    return _ACCEL_PROVIDER_LABELS.get(
+        provider, provider.removesuffix('ExecutionProvider'),
+    )
+
+
 @dataclass(frozen=True)
 class AcceleratorStatus:
     """Snapshot of ONNX Runtime provider state plus hardware hints."""

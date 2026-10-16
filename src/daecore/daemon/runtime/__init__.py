@@ -115,6 +115,17 @@ def pointer_target(runtime_root: Path) -> Path | None:
     return _read_pointer(runtime_root / "current")
 
 
+def lease_runtime_targets() -> tuple[Path, ...]:
+    """The selected and rollback runtimes, whose model leases cache collection
+    must honour. Unreadable runtime custody raises, so collection stays blocked."""
+    state = health()
+    if state.rollback_error is not None:
+        raise RuntimeError(state.rollback_error)
+    return tuple(
+        target for target in (state.current_target, state.rollback_target) if target is not None
+    )
+
+
 def is_managed_runtime(target: Path, *, runtime_root: Path | None = None) -> bool:
     """The relay's intact predicate, anchored to this installation's runtime root."""
     root = home() / "runtime" if runtime_root is None else runtime_root

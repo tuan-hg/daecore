@@ -11,7 +11,6 @@ def prepared_model_ownership(monkeypatch):
     from daecore.inference.model import cache
 
     monkeypatch.setattr(cache, "record_runtime_lease", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(cache, "collect_model_cache", cache.CacheCollectionReport)
 
 
 @pytest.fixture

@@ -325,7 +325,7 @@ root leaves   relay_support · paths · envconf · classifier_facets · cpu_capa
               · model_ids · source_identity · sqlite_identity · time_utils · term · _version
               · schema_versions · _durable_file
               · _exclusive_lock · daemon_lock · held_lock · lifecycle_gate · path_lock · ignore_policy
-              · exit_codes · read_posture
+              · exit_codes · read_posture · live_output
               (import nothing but other leaves, at module load or at call time.
               `relay_support` holds the stdlib-only modules the standalone
               relay `daecore/relay.py` is generated from
@@ -346,7 +346,9 @@ root leaves   relay_support · paths · envconf · classifier_facets · cpu_capa
               pattern grammar that configuration, admission, builds and the
               watcher share. `exit_codes` is the one exit-code vocabulary that
               commands and the install flow they compose return; the shared
-              verb parser in `term` imports it. The cross-process locks every
+              verb parser in `term` imports it. `term` registers in
+              `live_output` how a direct terminal writer suspends its live
+              rows, so model downloads never import `term`. The cross-process locks every
               package shares sit at the root: the exclusive and daemon locks,
               the held-handle lock, the lifecycle gate and the path lock)
 

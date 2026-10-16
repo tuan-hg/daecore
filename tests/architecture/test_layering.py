@@ -10,8 +10,10 @@ stdlib-only modules the published relay copy is generated from, so home
 resolution and the time/integrity validators have one definition),
 ``document_formats``, ``_exclusive_lock`` (the lock primitive the root lock
 modules share), ``evidence_identity`` (the reference grammar
-``chunk_identity`` builds on) and ``exit_codes`` (the exit-code vocabulary the
-shared verb parser in ``term`` exits with). Lazy imports remain available for optional
+``chunk_identity`` builds on), ``exit_codes`` (the exit-code vocabulary the
+shared verb parser in ``term`` exits with) and ``live_output`` (where ``term``
+registers how a direct terminal writer suspends its live rows, so model
+downloads never import ``term``). Lazy imports remain available for optional
 dependencies, but a leaf's call-time imports may reach other leaves only: a
 root module that needs a package at call time is not a leaf, and the
 packages that import it are listed in the table.
@@ -43,7 +45,8 @@ ROOT_LEAVES = _census.ROOT_LEAVES
 # Leaves other leaves may import at module level. Each must itself import no
 # daecore code at all, so leaf-to-leaf edges cannot form a cycle.
 LEAF_IMPORTABLE_LEAVES = {
-    "_exclusive_lock", "document_formats", "evidence_identity", "exception_text", "exit_codes", "file_read", "input_budget", "private_files", "relay_support",
+    "_exclusive_lock", "document_formats", "evidence_identity", "exception_text", "exit_codes", "file_read", "input_budget",
+    "live_output", "private_files", "relay_support",
 }
 
 # package -> non-leaf packages it may import at module level. Every entry is
