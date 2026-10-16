@@ -654,7 +654,7 @@ def test_the_guard_waits_while_a_publication_may_be_replacing_the_receipt(discov
     import threading
 
     from daecore.corpus_pause import read_corpus_pause
-    from daecore.storage.index.generations import generation_lease
+    from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
 
     corpus = discovered_corpus
     watchers = corpus.harness.serving.watchers
@@ -667,7 +667,15 @@ def test_the_guard_waits_while_a_publication_may_be_replacing_the_receipt(discov
     held, release = threading.Event(), threading.Event()
 
     def publisher():
-        with generation_lease(corpus.base):
+        with ExitStack() as stack:
+            def take_lease():
+                try:
+                    stack.enter_context(generation_lease(corpus.base))
+                except GenerationLeaseHeldError:  # the startup replay holds it for a moment
+                    return False
+                return True
+
+            wait_for(take_lease)
             held.set()
             assert release.wait(5)
 
