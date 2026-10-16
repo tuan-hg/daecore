@@ -1214,7 +1214,7 @@ def _active_note(
                 raise AnnotationError(
                     'annotation_revision_stale',
                     f'note {annotation_event_id} on {target.id} has moved on; inspect the '
-                    'memory for its current revision and retry',
+                    "memory for the note's current text and revision, then decide again",
                 )
             return active, index, entry
     if any(entry['event_id'] == annotation_event_id for entry in stale_annotations(target)):

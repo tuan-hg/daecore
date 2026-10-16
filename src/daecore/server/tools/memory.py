@@ -55,39 +55,38 @@ def remember(
     """Save a settled decision or verified finding that future work would reuse.
 
     Save it once it settles: what is true or decided, why, and any condition
-    that limits it. Keep proposals and variants still being weighed in the
-    conversation, and save the conclusion, not each draft that would later
-    need correcting. Act in the same turn when the user asks to save
-    something, when work must be handed to a later session, or when a point
-    settles; a write deferred to the end of a session is the one that never
-    happens. Being in this conversation does not make information unworthy
-    of memory: the conversation ends. Skip transient progress, guesses, and
-    what memory or the cited sources already say.
+    that limits it. Proposals still being weighed stay in the conversation;
+    save the conclusion, not drafts that would later need correcting. Act in
+    the same turn when the user asks to save something, when work must pass
+    to a later session, or when a point settles: a write deferred to the end
+    of a session is the one that never happens. Being in this conversation
+    does not make information unworthy of memory: the conversation ends.
+    Skip transient progress, guesses, and what memory or cited sources
+    already say.
 
     If this changes something already saved, correct the old memory instead
     of adding beside it: `annotate_memory` (added context),
-    `supersede_memory` (a wrong core claim) or `merge_memories` (actual
-    duplicates). Exact repeats reuse their ID; other text is always saved.
+    `supersede_memory` (wrong core claim) or `merge_memories` (true
+    duplicates). An exact repeat reuses its ID (`reaffirmed`); other text is
+    always saved.
 
-    One decision or finding per call: a bundle can only be corrected whole.
-    A handoff records what a later session must know to continue (state,
-    open decisions, next step), not a narrative of the session. Free-form
-    prose is sufficient: the server classifies it and manages its lifecycle,
-    so add no type tags and make no calls to earn usage credit. Recall
-    preserves selected passages; any cut to fit is marked. Cite what a point
-    rests on (files, headings, passages, memories) so a later change to it
-    reaches this memory, and store what those do not already say.
+    One decision or finding per call: a bundle can only be corrected whole. A
+    handoff records what a later session needs (state, open decisions, next
+    step), not a session narrative. Free-form prose is sufficient: the server
+    classifies it and manages its lifecycle, so add no type tags and make no
+    calls to earn usage credit. Recall preserves selected passages and marks
+    any cut. Cite what a point rests on (files, headings, passages, memories)
+    so a later change reaches this memory.
 
-    Returns `outcome` `created` or `reaffirmed` (the same text was already
-    saved), the memory's short `id`, its `citations_revision` for update_citations,
-    and `notices` only when something needs attention. A new memory also
-    lists up to three `neighbors`, the closest current memories with their
-    dates and opening words: candidates to compare, never detected
-    duplicates; correct one whose claim this changes. A `similar_memory`
-    notice marks a nearly identical one; it never merges claims. An identical
-    retry within an hour replays the committed result (`retry.replayed`);
-    `mutation_outcome_unconfirmed` or `mutation_in_progress` means retry the
-    identical call, and other refusals name what to fix.
+    Returns `outcome` `created` or `reaffirmed`, the short `id`,
+    `citations_revision` for update_citations, and `notices` only when
+    something needs attention. A new memory lists up to three `neighbors`,
+    the closest current memories with dates and opening words: candidates to
+    compare, never detected duplicates; correct one whose claim this changes.
+    A `similar_memory` notice marks a nearly identical one; it never merges
+    claims. An identical retry within an hour replays the committed result
+    (`retry.replayed`); errors and refusals say whether to retry or what to
+    fix.
     """
 
     from daecore.memory.action_preflight import (
@@ -252,9 +251,8 @@ def update_citations(
     when a lost response's change is still in force. `citations_revision_stale`
     means another change came first: inspect the memory for the current token
     and decide again. An identical retry within an hour replays the committed
-    result (`retry.replayed`); `mutation_outcome_unconfirmed` or
-    `mutation_in_progress` means retry the identical call. Other refusals,
-    such as a citation target that is not current, name what to fix.
+    result (`retry.replayed`); errors and refusals say whether to retry or
+    what to fix.
     """
 
     from daecore.evidence_identity import (

@@ -145,10 +145,8 @@ def supersede_memory(
     Returns `outcome` `retired` or `replaced`, `correction_id` (the id
     `revert_correction` needs to undo it), `retired` (the target) and, when
     replaced, the new memory's short `id`. An identical retry within an hour
-    replays the committed result (`retry.replayed`);
-    `mutation_outcome_unconfirmed` or `mutation_in_progress` means retry the
-    identical call. Other refusals, such as a target that is not a current
-    owned memory, name what to fix.
+    replays the committed result (`retry.replayed`); errors and refusals say
+    whether to retry or what to fix.
     """
 
     from daecore.memory.action_preflight import (
@@ -393,10 +391,8 @@ def merge_memories(
     Returns `outcome` `merged`, `correction_id` (what `revert_correction`
     needs), the new memory's short `id` and the `retired` targets. An
     identical retry within an hour replays the committed result
-    (`retry.replayed`); `mutation_outcome_unconfirmed` or
-    `mutation_in_progress` means retry the identical call. Other refusals,
-    such as targets from different workspaces or a target that is not
-    current, name what to fix.
+    (`retry.replayed`); errors and refusals say whether to retry or what to
+    fix.
     """
 
     from daecore.memory.action_preflight import (
@@ -640,10 +636,8 @@ def revert_correction(
     Returns `outcome` `reverted`, the `restored` targets, the `retired`
     replacement if there was one, and `citations_removed`. Reverting an
     already reverted correction is refused, except that an identical retry
-    within an hour replays the committed result (`retry.replayed`);
-    `mutation_outcome_unconfirmed` or `mutation_in_progress` means retry the
-    identical call, and `action_preflight.correction_missing` means no such
-    accessible correction matches.
+    within an hour replays the committed result (`retry.replayed`); errors
+    and refusals say whether to retry or what to fix.
     """
 
     from daecore.memory.action_preflight import (
@@ -713,11 +707,11 @@ def annotate_memory(
     model: Model,
     operation: Annotated[str, Field(description='`add` (default), `edit` or `withdraw`.')] = 'add',
     annotation_event_id: Annotated[str | None, Field(description=(
-        "For edit and withdraw: the note's `event_id` in inspect's `annotations.active`, or "
+        "For edit and withdraw: the note's `event_id` in inspect's `notes`, or "
         "`annotation_event_id` from the note's last result."
     ))] = None,
     annotation_revision: Annotated[str | None, Field(description=(
-        "For edit and withdraw: the note's full `revision` in inspect's `annotations.active`, or "
+        "For edit and withdraw: the note's full `revision` in inspect's `notes`, or "
         "`annotation_revision` from its last result."
     ))] = None,
     citations: Citations = None,
@@ -752,9 +746,9 @@ def annotate_memory(
     Returns `outcome` `annotated`, `edited`, `withdrawn` or `unchanged` (an
     identical active note, or no change), the memory's short `id`, the
     note's `annotation_event_id` and, unless withdrawn, its new
-    `annotation_revision`. `annotation_revision_stale` means the note moved
-    on: inspect for its current revision. An identical retry within an hour
-    replays the committed result (`retry.replayed`).
+    `annotation_revision`. An identical retry within an hour replays the
+    committed result (`retry.replayed`); errors and refusals say whether to
+    retry or what to fix.
     """
 
     from daecore.memory.action_preflight import (

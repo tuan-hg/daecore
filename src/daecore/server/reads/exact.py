@@ -358,7 +358,8 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
     binding = digest([request.preset, predicates, request.order, selection.workspace_ids])
     decoded = decode_cursor(cursor, kind=request.preset, frozen_time=request.preset == 'browse', undated=True)
     if decoded and decoded['request'] != binding:
-        raise PageError('invalid_cursor', 'the cursor belongs to a different query, filters, order or workspace')
+        raise PageError('invalid_cursor',
+                        'the cursor belongs to a different query, filters, order or workspace; restart without it')
     after = Position(*decoded['after']) if decoded else None
     query = filters.query
     capacity = limits.identifier_confirmations if query and query.has_identifiers else limits.ordinary_confirmations

@@ -60,7 +60,7 @@ def explore_link(
         'Hops from the root, 1 (default) to 3; more hops also follow the links of the items reached.'
     ))] = 1,
     mentions: Annotated[bool, Field(description=(
-        'Also follow file paths written in prose or code, which are otherwise only counted.'
+        'Also follow resolvable file paths written in inline code and section references.'
     ))] = False,
     history: Annotated[bool, Field(description=(
         'Also reach retired memories and archived documents, and follow corrections (`replaced_by`, labeled '
@@ -84,8 +84,8 @@ def explore_link(
     with a separate call only when it matters, never every recall result.
     Not a search: nothing is ranked, no model runs, nothing is written, and a
     link is only what an agent or a document wrote, never proof. `inspect`
-    reads one item in full; `inspect(id, links=true)` lists every link around
-    it, including those a walk does not follow.
+    reads one item in full; `inspect(id, links=true)` lists its citations and
+    written links, including unresolved ones a walk does not follow.
 
     The default walks one hop both ways over deliberate links: citations,
     explicit links, and from a memory the other memories citing the same
@@ -95,21 +95,19 @@ def explore_link(
     may not see is neither followed nor counted.
 
     Each item appears once, on one shortest path: a short `id`, `kind`,
-    `depth`, an exact `excerpt`, `via` (the ids from the root) and the links
-    on that path: a discovery path, not every relationship among the items.
-    A file shows its `file` path and a `corp_` root its exact `passage`. A
-    citation carries its `status` (`current`, `modified` or `stale`, of the
-    cited words against the indexed file) and `moved_to` when its file
-    probably moved.
+    `depth`, an exact `excerpt`, `via` (the ids from the root) and `links`
+    (the hop that reached it): a discovery path, not every relationship among
+    the items. A file shows its `file` path; a `corp_` root resolves to its
+    heading or file, and only a records file keeps the exact `passage`. A
+    citation carries its `status` (`current`, `modified` or `stale`, against
+    the indexed source or a memory's current revision) and `moved_to` when
+    its file probably moved.
 
     A page holds at most 20 items. `status` is `partial` with a `cursor`,
     `complete` when the depth is exhausted, or `limit_reached` when the walk's
     allowance ran out, never reported complete. `links_changed` means links
-    you can see changed during the walk. A refusal carries a `code`, and a
-    root or cursor refusal an `action` saying what to do: `not_available`,
-    `retired`, `ambiguous_root`, `root_too_large`, a cursor code (start again
-    without it); also `invalid_request`, or retryable `index_busy` or
-    `links_unavailable`.
+    you can see changed during the walk. A refusal carries a `code`, whether
+    a retry may help, and for a root or cursor an `action` saying what to do.
     """
     from daecore.server.reads.link_walks import WalkRequest, WalkRestart, WalkRootError
     from daecore.server.reads.links import LinkReadError, explore_page, reader_access

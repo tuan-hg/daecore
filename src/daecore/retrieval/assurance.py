@@ -74,18 +74,16 @@ def assurance_declarations() -> FeatureDeclarations:
                 capability_id=_CAPABILITY_ID,
                 title="Continuity recall",
                 purpose=(
-                    "Retrieve corpus and memory. Installation owns initial native "
-                    "consent; ordinary sync catches up approved sources; sync connect "
-                    "is later consent; sync disconnect is terminal user revocation."
+                    "Retrieve source passages and memory by relevance, chronology or "
+                    "recent activity. Only approved sources are indexed: the user "
+                    "consents to agent-memory sources at installation or later, and a "
+                    "disconnected source stays disconnected."
                 ),
-                use_when=(
-                    "a new question needs prior decisions, constraints, or lessons, "
-                    "or approved source sync needs attention."
-                ),
+                use_when="a new question needs prior decisions, constraints, or lessons.",
                 avoid_when=(
-                    "Skip recall when the task is self-contained. Do not invent native "
-                    "consent or treat refresh as routine sync. Absorb registers one "
-                    "workspace; sync owns native-source policy and catch-up."
+                    "Skip recall when the task is self-contained. Never invent source "
+                    "consent or treat a full rebuild as routine catch-up; registering a "
+                    "workspace is separate from agent-memory consent and catch-up."
                 ),
             ),
         ),

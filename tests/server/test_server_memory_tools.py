@@ -144,7 +144,7 @@ class RecallSurfaceTests(unittest.TestCase):
 
         self.assertIn('save a settled decision or verified finding', remember_doc)
         self.assertIn('free-form prose is sufficient', remember_doc)
-        self.assertIn('recall writes nothing', recall_doc)
+        self.assertIn('recall saves no memory', recall_doc)
         self.assertIn('`remember` saves a settled insight', recall_doc)
 
     def test_instructions_do_not_advertise_removed_remember_params(self):

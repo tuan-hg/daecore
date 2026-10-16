@@ -131,10 +131,10 @@ def health(ctx: Context | None = None) -> HealthPacket:
     failures. `citations` counts document citations stale or unresolved for
     30 days (`stale_for_30_days`) among those the index has judged
     (`checked`), only as far as this reader may see them. `archive` lists,
-    per registered workspace, the archived documents and passages current
-    recall leaves out; an empty list means none. A block that could not be
-    read is left out rather than guessed, and a count that could not be read
-    is null.
+    for each enabled workspace that has any, the archived documents and
+    passages current recall leaves out; an empty list means none. A block
+    that could not be read is left out rather than guessed, and a count that
+    could not be read is null.
 
     `fetch_stats` counts the memory and source population; the operator's
     `daecore doctor` checks integrity.

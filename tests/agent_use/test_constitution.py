@@ -54,8 +54,9 @@ def test_constitution_states_the_required_relationship() -> None:
     assert "reuse evidence already available" in flat
     assert "as new problems arise throughout the work" in flat
     assert "before asking the user to reconstruct past decisions" in flat
-    assert "durable decision or reusable finding is settled" in flat
-    assert "store it in Daecore with its reason, one entry per insight" in flat
+    assert "Once settled, store each durable decision or reusable finding" in flat
+    assert "in Daecore with its reason, one entry per insight" in flat
+    assert "find and correct the memories that describe it in the same turn" in flat
     assert "Correct recalled evidence when needed" in flat
     assert "replace or retire wrong owned memory" in flat
     assert "repair its source within existing authority" in flat

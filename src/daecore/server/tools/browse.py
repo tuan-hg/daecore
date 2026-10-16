@@ -169,11 +169,10 @@ def browse(
     A page holds at most 20 items. A `cursor` means more may remain, even after a
     short or empty page: an unreadable item leaves a notice and still advances the
     page. No cursor ends the scan; its notices name what it could not read, and
-    nothing outside the selection was searched. `cursor_stale` or `snapshot_changed`
-    (retryable) means restart without the cursor; `invalid_filter` names the filter
-    to fix; `response_limit` means narrow the filters. To find which values a
-    population holds, use `fetch_stats` with `group_by`. Read-only: no lifecycle
-    credit.
+    nothing outside the selection was searched. Errors say whether to retry,
+    restart without the cursor, or what to fix. To find which values a
+    population holds, use `fetch_stats` with `group_by`. Read-only: no
+    lifecycle credit.
     """
     from daecore.memory.filtering import FilterError, compile_filters
     from daecore.server.reads.browse import browse_projection, browse_request
@@ -257,11 +256,9 @@ def fetch_stats(
     carry the grouped value. Overlapping labels or contributions need not sum to
     the totals.
 
-    `invalid_filter` or `invalid_group` names what to fix; `group_cardinality` or
-    `response_limit` means narrow the filters or grouping; `retrieval_busy` or
-    `snapshot_changed` (retryable) means ask again. Passages of archived documents
-    count only with `archived`; `health` counts them per workspace. Read-only: no
-    lifecycle credit.
+    Errors say whether to retry or what to narrow or fix. Passages of archived
+    documents count only with `archived`; `health` counts them per workspace.
+    Read-only: no lifecycle credit.
     """
     from daecore.memory.filtering import FilterError, compile_filters
     from daecore.server.reads.exact import compile_group_by

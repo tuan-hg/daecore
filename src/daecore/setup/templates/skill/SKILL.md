@@ -13,7 +13,7 @@ agent-use policy in `daecore://capabilities`; this skill covers installation,
 connections and maintenance, not ordinary memory use.
 
 If the CLI is absent, install it in an isolated environment with Python 3.12
-or newer: `pipx install daecore`. Then run `daecore setup`. Review the exact
+to 3.14: `pipx install daecore`. Then run `daecore setup`. Review the exact
 agent connections and native-memory sources with the user before approval.
 Installation is user-wide and does not add the current directory.
 

@@ -1021,8 +1021,8 @@ class Engine:
             # conflicts before any of that work happens.
             current = citations_revision_for(record)
             stale = citations_revision != current
-            stale_message = (f'citations_revision {citations_revision} is stale; '
-                             f'inspect {record.id} for the current token and retry')
+            stale_message = (f'citations_revision {citations_revision} is stale; inspect {record.id} '
+                             'for its current citations and token, then decide again')
             deltas = (citation_deltas_from(self._own_events(record.id), previous_revision=citations_revision)
                       if stale else [])
             if stale and not deltas:

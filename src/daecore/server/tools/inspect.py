@@ -86,9 +86,8 @@ def inspect(
     needs. `explore_link` follows them.
 
     `stale_id` means recall again for a current id; similar content is never
-    substituted. `ambiguous_id` lists matches. `invalid_continuation` means restart
-    without the cursor; a retryable error means retry shortly. Read-only: no
-    lifecycle credit, model or generated summary.
+    substituted. Other errors say whether to retry or what to change.
+    Read-only: no lifecycle credit, model or generated summary.
     """
 
     from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
