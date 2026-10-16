@@ -286,10 +286,8 @@ class WatchQueues:
                     owed.extend(path for held in self._given_up.values() for path in held.values())
             for path in owed:
                 self._pending_replays[os.path.normcase(str(path))] = path, object()
-            dirty = self._given_up_dirty
             pending = list(self._pending_replays.values())
-        if dirty:
-            self._save_given_up()
+        self._save_given_up(only_if_dirty=True)
         return pending
 
     def acknowledge_replay(self, path: Path, token: object) -> None:
@@ -299,16 +297,20 @@ class WatchQueues:
             if current is not None and current[1] is token:
                 self._pending_replays.pop(key)
 
-    def _save_given_up(self) -> None:
+    def _save_given_up(self, *, only_if_dirty: bool = False) -> None:
         """Record the given-up paths, so a restart still retries and shows them.
 
         A record not yet read is never replaced, and a failed save stays pending
-        for the maintenance tick to retry.
+        for the maintenance tick to retry. ``only_if_dirty`` saves only a pending
+        change, after any save already writing has finished, so the record is
+        current when the tick returns.
         """
         from daecore._atomic_file import atomic_write_bytes
 
         with self._given_up_save_lock:
             with self._change_queues_lock:
+                if only_if_dirty and not self._given_up_dirty:
+                    return
                 if self._given_up_unread:
                     self._given_up_dirty = True
                     return
@@ -694,9 +696,6 @@ class WatchQueues:
                         self._corpus_queue = None
                     else:
                         self._native_queue = None
-        with self._change_queues_lock:
-            dirty = self._given_up_dirty
-        if dirty:
-            self._save_given_up()
+        self._save_given_up(only_if_dirty=True)
         if failures:
             raise ExceptionGroup('change queues have not finished draining', failures)

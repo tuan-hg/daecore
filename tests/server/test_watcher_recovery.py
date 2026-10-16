@@ -319,7 +319,8 @@ def test_a_file_given_up_before_a_restart_is_retried_and_shown_after_it(watched_
     monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     harness.emit(*(FileCreatedEvent(str(path)) for path in (bad, good)))
     wait_for(lambda: harness.serving.watchers.snapshot()['corpus']['given_up_count'] == 1)
-    assert given_up_path().is_file()
+    # The record is saved just after the count changes; the restart below needs it.
+    wait_for(given_up_path().is_file)
     tried = calls['bad.md']
     unreadable.clear()
 
@@ -496,6 +497,34 @@ def test_a_given_up_record_that_failed_to_save_is_saved_later(watched_corpus, mo
         harness.serving.watchers.reconcile_corpus()
     else:
         harness.serving.close()
+    assert _recorded_given_up() == {'ws-test': ['bad.md']}
+
+
+def test_the_tick_returns_after_a_save_already_writing(watched_corpus, monkeypatch):
+    from daecore import _atomic_file
+    from daecore.server.watch_queues import given_up_path
+
+    harness = watched_corpus
+    write = _atomic_file.atomic_write_bytes
+    writing, release = threading.Event(), threading.Event()
+
+    def slow_write(dest, payload):
+        if Path(dest).name == given_up_path().name:
+            writing.set()
+            release.wait(5)
+        return write(dest, payload)
+
+    monkeypatch.setattr(_atomic_file, 'atomic_write_bytes', slow_write)
+    _give_up_on_bad(harness, monkeypatch)
+    assert writing.wait(5)
+    tick = threading.Thread(target=harness.serving.watchers.reconcile_corpus)
+    tick.start()
+    tick.join(0.2)
+    # The save already writing has taken the pending change; the tick waits for it to land.
+    assert tick.is_alive()
+    release.set()
+    tick.join(5)
+    assert not tick.is_alive()
     assert _recorded_given_up() == {'ws-test': ['bad.md']}
 
 

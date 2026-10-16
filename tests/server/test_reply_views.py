@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory import evidence_inspection
+from daecore.memory.correction import SAC_FIRST_RECORDED_KEY
 from daecore.memory.evidence_inspection import inspect_evidence
 from daecore.memory.records.annotations import build_note_entry
 from daecore.memory.records.citations import CitationTarget, build_citation_entry
@@ -40,8 +41,10 @@ from tests.retrieval.test_roles import stamp
 _AT = datetime(2026, 1, 2, tzinfo=UTC)
 
 
-def memory_packet():
+def memory_packet(first_recorded=None):
     record = make_record('The stored memory, in full.', created_at=_AT, updated_at=_AT, **stamp(decision=1))
+    if first_recorded is not None:
+        record.metadata[SAC_FIRST_RECORDED_KEY] = {'corr_prior': first_recorded}
     support = make_record('support')
     citation = build_citation_entry(
         source_record=record, target=CitationTarget(support.id, support.content, {
@@ -124,6 +127,15 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
     for key in ('tool', 'ok', 'outcome', 'duration_ms', 'notices'):
         assert result[key] == packet[key]
     assert packet == before
+
+
+def test_inspect_shows_when_the_claim_was_first_recorded_only_when_earlier():
+    carried = inspection_view(memory_packet(first_recorded='2025-07-16T15:52:57.535642Z'), include=frozenset(),
+                              extras=InspectionExtras())
+    assert carried['first_recorded_at'] == '2025-07-16T15:52:57.535642Z'
+    assert carried['created_at'] == _AT.isoformat().replace('+00:00', 'Z')
+    own = inspection_view(memory_packet(), include=frozenset(), extras=InspectionExtras())
+    assert 'first_recorded_at' not in own
 
 
 @pytest.mark.parametrize('factory', [memory_packet, passage_packet])

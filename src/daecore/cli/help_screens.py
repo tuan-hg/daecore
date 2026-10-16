@@ -46,10 +46,6 @@ def render_bare_usage(*, stream=None) -> None:
 def render_root_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
     s = stream or sys.stdout
     help_map = _command_help_map(parser)
-    groups = {action.dest for sub in parser._actions  # noqa: SLF001
-              if isinstance(sub, argparse._SubParsersAction)  # noqa: SLF001
-              for action in sub._choices_actions  # noqa: SLF001
-              if any(isinstance(a, argparse._SubParsersAction) for a in sub.choices[action.dest]._actions)}  # noqa: SLF001
     lines = [term.style(help_text('daecore <command> [options]', stream=s), 'bold', stream=s)]
     placed = set()
     for title, names in _ROOT_SECTIONS:
@@ -59,7 +55,7 @@ def render_root_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
         rows = [(name, help_map[name])
                 for name in names if name in help_map]
         if rows:
-            lines += ['', heading(title, stream=s), help_rows(rows, stream=s, accented_labels=groups)]
+            lines += ['', heading(title, stream=s), help_rows(rows, stream=s)]
         placed.update(names)
     options = [(', '.join(action.option_strings), action.help)
                for action in parser._actions  # noqa: SLF001 - argparse has no public tree API

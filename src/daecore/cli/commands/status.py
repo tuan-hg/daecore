@@ -149,6 +149,11 @@ def _busiest_first(rows):
     return sorted(rows, key=lambda row: (-row['calls'], row['name']))
 
 
+def _total_row(value: str) -> tuple:
+    """A panel's whole, bold so it stands apart from the parts listed beneath it."""
+    return ('total', value, ('bold',), ('bold',))
+
+
 def _measured_roots(roots, home) -> list[str]:
     """The measured folders, home first; a folder inside another was counted with it."""
     paths = [Path(root) for root in roots]
@@ -221,7 +226,9 @@ def _render_resource_details(snapshot, stream):
     disk = snapshot.resources.get('disk', {})
     if disk.get('categories'):
         largest_first = sorted(disk['categories'].items(), key=lambda item: -item[1])
-        term.panel('Disk use', [(name, term.format_bytes(size)) for name, size in largest_first], stream=stream)
+        total = term.format_bytes(disk['unique_file_bytes'])
+        term.panel('Disk use', [_total_row(f'at least {total} (incomplete)' if disk['state'] == 'partial' else total),
+                                *[(name, term.format_bytes(size)) for name, size in largest_first]], stream=stream)
         roots = _measured_roots(disk.get('roots') or (), snapshot.daecore_home)
         if roots:
             term.step('info', 'Measured in ' + ' and '.join(roots), detail='shared files counted once', stream=stream)
@@ -241,7 +248,7 @@ def _render_resource_details(snapshot, stream):
             stream=stream)
     lifetime = usage['all_time']
     since = term.format_when(datetime.fromtimestamp(usage['started_at']).astimezone())
-    term.panel(f'MCP tool use {dot} all time', [('recorded', f"{term.count(lifetime['calls'], 'call')} since {since}"),
+    term.panel(f'MCP tool use {dot} all time', [_total_row(f"{term.count(lifetime['calls'], 'call')} since {since}"),
         *[(row['name'], f"{term.count(row['calls'], 'call')} {dot} "
                         f"{term.format_duration_ms_with_seconds(row['duration_ms'] / row['calls'])} avg.")
           for row in _busiest_first(lifetime['by_tool'])]], stream=stream)

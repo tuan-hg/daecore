@@ -638,17 +638,19 @@ def panel(
 
     The box border is retired (flat-minimal register) — hierarchy comes from
     weight and dimming. A ``subtitle`` renders dim beneath the title. Each row
-    is ``(label, value)`` or ``(label, value, value_styles)``; the third
-    element colors just that value (e.g. green ``ready`` / red ``down``).
-    Labels render dim and right-align to one column. Narrow terminals wrap or
-    stack complete fields; pipes keep full rows.
+    is ``(label, value)``, ``(label, value, value_styles)`` or ``(label, value,
+    value_styles, label_styles)``; the third element colors just that value
+    (e.g. green ``ready`` / red ``down``) and the fourth replaces the dim label,
+    as for a bold total. Labels right-align to one column. Narrow terminals wrap
+    or stack complete fields; pipes keep full rows.
     """
     s = _resolve(stream)
     norm = [
-        (safe_text(r[0]), safe_text(r[1]), tuple(r[2]) if len(r) >= 3 and r[2] else ())
+        (safe_text(r[0]), safe_text(r[1]), tuple(r[2]) if len(r) >= 3 and r[2] else (),
+         tuple(r[3]) if len(r) >= 4 and r[3] else tuple(label_styles))
         for r in rows
     ]
-    label_w = max((_visible_len(k) for k, _, _ in norm), default=0)
+    label_w = max((_visible_len(k) for k, *_ in norm), default=0)
     tw = term_width(s)
     rail = _active_lifecycle_rail(s)
     connector = style(glyph('│', s), 'dim', stream=s) + '  ' if rail is not None else ''
@@ -662,17 +664,17 @@ def panel(
 
     out = ['', *(style(t, *title_styles, stream=s) for t in heading(title)),
            *(style(t, 'dim', stream=s) for t in heading(subtitle))]
-    for k, v, vstyles in norm:
+    for k, v, vstyles, kstyles in norm:
         prefix = '  ' + ' ' * (label_w - _visible_len(k)) + k + '  '
         prefix_width = _visible_len(prefix)
         if is_tty and tw - prefix_width < 24:
-            out.extend('  ' + style(chunk, *label_styles, stream=s)
+            out.extend('  ' + style(chunk, *kstyles, stream=s)
                        for chunk in _wrap_text(k, tw - 2))
             out.extend('    ' + _marked(chunk, vstyles, s)
                        for chunk in _wrap_text(v, tw - 4))
         else:
             values = _wrap_text(v, tw - prefix_width) if is_tty else [v]
-            out.append(style(prefix, *label_styles, stream=s) + _marked(values[0], vstyles, s))
+            out.append(style(prefix, *kstyles, stream=s) + _marked(values[0], vstyles, s))
             out.extend(' ' * prefix_width + _marked(chunk, vstyles, s) for chunk in values[1:])
     lines = [connector + line for line in out]
     _emit_text(s, '\n'.join(_opening(s, lines, style(glyph('│', s), 'dim', stream=s))) + '\n')

@@ -222,19 +222,28 @@ def test_owned_only_recall_does_not_invent_a_source_repair_need():
 
 
 @pytest.mark.parametrize('focus', FOCUS_VALUES)
-def test_a_memory_shows_its_dates_under_every_focus(focus):
-    replacement, fresh = atom(1), atom(2)
-    for item, name in ((replacement, 'replacement'), (fresh, 'fresh')):
+def test_a_memory_shows_its_times_under_every_focus(focus):
+    replacement, fresh, same_day, same_second = atom(1), atom(2), atom(3), atom(4)
+    for item, name in ((replacement, 'replacement'), (fresh, 'fresh'), (same_day, 'same-day'),
+                       (same_second, 'same-second')):
         item.update(chunk_id=None, memory_id=mem_ref(name), kind='owned_memory', channel='memory',
                     source_path=None)
     # A rewrite saved on 2026-10-08 whose forgotten original was first recorded in July.
-    replacement.update(created_at='2026-10-08T02:20:55Z', first_recorded_at='2026-07-16T10:00:00Z', correction={
-        'reason': 'Commit hashes replaced by dated descriptions.', 'forgotten': 1})
+    replacement.update(created_at='2026-10-08T02:20:55.371668+00:00', first_recorded_at='2026-07-16T15:52:57.5Z',
+                       correction={'reason': 'Commit hashes replaced by dated descriptions.', 'forgotten': 1})
     fresh.update(created_at='2026-10-15T17:00:00Z', first_recorded_at='2026-10-15T17:00:00Z')
-    packet = packaged(compose([replacement, fresh, atom(3)], focus))
-    rewritten, saved, source = packet['items']
-    assert (rewritten['recorded_at'], rewritten['first_recorded_at']) == ('2026-10-08', '2026-07-16')
-    assert saved['recorded_at'] == '2026-10-15' and 'first_recorded_at' not in saved
+    # A correction made later the same day still shows when the claim was first recorded.
+    same_day.update(created_at='2026-10-15T18:30:00Z', first_recorded_at='2026-10-15T09:15:00Z')
+    same_second.update(created_at='2026-10-15T18:30:00.9Z', first_recorded_at='2026-10-15T18:30:00.1Z')
+    packet = packaged(compose([replacement, fresh, same_day, same_second, atom(5)], focus))
+    rewritten, saved, corrected, instant, source = packet['items']
+    # UTC to the second: the stored time with its fraction cut.
+    assert (rewritten['recorded_at'], rewritten['first_recorded_at']) == ('2026-10-08T02:20:55Z',
+                                                                          '2026-07-16T15:52:57Z')
+    assert saved['recorded_at'] == '2026-10-15T17:00:00Z' and 'first_recorded_at' not in saved
+    assert (corrected['recorded_at'], corrected['first_recorded_at']) == ('2026-10-15T18:30:00Z',
+                                                                          '2026-10-15T09:15:00Z')
+    assert instant['recorded_at'] == '2026-10-15T18:30:00Z' and 'first_recorded_at' not in instant
     assert 'recorded_at' not in source
 
 

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from daecore.time_utils import leading_instant, parse_time, utc_instant
+from daecore.time_utils import format_seconds, leading_instant, parse_time, utc_instant
 
 
 def test_parse_time_accepts_z_and_normalizes_offsets_to_utc():
@@ -14,6 +14,13 @@ def test_parse_time_accepts_z_and_normalizes_offsets_to_utc():
     assert parse_time('2026-07-16T07:00:00-05:00') == datetime(
         2026, 7, 16, 12, tzinfo=UTC,
     )
+
+
+def test_a_compact_time_is_utc_cut_to_whole_seconds():
+    saved = datetime(2026, 10, 7, 21, 20, 55, 999999, tzinfo=timezone(timedelta(hours=-5)))
+    # The fraction is cut, never rounded up into the next second, and the zone becomes UTC.
+    assert format_seconds(saved) == '2026-10-08T02:20:55Z'
+    assert format_seconds(datetime(2026, 10, 8, 2, 20, 55, tzinfo=UTC)) == '2026-10-08T02:20:55Z'
 
 
 def test_parse_time_rejects_unprovable_values():

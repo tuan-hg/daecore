@@ -109,6 +109,21 @@ def test_merge_versions_share_one_inherited_slot_and_never_publish_hidden_full_b
         assert not version['excerpt_exact']
 
 
+def test_a_merged_slot_shows_each_version_s_save_time_not_the_head_s(backend):
+    head = make_record('merged current conclusion', created_at=T2)
+    left = make_record('first branch', created_at=T0, superseded_by=head.id, invalid_at=T2)
+    right = make_record('second branch', created_at=T0 + timedelta(hours=5), superseded_by=head.id, invalid_at=T2)
+    commit_test_records(backend, [head, left, right])
+    selected = {**_selected(head), 'created_at': head.created_at.isoformat(),
+                'first_recorded_at': T0.isoformat()}
+    items, _outside = _resolve([selected], T1, backend)
+    slot = compose_context_bundle('query', items, selection={'status': 'historical', 'depth': 1})['items'][0]
+    # The slot is a container: the head it came from was saved after the requested time.
+    assert not {'recorded_at', 'first_recorded_at'} & slot['presentation'].keys()
+    assert sorted(version['presentation']['recorded_at'] for version in slot['historical_versions']) == [
+        '2026-01-01T00:00:00Z', '2026-01-01T05:00:00Z']
+
+
 def test_large_merge_refuses_instead_of_silently_omitting_historical_versions(backend):
     head = make_record('current merged result', created_at=T2)
     priors = [make_record(f'branch {i}', created_at=T0, superseded_by=head.id, invalid_at=T2) for i in range(257)]

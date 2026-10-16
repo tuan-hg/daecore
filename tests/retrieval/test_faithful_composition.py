@@ -159,8 +159,7 @@ def test_final_shortening_disclosures_fit_the_metadata_budget():
 
     items = [_item(number, str(number) + ' evidence ' * 170) for number in range(20)]
     for number, item in enumerate(items):
-        item.update(source_path='docs/' + 'x' * 140 + f'/{number}.md', section_path='# ' + 'y' * 116,
-                    recorded_at='2026-09-26T00:00:00Z', revised_at='2026-09-26T00:00:00Z')
+        item.update(source_path='docs/' + 'x' * 140 + f'/{number}.md', section_path='# ' + 'y' * 116)
     bundle = _compose(items)
     assert all(item['excerpt_exact'] for item in bundle['items']), 'only the packet needs to shorten these passages'
     before = copy.deepcopy(bundle)
@@ -227,7 +226,7 @@ def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatc
     for i, item in enumerate(items):
         item.update(memory_id=mem_ref(f'primary-{i}'), chunk_id=None, channel='generated_memory',
                     kind='owned_memory', origin='owned', source_path=None,
-                    created_at='2026-01-01T00:00:00Z', revised_at='2026-09-08T00:00:00Z',
+                    created_at='2026-01-01T00:00:00Z',
                     correction={'corrected_memory_id': mem_ref(f'prior-{i}')},
                     lifecycle={'effective_tier': 'long', 'attention': 'active',
                                'credited_deliveries': 23, 'last_credited_at': '2026-09-07T00:00:00Z'})

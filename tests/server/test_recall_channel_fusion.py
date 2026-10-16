@@ -726,7 +726,8 @@ def test_a_recall_period_ranks_only_evidence_dated_inside_it(fused_recall):
     # The fixture's memories were saved today; its passages carry no date of their own.
     within = shown_packet(server_tools_recall.recall(query, recorded_from=today, recorded_to=today))
     assert within['ok'] and within['items']
-    assert all(item['id'].startswith('mem_') and item['recorded_at'] == today for item in within['items'])
+    assert all(item['id'].startswith('mem_') and item['recorded_at'].startswith(f'{today}T')
+               for item in within['items'])
     # A period without evidence is an empty ranking, not memory missing from the index.
     empty = shown_packet(server_tools_recall.recall(query, recorded_to='2000-01-01'))
     assert empty['ok'] and empty['items'] == []
@@ -983,9 +984,9 @@ def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fus
     for focus in (*FOCUS_VALUES, 'general'):
         body = json.loads(_text(server_tools_recall.recall('memory and corpus evidence', focus=focus)))
         assert len(body['items']) == 3 and 'focus_map' not in body
-        # Ids, order, words and roles never move; a focus adds only its strength and dates.
-        shown_items[focus] = [{key: value for key, value in item.items()
-                               if key not in ('focus_strength', 'recorded_at', 'revised_at')} for item in body['items']]
+        # Ids, order, words, roles and times never move; a focus adds only its strength.
+        shown_items[focus] = [{key: value for key, value in item.items() if key != 'focus_strength'}
+                              for item in body['items']]
     assert all(items == shown_items['general'] for items in shown_items.values())
     assert len(reranker.calls) == len(FOCUS_VALUES) + 1
     assert all(call == reranker.calls[0] for call in reranker.calls)

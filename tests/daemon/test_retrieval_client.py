@@ -37,7 +37,7 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
             'usefulness_probability': None, 'selection_confident': False,
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
             'original_length': 8, 'truncated': False, 'corroboration_count': None,
-            'created_at': None, 'revised_at': None,
+            'created_at': None,
         }],
         ranking={
             'pipeline': 'hybrid_rerank',

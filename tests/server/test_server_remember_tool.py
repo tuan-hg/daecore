@@ -16,7 +16,7 @@ from daecore.memory.records.lifecycle import TierMode
 from daecore.server.lifecycle import get_context
 from daecore.server.tools import memory, recall
 from daecore.storage.index import chunk_projection, connections
-from daecore.time_utils import utc_now
+from daecore.time_utils import format_seconds, utc_now
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.mcp_context import request_context
 from tests._helpers.memory_state import set_exact_record_state
@@ -104,7 +104,7 @@ def test_similarity_notice_names_the_match_while_saving_the_new_text():
     assert packet['outcome'] == 'created'
     body = json.dumps(packet)
     assert body.count(shown(kept.id)) == 2, 'the notice and the neighbor list each name the match once'
-    assert packet['neighbors'] == [{'id': shown(kept.id), 'recorded_at': kept.created_at.date().isoformat(),
+    assert packet['neighbors'] == [{'id': shown(kept.id), 'recorded_at': format_seconds(kept.created_at),
                                     'excerpt': 'the existing memory text'}]
     assert 'Saved separately' in body and 'Inspect' in body
     assert 'merge' in body and 'supersede' in body and 'length:' not in body

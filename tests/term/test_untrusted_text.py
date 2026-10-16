@@ -110,7 +110,7 @@ def test_live_logging_escapes_message_and_aggregate_fields(monkeypatch, aggregat
     assert r'\x1b[2J' in rendered and 'hidden' in rendered
 
 
-def test_root_help_preserves_group_colors_without_printing_escape_notation(monkeypatch):
+def test_root_help_keeps_its_styles_without_printing_escape_notation(monkeypatch):
     from daecore.cli.help_screens import render_root_help
     from daecore.cli.parser import build_parser
 
@@ -118,5 +118,8 @@ def test_root_help_preserves_group_colors_without_printing_escape_notation(monke
     monkeypatch.setenv('FORCE_COLOR', '1')
     output = io.StringIO()
     render_root_help(build_parser(), stream=output)
-    assert '\x1b[36mmemory\x1b[0m' in output.getvalue()
-    assert r'\x1b[' not in output.getvalue()
+    rendered = output.getvalue()
+    assert '\x1b[1mdaecore <command> [options]\x1b[0m' in rendered
+    # Every command name reads alike: a command with subcommands is not accented.
+    assert '\n  memory ' in rendered and '\x1b[36m' not in rendered
+    assert r'\x1b[' not in rendered

@@ -27,6 +27,11 @@ def format_time(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace('+00:00', 'Z')
 
 
+def format_seconds(value: datetime) -> str:
+    """A UTC time cut to whole seconds, as compact replies show it."""
+    return format_time(value.replace(microsecond=0))
+
+
 def utc_date_bound(value: str | None, *, upper: bool = False) -> str | None:
     """An inclusive UTC day boundary shared by filters and chronological reads."""
     if value is None:
@@ -92,4 +97,5 @@ def sortable_time(value: str | None) -> str | None:
         return None
 
 
-__all__ = ['format_time', 'leading_instant', 'parse_time', 'sortable_time', 'utc_date_bound', 'utc_instant', 'utc_now']
+__all__ = ['format_seconds', 'format_time', 'leading_instant', 'parse_time', 'sortable_time', 'utc_date_bound',
+           'utc_instant', 'utc_now']

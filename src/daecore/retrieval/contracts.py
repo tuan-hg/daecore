@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 RETRIEVAL_REQUEST_SCHEMA_VERSION = 3
-RETRIEVAL_RESPONSE_SCHEMA_VERSION = 5
+RETRIEVAL_RESPONSE_SCHEMA_VERSION = 6
 
 RetrievalMode = Literal['search', 'inspect']
 RetrievalType = Literal['memory', 'corpus']
@@ -56,7 +56,7 @@ _ITEM_KEYS = frozenset({
     'annotations', 'evidence', 'fused_rank', 'hybrid_rank',
     'pending_projection', 'usefulness_probability', 'selection_confident',
     'search_text_id', 'provenance', 'provenance_count', 'original_length',
-    'truncated', 'created_at', 'revised_at', 'corroboration_count',
+    'truncated', 'created_at', 'corroboration_count',
 })
 _RANKING_KEYS = frozenset({
     'pipeline', 'fusion', 'embedder', 'reranker', 'reranker_state',
@@ -243,9 +243,8 @@ def _validate_item(item: dict[str, Any]) -> None:
         raise RetrievalContractError('excerpt length differs from its truncation disclosure')
     if item['search_text_id'] is not None and not _sha256(item['search_text_id']):
         raise RetrievalContractError('search text identity must be a full digest')
-    for field in ('created_at', 'revised_at'):
-        if item[field] is not None and not isinstance(item[field], str):
-            raise RetrievalContractError(f'{field} must be a string or null')
+    if item['created_at'] is not None and not isinstance(item['created_at'], str):
+        raise RetrievalContractError('created_at must be a string or null')
     provenance = item['provenance']
     if not isinstance(provenance, list) or len(provenance) > 8:
         raise RetrievalContractError('provenance must be a bounded reference page')

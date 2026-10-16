@@ -82,6 +82,7 @@ class MemoryInspectionView(_EvidenceView, total=False):
     created_by: dict[str, str]
     source_provider: str
     created_at: str
+    first_recorded_at: str
     updated_at: str
     tier: str | None
     attention: str | None
@@ -262,6 +263,9 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     owned = record['id'].startswith('mem_')
     view = {**_non_null(record, ('id', 'content', 'created_at', 'corroboration_count')),
             'roles': inspection_roles(payload)}
+    # Shown only when corrections carried an earlier claim than the record itself.
+    if record.get('first_recorded_at') not in (None, record.get('created_at')):
+        view['first_recorded_at'] = record['first_recorded_at']
     if record.get('updated_at') is not None and record['updated_at'] != record.get('created_at'):
         view['updated_at'] = record['updated_at']
     if owned:

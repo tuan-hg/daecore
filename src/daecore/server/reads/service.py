@@ -214,7 +214,6 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             'original_length': atom['original_length'],
             'truncated': not atom['excerpt_exact'],
             'created_at': atom.get('created_at'),
-            'revised_at': atom.get('revised_at'),
             'corroboration_count': atom.get('corroboration_count'),
         })
     return output

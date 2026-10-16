@@ -90,7 +90,6 @@ class PresentedEvidence(TypedDict):
     section_path: NotRequired[str]
     recorded_at: NotRequired[str]
     first_recorded_at: NotRequired[str]
-    revised_at: NotRequired[str]
     annotations: NotRequired[PresentedAnnotations]
     correction: NotRequired[PresentedCorrection]
     # A memory that replaced others; size trimming never removes it.
@@ -247,17 +246,16 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
     corroborated = item.get('corroboration_count')
     if isinstance(corroborated, int) and corroborated > 1:
         result['corroboration_count'] = corroborated
-    if kind != 'corpus' and item.get('created_at'):
-        # A memory's dates show under every focus: when it was saved and, when
-        # it replaced older memories, when its claim was first recorded.
-        result['recorded_at'] = str(item['created_at'])[:10]
-        first = str(item.get('first_recorded_at') or '')[:10]
-        if first and first < result['recorded_at']:
+    if kind != 'corpus' and item.get('created_at') and not item.get('historical_versions'):
+        # A memory's times show under every focus, in UTC to the second: when it
+        # was saved and, when it replaced older memories, when its claim was
+        # first recorded. A historical slot's versions carry their own.
+        from daecore.time_utils import format_seconds, parse_time
+
+        result['recorded_at'] = format_seconds(parse_time(item['created_at']))
+        first = item.get('first_recorded_at')
+        if first and (first := format_seconds(parse_time(first))) < result['recorded_at']:
             result['first_recorded_at'] = first
-    if item.get('revised_at'):
-        revised = str(item['revised_at'])[:10]
-        if revised != result.get('recorded_at'):
-            result['revised_at'] = revised
     return result
 
 
@@ -266,8 +264,8 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
 # Correction details may be large after a merge. The item's `corrected` marker
 # and the response-level inspection hint remain even when the details do not fit.
 # Note text is trimmed separately; its disclosure header is required.
-OPTIONAL_METADATA = ('file_links', 'links', 'first_recorded_at', 'recorded_at', 'revised_at', 'section_path',
-                     'correction', 'source_path')
+OPTIONAL_METADATA = ('file_links', 'links', 'first_recorded_at', 'recorded_at', 'section_path', 'correction',
+                     'source_path')
 
 # Per-memory note preview bounds and the response-wide bound on every note block.
 NOTES_PER_MEMORY_MAX = 2

@@ -25,6 +25,7 @@ from typing import Any
 from daecore.memory.correction import (
     SAC_MERGE_MARKER,
     SAC_REPLACEMENT_MARKER,
+    first_recorded_at,
 )
 from daecore.memory.records.authorship import AUTHORS_KEY
 from daecore.memory.records.citations import citations_revision_for
@@ -215,6 +216,8 @@ def _record_payload(record: MemoryRecord) -> dict[str, Any]:
         'tau_version': record.tau_version,
         'declared_types': list(record.declared_types) if record.declared_types else None,
         'created_at': _time(record.created_at),
+        # The earliest date corrections carried from the memories it replaced.
+        'first_recorded_at': _time(first_recorded_at(record)) if record.created_at else None,
         'updated_at': _time(record.updated_at),
         'invalid_at': _time(record.invalid_at),
         **({'corroboration_count': record.corroboration_count}

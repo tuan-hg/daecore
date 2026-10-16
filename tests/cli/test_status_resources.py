@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 from dataclasses import replace
 
 import pytest
@@ -108,6 +109,30 @@ def test_verbose_disk_note_names_only_folders_counted_on_their_own(roots, expect
         'categories': {'Models': 1024, 'Memory': 1024}, 'roots': roots, 'issues': []}})
     render_status(snapshot, verbose=True)
     assert f'{expected} — shared files counted once' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(('state', 'stored'), [('available', '2 KiB'), ('partial', 'at least 2 KiB (incomplete)')])
+def test_verbose_disk_and_tool_use_each_open_with_a_bold_total(monkeypatch, state, stored):
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setenv('FORCE_COLOR', '1')
+    rows = [{'name': 'recall', 'calls': 14, 'duration_ms': 1400.0}]
+    snapshot = replace(status_snapshot(), daecore_home='/home/a/.daecore', resources={'disk': {
+        'state': state, 'observed_at': '2026-10-14T00:00:00+00:00', 'unique_file_bytes': 2048,
+        'categories': {'Models': 1024, 'Memory': 1024}, 'roots': ['/home/a/.daecore'], 'issues': []}},
+        tool_usage={'state': 'available', 'started_at': 1700000000, 'coverage': 'Recorded MCP calls only.',
+                    'recent': {'calls': 0, 'tools': 0, 'complete_window': True},
+                    'all_time': {'calls': 14, 'duration_ms': 1400.0, 'by_tool': rows, 'by_outcome': rows,
+                                 'by_agent': rows}})
+    stream = io.StringIO()
+    render_status(snapshot, verbose=True, stream=stream)
+    lines = stream.getvalue().splitlines()
+    plain = [' '.join(re.sub(r'\x1b\[[0-9;]*m', '', line).split()) for line in lines]
+    for title, total in (('Disk use', f'total {stored}'), ('MCP tool use', 'total 14 calls since ')):
+        first = next(index for index, line in enumerate(plain) if line.startswith(title)) + 1
+        assert plain[first].startswith(total)
+        # A bold label and value set the whole apart from its dim parts.
+        assert re.search(r'\x1b\[1m\s*total\s*\x1b\[0m\x1b\[1m', lines[first])
+        assert '\x1b[1m' not in lines[first + 1]
 
 
 @pytest.mark.parametrize(('scope', 'runtime', 'daemon', 'expected'), [

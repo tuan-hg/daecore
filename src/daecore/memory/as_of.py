@@ -209,7 +209,6 @@ def resolve_selected_as_of(items: tuple[dict, ...], at: datetime, store_factory,
                     notes = notes_by_record[version.id]
                     restored = _substitute(slot, version, now=now, annotations=notes)
                     restored['created_at'] = version.created_at.isoformat() if version.created_at else None
-                    restored['revised_at'] = restored['created_at']
                     restored['search_text_id'] = hashlib.sha256(version.content.encode('utf-8')).hexdigest()
                     restored['provenance'] = [{'id': version.id, 'memory_id': version.id}]
                     restored['provenance_count'] = 1

@@ -40,7 +40,7 @@ def _clause_text(text: str, *, stream) -> str:
     return '\n'.join(row for line in lines for row in _wrap_text(line, width))
 
 
-def help_rows(rows, *, stream, accented_labels=()) -> str:
+def help_rows(rows, *, stream) -> str:
     """Aligned labels at ordinary widths; stacked labels on narrow screens."""
     rows = [(_help_chars(label, stream), _help_chars(detail, stream)) for label, detail in rows]
     if not rows:
@@ -51,14 +51,12 @@ def help_rows(rows, *, stream, accented_labels=()) -> str:
     lines = []
     for label, detail in rows:
         if stacked:
-            rendered_label = help_text(label, stream=stream, indent=2)
-            lines.append(style(rendered_label, 'cyan', stream=stream) if label in accented_labels else rendered_label)
+            lines.append(help_text(label, stream=stream, indent=2))
             if detail:
                 lines.append(style(help_text(detail, stream=stream, indent=4), 'dim', stream=stream))
         else:
             chunks = [row for line in detail.split('\n') for row in _wrap_text(line, width - column)]
-            rendered_label = style(label, 'cyan', stream=stream) if label in accented_labels else label
-            lines.append('  ' + rendered_label + ' ' * (column - 2 - _visible_len(label))
+            lines.append('  ' + label + ' ' * (column - 2 - _visible_len(label))
                          + style(chunks[0], 'dim', stream=stream))
             lines.extend(' ' * column + style(row, 'dim', stream=stream) for row in chunks[1:])
     return '\n'.join(lines)

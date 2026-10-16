@@ -1039,18 +1039,18 @@ NEIGHBOR_EXCERPT_CHARS = 160
 
 
 def memory_neighbors(records) -> list[MemoryNeighbor]:
-    """Candidates to compare with a new memory: id, dates and the opening words."""
+    """Candidates to compare with a new memory: id, times and the opening words."""
     from daecore.memory.correction import first_recorded_at
-    from daecore.time_utils import format_time
+    from daecore.time_utils import format_seconds
 
     shown = []
     for record in records:
         excerpt = ' '.join(record.content.split())
         if len(excerpt) > NEIGHBOR_EXCERPT_CHARS:
             excerpt = excerpt[:NEIGHBOR_EXCERPT_CHARS - 1].rstrip() + '…'
-        item: MemoryNeighbor = {'id': record.id, 'recorded_at': format_time(record.created_at)[:10],
+        item: MemoryNeighbor = {'id': record.id, 'recorded_at': format_seconds(record.created_at),
                                 'excerpt': excerpt}
-        first = format_time(first_recorded_at(record))[:10]
+        first = format_seconds(first_recorded_at(record))
         if first < item['recorded_at']:
             item['first_recorded_at'] = first
         shown.append(item)
