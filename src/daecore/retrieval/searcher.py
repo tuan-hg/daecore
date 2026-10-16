@@ -98,9 +98,11 @@ _WH_WORDS = ("what", "why", "how", "where", "when", "who", "which")
 
 
 def _degrade_note(searcher, detail: str) -> None:
-    """Announce a schema-shape degrade (a `no such column` fault on a partial
-    or older layout) ONCE per searcher, loudly, naming the fix — canon C4:
-    reconcilable drift degrades LOUDLY, it never goes silently empty.
+    """Announce a `no such column` fault ONCE per searcher, loudly, naming the fix.
+
+    Opening refuses every non-current layout, so this fault means the index
+    changed underneath an open searcher. Canon C4: drift degrades LOUDLY, it
+    never goes silently empty.
 
     Module-level (takes the searcher) so duck-typed callers — which supply only
     `conn` + the rowid caches — route through it without needing the method on
@@ -387,13 +389,12 @@ class SemanticSearcher:
         from daecore.storage.database import READ_PAGE_CACHE_KIB
 
         self.conn.execute(f'PRAGMA cache_size=-{READ_PAGE_CACHE_KIB}')
-        # Read-only drift classification (never mutates — an earlier version
-        # called the destructive `init_schema` here, so a plain `daecore search`
-        # against an older index could silently DROP populated tables). Only a
-        # truly unreadable index (no chunks table) refuses construction; every
-        # other drift degrades to the surviving lane(s) rather than blacking out
-        # retrieval a working lane could still answer. The dim + model come from
-        # the configured embedder so the check matches the table.
+        # Read-only drift classification; it never mutates the index. A missing
+        # chunks table or any non-current version or layout refuses
+        # construction; only current-layout lane faults (a missing vector or
+        # keyword lane, an embedder dimension or model mismatch) degrade to the
+        # lane that still serves. The dim + model come from the configured
+        # embedder so the check matches the table.
         report = profiles.check_version_drift(
             self.conn,
             embed_dim=model_policy.infer_embed_dim(self._effective_embedder_model()),
@@ -531,7 +532,7 @@ class SemanticSearcher:
                 raise RuntimeError('projected memories have no usable similarity vectors')
             rows = self._fetch_rows([int(rowid) for rowid, _cosine in dense], selection=selection)
             return [(memory_id, float(cosine)) for (_rowid, cosine), row in zip(dense, rows, strict=True)
-                    if (memory_id := self._row_get(row, 'memory_id'))]
+                    if (memory_id := row['memory_id'])]
 
     def _dense_retrieve(self, query_embedding, top_n, *, selection=None):
         return self._dense_retrieve_many([query_embedding], top_n, selection=selection)[0]
@@ -698,77 +699,61 @@ class SemanticSearcher:
             result.append(representative)
         return result
 
-    @staticmethod
-    def _row_get(row, key):
-        """Read a nullable facet / temporal column. Present on full `_fetch_rows`
-        rows; absent on minimal synthetic rows (and pre-facet callers) → None
-        rather than raising, matching a NULL column. Handles sqlite3.Row
-        (IndexError) and dict (KeyError)."""
-        try:
-            return row[key]
-        except (KeyError, IndexError):
-            return None
-
     def _to_result(self, row, score=None):
-        origin = self._row_get(row, 'origin')
-        origin_subtype = self._row_get(row, 'origin_subtype')
-        # Minimal synthetic rows (and pre-facet callers) omit the origin
-        # column entirely — degrade governance to None like any other
-        # nullable facet instead of raising out of the whole search. Chunk
-        # rows are never revalidated on read, so a malformed origin degrades
-        # the same way: one malformed row must not take down every recall.
+        origin = row['origin']
+        origin_subtype = row['origin_subtype']
+        # Chunk rows are never revalidated on read, so a malformed origin
+        # degrades governance to None: one malformed row must not take down
+        # every recall.
         try:
             row_governance = governance(origin).value if origin is not None else None
         except ValueError:
             row_governance = None
         return {
             'chunk_id': row['id'],
-            'search_text_id': self._row_get(row, 'text_sha256'),
-            'provenance': self._row_get(row, 'provenance') or [],
-            'provenance_count': self._row_get(row, 'provenance_count') or 1,
+            'search_text_id': row['text_sha256'],
+            'provenance': row['provenance'],
+            'provenance_count': row['provenance_count'],
             'text': row['content'],
             'content': row['content'],
             # The leading title and heading frame the parser prepended, which
             # recall shows as metadata rather than inside the excerpt.
-            'header_length': self._row_get(row, 'header_length') or 0,
-            # Descriptive columns degrade to None under a partial schema
-            # (an interrupted migration): one missing column must not crash
-            # result formatting after the query itself already degraded.
-            "source": self._row_get(row, "source"),
-            "source_path": self._row_get(row, "source_path"),
-            "section_path": self._row_get(row, "section_path"),
-            "date": self._row_get(row, "date"),
-            "type": self._row_get(row, "type"),
-            "title": self._row_get(row, "title"),
-            "content_type": self._row_get(row, "content_type"),
-            "content_types": decode_content_types(self._row_get(row, "content_types")),
-            "facet_confidence": self._row_get(row, "facet_confidence"),
-            "facet_posteriors": decode_posteriors(self._row_get(row, "facet_posteriors")),
+            'header_length': row['header_length'] or 0,
+            "source": row["source"],
+            "source_path": row["source_path"],
+            "section_path": row["section_path"],
+            "date": row["date"],
+            "type": row["type"],
+            "title": row["title"],
+            "content_type": row["content_type"],
+            "content_types": decode_content_types(row["content_types"]),
+            "facet_confidence": row["facet_confidence"],
+            "facet_posteriors": decode_posteriors(row["facet_posteriors"]),
             # The scores' producing identity: presentation reads a label only
             # from the classifier this installation runs.
-            "classifier_version": self._row_get(row, "classifier_version"),
-            "tau_version": self._row_get(row, "tau_version"),
-            "memory_id": self._row_get(row, "memory_id"),
-            "qrel_target_id": self._row_get(row, "qrel_target_id"),
-            "source_uid": self._row_get(row, "source_uid"),
-            "revision_occurrence_id": self._row_get(row, "revision_occurrence_id"),
-            "content_revision_id": self._row_get(row, "content_revision_id"),
-            "content_blob_id": self._row_get(row, "content_blob_id"),
-            "atom_identity": self._row_get(row, "atom_identity"),
-            "passage_content_hash": self._row_get(row, "passage_content_hash"),
-            "geometry_version": self._row_get(row, "geometry_version"),
-            "parent_id": self._row_get(row, "parent_id"),
-            "parent_qrel_target_id": self._row_get(row, "parent_qrel_target_id"),
-            "passage_ordinal": self._row_get(row, "passage_ordinal"),
-            "passage_count": self._row_get(row, "passage_count"),
-            "correction_revision_identity": self._row_get(row, "correction_revision_identity"),
-            "workspace_id": self._row_get(row, "workspace_id"),
+            "classifier_version": row["classifier_version"],
+            "tau_version": row["tau_version"],
+            "memory_id": row["memory_id"],
+            "qrel_target_id": row["qrel_target_id"],
+            "source_uid": row["source_uid"],
+            "revision_occurrence_id": row["revision_occurrence_id"],
+            "content_revision_id": row["content_revision_id"],
+            "content_blob_id": row["content_blob_id"],
+            "atom_identity": row["atom_identity"],
+            "passage_content_hash": row["passage_content_hash"],
+            "geometry_version": row["geometry_version"],
+            "parent_id": row["parent_id"],
+            "parent_qrel_target_id": row["parent_qrel_target_id"],
+            "passage_ordinal": row["passage_ordinal"],
+            "passage_count": row["passage_count"],
+            "correction_revision_identity": row["correction_revision_identity"],
+            "workspace_id": row["workspace_id"],
             "origin": origin,
             "origin_subtype": origin_subtype,
             "governance": row_governance,
-            "corpus_state": self._row_get(row, "corpus_state"),
-            "invalid_at": self._row_get(row, "invalid_at"),
-            "corpus_date": self._row_get(row, "corpus_date"),
+            "corpus_state": row["corpus_state"],
+            "invalid_at": row["invalid_at"],
+            "corpus_date": row["corpus_date"],
             "score": float(score) if score is not None else None,
         }
 

@@ -219,19 +219,6 @@ class ChunksFacetSchemaTests:
         result = s._to_result(rows[0], score=0.5)
         assert result['corpus_date'] == '2026-05-31'
 
-    def test_to_result_synthetic_row_missing_corpus_date_yields_none(self):
-        # A minimal synthetic row lacking the column must not KeyError — _row_get
-        # maps an absent corpus_date to None (the trap that broke prior tests).
-        from daecore.retrieval.searcher import SemanticSearcher
-        s = SemanticSearcher.__new__(SemanticSearcher)
-        synthetic = {
-            'id': 'x', 'content': 'c', 'source': 'docs',
-            'source_path': 'docs/x.md', 'section_path': None,
-            'date': None, 'type': None, 'title': None,
-        }
-        result = s._to_result(synthetic, score=0.5)
-        assert result['corpus_date'] is None
-
     def test_init_schema_idempotent(self):
         # Re-running at the current version is a no-op (no drift, no rebuild).
         self._insert(content='kept')

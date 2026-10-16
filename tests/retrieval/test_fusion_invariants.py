@@ -190,7 +190,11 @@ class ToResultContractTests(unittest.TestCase):
         return searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
 
     def _row(self, **overrides):
-        base = {
+        """A fetched row in the current layout: every chunk column present."""
+        from daecore.storage.index.schema import CHUNK_DIGEST_STORAGE, CURRENT_CHUNK_COLUMNS
+
+        base = dict.fromkeys(set(CURRENT_CHUNK_COLUMNS) - set(CHUNK_DIGEST_STORAGE) - {'content_ref'})
+        base.update({
             'id': 'chunk-abc',
             'content': 'The quick brown fox.',
             'source': 'lessons',
@@ -199,7 +203,10 @@ class ToResultContractTests(unittest.TestCase):
             'date': '2025-01-15',
             'type': 'lesson',
             'title': 'A lesson',
-        }
+            'text_sha256': None,
+            'provenance': [],
+            'provenance_count': 1,
+        })
         base.update(overrides)
         return base
 
@@ -237,8 +244,7 @@ class ToResultContractTests(unittest.TestCase):
 
     def test_facet_columns_default_none_and_pass_through(self) -> None:
         s = self._searcher()
-        # A minimal row (no facet keys) → facets None, not a KeyError; the
-        # provenance coordinates degrade to None the same way.
+        # NULL facet and provenance columns read as None.
         bare = s._to_result(self._row(), score=0.5)
         self.assertIsNone(bare['content_type'])
         self.assertIsNone(bare['origin'])
