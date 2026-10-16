@@ -37,8 +37,9 @@ PROCEDURE_SENTENCES: tuple[str, ...] = (
     "Once settled, store each durable decision or reusable finding in Daecore "
     "with its reason, one entry per insight, while working.",
     "Correct recalled evidence when needed: replace or retire wrong owned "
-    "memory, merge true duplicates, annotate a still-correct memory, or repair "
-    "its source within existing authority; never add a contradicting record.",
+    "memory, merge true duplicates, annotate a still-correct memory, undo a "
+    "mistaken correction, or repair its source within existing authority; "
+    "never add a contradicting record.",
 )
 PROCEDURE_EXCLUSIONS = (
     "Session start performs no retrieval; a self-contained trivial task or "
@@ -75,8 +76,9 @@ system.
   durable memory. Act on evidence already available, retrieving only for a
   material gap; Daecore checks exact repeats and target eligibility.
 - Correct recalled evidence when needed: replace or retire wrong owned
-  memory, merge true duplicates, annotate a still-correct memory, or repair
-  its source within existing authority; never add a contradicting record.
+  memory, merge true duplicates, annotate a still-correct memory, undo a
+  mistaken correction, or repair its source within existing authority; never
+  add a contradicting record.
   When work fixes a defect or retires a mechanism, find and correct the
   memories that describe it in the same turn.
 - Do this without waiting for the user to name Daecore; when an operation is

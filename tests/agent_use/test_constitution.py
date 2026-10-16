@@ -59,6 +59,7 @@ def test_constitution_states_the_required_relationship() -> None:
     assert "find and correct the memories that describe it in the same turn" in flat
     assert "Correct recalled evidence when needed" in flat
     assert "replace or retire wrong owned memory" in flat
+    assert "undo a mistaken correction" in flat
     assert "repair its source within existing authority" in flat
     assert "one entry per insight, while working" in flat
     assert "never add a contradicting record" in flat

@@ -75,8 +75,8 @@ check relevant prior evidence as new questions arise, even when confident;
 save a settled durable decision or reusable finding with its reason, one entry
 per insight, while working; and correct recalled evidence when needed. Replace
 or retire wrong owned memory, merge true duplicates, annotate memory that
-remains correct but needs context, or repair an outdated source document within
-existing authority. Nothing is stored when no durable reusable information
+remains correct but needs context, undo a mistaken correction, or repair an
+outdated source document within existing authority. Nothing is stored when no durable reusable information
 changed. Session start performs no retrieval. Trivial tasks and
 already-answered follow-ups need no call.
 

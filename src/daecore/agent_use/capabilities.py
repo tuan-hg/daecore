@@ -24,7 +24,7 @@ from typing import Any, Protocol
 # non-callable families, and the full constitution live on the resource.
 # This budget plus the block's fixed prefix must fit the block's own bound
 # (`daecore.server.MCP_INSTRUCTIONS_MAX_BYTES`); a test pins the sum.
-MAX_COMPACT_SUMMARY_BYTES = 1_000
+MAX_COMPACT_SUMMARY_BYTES = 975
 MAX_CAPABILITY_RESOURCE_BYTES = 32_768
 CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION = 1
 CAPABILITY_RESOURCE_SCHEMA_VERSION = 1
