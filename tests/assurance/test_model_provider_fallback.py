@@ -38,7 +38,7 @@ def test_unsupported_registered_reranker_is_typed_degradation() -> None:
     )
 
     standard = provider.observe(_health(provider.provider_id))
-    deep = provider.observe_deep(_health(provider.provider_id), None)
+    deep = provider.observe_campaign(_health(provider.provider_id), None)
 
     assert standard.verdict.value == deep.verdict.value == "warn"
     assert standard.reason_code == deep.reason_code == "reranker_provider_unavailable"

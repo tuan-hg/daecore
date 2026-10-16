@@ -345,7 +345,7 @@ def test_a_read_only_reader_never_asks_for_a_notable_completion(
     tmp_path: Path,
 ) -> None:
     asked = []
-    with operation_scope("daecore.cli.doctor.deep", initiator=Initiator.CLI, trace_routine_lifecycle=False):
+    with operation_scope("daecore.cli.doctor", initiator=Initiator.CLI, trace_routine_lifecycle=False):
         with operation_scope("daecore.mcp.inspect", initiator=Initiator.MCP, trace_routine_lifecycle=False,
                              trace_completion=lambda duration_ms: asked.append(duration_ms) or True) as reader:
             assert reader.read_only
@@ -833,7 +833,7 @@ def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
 
     def doctor():
         try:
-            with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI,
+            with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI,
                                  timeout_sec=3, on_wait=waiting.set):
                 admitted.set()
         except BaseException as exc:  # noqa: BLE001 - surface every worker failure on the test thread

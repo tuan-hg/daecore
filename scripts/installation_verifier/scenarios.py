@@ -27,7 +27,7 @@ _DOCTOR_AREA_NAMES = (
     "Host integrations",
     "Recovery",
 )
-_DOCTOR_SCHEMA_VERSION = 5
+_DOCTOR_SCHEMA_VERSION = 6
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _LOWER_HEX_32 = re.compile(r"[0-9a-f]{32}")
 _UPDATE_PROBE = Path(__file__).with_name('update_probe.py')
@@ -324,16 +324,11 @@ def memory_search_readback(
     }
 
 
-def _doctor_checks(
-    payload: object,
-    *,
-    tier: str,
-) -> tuple[dict[str, object], ...] | None:
+def _doctor_checks(payload: object) -> tuple[dict[str, object], ...] | None:
     """Validate the closed public Doctor envelope and return its checks."""
     if not isinstance(payload, dict) or any((
         payload.get("schema_version") != _DOCTOR_SCHEMA_VERSION,
         payload.get("command") != "doctor",
-        payload.get("tier") != tier,
     )):
         return None
     areas = payload.get("areas")
@@ -394,12 +389,12 @@ def _supported_update_attention(rows: object) -> bool:
     )
 
 
-def _deep_doctor_readback(
+def _doctor_campaign_readback(
     drive: runner.Runner,
     *,
     require_no_failures: bool = False,
 ) -> tuple[runner.Outcome, bool, dict[str, object]]:
-    """Run and parse one complete installed Deep Doctor campaign."""
+    """Run and parse one complete installed Doctor campaign."""
     outcome = drive.run(
         "doctor", "--json", timeout=2400, accept=(0, 1),
     )
@@ -409,7 +404,7 @@ def _deep_doctor_readback(
         payload = None
     scan = payload.get("scan") if isinstance(payload, dict) else None
     providers = scan.get("providers") if isinstance(scan, dict) else None
-    checks = _doctor_checks(payload, tier="deep")
+    checks = _doctor_checks(payload)
     provider_evidence: dict[str, str] = {}
     allowed_provider_verdicts = (
         {"pass", "warn", "not_applicable"}
@@ -481,7 +476,7 @@ def _deep_doctor_readback(
         )
     )
     return outcome, completed, {
-        **outcome.receipt_evidence(operation="doctor_deep"),
+        **outcome.receipt_evidence(operation="doctor"),
         "completed": payload.get("completed") if isinstance(payload, dict) else None,
         "verdict": payload.get("verdict") if isinstance(payload, dict) else None,
         "completeness": scan.get("completeness") if isinstance(scan, dict) else None,
@@ -1118,21 +1113,21 @@ def exercise_quick(drive: runner.Runner) -> bool:
         duration_ms=memory.duration_ms,
     )
 
-    deep, deep_completed, deep_evidence = _deep_doctor_readback(drive)
-    if not deep_completed:
-        drive.retain_for_diagnosis(deep)
+    doctor, doctor_completed, doctor_evidence = _doctor_campaign_readback(drive)
+    if not doctor_completed:
+        drive.retain_for_diagnosis(doctor)
     drive.record(
-        "deep_doctor",
-        status=STATUS_PASSED if deep_completed else STATUS_FAILED,
+        "doctor_campaign",
+        status=STATUS_PASSED if doctor_completed else STATUS_FAILED,
         detail=(
-            "deep diagnostics sealed a complete evidence campaign"
-            if deep_completed
-            else "deep diagnostics did not seal a complete evidence campaign"
+            "Doctor sealed a complete evidence campaign"
+            if doctor_completed
+            else "Doctor did not seal a complete evidence campaign"
         ),
-        data=deep_evidence,
-        duration_ms=deep.duration_ms,
+        data=doctor_evidence,
+        duration_ms=doctor.duration_ms,
     )
-    return exact and routes_refused and memory_ok and deep_completed
+    return exact and routes_refused and memory_ok and doctor_completed
 
 
 def _update_pipeline_readback(
@@ -2200,24 +2195,24 @@ def exercise_update(
         duration_ms=memory_evidence["waited_ms"],
     )
 
-    deep, deep_completed, deep_evidence = _deep_doctor_readback(
+    doctor, doctor_completed, doctor_evidence = _doctor_campaign_readback(
         drive, require_no_failures=True,
     )
-    if not deep_completed:
-        drive.retain_for_diagnosis(deep)
+    if not doctor_completed:
+        drive.retain_for_diagnosis(doctor)
     drive.record(
-        "candidate_deep_doctor",
-        status=STATUS_PASSED if deep_completed else STATUS_FAILED,
+        "candidate_doctor_campaign",
+        status=STATUS_PASSED if doctor_completed else STATUS_FAILED,
         detail=(
-            "the candidate sealed complete Deep Doctor evidence without a failed check"
-            if deep_completed
-            else "the candidate did not seal complete Deep Doctor evidence without failures"
+            "the candidate sealed complete Doctor evidence without a failed check"
+            if doctor_completed
+            else "the candidate did not seal complete Doctor evidence without failures"
         ),
-        data=deep_evidence,
-        duration_ms=deep.duration_ms,
+        data=doctor_evidence,
+        duration_ms=doctor.duration_ms,
     )
 
-    return bool(memory_ok and deep_completed)
+    return bool(memory_ok and doctor_completed)
 
 
 __all__ = [

@@ -28,8 +28,8 @@ def test_full_result_keeps_health_separate_from_completion(monkeypatch, capsys, 
     assert cmd_doctor(Namespace(json=True)) == code
     payload = json.loads(capsys.readouterr().out)
     assert payload == result.as_dict()
-    assert payload['schema_version'] == 5
-    assert payload['tier'] == 'deep'
+    assert payload['schema_version'] == 6
+    assert 'tier' not in payload
     assert payload['completed'] and payload['evidence_persisted']
     assert len(payload['areas']) == 9
     assert len(payload['scan']['providers']) == 13

@@ -148,7 +148,7 @@ _REASON_MESSAGES = {
     "continuity_evidence_invalid": "The tool-transport continuity record is invalid.",
     "continuity_evidence_unavailable": "Tool-transport continuity could not be verified.",
     "continuity_shadow_pending": "A recent tool-transport handoff is still awaiting confirmation.",
-    "deep_scan_busy": "Another complete diagnostic scan is already running.",
+    "doctor_scan_busy": "Another complete diagnostic scan is already running.",
     "event_schema_drift": "Some event records do not match the current schema.",
     "event_schema_integrity_failed": "Retained event history could not be verified.",
     "event_schema_patch_required": "Event records need a registered schema repair.",

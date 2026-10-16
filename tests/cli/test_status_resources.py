@@ -82,6 +82,14 @@ def test_verbose_lists_the_busiest_first_and_the_newest_work_first(capsys):
     assert work[:2] == ['update — succeeded', 'store prune — succeeded'] and 'serve' not in ' '.join(work)
 
 
+def test_recent_work_names_a_doctor_run_recorded_under_its_old_type(capsys):
+    snapshot = replace(status_snapshot(), operations={'gaps': False, 'active': None, 'last': {}, 'recent': [
+        {'operation': 'daecore.cli.doctor.deep', 'outcome': 'succeeded', 'recorded_at': None}]})
+    render_status(snapshot, verbose=True)
+    lines = [' '.join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    assert lines[lines.index('Recent work') + 1] == 'doctor — succeeded'
+
+
 @pytest.mark.parametrize(('providers', 'expected'), [
     (('CUDAExecutionProvider', 'CUDAExecutionProvider'), 'on CUDAExecutionProvider'),
     (('CPUExecutionProvider', 'CUDAExecutionProvider'), 'bulk on CPUExecutionProvider; writes on CUDAExecutionProvider'),

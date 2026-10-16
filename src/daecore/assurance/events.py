@@ -26,7 +26,7 @@ class AssuranceEventFamily(str, Enum):
     SCHEDULE = "schedule"
     FINDING = "finding"
     REPAIR = "repair"
-    DEEP = "deep"
+    SCAN = "scan"
     CHECKPOINT = "checkpoint"
     RECOVERY_POLICY = "recovery_policy"
     BREACH = "breach"
@@ -51,11 +51,13 @@ class AssuranceEventType(str, Enum):
     REPAIR_VERIFIED = "repair.verified"
     REPAIR_BLOCKED = "repair.blocked"
     REPAIR_FAILED = "repair.failed"
-    DEEP_STARTED = "deep.started"
-    DEEP_COMPLETED = "deep.completed"
-    DEEP_PARTIAL = "deep.partial"
-    DEEP_INVALIDATED = "deep.invalidated"
-    DEEP_INTERRUPTED = "deep.interrupted"
+    # A Doctor scan's events keep the values the hash chain already stores,
+    # from when the complete check was called Deep.
+    SCAN_STARTED = "deep.started"
+    SCAN_COMPLETED = "deep.completed"
+    SCAN_PARTIAL = "deep.partial"
+    SCAN_INVALIDATED = "deep.invalidated"
+    SCAN_INTERRUPTED = "deep.interrupted"
     CHECKPOINT_CREATED = "checkpoint.created"
     CHECKPOINT_VERIFIED = "checkpoint.verified"
     CHECKPOINT_FAILED = "checkpoint.failed"
@@ -88,12 +90,12 @@ _REPAIR_TYPES = frozenset({
     AssuranceEventType.REPAIR_BLOCKED,
     AssuranceEventType.REPAIR_FAILED,
 })
-_DEEP_TYPES = frozenset({
-    AssuranceEventType.DEEP_STARTED,
-    AssuranceEventType.DEEP_COMPLETED,
-    AssuranceEventType.DEEP_PARTIAL,
-    AssuranceEventType.DEEP_INVALIDATED,
-    AssuranceEventType.DEEP_INTERRUPTED,
+_SCAN_TYPES = frozenset({
+    AssuranceEventType.SCAN_STARTED,
+    AssuranceEventType.SCAN_COMPLETED,
+    AssuranceEventType.SCAN_PARTIAL,
+    AssuranceEventType.SCAN_INVALIDATED,
+    AssuranceEventType.SCAN_INTERRUPTED,
 })
 _CHECKPOINT_TYPES = frozenset({
     AssuranceEventType.CHECKPOINT_CREATED,
@@ -113,7 +115,7 @@ _EVENT_FAMILIES = {
     AssuranceEventFamily.SCHEDULE: _SCHEDULE_TYPES,
     AssuranceEventFamily.FINDING: _FINDING_TYPES,
     AssuranceEventFamily.REPAIR: _REPAIR_TYPES,
-    AssuranceEventFamily.DEEP: _DEEP_TYPES,
+    AssuranceEventFamily.SCAN: _SCAN_TYPES,
     AssuranceEventFamily.CHECKPOINT: _CHECKPOINT_TYPES,
     AssuranceEventFamily.RECOVERY_POLICY: _RECOVERY_POLICY_TYPES,
     AssuranceEventFamily.BREACH: _BREACH_TYPES,
@@ -168,7 +170,7 @@ _REQUIRED_FIELDS = {
     AssuranceEventFamily.REPAIR: frozenset(
         {"work_id", "recipe_id", "issue_key", "occurrence_id", "state"}
     ),
-    AssuranceEventFamily.DEEP: frozenset({"scan_id", "completeness"}),
+    AssuranceEventFamily.SCAN: frozenset({"scan_id", "completeness"}),
     AssuranceEventFamily.CHECKPOINT: frozenset({"checkpoint_id", "state"}),
     AssuranceEventFamily.RECOVERY_POLICY: frozenset({"state"}),
     AssuranceEventFamily.BREACH: frozenset({"issue_key", "state"}),
@@ -198,7 +200,7 @@ _OPTIONAL_FIELDS = {
     AssuranceEventFamily.REPAIR: frozenset(
         {"attempt", "step", "reason_code", "evidence_digest", "checkpoint_id"}
     ),
-    AssuranceEventFamily.DEEP: frozenset(
+    AssuranceEventFamily.SCAN: frozenset(
         {
             "reason_code",
             "catalog_digest",

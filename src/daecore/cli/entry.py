@@ -169,7 +169,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         )
         term.fix_hint('daecore doctor', stream=sys.stderr)
     elif isinstance(exc, OperationRefusedError):
-        if exc.refusal.requested_operation == "daecore.cli.doctor.deep":
+        if exc.refusal.requested_operation == "daecore.cli.doctor":
             if '--json' in sys.argv[1:]:
                 return True  # the parsed result boundary already emitted Doctor's document
             from argparse import Namespace

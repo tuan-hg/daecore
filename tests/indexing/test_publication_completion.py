@@ -200,18 +200,18 @@ def _completion_evidence(cfg) -> dict | None:
 
 
 def _retrieval_inspection(cfg):
-    """Inspect the served generation through Doctor Deep's production owner."""
+    """Inspect the served generation through Doctor's production owner."""
     from daecore.retrieval.assurance_provider import (
-        inspect_retrieval_generation_deep,
+        inspect_retrieval_generation_full,
     )
     from daecore.security.key_material import resolve_master
 
     master = resolve_master()
-    return inspect_retrieval_generation_deep(cfg, master.key)
+    return inspect_retrieval_generation_full(cfg, master.key)
 
 
 @pytest.mark.parametrize('damage', ['pending', 'missing_state', 'component'])
-def test_deep_inspection_counts_keyword_damage_and_finishes_other_checks(tmp_path, damage):
+def test_full_inspection_counts_keyword_damage_and_finishes_other_checks(tmp_path, damage):
     _root, cfg = _one_workspace(tmp_path)
     _build(cfg)
     conn = connections.open_db(cfg.index_path)
@@ -904,7 +904,7 @@ def test_a_scoped_builds_generation_carries_no_earned_attestation(tmp_path):
     # Not falsely crashed either: recovery declines rather than trying to
     # complete a generation that never began a publication of its own...
     assert build_publication.complete_interrupted_publication(cfg, load_registry()) is None
-    # Deep's publication arm must also stay quiet. The stale caller config in
+    # Doctor's publication arm must also stay quiet. The stale caller config in
     # this fixture means unrelated config-revision evidence is not asserted.
     assert _retrieval_inspection(cfg).publication_faults == 0
 
@@ -977,13 +977,13 @@ def test_a_foreign_shaped_publication_row_reads_as_no_attestation(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Doctor Deep interlock
+# Doctor interlock
 # ---------------------------------------------------------------------------
 
-def test_doctor_deep_tracks_a_real_build_through_publication_interruption(
+def test_doctor_tracks_a_real_build_through_publication_interruption(
     tmp_path,
 ):
-    # Doctor Deep owns publication completeness. A served generation carrying
+    # Doctor owns publication completeness. A served generation carrying
     # any phase other than `complete` must contribute a consistency fault, and
     # the fault must clear once recovery completes the same generation.
     _root, cfg = _one_workspace(tmp_path)

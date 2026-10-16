@@ -421,7 +421,7 @@ def test_background_deep_provider_validates_durable_work_state(tmp_path) -> None
         state_inspector=lambda: BackgroundStateInspection(state_faults=1),
     )
 
-    result = provider.observe_deep(_health("background.services.health"), None)
+    result = provider.observe_campaign(_health("background.services.health"), None)
 
     assert result.verdict is ObservationVerdict.FAIL
     assert result.reason_code == "background_state_invalid"

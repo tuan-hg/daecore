@@ -5,8 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.assurance.campaign import CampaignEstimate, digest_identity
 from daecore.assurance.contracts import HealthContract
-from daecore.assurance.deep import DeepEstimate, digest_identity
 from daecore.assurance.providers import (
     ObservationVerdict,
     ProviderResult,
@@ -233,10 +233,10 @@ class HostIntegrationsProvider:
             counts,
         )
 
-    def deep_estimate(self, health: HealthContract) -> DeepEstimate:
+    def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         self._require_health(health)
         inspection = self._inspector()
-        return DeepEstimate(
+        return CampaignEstimate(
             identity_digest=inspection.identity_digest,
             work_units=max(1, inspection.targets),
             work_unit="targets",

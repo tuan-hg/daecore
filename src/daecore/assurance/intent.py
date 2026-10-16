@@ -122,7 +122,7 @@ def load_validated_intent_registry(
 
     Required capabilities remain required when the optional-intent authority
     is absent or unreadable. Optional capabilities then resolve as unproven,
-    which is the fail-closed behavior shared by Doctor, Deep, and monitoring.
+    which is the fail-closed behavior shared by Doctor and monitoring.
     """
     return inspect_validated_intent_registry(home_dir, capabilities).registry
 

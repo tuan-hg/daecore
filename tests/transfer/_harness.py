@@ -1068,7 +1068,7 @@ class TransferHomes:
             return bytes(bootstrap_master(config=load_config(), home=self.destination).key)
 
     def destination_memory_faults(self) -> dict[str, int]:
-        """The fault counts Doctor's deep memory check reports for the destination's store.
+        """The fault counts Doctor's memory check reports for the destination's store.
 
         ``consistency_faults`` totals every fault, the reference-index ones included.
         """
@@ -1088,9 +1088,9 @@ class TransferHomes:
             integrity_owner=SimpleNamespace(),
             workspace_count=0,
         )
-        provider = providers.deep.require('memory.lifecycle.provider')
+        provider = providers.campaign.require('memory.lifecycle.provider')
         health = catalog.health_contracts['memory.lifecycle.health']
-        result = provider.observe_deep(health, provider.plan(health), lambda _done, action=None: None)
+        result = provider.observe_campaign(health, provider.plan(health), lambda _done, action=None: None)
         assert result.reason_code != 'memory_not_initialized', 'the destination holds no memory store'
         return {name: count for name, count in result.counts.items() if name.endswith('_faults')}
 

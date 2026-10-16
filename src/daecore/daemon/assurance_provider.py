@@ -224,7 +224,7 @@ def _unanswered_probe(host: str, port: int, record, certificate: str) -> Service
 
 
 class BackgroundServicesProvider:
-    """Bounded localhost/pidfile service check for ordinary Doctor."""
+    """Localhost/pidfile service check: bounded for monitoring, complete for Doctor."""
 
     provider_id = "background.services.provider"
     provider_version = "3"
@@ -247,7 +247,7 @@ class BackgroundServicesProvider:
     def observe(self, health: HealthContract) -> ProviderResult:
         return self._observe(health, lambda: _task_state(self._home))
 
-    def observe_deep(self, health: HealthContract, _plan: Any) -> ProviderResult:
+    def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
         return self._observe(health, self._state_inspector)
 
     def _observe(self, health: HealthContract, inspect: Callable[[], BackgroundStateInspection]) -> ProviderResult:

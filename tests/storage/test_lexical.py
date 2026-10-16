@@ -358,7 +358,7 @@ def test_native_buffers_report_retained_and_peak_memory(catalog):
     assert reader.peak_bytes >= retained + reader.cached_bytes
 
 
-def test_deep_integrity_checks_native_membership_and_component_bytes(catalog):
+def test_full_integrity_checks_native_membership_and_component_bytes(catalog):
     conn, _, _ = catalog
     _put(conn, 1, 'anchor useful evidence')
     conn.commit()

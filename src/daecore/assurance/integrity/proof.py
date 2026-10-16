@@ -151,7 +151,7 @@ class AssuranceIntegrityOwner:
         )
 
     def prove_consistency(self) -> IntegrityProof:
-        """Verify the complete ledger and its projections without Deep seals."""
+        """Verify the complete ledger and its projections without Doctor seals."""
         try:
             head, projection, _events = (
                 self._ledger.verify_projection_consistency_boundary()
@@ -373,7 +373,7 @@ class AssuranceIntegrityOwner:
 
         Generic operational logs are not part of a canonical checkpoint and
         cannot create global breach state. They therefore do not participate
-        in this recovery proof; Deep verifies them through ``prove_full``.
+        in this recovery proof; Doctor verifies them through ``prove_full``.
         """
         previous = self._watcher.current_state()
         proof = self._prove_full(

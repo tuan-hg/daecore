@@ -7,12 +7,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore.assurance.contracts import HealthContract
-from daecore.assurance.deep import (
-    DeepEstimate,
+from daecore.assurance.campaign import (
+    CampaignEstimate,
     digest_identity,
     sqlite_subject_identity,
 )
+from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import (
     ObservationVerdict,
     ProviderResult,
@@ -390,7 +390,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
         )
 
 
-def inspect_memory_lifecycle_deep(home: Path, master_key: bytes) -> MemoryInspection:
+def inspect_memory_lifecycle_full(home: Path, master_key: bytes) -> MemoryInspection:
     """Scan every canonical lifecycle row while holding a read-only snapshot."""
     store_dir = Path(home) / "projects" / "default"
     if not (store_dir / "store.enc").is_file():
@@ -418,7 +418,7 @@ class MemoryLifecycleProvider:
         master_key: bytes,
         *,
         inspector: Callable[[], MemoryInspection] | None = None,
-        deep_inspector: Callable[[], MemoryInspection] | None = None,
+        full_inspector: Callable[[], MemoryInspection] | None = None,
         clock=utc_now,
     ) -> None:
         self._home = Path(home)
@@ -426,8 +426,8 @@ class MemoryLifecycleProvider:
         self._inspector = inspector or (
             lambda: inspect_memory_lifecycle(self._home, self._master_key)
         )
-        self._deep_inspector = deep_inspector or (
-            lambda: inspect_memory_lifecycle_deep(self._home, self._master_key)
+        self._full_inspector = full_inspector or (
+            lambda: inspect_memory_lifecycle_full(self._home, self._master_key)
         )
         self._clock = clock
 
@@ -435,9 +435,9 @@ class MemoryLifecycleProvider:
         self._require_health(health)
         return self._result_for(self._inspector())
 
-    def observe_deep(self, health: HealthContract, _plan: Any) -> ProviderResult:
+    def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
         self._require_health(health)
-        return self._result_for(self._deep_inspector())
+        return self._result_for(self._full_inspector())
 
     def _result_for(
         self,
@@ -479,7 +479,7 @@ class MemoryLifecycleProvider:
             counts,
         )
 
-    def deep_estimate(self, health: HealthContract) -> DeepEstimate:
+    def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         self._require_health(health)
         path = self._home / "projects" / "default" / "store.enc"
         subject = sqlite_subject_identity(path)
@@ -488,7 +488,7 @@ class MemoryLifecycleProvider:
             for item in subject.values()
             if item.get("state") == "file"
         )
-        return DeepEstimate(
+        return CampaignEstimate(
             identity_digest=digest_identity(
                 {
                     "schema": "daecore.memory-assurance-subject.v2",
@@ -523,5 +523,5 @@ __all__ = [
     "MemoryLifecycleProvider",
     "inspect_memory_connection",
     "inspect_memory_lifecycle",
-    "inspect_memory_lifecycle_deep",
+    "inspect_memory_lifecycle_full",
 ]

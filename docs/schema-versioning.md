@@ -52,7 +52,7 @@ runtime owner for each current contract.
 
 Current machine-output owners include `STATUS_SCHEMA_VERSION = 11` for
 `status --json`, `SOURCES_SCHEMA_VERSION = 3` for `sources --json`, and
-`DOCTOR_JSON_SCHEMA_VERSION = 5` for `doctor --json`. These version rendered
+`DOCTOR_JSON_SCHEMA_VERSION = 6` for `doctor --json`. These version rendered
 contracts, not database layouts.
 
 Protocol envelopes, backups, continuity-transfer contracts (the receive file,

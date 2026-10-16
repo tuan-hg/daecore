@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 from daecore import exception_text
-from daecore.assurance.deep import sqlite_wal_identity
+from daecore.assurance.campaign import sqlite_wal_identity
 from daecore.file_hash import sha256_file
 
 _SMALL_FILE_LIMIT = 4 * 1024 * 1024

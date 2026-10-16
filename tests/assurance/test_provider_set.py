@@ -8,7 +8,7 @@ import pytest
 def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) -> None:
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.assurance_runtime.provider_set import build_assurance_provider_set
-    from daecore.observability.assurance_provider import EventSchemaDeepProvider
+    from daecore.observability.assurance_provider import EventSchemaCampaignProvider
 
     catalog = build_builtin_catalog()
     integrity_owner = SimpleNamespace()
@@ -24,11 +24,11 @@ def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) 
     )
 
     assert providers.observations.ids() == catalog.provider_ids
-    assert providers.deep.ids() == catalog.provider_ids
+    assert providers.campaign.ids() == catalog.provider_ids
     assert providers.integrity is integrity_owner
     assert isinstance(
-        providers.deep.require("observability.event-schema.provider"),
-        EventSchemaDeepProvider,
+        providers.campaign.require("observability.event-schema.provider"),
+        EventSchemaCampaignProvider,
     )
 
 
@@ -52,7 +52,7 @@ def test_storage_provider_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
         integrity_owner=integrity_owner,
         workspace_count=0,
     )
-    provider = providers.deep.require("storage.integrity-signals.provider")
+    provider = providers.campaign.require("storage.integrity-signals.provider")
     health = catalog.health_contracts["storage.integrity-signals.health"]
     before = provider.plan(health).identity_digest
 
@@ -64,7 +64,7 @@ def test_storage_provider_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
 def test_sqlite_wal_identity_keeps_a_linked_empty_sidecar_exact(tmp_path) -> None:
     import os
 
-    from daecore.assurance.deep import sqlite_wal_identity
+    from daecore.assurance.campaign import sqlite_wal_identity
 
     source = tmp_path / "shared-empty"
     wal = tmp_path / "store.enc-wal"
@@ -97,7 +97,7 @@ def test_encryption_subject_is_stable_across_a_real_read_only_open(tmp_path):
         ledger=SimpleNamespace(), catalog=catalog, checkpoint_engine=SimpleNamespace(),
         integrity_owner=SimpleNamespace(), workspace_count=0,
     )
-    provider = providers.deep.require('storage.encryption.provider')
+    provider = providers.campaign.require('storage.encryption.provider')
     health = catalog.health_contracts['storage.encryption.health']
     before = provider.plan(health)
     with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True) as reader:
@@ -161,7 +161,7 @@ def test_missing_retrieval_distinguishes_unknown_and_empty_workspace_scope(count
     from daecore.retrieval.assurance_provider import RetrievalInspection, RetrievalProvider
 
     provider = RetrievalProvider(SimpleNamespace(), b'k' * 32, workspace_count=count,
-                                 deep_inspector=lambda: RetrievalInspection(present=False))
-    result = provider.observe_deep(build_builtin_catalog().health_contracts['index.retrieval.health'], None)
+                                 full_inspector=lambda: RetrievalInspection(present=False))
+    result = provider.observe_campaign(build_builtin_catalog().health_contracts['index.retrieval.health'], None)
     assert result.verdict.value == verdict and result.reason_code == reason
     assert ('workspaces' in result.counts) == (count is not None)

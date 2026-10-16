@@ -6,9 +6,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from daecore.assurance.deep import (
-    DeepEstimate,
-    DeepWorkPlan,
+from daecore.assurance.campaign import (
+    CampaignEstimate,
+    CampaignWorkPlan,
     digest_identity,
     path_identity,
 )
@@ -129,7 +129,7 @@ class RecoveryCheckpointProvider:
 
 
 class RecoverySemanticProvider(RecoveryCheckpointProvider):
-    """Deep-only semantic restore of the newest eligible checkpoint."""
+    """Doctor-only semantic restore of the newest eligible checkpoint."""
 
     provider_id = RecoveryCheckpointProvider.provider_id
     provider_version = "1"
@@ -193,7 +193,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
             )
         return total, digest_identity(facts), len(facts)
 
-    def _estimate(self, health) -> tuple[DeepEstimate, Any | None]:
+    def _estimate(self, health) -> tuple[CampaignEstimate, Any | None]:
         if health.provider_id != self.provider_id:
             raise ValueError("recovery provider received the wrong health contract")
         self._ledger.verify_integrity()
@@ -219,7 +219,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
                 "total_bytes": size,
             }
         return (
-            DeepEstimate(
+            CampaignEstimate(
                 identity_digest=digest_identity(material),
                 work_units=max(1, size),
                 work_unit="bytes",
@@ -228,9 +228,9 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
             entry,
         )
 
-    def plan(self, health) -> DeepWorkPlan:
+    def plan(self, health) -> CampaignWorkPlan:
         estimate, _entry = self._estimate(health)
-        return DeepWorkPlan(
+        return CampaignWorkPlan(
             provider_id=self.provider_id,
             provider_version=self.provider_version,
             work_units=estimate.work_units,
@@ -244,7 +244,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
         estimate, _entry = self._estimate(health)
         return estimate.identity_digest
 
-    def observe_deep(self, health, plan: DeepWorkPlan, advance) -> ProviderResult:
+    def observe_campaign(self, health, plan: CampaignWorkPlan, advance) -> ProviderResult:
         _estimate, entry = self._estimate(health)
         now = self._clock()
         if self._ledger.recovery_policy() is None:

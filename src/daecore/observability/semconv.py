@@ -864,7 +864,7 @@ def verify_event_logs(
 ) -> EventVerificationReport:
     """Validate retained event rows.
 
-    Standard checks inspect each bounded live rotation ring. Deep Doctor sets
+    Monitoring inspects each bounded live rotation ring; Doctor sets
     ``include_query_archive`` to verify the complete retained query history.
     """
     root = Path(home).expanduser()

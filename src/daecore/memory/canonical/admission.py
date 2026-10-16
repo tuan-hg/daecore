@@ -16,7 +16,7 @@ class CanonicalAdmission:
 
     Each connection still opens with its key and access policy. Ordinary
     writes are constrained by the admitted schema; full row integrity is
-    rechecked for a new file/schema or owner, and by explicit deep checks.
+    rechecked for a new file/schema or owner, and by Doctor's complete checks.
     """
 
     def __init__(self):

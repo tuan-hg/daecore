@@ -189,7 +189,7 @@ def test_delegated_dispatch_is_admitted_before_its_handler(
     assert order == ["admit", "release", "handler"]
 
 
-def test_deep_dispatch_waits_briefly_for_active_work_to_finish(
+def test_doctor_dispatch_waits_briefly_for_active_work_to_finish(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

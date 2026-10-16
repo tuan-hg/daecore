@@ -22,7 +22,7 @@ def _inspect(config):
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
-    with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI,
+    with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI,
                          on_wait=lambda: term.step('info', 'Waiting for active Daecore work',
                                                    detail='Ctrl-C stops only verification.', stream=sys.stderr)) as context:
         result = run_doctor(config_override=config, show_progress=False)

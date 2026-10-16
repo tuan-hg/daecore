@@ -83,7 +83,7 @@ def inspect_placement(
     """Why one graph fails to prove out on ``providers``, or None when it does.
 
     Executes the graph with shape-compatible synthetic inputs, without
-    staging. ``providers`` defaults to CPU; deep probes pass the active
+    staging. ``providers`` defaults to CPU; Doctor's probes pass the active
     profile's per-role chain so the proof covers the realized route. The
     WHOLE probe — session construction included — runs under the shared
     user-wide scheduler, so a CPU or GPU probe never overlaps a serving

@@ -81,7 +81,7 @@ def test_session_holds_and_releases_one_campaign_lease(
         "build_assurance_provider_set",
         lambda **_kwargs: SimpleNamespace(
             observations=ProviderRegistry(),
-            deep=ProviderRegistry(),
+            campaign=ProviderRegistry(),
             integrity=object(),
             unavailable={},
         ),
@@ -146,7 +146,7 @@ def test_active_campaign_returns_typed_interrupted_result_without_waiting(
     assert result.completed is False
     assert result.evidence_persisted is False
     assert result.blocker == {
-        "reason_code": "deep_scan_busy",
+        "reason_code": "doctor_scan_busy",
         "owner": "Doctor campaign",
         "action": (
             "Wait for the active Doctor campaign to finish."

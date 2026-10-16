@@ -681,7 +681,7 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     # there is something for it to diagnose.
     doctor = drive.run('doctor', timeout=2400)
     drive.step(
-        'doctor_deep_before_intake',
+        'doctor_before_intake',
         doctor,
         required=False,
         proof='full diagnostics completed against a home with no index',
@@ -779,7 +779,7 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     if index_published and daemon_ready:
         # Check the live provisioned installation after its daemon lifecycle succeeds.
         drive.step(
-            'doctor_deep',
+            'doctor_provisioned',
             drive.run('doctor', timeout=2400),
             required=False,
             proof='full diagnostics passed against a live provisioned installation',

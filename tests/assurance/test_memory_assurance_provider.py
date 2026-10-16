@@ -15,10 +15,10 @@ _ASSURANCE_ID = memory_id(_ASSURANCE_CONTENT)
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_deep_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monkeypatch):
+def test_full_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monkeypatch):
     from daecore_core import sqlcipher
 
-    from daecore.memory.assurance_provider import inspect_memory_lifecycle_deep
+    from daecore.memory.assurance_provider import inspect_memory_lifecycle_full
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.coordinates import Origin
@@ -55,8 +55,8 @@ def test_deep_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monk
             return connection
 
         monkeypatch.setattr(sqlcipher, 'connect', connected)
-        during = inspect_memory_lifecycle_deep(tmp_path, master)
-        after = inspect_memory_lifecycle_deep(tmp_path, master)
+        during = inspect_memory_lifecycle_full(tmp_path, master)
+        after = inspect_memory_lifecycle_full(tmp_path, master)
         assert fired
         assert (during.record_count, during.event_count, during.consistency_faults) == (1, 1, 0)
         assert (after.record_count, after.event_count, after.consistency_faults) == (2, 2, 0)
@@ -183,7 +183,7 @@ def _connection_with_record(
     return connection
 
 
-def test_memory_deep_identity_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
+def test_memory_campaign_identity_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.memory.assurance_provider import MemoryLifecycleProvider
 
@@ -193,14 +193,14 @@ def test_memory_deep_identity_ignores_empty_sqlite_wal_creation(tmp_path) -> Non
     store.write_bytes(b"encrypted-store")
     provider = MemoryLifecycleProvider(home, b"k" * 32)
     health = build_builtin_catalog().health_contracts["memory.lifecycle.health"]
-    before = provider.deep_estimate(health).identity_digest
+    before = provider.campaign_estimate(health).identity_digest
 
     store.with_name("store.enc-wal").touch()
 
-    assert provider.deep_estimate(health).identity_digest == before
+    assert provider.campaign_estimate(health).identity_digest == before
 
 
-def test_memory_lifecycle_deep_validator_accepts_coherent_rows() -> None:
+def test_memory_lifecycle_validator_accepts_coherent_rows() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
 
     connection = _connection_with_record()
@@ -236,7 +236,7 @@ def test_assurance_checks_pending_winner_column_against_payload(column, payload)
         connection.close()
 
 
-def test_memory_lifecycle_deep_validator_matches_annotation_by_event_id() -> None:
+def test_memory_lifecycle_validator_matches_annotation_by_event_id() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
 
     connection = _connection_with_record(with_annotation=True)
@@ -251,7 +251,7 @@ def test_memory_lifecycle_deep_validator_matches_annotation_by_event_id() -> Non
     connection.close()
 
 
-def test_memory_lifecycle_deep_validator_detects_dangling_annotation_event() -> None:
+def test_memory_lifecycle_validator_detects_dangling_annotation_event() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
 
     connection = _connection_with_record(with_annotation=True)
@@ -300,7 +300,7 @@ def _connection_with_archived_notes(retained: int, total: int):
     return connection
 
 
-def test_memory_lifecycle_deep_validator_tolerates_notes_a_full_archive_dropped() -> None:
+def test_memory_lifecycle_validator_tolerates_notes_a_full_archive_dropped() -> None:
     """The stale archive is a capped FIFO, so a full one explains a replayed note that is nowhere."""
     from daecore.memory.assurance_provider import inspect_memory_connection
     from daecore.memory.records.contracts import ANNOTATIONS_CAP
@@ -313,7 +313,7 @@ def test_memory_lifecycle_deep_validator_tolerates_notes_a_full_archive_dropped(
     connection.close()
 
 
-def test_memory_lifecycle_deep_validator_faults_a_missing_note_while_the_archive_has_room() -> None:
+def test_memory_lifecycle_validator_faults_a_missing_note_while_the_archive_has_room() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
     from daecore.memory.records.contracts import ANNOTATIONS_CAP
 
@@ -383,13 +383,13 @@ def test_forgetting_a_superseded_memory_leaves_a_coherent_store(tmp_path) -> Non
         store.close()
 
 
-def test_memory_lifecycle_deep_validator_detects_event_and_projection_drift() -> None:
+def test_memory_lifecycle_validator_detects_event_and_projection_drift() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
 
     connection = _connection_with_record()
     # Production writes cannot create this row now that the events table owns
     # the exact vocabulary. Bypass CHECKs only in this corruption fixture so
-    # the independent deep validator still proves it detects damaged bytes.
+    # the independent validator still proves it detects damaged bytes.
     connection.execute('PRAGMA ignore_check_constraints = ON')
     connection.execute("UPDATE events SET event_type='not_current'")
     connection.execute('PRAGMA ignore_check_constraints = OFF')
@@ -471,7 +471,7 @@ def test_memory_provider_reports_verified_lifecycle_as_pass() -> None:
     assert result.reason_code == "memory_lifecycle_verified"
     assert result.counts["records"] == 3
 
-def test_memory_lifecycle_deep_validator_faults_a_tampered_archived_note() -> None:
+def test_memory_lifecycle_validator_faults_a_tampered_archived_note() -> None:
     """An archived note is one exact version of its chain, not merely a known event id."""
     from daecore.memory.assurance_provider import inspect_memory_connection
     from tests._helpers.memory_state import RAW_EVENT_INSERT_SQL, raw_event_values
@@ -488,7 +488,7 @@ def test_memory_lifecycle_deep_validator_faults_a_tampered_archived_note() -> No
 
 
 @pytest.mark.parametrize('drift', ['missing_token', 'changed_binding'])
-def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) -> None:
+def test_memory_lifecycle_validator_faults_citation_history_drift(drift) -> None:
     """Replay must match the independent materialization's token and full bindings."""
     from daecore.memory.assurance_provider import inspect_memory_connection
     from daecore.memory.canonical.store_schema import CURRENT_DDL, RECORD_COLUMNS, records_ddl

@@ -541,7 +541,7 @@ class AssuranceMonitor:
     ) -> HealthSnapshot:
         """Persist already-computed evidence without executing its provider.
 
-        Deep uses this boundary only after its subject and ledger watermarks
+        Doctor uses this boundary only after its subject and ledger watermarks
         have remained stable. Repair admission is deliberately separate so a
         complete evidence batch and its terminal receipt can seal first.
         """

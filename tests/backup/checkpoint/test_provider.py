@@ -165,7 +165,7 @@ def test_never_used_empty_state_is_not_applicable(tmp_path) -> None:
         store.close()
 
 
-def test_deep_recovery_provider_plans_space_and_defers_verified_receipt(tmp_path) -> None:
+def test_semantic_recovery_provider_plans_space_and_defers_verified_receipt(tmp_path) -> None:
     from types import SimpleNamespace
 
     from daecore.backup.checkpoint.contracts import CheckpointInventoryEntry
@@ -210,7 +210,7 @@ def test_deep_recovery_provider_plans_space_and_defers_verified_receipt(tmp_path
     plan = provider.plan(health)
     progress = []
 
-    result = provider.observe_deep(
+    result = provider.observe_campaign(
         health,
         plan,
         lambda done, _action=None: progress.append(done),
@@ -223,7 +223,7 @@ def test_deep_recovery_provider_plans_space_and_defers_verified_receipt(tmp_path
 
 
 @pytest.mark.parametrize("failure", ["scratch", "checkpoint"])
-def test_deep_recovery_provider_separates_missing_scratch_from_a_failed_checkpoint(tmp_path, failure) -> None:
+def test_semantic_recovery_provider_separates_missing_scratch_from_a_failed_checkpoint(tmp_path, failure) -> None:
     from types import SimpleNamespace
 
     from daecore.assurance.providers import ObservationUnavailable
@@ -258,9 +258,9 @@ def test_deep_recovery_provider_separates_missing_scratch_from_a_failed_checkpoi
     plan = provider.plan(health)
     if failure == "scratch":
         with pytest.raises(ObservationUnavailable) as caught:
-            provider.observe_deep(health, plan, lambda *_args: None)
+            provider.observe_campaign(health, plan, lambda *_args: None)
         assert caught.value.reason_code == "checkpoint_scratch_unavailable"
     else:
-        result = provider.observe_deep(health, plan, lambda *_args: None)
+        result = provider.observe_campaign(health, plan, lambda *_args: None)
         assert result.verdict.value == "fail"
         assert result.reason_code == "recovery_checkpoint_restore_failed"

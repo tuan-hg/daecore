@@ -30,7 +30,7 @@ def test_a_row_whose_operation_outgrew_its_ceiling_fails_construction():
     """
     with pytest.raises(RuntimeError, match='permits less than'):
         _checked_while_disabled_policy({
-            'daecore.cli.doctor.deep': WhileDisabledRule(
+            'daecore.cli.doctor': WhileDisabledRule(
                 _permits((Authority.CONFIGURATION, Effect.OBSERVE)),
             ),
         })
@@ -84,8 +84,8 @@ def test_every_shipped_row_still_covers_its_live_descriptor():
 def test_an_unlisted_operation_is_refused_and_a_condition_is_honored():
     assert not while_disabled_permission('daecore.cli.refresh', dry_run=False)
     assert not while_disabled_permission('daecore.cli.refresh', dry_run=True)
-    assert while_disabled_permission('daecore.cli.doctor.deep', dry_run=False)
-    assert while_disabled_permission('daecore.cli.doctor.deep', dry_run=True)
+    assert while_disabled_permission('daecore.cli.doctor', dry_run=False)
+    assert while_disabled_permission('daecore.cli.doctor', dry_run=True)
     # An unconditional row ignores the dry-run flag entirely.
     assert while_disabled_permission('daecore.cli.status', dry_run=False)
     assert while_disabled_permission('daecore.cli.status', dry_run=True)

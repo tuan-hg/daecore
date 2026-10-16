@@ -1,4 +1,4 @@
-"""Provider-side contracts for complete Deep assurance observations."""
+"""Provider-side contracts for the complete observations Doctor runs."""
 from __future__ import annotations
 
 import hashlib
@@ -83,7 +83,7 @@ def sqlite_wal_identity(path: Path | str) -> dict[str, object]:
 
     SQLite and SQLCipher may create an empty ``-wal`` sidecar during a
     read-only open. It contains no committed frames, so treating its inode and
-    timestamp as subject data makes a Deep inspection invalidate itself. A
+    timestamp as subject data makes a Doctor inspection invalidate itself. A
     non-empty, unreadable, linked, or unusual sidecar keeps the ordinary exact
     path identity.
     """
@@ -118,7 +118,7 @@ def sqlite_subject_identity(path: Path | str) -> dict[str, dict[str, object]]:
 
 
 @dataclass(frozen=True, slots=True)
-class DeepEstimate:
+class CampaignEstimate:
     """A provider's bounded preflight estimate and subject watermark."""
 
     identity_digest: str
@@ -128,17 +128,17 @@ class DeepEstimate:
 
     def __post_init__(self) -> None:
         if _DIGEST.fullmatch(self.identity_digest) is None:
-            raise ValueError("Deep estimate identity must be a lowercase SHA-256 digest")
+            raise ValueError("Doctor estimate identity must be a lowercase SHA-256 digest")
         if isinstance(self.work_units, bool) or self.work_units <= 0:
-            raise ValueError("Deep provider work must be a positive integer")
+            raise ValueError("Doctor provider work must be a positive integer")
         if not isinstance(self.work_unit, str) or _IDENTIFIER.fullmatch(self.work_unit) is None:
-            raise ValueError("Deep provider work unit must be an opaque identifier")
+            raise ValueError("Doctor provider work unit must be an opaque identifier")
         if isinstance(self.scratch_bytes, bool) or self.scratch_bytes < 0:
-            raise ValueError("Deep provider scratch bytes cannot be negative")
+            raise ValueError("Doctor provider scratch bytes cannot be negative")
 
 
 @dataclass(frozen=True, slots=True)
-class DeepWorkPlan:
+class CampaignWorkPlan:
     provider_id: str
     provider_version: str
     work_units: int
@@ -155,7 +155,7 @@ class DeepWorkPlan:
         ):
             if not isinstance(value, str) or _IDENTIFIER.fullmatch(value) is None:
                 raise ValueError(f"{field} must be an opaque normalized identifier")
-        DeepEstimate(
+        CampaignEstimate(
             identity_digest=self.identity_digest,
             work_units=self.work_units,
             work_unit=self.work_unit,
@@ -169,21 +169,21 @@ class DeepWorkPlan:
             or "…" in self.action
             or not self.action.endswith(" . . .")
         ):
-            raise ValueError("Deep actions must be one line ending in spaced dots")
+            raise ValueError("Doctor actions must be one line ending in spaced dots")
         if _PRIVATE_PATH.search(self.action):
-            raise ValueError("Deep actions cannot expose private absolute paths")
+            raise ValueError("Doctor actions cannot expose private absolute paths")
 
 
-class DeepProviderAdapter:
-    """Bind a feature observer to its explicit Deep estimate and progress."""
+class CampaignProviderAdapter:
+    """Bind a feature observer to its explicit Doctor estimate and progress."""
 
     def __init__(
         self,
         provider: Any,
         *,
-        estimate: Callable[[HealthContract], DeepEstimate],
+        estimate: Callable[[HealthContract], CampaignEstimate],
         action: str,
-        observe: Callable[[HealthContract, DeepWorkPlan], ProviderResult] | None = None,
+        observe: Callable[[HealthContract, CampaignWorkPlan], ProviderResult] | None = None,
     ) -> None:
         self._provider = provider
         self._estimate = estimate
@@ -192,10 +192,10 @@ class DeepProviderAdapter:
         self.provider_id = provider.provider_id
         self.provider_version = provider.provider_version
 
-    def plan(self, health: HealthContract) -> DeepWorkPlan:
+    def plan(self, health: HealthContract) -> CampaignWorkPlan:
         self._require_health(health)
         estimate = self._estimate(health)
-        return DeepWorkPlan(
+        return CampaignWorkPlan(
             provider_id=self.provider_id,
             provider_version=self.provider_version,
             work_units=estimate.work_units,
@@ -209,34 +209,34 @@ class DeepProviderAdapter:
         self._require_health(health)
         return self._estimate(health).identity_digest
 
-    def observe_deep(
+    def observe_campaign(
         self,
         health: HealthContract,
-        plan: DeepWorkPlan,
+        plan: CampaignWorkPlan,
         advance: Callable[[int, str | None], None],
     ) -> ProviderResult:
         self._require_health(health)
         if plan.provider_id != self.provider_id:
-            raise ValueError("Deep plan belongs to a different provider")
+            raise ValueError("Doctor plan belongs to a different provider")
         result = (
             self._observe(health, plan)
             if self._observe is not None
             else self._provider.observe(health)
         )
         if not isinstance(result, ProviderResult):
-            raise TypeError("Deep observer returned an unsupported result")
+            raise TypeError("Doctor observer returned an unsupported result")
         advance(plan.work_units)
         return result
 
     def _require_health(self, health: HealthContract) -> None:
         if health.provider_id != self.provider_id:
-            raise ValueError("Deep provider received the wrong health contract")
+            raise ValueError("Doctor provider received the wrong health contract")
 
 
 __all__ = [
-    "DeepEstimate",
-    "DeepProviderAdapter",
-    "DeepWorkPlan",
+    "CampaignEstimate",
+    "CampaignProviderAdapter",
+    "CampaignWorkPlan",
     "digest_identity",
     "path_identity",
     "sqlite_wal_identity",

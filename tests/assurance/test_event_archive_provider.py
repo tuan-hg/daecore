@@ -11,9 +11,9 @@ def _event_health():
     )
 
 
-def test_deep_event_verification_includes_retained_query_archives(tmp_path) -> None:
+def test_campaign_event_verification_includes_retained_query_archives(tmp_path) -> None:
     from daecore.observability.assurance_provider import (
-        EventSchemaDeepProvider,
+        EventSchemaCampaignProvider,
         EventSchemaProvider,
     )
     from daecore.observability.telemetry_seal import (
@@ -29,14 +29,14 @@ def test_deep_event_verification_includes_retained_query_archives(tmp_path) -> N
         encoding='utf-8',
     )
     health = _event_health()
-    standard = EventSchemaProvider(tmp_path)
+    bounded = EventSchemaProvider(tmp_path)
 
-    # Standard Doctor stays bounded to the live ring.
-    assert standard.observe(health).verdict.value == 'pass'
+    # Monitoring observation stays bounded to the live ring.
+    assert bounded.observe(health).verdict.value == 'pass'
 
-    deep = EventSchemaDeepProvider(standard, tmp_path)
-    plan = deep.plan(health)
-    result = deep.observe_deep(health, plan, lambda _done, action=None: None)
+    campaign = EventSchemaCampaignProvider(bounded, tmp_path)
+    plan = campaign.plan(health)
+    result = campaign.observe_campaign(health, plan, lambda _done, action=None: None)
 
     assert result.verdict.value == 'fail'
     assert result.reason_code == 'event_schema_integrity_failed'

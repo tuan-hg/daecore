@@ -140,7 +140,7 @@ the matching profile through `scripts/verify_installation.py`:
 - `--profile quick` is the normal development gate. It installs the exact
   wheel into a disposable pipx home, converges an isolated Codex host, proves
   the first MCP recall call succeeds once without a verifier retry, writes and
-  reads back synthetic memory, seals a bounded Deep Doctor campaign, and proves
+  reads back synthetic memory, seals a bounded Doctor campaign, and proves
   shutdown. It deliberately skips model download and corpus construction. A
   quick receipt proves a fresh install only; it never authorizes promotion over
   an existing installation.

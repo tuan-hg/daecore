@@ -50,11 +50,10 @@ def _doctor_areas() -> list[dict[str, object]]:
     ]
 
 
-def _deep_doctor_payload(*, verdict: str = "pass") -> dict[str, object]:
+def _doctor_campaign_payload(*, verdict: str = "pass") -> dict[str, object]:
     return {
-        "schema_version": 5,
+        "schema_version": 6,
         "command": "doctor",
-        "tier": "deep",
         "completed": True,
         "verdict": verdict,
         "evidence_persisted": True,
@@ -86,7 +85,7 @@ def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> 
     assert profiles.resolve("update").requires_baseline is True
     assert "baseline_workspace_absorbed" in profiles.resolve("update").scenarios
     assert "baseline_index_ready" in profiles.resolve("update").scenarios
-    assert "candidate_deep_doctor" in profiles.resolve("update").scenarios
+    assert "candidate_doctor_campaign" in profiles.resolve("update").scenarios
     assert profiles.resolve("release").use_model_blob_cache is False
     assert profiles.resolve("release").allow_weak_encryption is False
     # Quick is model-free: it proves the cold launcher and the credential-free
@@ -106,19 +105,19 @@ def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> 
 
 
 
-def test_update_deep_doctor_rejects_a_complete_but_failed_campaign() -> None:
+def test_update_doctor_campaign_rejects_a_complete_but_failed_campaign() -> None:
     class Drive:
         def run(self, *_args, **_kwargs):
             return runner.Outcome(
                 command=("daecore", "doctor", "--json"),
                 returncode=1,
-                stdout=json.dumps(_deep_doctor_payload(verdict="failed")),
+                stdout=json.dumps(_doctor_campaign_payload(verdict="failed")),
                 stderr="",
                 duration_ms=1.0,
                 accept=(0, 1),
             )
 
-    _outcome, healthy, evidence = scenarios._deep_doctor_readback(
+    _outcome, healthy, evidence = scenarios._doctor_campaign_readback(
         Drive(), require_no_failures=True,
     )
 
@@ -126,8 +125,8 @@ def test_update_deep_doctor_rejects_a_complete_but_failed_campaign() -> None:
     assert evidence["verdict"] == "failed"
 
 
-def test_update_deep_doctor_rejects_an_empty_complete_campaign() -> None:
-    payload = _deep_doctor_payload()
+def test_update_doctor_campaign_rejects_an_empty_complete_campaign() -> None:
+    payload = _doctor_campaign_payload()
     payload["scan"]["providers"] = []
 
     class Drive:
@@ -140,7 +139,7 @@ def test_update_deep_doctor_rejects_an_empty_complete_campaign() -> None:
                 duration_ms=1.0,
             )
 
-    _outcome, healthy, evidence = scenarios._deep_doctor_readback(
+    _outcome, healthy, evidence = scenarios._doctor_campaign_readback(
         Drive(), require_no_failures=True,
     )
 
@@ -148,8 +147,8 @@ def test_update_deep_doctor_rejects_an_empty_complete_campaign() -> None:
     assert evidence["provider_count"] == 0
 
 
-def test_update_deep_doctor_accepts_complete_attention_evidence() -> None:
-    payload = _deep_doctor_payload(verdict="attention")
+def test_update_doctor_campaign_accepts_complete_attention_evidence() -> None:
+    payload = _doctor_campaign_payload(verdict="attention")
     payload["areas"][0]["verdict"] = "attention"
     payload["areas"][0]["checks"][0].update({
         "id": "models.acceleration.health",
@@ -172,7 +171,7 @@ def test_update_deep_doctor_accepts_complete_attention_evidence() -> None:
                 duration_ms=1.0,
             )
 
-    _outcome, complete, evidence = scenarios._deep_doctor_readback(
+    _outcome, complete, evidence = scenarios._doctor_campaign_readback(
         Drive(), require_no_failures=True,
     )
 
@@ -180,8 +179,8 @@ def test_update_deep_doctor_accepts_complete_attention_evidence() -> None:
     assert evidence["attention_checks"] == ["models.acceleration.health"]
 
 
-def test_update_deep_doctor_rejects_unapproved_attention() -> None:
-    payload = _deep_doctor_payload(verdict="attention")
+def test_update_doctor_campaign_rejects_unapproved_attention() -> None:
+    payload = _doctor_campaign_payload(verdict="attention")
     payload["areas"][0]["verdict"] = "attention"
     payload["areas"][0]["checks"][0].update({
         "verdict": "attention",
@@ -202,7 +201,7 @@ def test_update_deep_doctor_rejects_unapproved_attention() -> None:
                 duration_ms=1.0,
             )
 
-    _outcome, complete, _evidence = scenarios._deep_doctor_readback(
+    _outcome, complete, _evidence = scenarios._doctor_campaign_readback(
         Drive(), require_no_failures=True,
     )
 
@@ -1275,7 +1274,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
                     "items": [{"channel": "memory", "excerpt": "promotaris"}],
                 })
             elif args == ("doctor", "--json"):
-                output = json.dumps(_deep_doctor_payload())
+                output = json.dumps(_doctor_campaign_payload())
             else:
                 output = ""
             return runner.Outcome(
@@ -1463,7 +1462,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
     assert servers == [host[0]]
     assert [name for name, _fields in rows[-2:]] == [
         "post_update_memory_readback",
-        "candidate_deep_doctor",
+        "candidate_doctor_campaign",
     ]
 
 
@@ -1710,7 +1709,7 @@ class _QuickDrive:
                     predecessors_of=lambda _id: [],
                 )),
             }),
-            ("doctor", "--json"): json.dumps(_deep_doctor_payload()),
+            ("doctor", "--json"): json.dumps(_doctor_campaign_payload()),
         }
         assert args in outputs
         accepted = _kwargs.get("accept", (0,))

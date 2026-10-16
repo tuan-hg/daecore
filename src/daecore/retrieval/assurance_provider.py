@@ -7,12 +7,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from daecore.assurance.contracts import HealthContract
-from daecore.assurance.deep import (
-    DeepEstimate,
+from daecore.assurance.campaign import (
+    CampaignEstimate,
     digest_identity,
     sqlite_subject_identity,
 )
+from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import (
     ObservationVerdict,
     ProviderResult,
@@ -240,7 +240,7 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
     return 2, int(not lexical_ok) + int(not dense_ok)
 
 
-def inspect_retrieval_generation_deep(
+def inspect_retrieval_generation_full(
     config: Any,
     master_key: bytes,
 ) -> RetrievalInspection:
@@ -373,7 +373,7 @@ class RetrievalProvider:
         *,
         workspace_count: int | None,
         inspector: Callable[[], RetrievalInspection] | None = None,
-        deep_inspector: Callable[[], RetrievalInspection] | None = None,
+        full_inspector: Callable[[], RetrievalInspection] | None = None,
         clock=utc_now,
     ) -> None:
         self._config = config
@@ -385,8 +385,8 @@ class RetrievalProvider:
                 self._master_key,
             )
         )
-        self._deep_inspector = deep_inspector or (
-            lambda: inspect_retrieval_generation_deep(
+        self._full_inspector = full_inspector or (
+            lambda: inspect_retrieval_generation_full(
                 self._config,
                 self._master_key,
             )
@@ -417,9 +417,9 @@ class RetrievalProvider:
         self._require_health(health)
         return self._result_for(self._inspector())
 
-    def observe_deep(self, health: HealthContract, _plan: Any) -> ProviderResult:
+    def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
         self._require_health(health)
-        return self._result_for(self._deep_inspector())
+        return self._result_for(self._full_inspector())
 
     def _result_for(self, inspection: RetrievalInspection) -> ProviderResult:
         counts: dict[str, int] = {
@@ -473,7 +473,7 @@ class RetrievalProvider:
             counts,
         )
 
-    def deep_estimate(self, health: HealthContract) -> DeepEstimate:
+    def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         self._require_health(health)
         from daecore.storage.index.generations import capture_generation_snapshot
 
@@ -504,7 +504,7 @@ class RetrievalProvider:
             for item in subject.values()
             if item.get("state") == "file"
         )
-        return DeepEstimate(
+        return CampaignEstimate(
             identity_digest=digest_identity(
                 {
                     "schema": "daecore.retrieval-assurance-subject.v2",
@@ -540,5 +540,5 @@ __all__ = [
     "RetrievalInspection",
     "RetrievalProvider",
     "inspect_retrieval_generation",
-    "inspect_retrieval_generation_deep",
+    "inspect_retrieval_generation_full",
 ]

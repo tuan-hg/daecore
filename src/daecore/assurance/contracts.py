@@ -50,7 +50,7 @@ class StandardEvidencePolicy(str, Enum):
     PERSISTED = "persisted"
 
 
-class DeepRequirement(str, Enum):
+class DoctorRequirement(str, Enum):
     REQUIRED = "required"
     OPTIONAL = "optional"
 
@@ -165,7 +165,7 @@ class HealthContract:
     area: AssuranceArea
     provider_id: str
     standard_evidence: StandardEvidencePolicy
-    deep_requirement: DeepRequirement
+    doctor_requirement: DoctorRequirement
     monitor_policy: MonitorPolicy | None
     freshness: FreshnessPolicy
     finding_policy: FindingPolicy
@@ -197,7 +197,7 @@ __all__ = [
     "ApplicabilityPolicy",
     "AssuranceArea",
     "CapabilityContract",
-    "DeepRequirement",
+    "DoctorRequirement",
     "EvidencePrivacyClass",
     "FindingPolicy",
     "FreshnessPolicy",

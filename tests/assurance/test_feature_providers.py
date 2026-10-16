@@ -37,18 +37,18 @@ def _operation_event(correlation_id: str) -> str:
         "timestamp": "2026-08-15T00:00:00+00:00",
         "kind": "operation.started",
         "level": "info",
-        "operation_type": "daecore.cli.doctor.deep",
+        "operation_type": "daecore.cli.doctor",
         "operation_correlation_id": correlation_id,
         "operation_initiator": "cli",
         "operation_posture": "restricted-read",
     }) + "\n"
 
 
-def test_deep_event_identity_allows_append_only_growth_but_detects_prefix_change(
+def test_campaign_event_identity_allows_append_only_growth_but_detects_prefix_change(
     tmp_path,
 ) -> None:
     from daecore.observability.assurance_provider import (
-        EventSchemaDeepProvider,
+        EventSchemaCampaignProvider,
         EventSchemaProvider,
     )
     from daecore.observability.rotate import append_with_rotation
@@ -56,12 +56,12 @@ def test_deep_event_identity_allows_append_only_growth_but_detects_prefix_change
     path = tmp_path / "daemon_events.jsonl"
     append_with_rotation(path, _operation_event("before"))
     health = _health("observability.event-schema.provider")
-    provider = EventSchemaDeepProvider(EventSchemaProvider(tmp_path), tmp_path)
+    provider = EventSchemaCampaignProvider(EventSchemaProvider(tmp_path), tmp_path)
     plan = provider.plan(health)
 
     append_with_rotation(path, _operation_event("after"))
     advanced = []
-    result = provider.observe_deep(
+    result = provider.observe_campaign(
         health,
         plan,
         lambda done, action=None: advanced.append((done, action)),
@@ -76,11 +76,11 @@ def test_deep_event_identity_allows_append_only_growth_but_detects_prefix_change
     assert provider.identity_digest(health) != plan.identity_digest
 
 
-def test_deep_event_identity_follows_a_planned_segment_across_rotation(
+def test_campaign_event_identity_follows_a_planned_segment_across_rotation(
     tmp_path,
 ) -> None:
     from daecore.observability.assurance_provider import (
-        EventSchemaDeepProvider,
+        EventSchemaCampaignProvider,
         EventSchemaProvider,
     )
     from daecore.observability.rotate import append_with_rotation
@@ -89,7 +89,7 @@ def test_deep_event_identity_follows_a_planned_segment_across_rotation(
     first = _operation_event("before")
     append_with_rotation(path, first)
     health = _health("observability.event-schema.provider")
-    provider = EventSchemaDeepProvider(EventSchemaProvider(tmp_path), tmp_path)
+    provider = EventSchemaCampaignProvider(EventSchemaProvider(tmp_path), tmp_path)
     plan = provider.plan(health)
 
     append_with_rotation(
@@ -130,7 +130,7 @@ def test_model_provider_does_not_count_optional_classifier_as_required_model() -
     assert result.reason_code == "required_model_missing"
 
 
-def test_model_deep_provider_requires_functional_execution() -> None:
+def test_model_campaign_provider_requires_functional_execution() -> None:
     from daecore.inference.assurance_provider import (
         ModelExecutionReport,
         ModelInferenceProvider,
@@ -154,7 +154,7 @@ def test_model_deep_provider_requires_functional_execution() -> None:
         execution_supplier=lambda _inventory: ModelExecutionReport(3, 1),
     )
 
-    result = provider.observe_deep(_health(provider.provider_id), None)
+    result = provider.observe_campaign(_health(provider.provider_id), None)
 
     assert result.verdict.value == "fail"
     assert result.reason_code == "model_functional_probe_failed"
@@ -215,7 +215,7 @@ def test_acceleration_provider_does_not_judge_a_discovery_that_ran_out_of_time()
     assert caught.value.reason_code == "model_probe_unavailable"
 
 
-def test_acceleration_deep_provider_executes_the_selected_route() -> None:
+def test_acceleration_campaign_provider_executes_the_selected_route() -> None:
     from types import SimpleNamespace
 
     from daecore.inference.assurance_provider import AccelerationProvider
@@ -232,7 +232,7 @@ def test_acceleration_deep_provider_executes_the_selected_route() -> None:
         runtime_verifier=lambda _status: False,
     )
 
-    result = provider.observe_deep(_health(provider.provider_id), None)
+    result = provider.observe_campaign(_health(provider.provider_id), None)
 
     assert result.verdict.value == "fail"
     assert result.reason_code == "runtime_provider_execution_failed"
@@ -310,7 +310,7 @@ def test_retrieval_provider_names_generation_consistency_faults() -> None:
     assert result.counts["generation"] == 29
 
 
-def test_retrieval_deep_identity_ignores_empty_sqlite_wal_creation(
+def test_retrieval_campaign_identity_ignores_empty_sqlite_wal_creation(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -334,11 +334,11 @@ def test_retrieval_deep_identity_ignores_empty_sqlite_wal_creation(
         workspace_count=1,
     )
     health = _health(provider.provider_id)
-    before = provider.deep_estimate(health).identity_digest
+    before = provider.campaign_estimate(health).identity_digest
 
     generation.with_name(generation.name + "-wal").touch()
 
-    assert provider.deep_estimate(health).identity_digest == before
+    assert provider.campaign_estimate(health).identity_digest == before
 
 
 def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(

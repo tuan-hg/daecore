@@ -157,7 +157,7 @@ class StorageIntegrityProvider:
 
         return self._result_for_counts(counts)
 
-    def observe_deep(self, health: HealthContract, _plan: Any) -> ProviderResult:
+    def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
         if health.provider_id != self.provider_id:
             raise ValueError("storage provider received the wrong health contract")
         try:

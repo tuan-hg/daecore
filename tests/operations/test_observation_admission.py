@@ -84,7 +84,7 @@ def test_internal_child_borrows_custody_but_keeps_its_authority_and_lifetime(iso
 
 def test_doctor_and_its_readers_cannot_lend_write_custody(isolated_control):
     child_type = INTERNAL_OPERATION_TYPES['key-material-provision']
-    with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI):
+    with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI):
         with pytest.raises(OperationRefusedError):
             admit_operation(child_type, initiator=Initiator.INTERNAL)
         with operation_scope('daecore.mcp.inspect', initiator=Initiator.MCP) as reader:
@@ -109,7 +109,7 @@ def test_borrowed_children_still_recheck_maintenance_barriers(isolated_control, 
 def test_doctor_excludes_writes_and_offline_changes_but_admits_readers(
     isolated_control: Path,
 ) -> None:
-    operation_type = "daecore.cli.doctor.deep"
+    operation_type = "daecore.cli.doctor"
     descriptor = descriptor_for(operation_type)
     assert descriptor is not None
     assert descriptor.minimum_posture is Posture.RESTRICTED_READ
@@ -162,7 +162,7 @@ def test_deep_observation_defers_background_without_refusal_log_churn(
 
     event_path = tmp_path / "system-home" / "daemon_events.jsonl"
     with operation_scope(
-        "daecore.cli.doctor.deep",
+        "daecore.cli.doctor",
         initiator=Initiator.CLI,
     ):
         with background_mutation_unit("assurance-monitor") as admitted:
@@ -190,7 +190,7 @@ def test_deep_observation_never_advances_maintenance_recovery(
     )
 
     context = admit_operation(
-        "daecore.cli.doctor.deep",
+        "daecore.cli.doctor",
         initiator=Initiator.CLI,
         timeout_sec=0,
     )
@@ -206,7 +206,7 @@ def test_doctor_writer_priority_keeps_new_reads_open_and_releases_every_lock(iso
 
     def doctor():
         try:
-            with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI, on_wait=waiting.set):
+            with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI, on_wait=waiting.set):
                 admitted.set()
                 assert finish.wait(5)
         except Exception as exc:  # noqa: BLE001 - return the worker failure to the test thread
@@ -253,6 +253,6 @@ def test_doctor_does_not_wait_for_corrupt_maintenance(isolated_control, monkeypa
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('corrupt', encoding='utf-8')
     with pytest.raises(OperationRefusedError) as caught:
-        admit_operation('daecore.cli.doctor.deep', initiator=Initiator.CLI,
+        admit_operation('daecore.cli.doctor', initiator=Initiator.CLI,
                         on_wait=lambda: pytest.fail('corruption was treated as live work'))
     assert caught.value.refusal.code == 'operation.maintenance_active'

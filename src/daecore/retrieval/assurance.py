@@ -6,7 +6,7 @@ from daecore.assurance.contracts import (
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
-    DeepRequirement,
+    DoctorRequirement,
     EvidencePrivacyClass,
     FindingPolicy,
     FreshnessPolicy,
@@ -57,7 +57,7 @@ def assurance_declarations() -> FeatureDeclarations:
         # A replaced generation awaits a prioritized monitor observation;
         # Doctor itself never runs the retrieval inspector.
         standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
-        deep_requirement=DeepRequirement.REQUIRED,
+        doctor_requirement=DoctorRequirement.REQUIRED,
         monitor_policy=MonitorPolicy(120.0),
         freshness=FreshnessPolicy(300.0, 180.0, 120.0),
         finding_policy=FindingPolicy("index.retrieval"),

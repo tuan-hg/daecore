@@ -64,7 +64,7 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
     "restart": "daecore.cli.restart",
     "enable": "daecore.cli.enable",
     "status": "daecore.cli.status",
-    "doctor": "daecore.cli.doctor.deep",
+    "doctor": "daecore.cli.doctor",
     "serve": "daecore.cli.serve",
     "_drift-plan": "daecore.cli._drift_plan",
     "search": "daecore.cli.search",
@@ -1108,7 +1108,7 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
                 (Authority.RUNTIME, Effect.REPLACE),
             ),
         ),
-        "daecore.cli.doctor.deep": WhileDisabledRule(_DOCTOR_PERMITTED),
+        "daecore.cli.doctor": WhileDisabledRule(_DOCTOR_PERMITTED),
         # Runtime replacement is the safe way out when the installed code can
         # no longer open already-upgraded data. Model preparation is part of
         # that replacement and cannot start the daemon or read user content.

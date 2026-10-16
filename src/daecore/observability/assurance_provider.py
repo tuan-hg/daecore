@@ -9,8 +9,8 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from daecore.assurance.campaign import CampaignWorkPlan, digest_identity
 from daecore.assurance.contracts import HealthContract
-from daecore.assurance.deep import DeepWorkPlan, digest_identity
 from daecore.assurance.providers import (
     ObservationVerdict,
     ProviderResult,
@@ -165,12 +165,12 @@ class EventSchemaProvider:
         home: Path,
         *,
         report_supplier: Callable[[], Any] | None = None,
-        deep_report_supplier: Callable[[], Any] | None = None,
+        full_report_supplier: Callable[[], Any] | None = None,
         clock=utc_now,
     ) -> None:
         self._home = Path(home)
         self._report_supplier = report_supplier or (lambda: verify_event_logs(self._home))
-        self._deep_report_supplier = deep_report_supplier or (
+        self._full_report_supplier = full_report_supplier or (
             lambda: verify_event_logs(self._home, include_query_archive=True)
         )
         self._clock = clock
@@ -178,9 +178,9 @@ class EventSchemaProvider:
     def observe(self, health: HealthContract) -> ProviderResult:
         return self._observe(health, self._report_supplier)
 
-    def observe_deep(self, health: HealthContract) -> ProviderResult:
+    def observe_campaign(self, health: HealthContract) -> ProviderResult:
         """Verify the live event rings plus all retained query archives."""
-        return self._observe(health, self._deep_report_supplier)
+        return self._observe(health, self._full_report_supplier)
 
     def _observe(
         self,
@@ -262,11 +262,11 @@ class EventSchemaProvider:
         )
 
 
-class EventSchemaDeepProvider:
+class EventSchemaCampaignProvider:
     """Pin retained event prefixes while allowing legitimate tail appends.
 
-    Event logs remain live while Deep runs: health probes and external host
-    telemetry may append even when Daecore mutation work is quiesced. Deep
+    Event logs remain live while Doctor runs: health probes and external host
+    telemetry may append even when Daecore mutation work is quiesced. Doctor
     therefore hashes every retained byte present at planning time and follows
     those file identities across rotation. Tail growth is permitted; a
     rewrite, truncation, or dropped planned segment invalidates the campaign.
@@ -281,13 +281,13 @@ class EventSchemaDeepProvider:
 
     def _require_health(self, health: HealthContract) -> None:
         if health.provider_id != self.provider_id:
-            raise ValueError("event-schema Deep provider received the wrong contract")
+            raise ValueError("event-schema campaign provider received the wrong contract")
 
-    def plan(self, health: HealthContract) -> DeepWorkPlan:
+    def plan(self, health: HealthContract) -> CampaignWorkPlan:
         self._require_health(health)
         snapshot = _capture_event_log_snapshot(self._home)
         self._snapshot = snapshot
-        return DeepWorkPlan(
+        return CampaignWorkPlan(
             provider_id=self.provider_id,
             provider_version=self.provider_version,
             work_units=snapshot.work_units,
@@ -297,19 +297,19 @@ class EventSchemaDeepProvider:
             action="Checking event records . . .",
         )
 
-    def observe_deep(
+    def observe_campaign(
         self,
         health: HealthContract,
-        plan: DeepWorkPlan,
+        plan: CampaignWorkPlan,
         advance,
     ) -> ProviderResult:
         self._require_health(health)
         snapshot = self._snapshot
         if snapshot is None or plan.identity_digest != snapshot.identity_digest:
-            raise ValueError("event-schema Deep plan is not active")
+            raise ValueError("event-schema campaign plan is not active")
         if _revalidate_event_log_snapshot(self._home, snapshot) != plan.identity_digest:
             raise ValueError("event logs changed before bounded verification")
-        result = self._provider.observe_deep(health)
+        result = self._provider.observe_campaign(health)
         advance(plan.work_units)
         return result
 
@@ -335,4 +335,4 @@ def _value(source: Any, field: str) -> Any:
     return None
 
 
-__all__ = ["EventSchemaDeepProvider", "EventSchemaProvider"]
+__all__ = ["EventSchemaCampaignProvider", "EventSchemaProvider"]

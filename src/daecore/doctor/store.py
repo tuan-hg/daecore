@@ -19,10 +19,10 @@ from daecore.assurance.providers import (
 from daecore.doctor.contracts import ScanCompleteness, ScanResult, ScanTerminal
 
 _TERMINAL_EVENT = {
-    ScanCompleteness.COMPLETE: AssuranceEventType.DEEP_COMPLETED,
-    ScanCompleteness.PARTIAL: AssuranceEventType.DEEP_PARTIAL,
-    ScanCompleteness.INVALIDATED: AssuranceEventType.DEEP_INVALIDATED,
-    ScanCompleteness.INTERRUPTED: AssuranceEventType.DEEP_INTERRUPTED,
+    ScanCompleteness.COMPLETE: AssuranceEventType.SCAN_COMPLETED,
+    ScanCompleteness.PARTIAL: AssuranceEventType.SCAN_PARTIAL,
+    ScanCompleteness.INVALIDATED: AssuranceEventType.SCAN_INVALIDATED,
+    ScanCompleteness.INTERRUPTED: AssuranceEventType.SCAN_INTERRUPTED,
 }
 
 
@@ -57,7 +57,7 @@ class ReceiptStore:
             raise RuntimeError("Doctor receipt store already has an active campaign")
         self._ledger.verify_integrity()
         self._ledger.append(
-            AssuranceEventType.DEEP_STARTED,
+            AssuranceEventType.SCAN_STARTED,
             {
                 "scan_id": scan_id,
                 "completeness": "started",

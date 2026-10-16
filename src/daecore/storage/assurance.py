@@ -6,7 +6,7 @@ from daecore.assurance.contracts import (
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
-    DeepRequirement,
+    DoctorRequirement,
     EvidencePrivacyClass,
     FindingPolicy,
     FreshnessPolicy,
@@ -49,7 +49,7 @@ def assurance_declarations() -> FeatureDeclarations:
         area=AssuranceArea.STORAGE_ENCRYPTION,
         provider_id=_PROVIDER_ID,
         standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
-        deep_requirement=DeepRequirement.REQUIRED,
+        doctor_requirement=DoctorRequirement.REQUIRED,
         monitor_policy=MonitorPolicy(300.0, ("store.changed", "key.changed")),
         freshness=FreshnessPolicy(600.0, 300.0, 120.0),
         finding_policy=FindingPolicy("storage.encryption"),
@@ -64,9 +64,9 @@ def assurance_declarations() -> FeatureDeclarations:
         area=AssuranceArea.STORAGE_ENCRYPTION,
         provider_id=_INTEGRITY_PROVIDER_ID,
         # Page and chain verification grows with canonical stores and is
-        # therefore monitor/Deep work, never a standard-Doctor live probe.
+        # therefore monitor and Doctor work.
         standard_evidence=StandardEvidencePolicy.PERSISTED,
-        deep_requirement=DeepRequirement.REQUIRED,
+        doctor_requirement=DoctorRequirement.REQUIRED,
         monitor_policy=MonitorPolicy(300.0, ("store.changed", "key.changed")),
         freshness=FreshnessPolicy(600.0, 300.0, 120.0),
         finding_policy=FindingPolicy("storage.integrity-signals"),

@@ -368,7 +368,7 @@ def search_schema_faults(conn) -> list[str]:
 
 
 def search_integrity_faults(conn) -> list[str]:
-    """Check reference and payload ownership at build publication or deep inspection.
+    """Check reference and payload ownership at build publication or in Doctor's inspection.
 
     These scans stay in SQLite with indexed joins. Normal query admission uses
     the structural check, so full-index verification does not enter recall latency.

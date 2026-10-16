@@ -95,10 +95,10 @@ def test_receipt_store_seals_typed_events_anchors_and_counts(tmp_path) -> None:
 
         kinds = tuple(event.event_type for event in ledger.events())
         assert kinds == (
-            AssuranceEventType.DEEP_STARTED,
+            AssuranceEventType.SCAN_STARTED,
             AssuranceEventType.OBSERVATION_RECORDED,
             AssuranceEventType.CHECKPOINT_VERIFIED,
-            AssuranceEventType.DEEP_COMPLETED,
+            AssuranceEventType.SCAN_COMPLETED,
         )
         terminal = ledger.events()[-1]
         assert terminal.payload["provider_count"] == 1
@@ -166,7 +166,7 @@ def test_campaign_reopens_after_partial_real_publication(tmp_path, monkeypatch, 
         assert failed_result.scan.completeness.value == 'interrupted'
         assert failed_result.verdict.value == 'failed' and not failed_result.evidence_persisted
         assert all(check.available for area in failed_result.areas for check in area.checks)
-        assert ledger.events()[-1].event_type is AssuranceEventType.DEEP_INTERRUPTED
+        assert ledger.events()[-1].event_type is AssuranceEventType.SCAN_INTERRUPTED
         assert owner.prove_consistency().ok
         first_head = ledger.head()
     finally:
@@ -180,7 +180,7 @@ def test_campaign_reopens_after_partial_real_publication(tmp_path, monkeypatch, 
         result = runner.run()
         assert result.completed and result.evidence_persisted, result.as_dict()
         assert result.verdict.value == 'pass'
-        assert ledger.events()[-1].event_type is AssuranceEventType.DEEP_COMPLETED
+        assert ledger.events()[-1].event_type is AssuranceEventType.SCAN_COMPLETED
         assert owner.prove_consistency().ok
     finally:
         meta.close()

@@ -96,14 +96,14 @@ def test_a_control_folder_others_can_change_is_named_instead_of_maintenance(
         assert misleading not in captured.out + captured.err
 
 
-def test_busy_deep_doctor_returns_the_typed_immediate_result(
+def test_busy_doctor_returns_the_typed_immediate_result(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     refusal = OperationRefusal(
         code="operation.admission_busy",
-        requested_operation="daecore.cli.doctor.deep",
+        requested_operation="daecore.cli.doctor",
         blocked_by="another active Daecore operation",
         posture="restricted-read",
         retryable=True,
@@ -132,14 +132,14 @@ def test_busy_deep_doctor_returns_the_typed_immediate_result(
     assert "five minutes" not in captured.out
 
 
-def test_busy_deep_doctor_json_keeps_the_schema_five_scan_shape(
+def test_busy_doctor_json_keeps_the_interrupted_scan_shape(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     refusal = OperationRefusal(
         code="operation.admission_busy",
-        requested_operation="daecore.cli.doctor.deep",
+        requested_operation="daecore.cli.doctor",
         blocked_by="another active Daecore operation",
         posture="restricted-read",
         retryable=True,
@@ -163,8 +163,8 @@ def test_busy_deep_doctor_json_keeps_the_schema_five_scan_shape(
     payload = json.loads(captured.out)
     assert raised.value.code == 1
     assert captured.err == ""
-    assert payload["schema_version"] == 5
-    assert payload["tier"] == "deep"
+    assert payload["schema_version"] == 6
+    assert "tier" not in payload
     assert payload["completed"] is False
     assert payload["blocker"] == {
         "reason_code": "operation.admission_busy",

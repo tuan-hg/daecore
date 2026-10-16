@@ -28,7 +28,7 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.disable',
     'daecore.cli.status',
     'daecore.cli.sync.off',
-    'daecore.cli.doctor.deep',
+    'daecore.cli.doctor',
     'daecore.cli.update',
     'daecore.cli.setup.accelerator',
     'daecore.cli.setup.guide',

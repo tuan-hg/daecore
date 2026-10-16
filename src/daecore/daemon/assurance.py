@@ -6,7 +6,7 @@ from daecore.assurance.contracts import (
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
-    DeepRequirement,
+    DoctorRequirement,
     EvidencePrivacyClass,
     FindingPolicy,
     FreshnessPolicy,
@@ -71,7 +71,7 @@ def assurance_declarations() -> FeatureDeclarations:
         area=AssuranceArea.BACKGROUND_SERVICES,
         provider_id=_PROVIDER_ID,
         standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
-        deep_requirement=DeepRequirement.REQUIRED,
+        doctor_requirement=DoctorRequirement.REQUIRED,
         monitor_policy=MonitorPolicy(30.0, ("daemon.lifecycle",), durable_catch_up=True),
         freshness=FreshnessPolicy(90.0, 60.0, 30.0),
         finding_policy=FindingPolicy("background.services"),
@@ -86,7 +86,7 @@ def assurance_declarations() -> FeatureDeclarations:
         area=AssuranceArea.BACKGROUND_SERVICES,
         provider_id=_MCP_CONTINUITY_PROVIDER_ID,
         standard_evidence=StandardEvidencePolicy.PERSISTED,
-        deep_requirement=DeepRequirement.REQUIRED,
+        doctor_requirement=DoctorRequirement.REQUIRED,
         monitor_policy=MonitorPolicy(
             30.0,
             (

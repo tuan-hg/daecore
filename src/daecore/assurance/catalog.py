@@ -73,7 +73,7 @@ def _jsonable(value):
 class AssuranceCatalog:
     """Validated immutable projection of feature-owned declarations."""
 
-    schema_version = 1
+    schema_version = 2
 
     def __init__(
         self,

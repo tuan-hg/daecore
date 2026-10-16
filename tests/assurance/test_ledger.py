@@ -497,11 +497,11 @@ def test_every_projection_family_round_trips_and_survives_reopen(tmp_path) -> No
             },
         ),
         (
-            AssuranceEventType.DEEP_STARTED,
+            AssuranceEventType.SCAN_STARTED,
             {"scan_id": "scan-1", "completeness": "running"},
         ),
         (
-            AssuranceEventType.DEEP_PARTIAL,
+            AssuranceEventType.SCAN_PARTIAL,
             {"scan_id": "scan-1", "completeness": "partial", "reason_code": "provider_missing"},
         ),
         (

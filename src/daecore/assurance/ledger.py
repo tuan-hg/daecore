@@ -1015,7 +1015,7 @@ class AssuranceLedger:
         )
 
     @staticmethod
-    def _project_deep(conn, event: AssuranceLedgerEvent) -> None:
+    def _project_scan(conn, event: AssuranceLedgerEvent) -> None:
         payload = event.payload
         existing = conn.execute(
             "SELECT started_at FROM assurance_scans WHERE scan_id=?",
@@ -1024,7 +1024,7 @@ class AssuranceLedger:
         started_at = event.timestamp if existing is None else str(existing["started_at"])
         ended_at = (
             None
-            if event.event_type is AssuranceEventType.DEEP_STARTED
+            if event.event_type is AssuranceEventType.SCAN_STARTED
             else event.timestamp
         )
         conn.execute(
@@ -1132,8 +1132,8 @@ class AssuranceLedger:
             self._project_finding(conn, event)
         elif family is AssuranceEventFamily.REPAIR:
             self._project_repair(conn, event)
-        elif family is AssuranceEventFamily.DEEP:
-            self._project_deep(conn, event)
+        elif family is AssuranceEventFamily.SCAN:
+            self._project_scan(conn, event)
         elif family is AssuranceEventFamily.CHECKPOINT:
             self._project_checkpoint(conn, event)
         elif family is AssuranceEventFamily.RECOVERY_POLICY:
@@ -1211,7 +1211,7 @@ class AssuranceLedger:
         """Return one chain-verified projection boundary and its event rows.
 
         The source connection may be the strict recovery/read-only opener used
-        by reports and standard Doctor. Replaying through a savepoint on that
+        by reports and Doctor. Replaying through a savepoint on that
         connection still requires database write permission, even though the
         savepoint is rolled back. Copy only the projection schemas and
         heartbeat rows into an in-memory SQLite database so this proof cannot

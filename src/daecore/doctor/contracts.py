@@ -10,7 +10,7 @@ from enum import Enum
 from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.providers import ObservationVerdict, normalize_counts, normalize_details
 
-DOCTOR_JSON_SCHEMA_VERSION = 5
+DOCTOR_JSON_SCHEMA_VERSION = 6
 
 class DoctorVerdict(str, Enum):
     PASS = "pass"
@@ -262,7 +262,6 @@ class DoctorResult:
     duration_ms: int
     scan: ScanResult
     blocker: Mapping[str, str | None] | None = None
-    tier: str = "deep"
     diagnostics: Mapping[str, object] | None = None
 
     schema_version = DOCTOR_JSON_SCHEMA_VERSION
@@ -298,7 +297,6 @@ class DoctorResult:
         payload = {
             "schema_version": self.schema_version,
             "command": self.command,
-            "tier": self.tier,
             "completed": self.completed,
             "verdict": self.verdict.value,
             "evidence_persisted": self.evidence_persisted,

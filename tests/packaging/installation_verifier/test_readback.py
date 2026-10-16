@@ -222,7 +222,7 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
     intake_index = events.index(('run', ('add', '--yes')))
     assert doctor_runs[0] < intake_index < daemon_index < doctor_runs[1]
     assert [event[1] for event in events if event[0] == 'step' and event[1].startswith('doctor')] == [
-        'doctor_deep_before_intake', 'doctor_deep',
+        'doctor_before_intake', 'doctor_provisioned',
     ]
 
 

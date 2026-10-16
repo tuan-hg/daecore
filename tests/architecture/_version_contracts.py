@@ -716,7 +716,7 @@ def _literal_group(
 
 VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     **_literal_group(disposition='assurance-maintenance', rows={
-        'src/daecore/assurance/catalog.py:default:schema_version=1': 1,
+        'src/daecore/assurance/catalog.py:default:schema_version=2': 1,
         'src/daecore/assurance/contracts.py:reader:declaration_version=1': 1,
         'src/daecore/assurance/control.py:constructor:declaration_version=1': 1,
         "src/daecore/assurance/control_provider.py:default:provider_version='1'": 1,

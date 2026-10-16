@@ -441,7 +441,7 @@ class CampaignRunner:
                             progress.update(completed_work)
 
                     try:
-                        result = provider.observe_deep(health, plan, advance)
+                        result = provider.observe_campaign(health, plan, advance)
                         if not isinstance(result, ProviderResult) or local_done != plan.work_units:
                             raise ValueError("provider returned incomplete or invalid evidence")
                     except ObservationUnavailable as exc:

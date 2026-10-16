@@ -406,7 +406,7 @@ def reference_batches(conn):
 
 
 def verify_payloads(conn) -> None:
-    """Verify the generation's shared data at publication or deep inspection.
+    """Verify the generation's shared data at publication or in Doctor's inspection.
 
     Only the referenced population is read, in bounded batches. This never
     runs on the recall path and never admits damaged data as a missing result.

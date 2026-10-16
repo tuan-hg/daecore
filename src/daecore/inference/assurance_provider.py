@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore.assurance.campaign import CampaignEstimate, digest_identity, path_identity
 from daecore.assurance.contracts import HealthContract
-from daecore.assurance.deep import DeepEstimate, digest_identity, path_identity
 from daecore.assurance.providers import (
     ObservationUnavailable,
     ObservationVerdict,
@@ -101,7 +101,7 @@ def _model_graphs(
     """(role, graph path, provider chain) for every locally probeable role.
 
     Chains follow the active execution profile's per-role placements — the
-    deep proof must execute the route serving actually uses, not a CPU
+    Doctor proof must execute the route serving actually uses, not a CPU
     stand-in — filtered by each artifact's own registered exclusions.
     """
     from daecore.inference.model.registry import filter_embed_providers
@@ -358,7 +358,7 @@ class ModelInferenceProvider:
         inventory = self._inventory_supplier()
         return self._result_for(inventory)
 
-    def observe_deep(self, health: HealthContract, _plan: Any) -> ProviderResult:
+    def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
         self._require_health(health)
         inventory = self._inventory_supplier()
         base = self._result_for(inventory)
@@ -422,7 +422,7 @@ class ModelInferenceProvider:
             )
         return self._result(ObservationVerdict.PASS, "model_inventory_verified", counts)
 
-    def deep_estimate(self, health: HealthContract) -> DeepEstimate:
+    def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         self._require_health(health)
         inventory = self._inventory_supplier()
         graph_identities = {
@@ -434,7 +434,7 @@ class ModelInferenceProvider:
             for identity in graph_identities.values()
             if identity.get("state") == "file"
         )
-        return DeepEstimate(
+        return CampaignEstimate(
             identity_digest=digest_identity(
                 {
                     "inventory": inventory.identity_digest,
@@ -487,7 +487,7 @@ class AccelerationProvider:
         self._require_health(health)
         return self._result_for(self._status_supplier())
 
-    def observe_deep(self, health: HealthContract, _plan: Any) -> ProviderResult:
+    def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
         self._require_health(health)
         status = self._status_supplier()
         base = self._result_for(status)
@@ -592,7 +592,7 @@ class AccelerationProvider:
             )
         return self._result(ObservationVerdict.WARN, "acceleration_not_active", counts)
 
-    def deep_estimate(self, health: HealthContract) -> DeepEstimate:
+    def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         self._require_health(health)
         status = self._status_supplier()
         from daecore.inference.profile import active_profile
@@ -608,7 +608,7 @@ class AccelerationProvider:
             "profile": active.profile.profile_id,
             "profile_provenance": active.provenance,
         }
-        return DeepEstimate(
+        return CampaignEstimate(
             identity_digest=digest_identity(material),
             work_units=max(1, len(tuple(status.providers))),
             work_unit="providers",

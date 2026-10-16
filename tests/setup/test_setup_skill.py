@@ -72,7 +72,7 @@ def test_doctor_checks_shared_guidance_without_a_selected_host(no_detected_hosts
     assert run_host_setup(['--host', 'detected', '--yes']) == 0
     skill_files()[0].unlink()
     with yield_operation_admission():
-        with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI):
+        with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI):
             result = run_doctor(show_progress=False)
     check = next(check for area in result.areas for check in area.checks if check.check_id == 'host.integrations.health')
     assert check.available

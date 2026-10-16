@@ -52,7 +52,7 @@ def test_live_doctor_reads_preserve_content_and_suppress_durable_read_effects(fr
         assert payload['ok'], payload
         assert 'Rebuild the cache nightly.' in response.text
 
-    with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI):
+    with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI):
         asyncio.run(search())
         write = ResponseWrite()
         ctx = SimpleNamespace(request_context=SimpleNamespace(
@@ -99,7 +99,7 @@ def test_writer_waits_for_doctor_but_never_runs_after_its_wait_expires(tmp_path,
             outcomes.append(exc.refusal.code)
         finally:
             finished.set()
-    with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI):
+    with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI):
         thread = threading.Thread(target=writer)
         thread.start()
         assert waiting.wait(1)
@@ -164,7 +164,7 @@ def test_cold_recall_defers_optional_maintenance_then_converges_on_reuse(frozen_
     monkeypatch.setattr(context, '_memory_store', None)
     current_operation_context().release_admission_lease()
     try:
-        with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI):
+        with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI):
             reply = recall(query='cache', workspaces='all')
             assert internal_packet(reply)['ok']
             assert world.record.content in reply.content[0].text

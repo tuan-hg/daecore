@@ -31,10 +31,10 @@ class _Provider:
         self.scratch_bytes = scratch_bytes
 
     def plan(self, health):
-        from daecore.assurance.deep import DeepWorkPlan
+        from daecore.assurance.campaign import CampaignWorkPlan
 
         self.calls.append(("plan", health.health_id))
-        return DeepWorkPlan(
+        return CampaignWorkPlan(
             provider_id=self.provider_id,
             provider_version=self.provider_version,
             work_units=3,
@@ -44,7 +44,7 @@ class _Provider:
             action=f"Checking {health.public_name.lower()} . . .",
         )
 
-    def observe_deep(self, health, plan, advance):
+    def observe_campaign(self, health, plan, advance):
         from daecore.assurance.providers import (
             ObservationVerdict,
             ProviderResult,

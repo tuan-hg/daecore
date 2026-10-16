@@ -17,7 +17,7 @@ def test_doctor_keeps_the_existing_full_campaign_operation_identity():
     from daecore.operations.registry import operation_type_for_cli
 
     args = build_parser().parse_args(['doctor'])
-    assert operation_type_for_cli(args) == 'daecore.cli.doctor.deep'
+    assert operation_type_for_cli(args) == 'daecore.cli.doctor'
 
 
 @pytest.mark.parametrize("flag", ["--deep", "--all", "--fix", "--no-repair", "--yes", "--dry-run"])

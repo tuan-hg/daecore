@@ -300,8 +300,8 @@ def test_doctor_owns_write_exclusion_and_install_resumes_afterward(
     _, result = apply_install_plan()
     assert result.exit_code == 0
     assert observed == [
-        ("daecore.cli.doctor.deep", Posture.RESTRICTED_READ),
-        ("daecore.cli.doctor.deep", Posture.RESTRICTED_READ),
+        ("daecore.cli.doctor", Posture.RESTRICTED_READ),
+        ("daecore.cli.doctor", Posture.RESTRICTED_READ),
         ("daecore.cli.install", Posture.LIVE),
     ]
 

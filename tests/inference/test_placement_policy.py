@@ -108,7 +108,7 @@ def test_cpu_placement_proof_owns_the_native_lease_through_disposal(tmp_path, mo
     (CUDA, 'cuda-fp16', 'model.onnx'),
     (VULKAN, 'vulkan-fp32', 'model.vulkan.onnx'),
 ])
-def test_deep_inspection_selects_the_serving_graph_from_a_shared_bundle(
+def test_doctor_inspection_selects_the_serving_graph_from_a_shared_bundle(
     tmp_path, monkeypatch, provider, realization, filename,
 ):
     from daecore.inference.model_status import RoleStatus
@@ -328,10 +328,10 @@ def test_a_chain_with_a_cpu_allowance_keeps_fallback_enabled(
 
 
 @pytest.mark.parametrize('failure', ['placement', 'unavailable', 'provider'])
-def test_deep_inspection_carries_each_failing_role_with_its_reason(
+def test_doctor_inspection_carries_each_failing_role_with_its_reason(
     monkeypatch, tmp_path, failure,
 ):
-    """Doctor's deep probe must be able to say WHY a graph failed; a
+    """Doctor's model probe must be able to say WHY a graph failed; a
     placement verdict and a graph that would not run are different faults."""
     from daecore.inference.model_status import RoleStatus
     from daecore.inference.roles.lora_reranker import RERANKER_MODEL_ID

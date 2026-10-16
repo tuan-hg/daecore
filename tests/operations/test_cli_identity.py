@@ -55,7 +55,7 @@ def _load_registry(monkeypatch, path, *, spelling=None, identity=None):
     ('relocate', {}, 'daecore.cli.store.relocate.apply'),
     ('memory reclassify', {'dry_run': True}, 'daecore.cli.memory.reclassify.preview'),
     ('memory reclassify', {}, 'daecore.cli.memory.reclassify.apply'),
-    ('doctor', {}, 'daecore.cli.doctor.deep'),
+    ('doctor', {}, 'daecore.cli.doctor'),
     ('uninstall', {'dry_run': True}, 'daecore.cli.uninstall.preview'),
     ('uninstall', {}, 'daecore.cli.uninstall.system'),
     ('sync', {}, 'daecore.cli.sync.manual'),

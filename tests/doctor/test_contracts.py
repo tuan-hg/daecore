@@ -6,9 +6,9 @@ import pytest
 
 
 def test_work_plan_requires_measured_work_and_safe_action_copy() -> None:
-    from daecore.assurance.deep import DeepWorkPlan
+    from daecore.assurance.campaign import CampaignWorkPlan
 
-    plan = DeepWorkPlan(
+    plan = CampaignWorkPlan(
         provider_id="runtime.configuration.provider",
         provider_version="1",
         work_units=42,
@@ -20,7 +20,7 @@ def test_work_plan_requires_measured_work_and_safe_action_copy() -> None:
 
     assert plan.work_units == 42
     with pytest.raises(ValueError, match="positive"):
-        DeepWorkPlan(
+        CampaignWorkPlan(
             provider_id=plan.provider_id,
             provider_version=plan.provider_version,
             work_units=0,
@@ -30,7 +30,7 @@ def test_work_plan_requires_measured_work_and_safe_action_copy() -> None:
             action=plan.action,
         )
     with pytest.raises(ValueError, match="spaced dots"):
-        DeepWorkPlan(
+        CampaignWorkPlan(
             provider_id=plan.provider_id,
             provider_version=plan.provider_version,
             work_units=1,
@@ -40,7 +40,7 @@ def test_work_plan_requires_measured_work_and_safe_action_copy() -> None:
             action="Checking runtime configuration…",
         )
     with pytest.raises(ValueError, match="spaced dots"):
-        DeepWorkPlan(
+        CampaignWorkPlan(
             provider_id=plan.provider_id,
             provider_version=plan.provider_version,
             work_units=1,
@@ -109,8 +109,8 @@ def test_machine_contract_is_content_free_and_keeps_scan_truth_separate() -> Non
     )
 
     payload = result.as_dict()
-    assert payload["schema_version"] == 5
-    assert payload["tier"] == "deep"
+    assert payload["schema_version"] == 6
+    assert "tier" not in payload
     assert payload["scan"]["completeness"] == "complete"
     assert payload["scan"]["providers"][0]["work"] == {
         "completed": 7,

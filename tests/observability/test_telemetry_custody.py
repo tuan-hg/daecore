@@ -82,7 +82,7 @@ def test_archive_inclusive_query_read_refuses_linked_ring_segment(tmp_path, monk
 def test_deep_event_identity_refuses_linked_segments(tmp_path, kind, after_plan):
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.observability.assurance_provider import (
-        EventSchemaDeepProvider,
+        EventSchemaCampaignProvider,
         EventSchemaProvider,
     )
 
@@ -95,7 +95,7 @@ def test_deep_event_identity_refuses_linked_segments(tmp_path, kind, after_plan)
     path.write_bytes(b'owned test history\n')
     health = next(h for h in build_builtin_catalog().health_contracts.values()
                   if h.provider_id == 'observability.event-schema.provider')
-    provider = EventSchemaDeepProvider(EventSchemaProvider(tmp_path), tmp_path)
+    provider = EventSchemaCampaignProvider(EventSchemaProvider(tmp_path), tmp_path)
     if after_plan:
         provider.plan(health)
     os.link(path, tmp_path / 'outside-link')

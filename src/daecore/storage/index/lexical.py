@@ -240,7 +240,7 @@ class Directory:
 
 
 def verify_integrity(conn) -> None:
-    """Deep publication check; never part of a normal query."""
+    """Full check at publication and in Doctor; never part of a normal query."""
     _, count, tokens = read_state(conn)
     expected = conn.execute('SELECT count(*),coalesce(sum(tokens),0) FROM lexical_documents').fetchone()
     if tuple(expected) != (count, tokens) or conn.execute(

@@ -347,7 +347,7 @@ def _dispatch_parsed(args) -> int:
     skip_housekeeping = (getattr(args, '_skip_autonomous_housekeeping', False)
                          or (observation_only and getattr(args, 'dry_run', False)))
     on_wait = None
-    if operation_type == 'daecore.cli.doctor.deep':
+    if operation_type == 'daecore.cli.doctor':
         from daecore.cli.commands.doctor import waiting_notice
 
         on_wait = waiting_notice()

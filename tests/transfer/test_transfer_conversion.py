@@ -398,7 +398,7 @@ def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> N
     assert all(item['client'] == 'test-runtime' and item['model'] is None for item in (*live, *stale))
 
     # Every note still resolves to its authoritative event, now on the
-    # converted record. Deep assurance checks exactly this linkage.
+    # converted record. Doctor's memory check verifies exactly this linkage.
     by_id = {event.event_id: event for event in destination['event_list']}
     for item in (*live, *stale):
         event = by_id[item['event_id']]
@@ -1376,7 +1376,7 @@ def test_note_edits_and_withdrawals_cross_with_their_chain(homes) -> None:
     assert sorted(
         event.event_type.value for event in events if event.event_type.value.startswith('annotat')
     ) == ['annotated', 'annotated', 'annotation_edited', 'annotation_withdrawn']
-    # Deep assurance replays exactly this chain against the denormalized notes.
+    # Doctor's memory check replays exactly this chain against the denormalized notes.
     replayed, consistent = reduce_annotations(events)
     assert consistent and annotations_match(live, replayed)
 

@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore.assurance.deep import sqlite_subject_identity
+from daecore.assurance.campaign import sqlite_subject_identity
 
 
 def test_real_wal_changes_are_visible_but_shared_memory_is_excluded(tmp_path):

@@ -161,7 +161,7 @@ def test_failed_termination_keeps_child_and_admission_owned_until_exit(tmp_path,
 
     def run():
         try:
-            with operation_scope('daecore.cli.doctor.deep', initiator=Initiator.CLI):
+            with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI):
                 probe.run_python_probe(script, arguments=(str(pidfile), str(release), str(held)))
         except BaseException as exc:  # noqa: BLE001 - assert worker failure, including Ctrl-C, on the test thread
             failures.append(exc)

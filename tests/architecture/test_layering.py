@@ -127,9 +127,8 @@ ALLOWED: dict[str, set[str]] = {
         "work",
         "workspace",  # Offline refresh recovery completes publication for the registry.
     },
-    # Doctor reads durable assurance evidence for the fast tier and owns the
-    # explicit backup-backed Deep proof session. Feature-specific probes are
-    # function-scoped so importing Doctor stays neutral.
+    # Doctor owns the backup-backed proof session. Feature-specific probes
+    # are function-scoped so importing Doctor stays neutral.
     "doctor": {"assurance", "assurance_runtime", "backup"},
     "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "work"},
     # inference: native_import's classifier warmup. The facet names both

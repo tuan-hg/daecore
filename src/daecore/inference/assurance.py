@@ -7,7 +7,7 @@ from daecore.assurance.contracts import (
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
-    DeepRequirement,
+    DoctorRequirement,
     EvidencePrivacyClass,
     FindingPolicy,
     FreshnessPolicy,
@@ -44,10 +44,9 @@ def _health(
         area=AssuranceArea.MODELS_ACCELERATION,
         provider_id=provider_id,
         # Model/provider inspection can import runtimes or touch artifact
-        # inventories. Ordinary Doctor reads its bounded materialized result;
-        # the monitor and Deep own fresh execution.
+        # inventories, so the monitor and Doctor own fresh execution.
         standard_evidence=StandardEvidencePolicy.PERSISTED,
-        deep_requirement=DeepRequirement.REQUIRED,
+        doctor_requirement=DoctorRequirement.REQUIRED,
         monitor_policy=MonitorPolicy(300.0, ("runtime.changed",)),
         freshness=FreshnessPolicy(600.0, 300.0, 120.0),
         finding_policy=FindingPolicy(capability.capability_id),

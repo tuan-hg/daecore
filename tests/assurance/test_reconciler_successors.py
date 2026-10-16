@@ -100,21 +100,21 @@ def test_storage_deep_census_fails_plaintext_and_warns_on_unknown() -> None:
             exposure_count=1,
             unverified_count=0,
         ),
-    ).observe_deep(health, None)
+    ).observe_campaign(health, None)
     unknown = StorageIntegrityProvider(
         findings_supplier=lambda: (_finding("OK"),),
         plaintext_inspector=lambda: SimpleNamespace(
             exposure_count=0,
             unverified_count=1,
         ),
-    ).observe_deep(health, None)
+    ).observe_campaign(health, None)
     breached_with_unknown_residue = StorageIntegrityProvider(
         findings_supplier=lambda: (_finding("FAIL", "page_checksum_mismatch"),),
         plaintext_inspector=lambda: SimpleNamespace(
             exposure_count=0,
             unverified_count=1,
         ),
-    ).observe_deep(health, None)
+    ).observe_campaign(health, None)
 
     assert (exposed.verdict.value, exposed.reason_code) == (
         "fail",

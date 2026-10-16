@@ -6,7 +6,7 @@ from daecore.assurance.contracts import (
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
-    DeepRequirement,
+    DoctorRequirement,
     EvidencePrivacyClass,
     FindingPolicy,
     FreshnessPolicy,
@@ -42,10 +42,10 @@ def assurance_declarations() -> FeatureDeclarations:
         area=AssuranceArea.HOST_INTEGRATIONS,
         provider_id=_PROVIDER_ID,
         # Host parity spans the fixed set of user-scoped owned files. The
-        # monitor materializes that proof; ordinary Doctor does not re-plan
+        # monitor materializes that proof; Doctor does not re-plan
         # setup or launch host subprocesses.
         standard_evidence=StandardEvidencePolicy.PERSISTED,
-        deep_requirement=DeepRequirement.REQUIRED,
+        doctor_requirement=DoctorRequirement.REQUIRED,
         monitor_policy=MonitorPolicy(300.0, ("host.configuration.changed",)),
         freshness=FreshnessPolicy(600.0, 300.0, 120.0),
         finding_policy=FindingPolicy("host.integrations"),

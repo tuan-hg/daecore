@@ -14,8 +14,8 @@ from daecore.assurance.access import (
     AuthorityState,
     resolve_assurance_home,
 )
+from daecore.assurance.campaign import digest_identity, path_identity
 from daecore.assurance.contracts import AssuranceArea
-from daecore.assurance.deep import digest_identity, path_identity
 from daecore.assurance.intent import load_validated_intent_registry
 from daecore.assurance.monitoring import AssuranceMonitor
 from daecore.assurance_runtime.authority import open_assurance_authority, resolve_assurance_master
@@ -166,7 +166,7 @@ def run_doctor(
         scan_lease = acquire_held_lock(lifecycle_state_dir() / "doctor-deep.lock")
         if scan_lease is None:
             return _unsealed_result(
-                catalog, home=home, reason_code="deep_scan_busy", owner="Doctor campaign",
+                catalog, home=home, reason_code="doctor_scan_busy", owner="Doctor campaign",
                 action="Wait for the active Doctor campaign to finish.",
                 completeness=ScanCompleteness.INTERRUPTED, started_at=started_at,
                 started_monotonic=started_monotonic,
@@ -220,7 +220,7 @@ def run_doctor(
             index_base=Path(getattr(config, "index_path", home / "index.db")),
         )
         runner = CampaignRunner(
-            catalog, provider_set.deep, store, identity=identity, intents=intents,
+            catalog, provider_set.campaign, store, identity=identity, intents=intents,
             scratch_capacity=lambda: _scratch_capacity(scratch_root),
             unavailable=provider_set.unavailable, blocker=blocker,
         )

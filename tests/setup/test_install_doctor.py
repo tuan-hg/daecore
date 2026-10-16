@@ -73,7 +73,7 @@ def test_in_process_diagnostics_record_the_actual_exit_status(switched, monkeypa
     assert result.status == ('ok' if persisted else 'failed') and result.rc == int(not persisted)
     events = [json.loads(line) for line in (config.source_path.parent / 'daemon_events.jsonl').read_text().splitlines()]
     completed = [event for event in events if event['kind'] == 'operation.completed'
-                 and event['operation_type'] == 'daecore.cli.doctor.deep']
+                 and event['operation_type'] == 'daecore.cli.doctor']
     assert len(completed) == 1 and completed[0]['exit_code'] == result.rc
 
 

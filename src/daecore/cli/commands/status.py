@@ -98,9 +98,17 @@ def _payload(snapshot):
             **({'error': 'some installation totals are unavailable'} if not complete else {})}
 
 
+# Records keep the type an operation ran under; Doctor ran as its Deep variant
+# until 2026-10-15. This display owns the mapping and changes names only, never
+# stored records or JSON. Remove it once the oldest runtime an update supports
+# already recorded Doctor under its new type.
+_RENAMED_OPERATION_TYPES = {'daecore.cli.doctor.deep': 'daecore.cli.doctor'}
+
+
 def _operation_name(value):
     from daecore.operations.registry import CLI_ENTRYPOINT_OPERATION_TYPES
 
+    value = _RENAMED_OPERATION_TYPES.get(value, value)
     # A retired command's records keep its operation type; name it as it was typed.
     fallback = (value or 'unknown operation').removeprefix('daecore.internal.').removeprefix('daecore.cli.')
     return next((path for path, operations in CLI_ENTRYPOINT_OPERATION_TYPES.items()

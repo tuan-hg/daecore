@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: `daecore doctor --json` uses schema 6 (2026-10-15).** Doctor
+  runs one full check, so the constant `tier` field is gone and a busy
+  check reports `doctor_scan_busy`. Doctor runs are recorded as
+  `daecore.cli.doctor`; earlier records still show as doctor.
+
 - **Changed: an update skips the model test when nothing that loads the
   models changed (2026-10-15).** When the models, the model-loading code
   and the Daecore code it uses, the packages that run it (ONNX Runtime,

@@ -23,7 +23,6 @@ def emit_failure(
     payload = {
         "schema_version": DOCTOR_JSON_SCHEMA_VERSION,
         "command": "doctor",
-        "tier": "deep",
         "completed": False,
         "verdict": "failed",
         "evidence_persisted": False,

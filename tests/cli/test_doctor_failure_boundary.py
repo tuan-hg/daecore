@@ -8,7 +8,7 @@ import daecore.cli.commands.doctor as doctor_command
 from daecore import exit_codes
 
 
-def test_deep_failure_keeps_the_schema_five_scan_shape(monkeypatch, capsys) -> None:
+def test_failure_keeps_the_interrupted_scan_shape(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
         "daecore.doctor.session.run_doctor",
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("proof failed")),
@@ -20,8 +20,8 @@ def test_deep_failure_keeps_the_schema_five_scan_shape(monkeypatch, capsys) -> N
     payload = json.loads(capsys.readouterr().out)
 
     assert code == exit_codes.FAILED
-    assert payload["schema_version"] == 5
-    assert payload["tier"] == "deep"
+    assert payload["schema_version"] == 6
+    assert "tier" not in payload
     assert payload["completed"] is False
     assert payload["scan"] == {
         "scan_id": None,

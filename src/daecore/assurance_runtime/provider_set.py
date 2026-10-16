@@ -1,4 +1,4 @@
-"""One production provider set shared by full Doctor and periodic monitoring."""
+"""One production provider set shared by Doctor and periodic monitoring."""
 from __future__ import annotations
 
 import hashlib
@@ -7,9 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from daecore.assurance.deep import (
-    DeepEstimate,
-    DeepProviderAdapter,
+from daecore.assurance.campaign import (
+    CampaignEstimate,
+    CampaignProviderAdapter,
     digest_identity,
     path_identity,
     sqlite_wal_identity,
@@ -20,7 +20,7 @@ from daecore.assurance.providers import ProviderRegistry
 @dataclass(frozen=True, slots=True)
 class AssuranceProviderSet:
     observations: ProviderRegistry
-    deep: ProviderRegistry
+    campaign: ProviderRegistry
     integrity: Any
     unavailable: dict[str, str] = field(default_factory=dict)
 
@@ -58,7 +58,7 @@ def _path_estimate(
     *,
     hash_small_files: bool = False,
     normalize_empty_sqlite_wals: bool = False,
-) -> DeepEstimate:
+) -> CampaignEstimate:
     facts = []
     work = 0
     for path in sorted(paths, key=lambda value: str(value).casefold()):
@@ -83,7 +83,7 @@ def _path_estimate(
                 "identity": identity,
             }
         )
-    return DeepEstimate(
+    return CampaignEstimate(
         identity_digest=digest_identity({"schema": schema, "files": facts}),
         work_units=max(1, work or len(facts)),
         work_unit="bytes" if work else "files",
@@ -113,12 +113,12 @@ def _storage_assurance_paths(home: Path, config: Any) -> tuple[Path, ...]:
     )
 
 
-def _ledger_estimate(ledger: Any, catalog_digest: str) -> DeepEstimate:
+def _ledger_estimate(ledger: Any, catalog_digest: str) -> CampaignEstimate:
     # Planning identifies the subject without running its proof. The shared
     # integrity owner performs the full chain, projection, and checkpoint
     # verification exactly once when this provider executes.
     head = ledger.head()
-    return DeepEstimate(
+    return CampaignEstimate(
         identity_digest=digest_identity(
             {
                 "schema": "daecore.assurance-controller-subject.v1",
@@ -163,7 +163,7 @@ def build_assurance_provider_set(
     )
     from daecore.memory.assurance_provider import MemoryLifecycleProvider
     from daecore.observability.assurance_provider import (
-        EventSchemaDeepProvider,
+        EventSchemaCampaignProvider,
         EventSchemaProvider,
     )
     from daecore.retrieval.assurance_provider import RetrievalProvider
@@ -181,13 +181,13 @@ def build_assurance_provider_set(
 
     def add(provider, *, estimate, action, observe=None):
         providers.append(provider)
-        adapters.append(DeepProviderAdapter(
+        adapters.append(CampaignProviderAdapter(
             provider, estimate=estimate, action=action, observe=observe,
         ))
 
-    def add_deep(provider, action):
-        add(provider, estimate=provider.deep_estimate, action=action,
-            observe=provider.observe_deep)
+    def add_campaign(provider, action):
+        add(provider, estimate=provider.campaign_estimate, action=action,
+            observe=provider.observe_campaign)
 
     add(RuntimeConfigurationProvider(resolved_home),
         estimate=lambda _health: _path_estimate(
@@ -196,10 +196,10 @@ def build_assurance_provider_set(
             hash_small_files=True),
         action="Checking runtime configuration . . .")
     if config is not None:
-        add_deep(ModelInferenceProvider(config), "Checking model artifacts . . .")
+        add_campaign(ModelInferenceProvider(config), "Checking model artifacts . . .")
     else:
         unavailable[ModelInferenceProvider.provider_id] = 'configuration_authority_unreadable'
-    add_deep(AccelerationProvider(), "Checking acceleration providers . . .")
+    add_campaign(AccelerationProvider(), "Checking acceleration providers . . .")
     add(StorageEncryptionProvider(resolved_home, master_supplier=(
             master_supplier if master_supplier is not None else lambda: master)),
         estimate=lambda _health: _path_estimate(
@@ -211,14 +211,14 @@ def build_assurance_provider_set(
     add(storage, estimate=lambda _health: _path_estimate(
             "daecore.storage-assurance-subject.v2",
             _storage_assurance_paths(resolved_home, config), normalize_empty_sqlite_wals=True),
-        action="Checking encrypted stores . . .", observe=storage.observe_deep)
+        action="Checking encrypted stores . . .", observe=storage.observe_campaign)
     if master_key is not None:
-        add_deep(MemoryLifecycleProvider(resolved_home, master_key), "Checking memory lifecycle . . .")
+        add_campaign(MemoryLifecycleProvider(resolved_home, master_key), "Checking memory lifecycle . . .")
     else:
         unavailable[MemoryLifecycleProvider.provider_id] = authority_unavailable
     if master_key is not None and config is not None:
-        add_deep(RetrievalProvider(config, master_key, workspace_count=workspace_count),
-                 "Checking retrieval generation . . .")
+        add_campaign(RetrievalProvider(config, master_key, workspace_count=workspace_count),
+                     "Checking retrieval generation . . .")
     else:
         unavailable[RetrievalProvider.provider_id] = (
             authority_unavailable if master_key is None else 'configuration_authority_unreadable')
@@ -228,7 +228,7 @@ def build_assurance_provider_set(
             (resolved_home / "daemon.pid", resolved_home / "runtime" / "current",
              resolved_home / "scheduler_state.json", resolved_home / "watcher-state.json"),
             hash_small_files=True),
-        action="Checking background services . . .", observe=background.observe_deep)
+        action="Checking background services . . .", observe=background.observe_campaign)
     add(McpContinuityProvider(resolved_home), estimate=lambda _health: _path_estimate(
             "daecore.transport-assurance-subject.v1",
             tuple(sorted(resolved_home.glob("mcp_events.jsonl*")))),
@@ -241,9 +241,9 @@ def build_assurance_provider_set(
         unavailable[MonitoringRepairProvider.provider_id] = authority_unavailable
     events = EventSchemaProvider(resolved_home)
     providers.append(events)
-    adapters.append(EventSchemaDeepProvider(events, resolved_home))
+    adapters.append(EventSchemaCampaignProvider(events, resolved_home))
     host = HostIntegrationsProvider()
-    add(host, estimate=host.deep_estimate, action="Checking host integrations . . .")
+    add(host, estimate=host.campaign_estimate, action="Checking host integrations . . .")
     if ledger is not None and checkpoint_engine is not None and master_key is not None:
         providers.append(RecoveryCheckpointProvider(ledger))
         adapters.append(RecoverySemanticProvider(
@@ -252,11 +252,11 @@ def build_assurance_provider_set(
         unavailable[RecoveryCheckpointProvider.provider_id] = authority_unavailable
 
     observations = ProviderRegistry(providers)
-    deep = ProviderRegistry(adapters)
+    campaign = ProviderRegistry(adapters)
     expected = set(catalog.provider_ids)
-    if any(set(registry.ids()) | set(unavailable) != expected for registry in (observations, deep)):
+    if any(set(registry.ids()) | set(unavailable) != expected for registry in (observations, campaign)):
         raise RuntimeError("production assurance providers differ from the compiled catalog")
-    return AssuranceProviderSet(observations, deep, integrity_owner, unavailable)
+    return AssuranceProviderSet(observations, campaign, integrity_owner, unavailable)
 
 
 __all__ = [
