@@ -113,21 +113,10 @@ tool_timeout_sec = 30
     assert change.semantic_noop is True
 
 
-def test_index_geometry_edit_stages_refresh_not_rebuild() -> None:
-    edited = BASE + '\n[index]\npath = "other-index.db"\n'
-    change = classify_change(_doc(BASE), _doc(edited), _registry('ws-alpha', 'ws-beta'))
-    assert change.staged_refresh is True
-    assert change.changed_workspaces == ()
-    assert change.global_corpus_change is False
-
-
 @pytest.mark.parametrize(('table', 'key'), [
     ('daemon', 'keep_running = true'),
     ('mcp', 'rate_limit_per_min = 10'),
-    ('live_reindex', 'quiet_window_ms = 500'),
     ('posture', 'trusted_principals = ["CodexSandboxUsers"]'),
-    ('memory', 'similar_memory_hints = false'),
-    ('maintenance', 'artifact_prune_enabled = false'),
 ])
 def test_process_stable_edit_stages_restart(table: str, key: str) -> None:
     edited = BASE + f'\n[{table}]\n'
@@ -155,7 +144,5 @@ def test_new_stanza_counts_as_changed_workspace() -> None:
 
 def test_every_global_authority_table_has_a_response_class() -> None:
     assert GLOBAL_TABLE_NAMES == {
-        'index', 'setup',
-        'daemon', 'mcp', 'live_reindex',
-        'memory', 'maintenance', 'posture',
+        'setup', 'daemon', 'mcp', 'posture',
     }

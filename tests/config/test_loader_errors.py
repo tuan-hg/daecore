@@ -50,9 +50,8 @@ class ConfigLoaderTestBase(unittest.TestCase):
 
 
 class IndexOverrideTests(ConfigLoaderTestBase):
-    """Index defaults to ~/.daecore/index.db; only the authority's
-    [index].path relocates it. The retired DAECORE_INDEX env override is
-    permanently inert — geometry lives in the configuration authority."""
+    """The index always lives at <home>/index.db; the retired DAECORE_INDEX
+    env override is permanently inert."""
 
     def test_env_index_override_is_inert(self) -> None:
         target = self._root / 'custom' / 'idx.db'
@@ -68,11 +67,6 @@ class IndexOverrideTests(ConfigLoaderTestBase):
         self.assertEqual(
             cfg.index_path.resolve(), (home() / 'index.db').resolve(),
         )
-
-    def test_toml_index_path_override_honored(self) -> None:
-        target = self._root / 'toml-idx.db'
-        cfg = self._load(_MINIMAL + f'[index]\npath = "{target.as_posix()}"\n')
-        self.assertEqual(cfg.index_path.resolve(), target.resolve())
 
 
 class ValidConfigTests(ConfigLoaderTestBase):
@@ -108,14 +102,6 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
             ),
             'bad_source_name': 'schema_version=1\n[[sources]]\nname="Bad-Name"\npath="x"\n',
             'source_missing_path': 'schema_version=1\n[[sources]]\nname="a"\n',
-            'negative_quiet_window': (
-                'schema_version=1\n[live_reindex]\nquiet_window_ms=-1\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
-            'negative_max_wait': (
-                'schema_version=1\n[live_reindex]\nmax_wait_ms=-1\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
             'mcp_rate_limit_zero': (
                 'schema_version=1\n[mcp]\nrate_limit_per_min=0\n'
                 '[[sources]]\nname="a"\npath="x"\n'
@@ -141,18 +127,6 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
     def test_a_tool_timeout_outside_the_range_names_it(self) -> None:
         with self.assertRaisesRegex(ConfigError, r'from 0 \(no deadline\) to 999985 seconds \(got 1000000000'):
             self._load('schema_version=1\n[mcp]\ntool_timeout_sec=1e9\n[[sources]]\nname="a"\npath="x"\n')
-
-
-class MaintenanceConfigTests(ConfigLoaderTestBase):
-    _BASE = 'schema_version=1\n[[sources]]\nname="a"\npath="x"\n'
-
-    def test_the_surviving_maintenance_keys_still_load(self) -> None:
-        config = self._load(
-            self._BASE
-            + '[maintenance]\n'
-            + 'artifact_prune_enabled = false\n'
-        )
-        self.assertFalse(config.maintenance.artifact_prune_enabled)
 
 
 if __name__ == '__main__':  # pragma: no cover

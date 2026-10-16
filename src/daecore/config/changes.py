@@ -55,12 +55,9 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
         raise _fail(doc.path, str(exc)) from exc
 
     process_stable = {
-        'live_reindex': asdict(cfg.live_reindex),
         'daemon': asdict(cfg.daemon),
         'posture': asdict(cfg.posture),
         'mcp': asdict(cfg.mcp),
-        'memory': asdict(cfg.memory),
-        'maintenance': asdict(cfg.maintenance),
     }
     return {
         'geometry': geometry_identity(

@@ -23,8 +23,8 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
     from daecore.inference.roles import lora_reranker
     from daecore.memory import write_classifier
 
-    base = tmp_path / 'index.db'
-    configured_server(_BASIC_TOML + f'\n[index]\npath = "{base.as_posix()}"\n')
+    configured_server(_BASIC_TOML)
+    base = lifecycle.get_context().config().index_path
     create_index(base)
     serving = lifecycle.get_context()
     entered, release = threading.Event(), threading.Event()

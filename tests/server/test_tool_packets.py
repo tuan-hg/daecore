@@ -4,9 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import os
-import tempfile
 import time
-from pathlib import Path
 from types import SimpleNamespace
 from typing import get_type_hints
 
@@ -1154,9 +1152,8 @@ def _health_server(index_present: bool):
     from daecore.memory.store import MemoryStore
     from daecore.storage.index import chunk_projection, connections, metadata
 
-    tmp = tempfile.TemporaryDirectory()
-    index_path = Path(tmp.name) / 'index.db'
-    server, toml_path = configured_server(_BASIC_TOML + f'\n[index]\npath = "{index_path.as_posix()}"\n')
+    server, toml_path = configured_server(_BASIC_TOML)
+    index_path = serving_context().config().index_path
     if index_present:
         conn = connections.open_db(index_path)
         try:
@@ -1169,14 +1166,14 @@ def _health_server(index_present: bool):
             conn.close()
     with closing(MemoryStore(serving_context().config())) as store:
         assert not store.has_records()
-    return server, tmp, toml_path
+    return server, toml_path
 
 
 @pytest.mark.parametrize('index_present', [True, False])
 def test_health_packets_report_state_without_failing_the_call(index_present, monkeypatch):
     from daecore.health_readiness import HEALTH_READINESS_META_KEY, parse_health_readiness
 
-    server, tmp, toml_path = _health_server(index_present)
+    server, toml_path = _health_server(index_present)
     try:
         result = server_tools_admin.health()
         packet = _checked(server_tools_admin.health, result, tool='health')
@@ -1201,14 +1198,13 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
             assert 'index_missing' in [notice['code'] for notice in packet['notices']]
             assert 'index' not in packet and 'capacity' not in packet
     finally:
-        tmp.cleanup()
         os.unlink(toml_path)
 
 
 def test_health_locked_store_is_a_completed_diagnosis(monkeypatch):
     from daecore.security import lock_state
 
-    server, tmp, toml_path = _health_server(True)
+    server, toml_path = _health_server(True)
     try:
         monkeypatch.setattr(lock_state, 'snapshot', lambda: lock_state.LockSnapshot(True, 'keychain unavailable'))
         result = server_tools_admin.health()
@@ -1220,7 +1216,6 @@ def test_health_locked_store_is_a_completed_diagnosis(monkeypatch):
         assert [notice['code'] for notice in packet['notices']] == ['store_locked']
         assert json.loads(_text(result)) == {key: value for key, value in packet.items() if key not in {'tool', 'ok'}}
     finally:
-        tmp.cleanup()
         os.unlink(toml_path)
 
 

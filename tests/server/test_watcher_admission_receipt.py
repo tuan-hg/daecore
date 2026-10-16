@@ -80,12 +80,12 @@ def _publish_declared_only(index_path: Path, sources=()) -> None:
 
 
 @pytest.fixture
-def discovered_corpus(tmp_path, monkeypatch, request):
+def discovered_corpus(monkeypatch, request):
     """A served cascade workspace whose published receipt carries ``request.param`` identities (default: current)."""
     import watchdog.observers
     from watchdog.observers.polling import PollingObserver
 
-    from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.config import LiveReindexConfig, load_authority_document, resolve_workspace_policy
     from daecore.daemon import sync_policy
     from daecore.server.lifecycle import close_serving, get_context
     from daecore.workspace.registry import load_registry
@@ -93,15 +93,12 @@ def discovered_corpus(tmp_path, monkeypatch, request):
     from tests._helpers.watching import CorpusHarness
     from tests._server_test_helpers import configured_server
 
-    base = tmp_path / 'index.db'
     configured_server(
         'schema_version = 2\n'
-        '[index]\n'
-        f'path = "{base.as_posix()}"\n'
-        '[live_reindex]\nquiet_window_ms = 50\nmax_wait_ms = 50\n'
         '[[workspace."ws-test".sources]]\n'
         'name = "docs"\npath = "docs"\nrecursive = true\n'
-        '[workspace."ws-test".discovery]\ncascade = true\n'
+        '[workspace."ws-test".discovery]\ncascade = true\n',
+        live_reindex=LiveReindexConfig(quiet_window_ms=50, max_wait_ms=50),
     )
     root = Path(load_registry().get('ws-test').root_path)
     (root / 'docs').mkdir()
@@ -119,6 +116,7 @@ def discovered_corpus(tmp_path, monkeypatch, request):
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
     monkeypatch.setattr(discovery, 'current_admission_identities', lambda _model: dict(_RUNTIME))
     serving = get_context()
+    base = serving.config().index_path
     create_index(base)
     with closing(connections.open_db(base)) as conn:
         metadata.set_meta(conn, 'config_hash', serving.config().registry_signature)

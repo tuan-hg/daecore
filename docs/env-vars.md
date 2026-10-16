@@ -16,7 +16,7 @@ applies.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_ARTIFACT_PRUNE_DISABLED` | bool | `False` | Emergency override that disables the daily artifact-hygiene task; normal policy is `[maintenance] artifact_prune_enabled` |
+| `DAECORE_ARTIFACT_PRUNE_DISABLED` | bool | `False` | Emergency override that disables the daily artifact-hygiene task, which otherwise always runs |
 | `DAECORE_CLI` | Path | _(unset)_ | Absolute path to the stable `daecore` console script. Rendered into the MCP host env as the native-free relay's cold-start fallback when neither the sandboxed runtime/current interpreter nor a prior pidfile interpreter is available |
 | `DAECORE_DAEMON_MODE` | str | `auto` | Daemon mode: auto \| off \| force |
 | `DAECORE_DAEMON_PORT` | int | `7424` | Daemon HTTP port |

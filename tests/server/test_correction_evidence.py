@@ -18,8 +18,7 @@ from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 @pytest.fixture
 def correction_store(tmp_path):
-    base = tmp_path / 'index.db'
-    configured_server(_BASIC_TOML + f'\n[index]\npath = "{base.as_posix()}"\n')
+    configured_server(_BASIC_TOML)
     serving = get_context()
     store = serving.memory_store()
     target = store.remember('A valid target for an evidence note.', content_types=['observation']).record

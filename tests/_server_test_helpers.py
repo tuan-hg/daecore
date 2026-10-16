@@ -7,12 +7,22 @@ from pathlib import Path
 
 
 def close_server(_server=None):
+    from daecore.config import pin_daemon_config
     from daecore.server.lifecycle import close_serving
 
     close_serving()
+    pin_daemon_config(None)
 
 
-def configured_server(toml_text: str):
+def configured_server(toml_text: str, *, live_reindex=None):
+    """Serve ``toml_text`` from a fresh home.
+
+    The release fixes the watcher's debounce; ``live_reindex`` shortens it
+    for a test by pinning the daemon configuration, as daemon boot does.
+    """
+    from dataclasses import replace
+
+    from daecore.config import pin_daemon_config, resolve_daemon_authority
     from daecore.server import application
     from daecore.server.lifecycle import get_context
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
@@ -29,6 +39,8 @@ def configured_server(toml_text: str):
     ))
     authority_path = test_home / 'daecore.toml'
     authority_path.write_text(toml_text, encoding='utf-8')
+    if live_reindex is not None:
+        pin_daemon_config(replace(resolve_daemon_authority()[0], live_reindex=live_reindex))
     get_context().config()
     return application, str(authority_path)
 

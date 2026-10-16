@@ -376,9 +376,7 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
         import daecore.daemon.services as daemon_services
 
-        cfg = SimpleNamespace(maintenance=SimpleNamespace(
-            decay_enabled=False,
-        ))
+        cfg = SimpleNamespace()
 
         stop = threading.Event()
         stop.set()
@@ -395,9 +393,7 @@ class DaemonCommandSchedulerWiringTests:
         import daecore.daemon.services as daemon_services
         import daecore.daemon.update as update
 
-        cfg = SimpleNamespace(maintenance=SimpleNamespace(
-            decay_enabled=False,
-        ))
+        cfg = SimpleNamespace()
         calls = []
         stop = threading.Event()
         stop.set()  # Resource-worker behavior has its own lifecycle test.
@@ -447,9 +443,7 @@ class DaemonCommandSchedulerWiringTests:
 
         monkeypatch.setattr(janitor, 'collect_disposable', collect_disposable)
         scheduler = daemon_services.start_scheduler(
-            config=SimpleNamespace(maintenance=SimpleNamespace(
-                decay_enabled=False,
-            )),
+            config=SimpleNamespace(),
             stop_event=stop,
             wake_sec=9999.0,
         )
@@ -477,7 +471,7 @@ def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
 
     monkeypatch.setattr(threading, 'Thread', thread)
     stop = threading.Event()
-    daemon_services.start_scheduler(config=SimpleNamespace(maintenance=SimpleNamespace()),
+    daemon_services.start_scheduler(config=SimpleNamespace(),
                                      stop_event=stop, wake_sec=9999)
     stop.set()
     assert len(threads) == 1

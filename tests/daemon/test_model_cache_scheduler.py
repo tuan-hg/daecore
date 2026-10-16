@@ -11,7 +11,7 @@ from daecore.inference.model.cache import CacheCollectionReport
 
 
 def _config():
-    return SimpleNamespace(maintenance=SimpleNamespace())
+    return SimpleNamespace()
 
 
 def test_artifact_janitor_failure_does_not_suppress_model_collection(

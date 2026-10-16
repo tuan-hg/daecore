@@ -224,13 +224,9 @@ The authority accepts these top-level tables:
 
 | Table | Supported keys | Application owner |
 |---|---|---|
-| `[index]` | `path` | `daecore refresh` |
-| `[live_reindex]` | `quiet_window_ms`, `max_wait_ms` | daemon restart |
 | `[daemon]` | `keep_running` | daemon restart |
 | `[posture]` | `trusted_principals` | daemon restart |
 | `[mcp]` | `rate_limit_per_min`, `tool_timeout_sec` | daemon restart |
-| `[memory]` | `similar_memory_hints`, `similar_memory_threshold` | daemon restart |
-| `[maintenance]` | `artifact_prune_enabled` | daemon restart |
 | `[setup.daemon]` | `port` | `daecore setup` |
 | `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
 
@@ -294,7 +290,6 @@ torn in-place writes do not apply.
 | Comment, formatting, or explicit-default-only change | No rebuild; recovery copy and audit receipt update. |
 | One workspace's sources, ignore, discovery, or archive policy | Automatic cache-aware rebuild of that workspace. |
 | Global ignore or several workspace policies | One cache-aware all-workspace generation build. |
-| Index path | Staged until plain `daecore refresh`. Refresh automatically selects the required all-workspace cold build. |
 | Process-stable table | Staged until `daecore restart` when the daemon is running. |
 | `[setup.*]` | Staged until `daecore setup`. |
 

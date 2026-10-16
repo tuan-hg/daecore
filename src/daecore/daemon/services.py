@@ -37,6 +37,12 @@ def start_scheduler(
                                     artifacts and managed-model cache data.
       ``resource_observation``    — dated hardware and disk evidence for status.
 
+    ``DAECORE_ARTIFACT_PRUNE_DISABLED`` is the emergency stop for
+    ``artifact_prune``. There is no memory decay sweep: owned-memory attention
+    derives from typed lifecycle events and exact deadlines, so nothing
+    periodically rewrites lifecycle state and no sweep can hide or delete a
+    memory.
+
     The maintenance tasks resolve their ``MemoryStore`` lazily at each fire
     rather than constructing one at registration time, mirroring the pattern
     used by the rest of the daemon (no store singleton in ``cmd_serve``).
@@ -63,11 +69,7 @@ def start_scheduler(
         config = load_daemon_config()
 
     _release_checks_enabled = passive_update_checks_enabled()
-    _maint = getattr(config, 'maintenance', None)
-    _prune_enabled = (
-        getattr(_maint, 'artifact_prune_enabled', True)
-        and not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED')
-    )
+    _prune_enabled = not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED')
 
     _log = _logging.getLogger(__name__)
     scheduler = Scheduler(default_state_path())

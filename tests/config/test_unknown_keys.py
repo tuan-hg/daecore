@@ -26,13 +26,9 @@ from daecore.config import (
 _TABLES = {
     '': 'schema_version = 2\n{line}\n',
     'ignore': 'schema_version = 2\n[ignore]\n{line}\n',
-    'index': 'schema_version = 2\n[index]\n{line}\n',
-    'live_reindex': 'schema_version = 2\n[live_reindex]\n{line}\n',
     'daemon': 'schema_version = 2\n[daemon]\n{line}\n',
     'posture': 'schema_version = 2\n[posture]\n{line}\n',
     'mcp': 'schema_version = 2\n[mcp]\n{line}\n',
-    'memory': 'schema_version = 2\n[memory]\n{line}\n',
-    'maintenance': 'schema_version = 2\n[maintenance]\n{line}\n',
     'setup': 'schema_version = 2\n[setup]\n{line}\n',
     'setup.daemon': 'schema_version = 2\n[setup.daemon]\n{line}\n',
     'setup.codex': 'schema_version = 2\n[setup.codex]\n{line}\n',
@@ -51,16 +47,11 @@ _TABLES = {
 
 # Every key each table accepts in this release.
 CURRENT = {
-    '': ('schema_version', 'workspace', 'ignore', 'index', 'live_reindex', 'daemon',
-         'posture', 'mcp', 'memory', 'maintenance', 'setup'),
+    '': ('schema_version', 'workspace', 'ignore', 'daemon', 'posture', 'mcp', 'setup'),
     'ignore': ('patterns',),
-    'index': ('path',),
-    'live_reindex': ('quiet_window_ms', 'max_wait_ms'),
     'daemon': ('keep_running',),
     'posture': ('trusted_principals',),
     'mcp': ('rate_limit_per_min', 'tool_timeout_sec'),
-    'memory': ('similar_memory_hints', 'similar_memory_threshold'),
-    'maintenance': ('artifact_prune_enabled',),
     'setup': ('daemon', 'codex'),
     'setup.daemon': ('port',),
     'setup.codex': ('approval_mode',),
@@ -81,11 +72,9 @@ CURRENT = {
 # its file must keep starting, so none may read as a near-miss of a key above.
 RETIRED = {
     '': ('fusion', 'recall', 'embedder', 'reranker', 'induce', 'graph', 'overrides',
-         'roots', 'security', 'scope', 'update', 'sources', 'salience', 'retrieval'),
-    'live_reindex': ('enabled',),
+         'roots', 'security', 'scope', 'update', 'sources', 'salience', 'retrieval',
+         'index', 'live_reindex', 'memory', 'maintenance'),
     'daemon': ('idle_timeout_sec',),
-    'memory': ('near_dup_dedup', 'near_dup_threshold'),
-    'maintenance': ('decay_enabled', 'synthesis_enabled', 'interval_sec'),
     'setup.daemon': ('bind_host',),
     'workspace."ws-a".sources[0]': ('purpose', 'examples', 'embedding_eligible', 'parser',
                                     'reconstitute', 'origin', 'origin_subtype'),
@@ -118,11 +107,6 @@ def test_every_current_key_is_accepted_where_these_tests_place_it() -> None:
 schema_version = 2
 [ignore]
 patterns = []
-[index]
-path = "index.db"
-[live_reindex]
-quiet_window_ms = 1
-max_wait_ms = 1
 [daemon]
 keep_running = false
 [posture]
@@ -130,11 +114,6 @@ trusted_principals = []
 [mcp]
 rate_limit_per_min = 60
 tool_timeout_sec = 30
-[memory]
-similar_memory_hints = true
-similar_memory_threshold = 0.9
-[maintenance]
-artifact_prune_enabled = true
 [setup.daemon]
 port = 7424
 [setup.codex]

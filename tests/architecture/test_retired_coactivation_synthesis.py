@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.config import MaintenanceConfig, parse_authority_document
+from daecore.config import parse_authority_document
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
 _SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
@@ -14,8 +14,6 @@ _SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
 def test_no_product_activation_surface_remains() -> None:
     assert not (_SRC / 'memory' / 'synthesis.py').exists()
     assert not (_SRC / 'memory' / 'graph.py').exists()
-    assert not hasattr(MaintenanceConfig, 'synthesis_enabled')
-    assert not hasattr(MaintenanceConfig, 'interval_sec')
     assert 'coactivation-synthesis' not in BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     offenders = []
@@ -48,5 +46,6 @@ def test_a_retired_configuration_key_arms_nothing_and_is_reported(key: str) -> N
 
     doc = parse_authority_document(payload, source=None)
 
-    assert doc.unknown_keys == (f'maintenance.{key.split()[0]}',)
-    assert doc.raw['maintenance'] == {}
+    # The whole [maintenance] table is gone, so its keys arm nothing.
+    assert doc.unknown_keys == ('maintenance',)
+    assert 'maintenance' not in doc.raw

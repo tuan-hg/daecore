@@ -1,54 +1,17 @@
-"""One supported model stack: configuration, env, and runtime seams agree."""
+"""One supported model stack: env and runtime seams agree."""
 from __future__ import annotations
 
 import pytest
 
 from daecore import envconf
-from daecore.config import parse_authority_document
 from daecore.inference.roles import classifier_artifacts, lora_reranker
 from daecore.retrieval import embedders
 from daecore.storage.index import model_policy
-from tests._config_factory import load_test_config
 
 
 def test_release_model_sets_are_exact_singletons() -> None:
     assert model_policy.ALLOWED_EMBEDDER_MODELS == frozenset({model_policy.DEFAULT_EMBED_MODEL})
     assert model_policy.ALLOWED_RERANKER_MODELS == frozenset({model_policy.DEFAULT_RERANKER_MODEL})
-
-
-@pytest.mark.parametrize(
-    'body',
-    (
-        '[embedder]\nmodel = "other/embedder"',
-        '[embedder]\nlora_dir = "models/custom"',
-        '[reranker]\nmodel = "other/reranker"',
-        '[reranker]\nlora_dir = "models/custom"',
-        '[induce]\nenabled = true',
-    ),
-)
-def test_configuration_cannot_select_model_bytes(tmp_path, body) -> None:
-    path = tmp_path / 'daecore.toml'
-    path.write_text(
-        f'schema_version = 1\n{body}\n'
-        '[[sources]]\nname = "docs"\npath = "docs"\n',
-        encoding='utf-8',
-    )
-    with pytest.raises(ValueError, match='release-fixed|induce'):
-        load_test_config(path, repo_root=tmp_path)
-
-
-@pytest.mark.parametrize(
-    'table',
-    (
-        '[embedder]\nmodel = "daecore/embeddinggemma-300m-memory-ft-v2"',
-        '[reranker]\nmodel = "daecore/ettin-150m-memory-reranker-ft-v1"',
-    ),
-)
-def test_live_authority_rejects_even_inert_model_residue(table) -> None:
-    with pytest.raises(ValueError, match='is retired'):
-        parse_authority_document(
-            f'schema_version = 2\n{table}\n'.encode(), source=None,
-        )
 
 
 def test_retired_model_escape_hatches_are_unregistered() -> None:

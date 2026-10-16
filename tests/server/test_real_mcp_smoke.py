@@ -227,13 +227,7 @@ class RealMcpImportTests:
         # to the production default model. (Corpus sources live in workspace
         # stanzas; this transport smoke registers none.)
         config_path = home / "daecore.toml"
-        index_path = tmp_path / "index.db"
-        config_path.write_text(
-            "schema_version = 2\n"
-            "[index]\n"
-            f"path = '{str(index_path).replace(os.sep, '/')}'\n",
-            encoding="utf-8",
-        )
+        config_path.write_text("schema_version = 2\n", encoding="utf-8")
 
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind(("127.0.0.1", 0))

@@ -20,9 +20,8 @@ DEFAULT_RERANKER_MODEL = RERANKER_MODEL_ID
 SOURCE_CONFIG_SCHEMA_VERSION = 1
 
 # Every registered workspace shares the installation-global logical index base
-# at ``~/.daecore/index.db``; rows carry workspace provenance and the active
-# pointer selects one immutable generation. ``[index].path`` in the
-# configuration authority can explicitly relocate that logical base.
+# at ``<home>/index.db``; rows carry workspace provenance and the active
+# pointer selects one immutable generation.
 
 
 class ConfigError(ValueError):
@@ -88,7 +87,7 @@ class SourceConfig:
 
 @dataclass(frozen=True)
 class LiveReindexConfig:
-    """`[live_reindex]` table — file-watcher-driven incremental updates.
+    """File-watcher-driven incremental updates; the release fixes the timing.
 
     Watcher monitors source globs; on FS events it re-parses the touched
     file and applies a chunk-level diff (insert new, delete missing,
@@ -101,9 +100,6 @@ class LiveReindexConfig:
     the max-wait cap bounds staleness so a continuously-touched file still
     gets indexed. Timers are per-file, so a hot file never starves indexing
     of quiet files.
-
-    `quiet_window_ms` and `max_wait_ms` apply at daemon startup; mid-session
-    changes require a restart.
     """
     quiet_window_ms: int = 10000
     max_wait_ms: int = 60000
@@ -152,27 +148,6 @@ class McpConfig:
     # can queue behind a warmup or a stacked retrieval, and a too-tight cap turns
     # that into a spurious relay timeout (read as "unreachable").
     tool_timeout_sec: float = 30.0
-
-
-
-
-
-
-@dataclass(frozen=True)
-class MaintenanceConfig:
-    """`[maintenance]` table — autonomous daemon maintenance tasks.
-
-    Bounded artifact hygiene is default-on and may be disabled explicitly
-    from the configuration authority; the environment switch remains an
-    emergency override.
-
-      artifact_prune_enabled  Run daily recovery-artifact and managed-model
-                              cache collection (default True).
-    There is no decay sweep: owned-memory attention is derived from typed
-    lifecycle events and exact deadlines, so nothing periodically rewrites
-    lifecycle state and no sweep can hide or delete a memory.
-    """
-    artifact_prune_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -303,7 +278,6 @@ class Config:
     posture: PostureConfig = field(default_factory=PostureConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
-    maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
     # Generated memory is installation-global, so the store lives under the
     # user home rather than `<repo_root>/.daecore/memory/`. None
     # falls back to the per-repo path inside `MemoryStore` (preserves
@@ -322,8 +296,8 @@ class Config:
     is_global: bool = False
     workspace_id: str | None = None
     registry_signature: str | None = None
-    # Identity of the installation authority's hard-refresh plane. The index
-    # location is operator-controlled; model geometry comes from the release.
+    # Identity of the installation authority's hard-refresh plane: the index
+    # location (fixed under the home) and the release's model geometry.
     # Published generations persist this exact value so refresh/status compare against served reality, not merely
     # the daemon's boot state.  None is reserved for synthetic/legacy Config
     # objects that were not resolved from the configuration authority.

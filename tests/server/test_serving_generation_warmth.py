@@ -24,8 +24,8 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
     from daecore.inference.roles import lora_reranker
     from daecore.memory import write_classifier
 
-    base = tmp_path / 'index.db'
-    configured_server(_BASIC_TOML + f'\n[index]\npath = "{base.as_posix()}"\n')
+    configured_server(_BASIC_TOML)
+    base = lifecycle.get_context().config().index_path
     serving = lifecycle.get_context()
     construction_threads = []
     primes = []

@@ -26,8 +26,7 @@ def surfaces():
 
 @pytest.fixture
 def configured(tmp_path, monkeypatch):
-    path = tmp_path / 'index.enc'
-    configured_server(_BASIC_TOML + f'\n[index]\npath = "{path.as_posix()}"\n')
+    configured_server(_BASIC_TOML)
     config = get_context().config()
     with closing(MemoryStore(config)) as store:
         assert not store.has_records()

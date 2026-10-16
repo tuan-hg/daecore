@@ -73,14 +73,12 @@ def test_source_less_resolution_uses_the_approved_authority_document(
 
     workspace = tmp_path / 'workspace'
     workspace.mkdir()
-    approved_index = (tmp_path / 'approved-index.db').as_posix()
     doc = parse_authority_document(
         (
-            'schema_version = 2\n'
-            f'[index]\npath = "{approved_index}"\n'
-            '[mcp]\nrate_limit_per_min = 17\n'
-            '[workspace."ws-approved"]\n'
-        ).encode(),
+            b'schema_version = 2\n'
+            b'[mcp]\nrate_limit_per_min = 17\n'
+            b'[workspace."ws-approved"]\n'
+        ),
         source=tmp_path / 'approved-authority.toml',
     )
     entry = WorkspaceEntry(
@@ -102,10 +100,8 @@ def test_source_less_resolution_uses_the_approved_authority_document(
         authority_doc=doc,
     )
 
-    assert seen['base'].index_path == Path(approved_index)
     assert seen['base'].mcp.rate_limit_per_min == 17
     assert seen['base'].reranker_model == model_policy.DEFAULT_RERANKER_MODEL
-    assert resolved.index_path == Path(approved_index)
     assert resolved.mcp.rate_limit_per_min == 17
     assert resolved.reranker_model == model_policy.DEFAULT_RERANKER_MODEL
 

@@ -65,6 +65,7 @@ def test_bare_load_reads_the_authority_file(_isolate_config_env) -> None:
         '[embedder]\nmodel = "daecore/embeddinggemma-300m-memory-ft-v2"',
         '[reranker]\nmodel = "daecore/ettin-150m-memory-reranker-ft-v1"',
         '[fusion]\nmode = "rrf"',
+        '[induce]\nenabled = true',
         '[recall.cross_workspace]\ndefault = "active"',
     ),
 )

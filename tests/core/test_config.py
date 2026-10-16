@@ -83,16 +83,6 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(cfg.embedder_model, config.DEFAULT_EMBED_MODEL)
         self.assertEqual(cfg.reranker_model, config.DEFAULT_RERANKER_MODEL)
 
-    def test_explicit_repo_root_resolves_relative_index_path(self):
-        f = self._write(
-            'schema_version = 1\n'
-            '[index]\npath = "daecore/index.db"\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg = load_test_config(f, repo_root=tmp)
-            self.assertEqual(cfg.index_path, (Path(tmp) / 'daecore' / 'index.db').resolve())
-
     def test_default_fallback_when_no_user_config(self):
         # A fresh home falls back to the packaged authority template — no
         # corpus sources (those live in workspace
@@ -102,19 +92,6 @@ class LoadConfigTests(unittest.TestCase):
             self.assertEqual(cfg.sources, ())
             self.assertIn('node_modules/', cfg.ignore_patterns)
             self.assertIsNone(cfg.config_path)
-
-    def test_live_reindex_section_parses(self):
-        # [live_reindex] owns debounce windows, not the installation switch.
-        f = self._write(
-            'schema_version = 1\n'
-            '[live_reindex]\n'
-            'quiet_window_ms = 8000\n'
-            'max_wait_ms = 45000\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        cfg = load_test_config(f)
-        self.assertEqual(cfg.live_reindex.quiet_window_ms, 8000)
-        self.assertEqual(cfg.live_reindex.max_wait_ms, 45000)
 
     def test_posture_trusted_principals_parse_trimmed_and_deduplicated(self):
         f = self._write(
@@ -307,8 +284,6 @@ class DefaultIndexPathTests(unittest.TestCase):
     ``~/.daecore/index.db`` (``daecore.paths.home()/'index.db'``), NOT a
     per-repo path. Cross-repo isolation is now provided by per-row
     ``workspace_id`` tagging on one shared index, not by separate files.
-
-    An explicit legacy ``[index].path`` remains parseable for migration.
     """
 
     def setUp(self):
@@ -342,8 +317,8 @@ class DefaultIndexPathTests(unittest.TestCase):
 
     def test_two_repos_share_global_default_path(self):
         # Global-only mode: the default index is shared across repos (rows are
-        # isolated by workspace_id, not by separate files), so two repos with no
-        # explicit [index].path resolve to the SAME default.
+        # isolated by workspace_id, not by separate files), so two repos
+        # resolve to the SAME path.
         with tempfile.TemporaryDirectory() as r1, tempfile.TemporaryDirectory() as r2:
             fname1 = self._make_toml(
                 'schema_version = 1\n[[sources]]\nname = "x"\npath = "x"\n'
@@ -359,42 +334,6 @@ class DefaultIndexPathTests(unittest.TestCase):
                 Path(fname2).unlink(missing_ok=True)
             self.assertEqual(a.index_path, b.index_path)
 
-    def test_explicit_toml_path_overrides_default(self):
-        # An explicit `[index].path` is honored, even when it points at
-        # a global location (the user opted in).
-        with tempfile.TemporaryDirectory() as repo:
-            fname = self._make_toml(
-                'schema_version = 1\n'
-                '[index]\npath = "~/.claude/daecore/index.db"\n'
-                '[[sources]]\nname = "x"\npath = "x"\n'
-            )
-            try:
-                cfg = load_test_config(fname, repo_root=repo)
-            finally:
-                Path(fname).unlink(missing_ok=True)
-            self.assertNotIn('.daecore', str(cfg.index_path))
-            self.assertIn('.claude', str(cfg.index_path))
-
-    def test_retired_index_env_override_is_inert(self):
-        # DAECORE_INDEX retired with the selector sweep: only the configured
-        # [index].path relocates the index.
-        with tempfile.TemporaryDirectory() as repo, tempfile.TemporaryDirectory() as env_dir:
-            fname = self._make_toml(
-                'schema_version = 1\n'
-                '[index]\npath = "from-toml.db"\n'
-                '[[sources]]\nname = "x"\npath = "x"\n'
-            )
-            env_target = str(Path(env_dir) / 'from-env.db')
-            os.environ['DAECORE_INDEX'] = env_target
-            try:
-                cfg = load_test_config(fname, repo_root=repo)
-            finally:
-                Path(fname).unlink(missing_ok=True)
-                os.environ.pop('DAECORE_INDEX', None)
-            self.assertEqual(
-                Path(cfg.index_path).resolve(),
-                (Path(repo) / 'from-toml.db').resolve(),
-            )
 
 
 if __name__ == '__main__':

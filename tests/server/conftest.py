@@ -34,7 +34,7 @@ def _serving_model_posture(_daecore_env_isolation, _reset_loaded_daemon_process_
 
 
 @pytest.fixture
-def watched_corpus(tmp_path, monkeypatch, request):
+def watched_corpus(monkeypatch, request):
     from contextlib import closing
     from pathlib import Path
     from types import SimpleNamespace
@@ -42,6 +42,7 @@ def watched_corpus(tmp_path, monkeypatch, request):
     import watchdog.observers
     from watchdog.observers.polling import PollingObserver
 
+    from daecore.config import LiveReindexConfig
     from daecore.daemon import sync_policy
     from daecore.server.lifecycle import close_serving, get_context
     from daecore.storage.index import connections, metadata
@@ -50,17 +51,14 @@ def watched_corpus(tmp_path, monkeypatch, request):
     from tests._helpers.watching import CorpusHarness
     from tests._server_test_helpers import configured_server
 
-    base = tmp_path / 'index.db'
     quiet = getattr(request, 'param', 50)
     configured_server(
         'schema_version = 2\n'
-        '[index]\n'
-        f'path = "{base.as_posix()}"\n'
-        f'[live_reindex]\nquiet_window_ms = {quiet}\nmax_wait_ms = {quiet}\n'
         '[[workspace."ws-test".sources]]\n'
         'name = "docs"\npath = "docs"\nrecursive = true\n'
         'exclude_globs = ["docs/drafts/*"]\n'
-        '[workspace."ws-test".discovery]\ncascade = false\n'
+        '[workspace."ws-test".discovery]\ncascade = false\n',
+        live_reindex=LiveReindexConfig(quiet_window_ms=quiet, max_wait_ms=quiet),
     )
     root = Path(load_registry().get('ws-test').root_path)
     (root / 'docs').mkdir()
@@ -76,6 +74,7 @@ def watched_corpus(tmp_path, monkeypatch, request):
     monkeypatch.setattr(watchdog.observers, 'Observer', observer)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
     serving = get_context()
+    base = serving.config().index_path
     create_index(base)
     with closing(connections.open_db(base)) as conn:
         metadata.set_meta(conn, 'config_hash', serving.config().registry_signature)
@@ -89,18 +88,19 @@ def watched_corpus(tmp_path, monkeypatch, request):
 
 
 @pytest.fixture
-def health(tmp_path):
+def health():
     import asyncio
 
     import httpx
 
     from daecore.daemon.attachments import AttachmentRegistry, install_registry
     from daecore.server import application
+    from daecore.server.lifecycle import get_context
     from tests._server_test_helpers import _BASIC_TOML, configured_server
     from tests.server._auth_support import ticket_header
 
-    base = tmp_path / 'relocated' / 'index.db'
-    configured_server(_BASIC_TOML + f'\n[index]\npath = "{base.as_posix()}"\n')
+    configured_server(_BASIC_TOML)
+    base = get_context().config().index_path
     registry = install_registry(AttachmentRegistry())
     registry.install_attach_token('health-test')
     app = application.mcp.streamable_http_app()

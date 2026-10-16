@@ -272,7 +272,7 @@ def test_loader_invalid_authority_at_publication_withholds(tmp_path):
         result = real_pipeline(*args, **kwargs)
         sync_authority_with_registry(
             {'ws-a': _docs_stanza('ws-a')},
-            top_level='[fusion]\nmode = "not-a-mode"',
+            top_level='[daemon]\nkeep_runing = true',
         )
         return result
 
@@ -356,24 +356,15 @@ def test_registry_revision_present_before_build_is_pinned(tmp_path):
         conn.close()
 
 
-def test_hard_revision_advancing_mid_build_withholds(tmp_path):
+def test_a_build_pinned_to_other_geometry_withholds_publication(tmp_path):
     _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
-    config = load_config()
-    real_pipeline = pipeline_mod.run_candidate_pipeline
+    from dataclasses import replace
 
-    def pipeline_then_edit_config(*args, **kwargs):
-        result = real_pipeline(*args, **kwargs)
-        sync_authority_with_registry(
-            {'ws-a': _docs_stanza('ws-a')},
-            top_level='[index]\npath = "other-index.db"',
-        )
-        return result
+    # The build started under geometry the authority no longer requests.
+    config = replace(load_config(), authority_geometry_hash='f' * 64)
 
-    with mock.patch.object(
-        pipeline_mod, 'run_candidate_pipeline', pipeline_then_edit_config,
-    ):
-        result = _build(config)
+    result = _build(config)
 
     assert result.get('publication_incomplete') == (
         'hard-config-revision-advanced'

@@ -1019,7 +1019,7 @@ build within the full-path gate above has not yet run.
 
 | Path | Purpose | Override |
 |---|---|---|
-| `~/.daecore/index.db` | Logical global-index base; active immutable generation is selected by its pointer | `[index] path = ...` in `~/.daecore/daecore.toml` |
+| `~/.daecore/index.db` | Logical global-index base; active immutable generation is selected by its pointer | `DAECORE_HOME` moves it with the installation |
 | `~/.daecore/models/managed/` | Complete revision-addressed model bundles used for serving | `DAECORE_MODELS_HOME` |
 | `~/.daecore/models/blobs/sha256/` | Hard-linked content-addressed payload reuse across bundle revisions | `DAECORE_MODELS_HOME` |
 | `~/.daecore/models/leases/` | Exact bundle references for the current runtime, a staged pending candidate, and any other installed runtimes sharing this model store | `DAECORE_MODELS_HOME` |

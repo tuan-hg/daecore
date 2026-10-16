@@ -37,8 +37,7 @@ class _CorrectionToolCase:
         without an admitted operation."""
         self._root = Path.home() / 'correction-tools'
         self._root.mkdir()
-        index = self._root / 'index.db'
-        self.server, _ = configured_server(_BASIC_TOML + f'\n[index]\npath = "{index.as_posix()}"\n')
+        self.server, _ = configured_server(_BASIC_TOML)
         self._stores = []
         try:
             self._fresh_store().list_events()
@@ -56,7 +55,7 @@ class _CorrectionToolCase:
         from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 
         vector = [1.0] + [0.0] * 767
-        path = self._root / 'index.db'
+        path = serving_context().config().index_path
         conn = connections.open_db(path)
         try:
             chunk_projection.init_schema(conn, embed_dim=len(vector))

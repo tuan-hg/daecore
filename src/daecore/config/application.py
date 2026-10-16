@@ -148,12 +148,11 @@ def corpus_revision_is_applied(config) -> bool:
 def hard_refresh_required(config) -> bool:
     """Return whether a served generation predates the requested geometry.
 
-    A missing or unreadable requested index is also a hard boundary. This is
-    what makes an ``[index].path`` relocation observable after the authority
-    stops pointing at the old generation: synchronization must refuse it, and
-    plain ``daecore refresh`` selects the full cold build. An existing
-    generation with no identity is likewise stale; the current schema is a clean break
-    and one cold refresh removes ambiguity rather than carrying a guess.
+    A missing or unreadable requested index is also a hard boundary:
+    synchronization must refuse it, and plain ``daecore refresh`` selects the
+    full cold build. An existing generation with no identity is likewise
+    stale; the current schema is a clean break and one cold refresh removes
+    ambiguity rather than carrying a guess.
     """
     requested = getattr(config, 'authority_geometry_hash', None)
     if not requested:

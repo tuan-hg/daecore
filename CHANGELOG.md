@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: four tuning tables leave the settings file (2026-10-16).**
+  `[index]`, `[live_reindex]`, `[memory]` and `[maintenance]` are no longer
+  settings; a file that still has them keeps working, and `status` and
+  `doctor` list them as ignored. The index always lives in the Daecore home
+  (`DAECORE_HOME` moves it with the rest of the installation), the file
+  watcher's timing and the similar-memory hints use the release's values,
+  and artifact cleanup always runs unless `DAECORE_ARTIFACT_PRUNE_DISABLED`
+  stops it.
+
 - **Changed: settings ignore keys this release does not use and catch
   misspellings (2026-10-16).** A key in `daecore.toml` that this release
   does not read, such as one an older release used, no longer stops

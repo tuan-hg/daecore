@@ -195,7 +195,7 @@ def test_missing_workspace_or_empty_global_registry_never_watches_the_installati
 
 @pytest.mark.usefixtures('generation_publication_authority')
 def test_pending_corpus_revision_stays_unwatched_until_publication_on_a_later_tick(watched_corpus):
-    from daecore.config import authority_config_path
+    from daecore.config import authority_config_path, pin_daemon_config
     from daecore.server.lifecycle import close_serving, get_context
 
     harness = watched_corpus
@@ -203,6 +203,8 @@ def test_pending_corpus_revision_stays_unwatched_until_publication_on_a_later_ti
     path = authority_config_path()
     value = path.read_text(encoding='utf-8').replace('docs/drafts/*', 'docs/private/*')
     path.write_text(value, encoding='utf-8')
+    # A restarted daemon resolves the edited authority afresh.
+    pin_daemon_config(None)
     harness.serving = get_context()
     harness.serving.watchers.start_corpus()
     harness.serving.watchers.reconcile_corpus()

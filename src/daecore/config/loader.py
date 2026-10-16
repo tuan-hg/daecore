@@ -11,15 +11,11 @@ files are leftover configuration and are refused at first workspace
 intake; they are not imported.
 
 Internal normalized source shape (used by frozen build inputs and tests;
-sections are optional unless marked required):
+sections are optional unless marked required). The index always lives at
+``<home>/index.db``, and model identities are release-fixed; neither is a
+configuration input.
 
     schema_version = 1                    # SOURCE_CONFIG_SCHEMA_VERSION
-
-    [index]
-    path = "~/.daecore/index.db"                  # default; override here
-
-    # Model identities are release-fixed and are not configuration inputs.
-
 
     [[sources]]                                 # one or more
     name = "decisions"                          # required ingestion/provenance identifier
@@ -33,7 +29,6 @@ sections are optional unless marked required):
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from daecore.config.schema import (
@@ -44,23 +39,12 @@ from daecore.config.schema import (
     ConfigError,
     DaemonConfig,
     DiscoveryConfig,
-    LiveReindexConfig,
-    MaintenanceConfig,
     McpConfig,
-    MemoryConfig,
     PostureConfig,
     validate_current_config_data,
 )
 from daecore.config.source_parsing import parse_sources
 from daecore.paths import home
-
-
-def _expand(path: str, repo_root: Path) -> Path:
-    """Expand ~ and resolve relative paths against repo_root."""
-    p = Path(os.path.expanduser(path))
-    if not p.is_absolute():
-        p = repo_root / p
-    return p
 
 
 def _parse_posture(d: dict) -> PostureConfig:
@@ -80,48 +64,6 @@ def _parse_posture(d: dict) -> PostureConfig:
     return PostureConfig(trusted_principals=tuple(principals))
 
 
-def _parse_maintenance(d: dict) -> MaintenanceConfig:
-    """Parse `[maintenance]` autonomous daemon maintenance policy.
-
-    Bounded artifact pruning defaults on. A quoted string TOML value coerces
-    truthy under ``bool(...)`` and would silently change policy, so reject any
-    non-boolean rather than guess.
-    """
-    default = MaintenanceConfig()
-    if not d:
-        return default
-    artifact_prune_enabled = d.get(
-        "artifact_prune_enabled",
-        default.artifact_prune_enabled,
-    )
-    if not isinstance(artifact_prune_enabled, bool):
-        raise ConfigError(
-            "maintenance.artifact_prune_enabled must be a boolean "
-            f"(got {artifact_prune_enabled!r})"
-        )
-    return MaintenanceConfig(
-        artifact_prune_enabled=artifact_prune_enabled,
-    )
-
-
-def _parse_memory(d: dict) -> MemoryConfig:
-    """Parse the optional similarity hint and its finite cosine threshold."""
-    default = MemoryConfig()
-    if not d:
-        return default
-    hints = d.get("similar_memory_hints", default.similar_memory_hints)
-    if not isinstance(hints, bool):
-        raise ConfigError(
-            f"memory.similar_memory_hints must be a boolean (got {hints!r})"
-        )
-    threshold = float(d.get("similar_memory_threshold", default.similar_memory_threshold))
-    if not (0.0 <= threshold <= 1.0):
-        raise ConfigError(
-            f"memory.similar_memory_threshold must be in [0,1] (got {threshold})"
-        )
-    return MemoryConfig(similar_memory_hints=hints, similar_memory_threshold=threshold)
-
-
 def _parse_discovery(d: dict) -> DiscoveryConfig:
     """Parse `[discovery]` -- the two-lane hybrid admission kill switch.
 
@@ -131,8 +73,7 @@ def _parse_discovery(d: dict) -> DiscoveryConfig:
     quoted-string TOML value (e.g. ``cascade = "false"``) coerces truthy
     under ``bool(...)`` and would silently leave the cascade running when
     the operator meant to kill it -- reject any non-boolean rather than
-    guess, mirroring the strict ``[maintenance]`` /
-    ``[memory]`` bool handling.
+    guess.
 
     ``cascade_explicit`` records WHETHER the operator made that choice at
     all, independent of what the resolved value is: True only when the raw
@@ -408,21 +349,13 @@ def _build_config(
         # installation-scoped, never repo-scoped.
         repo_root = explicit_root or home()
 
-    index_section = data.get("index") or {}
-    # Precedence: toml > global default. The global default is
-    # ~/.daecore/index.db (one shared index tagged by workspace_id). The
-    # retired env overrides (DAECORE_INDEX / DAECORE_EMBED_MODEL /
-    # DAECORE_RERANKER) no longer participate: geometry lives in the
-    # configuration authority only.
-    index_path_raw = index_section.get("path")
-
     embedder_model = DEFAULT_EMBED_MODEL
     reranker_model = DEFAULT_RERANKER_MODEL
 
-    # Global-only mode: daecore always uses the shared ~/.daecore/index.db tagged
+    # Global-only mode: daecore always uses the shared <home>/index.db tagged
     # by workspace_id. Security is workspace_id tagging in one shared index, not
-    # path separation. An explicit [index].path override is still honored so
-    # operators can relocate the index.
+    # path separation; DAECORE_HOME moves the index with the installation.
+    index_path = home() / 'index.db'
     from daecore.workspace import registry as _registry
     _reg = registry if registry is not None else _registry.load_registry()
     is_global = True
@@ -433,12 +366,6 @@ def _build_config(
         from daecore.config.authority import validate_against_registry
 
         validate_against_registry(authority_doc, _reg)
-    if index_path_raw is None:
-        index_path = home() / 'index.db'
-    else:
-        # Explicit [index].path override -- honored so an operator can
-        # relocate the shared index away from the ~/.daecore/index.db default.
-        index_path = _expand(index_path_raw, repo_root)
     authority_geometry_hash = None
     authority_ignore_patterns: tuple[str, ...] = ()
     if authority_doc is not None:
@@ -471,24 +398,6 @@ def _build_config(
         raw_sources,
         allow_internal_provenance=trusted_source_provenance,
     )
-
-    lr_section = data.get("live_reindex") or {}
-    quiet_window_ms = int(lr_section.get("quiet_window_ms", 10000))
-    max_wait_ms = int(lr_section.get("max_wait_ms", 60000))
-    if quiet_window_ms < 0:
-        raise ConfigError(
-            "live_reindex.quiet_window_ms must be >= 0 "
-            f"(got {quiet_window_ms})"
-        )
-    if max_wait_ms < 0:
-        raise ConfigError(
-            f"live_reindex.max_wait_ms must be >= 0 (got {max_wait_ms})"
-        )
-    live_reindex = LiveReindexConfig(
-        quiet_window_ms=quiet_window_ms,
-        max_wait_ms=max_wait_ms,
-    )
-
 
     # Memory home: generated memory is portable across workspaces, so it
     # lives under the user home. Isolated installations select a different
@@ -535,8 +444,6 @@ def _build_config(
         tool_timeout_sec=tool_timeout_sec,
     )
 
-    memory_cfg = _parse_memory(data.get("memory") or {})
-    maintenance_cfg = _parse_maintenance(data.get("maintenance") or {})
     discovery_cfg = _parse_discovery(data.get("discovery") or {})
     posture_cfg = _parse_posture(data.get("posture") or {})
 
@@ -548,12 +455,9 @@ def _build_config(
         reranker_model=reranker_model,
         sources=sources,
         discovery=discovery_cfg,
-        live_reindex=live_reindex,
         daemon=daemon_cfg,
         posture=posture_cfg,
         mcp=mcp_cfg,
-        memory=memory_cfg,
-        maintenance=maintenance_cfg,
         memory_root=memory_root,
         is_global=is_global,
         registry_signature=signature,

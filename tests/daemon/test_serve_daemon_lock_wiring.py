@@ -8,6 +8,7 @@ contention primitive, not just diagnostic surface.
 from __future__ import annotations
 
 import contextlib
+import json
 import threading
 import types
 from argparse import Namespace
@@ -147,9 +148,12 @@ class CmdServeLockWiringTests:
         write_authority(tmp_path, workspace_ids=('ws-a',))
         assert write_runtime_config_stamp(load_authority_document())
         stamp_path = tmp_path / 'runtime-config-stamp.json'
+        # The daemon last accepted another geometry, as before an update
+        # that changed a model.
+        stamp = json.loads(stamp_path.read_text(encoding='utf-8'))
+        stamp['geometry_hash'] = 'f' * 64
+        stamp_path.write_text(json.dumps(stamp), encoding='utf-8')
         accepted = stamp_path.read_bytes()
-        write_authority(tmp_path, workspace_ids=('ws-a',),
-                        top_level="[index]\npath = 'relocated/index.db'")
         from daecore.security.key_material import MasterKey, ProviderId
 
         monkeypatch.setattr(

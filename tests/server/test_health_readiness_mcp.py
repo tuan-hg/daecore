@@ -13,12 +13,7 @@ import pytest
 def test_health_returns_one_package_with_private_readiness_metadata(tmp_path):
     home = tmp_path / 'schema-home'
     home.mkdir()
-    (home / 'daecore.toml').write_text(
-        'schema_version = 2\n'
-        '[index]\n'
-        f"path = '{str(tmp_path / 'schema-index.db').replace(os.sep, '/')}'\n",
-        encoding='utf-8',
-    )
+    (home / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]

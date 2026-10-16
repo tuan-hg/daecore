@@ -45,13 +45,9 @@ STANZA_ALLOWED_TABLES = frozenset({'sources', 'ignore', 'discovery', 'archive'})
 # real number, but never booleans (Python's ``bool`` is an ``int`` subclass).
 _NUMBER = (int, float)
 _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
-    'index': {'path': str},
-    'live_reindex': {'quiet_window_ms': int, 'max_wait_ms': int},
     'daemon': {'keep_running': bool},
     'posture': {'trusted_principals': list},
     'mcp': {'rate_limit_per_min': int, 'tool_timeout_sec': _NUMBER},
-    'memory': {'similar_memory_hints': bool, 'similar_memory_threshold': _NUMBER},
-    'maintenance': {'artifact_prune_enabled': bool},
     'setup': {
         'daemon': {'port': int},
         'codex': {'approval_mode': str},

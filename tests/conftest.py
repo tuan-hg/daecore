@@ -430,6 +430,9 @@ def _reset_loaded_daemon_process_state():
         maintenance = sys.modules.get('daecore.server.maintenance')
         if maintenance is not None:
             maintenance.set_pidfile_path(None)
+        config = sys.modules.get('daecore.config')
+        if config is not None:
+            config.pin_daemon_config(None)
 
     _reset()
     yield

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -47,6 +48,15 @@ def _stamp_runtime_and_setup():
     )
 
 
+def _boot_under_other_geometry(install_home):
+    """The daemon last booted under another geometry, as before an update
+    that changed a model."""
+    stamp = install_home / 'runtime-config-stamp.json'
+    payload = json.loads(stamp.read_text(encoding='utf-8'))
+    payload['geometry_hash'] = 'f' * 64
+    stamp.write_text(json.dumps(payload), encoding='utf-8')
+
+
 def _serve_generation(monkeypatch, config, config_hash, geometry_hash):
     """Stand in for a served generation stamped with these identities."""
     from daecore.storage.index import connections, metadata
@@ -80,12 +90,8 @@ def test_hard_change_names_refresh_not_sync(monkeypatch, tmp_path):
 def test_missing_requested_index_is_a_manual_refresh_boundary(
     monkeypatch, tmp_path,
 ):
-    """An index-path swap cannot look like an ordinary corpus catch-up."""
-    _install(
-        tmp_path,
-        monkeypatch,
-        top_level="[index]\npath = 'relocated/index.db'",
-    )
+    """A missing index cannot look like an ordinary corpus catch-up."""
+    _install(tmp_path, monkeypatch)
     _stamp_runtime_and_setup()
     config = load_config()
 
@@ -98,20 +104,19 @@ def test_missing_requested_index_is_a_manual_refresh_boundary(
     assert status.actions == ('daecore refresh',)
 
 
-@pytest.mark.parametrize('previous', ['absent', 'same', 'relocated', 'malformed'])
+@pytest.mark.parametrize('previous', ['absent', 'same', 'other-geometry', 'malformed'])
 def test_startup_distinguishes_initial_build_from_unapplied_geometry(monkeypatch, tmp_path, previous):
     install_home = _install(tmp_path, monkeypatch)
     if previous != 'absent':
         _stamp_runtime_and_setup()
-    if previous == 'relocated':
-        write_authority(install_home, workspace_ids=('ws-a',),
-                        top_level="[index]\npath = 'relocated/index.db'")
+    if previous == 'other-geometry':
+        _boot_under_other_geometry(install_home)
     elif previous == 'malformed':
         (install_home / 'runtime-config-stamp.json').write_text('null')
     config = load_config()
     assert not config.index_path.exists()
     assert hard_refresh_required(config)
-    assert startup_refresh_required(config) is (previous in {'relocated', 'malformed'})
+    assert startup_refresh_required(config) is (previous in {'other-geometry', 'malformed'})
 
 
 def test_process_change_requires_restart_only_while_daemon_is_running(
@@ -143,11 +148,7 @@ def test_published_hard_change_still_requires_the_old_daemon_to_restart(
 ):
     install_home = _install(tmp_path, monkeypatch)
     _stamp_runtime_and_setup()
-    write_authority(
-        install_home,
-        workspace_ids=('ws-a',),
-        top_level='[index]\npath = "alternate-index.db"',
-    )
+    _boot_under_other_geometry(install_home)
     current = load_config()
     _serve_generation(
         monkeypatch, current, current.registry_signature, current.authority_geometry_hash,

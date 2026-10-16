@@ -32,13 +32,7 @@ def _prepare_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(home))
     monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'mem'))
-    write_authority(
-        home,
-        top_level=(
-            '[index]\n'
-            f'path = "{(tmp_path / "index.db").as_posix()}"'
-        ),
-    )
+    write_authority(home)
     # These probes exercise real store/index I/O; resolve keys from a fixed
     # test verdict so no real TPM/OS keychain is ever consulted.
     from daecore.security import key_material as keystore
@@ -94,7 +88,7 @@ def test_stored_fingerprints_no_index_yields_none_fingerprints(tmp_path, monkeyp
     fp = rc.stored_fingerprints_for(load_config())
     assert fp == _EMPTY_INDEX_FINGERPRINTS
     assert not (tmp_path / 'mem').exists()
-    assert not (tmp_path / 'index.db').exists()
+    assert not (tmp_path / 'home' / 'index.db').exists()
 
 
 def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(

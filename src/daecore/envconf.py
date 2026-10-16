@@ -204,8 +204,8 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_ARTIFACT_PRUNE_DISABLED': EnvVar(
         'DAECORE_ARTIFACT_PRUNE_DISABLED', bool, False,
-        'Emergency override that disables the daily artifact-hygiene task; '
-        'normal policy is `[maintenance] artifact_prune_enabled`',
+        'Emergency override that disables the daily artifact-hygiene task, '
+        'which otherwise always runs',
         OwnerCategory.DAEMON,
     ),
 

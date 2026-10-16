@@ -38,12 +38,9 @@ def _refuse_pending_profile_transition() -> int | None:
     return exit_codes.FAILED
 
 
-def _artifact_hygiene_enabled(config) -> bool:
-    """Normal authority policy narrowed by the emergency environment stop."""
-    return (
-        config.maintenance.artifact_prune_enabled
-        and not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED')
-    )
+def _artifact_hygiene_enabled() -> bool:
+    """On unless the emergency environment stop is set."""
+    return not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED')
 
 
 def _render_refresh_preflight(
@@ -801,10 +798,10 @@ def _cmd_refresh(
         term.fix_hint('daecore refresh', stream=sys.stderr)
     # Artifact-hygiene sweep: every temp/backup file is reusable or
     # auto-pruned. Best-effort — a sweep failure must never
-    # fail a refresh that already succeeded. The authority setting is normal
-    # policy; DAECORE_ARTIFACT_PRUNE_DISABLED is the wider emergency override.
+    # fail a refresh that already succeeded. DAECORE_ARTIFACT_PRUNE_DISABLED
+    # is the emergency stop.
     try:
-        if _artifact_hygiene_enabled(config):
+        if _artifact_hygiene_enabled():
             from daecore.memory.canonical.access_lock import store_access
             from daecore.paths import home as _home
             from daecore.storage.janitor import execute_prune, plan_prune

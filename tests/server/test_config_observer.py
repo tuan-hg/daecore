@@ -16,8 +16,6 @@ import pytest
 
 from daecore.config import (
     load_authority_document,
-    runtime_config_stamp_payload,
-    write_runtime_config_stamp,
 )
 from daecore.corpus_pause import read_corpus_pause
 from daecore.paths import home
@@ -77,13 +75,14 @@ class _Recorder:
         return True
 
 
-def _observer(recorder: _Recorder) -> ConfigObserver:
+def _observer(recorder: _Recorder, *, hard_refresh_pending: bool = False) -> ConfigObserver:
     return ConfigObserver(
         serving=serving_context(),
         baseline_doc=load_authority_document(),
         rebuild_workspace=recorder.rebuild_workspace,
         rebuild_all=recorder.rebuild_all,
         synchronous=True,
+        hard_refresh_pending=hard_refresh_pending,
     )
 
 
@@ -1034,48 +1033,24 @@ def test_global_corpus_edit_does_not_build_when_every_workspace_is_disabled():
     assert 'config_rebuild_queued' not in _kinds()
 
 
-def test_geometry_change_stages_refresh_without_corpus_work():
+def test_a_corpus_change_waits_while_a_refresh_is_owed():
     _register('ws-a', 'ws-b')
     _authority_bytes()
     recorder = _Recorder()
-    observer = _observer(recorder)
-    assert write_runtime_config_stamp(load_authority_document()) is True
-    boot_stamp = json.loads(
-        (home() / 'runtime-config-stamp.json').read_text(encoding='utf-8')
-    )
-
-    _authority_bytes(top_level='[index]\npath = "other-index.db"')
-    _settle(observer)
-
-    assert recorder.scoped == [] and recorder.global_builds == 0
-    change = [r for r in _receipts() if r['kind'] == 'config_semantic_change']
-    assert len(change) == 1
-    assert change[0]['staged_refresh'] is True
-    assert change[0]['changed_workspaces'] == 0
-    # The staged action is visible as a stamp divergence (sources /
-    # doctor compare exactly these groups).
-    live = runtime_config_stamp_payload(load_authority_document())
-    assert live['geometry_hash'] != boot_stamp['geometry_hash']
-    assert live['process_stable_hash'] == boot_stamp['process_stable_hash']
-
-
-def test_geometry_and_corpus_change_wait_for_one_manual_refresh():
-    _register('ws-a', 'ws-b')
-    _authority_bytes()
-    recorder = _Recorder()
-    observer = _observer(recorder)
+    # The daemon booted with a refresh owed, as after an update that
+    # changed a model.
+    observer = _observer(recorder, hard_refresh_pending=True)
+    observer._hard_refresh_pending_for_document = lambda _doc, _registry: True
 
     _authority_bytes(
         stanza_bodies={
             'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
         },
-        top_level='[index]\npath = "other-index.db"',
     )
     _settle(observer)
 
     assert recorder.scoped == [] and recorder.global_builds == 0
     change = [r for r in _receipts() if r['kind'] == 'config_semantic_change']
-    assert change[-1]['staged_refresh'] is True
     assert change[-1]['changed_workspaces'] == 1
     assert 'config_rebuild_queued' not in _kinds()
 
@@ -1103,13 +1078,14 @@ def test_automatic_build_refuses_new_geometry_until_daemon_restart(
     assert events[-1]['required_action'] == 'daecore restart'
 
 
-def test_reverting_staged_geometry_resumes_the_parked_corpus_scope():
+def test_a_parked_corpus_scope_resumes_once_no_refresh_is_owed():
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
     recorder = _Recorder()
-    observer = _observer(recorder)
+    observer = _observer(recorder, hard_refresh_pending=True)
+    hard = {'pending': True}
     observer._hard_refresh_pending_for_document = (
-        lambda doc, _registry: 'index' in doc.raw
+        lambda _doc, _registry: hard['pending']
     )
 
     _authority_bytes(
@@ -1117,21 +1093,14 @@ def test_reverting_staged_geometry_resumes_the_parked_corpus_scope():
         stanza_bodies={
             'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
         },
-        top_level='[index]\npath = "other-index.db"',
     )
     _settle(observer)
     assert recorder.scoped == []
 
-    # Keep the corpus edit but return geometry to the served value. The
-    # previous implementation compared only against the last save and lost
-    # this still-unapplied corpus revision.
-    _authority_bytes(
-        workspace_ids=('ws-a',),
-        stanza_bodies={
-            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
-        },
-    )
-    _settle(observer)
+    # The owed refresh stops applying while the corpus edit is still
+    # unapplied; the parked revision must not be lost.
+    hard['pending'] = False
+    observer.poll()
 
     assert recorder.scoped == ['ws-a']
 
@@ -1140,7 +1109,7 @@ def test_completed_manual_refresh_clears_parked_scope_without_rebuild(monkeypatc
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
     recorder = _Recorder()
-    observer = _observer(recorder)
+    observer = _observer(recorder, hard_refresh_pending=True)
     hard = {'pending': True}
     observer._hard_refresh_pending_for_document = (
         lambda _doc, _registry: hard['pending']
@@ -1152,7 +1121,6 @@ def test_completed_manual_refresh_clears_parked_scope_without_rebuild(monkeypatc
         stanza_bodies={
             'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
         },
-        top_level='[index]\npath = "other-index.db"',
     )
     _settle(observer)
     assert recorder.scoped == []

@@ -15,9 +15,11 @@ save-response contract:
   rebuild;
 - the global ignore layer or several workspaces → one full
   cache-aware generation build with atomic publication;
-- geometry / process-stable / ``[setup.*]`` keys → staged for the explicit
-  verb that owns them (``refresh`` / restart / ``setup``), surfaced by
-  comparing the live file against the boot ``runtime-config-stamp.json``;
+- process-stable / ``[setup.*]`` keys → staged for the explicit verb that
+  owns them (restart / ``setup``), surfaced by comparing the live file
+  against ``runtime-config-stamp.json`` and ``setup-config-stamp.json``;
+- while the served generation predates the release's geometry, corpus work
+  parks until ``refresh`` builds the current one;
 - invalid file → a wildcard corpus pause that the next valid save clears
   automatically; the file itself is never rewritten;
 - active file stably absent → byte-exact restoration from the validated
