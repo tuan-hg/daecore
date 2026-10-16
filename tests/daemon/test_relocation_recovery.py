@@ -406,6 +406,35 @@ class HomeRelocationRecoveryTests:
         assert (preserved[0] / "relocation.json").read_text(encoding="utf-8") == "{"
         assert (source / "config.toml").is_file()
 
+    @pytest.mark.parametrize("marked", [False, True])
+    def test_recovery_preserves_a_target_with_an_unsealed_receipt(
+        self,
+        relocate_authority: None,
+        interrupted_move,
+        marked: bool,
+    ) -> None:
+        from daecore.daemon.relocation_state import payload_tree_sha256, publish_relocation_marker
+
+        config, source, _backup, target = interrupted_move
+        # The receipt names this exact move and the payload is a subset of the
+        # backup, so only the missing seal decides that the target is kept.
+        receipt = json.dumps({"source": str(source), "target": str(target)})
+        (target / "relocation.json").write_text(receipt, encoding="utf-8")
+        if marked:
+            publish_relocation_marker(
+                target, source=source, target=target, journal_id=_JOURNAL_ID,
+                state="verified", payload_sha256=payload_tree_sha256(target),
+            )
+
+        plan = ADAPTER.inspect(config, _request())
+        ADAPTER.apply(config, plan, operation_context=current_operation_context())
+        ADAPTER.finalize(config, plan, operation_context=current_operation_context())
+
+        preserved = list(target.parent.glob(f".{target.name}.daecore-relocate-preserved-*"))
+        assert len(preserved) == 1
+        assert (preserved[0] / "relocation.json").read_text(encoding="utf-8") == receipt
+        assert (source / "config.toml").read_text(encoding="utf-8") == "schema_version = 1\n"
+
     def test_recovery_removes_empty_markerless_staging_and_restores_source(
         self,
         relocate_authority: None,

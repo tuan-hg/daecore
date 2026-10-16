@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import re
 import stat
 import time
 from contextlib import contextmanager
@@ -25,45 +24,6 @@ from daecore.transfer.request import (
 )
 from daecore.work import WorkArea, WorkResult
 
-_SEND_TEMP = re.compile(r'send-[0-9a-f]{64}-[0-9]+-[0-9a-f]{16}\.enc(?:-wal|-shm)?\Z')
-_TLS_TEMP = re.compile(r'\.request-(?:key|cert)-[0-9a-f]{16}\.pem\Z')
-_CLEANUP_SECONDS = 2.0
-_MAX_CENSUS = 4096
-
-
-def _legacy_files(root: Path, pattern: re.Pattern) -> tuple[WorkResult, ...]:
-    """Exact earlier producer formats, only under that producer's held lock."""
-    results = []
-    deadline = time.monotonic() + _CLEANUP_SECONDS
-    try:
-        info = root.lstat()
-        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
-            raise OSError('transfer directory was linked or replaced')
-        with os.scandir(root) as children:
-            for count, child in enumerate(children):
-                if count >= _MAX_CENSUS or time.monotonic() >= deadline:
-                    results.append(WorkResult(root, 'deferred', 'legacy transfer cleanup budget exhausted'))
-                    break
-                if not pattern.fullmatch(child.name):
-                    continue
-                path = root / child.name
-                try:
-                    info = path.lstat()
-                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                            or getattr(info, 'st_file_attributes', 0) & 0x400):
-                        raise OSError('transfer scratch was linked or replaced')
-                    path.unlink()
-                    results.append(WorkResult(path, 'removed', 'interrupted transfer scratch', info.st_size))
-                except FileNotFoundError:
-                    results.append(WorkResult(path, 'absent', 'scratch was already removed'))
-                except OSError as exc:
-                    results.append(WorkResult(path, 'failed', str(exc)))
-    except FileNotFoundError:
-        pass
-    except OSError as exc:
-        results.append(WorkResult(root, 'failed', str(exc)))
-    return tuple(results)
-
 
 @contextmanager
 def sender_work(home: Path, request_id: str):
@@ -71,9 +31,6 @@ def sender_work(home: Path, request_id: str):
     root = transfer_root(home)
     try:
         with _producer_lock(root / 'source-send.lock'):
-            results = _legacy_files(root, _SEND_TEMP)
-            if any(item.status in {'failed', 'deferred'} for item in results):
-                raise TransferRefusal('source_not_ready', 'earlier transfer scratch cleanup remains pending')
             with WorkArea(home).allocate(
                 'transfer-send', reason='sender snapshot is no longer in use', reference=request_id,
             ) as group:
@@ -87,16 +44,12 @@ def sender_work(home: Path, request_id: str):
 def temporary_tls_files(home: Path, request_id: str, certificate: bytes, private_key: bytes):
     """Own plaintext TLS files only while the receiver loads its certificate.
 
-    The receiver already holds receive.lock. Earlier plaintext uses that same
-    lock; new files have an independent ready lifetime, never the request's
-    longer resumable lifetime. A failed removal refuses listener startup.
+    The receiver already holds receive.lock. The files have an independent
+    ready lifetime, never the request's longer resumable lifetime. A failed
+    removal refuses listener startup.
     """
     if not is_hex64(request_id):
         raise ValueError('transfer request id is invalid')
-    legacy = transfer_root(home) / request_id
-    results = _legacy_files(legacy, _TLS_TEMP)
-    if any(item.status in {'failed', 'deferred'} for item in results):
-        raise TransferRefusal('destination_not_ready', 'earlier temporary TLS material could not be removed')
     group = None
     try:
         with WorkArea(home).allocate(
@@ -143,14 +96,6 @@ def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[Wor
     results: list[WorkResult] = []
     try:
         root = transfer_root(home)
-        if root.exists():
-            try:
-                with _producer_lock(root / 'source-send.lock'):
-                    results.extend(_legacy_files(root, _SEND_TEMP))
-            except _ProducerBusy:
-                results.append(WorkResult(root, 'deferred', 'a sender is active'))
-            except OSError as exc:
-                results.append(WorkResult(root / 'source-send.lock', 'failed', str(exc)))
         requests = find_request_states(home, on_error=lambda path, reason: results.append(
             WorkResult(path, 'failed', f'transfer inventory: {reason}'),
         ))
@@ -194,7 +139,6 @@ def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[Wor
                 directory = root
                 try:
                     directory = request_dir(home, request_id)
-                    results.extend(_legacy_files(root / request_id, _TLS_TEMP))
                     if key is None and key_failure is None:
                         try:
                             key = derive_transfer_key(bytes(resolve_master(home=home).key))

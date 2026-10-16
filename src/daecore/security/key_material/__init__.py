@@ -463,12 +463,7 @@ def _proves_ciphertext(home: Path, candidate: bytes, config=None) -> bool:
         key = _key_for_witness(candidate, domain)
         lease = nullcontext()
         if domain == _TRANSFER_DOMAIN:
-            area = WorkArea(home)
-            lease = (
-                area.read_payload(path.parent.parent)
-                if path.parent.parent.parent == area.root
-                else area.pin('transfer-read', path.parent.name, reason='legacy request key proof finished')
-            )
+            lease = WorkArea(home).read_payload(path.parent.parent)
         proved = False
         try:
             with lease:

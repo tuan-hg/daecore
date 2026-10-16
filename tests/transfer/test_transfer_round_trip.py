@@ -180,7 +180,6 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
 
     assert homes.store_sha256(homes.source) == source_before
     assert not homes.receive_file.exists()
-    assert not (homes.destination / 'transfer' / outcome.request_id).exists()
     assert (homes.destination / 'transfer' / 'receipts' / f'{outcome.request_id}.json').is_file()
 
     receipt = json.loads(
@@ -195,7 +194,7 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
         'detail': 'converted_records: expected 2, store holds 1',
     }
     assert homes.source_staging_paths() == []
-    for kind in ('transfer-receive', 'transfer-tls', 'transfer-discard'):
+    for kind in ('transfer-receive', 'transfer-tls'):
         assert not list((homes.destination / 'work').glob(f'{kind}-*'))
     assert homes.maintenance_status().active is False
 

@@ -1460,9 +1460,7 @@ class TransferHomes:
         return find_request_states(self.destination)
 
     def source_staging_paths(self) -> list[Path]:
-        root = self.source / 'transfer'
-        legacy = [path for path in root.iterdir() if path.name != 'source-send.lock'] if root.exists() else []
-        return sorted([*legacy, *(self.source / 'work').glob('transfer-send-*')])
+        return sorted((self.source / 'work').glob('transfer-send-*'))
 
     @staticmethod
     def store_sha256(home: Path) -> str:

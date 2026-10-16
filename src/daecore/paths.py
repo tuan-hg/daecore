@@ -191,21 +191,14 @@ def _transfer_directory(path: Path) -> bool:
 
 
 def transfer_request_directory(home: Path, request_id: str) -> Path:
-    """Resolve the current request group or its still-supported original path."""
+    """Resolve a receive request's payload inside its work group."""
     if len(request_id) != 64 or any(c not in '0123456789abcdef' for c in request_id):
         raise ValueError('transfer request id is invalid')
-    home = Path(home).resolve()
-    current_root, legacy_root = home / 'work', home / 'transfer'
-    current = current_root / f'{TRANSFER_WORK_KIND}-{request_id}'
-    legacy = legacy_root / request_id
-    has_current = _transfer_directory(current_root) and _transfer_directory(current)
-    if _transfer_directory(legacy_root) and _transfer_directory(legacy):
-        if has_current:
-            raise ValueError('transfer request has two conflicting storage locations')
-        return legacy
-    if has_current:
-        _transfer_directory(current / 'payload')
-    return current / 'payload'
+    root = Path(home).resolve() / 'work'
+    group = root / f'{TRANSFER_WORK_KIND}-{request_id}'
+    if _transfer_directory(root) and _transfer_directory(group):
+        _transfer_directory(group / 'payload')
+    return group / 'payload'
 
 
 def transfer_state_paths(home: Path, *, on_error=None) -> list[Path]:
@@ -215,56 +208,48 @@ def transfer_state_paths(home: Path, *, on_error=None) -> list[Path]:
     Cleanup may collect failures through on_error(path, reason), preserving
     damaged candidates while inspecting independent, valid requests.
     """
-    home = Path(home).resolve()
-    found: dict[str, Path] = {}
-    seen: set[str] = set()
+    root = Path(home).resolve() / 'work'
+    prefix = f'{TRANSFER_WORK_KIND}-'
+    found: list[Path] = []
 
     def failed(path, exc):
         if on_error is None:
             raise exc
         on_error(path, str(exc))
 
-    for root, prefix in ((home / 'transfer', ''), (home / 'work', f'{TRANSFER_WORK_KIND}-')):
-        try:
-            if not _transfer_directory(root):
-                continue
-            with os.scandir(root) as children:
-                count = 0
-                for child in children:
-                    if prefix and not child.name.startswith(prefix):
+    try:
+        if not _transfer_directory(root):
+            return found
+        with os.scandir(root) as children:
+            count = 0
+            for child in children:
+                if not child.name.startswith(prefix):
+                    continue
+                request_id = child.name.removeprefix(prefix)
+                if len(request_id) != 64 or any(c not in '0123456789abcdef' for c in request_id):
+                    continue
+                # Unrelated work and fixed coordination do not use this cap.
+                if count >= 4096:
+                    raise OSError(f'transfer inventory exceeds its bounded census: {root}')
+                count += 1
+                group = root / child.name
+                try:
+                    if not _transfer_directory(group) or not _transfer_directory(group / 'payload'):
                         continue
-                    request_id = child.name.removeprefix(prefix) if prefix else child.name
-                    if len(request_id) != 64 or any(c not in '0123456789abcdef' for c in request_id):
-                        continue
-                    # Unrelated work and fixed coordination do not use this cap.
-                    if count >= 4096:
-                        raise OSError(f'transfer inventory exceeds its bounded census: {root}')
-                    count += 1
-                    group = root / child.name
+                    path = group / 'payload' / 'state.enc'
                     try:
-                        if not _transfer_directory(group):
-                            continue
-                        payload = group / 'payload' if prefix else group
-                        if prefix and not _transfer_directory(payload):
-                            continue
-                        path = payload / 'state.enc'
-                        try:
-                            info = path.lstat()
-                        except FileNotFoundError:
-                            continue
-                        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                                or getattr(info, 'st_file_attributes', 0) & 0x400):
-                            raise OSError(f'transfer ciphertext is linked or replaced: {path}')
-                        if request_id in seen:
-                            found.pop(request_id, None)
-                            raise OSError(f'transfer request has two conflicting storage locations: {request_id}')
-                        seen.add(request_id)
-                        found[request_id] = path
-                    except OSError as exc:
-                        failed(group, exc)
-        except OSError as exc:
-            failed(root, exc)
-    return list(found.values())
+                        info = path.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                            or getattr(info, 'st_file_attributes', 0) & 0x400):
+                        raise OSError(f'transfer ciphertext is linked or replaced: {path}')
+                    found.append(path)
+                except OSError as exc:
+                    failed(group, exc)
+    except OSError as exc:
+        failed(root, exc)
+    return found
 
 
 def retired_plaintext_memory_residues(home: Path) -> list[Path]:

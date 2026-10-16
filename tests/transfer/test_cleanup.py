@@ -48,7 +48,7 @@ def test_only_expired_invitations_are_released(tmp_path, monkeypatch, artifact_p
         assert sum(item.bytes_removed for item in outcomes) >= len(before)
 
 
-def test_missing_key_preserves_request_and_cleans_old_plaintext(tmp_path, monkeypatch, artifact_prune_authority):
+def test_missing_key_preserves_the_request(tmp_path, monkeypatch, artifact_prune_authority):
     from daecore.security import key_material
 
     home = tmp_path / 'home'
@@ -58,16 +58,6 @@ def test_missing_key_preserves_request_and_cleans_old_plaintext(tmp_path, monkey
         receive_file=tmp_path / 'receive.json', receive_file_sha256='a' * 64,
     ) as state:
         path = state.path
-    import os
-
-    legacy = home / 'transfer' / request.request_id
-    legacy.parent.mkdir()
-    with WorkArea(home).open(path.parent.parent) as group:
-        os.replace(group.payload, legacy)
-        group.release()
-    path = legacy / 'state.enc'
-    residue = legacy / ('.request-key-' + 'a' * 16 + '.pem')
-    residue.write_bytes(private_key)
     before = path.read_bytes()
     def missing(**_):
         raise key_material.KeyMaterialUnavailableError('missing')
@@ -76,7 +66,6 @@ def test_missing_key_preserves_request_and_cleans_old_plaintext(tmp_path, monkey
     outcomes = collect_transfer_artifacts(home)
     assert any(result.status == 'retained' and 'key unavailable' in result.reason for result in outcomes)
     assert path.read_bytes() == before
-    assert not residue.exists()
 
 
 def test_tls_key_left_by_hard_exit_is_removed_without_another_receive(tmp_path):
@@ -103,9 +92,7 @@ wire.server_context(certificate_pem(request.certificate_der), key, home=home, re
     assert not list(home.glob('work/transfer-tls-*'))
 
 
-def _saved_request(home, *, expired=False, legacy=False):
-    import os
-
+def _saved_request(home, *, expired=False):
     request, private_key = new_receive_request(
         endpoint=Endpoint('127.0.0.1', 8765),
         now=(datetime.now(UTC) - timedelta(days=2) if expired else datetime.now(UTC)).replace(microsecond=0),
@@ -115,66 +102,19 @@ def _saved_request(home, *, expired=False, legacy=False):
         receive_file=home / 'receive.json', receive_file_sha256='a' * 64,
     ) as state:
         path = state.path
-    if legacy:
-        destination = home / 'transfer' / request.request_id
-        destination.parent.mkdir(exist_ok=True)
-        with WorkArea(home).open(path.parent.parent) as group:
-            os.replace(group.payload, destination)
-            group.release()
-        path = destination / 'state.enc'
     return request, path
 
 
-@pytest.mark.parametrize('legacy', [False, True])
-def test_request_removal_waits_for_the_last_real_reader(tmp_path, legacy):
+def test_request_removal_waits_for_the_last_real_reader(tmp_path):
     from daecore.transfer.request import remove_request_state
 
     home = tmp_path / 'home'
-    request, path = _saved_request(home, legacy=legacy)
+    request, path = _saved_request(home)
     with ReceiveRequestState.open(home, b'k' * 32, request.request_id, read_only=True) as reader:
         with pytest.raises(OSError, match='cleanup'):
             remove_request_state(home, request.request_id)
         assert reader.request() == request
         assert path.exists()
-    if legacy:
-        remove_request_state(home, request.request_id)
-    assert not path.exists()
-
-
-def test_new_legacy_reader_cannot_enter_while_removal_moves_the_request(tmp_path, monkeypatch):
-    import os
-
-    from daecore.transfer.request import remove_request_state
-
-    home = tmp_path / 'home'
-    request, path = _saved_request(home, legacy=True)
-    original = os.replace
-    observed = []
-    code = '''
-import sys
-from pathlib import Path
-from daecore.transfer.request import ReceiveRequestState
-from daecore.transfer.contracts import TransferRefusal
-try:
-    ReceiveRequestState.open(Path(sys.argv[1]), b'k' * 32, sys.argv[2], read_only=True, timeout=0.0)
-except TransferRefusal as exc:
-    assert exc.code == 'destination_busy', exc.code
-    print('reader refused')
-else:
-    raise AssertionError('reader entered during deletion')
-'''
-
-    def replacing(source, destination):
-        if source == path.parent:
-            child = subprocess.run([sys.executable, '-c', code, str(home), request.request_id],
-                                   capture_output=True, text=True, timeout=20)
-            assert child.returncode == 0, child.stdout + child.stderr
-            observed.append(child.stdout.strip())
-        return original(source, destination)
-
-    monkeypatch.setattr(os, 'replace', replacing)
-    remove_request_state(home, request.request_id)
-    assert observed == ['reader refused']
     assert not path.exists()
 
 

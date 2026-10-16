@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import stat
-import tempfile
 from pathlib import Path
 
 
@@ -144,20 +143,7 @@ def collect_publication_work():
     from daecore.work import WorkArea
 
     area = WorkArea(_external_owner())
-    results = [*area.collect(), *area.collect_publications()]
-    # Earlier publishers used OS temp. Drain only a verified existing owner;
-    # never create it or treat a different user's directory as our failure.
-    uid = os.getuid() if hasattr(os, 'getuid') else None
-    legacy = Path(tempfile.gettempdir()) / (f'daecore-atomic-{uid}' if uid is not None else 'daecore-atomic')
-    if legacy != area.home:
-        try:
-            _check_user_directory(legacy, uid, private=True)
-        except OSError:
-            pass
-        else:
-            old = WorkArea(legacy)
-            results.extend((*old.collect(), *old.collect_publications()))
-    return tuple(results)
+    return (*area.collect(), *area.collect_publications())
 
 
 __all__ = ['atomic_copy_file', 'atomic_write_bytes', 'collect_publication_work', 'publication_area', 'publish_bytes']

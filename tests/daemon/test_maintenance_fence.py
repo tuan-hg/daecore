@@ -107,7 +107,7 @@ def serving_daemon(tmp_path, monkeypatch):
     return observed
 
 
-def _completed_restore_with_snapshot(tmp_path, monkeypatch, *, legacy=False):
+def _completed_restore_with_snapshot(tmp_path, monkeypatch):
     """Use the real fence and work protocol with fixed installation proof inputs."""
     from daecore.backup.core import _RESTORE_ROLLBACK_FAMILY
 
@@ -120,28 +120,22 @@ def _completed_restore_with_snapshot(tmp_path, monkeypatch, *, legacy=False):
     monkeypatch.setattr(fence_module, 'capture_installation_identity', lambda _config: _identity())
     monkeypatch.setattr(fence_module, 'verify_reopen_state', lambda *_a, **_k: _verification('a'))
     journal_id = uuid4().hex
-    if legacy:
-        snapshot = home / f'restore-{journal_id}.rollback'
-        snapshot.mkdir(parents=True)
+    with _RESTORE_ROLLBACK_FAMILY.allocate(home, journal_id) as group:
+        snapshot = group.payload
+        snapshot.mkdir()
         (snapshot / 'store.enc').write_bytes(b'recovery bytes')
-    else:
-        with _RESTORE_ROLLBACK_FAMILY.allocate(home, journal_id) as group:
-            snapshot = group.payload
-            snapshot.mkdir()
-            (snapshot / 'store.enc').write_bytes(b'recovery bytes')
-            group.retain('resumable', reason='the restore still owns this snapshot')
+        group.retain('resumable', reason='the restore still owns this snapshot')
     return home, config, journal_id, snapshot
 
 
-@pytest.mark.parametrize('legacy', [False, True])
 def test_completed_restore_reopens_while_its_reader_keeps_the_snapshot(
-    isolated_control, tmp_path, monkeypatch, legacy,
+    isolated_control, tmp_path, monkeypatch,
 ):
     from daecore.backup.core import _RESTORE_ROLLBACK_FAMILY
     from daecore.daemon.recovery import collect_completed_operation_work
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
-    home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch, legacy=legacy)
+    home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
     with _RESTORE_ROLLBACK_FAMILY.read(home, journal_id):
         with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
             with enter_offline_maintenance(config, operation_context=operation,
@@ -205,9 +199,8 @@ def test_verifying_the_current_state_leaves_its_one_capture_to_the_verifier(
     assert captured == []
 
 
-@pytest.mark.parametrize('legacy', [False, True])
 def test_process_death_after_completion_leaves_a_collectable_rollback_copy(
-    isolated_control, tmp_path, monkeypatch, legacy,
+    isolated_control, tmp_path, monkeypatch,
 ):
     import json
     import subprocess
@@ -217,7 +210,7 @@ def test_process_death_after_completion_leaves_a_collectable_rollback_copy(
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
     from daecore.testing.crashpoints import CRASH_EXIT_CODE
 
-    home, _config_value, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch, legacy=legacy)
+    home, _config_value, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
     code = '''
 import contextlib, json, sys
 from pathlib import Path
@@ -257,17 +250,21 @@ with operation_scope('daecore.cli.store.restore', initiator=Initiator.CLI) as op
     assert not list((home / 'work').glob('maintenance-release-*'))
 
 
-def test_changed_completion_proof_cannot_release_a_legacy_snapshot(
+def test_changed_completion_proof_cannot_release_a_retained_snapshot(
     isolated_control, tmp_path, monkeypatch,
 ):
     import json
 
-    from daecore.backup.core import _RESTORE_ROLLBACK_FAMILY
+    from daecore.backup import core
     from daecore.daemon.recovery import collect_completed_operation_work
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
-    home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch, legacy=True)
-    with _RESTORE_ROLLBACK_FAMILY.read(home, journal_id):
+    home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
+    def fail(*_args, **_kwargs):
+        raise PermissionError('a scanner still holds the rollback copy')
+    # The release fails before the copy's retention changes, as a crash in that window would.
+    with monkeypatch.context() as failure:
+        failure.setattr(core.STORE_RESTORE_RECOVERY_ADAPTER, 'release_verified_work', fail)
         with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
             with enter_offline_maintenance(config, operation_context=operation,
                                           operation_journal_kind='store-restore-v1',
@@ -284,13 +281,12 @@ def test_changed_completion_proof_cannot_release_a_legacy_snapshot(
     assert proof.exists()
 
 
-@pytest.mark.parametrize('legacy', [False, True])
 def test_reopen_needs_no_new_work_allocation_after_mutation(
-    isolated_control, tmp_path, monkeypatch, legacy,
+    isolated_control, tmp_path, monkeypatch,
 ):
     from daecore.work import WorkArea, WorkError
 
-    home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch, legacy=legacy)
+    _home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
     def full(*_args, **_kwargs):
         raise WorkError('work capacity was consumed by another operation')
     with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
@@ -303,11 +299,7 @@ def test_reopen_needs_no_new_work_allocation_after_mutation(
                 handle.verify_current_and_reopen(evidence={'outcome': 'restored'})
     assert read_maintenance_manifest() is None and read_maintenance_intent() is None
     assert not read_lifecycle_decision().active
-    if legacy:
-        assert snapshot.exists()
-        assert list((home / 'work').glob('maintenance-release-*/payload'))
-    else:
-        assert not snapshot.exists()
+    assert not snapshot.exists()
 
 
 def test_completion_capacity_refusal_happens_before_mutation_and_clears_entry(

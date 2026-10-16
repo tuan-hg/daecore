@@ -15,15 +15,11 @@ from daecore.security import key_material as km
 pytestmark = pytest.mark.usefixtures('key_material_provision_authority')
 
 
-@pytest.mark.parametrize('legacy', [False, True])
 def test_transfer_ciphertext_is_a_key_witness_and_blocks_reprovisioning(
-    isolated_home, keychain_only, legacy,
+    isolated_home, keychain_only,
 ):
-    import os
-
     from daecore.transfer.contracts import Endpoint
     from daecore.transfer.request import ReceiveRequestState, new_receive_request
-    from daecore.work import WorkArea
 
     master = km.bootstrap_master()
     request, private_key = new_receive_request(endpoint=Endpoint('127.0.0.1', 8765))
@@ -38,14 +34,6 @@ def test_transfer_ciphertext_is_a_key_witness_and_blocks_reprovisioning(
         assert km.resolve_master().key == master.key
     finally:
         state.close()
-    if legacy:
-        current_group = state.path.parent.parent
-        old_path = isolated_home / 'transfer' / request.request_id
-        old_path.parent.mkdir()
-        assert old_path.is_relative_to(isolated_home)
-        with WorkArea(isolated_home).open(current_group) as group:
-            os.replace(group.payload, old_path)
-            group.release()
     before = len(keychain_only.writes)
     km.provider_record_path().unlink()
     keychain_only.entries.clear()  # The record and its durable key were both lost.

@@ -391,9 +391,8 @@ class ReceiveRequestState:
         receive_file_sha256: str,
     ) -> ReceiveRequestState:
         area = WorkArea(home)
-        legacy = transfer_root(home) / request.request_id
-        request_dir(home, request.request_id)  # Refuse linked or conflicting locations.
-        if legacy.exists() or (area.root / f'{TRANSFER_WORK_KIND}-{request.request_id}').exists():
+        request_dir(home, request.request_id)  # Refuse a linked or replaced location.
+        if (area.root / f'{TRANSFER_WORK_KIND}-{request.request_id}').exists():
             raise TransferError('transfer request state already exists')
         context = area.allocate(
             TRANSFER_WORK_KIND, work_id=request.request_id,
@@ -443,10 +442,13 @@ class ReceiveRequestState:
         area = WorkArea(home)
         target = state_path(area.home, request_id)
         group_path = area.root / f'{TRANSFER_WORK_KIND}-{request_id}'
-        context = area.pin('transfer-read', request_id, reason='legacy request reader finished', timeout=timeout)
-        if group_path.exists():
-            context = (area.read_payload(group_path, timeout=timeout) if read_only
-                       else area.open(group_path, timeout=timeout))
+        if not group_path.exists():
+            raise TransferRefusal(
+                'request_unknown',
+                'this installation holds no private state for that receive request',
+            )
+        context = (area.read_payload(group_path, timeout=timeout) if read_only
+                   else area.open(group_path, timeout=timeout))
         try:
             context.__enter__()
         except LockHeldError as exc:
@@ -690,29 +692,7 @@ def remove_request_state(home: Path, request_id: str, *, timeout: float = 10.0) 
         except WorkError as exc:
             raise OSError(f'receive cleanup ownership could not be verified: {exc}') from exc
         return WorkResult(directory, outcome.status, outcome.reason, outcome.bytes_removed)
-    # Existing request directories remain at their journal-bound paths until
-    # consumed. Their receive-lock owner authorizes this one final move.
-    legacy = transfer_root(area.home) / request_id
-    if not legacy.exists():
-        raise FileNotFoundError(legacy)
-    if legacy.is_symlink() or getattr(legacy.lstat(), 'st_file_attributes', 0) & 0x400:
-        raise OSError('legacy receive directory was replaced or linked')
-    # Do not borrow a reader pin here: removing needs a fresh exclusive lease.
-    try:
-        with area.pin('transfer-read', request_id, exclusive=True, reason='legacy request removal finished', timeout=timeout):
-            if request_dir(area.home, request_id) != directory:
-                raise OSError('legacy receive location changed during cleanup')
-            with area.allocate('transfer-discard', reason='legacy receive request released', reference=request_id, timeout=timeout) as group:
-                os.replace(legacy, group.payload)
-    except LockHeldError as exc:
-        raise RequestCleanupPending(WorkResult(directory, 'deferred', 'a request reader is active')) from exc
-    except (WorkError, TransferRefusal) as exc:
-        raise OSError(f'receive cleanup ownership could not be verified: {exc}') from exc
-    if group.cleanup is None:
-        raise OSError('receive cleanup produced no removal result')
-    if group.cleanup.status not in {'removed', 'absent'}:
-        raise RequestCleanupPending(WorkResult(directory, group.cleanup.status, group.cleanup.reason, group.cleanup.bytes_removed))
-    return WorkResult(directory, group.cleanup.status, group.cleanup.reason, group.cleanup.bytes_removed)
+    raise FileNotFoundError(group_path)
 
 
 def find_request_states(home: Path, *, on_error=None) -> list[str]:
@@ -720,14 +700,10 @@ def find_request_states(home: Path, *, on_error=None) -> list[str]:
     area = WorkArea(home)
     for state in transfer_state_paths(area.home, on_error=on_error):
         try:
-            if state.parent.parent.parent == area.root:
-                group = state.parent.parent
-                if area.retention(group) == 'ready':
-                    continue
-                request_id = group.name.removeprefix(f'{TRANSFER_WORK_KIND}-')
-            else:
-                request_id = state.parent.name
-            # Resolve duplicates explicitly rather than picking one copy's phase.
+            group = state.parent.parent
+            if area.retention(group) == 'ready':
+                continue
+            request_id = group.name.removeprefix(f'{TRANSFER_WORK_KIND}-')
             if request_dir(area.home, request_id) / STATE_FILENAME != state:
                 raise TransferError('transfer request location changed during inspection')
             requests.add(request_id)

@@ -97,29 +97,6 @@ def _backup_relocation_target(
     return normalize_relocation_path(Path(target))
 
 
-def _legacy_receipt_matches(target: Path, source: Path) -> bool:
-    """Validate an older unsealed relocation receipt when one is present."""
-    from daecore.operations.recovery_contracts import OperationRecoveryError
-
-    path = target / "relocation.json"
-    try:
-        value = read_relocation_metadata(path, label='relocation target receipt')
-    except RelocationStateError as exc:
-        raise OperationRecoveryError("relocation target receipt is corrupt") from exc
-    if value is None:
-        return False
-    if value.get("schema_version") == 1:
-        return False
-    if (
-        not isinstance(value.get("source"), str)
-        or not isinstance(value.get("target"), str)
-        or not relocation_paths_equal(value["source"], source)
-        or not relocation_paths_equal(value["target"], target)
-    ):
-        raise OperationRecoveryError("legacy relocation target receipt belongs to another move")
-    return True
-
-
 def _target_payload_is_subset_of_backup(
     backup: Path,
     target_path: Path,
@@ -267,17 +244,15 @@ def _recovery_target_state(
                         False,
                         preserve=True,
                     )
-            else:
-                try:
-                    _legacy_receipt_matches(path, source)
-                except OperationRecoveryError:
-                    return _RelocationRecoveryTarget(
-                        location,
-                        path,
-                        None,
-                        False,
-                        preserve=True,
-                    )
+            elif value is not None:
+                # Only a sealed receipt binds a target to this move.
+                return _RelocationRecoveryTarget(
+                    location,
+                    path,
+                    None,
+                    False,
+                    preserve=True,
+                )
         return _RelocationRecoveryTarget(
             location,
             path,
@@ -310,17 +285,15 @@ def _recovery_target_state(
                     False,
                     preserve=True,
                 )
-        else:
-            try:
-                _legacy_receipt_matches(path, source)
-            except OperationRecoveryError:
-                return _RelocationRecoveryTarget(
-                    location,
-                    path,
-                    None,
-                    False,
-                    preserve=True,
-                )
+        elif value is not None:
+            # Only a sealed receipt binds a target to this move.
+            return _RelocationRecoveryTarget(
+                location,
+                path,
+                None,
+                False,
+                preserve=True,
+            )
 
     if receipt is not None:
         if (

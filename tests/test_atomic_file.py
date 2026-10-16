@@ -199,23 +199,6 @@ def test_shared_temp_squatting_cannot_refuse_external_publication(tmp_path, monk
     assert marker.read_bytes() == b'belongs to another user'
 
 
-def test_old_private_temp_work_is_drained_without_creating_more_there(tmp_path, monkeypatch):
-    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
-    uid = os.getuid() if hasattr(os, 'getuid') else None
-    legacy = tmp_path / (f'daecore-atomic-{uid}' if uid is not None else 'daecore-atomic')
-    legacy.mkdir(mode=0o700)
-    old = work.WorkArea(legacy)
-    with old.allocate('snapshot', reason='earlier unpublished bytes', cleanup_on_exit=False) as group:
-        group.payload.write_bytes(b'old')
-    destination = tmp_path / 'host.json'
-    assert _atomic_file.atomic_write_bytes(destination, b'current')
-    assert _atomic_file.publication_area(destination).home != legacy
-    results = _atomic_file.collect_publication_work()
-    assert any(item.path == group.path and item.status == 'removed' for item in results)
-    assert not group.path.exists()
-    assert _atomic_file.collect_publication_work() == ()
-
-
 @pytest.mark.skipif(os.name == 'nt', reason='native POSIX directory ownership and link publication')
 def test_posix_publication_state_is_private_and_survives_runtime_directory_changes(tmp_path, monkeypatch):
     state = tmp_path / 'state'

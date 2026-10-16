@@ -179,14 +179,7 @@ class RollbackSnapshotFamily:
         normalized = str(journal_id).strip()
         if not normalized or any(ch not in "0123456789abcdef" for ch in normalized):
             raise self.error(f"{self.label} journal id is invalid")
-        root = Path(root).resolve()
-        legacy = root / f'{self.label}-{normalized}.rollback'
-        current = root / 'work' / f'{self.label}-rollback-{normalized}' / 'payload'
-        if os.path.lexists(legacy):
-            if os.path.lexists(current.parent):
-                raise self.error(f'{self.label} recovery has two competing locations')
-            return legacy
-        return current
+        return Path(root).resolve() / 'work' / f'{self.label}-rollback-{normalized}' / 'payload'
 
     def allocate(self, root: Path, journal_id: str):
         """Create work before snapshot bytes; retain before the first mutation."""
@@ -207,9 +200,7 @@ class RollbackSnapshotFamily:
         from daecore.work import WorkArea, WorkError
 
         path = self.rollback_dir_path(root, journal_id)
-        area = WorkArea(root)
-        context = (area.read_payload(path.parent) if path.parent.parent == area.root else
-                   area.pin(f'{self.label}-read', journal_id, reason='legacy rollback reader finished'))
+        context = WorkArea(root).read_payload(path.parent)
         with contextlib.ExitStack() as stack:
             try:
                 stack.enter_context(context)
@@ -225,28 +216,13 @@ class RollbackSnapshotFamily:
         area = WorkArea(root)
         path = self.rollback_dir_path(root, journal_id)
         try:
-            if path.parent.parent == area.root:
-                group_path = path.parent
-                if not group_path.exists():
-                    return WorkResult(group_path, 'absent', 'rollback copy is already removed')
-                if area.retention(group_path) == 'ready':
-                    return area.collect_released(group_path)
-                with area.open(group_path, timeout=0) as group:
-                    group.release(reason='verified maintenance released its rollback dependency')
-            else:
-                if not os.path.lexists(path):
-                    return WorkResult(path, 'absent', 'rollback copy is already removed')
-                with area.pin(f'{self.label}-read', journal_id,
-                              reason='legacy rollback release finished', exclusive=True):
-                    info = path.lstat()
-                    if path.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400 or not path.is_dir():
-                        raise self.error('legacy rollback snapshot was replaced or linked')
-                    with area.allocate(f'{self.label}-discard', reason='verified legacy rollback released',
-                                       reference=journal_id) as group:
-                        current = path.lstat()
-                        if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
-                            raise self.error('legacy rollback snapshot changed before release')
-                        os.replace(path, group.payload)
+            group_path = path.parent
+            if not group_path.exists():
+                return WorkResult(group_path, 'absent', 'rollback copy is already removed')
+            if area.retention(group_path) == 'ready':
+                return area.collect_released(group_path)
+            with area.open(group_path, timeout=0) as group:
+                group.release(reason='verified maintenance released its rollback dependency')
             if group.cleanup is None:
                 raise WorkError('rollback cleanup returned no result')
             return group.cleanup

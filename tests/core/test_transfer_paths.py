@@ -29,19 +29,7 @@ def test_relative_home_uses_the_same_request_location(tmp_path, monkeypatch):
     assert transfer_request_directory(Path('home'), request_id) == transfer_request_directory(home, request_id)
 
 
-def test_duplicate_locations_are_not_silently_selected(tmp_path):
-    request_id = 'a' * 64
-    for directory in (tmp_path / 'transfer' / request_id,
-                      tmp_path / 'work' / f'transfer-receive-{request_id}' / 'payload'):
-        directory.mkdir(parents=True)
-        (directory / 'state.enc').write_bytes(b'private state')
-    with pytest.raises(ValueError, match='conflicting'):
-        transfer_request_directory(tmp_path, request_id)
-    with pytest.raises(OSError, match='conflicting'):
-        transfer_state_paths(tmp_path)
-
-
-@pytest.mark.parametrize('location', ['transfer', 'work', 'transfer/' + 'a' * 64,
+@pytest.mark.parametrize('location', ['work', 'work/transfer-receive-' + 'a' * 64,
                                       'work/transfer-receive-' + 'a' * 64 + '/payload'])
 def test_linked_transfer_boundaries_are_never_traversed(tmp_path, location):
     home = tmp_path / 'home'
