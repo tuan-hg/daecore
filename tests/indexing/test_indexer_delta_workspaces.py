@@ -123,6 +123,22 @@ class WorkspaceAwareDeltaTests:
             return [(row['id'], row['content']) for row in rows]
         finally:
             conn.close()
+    def test_a_deletion_without_a_workspace_refuses_and_keeps_every_row(self, monkeypatch) -> None:
+        # Unscoped, the path lookup would match both workspaces' rows, so the
+        # update refuses before reading any of them.
+        before = {ws: self._ws_rows(ws) for ws in (self._WS_A, self._WS_B)}
+        self.file_a.unlink()
+        unscoped = replace(self._cfg_for(self.repo_a, self._WS_A), workspace_id=None)
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                connections, "open_db",
+                lambda *_args, **_kwargs: pytest.fail("the refusal must precede any index read"),
+            )
+            with _stub_embedder(), pytest.raises(ValueError, match="require a workspace id"):
+                delta.delta_update_for_file(unscoped, self.file_a)
+
+        assert {ws: self._ws_rows(ws) for ws in (self._WS_A, self._WS_B)} == before
+
     def test_modify_in_workspace_a_leaves_workspace_b_untouched(self) -> None:
         b_before = self._ws_rows(self._WS_B)
         assert len(b_before) == 1

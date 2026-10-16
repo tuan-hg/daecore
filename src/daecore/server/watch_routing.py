@@ -319,19 +319,14 @@ def _workspace_inventory_paths(config: Config) -> list[Path]:
     conn = connections.open_db_readonly(config.index_path, allow_wal=True)
     try:
         workspace_id = str(config.workspace_id or '')
-        if workspace_id:
-            rows = conn.execute(
-                'SELECT DISTINCT source_path FROM chunks '
-                'WHERE memory_id IS NULL AND workspace_id = ? '
-                "AND source_path IS NOT NULL AND source_path <> ''",
-                (workspace_id,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                'SELECT DISTINCT source_path FROM chunks '
-                'WHERE memory_id IS NULL AND workspace_id IS NULL '
-                "AND source_path IS NOT NULL AND source_path <> ''"
-            ).fetchall()
+        if not workspace_id:
+            raise ValueError("corpus inventory requires a workspace id")
+        rows = conn.execute(
+            'SELECT DISTINCT source_path FROM chunks '
+            'WHERE memory_id IS NULL AND workspace_id = ? '
+            "AND source_path IS NOT NULL AND source_path <> ''",
+            (workspace_id,),
+        ).fetchall()
         indexed = {str(row['source_path']) for row in rows}
     finally:
         conn.close()

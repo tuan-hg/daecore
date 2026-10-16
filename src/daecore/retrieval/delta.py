@@ -158,17 +158,18 @@ def delta_update_for_file(
       - Result-cache invalidation is the caller's concern (see
         ``server.corpus_mutation.CorpusMutation.apply_delta_event``).
     """
-    abs_path = Path(abs_path)
-    repo_root = Path(config.repo_root)
-    file_exists = abs_path.exists() and abs_path.is_file()
-
     # Workspace scoping (global multi-workspace index). `config.workspace_id` is
     # set by `resolve_workspace_config` for the workspace this file belongs to;
     # it namespaces every `chunk_projection.chunk_id` and tags inserted chunks so two
     # absorbed repos with an identical file at the same relative path keep
-    # distinct rows in the shared index. None (single-repo) reproduces the
-    # original 3-arg id + an unscoped SELECT/DELETE byte-for-byte.
+    # distinct rows in the shared index. Without it a lookup by path would
+    # reach every workspace's rows, so the update refuses first.
     workspace_id = getattr(config, 'workspace_id', None)
+    if not workspace_id:
+        raise ValueError("incremental corpus updates require a workspace id")
+    abs_path = Path(abs_path)
+    repo_root = Path(config.repo_root)
+    file_exists = abs_path.exists() and abs_path.is_file()
 
     # Normalize path even when the file is gone — the DELETE path
     # still needs to know what `source_path` to target.
@@ -479,37 +480,21 @@ def _check_index_contracts(conn, geometry) -> None:
 
 
 def _existing_rows(conn, source_path_str: str, workspace_id):
-    """The file's corpus rows and overflow parents in the index.
+    """The file's corpus rows and overflow parents in this workspace.
 
-    Scope the existing-row lookup by workspace when this is a global-index
-    delta. A bare `WHERE source_path = ?` would match a SIBLING workspace's
-    same-relative-path rows. The `AND workspace_id = ?` clause is added ONLY
-    when workspace_id is set — for single-repo (None) the legacy rows carry
-    `workspace_id IS NULL`, and `= NULL` matches nothing, so the unscoped
-    form is kept byte-identical (avoids the NULL-comparison trap).
+    A bare `WHERE source_path = ?` would match a sibling workspace's
+    same-relative-path rows.
     """
-    if workspace_id:
-        rows = conn.execute(
-            "SELECT id, rowid, content_type, origin, origin_subtype, "
-            "corpus_state FROM chunks WHERE memory_id IS NULL "
-            "AND source_path = ? AND workspace_id = ?",
-            (source_path_str, workspace_id),
-        ).fetchall()
-        parent_rows = conn.execute(
-            "SELECT id FROM chunk_parents WHERE source_path = ? AND workspace_id = ?",
-            (source_path_str, workspace_id),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT id, rowid, content_type, origin, origin_subtype, "
-            "corpus_state FROM chunks WHERE memory_id IS NULL "
-            "AND source_path = ?",
-            (source_path_str,),
-        ).fetchall()
-        parent_rows = conn.execute(
-            "SELECT id FROM chunk_parents WHERE source_path = ?",
-            (source_path_str,),
-        ).fetchall()
+    rows = conn.execute(
+        "SELECT id, rowid, content_type, origin, origin_subtype, "
+        "corpus_state FROM chunks WHERE memory_id IS NULL "
+        "AND source_path = ? AND workspace_id = ?",
+        (source_path_str, workspace_id),
+    ).fetchall()
+    parent_rows = conn.execute(
+        "SELECT id FROM chunk_parents WHERE source_path = ? AND workspace_id = ?",
+        (source_path_str, workspace_id),
+    ).fetchall()
     return rows, parent_rows
 
 
@@ -583,9 +568,7 @@ def _project_file(
         ),
         workspace_id=workspace_id,
     )
-    resolved_workspace_id = str(workspace_id or "")
-    if not resolved_workspace_id:
-        raise ValueError("incremental corpus projection requires a workspace id")
+    resolved_workspace_id = str(workspace_id)
     for chunk in canonical_chunks:
         chunk["workspace_id"] = resolved_workspace_id
     from datetime import UTC, datetime

@@ -437,15 +437,14 @@ def _group_row_ids(plan: dict, indices) -> set[int]:
 def _config_for(workspaces, workspace_id, root_config):
     """Resolve the ingest-time config owning a batch's workspace rows.
 
-    `workspace_id` None is the single-core/legacy lane and correctly uses the
-    root config. A NON-None id that matches no prepared workspace would
-    silently classify under the wrong sources and repo root (wrong
-    eligibility, wrong frontmatter resolution) — in a candidate build every
-    attributed row comes from a prepared workspace, so that state is
-    corruption and must refuse.
+    Every corpus row belongs to a workspace. A row naming none, or an id that
+    matches no prepared workspace, would classify under the wrong sources and
+    repo root (wrong eligibility, wrong frontmatter resolution); in a
+    candidate build every attributed row comes from a prepared workspace, so
+    either state is corruption and must refuse.
     """
     if workspace_id is None:
-        return root_config
+        raise BuildStateIntegrityError("corpus rows carry no workspace")
     for prepared in workspaces:
         if str(prepared.entry.workspace_id) == str(workspace_id):
             return prepared.config
