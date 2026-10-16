@@ -593,8 +593,7 @@ def _daecore_store_present(target: Path) -> bool:
     """True when ``target`` holds a Daecore-authored memory store.
 
     Authorising the destructive sweep requires Daecore-specific evidence:
-    an encrypted ``store.enc`` below ``projects/``. Retired plaintext files
-    never count as ownership proof.
+    an encrypted ``store.enc`` below ``projects/``.
     """
     try:
         projects_root = target / 'projects'

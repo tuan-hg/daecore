@@ -340,9 +340,9 @@ derivation from the same operator master key. `remember` commits the canonical
 record and a payload-free projection outbox entry atomically, so no plaintext
 application write queue is required. A missing or wrong key starts a locked
 diagnostic/control plane and refuses content-bearing tools and resources.
-Retired plaintext-store artifacts are reported and refused, never opened as a
-second backend. Daemon control state and local query/event logs remain
-plaintext and are not part of the memory/index encryption claim. Operators
+Daemon control state and content-free operational logs remain plaintext and
+are not part of the memory/index encryption claim; query telemetry is sealed
+under the installation telemetry key. Operators
 retain control via `daecore memory backup` (a same-host encrypted backup),
 `daecore memory receive` / `memory send` (a direct, fingerprint-confirmed
 transfer to another installation that never writes a decrypted file), and

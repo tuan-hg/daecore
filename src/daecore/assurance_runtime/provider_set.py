@@ -101,13 +101,13 @@ def _storage_paths(home: Path) -> tuple[Path, ...]:
 
 
 def _storage_assurance_paths(home: Path, config: Any) -> tuple[Path, ...]:
-    from daecore.storage.integrity import plaintext_residue_paths
+    from daecore.storage.integrity import plaintext_index_residue_paths
 
     return tuple(
         dict.fromkeys(
             (
                 *_storage_paths(home),
-                *plaintext_residue_paths(home, config),
+                *plaintext_index_residue_paths(config),
             )
         )
     )
@@ -209,7 +209,7 @@ def build_assurance_provider_set(
         action="Checking encryption authority . . .")
     storage = StorageIntegrityProvider(resolved_home, config=config)
     add(storage, estimate=lambda _health: _path_estimate(
-            "daecore.storage-assurance-subject.v2",
+            "daecore.storage-assurance-subject.v3",
             _storage_assurance_paths(resolved_home, config), normalize_empty_sqlite_wals=True),
         action="Checking encrypted stores . . .", observe=storage.observe_campaign)
     if master_key is not None:

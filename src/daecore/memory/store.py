@@ -123,15 +123,6 @@ def _resolve_memory_store_key(
     """
     location = resolve_memory_store_location(config_or_root)
     home = location.home
-    from daecore.paths import retired_plaintext_memory_residues
-
-    plaintext_residues = retired_plaintext_memory_residues(home)
-    if plaintext_residues:
-        raise EcsRequiredButUnavailableError(
-            "retired plaintext memory artifacts exist: "
-            + ", ".join(str(path) for path in plaintext_residues)
-            + "; the current runtime opens only the encrypted canonical store"
-        )
 
     memory_store_dir = location.store_dir
     store_exists = (memory_store_dir / 'store.enc').exists()

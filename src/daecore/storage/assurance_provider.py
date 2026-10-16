@@ -136,7 +136,7 @@ class StorageIntegrityProvider:
             from daecore.storage.integrity import inspect_plaintext_residue
 
             def default_plaintext_inspector():
-                return inspect_plaintext_residue(self._home, self._config)
+                return inspect_plaintext_residue(self._config)
 
             plaintext_inspector = default_plaintext_inspector
         self._plaintext_inspector = plaintext_inspector

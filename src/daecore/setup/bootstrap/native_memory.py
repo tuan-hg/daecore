@@ -20,22 +20,12 @@ from daecore.setup.bootstrap.types import (
 def _detect_and_report_memory_store(*, quiet: bool = False) -> str:
     """Probe the canonical encrypted store and print the install banner.
 
-    Retired plaintext backend artifacts are a refusal, never a second readable
-    layout. Probe failures propagate to the bootstrap safety gate and refuse
+    Probe failures propagate to the bootstrap safety gate and refuse
     before mutation. ``quiet`` suppresses the banner after an encrypted-bundle
     adoption has already announced the restore.
     """
-    from daecore.paths import (
-        home,
-        retired_plaintext_memory_residues,
-        store_presence,
-    )
-    residues = retired_plaintext_memory_residues(home())
-    if residues:
-        raise RuntimeError(
-            'retired plaintext memory artifacts require manual disposition: '
-            + ', '.join(str(path) for path in residues)
-        )
+    from daecore.paths import store_presence
+
     presence, detail = store_presence()
     if presence == 'error':
         raise OSError(

@@ -167,35 +167,6 @@ def serving_index_encryption_probe(config: Any) -> tuple[str, str | None]:
     return "clean", None
 
 
-def plaintext_wal_residue_paths(home: Path | str) -> tuple[Path, ...]:
-    root = Path(home)
-    return tuple(
-        path
-        for queue_root in (root, root / "projects")
-        for path in (
-            queue_root / "write_queue.wal.jsonl",
-            queue_root / "write_queue.wal.wal.deadletter",
-        )
-    )
-
-
-def plaintext_auxiliary_residue_paths(home: Path | str) -> tuple[Path, ...]:
-    from daecore.paths import retired_plaintext_memory_residues
-
-    root = Path(home)
-    historical_forget_files = tuple(
-        path
-        for snapshot in (root / 'quarantine').glob('pre-forget-*')
-        if snapshot.is_dir()
-        for path in snapshot.rglob('*')
-        if path.is_file()
-    )
-    return tuple((
-        *retired_plaintext_memory_residues(root),
-        *historical_forget_files,
-    ))
-
-
 def plaintext_index_residue_paths(config: Any) -> tuple[Path, ...]:
     from daecore.storage.index.key import (
         orphaned_plaintext_index_sidecars,
@@ -217,21 +188,7 @@ def plaintext_index_residue_paths(config: Any) -> tuple[Path, ...]:
     )
 
 
-def plaintext_residue_paths(home: Path | str, config: Any) -> tuple[Path, ...]:
-    """Enumerate the one authoritative set of retired plaintext artifacts."""
-    return tuple(
-        dict.fromkeys(
-            (
-                *plaintext_wal_residue_paths(home),
-                *plaintext_auxiliary_residue_paths(home),
-                *plaintext_index_residue_paths(config),
-            )
-        )
-    )
-
-
 def inspect_plaintext_residue(
-    home: Path | str,
     config: Any,
     *,
     serving_probe: Callable[[Any], tuple[str, str | None]] = (
@@ -255,7 +212,7 @@ def inspect_plaintext_residue(
         candidates = tuple(
             candidates_supplier(config)
             if candidates_supplier is not None
-            else plaintext_residue_paths(home, config)
+            else plaintext_index_residue_paths(config)
         )
     except Exception as exc:  # noqa: BLE001 - unresolved paths are reported as unverified
         candidates = ()
@@ -280,9 +237,6 @@ __all__ = [
     "content_bearing_state",
     "inspect_page_integrity",
     "inspect_plaintext_residue",
-    "plaintext_auxiliary_residue_paths",
     "plaintext_index_residue_paths",
-    "plaintext_residue_paths",
-    "plaintext_wal_residue_paths",
     "serving_index_encryption_probe",
 ]

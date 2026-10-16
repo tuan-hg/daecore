@@ -130,17 +130,6 @@ def paths_equal(a: Path, b: Path, *, strict: bool = False) -> bool:
         return False if strict else a == b
 
 
-_RETIRED_PLAINTEXT_MEMORY_FILENAMES = (
-    "records.jsonl",
-    "events.jsonl",
-    "edges.jsonl",
-    "bindings.jsonl",
-    "conversations.jsonl",
-    "stamp_ledger.jsonl",
-    "meta.json",
-)
-
-
 def memory_store_dirs(home: Path) -> list[Path]:
     """Conservatively enumerate encrypted store directories.
 
@@ -252,28 +241,6 @@ def transfer_state_paths(home: Path, *, on_error=None) -> list[Path]:
     return found
 
 
-def retired_plaintext_memory_residues(home: Path) -> list[Path]:
-    """Return active-store paths left by the retired plaintext backend.
-
-    This is a negative security inventory, not a compatibility reader. The
-    current runtime never opens these files. Callers use one shared exact-name
-    set to refuse active use/install and to report residue without rendering
-    record content.
-    """
-    roots: list[Path] = [home / "memory"]
-    projects_root = home / "projects"
-    if projects_root.is_dir():
-        roots.extend(
-            child for child in projects_root.iterdir() if child.is_dir()
-        )
-    return [
-        root / filename
-        for root in roots
-        for filename in _RETIRED_PLAINTEXT_MEMORY_FILENAMES
-        if (root / filename).exists()
-    ]
-
-
 def store_presence(config=None) -> tuple[str, str | None]:
     """``('present' | 'absent' | 'error', detail)`` for the generated-memory
     store of ``config`` — a loaded Config object, a project-root str/Path,
@@ -291,10 +258,7 @@ def store_presence(config=None) -> tuple[str, str | None]:
     every store-gated doctor check skip precisely when it is needed.
     ``detail`` carries the failure for that surface.
 
-    Only the canonical encrypted authority counts as present. Retired
-    plaintext paths are reported separately by
-    :func:`retired_plaintext_memory_residues`; treating them as a usable store
-    would reintroduce a second storage truth.
+    Only the canonical encrypted authority counts as present.
 
     ``config`` is duck-typed (``memory_root`` attribute) so this leaf
     module never imports the config package.
@@ -331,7 +295,6 @@ __all__ = [
     "TRANSFER_WORK_KIND",
     "transfer_request_directory",
     "transfer_state_paths",
-    "retired_plaintext_memory_residues",
     "store_on_disk",
     "store_presence",
 ]

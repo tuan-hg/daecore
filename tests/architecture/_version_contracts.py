@@ -658,7 +658,7 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'daecore.retrieval-assurance-subject.v2': 'assurance-maintenance',
     'daecore.runtime-assurance-subject.v1': 'assurance-maintenance',
     'daecore.service-assurance-subject.v1': 'assurance-maintenance',
-    'daecore.storage-assurance-subject.v2': 'assurance-maintenance',
+    'daecore.storage-assurance-subject.v3': 'assurance-maintenance',
     'daecore.transport-assurance-subject.v1': 'assurance-maintenance',
     'daecore.transfer.session.v1': 'current',
     'daecore.transfer.converted-creation.v1': 'current',

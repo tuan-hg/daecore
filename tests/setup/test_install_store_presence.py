@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-from pathlib import Path
 
 import pytest
 
@@ -62,27 +61,6 @@ def test_presence_probe_failure_refuses_before_any_application(
     assert not (home() / "daecore.toml").exists()
 
 
-@pytest.mark.parametrize(
-    "relative",
-    [
-        Path("memory/records.jsonl"),
-        Path("projects/default/events.jsonl"),
-        Path("projects/old-project/meta.json"),
-    ],
-)
-def test_retired_plaintext_residue_refuses_without_changing_the_files(
-    install_project, relative, capsys
-):
-    residue = home() / relative
-    residue.parent.mkdir(parents=True, exist_ok=True)
-    residue.write_bytes(b"{}\n")
-    with pytest.raises(InstallPreparationError):
-        prepare(install_project)
-    assert "retired plaintext memory artifacts" in capsys.readouterr().err
-    assert residue.read_bytes() == b"{}\n"
-    assert not (home() / "daecore.toml").exists()
-
-
 def test_store_presence_only_counts_the_canonical_authority(install_project):
     from daecore.paths import store_presence
 
@@ -117,24 +95,3 @@ def test_global_presence_ignores_the_retired_memory_home_selector(
     store.parent.mkdir(parents=True)
     store.touch()
     assert store_presence() == ("absent", None)
-
-
-def test_cli_refuses_plaintext_before_applying_the_plan(install_project, capsys):
-    residue = home() / "memory" / "records.jsonl"
-    residue.parent.mkdir(parents=True)
-    residue.write_bytes(b"{}\n")
-    assert (
-        install.run_install(
-            InstallOptions(
-                skip=frozenset(install.STEP_NAMES),
-                yes=True,
-                refresh_templates=False,
-                host=("codex",),
-                commands=unreachable_install_commands(),
-            )
-        )
-        == 1
-    )
-    assert "Memory-store detection failed" in capsys.readouterr().err
-    assert residue.read_bytes() == b"{}\n"
-    assert not (home() / "daecore.toml").exists()

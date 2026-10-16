@@ -20,7 +20,6 @@ def test_plaintext_census_reports_paths_without_reading_content(tmp_path) -> Non
     exposed = tmp_path / "retired.jsonl"
     exposed.write_text("private body", encoding="utf-8")
     report = inspect_plaintext_residue(
-        tmp_path,
         None,
         serving_probe=lambda _config: ("clean", None),
         candidates_supplier=lambda _config: (exposed,),
@@ -31,11 +30,30 @@ def test_plaintext_census_reports_paths_without_reading_content(tmp_path) -> Non
     assert report.unverified_count == 0
 
 
+def test_plaintext_census_finds_a_superseded_plaintext_index_generation(tmp_path) -> None:
+    import sqlite3
+    from types import SimpleNamespace
+
+    from daecore.storage.integrity import inspect_plaintext_residue
+
+    superseded = tmp_path / "index.db.gen-0001"
+    connection = sqlite3.connect(superseded)
+    connection.execute("CREATE TABLE chunks (text TEXT)")
+    connection.commit()
+    connection.close()
+    report = inspect_plaintext_residue(
+        SimpleNamespace(index_path=tmp_path / "index.db"),
+        serving_probe=lambda _config: ("clean", None),
+    )
+
+    assert report.exposed_paths == (superseded,)
+    assert report.unverified_count == 0
+
+
 def test_plaintext_census_never_treats_unknown_as_clean(tmp_path) -> None:
     from daecore.storage.integrity import inspect_plaintext_residue
 
     report = inspect_plaintext_residue(
-        tmp_path,
         None,
         serving_probe=lambda _config: ("unknown", "index locked"),
         candidates_supplier=lambda _config: (),
@@ -44,22 +62,3 @@ def test_plaintext_census_never_treats_unknown_as_clean(tmp_path) -> None:
     assert report.exposure_count == 0
     assert report.unverified_reasons == ("index locked",)
 
-
-def test_plaintext_census_reports_historical_pre_forget_snapshots(tmp_path) -> None:
-    from types import SimpleNamespace
-
-    from daecore.storage.integrity import inspect_plaintext_residue
-
-    residue = (
-        tmp_path / 'quarantine' / 'pre-forget-old' / 'memory' / 'records.jsonl'
-    )
-    residue.parent.mkdir(parents=True)
-    residue.write_text('private historical body', encoding='utf-8')
-
-    report = inspect_plaintext_residue(
-        tmp_path,
-        SimpleNamespace(index_path=None),
-        serving_probe=lambda _config: ('clean', None),
-    )
-
-    assert residue in report.exposed_paths
