@@ -187,6 +187,24 @@ def test_cleanup_exception_keeps_completion_proof_without_stranding_the_fence(
     assert not snapshot.exists()
 
 
+def test_verifying_the_current_state_leaves_its_one_capture_to_the_verifier(
+    isolated_control, tmp_path, monkeypatch,
+):
+    _home, config, journal_id, _snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
+    verified, captured = [], []
+    monkeypatch.setattr(fence_module, 'verify_reopen_state',
+                        lambda _config, **kwargs: verified.append(kwargs) or _verification('a'))
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        with enter_offline_maintenance(config, operation_context=operation,
+                                      operation_journal_kind='store-restore-v1',
+                                      operation_journal_id=journal_id) as handle:
+            monkeypatch.setattr(fence_module, 'capture_installation_identity',
+                                lambda _config: captured.append(True) or _identity())
+            handle.verify_current_and_reopen(evidence={'outcome': 'restored'})
+    assert [(kwargs['select_captured'], kwargs['expected_identity_sha256']) for kwargs in verified] == [(True, None)]
+    assert captured == []
+
+
 @pytest.mark.parametrize('legacy', [False, True])
 def test_process_death_after_completion_leaves_a_collectable_rollback_copy(
     isolated_control, tmp_path, monkeypatch, legacy,

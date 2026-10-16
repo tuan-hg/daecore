@@ -675,25 +675,39 @@ def test_update_keeps_current_configuration_and_a_lagging_recovery_copy(installa
     assert recovery.read_bytes() == previous
 
 
+def test_a_normal_update_plans_its_data_once_and_reads_the_plan_back_once(installation, monkeypatch):
+    from daecore import reconcile
+
+    item = installation
+    plans = []
+    real = reconcile.plan_current
+    monkeypatch.setattr(reconcile, 'plan_current', lambda config, **kwargs: plans.append(kwargs) or real(config, **kwargs))
+    transaction._execute(item.payload, item.directory)
+    assert json.loads((item.directory / 'result.json').read_text())['status'] == 'committed'
+    # One plan before convergence and one read-back after it. Activation
+    # changes no stored data, so candidate verification reuses the read-back.
+    assert plans == [{'verify_stamps': True}] * 2
+
+
 def test_candidate_verification_rejects_a_later_configuration_save(installation, monkeypatch):
     item = installation
     active = item.home / 'daecore.toml'
     verify = transaction._verify_candidate
     checked = []
 
-    def inspect(config, request, state, *, check_data=True):
+    def inspect(config, request, state, *, check_data=True, **kwargs):
         if check_data:
             original = active.read_bytes()
             authored = original + b'\n# Changed after candidate preparation\n'
             active.write_bytes(authored)
             try:
                 with pytest.raises(RuntimeError, match='configuration changed during update'):
-                    verify(config, request, state)
+                    verify(config, request, state, **kwargs)
                 assert active.read_bytes() == authored
                 checked.append(True)
             finally:
                 active.write_bytes(original)
-        return verify(config, request, state, check_data=check_data)
+        return verify(config, request, state, check_data=check_data, **kwargs)
 
     monkeypatch.setattr(transaction, '_verify_candidate', inspect)
     transaction._execute(item.payload, item.directory)

@@ -44,12 +44,25 @@ class MaintenanceVerification:
 def verify_reopen_state(
     config: Any,
     *,
-    expected_identity_sha256: str,
+    expected_identity_sha256: str | None = None,
+    select_captured: bool = False,
     operation_verification_sha256: str,
     entry_identity: InstallationIdentity | None = None,
 ) -> MaintenanceVerification:
-    """Prove the selected identity and bind operation-owned evidence."""
-    if not _is_sha256(expected_identity_sha256):
+    """Prove the selected identity and bind operation-owned evidence.
+
+    ``select_captured`` selects the identity captured here instead of
+    comparing it with an expected digest: an operation whose result is
+    whatever it just produced has no earlier capture to compare, and taking
+    one only to compare it with this one would read every store twice. A
+    missing expected digest without it still refuses.
+    """
+    if select_captured:
+        if expected_identity_sha256 is not None:
+            raise MaintenanceVerificationError(
+                "a captured identity is selected, so no expected identity may be given"
+            )
+    elif not _is_sha256(expected_identity_sha256):
         raise MaintenanceVerificationError(
             "expected installation identity must be an exact SHA-256 digest"
         )
@@ -57,7 +70,7 @@ def verify_reopen_state(
         raise MaintenanceVerificationError("operation verification must be an exact SHA-256 digest")
     selected = capture_installation_identity(config)
     selected_sha256 = installation_identity_sha256(selected)
-    if selected_sha256 != expected_identity_sha256:
+    if not select_captured and selected_sha256 != expected_identity_sha256:
         changed = ''
         if (
             entry_identity is not None

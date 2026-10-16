@@ -605,7 +605,8 @@ class OfflineMaintenanceFence:
     def begin_verification(
         self,
         *,
-        expected_identity_sha256: str,
+        expected_identity_sha256: str | None = None,
+        select_captured: bool = False,
         operation_verification_sha256: str,
     ) -> MaintenanceManifest:
         self._assert_held()
@@ -617,6 +618,7 @@ class OfflineMaintenanceFence:
         verification = verify_reopen_state(
             self.config,
             expected_identity_sha256=expected_identity_sha256,
+            select_captured=select_captured,
             operation_verification_sha256=operation_verification_sha256,
             entry_identity=self.manifest.frozen_identity,
         )
@@ -684,9 +686,8 @@ class OfflineMaintenanceFence:
     ) -> None:
         """Bind a domain receipt to the selected live identity and reopen."""
         self._assert_held()
-        selected = capture_installation_identity(self.config)
         self.begin_verification(
-            expected_identity_sha256=installation_identity_sha256(selected),
+            select_captured=True,
             operation_verification_sha256=operation_evidence_sha256(evidence),
         )
         if finalize is not None:

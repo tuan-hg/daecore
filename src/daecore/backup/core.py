@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -144,8 +145,13 @@ def snapshot_restore_targets(
     *,
     journal_id: str,
     family: RollbackSnapshotFamily = _RESTORE_ROLLBACK_FAMILY,
+    measure_index=nullcontext,
 ) -> Path:
-    """Snapshot destination files so a failed restore can be rolled back."""
+    """Snapshot destination files so a failed restore can be rolled back.
+
+    ``measure_index`` wraps the index export, so a caller can time it apart
+    from the plain file copies.
+    """
 
     from daecore.storage.index.pointer import (
         generation_activation_marker,
@@ -169,7 +175,8 @@ def snapshot_restore_targets(
         # protection. Its WAL is folded into the snapshot rather than copied
         # beside a descriptor that names another generation's payload root.
         index_path = resolve_index_path(index_base)
-        manifest['index'] = snapshot_family(index_path, rollback_dir / 'index')
+        with measure_index():
+            manifest['index'] = snapshot_family(index_path, rollback_dir / 'index')
         for source in (
             pointer_path(index_base),
             generation_activation_marker(index_base),

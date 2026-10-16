@@ -670,17 +670,12 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                 "superseded_relocation_journal_id": result.superseded_journal_id,
                 "activation_target": str(target),
             }
-            from daecore.daemon.maintenance.identity import (
-                capture_installation_identity,
-            )
-            from daecore.daemon.maintenance.verification import (
-                installation_identity_sha256,
-                operation_evidence_sha256,
-            )
+            from daecore.daemon.maintenance.verification import operation_evidence_sha256
 
-            selected = capture_installation_identity(fence.config)
+            # The moved home is what relocation produced; verification selects
+            # the identity it captures rather than reading every store twice.
             fence.begin_verification(
-                expected_identity_sha256=installation_identity_sha256(selected),
+                select_captured=True,
                 operation_verification_sha256=operation_evidence_sha256(evidence),
             )
             activated = activation_plan is None

@@ -223,6 +223,38 @@ def test_content_or_private_paths_are_rejected_before_append(tmp_path, payload) 
 
 
 @pytest.mark.parametrize(
+    "observation",
+    [
+        {**_observation_payload(), "counts": {"prompt_text": 1}},
+        {**_observation_payload(), "reason_code": "C:\\Users\\operator\\private.txt"},
+        {**_observation_payload(), "body": "private memory"},
+    ],
+)
+def test_heartbeat_rejects_content_inside_a_summarized_observation(observation) -> None:
+    from daecore.assurance.events import (
+        AssuranceEventType,
+        EvidencePrivacyError,
+        validate_event_payload,
+    )
+
+    heartbeat = {
+        "heartbeat_root": "b" * 64,
+        "evaluation_count": 1,
+        "window_started_at": "2026-01-01T00:00:00Z",
+        "window_ended_at": "2026-01-01T00:05:00Z",
+        "observations": [
+            {
+                "scope_ref": "global",
+                "evaluated_at": "2026-01-01T00:05:00Z",
+                "observation": observation,
+            }
+        ],
+    }
+    with pytest.raises(EvidencePrivacyError):
+        validate_event_payload(AssuranceEventType.OBSERVATION_HEARTBEAT, heartbeat)
+
+
+@pytest.mark.parametrize(
     ("argument", "value"),
     [
         ("correlation_id", "C:\\Users\\operator\\trace"),
@@ -349,6 +381,37 @@ def test_projection_rebuild_is_deterministic_and_chain_verified(tmp_path) -> Non
         assert ledger.projection_digest() == expected
         assert ledger.findings()[0]["issue_key"] == "storage.encryption:global"
         assert ledger.verify_projection_consistency() == expected
+    finally:
+        store.close()
+
+
+def test_a_full_proof_validates_each_event_once(tmp_path, monkeypatch) -> None:
+    from daecore.assurance import ledger as ledger_module
+    from daecore.assurance.events import AssuranceEventType
+
+    store = _open(tmp_path)
+    try:
+        ledger = store.assurance_ledger()
+        for index in range(3):
+            ledger.append(
+                AssuranceEventType.OBSERVATION_RECORDED,
+                {**_observation_payload(), "counts": {"checks": index}},
+                correlation_id=f"corr-{index}",
+            )
+        events = len(ledger.events())
+        validated = []
+        validate = ledger_module.validate_event_payload
+        monkeypatch.setattr(
+            ledger_module, "validate_event_payload",
+            lambda kind, payload: validated.append(kind) or validate(kind, payload),
+        )
+        # Validating payloads is most of a proof's cost, so the replay reuses
+        # the events the chain check already decoded.
+        ledger.verify_projection_consistency()
+        assert len(validated) == events
+        validated.clear()
+        ledger.rebuild_projections()
+        assert len(validated) == events
     finally:
         store.close()
 

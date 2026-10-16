@@ -595,11 +595,15 @@ class CanonicalCheckpointEngine:
                     trigger=trigger,
                     expires_at=normalized_expiry,
                 )
+                # A pre-mutation source was fully proved by its inspection and
+                # the copy must match its semantic digest. Explicit and managed
+                # backups keep an independent ledger proof of their copy.
                 verification = _verify_checkpoint(
                     stage,
                     master_key=self.master_key,
                     scratch_root=None,
                     immutable=True,
+                    ledger_proven=trigger is CheckpointTrigger.PRE_MUTATION,
                 )
                 # A fully built, independently verified checkpoint that has not been
                 # published. Dying here must leave the previous ring intact and the

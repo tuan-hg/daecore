@@ -839,9 +839,11 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
         def release_home_local_daemon_lock(self):
             return None
 
-        def begin_verification(self, **_kwargs):
+        def begin_verification(self, **kwargs):
             observed["env"] = os.environ["DAECORE_HOME"]
             observed["config"] = self.config.repo_root
+            # The moved home is selected as captured, read once.
+            observed["verify"] = (kwargs.get("select_captured"), "expected_identity_sha256" in kwargs)
 
         def reopen(self):
             return None
@@ -870,6 +872,7 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
     assert observed == {
         "env": str(normalized_target),
         "config": normalized_target,
+        "verify": (True, False),
     }
 
 

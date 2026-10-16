@@ -60,13 +60,10 @@ def test_creation_reuses_source_metadata_and_reads_the_destination_once(tmp_path
     assert not list(result.path.rglob('*-wal')) and not list(result.path.rglob('*-shm'))
 
 
-def test_creation_proves_each_ledger_once_and_digests_the_meta_source_once(tmp_path, monkeypatch):
+def _count_ledger_proofs(monkeypatch) -> list[str]:
     from daecore.assurance.ledger import AssuranceLedger
-    from daecore.storage import encrypted_snapshot
 
-    home = tmp_path / 'home'
-    owner = _prepared(home)
-    proofs, digests = [], []
+    proofs: list[str] = []
 
     def counting(name):
         method = getattr(AssuranceLedger, name)
@@ -79,6 +76,18 @@ def test_creation_proves_each_ledger_once_and_digests_the_meta_source_once(tmp_p
 
     for name in ('verify_integrity', 'verify_projection_consistency_boundary'):
         monkeypatch.setattr(AssuranceLedger, name, counting(name))
+    return proofs
+
+
+def test_update_checkpoint_proves_the_ledger_once_and_digests_the_meta_source_once(
+    tmp_path, monkeypatch,
+):
+    from daecore.storage import encrypted_snapshot
+
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    proofs = _count_ledger_proofs(monkeypatch)
+    digests = []
     digest = encrypted_snapshot.semantic_database_digest
 
     def count_digest(conn, **kwargs):
@@ -87,12 +96,30 @@ def test_creation_proves_each_ledger_once_and_digests_the_meta_source_once(tmp_p
 
     monkeypatch.setattr(encrypted_snapshot, 'semantic_database_digest', count_digest)
     owner.ensure_pre_mutation()
-    # The live meta store's inspection and its copy's verification each prove
-    # the ledger chain once, together with the projection replay.
-    assert proofs == ['verify_projection_consistency_boundary'] * 2
+    # The live meta store's inspection proves the ledger chain together with
+    # the projection replay. The copy must match that state's semantic digest,
+    # so its verification does not replay the same history again.
+    assert proofs == ['verify_projection_consistency_boundary']
     # Copying digests the project source and both copies; the meta source
     # reuses the digest its inspection already took.
     assert len(digests) == 3
+
+
+@pytest.mark.parametrize('trigger', ['explicit', 'managed'])
+def test_explicit_and_managed_checkpoints_prove_their_copy_independently(
+    tmp_path, monkeypatch, trigger,
+):
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    proofs = _count_ledger_proofs(monkeypatch)
+    if trigger == 'explicit':
+        result = owner.create_explicit(tmp_path / 'explicit-checkpoint')
+    else:
+        result = owner.maybe_create_managed(changed=True, idle=True)
+    assert result is not None
+    # The private source snapshot's inspection and the copy's verification
+    # each prove the ledger chain with its projection replay.
+    assert proofs == ['verify_projection_consistency_boundary'] * 2
 
 
 def test_meta_changed_after_inspection_refuses_the_checkpoint(tmp_path, monkeypatch):

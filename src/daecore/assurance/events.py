@@ -151,6 +151,9 @@ _SENSITIVE_KEYS = frozenset({
     "text",
     "token",
 })
+_SENSITIVE_SUFFIXES = (
+    "_body", "_content", "_password", "_path", "_prompt", "_query", "_secret", "_text", "_token",
+)
 _PRIVATE_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/(?:home|Users|var|tmp)/|~[\\/])")
 _SCOPE_REF = re.compile(r"^[a-z0-9][a-z0-9:._-]{0,127}$")
 _OPAQUE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")
@@ -320,10 +323,7 @@ def _allowed_fields(event_type: AssuranceEventType) -> frozenset[str]:
 def _validate_value(value: Any, *, key: str | None = None) -> None:
     if key is not None:
         normalized = key.lower()
-        if normalized in _SENSITIVE_KEYS or any(
-            normalized.endswith(suffix)
-            for suffix in ("_body", "_content", "_password", "_path", "_prompt", "_query", "_secret", "_text", "_token")
-        ):
+        if normalized in _SENSITIVE_KEYS or normalized.endswith(_SENSITIVE_SUFFIXES):
             raise EvidencePrivacyError(f"assurance event field is content-bearing: {key}")
     if value is None or isinstance(value, bool | int):
         return
@@ -421,7 +421,8 @@ def _validate_heartbeat_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     if count < len(observations):
         raise ValueError("evaluation_count is smaller than its observation summary")
     normalized["observations"] = observations
-    _validate_value(normalized)
+    # Every field and envelope key is fixed and validated above, and each
+    # observation passed the full content walk, so none is repeated here.
     encoded = json.dumps(
         normalized,
         sort_keys=True,

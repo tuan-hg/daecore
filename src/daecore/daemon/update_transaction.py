@@ -449,7 +449,10 @@ def _capture_preimage(config, request, directory, state, fence, *, next_phase) -
         shutil.rmtree(staging)
     staging.mkdir()
     with measure_update_step('preimage', update_id=request['id']):
-        core.snapshot_restore_targets(config, staging, journal_id=request["id"], family=_FAMILY)
+        core.snapshot_restore_targets(
+            config, staging, journal_id=request["id"], family=_FAMILY,
+            measure_index=lambda: measure_update_step('preimage_index', update_id=request['id']),
+        )
     if (directory / "preimage").exists():
         shutil.rmtree(directory / "preimage")
     from daecore.storage.index.snapshots import protect_snapshot_move
@@ -658,7 +661,7 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
     update_state.clear_pending_update_state()
     _progress_stage("Verifying the new version, models and stored data")
     with measure_update_step('verification', update_id=request['id']):
-        _verify_candidate(config, request, state)
+        _verify_candidate(config, request, state, plan_read_back=True)
     state["data_verified"] = True
     _write(directory / "state.json", state)
     crashpoint("update-data-verified")
@@ -764,7 +767,9 @@ def _model_fingerprint(config, record, gpu_detail) -> str:
     })
 
 
-def _verify_candidate(config, request, state, *, check_data: bool = True) -> None:
+def _verify_candidate(
+    config, request, state, *, check_data: bool = True, plan_read_back: bool = False,
+) -> None:
     from daecore.daemon import runtime, update_state
     from daecore.daemon.switching import profile_payload_matches
     from daecore.inference import profile
@@ -797,7 +802,10 @@ def _verify_candidate(config, request, state, *, check_data: bool = True) -> Non
             raise RuntimeError('candidate verification requires its frozen maintenance identity')
         if current_sha256 != manifest.frozen_identity.config_sha256:
             raise RuntimeError('configuration changed during update; candidate cannot be certified')
-        if plan_current(config, verify_stamps=True):
+        # Data convergence ends by reading the plan back. In that same process
+        # and fence, activation changes no stored data and the candidate's
+        # pending profile is the one activated, so the plan cannot differ.
+        if not plan_read_back and plan_current(config, verify_stamps=True):
             raise RuntimeError("selected candidate still owes a data migration")
 
 
@@ -1479,9 +1487,10 @@ def _execute(request, directory, *, restart_service: bool = True):
                     else fence.verify_current_and_reopen
                 )
                 _progress_stage("Verifying that Daecore can reopen safely")
-                verify(
-                    evidence={"update": request["id"], "decision": state["decision"]},
-                )
+                with measure_update_step('reopen', update_id=request['id']):
+                    verify(
+                        evidence={"update": request["id"], "decision": state["decision"]},
+                    )
     state = _state(directory)
     # A completed reopening can accept new writes. Nothing below may restore
     # the pre-update checkpoint, including a daemon startup or cleanup failure.

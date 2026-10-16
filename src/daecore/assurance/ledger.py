@@ -473,7 +473,15 @@ class AssuranceLedger:
         with self._lock:
             return self._head_from_meta(self._connection())
 
-    def _verify_integrity_conn(self, conn) -> LedgerHead:
+    def _verify_integrity_conn(
+        self, conn, *, collect: list[AssuranceLedgerEvent] | None = None,
+    ) -> LedgerHead:
+        """Verify the chain; a caller that also needs the events passes ``collect``.
+
+        Decoding validates every payload, the dominant cost of a full proof,
+        so a proof that replays the events reuses these instead of decoding
+        them again from the same snapshot.
+        """
         durable = self._head_from_meta(conn)
         rows = conn.execute(
             "SELECT * FROM assurance_ledger ORDER BY sequence"
@@ -490,6 +498,8 @@ class AssuranceLedger:
             if event.prev_hash != previous:
                 raise LedgerIntegrityError("assurance ledger previous hash is invalid")
             previous = event.event_hash
+            if collect is not None:
+                collect.append(event)
         actual = LedgerHead(len(rows), previous)
         if actual != durable:
             raise LedgerIntegrityError("assurance ledger head is truncated or stale")
@@ -500,6 +510,14 @@ class AssuranceLedger:
             head = self._verify_integrity_conn(conn)
             self._verify_heartbeat_journal_conn(conn, ledger_head=head)
             return head
+
+    def verified_events(self) -> tuple[AssuranceLedgerEvent, ...]:
+        """Return every event from the one snapshot whose chain and journal verified."""
+        with self._lock, read_snapshot(self._connection()) as conn:
+            events: list[AssuranceLedgerEvent] = []
+            head = self._verify_integrity_conn(conn, collect=events)
+            self._verify_heartbeat_journal_conn(conn, ledger_head=head)
+        return tuple(events)
 
     @staticmethod
     def _heartbeat_head_from_meta(conn) -> LedgerHead:
@@ -1180,14 +1198,9 @@ class AssuranceLedger:
             conn = self._connection()
             try:
                 conn.execute("BEGIN IMMEDIATE")
-                head = self._verify_integrity_conn(conn)
+                events: list[AssuranceLedgerEvent] = []
+                head = self._verify_integrity_conn(conn, collect=events)
                 self._verify_heartbeat_journal_conn(conn, ledger_head=head)
-                events = tuple(
-                    _event_from_row(row)
-                    for row in conn.execute(
-                        "SELECT * FROM assurance_ledger ORDER BY sequence"
-                    ).fetchall()
-                )
                 for table in self._PROJECTION_TABLES:
                     conn.execute(f"DELETE FROM {table}")
                 for event in events:
@@ -1219,15 +1232,11 @@ class AssuranceLedger:
         """
         with self._lock:
             with read_snapshot(self._connection()) as conn:
-                head = self._verify_integrity_conn(conn)
+                collected: list[AssuranceLedgerEvent] = []
+                head = self._verify_integrity_conn(conn, collect=collected)
+                events = tuple(collected)
                 self._verify_heartbeat_journal_conn(conn, ledger_head=head)
                 current = self._projection_digest_conn(conn)
-                events = tuple(
-                    _event_from_row(row)
-                    for row in conn.execute(
-                        "SELECT * FROM assurance_ledger ORDER BY sequence"
-                    ).fetchall()
-                )
                 heartbeat_rows = tuple(
                     conn.execute(
                         "SELECT * FROM assurance_heartbeat_journal ORDER BY sequence"

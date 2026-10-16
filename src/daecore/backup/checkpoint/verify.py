@@ -407,7 +407,12 @@ def _copy_to_scratch(root: Path, scratch: Path, manifest: dict[str, Any]) -> Non
 
 
 def _verify_meta(
-    path: Path, master_key: bytes, expected: dict[str, Any], *, immutable: bool = False,
+    path: Path,
+    master_key: bytes,
+    expected: dict[str, Any],
+    *,
+    immutable: bool = False,
+    ledger_proven: bool = False,
 ) -> None:
     conn = open_encrypted_db(
         path, derive_meta_key(master_key), mode="snapshot-ro" if immutable else "recovery-ro",
@@ -420,9 +425,14 @@ def _verify_meta(
         if not verify_page_integrity(conn):
             raise CheckpointError("checkpoint meta cipher integrity failed")
         ledger = AssuranceLedger(lambda: conn, lock)
-        # One pass proves the chain, the heartbeat journal and the projection
-        # replay; the separate integrity check would only repeat the first two.
-        head, projection_digest, _events = ledger.verify_projection_consistency_boundary()
+        if ledger_proven:
+            # The creator proved this ledger on the source it copied; the
+            # semantic digest below shows the copy holds exactly that state.
+            head, projection_digest = ledger.head(), ledger.projection_digest()
+        else:
+            # One pass proves the chain, the heartbeat journal and the projection
+            # replay; the separate integrity check would only repeat the first two.
+            head, projection_digest, _events = ledger.verify_projection_consistency_boundary()
         semantic_digest = semantic_database_digest(conn)
         schema_row = conn.execute(
             "SELECT value FROM daecore_meta WHERE key='encrypted_meta_schema_version'"
@@ -542,12 +552,20 @@ def _scratch_parent(scratch_root: Path | str | None, *, create: bool = False) ->
 
 
 def _verify_payload(
-    root: Path, manifest: dict[str, Any], master_key: bytes | None, *, immutable: bool,
+    root: Path,
+    manifest: dict[str, Any],
+    master_key: bytes | None,
+    *,
+    immutable: bool,
+    ledger_proven: bool = False,
 ) -> ScratchVerification:
     meta = manifest["canonical"]["meta"]
     if meta["included"]:
         assert master_key is not None
-        _verify_meta(root / meta["path"], master_key, meta, immutable=immutable)
+        _verify_meta(
+            root / meta["path"], master_key, meta,
+            immutable=immutable, ledger_proven=ledger_proven,
+        )
     record_count = 0
     for project in manifest["canonical"]["projects"]:
         assert master_key is not None
@@ -602,8 +620,15 @@ def _verify_checkpoint(
     scratch_root: Path | str | None,
     immutable: bool = False,
     expected_manifest_digest: str | None = None,
+    ledger_proven: bool = False,
 ) -> ScratchVerification:
-    """Read a checkpoint independently; only its creator may avoid a scratch copy."""
+    """Read a checkpoint independently; only its creator may avoid a scratch copy.
+
+    A creator that fully proved the assurance ledger on the very state it
+    copied passes ``ledger_proven``; the copy is then checked for physical
+    integrity and semantic equality instead of replaying that history again.
+    Scratch verification always proves the ledger itself.
+    """
     with checkpoint_access(checkpoint):
         root = Path(checkpoint)
         if not root.is_dir():
@@ -631,7 +656,9 @@ def _verify_checkpoint(
                 # The creator owns these already-published database files in
                 # its private stage. A fresh immutable open checks the actual
                 # destination, without copying or creating WAL/SHM files.
-                result = _verify_payload(root, manifest, master_key, immutable=True)
+                result = _verify_payload(
+                    root, manifest, master_key, immutable=True, ledger_proven=ledger_proven,
+                )
                 if identity["included"]:
                     _validate_identity(root / identity["path"], identity["home_id"])
                 if _file_stamps(root) != stamps:

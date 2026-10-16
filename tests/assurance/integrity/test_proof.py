@@ -127,10 +127,10 @@ def test_full_proof_walks_the_healthy_chain_once(tmp_path, monkeypatch) -> None:
         original = ledger._verify_integrity_conn
         calls = 0
 
-        def counted(connection):
+        def counted(connection, **kwargs):
             nonlocal calls
             calls += 1
-            return original(connection)
+            return original(connection, **kwargs)
 
         monkeypatch.setattr(ledger, "_verify_integrity_conn", counted)
 

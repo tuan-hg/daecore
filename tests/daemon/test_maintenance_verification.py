@@ -88,6 +88,54 @@ def test_verify_reopen_rejects_selected_identity_mismatch(
         )
 
 
+def test_verifying_the_current_state_captures_it_once_and_keeps_the_entry_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captures = []
+    selected = _identity("b")
+
+    def capture(_config):
+        captures.append(True)
+        return selected
+
+    monkeypatch.setattr(verification_module, "capture_installation_identity", capture)
+    result = verify_reopen_state(
+        SimpleNamespace(),
+        select_captured=True,
+        operation_verification_sha256="c" * 64,
+        entry_identity=_identity("a"),
+    )
+    assert result.selected_identity == selected and captures == [True]
+    # Selecting what is there now never excuses a surface the operation broke.
+    monkeypatch.setattr(
+        verification_module, "capture_installation_identity",
+        lambda _config: _unreadable(selected, surface="store"),
+    )
+    with pytest.raises(MaintenanceVerificationError, match="unreadable"):
+        verify_reopen_state(
+            SimpleNamespace(),
+            select_captured=True,
+            operation_verification_sha256="c" * 64,
+            entry_identity=_identity("a"),
+        )
+
+
+@pytest.mark.parametrize("expected", [None, "c" * 64])
+def test_an_expected_identity_is_required_unless_the_capture_is_selected(monkeypatch, expected) -> None:
+    monkeypatch.setattr(
+        verification_module, "capture_installation_identity",
+        lambda _config: pytest.fail("a refused request must not read the stores"),
+    )
+    with pytest.raises(MaintenanceVerificationError, match="expected"):
+        verify_reopen_state(
+            SimpleNamespace(),
+            expected_identity_sha256=expected,
+            # A lost digest stays a refusal; only an explicit selection skips the comparison.
+            select_captured=expected is not None,
+            operation_verification_sha256="c" * 64,
+        )
+
+
 def test_reopen_verification_does_not_depend_on_cli_reconciliation() -> None:
     source = Path(verification_module.__file__).read_text(encoding="utf-8")
 

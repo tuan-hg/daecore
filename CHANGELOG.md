@@ -45,9 +45,14 @@ Notable changes to Daecore are recorded here. The format follows
   than one second still do. They had filled about half of Daecore's event
   log and pushed other records out.
 
-- **Changed: the update backup repeats less work (2026-10-15).** The
-  backup before an update checks the assurance ledger once per database
-  instead of twice and fingerprints the assurance database once.
+- **Changed: updates repeat less work (2026-10-15).** The backup before an
+  update proves the assurance ledger once, while reading the database it
+  copies, then checks that the copy holds exactly that state instead of
+  proving it again; a ledger proof reads each record once; the assurance
+  database is fingerprinted once; and reopening after the update reads the
+  stores once instead of twice. On a copy of a real installation the
+  backup took 18.5 seconds instead of 56.5. Explicit and scheduled backups
+  still prove their copies independently.
 
 - **Changed: updates keep answering reads while they back up
   (2026-10-15).** Each successful update now keeps its own timings in its
