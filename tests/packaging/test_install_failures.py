@@ -8,10 +8,9 @@ from daecore import package_install
 from daecore.cli.commands import update as update_commands
 
 
-def test_full_runtime_install_preserves_pip_policy_and_has_no_accelerator_deadline(monkeypatch):
+def test_full_runtime_install_uses_uv_and_has_no_accelerator_deadline(monkeypatch):
     commands = []
     monkeypatch.setattr(package_install, 'uv_executable', lambda _: '/available/uv')
-    monkeypatch.setenv('PIP_INDEX_URL', 'https://packages.example.invalid/simple')
 
     def run(command, **kwargs):
         commands.append(command)
@@ -22,7 +21,7 @@ def test_full_runtime_install_preserves_pip_policy_and_has_no_accelerator_deadli
 
     monkeypatch.setattr(package_install.subprocess, 'run', run)
     package_install.install_packages('/target/python', ('daecore==0.2.0',))
-    assert commands == [['/target/python', '-I', '-X', 'utf8', '-m', 'pip', 'install', 'daecore==0.2.0']]
+    assert commands == [['/available/uv', 'pip', 'install', '--python', '/target/python', 'daecore==0.2.0']]
 
 
 def test_failed_steps_keep_distinct_complete_logs(tmp_path, monkeypatch, capsys):

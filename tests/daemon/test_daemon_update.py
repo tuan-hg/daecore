@@ -24,40 +24,24 @@ from daecore.daemon.update_state import UpdateState, UpdateStateError
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
 
-@pytest.mark.skipif(os.name != 'nt', reason='Windows bootstrap creation flags')
-def test_default_venv_bootstrap_hides_ensurepip_and_its_pip_child(tmp_path, monkeypatch):
-    import sys
+def test_default_runtime_venv_carries_no_pip_and_starts_no_process(tmp_path, monkeypatch):
     import venv
 
-    outer, inner = [], []
+    created = []
 
     def create(target, **kwargs):
-        assert kwargs['with_pip'] is False
+        created.append(kwargs)
         target.mkdir()
 
     monkeypatch.setattr(venv, 'create', create)
-    monkeypatch.setattr(subprocess, 'run', lambda cmd, **kwargs: outer.append((cmd, kwargs)) or SimpleNamespace(returncode=0))
+    monkeypatch.setattr(subprocess, 'run', lambda *_a, **_k: pytest.fail('creating a runtime started a process'))
     outcome = install_side_by_side(
         target_version='1.0', runtime_root=tmp_path / 'runtime',
         pip_install=lambda *_a: None, validate=lambda _p: None,
     )
     assert outcome.status == 'staged', outcome.detail
-    cmd, kwargs = outer[0]
-    assert cmd[0].endswith('python.exe')
-    assert kwargs['creationflags'] & subprocess.CREATE_NO_WINDOW
-    assert kwargs['env']['VIRTUAL_ENV'] == str(outcome.target_dir)
-    assert not {'PYTHONHOME', 'PYTHONPATH', '__PYVENV_LAUNCHER__'} & kwargs['env'].keys()
-    shim = SimpleNamespace(
-        CREATE_NO_WINDOW=subprocess.CREATE_NO_WINDOW,
-        Popen=lambda *a, **k: inner.append((a, k)),
-    )
-    shim.run = lambda *a, **k: shim.Popen(*a, **k)
-    pip = SimpleNamespace(bootstrap=lambda **_k: shim.run(['pip']))
-    with monkeypatch.context() as child:
-        child.setitem(sys.modules, 'subprocess', shim)
-        child.setitem(sys.modules, 'ensurepip', pip)
-        exec(cmd[cmd.index('-c') + 1], {})
-    assert inner[0][1]['creationflags'] & subprocess.CREATE_NO_WINDOW
+    # uv installs into and checks the runtime, so no pip is bootstrapped.
+    assert created == [{'with_pip': False, 'clear': False, 'upgrade_deps': False}]
 
 
 class _FakeResp(io.BytesIO):

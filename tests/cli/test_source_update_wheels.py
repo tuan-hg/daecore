@@ -1,11 +1,13 @@
 """Source updates must supply both repository-owned distributions."""
 from __future__ import annotations
 
+import sys
 from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
+from daecore import package_install
 from daecore.cli.commands import update as update
 
 
@@ -20,14 +22,22 @@ def test_build_supplies_local_packages_and_cleans_up(tmp_path, monkeypatch, with
         (source / 'native/pyproject.toml').write_text('[project]\nname="daecore-core"\n')
     built = set()
 
-    def build(command, **_kwargs):
-        directory = Path(command[command.index('-w') + 1])
+    def build(command, **kwargs):
+        assert command[:5] == ['/tools/uv', 'build', '--wheel', '--python', sys.executable]
+        # uv reads no settings from the folder the operator runs the update in.
+        uv_project = Path(kwargs['env']['UV_PROJECT'])
+        assert (uv_project / 'uv.toml').read_text(encoding='utf-8') == ''
+        directory = Path(command[command.index('--out-dir') + 1])
+        # uv writes only to a private folder; the work group's owner moves
+        # each finished wheel in.
+        assert directory.name != 'payload' and 'source-wheels' not in str(directory)
         project = Path(command[-1])
         name = 'daecore_core' if project.name == 'native' else 'daecore'
         (directory / f'{name}-0.1.0-py3-none-any.whl').touch()
         built.add(name)
         return 0
 
+    monkeypatch.setattr(package_install, 'uv_executable', lambda _: '/tools/uv')
     monkeypatch.setattr(update, '_run', build)
 
     class InstallFailed(Exception):
@@ -52,7 +62,7 @@ def test_core_build_failure_stops_before_install_and_cleans_up(tmp_path, monkeyp
 
     def refuse(command, **_kwargs):
         assert Path(command[-1]) == source / 'native'
-        directories.append(Path(command[command.index('-w') + 1]))
+        directories.append(Path(command[command.index('--out-dir') + 1]))
         return 1
 
     monkeypatch.setattr(update, '_run', refuse)
@@ -71,12 +81,10 @@ def _built_wheels(tmp_path):
     return wheels
 
 
-@pytest.mark.parametrize('uv', [None, '/tools/uv'])
-def test_runtime_installs_both_local_wheels_in_one_resolution(tmp_path, monkeypatch, uv):
+def test_runtime_installs_both_local_wheels_in_one_resolution(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from daecore import package_install
-
+    uv = '/tools/uv'
     commands = []
     monkeypatch.setattr(package_install, 'uv_executable', lambda _: uv)
 
@@ -94,10 +102,7 @@ def test_runtime_installs_both_local_wheels_in_one_resolution(tmp_path, monkeypa
     assert '--no-deps' not in commands[0], 'third-party dependencies must still resolve'
     assert all(isinstance(item, str) for item in commands[0]), 'the installer receives every argument as text'
     python = str(package_install.runtime_executable(venv, 'python'))
-    if uv is None:
-        assert commands[0][:7] == [python, '-I', '-X', 'utf8', '-m', 'pip', 'install'], 'without uv, isolated pip installs the same copies'
-    else:
-        assert commands[0][:6] == [uv, 'pip', 'install', '--compile-bytecode', '--python', python]
+    assert commands[0][:6] == [uv, 'pip', 'install', '--compile-bytecode', '--python', python]
     copies = [Path(item) for item in commands[0][-2:]]
     assert [copy.name for copy in copies] == [Path(wheel).name for wheel in wheels]
     assert all(venv not in copy.parents and tmp_path not in copy.parents for copy in copies), \
@@ -106,9 +111,21 @@ def test_runtime_installs_both_local_wheels_in_one_resolution(tmp_path, monkeypa
     assert list(venv.iterdir()) == [], 'the candidate carries only what the installer wrote'
 
 
-def test_private_wheel_copies_are_removed_even_when_the_install_fails(tmp_path, monkeypatch):
-    from daecore import package_install
+def test_a_runtime_without_uv_refuses_instead_of_falling_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(package_install, 'uv_executable', lambda _: None)
+    monkeypatch.setattr(package_install.subprocess, 'run', lambda *_a, **_k: pytest.fail('no installer may run'))
+    venv = tmp_path / 'runtime'
+    venv.mkdir()
+    with pytest.raises(RuntimeError, match='uv installer'):
+        update._runtime_pip_install(_built_wheels(tmp_path))(venv, '0.1.0')
+    source = tmp_path / 'source'
+    source.mkdir()
+    with pytest.raises(RuntimeError, match='uv installer'):
+        with update._build_source_wheels(str(source)):
+            pytest.fail('a source build without uv must not yield')
 
+
+def test_private_wheel_copies_are_removed_even_when_the_install_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(package_install, 'uv_executable', lambda _: '/tools/uv')
     copies: list[Path] = []
 

@@ -499,12 +499,17 @@ def _build_source_wheels(install_spec: str):
     if not os.path.isdir(install_spec):
         yield None
         return
+    import shutil
+    from tempfile import TemporaryDirectory
+
     from packaging.utils import parse_wheel_filename
 
-    from daecore.package_install import pip_command
+    from daecore.daemon.maintenance.events import measure_update_phases
+    from daecore.package_install import private_uv_project, require_uv
     from daecore.paths import home
     from daecore.work import WorkArea
 
+    uv = require_uv(sys.executable)
     source = Path(install_spec).resolve()
     projects = [('daecore', source, 'Building the Python package')]
     native = source / 'native'
@@ -531,12 +536,21 @@ def _build_source_wheels(install_spec: str):
         for name, project, label in projects:
             if name == 'daecore-core' and cached is not None:
                 continue
-            with term.task(label, stream=sys.stdout):
+            # uv builds in a private folder, so nothing but this process, which
+            # holds the work allocation, ever writes into the shared work group.
+            # The build runs on this runtime's interpreter, as the compiled
+            # core's tags must match it, never on whichever Python uv finds, and
+            # reads no uv settings from the folder the operator runs it in.
+            with (term.task(label, stream=sys.stdout), measure_update_phases('source_build'),
+                  TemporaryDirectory(prefix='daecore-build-', ignore_cleanup_errors=True) as staging,
+                  private_uv_project() as uv_project):
                 rc = _run(
-                    pip_command(sys.executable, ('wheel', '--no-deps', '-w', str(wheel_dir), str(project)),
-                                work_path=work.path),
-                    check=False, quiet=True,
+                    [uv, 'build', '--wheel', '--python', sys.executable, '--out-dir', staging, str(project)],
+                    check=False, quiet=True, env={'UV_PROJECT': str(uv_project)},
                 )
+                if rc == 0:
+                    for wheel in Path(staging).glob('*.whl'):
+                        shutil.move(wheel, wheel_dir / wheel.name)
             if rc != 0:
                 raise RuntimeError(f'failed to build {name} from {project}; see the build error above')
         wheels = sorted(wheel_dir.glob('*.whl'))
@@ -564,8 +578,7 @@ def _runtime_pip_install(artifacts: tuple[str, ...], *, core_identity: str | Non
     another process and the candidate never carries the copy. uv links every
     unchanged distribution from its cache and writes console scripts for the
     candidate interpreter, so an update whose dependencies did not change
-    copies almost nothing; it resolves against uv's index settings, not pip's.
-    Without uv, pip installs the same copies.
+    copies almost nothing; it resolves against uv's index settings.
     """
     def _install(venv_dir: Path, _target_version: str) -> None:
         from daecore.package_install import install_wheels
@@ -1304,14 +1317,14 @@ def _cmd_update(
         candidate_version = published_target_version
         pip_install = None  # the default seam installs daecore==<version>
 
-    # What pip is asked to resolve, fixed BEFORE any flavor suffix is added.
+    # What the installer is asked to resolve, fixed BEFORE any flavor suffix is added.
     # The suffix names a directory, never a published distribution.
     requirement_version = target_version
     runtime_root = update.default_runtime_root()
     repair_needed = accelerator_pending or runtime_repair_pending
     if repair_needed:
         # A provider switch or same-version runtime repair must land beside the
-        # active directory. The suffix names a directory only; pip still receives
+        # active directory. The suffix names a directory only; the installer still receives
         # the real published/source version above.
         separator = '.' if '+' in target_version else '+'
         target_version = f'{target_version}{separator}{target_accelerator_mode}'

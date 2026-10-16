@@ -110,13 +110,12 @@ dependencies = [
     # meaningful idle cost; keeping it in the base runtime also ensures the
     # side-by-side updater cannot silently drop live reindex.
     "watchdog>=4.0",
-    # uv ships as a base dependency so `daecore update`'s incremental dep-sync
-    # always has the fast installer available, even when the operator has no uv
-    # on PATH. uv hardlinks from a shared wheel cache instead of pip's
-    # copy+unpack — on Windows that also avoids the per-file Defender scans that
-    # dominate an update's wall-clock. The CLI resolves a venv-local uv via
-    # `_uv_exe` (cli/commands/update.py) and only falls back to `pipx runpip`
-    # when neither PATH nor the venv has one.
+    # uv ships as a base dependency because runtimes are created without pip:
+    # `daecore update` uses this uv, or one on PATH, to build source wheels,
+    # install packages and check dependencies (package_install.require_uv).
+    # uv hardlinks from a shared wheel cache instead of copying and unpacking —
+    # on Windows that also avoids the per-file Defender scans that dominate an
+    # update's wall-clock.
     "uv>=0.5",
     # psutil backs the ingest RAM governor (retrieval/ingest_governor.IngestRamGovernor):
     # it reads system memory% to throttle the embed/classify forward-pass spike

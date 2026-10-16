@@ -596,15 +596,21 @@ class Runner:
     ) -> list[Step]:
         """Run dependency validation and inventory the exact installed venv."""
         selected_python = Path(python or self.box.venv_python)
+        # A runtime carries no pip; the uv it ships checks it, reading no uv
+        # configuration that could replace installed metadata.
         dependency = self._launch(
-            (str(selected_python), '-m', 'pip', 'check'),
+            (
+                str(selected_python.with_name('uv.exe' if os.name == 'nt' else 'uv')),
+                'pip', 'check', '--no-config', '--python', str(selected_python),
+            ),
             timeout=300.0,
             cwd=self.box.workspace,
+            pin_dependencies=False,
         )
         steps = [self.step(
             _artifact_step('installed_dependency_check', artifact_role),
             dependency,
-            proof='pip reports no broken installed requirements',
+            proof='uv reports no broken installed requirements',
         )]
 
         probe = (

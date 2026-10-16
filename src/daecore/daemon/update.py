@@ -564,11 +564,11 @@ def install_side_by_side(
     interrupted update.
 
     ``target_version`` names the runtime DIRECTORY; ``requirement_version``
-    is what pip is asked to resolve, defaulting to the same string. They
-    diverge for an accelerator flavor: the directory must be distinct per
+    is what the installer is asked to resolve, defaulting to the same string.
+    They diverge for an accelerator flavor: the directory must be distinct per
     flavor (``daecore-1.2.3+cuda``), while the flavor is applied by a
     separate provider install afterwards and is not part of any published
-    requirement — asking pip for ``daecore==1.2.3+cuda`` can only fail.
+    requirement — asking for ``daecore==1.2.3+cuda`` can only fail.
 
     The callables (``create_venv``, ``pip_install``, ``validate``) carry the
     production defaults but exist as injection seams so tests can run the
@@ -627,8 +627,10 @@ def install_side_by_side(
         requirement_version if requirement_version is not None else target_version
     )
     try:
-        create_fn(target_dir)
-        pip_fn(target_dir, requirement)
+        with measure_update_phases('candidate_venv') as next_phase:
+            create_fn(target_dir)
+            next_phase('candidate_install')
+            pip_fn(target_dir, requirement)
     except Exception as exc:  # noqa: BLE001 - every install failure is cleaned up and reported
         # Best-effort cleanup: failed install must leave no half-built dir.
         remove_runtime_tree(target_dir)
@@ -662,7 +664,8 @@ def _validation_error(
     if validate is None:
         return None
     try:
-        validate(target_dir)
+        with measure_update_phases('candidate_validation'):
+            validate(target_dir)
     except Exception as exc:  # noqa: BLE001 - the caller's validation failure is the outcome
         return InstallOutcome(
             status='error',
@@ -724,6 +727,8 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
     prove that the promoted runtime can serve the installation it is about to
     own.
     """
+    from daecore.package_install import require_uv
+
     sub = 'Scripts' if sys.platform == 'win32' else 'bin'
     suffix = '.exe' if sys.platform == 'win32' else ''
     python = venv_dir / sub / f'python{suffix}'
@@ -740,21 +745,30 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
         'import daecore.server.application as server\n'
         'assert isinstance(server.mcp, MCPServer), type(server.mcp)\n'
     )
+    # Each command is built when its turn comes, so a missing uv is reported
+    # as the dependency check, after the state and import refusals.
     checks = (
-        ([str(python), '-I', '-X', 'utf8', '-c', state_probe], 'stored-state compatibility'),
-        ([str(python), '-I', '-X', 'utf8', '-c', server_probe], 'server import'),
-        ([str(python), '-I', '-X', 'utf8', '-m', 'pip', 'check'], 'dependency check'),
+        (lambda: [str(python), '-I', '-X', 'utf8', '-c', state_probe], 'stored-state compatibility'),
+        (lambda: [str(python), '-I', '-X', 'utf8', '-c', server_probe], 'server import'),
+        (
+            lambda: [require_uv(str(python)), 'pip', 'check', '--no-config', '--python', str(python)],
+            'dependency check',
+        ),
     )
     from daecore.paths import home
 
-    probe_env = os.environ.copy()
+    # uv settings belong to installs: configured dependency metadata would
+    # replace what the candidate actually has installed and hide a missing
+    # requirement. `--no-config` skips discovered configuration files, and
+    # dropping UV_* settings also drops UV_CONFIG_FILE, which uv still obeys.
+    probe_env = {name: value for name, value in os.environ.items() if not name.upper().startswith('UV_')}
     probe_env.pop('PYTHONPATH', None)
     probe_env.pop('PYTHONHOME', None)
     probe_env['DAECORE_HOME'] = str(home())
     for command, label in checks:
         try:
             proc = subprocess.run(
-                command,
+                command(),
                 capture_output=True,
                 text=True,
                 encoding='utf-8',
@@ -763,7 +777,7 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
                 env=probe_env,
                 **no_window_kwargs(),
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
             raise RuntimeError(f'{label} could not run: {exc}') from exc
         if proc.returncode != 0:
             detail = ((proc.stdout or '') + (proc.stderr or '')).strip()
@@ -788,7 +802,7 @@ def _runtime_is_complete(venv_dir: Path) -> bool:
     ``runtime.find_repair_target`` separately requires one readable installed
     Daecore distribution before it can recover an active pointer. Dependency
     completeness is NOT proven here: the activation owner's candidate
-    validation (import probe plus ``pip check``) runs against every staged or
+    validation (import probe plus dependency check) runs against every staged or
     reused candidate before it can activate, and daemon process control's
     own target re-validation is the net that catches a broken pointer target
     before a daemon spawns against it.
@@ -816,36 +830,18 @@ operations. The marker alone is never an override.
 
 
 def _default_create_venv(target_dir: Path) -> None:
-    """Create a venv without letting stdlib bootstrap allocate Windows consoles."""
+    """Create an empty venv; the uv installer Daecore ships fills and checks it."""
     import venv as _venv
-    if os.name != 'nt':
-        _venv.create(target_dir, with_pip=True, clear=False, upgrade_deps=False)
-        return
+
     _venv.create(target_dir, with_pip=False, clear=False, upgrade_deps=False)
-    # ensurepip itself starts pip in another interpreter. Apply the policy in
-    # this dedicated bootstrap child, never to the concurrent updater process.
-    bootstrap = (
-        'import functools, subprocess, ensurepip; '
-        'subprocess.Popen = functools.partial(subprocess.Popen, '
-        'creationflags=subprocess.CREATE_NO_WINDOW); '
-        'ensurepip.bootstrap(upgrade=True, default_pip=True)'
-    )
-    env = dict(os.environ, VIRTUAL_ENV=str(target_dir))
-    for name in ('PYTHONHOME', 'PYTHONPATH', '__PYVENV_LAUNCHER__'):
-        env.pop(name, None)
-    subprocess.run(
-        [str(target_dir / 'Scripts' / 'python.exe'), '-I', '-X', 'utf8', '-c', bootstrap],
-        check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        creationflags=subprocess.CREATE_NO_WINDOW, env=env,
-    )
 
 
 def _default_pip_install(venv_dir: Path, target_version: str) -> None:
-    """Install the pinned release with the runtime installer: uv, else pip."""
+    """Install the pinned release with the runtime installer."""
     from daecore.package_install import install_packages, runtime_executable
 
     python = runtime_executable(venv_dir, 'python')
-    install_packages(str(python), (f'daecore=={target_version}',), prefer_uv=True, compile=True)
+    install_packages(str(python), (f'daecore=={target_version}',), compile=True)
 
 
 def remove_runtime_tree(path: Path) -> bool:

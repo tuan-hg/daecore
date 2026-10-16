@@ -14,28 +14,6 @@ from daecore import package_install
 from daecore.inference import accelerator
 
 
-@pytest.mark.parametrize('custody', [False, True])
-def test_pip_ignores_workspace_and_environment_modules(tmp_path, monkeypatch, custody):
-    from daecore.work import WorkArea
-
-    workspace = tmp_path / 'workspace'
-    workspace.mkdir()
-    marker = tmp_path / 'imported'
-    for name in ('pip', 'pathlib', 'sitecustomize'):
-        (workspace / f'{name}.py').write_text(f'open({str(marker)!r}, "w").close()\nraise RuntimeError("shadow")\n')
-    monkeypatch.chdir(workspace)
-    monkeypatch.setenv('PYTHONPATH', str(workspace))
-    with WorkArea(tmp_path / 'home').allocate('source-wheels', reason='test finished') as work:
-        work.payload.mkdir()
-        result = subprocess.run(
-            package_install.pip_command(sys.executable, ('--version',), work_path=work.path if custody else None),
-            capture_output=True, text=True, timeout=20,
-        )
-    assert not marker.exists(), 'ambient code ran before or after the custody import'
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.startswith('pip ')
-
-
 @pytest.mark.parametrize('location', ['path', 'target', 'current', 'both', 'missing'])
 def test_installer_resolution(tmp_path, monkeypatch, location):
     """A runtime's bundled uv outranks whatever uv is on PATH."""
@@ -54,8 +32,8 @@ def test_installer_resolution(tmp_path, monkeypatch, location):
     assert package_install.uv_executable(str(target)) == expected
 
 
-@pytest.mark.parametrize('uv', [None, '/tools/uv'])
-def test_accelerator_install_uses_target_cache_and_preserves_overlay_order(monkeypatch, uv):
+def test_accelerator_install_uses_target_cache_and_preserves_overlay_order(monkeypatch):
+    uv = '/tools/uv'
     calls = []
     monkeypatch.setattr(package_install, 'uv_executable', lambda _: uv)
     verdicts = iter([(False, 'missing'), (True, '')])
@@ -68,7 +46,7 @@ def test_accelerator_install_uses_target_cache_and_preserves_overlay_order(monke
 
     monkeypatch.setattr(package_install.subprocess, 'run', run)
     accelerator.ensure_runtime_provider(accelerator.runtime_install_plan('cuda'), python_executable='/target/python')
-    prefix = [uv, 'pip', 'install', '--python', '/target/python'] if uv else ['/target/python', '-I', '-X', 'utf8', '-m', 'pip', 'install']
+    prefix = [uv, 'pip', 'install', '--python', '/target/python']
     assert calls == [[*prefix, requirement] for requirement in accelerator.runtime_install_plan('cuda').install_requirements]
 
 
@@ -86,7 +64,7 @@ def test_installer_failure_stops_instead_of_retrying_with_another_installer(monk
 
     monkeypatch.setattr(package_install.subprocess, 'run', run)
     with pytest.raises(RuntimeError):
-        package_install.install_packages('/target/python', ('daecore==0.2.0',), prefer_uv=True, timeout=900)
+        package_install.install_packages('/target/python', ('daecore==0.2.0',), timeout=900)
     assert len(calls) == 1
 
 
@@ -103,7 +81,7 @@ def test_published_updates_use_the_shared_installer(monkeypatch, tmp_path):
     (python, requirements), options = calls[0]
     assert Path(python).parent.parent == tmp_path / "daecore-0.2.0"
     assert requirements == ('daecore==0.2.0',)
-    assert options == {'prefer_uv': True, 'compile': True}, 'published installs use the installer source installs use'
+    assert options == {'compile': True}, 'published installs use the installer source installs use'
 
 
 @pytest.mark.parametrize('explicit', [False, True])
@@ -130,9 +108,9 @@ def test_real_uv_ignores_workspace_configuration_and_keeps_explicit_policy(tmp_p
     monkeypatch.setattr(package_install.subprocess, 'run', dry_run)
     if explicit:
         with pytest.raises(RuntimeError, match='Failed to parse'):
-            package_install.install_packages(sys.executable, ('pip',), prefer_uv=True)
+            package_install.install_packages(sys.executable, ('pip',))
     else:
-        package_install.install_packages(sys.executable, ('pip',), prefer_uv=True)
+        package_install.install_packages(sys.executable, ('pip',))
 
 
 @pytest.mark.parametrize('level', ['user', 'system', 'environment'])
@@ -172,7 +150,7 @@ def test_real_uv_keeps_operator_configuration_while_isolating_the_workspace(tmp_
 
     monkeypatch.setattr(package_install.subprocess, 'run', dry_run)
     with pytest.raises(RuntimeError, match='No solution found'):
-        package_install.install_packages(sys.executable, (name + '==0.0.0',), prefer_uv=True)
+        package_install.install_packages(sys.executable, (name + '==0.0.0',))
     if level == 'environment':
         monkeypatch.setenv('UV_NO_INDEX', '1')
         monkeypatch.setenv('UV_FIND_LINKS', 'wheels')
@@ -180,22 +158,4 @@ def test_real_uv_keeps_operator_configuration_while_isolating_the_workspace(tmp_
         policy = (user if level == 'user' else system) / 'uv/uv.toml'
         policy.parent.mkdir(parents=True)
         policy.write_text('[pip]\nno-index = true\nfind-links = [' + json.dumps(wheels.as_uri()) + ']\n', encoding='utf-8')
-    package_install.install_packages(sys.executable, (name + '==0.0.0',), prefer_uv=True)
-
-
-def test_pip_keeps_relative_explicit_configuration(tmp_path, monkeypatch):
-    workspace = tmp_path / 'workspace'
-    workspace.mkdir()
-    (workspace / 'pip.ini').write_text('invalid explicit policy', encoding='utf-8')
-    monkeypatch.chdir(workspace)
-    monkeypatch.setenv('PIP_CONFIG_FILE', 'pip.ini')
-    real_run = subprocess.run
-
-    def inspect_configuration(command, **kwargs):
-        assert command[:6] == [sys.executable, '-I', '-X', 'utf8', '-m', 'pip']
-        # Exercise pip's actual configuration loader without installing anything.
-        return real_run([*command[:6], 'config', 'debug'], **kwargs)
-
-    monkeypatch.setattr(package_install.subprocess, 'run', inspect_configuration)
-    with pytest.raises(RuntimeError, match='Configuration file could not be loaded'):
-        package_install.install_packages(sys.executable, ('unused',))
+    package_install.install_packages(sys.executable, (name + '==0.0.0',))

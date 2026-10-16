@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: updates build and install with uv alone (2026-10-15).** New
+  runtimes no longer carry pip. The uv that ships with Daecore builds a
+  source update's wheels on the runtime's own Python, installs every
+  package and checks dependencies; building the Python package took 1 to 5
+  seconds instead of 5 to 10 in a measurement. Package installs follow
+  uv's index settings (`UV_INDEX_URL`, `uv.toml`), not pip's configuration.
+  Without uv, an update stops before anything changes and asks for a
+  reinstall.
+
 - **Changed: background health checks no longer grow the assurance ledger
   as stores grow (2026-10-15).** Running totals such as records checked
   are now measures, kept apart from the fault counts that describe health,

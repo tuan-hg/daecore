@@ -197,14 +197,14 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     ]
     user.CreateDesktopW.restype = wintypes.HANDLE
     user.CloseDesktop.argtypes = [wintypes.HANDLE]
-    name = 'DaecorePipTest-' + uuid.uuid4().hex
+    name = 'DaecoreBuildTest-' + uuid.uuid4().hex
     desktop = user.CreateDesktopW(name, None, None, 0, 0xF01FF, None)
     if not desktop:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         startup = subprocess.STARTUPINFO()
         startup.lpDesktop = name  # Never switched onto the user's screen.
-        env = dict(os.environ, PYTHONPATH=str(SRC), PIP_NO_INDEX='1', PIP_DISABLE_PIP_VERSION_CHECK='1')
+        env = dict(os.environ, PYTHONPATH=str(SRC), UV_OFFLINE='1')
         result = subprocess.run(
             [sys.executable, '-u', '-c', driver], cwd=tmp_path, env=env,
             startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE,
@@ -212,7 +212,7 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
         )
         assert result.returncode == 0, result.stdout + result.stderr
         # The parent has a visible console on the isolated desktop: without
-        # quiet-update suppression, pip would inherit it and this test fails.
+        # quiet-update suppression, the build would inherit it and this test fails.
         assert json.loads(result.stdout.splitlines()[0]) == {'console': True, 'visible': True}
         assert json.loads(observations.read_text()) == [
             {'console': False, 'visible': False}, {'console': False, 'visible': False},

@@ -53,7 +53,7 @@ ALLOWED: dict[str, set[str]] = {
     # Shared root helpers that reach managed work are not leaves. Every
     # module-level caller declares the dependency below.
     "(root):corpus_pause": {"_atomic_file"},
-    # The installer runs pip without a console window and reports its output.
+    # The installer runs uv without a console window and reports its output.
     "(root):package_install": {"subprocesses"},
     # Source-wheel provenance is shared by update and the evaluation freezer.
     "(root):package_build": {"_atomic_file"},
@@ -84,7 +84,7 @@ ALLOWED: dict[str, set[str]] = {
     # Operator plane: CLI may wire to any subsystem it fronts. Sentinel
     # probes are call-time imports now — no module-level edge remains.
     # package_install: the update verb resolves runtime executables through
-    # the installer's pip helper at module level (cli/commands/update.py).
+    # the installer's helper at module level (cli/commands/update.py).
     "cli": {
         "_atomic_file",
         "backup",

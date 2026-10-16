@@ -56,9 +56,10 @@ def test_candidate_construction_records_duration_without_claiming_success(tmp_pa
     )
     assert result.status == ('error' if failed else 'staged')
     rows = _durations(home)
-    assert len(rows) == 1
-    assert rows[0]['phase'] == 'candidate_build' and rows[0]['duration_ms'] >= 0
-    assert 'outcome' not in rows[0]
+    # Construction is timed as a whole and by its parts; a failed install is never validated.
+    parts = ['candidate_venv', 'candidate_install', *([] if failed else ['candidate_validation'])]
+    assert [row['phase'] for row in rows] == [*parts, 'candidate_build']
+    assert all(row['duration_ms'] >= 0 and 'outcome' not in row for row in rows)
 
 
 def test_interrupted_candidate_is_timed_and_the_original_error_survives(tmp_path, monkeypatch):
@@ -74,7 +75,7 @@ def test_interrupted_candidate_is_timed_and_the_original_error_survives(tmp_path
             create_venv=interrupted, pip_install=lambda *_: None, validate=lambda _: None,
         )
     assert caught.value is error
-    assert _durations(tmp_path)[0]['phase'] == 'candidate_build'
+    assert [row['phase'] for row in _durations(tmp_path)] == ['candidate_venv', 'candidate_build']
 
 
 @pytest.mark.parametrize('error', [OSError('closed log'), ValueError('bad stream')])

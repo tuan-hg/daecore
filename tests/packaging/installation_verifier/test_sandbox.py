@@ -681,7 +681,7 @@ def test_import_proof_requires_this_sandbox_venv(box, tmp_path, monkeypatch) -> 
     assert 'exact sandbox venv' in step.detail
 
 
-def test_installed_distribution_records_pip_check_inventory_and_entry_points(
+def test_installed_distribution_records_dependency_check_inventory_and_entry_points(
     box,
     tmp_path,
     monkeypatch,
@@ -690,11 +690,13 @@ def test_installed_distribution_records_pip_check_inventory_and_entry_points(
     drive = runner.Runner(box, book)
     box.daecore_exe.touch()
     box.mcp_exe.touch()
+    uv = box.venv_python.with_name('uv.exe' if os.name == 'nt' else 'uv')
+    check = (str(uv), 'pip', 'check', '--no-config', '--python', str(box.venv_python))
     outcomes = iter((
         runner.Outcome(
-            command=(str(box.venv_python), '-m', 'pip', 'check'),
+            command=check,
             returncode=0,
-            stdout='No broken requirements found.\n',
+            stdout='All installed packages are compatible\n',
             stderr='',
             duration_ms=10.0,
         ),
@@ -715,7 +717,10 @@ def test_installed_distribution_records_pip_check_inventory_and_entry_points(
             duration_ms=20.0,
         ),
     ))
-    monkeypatch.setattr(drive, '_launch', lambda *_args, **_kwargs: next(outcomes))
+    launched = []
+    monkeypatch.setattr(
+        drive, '_launch', lambda command, **kwargs: launched.append((command, kwargs)) or next(outcomes),
+    )
 
     steps = drive.verify_installed_distribution(
         artifact_role='candidate', expected_version='0.2.0',
@@ -725,6 +730,8 @@ def test_installed_distribution_records_pip_check_inventory_and_entry_points(
         receipt.STATUS_PASSED,
         receipt.STATUS_PASSED,
     ]
+    # The runtime carries no pip: its own uv checks it without pinned installs.
+    assert launched[0][0] == check and launched[0][1]['pin_dependencies'] is False
     inventory = steps[1].data['distributions']
     assert inventory[0] == {'name': 'daecore', 'version': '0.2.0'}
     assert steps[1].data['entry_points'] == {
@@ -742,7 +749,7 @@ def test_installed_distribution_rejects_wrong_version_or_missing_entry_point(
     drive = runner.Runner(box, book)
     outcomes = iter((
         runner.Outcome(
-            command=(str(box.venv_python), '-m', 'pip', 'check'),
+            command=('uv', 'pip', 'check'),
             returncode=0,
             stdout='',
             stderr='',

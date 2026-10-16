@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_probe_checks_server_before_dependencies(tmp_path, monkeypatch) -> None:
+    from daecore import package_install
+
     calls = []
 
     def fake_run(command, **kwargs):
@@ -19,17 +21,19 @@ def test_probe_checks_server_before_dependencies(tmp_path, monkeypatch) -> None:
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
     monkeypatch.setattr('subprocess.run', fake_run)
+    monkeypatch.setattr(package_install, 'uv_executable', lambda _: '/tools/uv')
     update.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert len(calls) == 3
-    assert all(command[1:4] == ['-I', '-X', 'utf8'] for command, _ in calls)
+    assert all(command[1:4] == ['-I', '-X', 'utf8'] for command, _ in calls[:2])
     assert calls[0][0][4] == '-c'
     assert 'validate_runtime_state_compatibility' in calls[0][0][5]
     assert 'validate_runtime_state_compatibility(load_daemon_config())' in calls[0][0][5]
     assert 'import daecore.server' not in calls[0][0][5]
     assert 'import daecore.server' in calls[1][0][5]
     assert 'mcp.server.mcpserver' in calls[1][0][5]
-    assert calls[2][0][-3:] == ['-m', 'pip', 'check']
+    # The runtime carries no pip; the uv it ships checks its dependencies.
+    assert calls[2][0] == ['/tools/uv', 'pip', 'check', '--no-config', '--python', calls[0][0][0]]
 
 
 def test_probe_uses_live_home_without_source_import_overrides(
@@ -46,6 +50,7 @@ def test_probe_uses_live_home_without_source_import_overrides(
     monkeypatch.setenv('DAECORE_HOME', str(live_home))
     monkeypatch.setenv('PYTHONPATH', 'C:/wrong/source')
     monkeypatch.setenv('PYTHONHOME', 'C:/wrong/home')
+    monkeypatch.setenv('UV_CONFIG_FILE', 'C:/operator/uv.toml')
     environments = []
 
     def fake_run(_command, **kwargs):
@@ -60,6 +65,74 @@ def test_probe_uses_live_home_without_source_import_overrides(
     ]
     assert all('PYTHONPATH' not in env for env in environments)
     assert all('PYTHONHOME' not in env for env in environments)
+    assert not [name for env in environments for name in env if name.upper().startswith('UV_')]
+
+
+def test_dependency_check_reads_installed_metadata_despite_uv_configuration(
+    tmp_path, monkeypatch,
+) -> None:
+    import os
+    import venv
+
+    from daecore.package_install import uv_executable
+
+    candidate = tmp_path / 'candidate'
+    venv.EnvBuilder(with_pip=False).create(candidate)
+    python = candidate / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    site = Path(subprocess.run(
+        [str(python), '-I', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'],
+        capture_output=True, text=True, check=True, timeout=30,
+    ).stdout.strip())
+    dist = site / 'broken-1.0.dist-info'
+    dist.mkdir(parents=True)
+    (dist / 'METADATA').write_text(
+        'Metadata-Version: 2.1\nName: broken\nVersion: 1.0\nRequires-Dist: daecore-absent-requirement\n',
+        encoding='utf-8',
+    )
+    (dist / 'RECORD').write_text('', encoding='utf-8')
+    (dist / 'WHEEL').write_text('Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n', encoding='utf-8')
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    override = workspace / 'uv.toml'
+    override.write_text(
+        '[[dependency-metadata]]\nname = "broken"\nversion = "1.0"\nrequires-dist = []\n',
+        encoding='utf-8',
+    )
+    uv = uv_executable(str(python))
+    real_run = subprocess.run
+    # Read normally, this configuration hides the missing requirement.
+    hidden = real_run([uv, 'pip', 'check', '--python', str(python)], cwd=workspace, capture_output=True, timeout=60)
+    assert hidden.returncode == 0, hidden.stdout + hidden.stderr
+    monkeypatch.chdir(workspace)
+    monkeypatch.setenv('UV_CONFIG_FILE', str(override))
+
+    def run_only_the_dependency_check(command, **kwargs):
+        if command[1:3] == ['pip', 'check']:
+            return real_run(command, **kwargs)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    monkeypatch.setattr(subprocess, 'run', run_only_the_dependency_check)
+
+    with pytest.raises(RuntimeError, match='daecore-absent-requirement'):
+        update.validate_runtime_candidate(candidate)
+
+
+def test_a_missing_uv_is_reported_by_the_dependency_check_after_the_other_probes(
+    tmp_path, monkeypatch,
+) -> None:
+    from daecore import package_install
+
+    calls = []
+    monkeypatch.setattr(
+        'subprocess.run',
+        lambda command, **_kwargs: calls.append(command) or SimpleNamespace(returncode=0, stdout='', stderr=''),
+    )
+    monkeypatch.setattr(package_install, 'uv_executable', lambda _: None)
+
+    with pytest.raises(RuntimeError, match='dependency check could not run: the uv installer'):
+        update.validate_runtime_candidate(tmp_path / 'candidate')
+
+    assert len(calls) == 2, 'state compatibility and server import ran first'
 
 
 def test_probe_reports_dependency_failure(tmp_path, monkeypatch) -> None:

@@ -435,7 +435,7 @@ def ensure_runtime_provider(
             return install(requirement)
         from daecore.package_install import install_packages
 
-        install_packages(python_executable, (requirement,), prefer_uv=True, timeout=900)
+        install_packages(python_executable, (requirement,), timeout=900)
         return None
 
     try:

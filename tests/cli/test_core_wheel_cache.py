@@ -32,7 +32,7 @@ def _source_tree(root: Path) -> Path:
 
 def _fake_builder(built: list[str]):
     def build(command, **_kwargs):
-        directory = Path(command[command.index('-w') + 1])
+        directory = Path(command[command.index('--out-dir') + 1])
         project = Path(command[-1])
         name = 'daecore_core' if project.name == 'native' else 'daecore'
         (directory / f'{name}-0.1.0-py3-none-any.whl').write_bytes(name.encode())
