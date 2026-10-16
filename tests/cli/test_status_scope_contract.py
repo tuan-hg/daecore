@@ -190,9 +190,20 @@ def test_status_surfaces_daemon_and_index_observation_failures(
     assert "index_generation_unreadable" in snapshot.degradation
 
 
-def test_status_uses_readiness_for_a_model_free_recall_path(
+@pytest.mark.parametrize(
+    ("readiness", "models_warm", "recall_ready"),
+    [
+        ({"phase": "ready", "posture": "model-free"}, False, True),
+        # A reply without the readiness block is unknown, never inferred.
+        (None, True, None),
+    ],
+)
+def test_status_takes_recall_readiness_only_from_the_readiness_block(
     tmp_path,
     monkeypatch,
+    readiness,
+    models_warm,
+    recall_ready,
 ) -> None:
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     _bound_owners(monkeypatch)
@@ -202,8 +213,8 @@ def test_status_uses_readiness_for_a_model_free_recall_path(
             "alive": True,
             "host": "127.0.0.1",
             "port": 7424,
-            "models_warm": False,
-            "readiness": {"phase": "ready", "posture": "model-free"},
+            "models_warm": models_warm,
+            "readiness": readiness,
             "maintenance": {
                 "active": False,
                 "integrity": "ok",
@@ -217,7 +228,7 @@ def test_status_uses_readiness_for_a_model_free_recall_path(
 
     snapshot = build_status_snapshot(requested_root=tmp_path)
 
-    assert snapshot.daemon.recall_ready is True
+    assert snapshot.daemon.recall_ready is recall_ready
 
 
 def test_status_surfaces_unreadable_disable_state_and_deferred_rebuild(

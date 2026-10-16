@@ -14,6 +14,7 @@ from daecore import read_posture
 from daecore.operations.frozen_read import FrozenReadCapability, FrozenReadRefused
 from daecore.server import frozen_reads, lifecycle
 from daecore.server.frozen_reads import FrozenReads
+from tests._helpers.query_log import channel_status
 from tests._helpers.records import commit_test_records, make_record
 from tests._helpers.replies import internal_packet, rendered
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -781,12 +782,14 @@ def test_frozen_trace_writers_do_not_even_create_their_destinations(frozen_world
     monkeypatch.setenv('DAECORE_DISABLE_PROFILE_FILE', '0')
     monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
     monkeypatch.setattr(query_log, 'telemetry_key', lambda: b'k' * 32)
+    entry = {'tool': 'recall', 'query': 'cache', 'results': [], 'duration_ms': 1,
+             'channel_status': channel_status()}
     with read_posture.bind(frozen_world.view):
         profile_io.profile_write('frozen profile')
-        assert query_log.append_recall(tool='recall', query='cache', results=[], duration_ms=1) is None
+        assert query_log.append_recall(**entry) is None
     assert not profile.parent.exists() and not queries.parent.exists()
     profile_io.profile_write('ordinary profile')
-    assert query_log.append_recall(tool='recall', query='cache', results=[], duration_ms=1)
+    assert query_log.append_recall(**entry)
     assert profile.is_file() and queries.is_file()
 
 

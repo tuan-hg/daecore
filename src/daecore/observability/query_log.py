@@ -1,7 +1,7 @@
 """Append-only sealed query log for local retrieval observability.
 
-The MCP server appends one line per recall call (``recall``,
-``timeline``, ``recent_context``). Evaluation reads the retained schema.
+The MCP ``recall`` tool appends one line per call. Evaluation reads the
+retained schema.
 
 Default path: ``~/.daecore/queries.jsonl`` (auto-created on first write).
 Override: ``DAECORE_QUERY_LOG_PATH=/some/path.jsonl``.
@@ -30,7 +30,7 @@ Schema (of each sealed record):
       "id":             "q-<ISO>-<micro>",   // sortable string
       "ts":             "2026-04-30T14:32:18.443Z",
       "result_schema_version": 2,
-      "tool":           "recall" | "timeline" | "recent_context",
+      "tool":           "recall",
       "query":          "<raw query text>",
       "recall_focus":   "general" | "rationale" | ... ,   // resolved focus
       "focus_explicit": <bool>,                           // caller stated it
@@ -42,7 +42,12 @@ Schema (of each sealed record):
       "agent_runtime":  "<normalized name?>",
       "agent_session":  "<session-id?>",
       "channel_status": {
-        "corpus": {"attempted": true, "delivered_rows": 5},
+        "corpus": {
+          "attempted": true,
+          "delivered_rows": 5,
+          "computed_only_rows": 0,
+          "degraded": false
+        },
         "memory": {
           "attempted": true,
           "delivered_rows": 2,
@@ -58,17 +63,17 @@ Schema (of each sealed record):
           "section_path": "## ...",
           "score":        <float 0-1>,
           "score_layers": { "final": <float> },
+          "shown":        "delivered" | "computed_only",
           // memory-channel rows additionally carry (all optional):
           //   memory_id, rank (1-based final rank), ranking_pipeline,
           //   score_kind, degradation_reason, drop_reason,
-          //   shown ("delivered" | "computed_only"),
           //   pending_projection
         }
       ]
     }
 
-``agent_runtime`` and ``agent_session`` are optional on writers and
-readers for back-compat with older entries.
+``agent_runtime`` and ``agent_session`` are optional: a host may not
+identify itself.
 """
 from __future__ import annotations
 
@@ -139,6 +144,7 @@ def append_recall(
     query: str,
     results: list[dict[str, Any]],
     duration_ms: float,
+    channel_status: dict[str, Any],
     max_results: int | None = None,
     agent_runtime: str | None = None,
     agent_session: str | None = None,
@@ -146,7 +152,6 @@ def append_recall(
     focus_explicit: bool | None = None,
     strict_role_inventory: dict[str, Any] | None = None,
     inspection_hint_reasons: list[str] | None = None,
-    channel_status: dict[str, Any] | None = None,
 ) -> str | None:
     """Append one entry. Return its id, or None if disabled or failed."""
     if read_posture.active() or not is_enabled():
@@ -202,6 +207,7 @@ def _build_entry(
     query: str,
     results: list[dict[str, Any]],
     duration_ms: float,
+    channel_status: dict[str, Any],
     max_results: int | None = None,
     agent_runtime: str | None = None,
     agent_session: str | None = None,
@@ -209,7 +215,6 @@ def _build_entry(
     focus_explicit: bool | None = None,
     strict_role_inventory: dict[str, Any] | None = None,
     inspection_hint_reasons: list[str] | None = None,
-    channel_status: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     now = datetime.now(UTC)
     iso_ts = now.strftime('%Y-%m-%dT%H:%M:%S.') + f'{now.microsecond // 1000:03d}Z'
@@ -256,31 +261,21 @@ def _build_entry(
         entry['inspection_hint_reasons'] = [
             str(reason) for reason in inspection_hint_reasons
         ]
-    if channel_status is not None:
-        # Version 2 is a completeness claim, not merely a writer version:
-        # callers that do not describe both channel attempts must remain
-        # legacy/incomplete in downstream coverage reports.
-        entry['result_schema_version'] = QUERY_RESULT_SCHEMA_VERSION
-        entry['channel_status'] = channel_status
+    entry['result_schema_version'] = QUERY_RESULT_SCHEMA_VERSION
+    entry['channel_status'] = channel_status
     return entry
 
 
 def _chunk_summary(result: dict[str, Any]) -> dict[str, Any]:
-    """Project a searcher result dict into the schema's chunk shape.
-
-    Tolerant of missing fields. Older code paths might not include
-    ``chunk_id``; falls back to derived synthetics rather than raising.
-    """
+    """Project one recall row into the schema's chunk shape."""
     score = result.get('score')
     out: dict[str, Any] = {
-        'chunk_id': result.get('chunk_id') or result.get('id') or '',
-        'source': result.get('source', '?'),
-        'source_path': result.get('source_path') or '',
+        'chunk_id': result['chunk_id'],
+        'source': result['source'],
+        'source_path': result['source_path'],
         'section_path': result.get('section_path'),
         'score': round(float(score), 4) if score is not None else None,
-        # Current records are explicit. Missing ``shown`` remains readable on
-        # historical rows, but a new writer never leaves delivery ambiguous.
-        'shown': result.get('shown') or 'delivered',
+        'shown': result['shown'],
     }
     # MCP recalls expose the final fused/reranked score here. Additional
     # ranking features are attached below when their producer supplied them.
@@ -288,8 +283,8 @@ def _chunk_summary(result: dict[str, Any]) -> dict[str, Any]:
         out['score_layers'] = {'final': round(float(score), 4)}
     # Memory-channel rows carry their ranking identity and disposition so a
     # log read reconstructs rank, pipeline, score kind, degradation, and why
-    # a memory did or did not surface — without re-running retrieval. All
-    # optional: corpus rows and older writers simply omit them.
+    # a memory did or did not surface — without re-running retrieval. Each is
+    # logged only when the row carries it.
     for key in (
         'memory_id', 'rank', 'ranking_pipeline', 'score_kind',
         'degradation_reason', 'drop_reason',

@@ -155,8 +155,8 @@ def _write_invalid_uninstall_journal() -> None:
     }), encoding='utf-8')
 
 
-def _write_current_journal_with_retired_scope_fields() -> None:
-    """Write a hash-valid current record carrying removed fields."""
+def _write_current_journal_with_unknown_intent_fields() -> None:
+    """Write a hash-valid current record whose intent carries unknown fields."""
     path = uninstall_journal_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     intent = {
@@ -535,7 +535,7 @@ def test_native_free_relay_fails_closed_on_hash_valid_semantic_tamper(
 ) -> None:
     from daecore.relay_support import startup
 
-    _write_current_journal_with_retired_scope_fields()
+    _write_current_journal_with_unknown_intent_fields()
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
     assert startup.maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False

@@ -1,8 +1,8 @@
 """Save classification: what one authority-file edit obliges the daemon to do.
 
-Corpus-policy edits map to scoped or full rebuilds; geometry edits stage a
-``daecore refresh``; process-stable edits stage a restart; ``[setup.*]``
-edits stage ``daecore setup``; comment-only saves are semantic no-ops.
+Corpus-policy edits map to scoped or full rebuilds; process-stable edits
+stage a restart; ``[setup.*]`` edits stage ``daecore setup``; comment-only
+saves are semantic no-ops.
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def test_comment_only_save_is_semantic_noop() -> None:
     )
     assert change.semantic_noop is True
     assert change.changed_workspaces == ()
-    assert not (change.staged_refresh or change.staged_restart or change.staged_setup)
+    assert not (change.staged_restart or change.staged_setup)
 
 
 def test_one_stanza_edit_targets_one_workspace() -> None:
@@ -72,7 +72,7 @@ def test_archive_rules_change_only_their_workspace_and_empty_defaults_do_not_reb
     change = classify_change(original, changed, _registry('ws-alpha', 'ws-beta'))
     assert change.changed_workspaces == ('ws-alpha',)
     assert not change.global_corpus_change
-    assert not (change.staged_refresh or change.staged_restart or change.staged_setup)
+    assert not (change.staged_restart or change.staged_setup)
     assert changed.stanzas['ws-alpha'].archive.live_globs == ('docs/archive/README.md',)
 
 

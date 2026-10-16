@@ -352,6 +352,10 @@ UNINSTALL_RECOVERABLE_PHASES = frozenset({
 UNINSTALL_JOURNAL_PHASES = frozenset({
     "prepared", "complete", *UNINSTALL_RECOVERABLE_PHASES,
 })
+UNINSTALL_INTENT_KEYS = frozenset({
+    "purge", "system_home", "store_targets", "home_id",
+    "key_deletion", "bundle_proof", "manifest", "host_items",
+})
 MAINTENANCE_INTENT_SCHEMA_VERSION = 1
 MAINTENANCE_INTENT_KEYS = frozenset({
     "schema_version",
@@ -665,8 +669,8 @@ def validate_uninstall_journal(payload) -> str | None:
     purge = intent.get('purge')
     if not isinstance(purge, bool):
         return 'uninstall journal purge intent is invalid'
-    if 'scope' in intent or 'system_removal' in intent:
-        return 'current uninstall journal contains retired scope fields'
+    if set(intent) != UNINSTALL_INTENT_KEYS:
+        return 'uninstall journal intent fields do not match the supported schema'
     store_targets = intent.get('store_targets')
     if not isinstance(store_targets, list):
         return 'uninstall journal store targets are invalid'

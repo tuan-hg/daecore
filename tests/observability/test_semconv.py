@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+from tests._helpers.query_log import channel_status
+
 _TELEMETRY_TEST_KEY = b'k' * 32
 
 
@@ -266,13 +268,14 @@ def test_query_log_validates_entries_before_append(tmp_path, monkeypatch) -> Non
         max_results=5,
         agent_runtime='codex-cli',
         agent_session='sess-1',
+        channel_status=channel_status(),
     )
 
     assert entry_id is not None
     rows = _rows(tmp_path / 'queries.jsonl')
     assert rows[0]['tool'] == 'prepare_brief'
     assert rows[0]['chunks'] == []
-    assert 'result_schema_version' not in rows[0]
+    assert rows[0]['result_schema_version'] == 2
 
 
 def test_query_schema_v2_requires_consistent_channel_dispositions() -> None:
@@ -397,6 +400,7 @@ def test_current_event_writers_pass_whole_home_verification(
         max_results=5,
         agent_runtime='contract-test',
         agent_session='session-1',
+        channel_status=channel_status(),
     )
     assert append_reindex_event(
         'watcher_failed',

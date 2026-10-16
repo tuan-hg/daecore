@@ -80,6 +80,8 @@ def _journal(relay, **overrides):
         "key_deletion": None,
         "bundle_proof": {"home": "x"},
         "manifest": {"record_count": 0},
+        "home_id": None,
+        "host_items": [],
     }
     intent.update(overrides.pop("intent", {}))
     payload = {
@@ -116,7 +118,7 @@ def test_valid_journal_passes(relay):
         ({"phase": "committed"}, "recoverable uninstall journal disposition is invalid"),
         (
             {"intent": {"scope": "user"}},
-            "current uninstall journal contains retired scope fields",
+            "uninstall journal intent fields do not match the supported schema",
         ),
         ({"intent": {"store_targets": "x"}}, "uninstall journal store targets are invalid"),
     ],

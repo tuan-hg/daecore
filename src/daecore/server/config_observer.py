@@ -260,7 +260,7 @@ class ConfigObserver:
             append_reindex_event(
                 'config_semantic_change', 'info',
                 revision=revision, changed_workspaces=0, global_corpus=True,
-                staged_refresh=False, staged_restart=False, staged_setup=False,
+                staged_restart=False, staged_setup=False,
             )
             self._update_hard_refresh_state(doc, registry)
             if self._hard_refresh_pending:
@@ -281,7 +281,6 @@ class ConfigObserver:
             revision=revision,
             changed_workspaces=len(changes.changed_workspaces),
             global_corpus=changes.global_corpus_change,
-            staged_refresh=changes.staged_refresh,
             staged_restart=changes.staged_restart,
             staged_setup=changes.staged_setup,
         )
@@ -293,16 +292,16 @@ class ConfigObserver:
         )
         global_corpus_work = changes.global_corpus_change and bool(enabled)
         if not corpus_scopes and not global_corpus_work:
-            if changes.staged_refresh or self._hard_refresh_pending:
+            if self._hard_refresh_pending:
                 self._update_hard_refresh_state(doc, registry)
                 self._resume_parked_scopes()
             return True
-        if changes.staged_refresh or self._hard_refresh_pending:
+        if self._hard_refresh_pending:
             self._update_hard_refresh_state(doc, registry)
         if self._hard_refresh_pending:
-            # Park corpus intent while the served generation carries different
-            # hard geometry. A later manual refresh may apply it wholesale; a
-            # revert of the hard edit resumes these exact scopes automatically.
+            # Park corpus intent while the served generation predates the
+            # release's geometry. Once a refresh builds the current one, these
+            # exact scopes resume unless that refresh already applied them.
             self._park_scopes(
                 corpus_scopes,
                 global_scope=global_corpus_work,

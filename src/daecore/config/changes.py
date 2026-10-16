@@ -27,7 +27,6 @@ class ChangeSet:
     semantic_noop: bool
     changed_workspaces: tuple[str, ...]
     global_corpus_change: bool
-    staged_refresh: bool
     staged_restart: bool
     staged_setup: bool
 
@@ -115,14 +114,12 @@ def classify_change(
     old_groups = semantic_group_identities(old_doc, registry)
     new_groups = semantic_group_identities(new_doc, registry)
     global_corpus = old_groups['global_corpus'] != new_groups['global_corpus']
-    staged_refresh = old_groups['geometry'] != new_groups['geometry']
     staged_restart = old_groups['process_stable'] != new_groups['process_stable']
     staged_setup = old_groups['setup'] != new_groups['setup']
 
     semantic_noop = not (
         changed
         or global_corpus
-        or staged_refresh
         or staged_restart
         or staged_setup
     )
@@ -130,7 +127,6 @@ def classify_change(
         semantic_noop=semantic_noop,
         changed_workspaces=tuple(changed),
         global_corpus_change=global_corpus,
-        staged_refresh=staged_refresh,
         staged_restart=staged_restart,
         staged_setup=staged_setup,
     )

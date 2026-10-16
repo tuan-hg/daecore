@@ -583,7 +583,6 @@ _REINDEX_EVENTS = {
         'revision': STR,
         'changed_workspaces': INT,
         'global_corpus': BOOL,
-        'staged_refresh': BOOL,
         'staged_restart': BOOL,
         'staged_setup': BOOL,
     }),

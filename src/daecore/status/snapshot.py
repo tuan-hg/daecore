@@ -243,14 +243,8 @@ def build_status_snapshot(
         if readiness is not None and readiness.get("phase") is not None
         else None
     )
-    if readiness_phase is not None:
-        recall_ready = readiness_phase == "ready"
-    elif alive and daemon_raw.get("models_warm") is not None:
-        # Compatibility fallback for a health response that predates the
-        # readiness block. Current daemons report the authoritative phase.
-        recall_ready = bool(daemon_raw.get("models_warm"))
-    else:
-        recall_ready = None
+    # Only the readiness block decides; a reply without one stays unknown.
+    recall_ready = readiness_phase == "ready" if readiness_phase is not None else None
     daemon = DaemonStatus(
         state="running" if alive else "starting" if daemon_raw.get("starting") else "stopped",
         host=str(daemon_raw.get("host")) if alive and daemon_raw.get("host") else None,

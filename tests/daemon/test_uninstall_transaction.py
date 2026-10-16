@@ -168,13 +168,12 @@ def test_committed_full_transaction_rolls_forward_once_and_tombstones_uninstalle
     assert calls == [transaction.transaction_id]
 
 
-def test_current_journal_rejects_retired_scope_fields(tmp_path: Path) -> None:
+def test_a_journal_intent_with_an_unknown_field_is_refused(tmp_path: Path) -> None:
     transaction = begin_uninstall_transaction(_intent(tmp_path))
     commit_uninstall_transaction(transaction)
     path = uninstall_journal_path()
     payload = json.loads(path.read_text(encoding='utf-8'))
     payload['intent']['scope'] = 'user'
-    payload['intent']['system_removal'] = False
     payload['plan_hash'] = hashlib.sha256(
         json.dumps(
             payload['intent'],
@@ -189,7 +188,7 @@ def test_current_journal_rejects_retired_scope_fields(tmp_path: Path) -> None:
 
     assert result.status is RecoveryStatus.FAILED
     assert result.spawn_allowed is False
-    assert 'retired scope fields' in result.reason
+    assert 'intent fields do not match the supported schema' in result.reason
 
 
 def test_failed_committed_recovery_remains_durable_and_fences_full_startup(
@@ -269,9 +268,9 @@ def test_current_journal_requires_frozen_store_targets(tmp_path: Path, monkeypat
 
     assert result.status is RecoveryStatus.FAILED
     assert result.spawn_allowed is False
-    assert 'store targets are invalid' in result.reason
+    assert 'intent fields do not match the supported schema' in result.reason
     assert capture_spawn_commands() == []
-    assert 'store targets are invalid' in capsys.readouterr().err
+    assert 'intent fields do not match the supported schema' in capsys.readouterr().err
 
 
 def test_full_terminal_disposition_mismatch_fails_closed(

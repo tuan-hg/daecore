@@ -22,16 +22,14 @@ def _sealed(*entries: object) -> str:
     )
 
 
-def _result(chunk_id: str, *, shown: str | None = None) -> dict:
-    row = {
+def _result(chunk_id: str, *, shown: str = 'delivered') -> dict:
+    return {
         'chunk_id': chunk_id,
         'source': 'generated_memory',
         'source_path': 'generated_memory',
         'score': 0.8,
+        'shown': shown,
     }
-    if shown is not None:
-        row['shown'] = shown
-    return row
 
 
 def _logged(tmp_path, monkeypatch, **fields) -> dict:
@@ -54,7 +52,7 @@ def test_chunk_count_excludes_computed_only_candidates(tmp_path, monkeypatch) ->
         results=[
             _result('delivered', shown='delivered'),
             _result('dropped', shown='computed_only'),
-            _result('legacy-delivered'),
+            _result('also-delivered'),
         ],
         duration_ms=1,
         max_results=5,
@@ -79,20 +77,6 @@ def test_chunk_count_excludes_computed_only_candidates(tmp_path, monkeypatch) ->
     assert all(chunk['shown'] for chunk in entry['chunks'])
     assert entry['result_schema_version'] == 2
     assert entry['channel_status']['memory']['delivered_rows'] == 2
-
-
-def test_incomplete_writer_does_not_claim_query_schema_v2(tmp_path, monkeypatch) -> None:
-    entry = _logged(
-        tmp_path, monkeypatch,
-        tool='legacy_writer',
-        query='only one channel is known',
-        results=[_result('delivered')],
-        duration_ms=1,
-    )
-
-    assert 'result_schema_version' not in entry
-    assert 'channel_status' not in entry
-    assert entry['chunks'][0]['shown'] == 'delivered'
 
 
 def test_read_entries_includes_rotated_history(tmp_path, monkeypatch) -> None:

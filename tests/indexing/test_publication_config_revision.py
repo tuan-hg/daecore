@@ -356,22 +356,6 @@ def test_registry_revision_present_before_build_is_pinned(tmp_path):
         conn.close()
 
 
-def test_a_build_pinned_to_other_geometry_withholds_publication(tmp_path):
-    _seed_workspace(tmp_path)
-    sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
-    from dataclasses import replace
-
-    # The build started under geometry the authority no longer requests.
-    config = replace(load_config(), authority_geometry_hash='f' * 64)
-
-    result = _build(config)
-
-    assert result.get('publication_incomplete') == (
-        'hard-config-revision-advanced'
-    )
-    assert read_pointer(config.index_path) is None
-
-
 def test_scoped_workspace_build_rechecks_the_revision(tmp_path):
     _seed_workspace(tmp_path, 'ws-a')
     _seed_workspace(tmp_path, 'ws-b')

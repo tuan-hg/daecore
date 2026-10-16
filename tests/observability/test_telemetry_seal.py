@@ -7,6 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from tests._helpers.query_log import channel_status
+
 TEST_KEY = b'k' * 32
 OTHER_KEY = b'x' * 32
 
@@ -69,6 +71,7 @@ def test_append_recall_drops_event_when_no_key_is_available(
         query='never plaintext',
         results=[],
         duration_ms=1.0,
+        channel_status=channel_status(),
     )
 
     assert entry_id is None
@@ -89,6 +92,7 @@ def test_append_recall_writes_only_sealed_lines(tmp_path, monkeypatch) -> None:
         query='content never rests plaintext',
         results=[],
         duration_ms=2.0,
+        channel_status=channel_status(),
     )
 
     assert entry_id is not None
@@ -120,6 +124,7 @@ def test_append_recall_drops_telemetry_when_sealing_crashes(
         query='recall still succeeds',
         results=[],
         duration_ms=1.0,
+        channel_status=channel_status(),
     )
 
     assert entry_id is None

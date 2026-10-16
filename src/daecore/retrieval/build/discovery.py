@@ -354,7 +354,6 @@ def config_revision_gate(
         current_registry = load_registry()
         validate_authority_document(doc, current_registry)
         current_config = config_from_authority(doc, registry=current_registry)
-        current_geometry = current_config.authority_geometry_hash
     except (AuthorityConfigError, OSError, ValueError):
         append_reindex_event(
             'config_publication_withheld', 'warn',
@@ -362,16 +361,6 @@ def config_revision_gate(
             reason='global-config-invalid',
         )
         return 'global-config-invalid'
-    if (
-        pinned_geometry is not None
-        and current_geometry != pinned_geometry
-    ):
-        append_reindex_event(
-            'config_publication_withheld', 'warn',
-            scope='*',
-            reason='hard-config-revision-advanced',
-        )
-        return 'hard-config-revision-advanced'
     if (
         registry is not None
         and current_registry.signature() != registry.signature()
