@@ -111,6 +111,16 @@ def _probe_reranker(instance, *, batch_size: int | None = None) -> None:
         raise RuntimeError('reranker functional probe returned invalid scores')
 
 
+def _probe_classifier(instance) -> None:
+    """Classify one text and require a finite probability for every facet."""
+    from daecore.inference.roles.classifier import FACETS
+
+    posteriors = instance.classify('Daecore model readiness probe.').posteriors
+    # A range check also refuses NaN and infinities.
+    if set(posteriors) != set(FACETS) or not all(0.0 <= float(value) <= 1.0 for value in posteriors.values()):
+        raise RuntimeError('classifier functional probe returned invalid posteriors')
+
+
 def prepare_embedder(model_id: str) -> None:
     """Deliver the release embedder's bytes and prove they load and serve.
 
@@ -217,16 +227,22 @@ def prepare_reranker(model_id: str) -> None:
 
 
 def prepare_classifier() -> None:
-    """Deliver the classifier bundle and probe its bulk serving placement.
+    """Deliver the classifier bundle, probe its placements and classify once.
 
     The probe chain is the active profile's bulk-classification placement
     filtered to the providers registered for this exact artifact (the
     asynchronous write path's CPU realization is the same graph's registered
-    floor). Raises on staging or probe failure; the CALLER decides whether
-    that is a failure or the documented deterministic-stamping degradation —
-    this function never swallows the evidence."""
+    floor). Once those probe processes have exited, the daemon's own loader
+    serves one classification on the CPU realization and releases its
+    session. CPU is the floor every placement falls back to, so this check
+    neither consults nor credits the accelerators' incident circuits and
+    cannot fall back unnoticed; the placement probes prove the accelerated
+    graph. Raises on staging, probe or classification failure; the CALLER
+    decides whether that is a failure or the documented deterministic-stamping
+    degradation — this function never swallows the evidence."""
     from daecore.inference.placement import placement_failure
     from daecore.inference.providers import bulk_classifier_providers
+    from daecore.inference.roles.classifier import load_default
     from daecore.inference.roles.classifier_artifacts import (
         filter_classifier_providers,
         stage_classifier_bundle,
@@ -244,6 +260,13 @@ def prepare_classifier() -> None:
         )
         if reason is not None:
             raise RuntimeError(f'classifier CPU write-path probe: {reason}')
+    classifier = load_default(providers=['CPUExecutionProvider'])
+    if classifier is None:
+        raise RuntimeError('classifier functional probe: the staged bundle does not load')
+    try:
+        _probe_classifier(classifier)
+    finally:
+        classifier.release()
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,7 +466,7 @@ def prepare_models(config, *, observe=None, collect) -> PrepareResult:
         lambda exc: RolePrepareOutcome(
             'classifier',
             PREPARE_DEGRADED,
-            f'staging failed ({exc}); facet stamping degraded',
+            f'check failed ({exc}); facet stamping degraded',
         ),
     )
     prepared = PrepareResult(tuple(outcomes))

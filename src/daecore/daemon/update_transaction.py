@@ -717,8 +717,8 @@ def _model_code_sources() -> dict[str, bytes]:
     """The code a model check runs, by path: the preparation and every Daecore
     module it imports, directly or through another, with their packages. That
     code imports no terminal, daemon or health-check module, so changing those
-    alone leaves the last check valid. Serving code the check never runs, such
-    as the classifier's loader, is outside it too."""
+    alone leaves the last check valid. Serving code the check never runs is
+    outside it too."""
     import ast
 
     import daecore

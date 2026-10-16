@@ -233,6 +233,40 @@ def test_managed_classifier_bundle_gets_the_functional_probe(
     assert probed == [(staged / 'model.onnx', ('CPUExecutionProvider',))]
 
 
+@pytest.mark.parametrize('posteriors', [
+    {'trap': float('nan')}, {'trap': 1.5}, {'trap': None},
+], ids=['non-finite', 'out-of-range', 'missing-facet'])
+def test_prepare_classifier_refuses_invalid_posteriors_and_releases_the_session(
+    model_home, monkeypatch, tmp_path, posteriors,
+):
+    from daecore.inference.roles import classifier
+
+    released = []
+    answer = {**dict.fromkeys(classifier.FACETS, 0.5), **posteriors}
+
+    class _Classifier:
+        def classify(self, _text):
+            return SimpleNamespace(posteriors={facet: value for facet, value in answer.items() if value is not None})
+
+        def release(self):
+            released.append(True)
+
+    monkeypatch.setattr('daecore.inference.roles.classifier_artifacts.stage_classifier_bundle', lambda: tmp_path)
+    monkeypatch.setattr('daecore.inference.placement.placement_failure', lambda path, providers=None: None)
+    monkeypatch.setattr(classifier, 'load_default', lambda providers=None: _Classifier())
+    with pytest.raises(RuntimeError, match='classifier functional probe returned invalid posteriors'):
+        prepare_mod.prepare_classifier()
+    assert released == [True]
+
+
+def test_prepare_classifier_refuses_a_bundle_its_loader_cannot_load(model_home, monkeypatch, tmp_path):
+    monkeypatch.setattr('daecore.inference.roles.classifier_artifacts.stage_classifier_bundle', lambda: tmp_path)
+    monkeypatch.setattr('daecore.inference.placement.placement_failure', lambda path, providers=None: None)
+    monkeypatch.setattr('daecore.inference.roles.classifier.load_default', lambda providers=None: None)
+    with pytest.raises(RuntimeError, match='classifier functional probe: the staged bundle does not load'):
+        prepare_mod.prepare_classifier()
+
+
 def test_prepare_reranker_probes_the_exact_serving_session(model_home, monkeypatch):
     # The probe must construct the session shape the searcher serves from —
     # the resolved provider chain, never the CPU default (which would leave

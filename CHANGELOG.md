@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the full model test also runs the classifier (2026-10-16).**
+  After proving where the classifier runs, the test loads it the way the
+  daemon does and classifies one text on the CPU, so a broken classifier
+  fails the test before an update switches over. This added about 3
+  seconds in a measurement; an update that reuses the last test is
+  unaffected.
+
 - **Changed: updates build and install with uv alone (2026-10-15).** New
   runtimes no longer carry pip. The uv that ships with Daecore builds a
   source update's wheels on the runtime's own Python, installs every
