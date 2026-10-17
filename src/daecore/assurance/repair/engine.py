@@ -122,12 +122,6 @@ class RepairEngine:
             )
         )
 
-    def list_active_work(self, *, limit: int = 256) -> tuple[RepairWork, ...]:
-        return tuple(
-            self._work_from_row(row)
-            for row in self._ledger.active_repairs(limit=limit)
-        )
-
     @staticmethod
     def _work_from_row(row: dict[str, Any]) -> RepairWork:
         try:

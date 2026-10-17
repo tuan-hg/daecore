@@ -255,27 +255,12 @@ def parse_pidfile_document(raw: str) -> PidfileRead | None:
     return None if record is None else PidfileRead(**record)
 
 
-def daemon_attach_secret(path: Path) -> str | None:
-    """The attach secret the daemon published in ``path``, or ``None``.
-
-    First-party HTTP and MCP clients that talk to the daemon directly (install
-    readiness, harnesses, status) mint their per-request tickets from this
-    through the relay's ``acquire_ticket``; an absent, unreadable, or
-    tokenless pidfile yields ``None`` and the daemon then serves only its
-    public tier.
-    """
-    record = read_pidfile(path)
-    token = record.fields.get('attach_token') if record is not None else None
-    return token if isinstance(token, str) and token else None
-
-
 __all__ = [
     'PIDFILE_SCHEMA',
     'STATE_DRAINING',
     'STATE_RUNNING',
     'STATE_SHUTDOWN_INCOMPLETE',
     'PidfileRead',
-    'daemon_attach_secret',
     'mint_attach_token',
     'parse_pidfile_document',
     'read_pidfile',

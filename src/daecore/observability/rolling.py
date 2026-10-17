@@ -138,10 +138,6 @@ def rerank_degraded_count(snapshot: dict) -> int:
     return int(snapshot.get('count', 0)) - excluded
 
 
-def record_fault(kind: str) -> None:
-    FAULTS.record(kind)
-
-
 def _stage_percentiles(entries):
     """p50/p95 per recorded stage over the recall window."""
     stages = {}
@@ -173,5 +169,5 @@ def health_windows() -> dict:
 
 
 __all__ = ['FAULTS', 'MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'RERANK_BYPASS_OUTCOMES', 'WRITE_ATTRIBUTIONS',
-           'FaultWindow', 'RollingWindow', 'health_windows', 'record_fault', 'record_mcp_call', 'record_recall',
+           'FaultWindow', 'RollingWindow', 'health_windows', 'record_mcp_call', 'record_recall',
            'record_rerank_attempt', 'record_write_attribution', 'rerank_degraded_count']

@@ -71,21 +71,6 @@ class RootProvenance:
         return " · ".join(parts)
 
 
-@dataclass(frozen=True)
-class WorkspaceIdentity:
-    """A minted identity bound to the root it was minted for."""
-
-    workspace_id: str
-    display_name: str
-    root_path: str
-    provenance: RootProvenance = RootProvenance()
-
-    @property
-    def git_remote(self) -> str | None:
-        """Provenance passthrough for registry entry construction."""
-        return self.provenance.git_remote
-
-
 def _run_git(root: Path, *args: str) -> str | None:
     """Run ``git -C <root> <args>`` fail-soft; stripped stdout or None."""
     try:
@@ -294,7 +279,6 @@ def split_qualified_name(token: str) -> tuple[str, str] | None:
 
 __all__ = [
     "RootProvenance",
-    "WorkspaceIdentity",
     "default_display_name",
     "describe_root",
     "is_workspace_id",

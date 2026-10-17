@@ -76,5 +76,3 @@ from ._errors import reason as reason
 from ._prompt import ask as ask
 from ._prompt import choose as choose
 from ._prompt import typed_confirm as typed_confirm
-from ._rich_surface import escape_markup as escape_markup
-from ._rich_surface import rich_table as rich_table

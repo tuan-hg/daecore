@@ -95,10 +95,6 @@ class TextPositions:
         start = block * _POSITION_BLOCK_CHARS
         return self._byte_blocks[block] + len(self.text[start:offset].encode('utf-8'))
 
-    def line_of(self, offset: int) -> int:
-        """Zero-based line holding a character offset."""
-        return bisect_right(self._char_starts, offset) - 1
-
     def byte_to_char(self, offset: int) -> int:
         """Character position of a UTF-8 boundary, decoding at most one block."""
         if offset < 0 or offset > self.byte_length:

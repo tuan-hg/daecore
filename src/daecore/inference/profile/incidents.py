@@ -448,13 +448,6 @@ class ProviderCircuits:
                 result[key] = {**result.get(key, {}), 'state': 'unavailable', 'degradation': dict(marker)}
             return result
 
-    def reset_for_tests(self) -> None:
-        with self._lock:
-            self._circuits = None
-            self._signature = None
-            self._unavailable.clear()
-            self._availability_epochs.clear()
-
 
 def _signature(path: Path) -> tuple[int, int] | None:
     try:

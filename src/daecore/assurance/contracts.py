@@ -26,13 +26,6 @@ class ApplicabilityPolicy(str, Enum):
     OPTIONAL_EXPLICIT = "optional_explicit"
 
 
-class ActivationState(str, Enum):
-    ACTIVE = "active"
-    DEGRADED = "degraded"
-    INACTIVE = "inactive"
-    NOT_APPLICABLE = "not_applicable"
-
-
 class AssuranceArea(str, Enum):
     RUNTIME_CONFIGURATION = "Runtime & configuration"
     MODELS_ACCELERATION = "Models & acceleration"
@@ -52,7 +45,6 @@ class StandardEvidencePolicy(str, Enum):
 
 class DoctorRequirement(str, Enum):
     REQUIRED = "required"
-    OPTIONAL = "optional"
 
 
 class EvidencePrivacyClass(str, Enum):
@@ -192,7 +184,6 @@ class HealthContract:
 
 
 __all__ = [
-    "ActivationState",
     "AgentCapabilityDeclaration",
     "ApplicabilityPolicy",
     "AssuranceArea",

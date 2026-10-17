@@ -97,10 +97,6 @@ class LockedSession:
         return MEMORY_BUDGET.observe(self._provider)
 
     @property
-    def memory_pressure(self):
-        return self._memory.pressure if self._memory is not None else None
-
-    @property
     def execution_identity(self):
         if self._remote:
             return self._session.execution_identity

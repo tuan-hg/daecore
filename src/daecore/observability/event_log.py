@@ -37,13 +37,6 @@ _MCP_EVENTS = "mcp_events.jsonl"
 DAEMON_EVENTS_FILENAME = "daemon_events.jsonl"
 _REINDEX_EVENTS = "reindex_events.jsonl"
 
-_LEVEL_RANK: dict[str, int] = {
-    "debug": 0,
-    "info": 1,
-    "warn": 2,
-    "error": 3,
-}
-
 _DEFAULT_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB per log file
 
 # A producer whose event the registry rejects is a bug. One note per log file
@@ -157,36 +150,6 @@ def append_reindex_event(kind: str, level: str, *, action_hint: str | None = Non
     return append_event(_daecore_home() / _REINDEX_EVENTS, kind, level, action_hint=action_hint, **fields)
 
 
-def tail_errors(path: Path, n: int = 500) -> list[dict]:
-    """Return the last *n* lines of *path* that have ``level >= "error"``.
-
-    Parses NDJSON; malformed lines are skipped silently. Returns records
-    in file order (oldest to newest within the tail window).
-    """
-    try:
-        rows = read_rotated_lines(path, tail=n, errors='replace')
-    except OSError:
-        return []
-
-    results: list[dict] = []
-    error_rank = _LEVEL_RANK.get("error", 3)
-    for _segment, _line_number, line in rows:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        level = obj.get("level", "debug")
-        rank = _LEVEL_RANK.get(level, 0)
-        if rank >= error_rank:
-            results.append(obj)
-    return results
-
-
 # MCP client names (as telemetry spells them) of hosts that send their model
 # with every tool call.
 _MODEL_EVIDENCE_CLIENT_PREFIXES = ("codex",)
@@ -227,7 +190,6 @@ __all__ = [
     "append_mcp_event",
     "append_daemon_event",
     "append_reindex_event",
-    "tail_errors",
     "recent_model_evidence",
     "sends_model_evidence",
     "_MCP_EVENTS",

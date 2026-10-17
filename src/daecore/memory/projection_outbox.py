@@ -7,7 +7,6 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
@@ -302,73 +301,6 @@ def _failure_detail(error: BaseException) -> str:
     return '\n'.join((str(error), *getattr(error, '__notes__', ())))
 
 
-@dataclass(frozen=True)
-class ProjectionBacklog:
-    """One shared summary of an outbox pending list.
-
-    Doctor and the `health` tool previously derived staleness/failure signals
-    independently and could paint two different pictures of the same backlog
-    during an incident; both now read this aggregation.
-    """
-
-    count: int
-    oldest_enqueued_at: str | None
-    oldest_seconds: float
-    max_attempts: int
-    failed_at_cap: int
-    last_error: str | None
-
-
-def summarize_pending(pending, *, now: datetime | None = None) -> ProjectionBacklog:
-    """Aggregate an outbox pending list into one backlog summary."""
-    items = list(pending)
-    if not items:
-        return ProjectionBacklog(
-            count=0,
-            oldest_enqueued_at=None,
-            oldest_seconds=0.0,
-            max_attempts=0,
-            failed_at_cap=0,
-            last_error=None,
-        )
-    at = now or datetime.now(UTC)
-    timestamps = []
-    for item in items:
-        raw = getattr(item, 'enqueued_at', None)
-        if not raw:
-            continue
-        try:
-            parsed = datetime.fromisoformat(str(raw).replace('Z', '+00:00'))
-        except ValueError:
-            continue
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=UTC)
-        timestamps.append((parsed, str(raw)))
-    timestamps.sort(key=lambda pair: pair[0])
-    oldest_seconds = (
-        max(0.0, (at - timestamps[0][0]).total_seconds()) if timestamps else 0.0
-    )
-    attempts = [int(getattr(item, 'attempts', 0)) for item in items]
-    last_error = next(
-        (
-            str(item.last_error)
-            for item in reversed(items)
-            if getattr(item, 'last_error', None)
-        ),
-        None,
-    )
-    return ProjectionBacklog(
-        count=len(items),
-        oldest_enqueued_at=timestamps[0][1] if timestamps else None,
-        oldest_seconds=oldest_seconds,
-        max_attempts=max(attempts),
-        failed_at_cap=sum(
-            1 for value in attempts if value >= MAX_PROJECTION_ATTEMPTS
-        ),
-        last_error=last_error,
-    )
-
-
 class OutboxDrainer:
     """Idempotently project durable store obligations into the retrieval index."""
 
@@ -632,11 +564,9 @@ class OutboxDrainer:
 __all__ = [
     'IndexQueryWithdrawalJournal',
     'OutboxDrainer',
-    'ProjectionBacklog',
     'ProjectionDeferred',
     'QueryResultWithdrawal',
     'QueryWithdrawalJournalError',
     'carry_query_result_withdrawals',
     'enqueue_query_result_withdrawals',
-    'summarize_pending',
 ]

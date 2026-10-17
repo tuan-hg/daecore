@@ -25,7 +25,7 @@ def _observation_payload(*, verdict: str = "pass") -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize('method', ['verify_integrity', 'verify_hot_integrity', 'recent_events'])
+@pytest.mark.parametrize('method', ['verify_integrity', 'verify_hot_integrity'])
 def test_integrity_reads_do_not_mix_concurrent_commits(tmp_path, method):
     from daecore.assurance.events import AssuranceEventType
     from daecore.assurance.ledger import AssuranceLedger

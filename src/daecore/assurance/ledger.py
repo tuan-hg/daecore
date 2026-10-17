@@ -444,30 +444,6 @@ class AssuranceLedger:
             ).fetchall()
         return tuple(_event_from_row(row) for row in rows)
 
-    def recent_events(
-        self,
-        *,
-        limit: int | None = 100,
-    ) -> tuple[AssuranceLedgerEvent, ...]:
-        if limit is not None and (
-            not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0
-        ):
-            raise ValueError("audit event limit must be a positive integer or None")
-        with self._lock, read_snapshot(self._connection()) as conn:
-            head = self._verify_integrity_conn(conn)
-            self._verify_heartbeat_journal_conn(conn, ledger_head=head)
-            if limit is None:
-                rows = conn.execute(
-                    "SELECT * FROM assurance_ledger ORDER BY sequence"
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM assurance_ledger ORDER BY sequence DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
-                rows.reverse()
-        return tuple(_event_from_row(row) for row in rows)
-
 
     def head(self) -> LedgerHead:
         with self._lock:
@@ -1299,79 +1275,6 @@ class AssuranceLedger:
             }
         return snapshot
 
-    @staticmethod
-    def _expected_monitor_projection(conn, row: dict[str, Any]) -> dict[str, Any]:
-        health_id = str(row["health_id"])
-        scope_ref = str(row["scope_ref"])
-        source = str(row["source_event_type"])
-        sequence = int(row["last_event_sequence"])
-        payload: dict[str, Any]
-        evaluated_at: str
-        if source == AssuranceEventType.OBSERVATION_RECORDED.value:
-            source_row = conn.execute(
-                "SELECT * FROM assurance_ledger WHERE sequence=?",
-                (sequence,),
-            ).fetchone()
-            if source_row is None:
-                raise LedgerIntegrityError("assurance observation source is missing")
-            event = _event_from_row(source_row)
-            if (
-                event.event_type is not AssuranceEventType.OBSERVATION_RECORDED
-                or event.scope_ref != scope_ref
-            ):
-                raise LedgerIntegrityError("assurance observation source is invalid")
-            payload = event.payload
-            evaluated_at = event.timestamp
-        elif source == AssuranceEventType.OBSERVATION_HEARTBEAT.value:
-            heartbeat = conn.execute(
-                "SELECT * FROM assurance_heartbeat_journal "
-                "WHERE health_id=? AND scope_ref=? ORDER BY sequence DESC LIMIT 1",
-                (health_id, scope_ref),
-            ).fetchone()
-            if heartbeat is not None and int(heartbeat["base_ledger_sequence"]) == sequence:
-                raw = json.loads(heartbeat["payload"])
-                payload = validate_event_payload(
-                    AssuranceEventType.OBSERVATION_RECORDED,
-                    raw,
-                )
-                evaluated_at = str(heartbeat["evaluated_at"])
-            else:
-                source_row = conn.execute(
-                    "SELECT * FROM assurance_ledger WHERE sequence=?",
-                    (sequence,),
-                ).fetchone()
-                if source_row is None:
-                    raise LedgerIntegrityError("assurance heartbeat source is missing")
-                event = _event_from_row(source_row)
-                if event.event_type is not AssuranceEventType.OBSERVATION_HEARTBEAT:
-                    raise LedgerIntegrityError("assurance heartbeat source is invalid")
-                matches = [
-                    item
-                    for item in event.payload["observations"]
-                    if item["scope_ref"] == scope_ref
-                    and item["observation"]["health_id"] == health_id
-                ]
-                if len(matches) != 1:
-                    raise LedgerIntegrityError(
-                        "assurance heartbeat observation identity is invalid"
-                    )
-                payload = matches[0]["observation"]
-                evaluated_at = matches[0]["evaluated_at"]
-        else:
-            raise LedgerIntegrityError("assurance observation source type is invalid")
-        return {
-            "health_id": payload["health_id"],
-            "scope_ref": scope_ref,
-            "provider_id": payload["provider_id"],
-            "verdict": payload["verdict"],
-            "evidence_digest": payload["evidence_digest"],
-            "observed_at": payload.get("observed_at", evaluated_at),
-            "evaluated_at": evaluated_at,
-            "source_event_type": source,
-            "last_event_sequence": sequence,
-            "payload": _canonical_json(payload),
-        }
-
     def _read_one(self, query: str, parameters: tuple[Any, ...]) -> dict[str, Any] | None:
         with self._lock:
             row = self._connection().execute(query, parameters).fetchone()
@@ -1451,21 +1354,6 @@ class AssuranceLedger:
             "SELECT * FROM assurance_repairs WHERE work_id=?",
             (work_id,),
         )
-
-    def repairs_for_occurrence(
-        self,
-        occurrence_id: str,
-        scope_ref: str = "global",
-    ) -> tuple[dict[str, Any], ...]:
-        validate_opaque_ref(occurrence_id, field="occurrence_id")
-        validate_scope_ref(scope_ref)
-        with self._lock:
-            rows = self._connection().execute(
-                "SELECT * FROM assurance_repairs "
-                "WHERE occurrence_id=? AND scope_ref=? ORDER BY work_id",
-                (occurrence_id, scope_ref),
-            ).fetchall()
-        return tuple(_row_dict(row) for row in rows)
 
     def active_repairs(self, *, limit: int = 256) -> tuple[dict[str, Any], ...]:
         if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:

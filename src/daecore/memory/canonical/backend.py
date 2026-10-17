@@ -3,7 +3,7 @@
 Public API matches the public surface used by :class:`MemoryStore` and
 the final-erasure engine:
 
-  - ``read_records()`` / ``read_events()``
+  - ``read_records()``
   - ``commit_record_events(records, events)`` — the one ordinary
     lifecycle mutation: records, their typed events and
     projection obligations in a single transaction
@@ -1135,49 +1135,6 @@ class SqlcipherBackend:
         ).fetchone()
         return row is not None
 
-    def held_record_ids(self) -> set[str]:
-        """Ids of every quarantined record row."""
-        return {
-            str(row['record_id'])
-            for row in self._connection().execute(
-                'SELECT record_id FROM record_holds'
-            ).fetchall()
-        }
-
-    def held_record_erasure_rows(self) -> list[tuple[str, str, str]]:
-        """Held identity, incarnation, and raw payload for scope planning.
-
-        Workspace erasure must include quarantined rows when their retained
-        payload still proves workspace attribution. It never treats a failed
-        decode as absence, and it reports rows whose attribution cannot be
-        read instead of guessing.
-        """
-
-        return [
-            (str(row['id']), str(row['incarnation_id']), str(row['payload']))
-            for row in self._connection().execute(
-                'SELECT record.id, record.incarnation_id, record.payload '
-                'FROM records AS record JOIN record_holds AS hold '
-                'ON hold.record_id = record.id ORDER BY record.id'
-            ).fetchall()
-        ]
-
-    def predecessor_ids_of(self, record_id: str) -> list[str]:
-        """Reverse supersession edge over the indexed column — held included.
-
-        ``predecessors_of`` serves recall and excludes quarantined rows; this
-        identity-level variant exists for erasure planning, where a held
-        predecessor revision must still enter the sealed record set. No
-        payload is decoded.
-        """
-        return [
-            str(row['id'])
-            for row in self._connection().execute(
-                'SELECT id FROM records WHERE superseded_by = ?',
-                (record_id,),
-            ).fetchall()
-        ]
-
 
     def query_revision(self) -> int:
         """Read only the changes that can invalidate a relevance snapshot."""
@@ -1664,9 +1621,6 @@ class SqlcipherBackend:
     # ------------------------------------------------------------------
     # Public API — events
     # ------------------------------------------------------------------
-
-    def read_events(self) -> list[MemoryEvent]:
-        return self.list_events()
 
     def list_events(self) -> list[MemoryEvent]:
         conn = self._connection()

@@ -87,9 +87,6 @@ class EmbeddingCompatibilityContract:
     def approves_corpus(self, realization: str | None) -> bool:
         return realization in self.approved_corpus_realizations
 
-    def approves_query(self, realization: str | None) -> bool:
-        return realization in self.approved_query_realizations
-
 
 @dataclass(frozen=True)
 class ExecutionProfile:
