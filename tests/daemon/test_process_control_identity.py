@@ -284,7 +284,11 @@ class EndpointTests:
         monkeypatch.setattr("daecore.config.write_runtime_config_stamp", lambda _doc: True)
         monkeypatch.setattr("daecore.security.posture.publication_readers", lambda **_k: ())
         monkeypatch.setattr("daecore.setup.assurance_provider.managed_host_sandboxes", lambda: ())
-        monkeypatch.setattr(threading.Thread, "start", lambda _thread: None)
+        # Workers stay unstarted, but a bounded stderr note's writer must run:
+        # it alone releases the note lock that every later note in this process needs.
+        start = threading.Thread.start
+        monkeypatch.setattr(threading.Thread, "start", lambda thread: (
+            start(thread) if thread.name == "daecore-stderr-note" else None))
         probe = Mock()
         probe.bind.side_effect = lambda address: ports.probed.append(address[1])
         monkeypatch.setattr(socket, "socket", lambda *_a: probe)
