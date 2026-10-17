@@ -637,9 +637,7 @@ def _settings_port(home: Path) -> int:
     from daecore.config import build_setup_config, load_authority_document
 
     document = load_authority_document(home / "daecore.toml")
-    return build_setup_config(
-        document.raw.get("setup") or {}, approval_source=home / "daecore.toml",
-    ).daemon_port
+    return build_setup_config(document.raw.get("setup") or {}).daemon_port
 
 
 def _load_settings_document(path: Path):

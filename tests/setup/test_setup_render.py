@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from daecore.agent_use.constitution import render_constitution
+from daecore.config import SetupConfig
 from daecore.daemon import runtime
 from daecore.setup import render as render_mod
 from daecore.setup import template_root
@@ -32,6 +33,14 @@ def _load_claude_mcp_template() -> str:
 
 
 # === Parameter set ===
+
+
+def test_render_defaults_match_the_settings_catalogue():
+    mapping = build_render_params(daecore_version='0.0.0-test').as_mapping()
+    defaults = SetupConfig()
+
+    assert mapping['daemon_port'] == str(defaults.daemon_port)
+    assert mapping['codex_approval_mode'] == defaults.codex_approval_mode
 
 
 def test_render_mapping_carries_the_constitution_in_both_shapes():

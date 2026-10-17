@@ -220,14 +220,16 @@ Windows and case-sensitive elsewhere.
 
 ## Installation-wide tables
 
-The authority accepts these top-level tables:
+The installation-wide settings normally changed by users are listed below.
 
-| Table | Supported keys | Application owner |
-|---|---|---|
-| `[daemon]` | `keep_running` | daemon restart |
-| `[posture]` | `trusted_principals` | daemon restart |
-| `[setup.daemon]` | `port` | `daecore setup` |
-| `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
+<!-- Generated from the settings catalogue by scripts/gen_settings_doc.py. -->
+Unset settings use their defaults. An invalid value keeps the last accepted settings; `daecore status` and `daecore doctor` name the setting and reason. Without a valid copy, commands that need settings fail. Setup, update and corpus builds require a valid file.
+
+| Setting | Type | Allowed values | Default | Takes effect | What it does |
+|---|---|---|---|---|---|
+| `[daemon]` `keep_running` | boolean | `true` or `false` | `false` | next daemon start (`daecore restart`) | Keep the background service running after the last agent disconnects. |
+| `[setup.codex]` `approval_mode` | string | `"approve"` or `"auto"` | `"approve"` | next `daecore setup` or `daecore update` | Allow Daecore tools without asking (`approve`) or follow Codex's approval policy (`auto`). |
+<!-- End of the generated settings table. -->
 
 Agent tool calls have two fixed limits that are not settings: each call ends
 after 30 seconds with a timeout error, and each agent session may call one tool

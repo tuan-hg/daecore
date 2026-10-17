@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from daecore.agent_use.constitution import render_constitution
+from daecore.config import SetupConfig
 from daecore.paths import relay_script_path
 from daecore.relay_support.startup import find_executable
 
@@ -75,18 +76,15 @@ class RenderParams:
 def build_render_params(
     *,
     daecore_version: str,
-    daemon_port: int = 7424,
-    codex_approval_mode: str = 'approve',
+    daemon_port: int = SetupConfig.daemon_port,
+    codex_approval_mode: str = SetupConfig.codex_approval_mode,
 ) -> RenderParams:
     """Resolve render-time parameters from runtime + caller-provided values.
 
     `codex_approval_mode` is the Daecore-config value (`SetupConfig.
     codex_approval_mode`, `[setup.codex] approval_mode` in daecore.toml)
     rendered into every Daecore tool block in the Codex config.toml
-    template. The default here mirrors `SetupConfig`'s own default so a
-    caller that omits it (e.g. a test building params directly) still
-    renders Codex's own interactive-approval default rather than an
-    unrelated placeholder value.
+    template. Omitted values use `SetupConfig`'s catalogue defaults.
     """
     python = _mcp_python_executable(sys.executable)
     mcp_command, mcp_args = _mcp_invocation(python)

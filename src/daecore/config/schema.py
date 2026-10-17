@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from daecore.config.settings import SETTINGS_BY_KEY, resolve_setting
 from daecore.model_ids import (
     EMBEDDER_MODEL_ID,
     RERANKER_MODEL_ID,
@@ -124,7 +125,7 @@ class PostureConfig:
     there. Applies at daemon startup; a mid-session change requires a
     restart.
     """
-    trusted_principals: tuple[str, ...] = ()
+    trusted_principals: tuple[str, ...] = tuple(SETTINGS_BY_KEY['posture.trusted_principals'].default)
 
 
 @dataclass(frozen=True)
@@ -137,7 +138,7 @@ class DaemonConfig:
     after the first demand start; it never starts the daemon at login or
     boot. There is no environment override and no idle timeout.
     """
-    keep_running: bool = False
+    keep_running: bool = SETTINGS_BY_KEY['daemon.keep_running'].default
 
 
 @dataclass(frozen=True)
@@ -426,33 +427,23 @@ class Config:
 # Codex renders one `approval_mode` value into every Daecore MCP tool block
 # (`setup/templates/codex/config.toml.patch`): `approve` runs those tools
 # without asking, and `auto` leaves each call to Codex's approval policy.
-VALID_CODEX_APPROVAL_MODES = frozenset({'approve', 'auto'})
-
-
 @dataclass(frozen=True)
 class SetupConfig:
     """Parsed authority ``[setup.*]`` block, with defaults applied."""
 
-    daemon_port: int = 7424
+    daemon_port: int = SETTINGS_BY_KEY['setup.daemon.port'].default
     # `[setup.codex] approval_mode` — rendered into every Daecore tool block in
     # the Codex config.toml template. This is the ONLY way to change it: the
     # rendered block is Daecore-owned, and `daecore setup` / `daecore update`
     # force-converge it back to whatever this config resolves to on every run,
     # discarding any direct hand-edit inside the owned block.
-    codex_approval_mode: str = 'approve'
+    codex_approval_mode: str = SETTINGS_BY_KEY['setup.codex.approval_mode'].default
 
 
-def build_setup_config(setup_section: dict, *, approval_source: Path) -> SetupConfig:
-    """Validate an authority setup mapping and apply packaged defaults."""
-    daemon_section = setup_section.get('daemon', {})
-    codex_section = setup_section.get('codex', {})
-    codex_approval_mode = str(codex_section.get('approval_mode', 'approve'))
-    if codex_approval_mode not in VALID_CODEX_APPROVAL_MODES:
-        raise ValueError(
-            f'{approval_source}: setup.codex.approval_mode must be one of '
-            f'{sorted(VALID_CODEX_APPROVAL_MODES)} (got {codex_approval_mode!r})',
-        )
+def build_setup_config(setup_section: dict) -> SetupConfig:
+    """Resolve an authority setup mapping through the settings catalogue."""
+    data = {'setup': setup_section}
     return SetupConfig(
-        daemon_port=int(daemon_section.get('port', 7424)),
-        codex_approval_mode=codex_approval_mode,
+        daemon_port=resolve_setting(data, 'setup.daemon.port'),
+        codex_approval_mode=resolve_setting(data, 'setup.codex.approval_mode'),
     )

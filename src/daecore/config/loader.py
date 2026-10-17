@@ -42,14 +42,15 @@ from daecore.config.schema import (
     build_setup_config,
     validate_current_config_data,
 )
+from daecore.config.settings import resolve_setting
 from daecore.config.source_parsing import parse_sources
 from daecore.paths import home
 
 
-def _parse_posture(d: dict) -> PostureConfig:
+def _parse_posture(data: dict) -> PostureConfig:
     """Parse `[posture]` — principals trusted on the private home posture."""
-    raw = d.get("trusted_principals", [])
-    if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
+    raw = resolve_setting(data, 'posture.trusted_principals')
+    if any(not isinstance(item, str) for item in raw):
         raise ConfigError("posture.trusted_principals must be a list of strings")
     principals: list[str] = []
     for item in raw:
@@ -259,7 +260,6 @@ def resolve_authority_values(doc, registry=None):
     file; registry membership is the caller's check.
     """
     from daecore.config.authority import (
-        GLOBAL_CONFIG_FILENAME,
         AuthorityConfigError,
         _fail,
         workspace_policy_hash,
@@ -273,18 +273,11 @@ def resolve_authority_values(doc, registry=None):
         for workspace_id in sorted(doc.stanzas):
             workspace_policy_hash(doc, workspace_id)
         cfg = config_from_authority(doc, validate_registry=False, registry=registry)
+        setup = build_setup_config(doc.raw.get('setup') or {})
     except AuthorityConfigError:
         raise
     except (ConfigError, TypeError, ValueError) as exc:
         raise _fail(doc.path, str(exc)) from exc
-    try:
-        setup = build_setup_config(
-            doc.raw.get('setup') or {},
-            approval_source=doc.path or Path(GLOBAL_CONFIG_FILENAME),
-        )
-    except ValueError as exc:
-        # The setup error already names the file.
-        raise AuthorityConfigError(str(exc)) from exc
     return cfg, setup
 
 
@@ -494,18 +487,15 @@ def _build_config(
     # DAECORE_MEMORY_HOME override no longer participates.
     memory_root = home() / 'memory'
 
-    daemon_section = data.get("daemon") or {}
-    raw_keep_running = daemon_section.get("keep_running")
-    if raw_keep_running is not None and not isinstance(raw_keep_running, bool):
-        raise ConfigError(
-            f"daemon.keep_running must be a boolean (got {raw_keep_running!r})"
-        )
-    daemon_cfg = DaemonConfig(
-        keep_running=bool(raw_keep_running) if raw_keep_running is not None else False,
-    )
+    try:
+        daemon_cfg = DaemonConfig(keep_running=resolve_setting(data, 'daemon.keep_running'))
+        posture_cfg = _parse_posture(data)
+    except ConfigError:
+        raise
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
 
     discovery_cfg = _parse_discovery(data.get("discovery") or {})
-    posture_cfg = _parse_posture(data.get("posture") or {})
 
     return Config(
         repo_root=repo_root,

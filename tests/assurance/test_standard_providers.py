@@ -99,7 +99,7 @@ def test_runtime_provider_bounds_any_number_and_length_of_ignored_keys(tmp_path)
     ),
     (
         '[setup.codex]\napproval_mode = "client-acme"\n',
-        "daecore.toml: setup.codex.approval_mode must be one of ['approve', 'auto']",
+        "daecore.toml: setup.codex.approval_mode must be approve or auto",
     ),
     (
         '[workspace."C:/clients/acme"]\n',

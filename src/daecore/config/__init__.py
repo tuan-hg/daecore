@@ -73,6 +73,13 @@ from daecore.config.schema import (
     build_setup_config,
     effective_embedder_max_seq,
 )
+from daecore.config.settings import (
+    SETTINGS_APPLIES,
+    SETTINGS_CATALOGUE,
+    SETTINGS_INVALID_VALUE,
+    Setting,
+    resolve_setting,
+)
 from daecore.config.source_parsing import PARSER_OPTION_KEYS, SOURCE_KEYS, parse_sources
 
 __all__ = [
@@ -92,6 +99,12 @@ __all__ = [
     "SourceConfig",
     "build_setup_config",
     "effective_embedder_max_seq",
+    # installation-wide settings catalogue
+    "SETTINGS_CATALOGUE",
+    "SETTINGS_APPLIES",
+    "SETTINGS_INVALID_VALUE",
+    "Setting",
+    "resolve_setting",
     # loading
     "config_from_authority",
     "config_from_source_payload",

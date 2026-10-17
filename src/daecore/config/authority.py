@@ -28,6 +28,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from daecore.config.schema import ArchiveConfig, ConfigError, SourceConfig
+from daecore.config.settings import Setting, settings_table_schema
 from daecore.config.source_parsing import PARSER_OPTION_KEYS, SOURCE_KEYS, parse_sources
 
 AUTHORITY_SCHEMA_VERSION = 2
@@ -39,17 +40,10 @@ STANZA_ALLOWED_TABLES = frozenset({'sources', 'ignore', 'discovery', 'archive'})
 
 # The authority schema is strictly typed: a quoted number or a wrong scalar
 # type is an error, never coerced into a different runtime value. Nested
-# mappings describe child tables; scalar leaves carry their exact TOML type,
+# mappings describe child tables; catalogue leaves carry their exact TOML type,
 # so an integer setting refuses true and false (Python's ``bool`` is an
 # ``int`` subclass).
-_GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
-    'daemon': {'keep_running': bool},
-    'posture': {'trusted_principals': list},
-    'setup': {
-        'daemon': {'port': int},
-        'codex': {'approval_mode': str},
-    },
-}
+_GLOBAL_TABLE_SCHEMA = settings_table_schema()
 GLOBAL_TABLE_NAMES = frozenset(_GLOBAL_TABLE_SCHEMA)
 _TOP_LEVEL_KEYS = frozenset(
     {'schema_version', 'workspace', 'ignore', *_GLOBAL_TABLE_SCHEMA}
@@ -210,23 +204,14 @@ def _validate_table(
             )
             continue
 
-        expected = child_schema
         value = raw[key]
-        if type(value) is not expected:
-            label = {
-                str: 'string',
-                int: 'integer',
-                bool: 'boolean',
-                list: 'list',
-            }.get(expected, 'supported scalar')
-            raise _fail(
-                source,
-                f'{child_where} must be a {label} (got {value!r})',
-            )
-        if expected is str and not value.strip():
-            raise _fail(source, f'{child_where} must not be empty')
-        if child_where == 'setup.daemon.port' and not 1 <= value <= 65535:
-            raise _fail(source, f'{child_where} must be from 1 to 65535 (got {value!r})')
+        if isinstance(child_schema, Setting):
+            problem = child_schema.problem(value)
+        else:
+            # Workspace archive arrays are outside the installation catalogue.
+            problem = None if type(value) is child_schema else 'must be a list'
+        if problem:
+            raise _fail(source, f'{child_where} {problem} (got {value!r})')
 
 
 def _parse_stanza(

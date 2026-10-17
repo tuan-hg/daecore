@@ -289,6 +289,22 @@ def test_install_reads_the_active_file_despite_a_valid_copy(_isolate_config_env)
         load_authority('install')
 
 
+def test_install_refuses_an_invalid_approval_mode_at_parse_time(_isolate_config_env) -> None:
+    home = _isolate_config_env
+    _accept(home, '[setup.codex]\napproval_mode = "auto"')
+    write_authority(home, top_level='[setup.codex]\napproval_mode = "sometimes"')
+
+    # Install only parses the active file. It must neither defer this check to
+    # setup resolution nor replace the active file with the accepted copy.
+    with pytest.raises(AuthorityConfigError) as caught:
+        load_authority('install')
+    assert str(caught.value) == (
+        f'{home / "daecore.toml"}: setup.codex.approval_mode '
+        "must be approve or auto (got 'sometimes')"
+    )
+    assert load_authority('ordinary').raw['setup']['codex']['approval_mode'] == 'auto'
+
+
 def test_missing_stanza_for_registered_workspace_fails_loud(
     _isolate_config_env,
 ) -> None:

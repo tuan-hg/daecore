@@ -100,10 +100,7 @@ def _resolve_setup_plan(opts: InstallOptions, *, select_hosts=None) -> tuple[Any
         )
 
         authority = load_authority('install')
-        setup_config = build_setup_config(
-            authority.raw.get('setup') or {},
-            approval_source=authority.path or Path('daecore.toml'),
-        )
+        setup_config = build_setup_config(authority.raw.get('setup') or {})
 
         resolved = resolve_setup_plan(
             CliOptions(
