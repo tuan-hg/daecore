@@ -19,8 +19,9 @@ root module that needs a package at call time is not a leaf, and the
 packages that import it are listed in the table.
 
 A new module-level edge outside this table is an architecture change, not a
-convenience: update the table AND docs/ARCHITECTURE.md ("Package layering")
-in the same commit, deliberately. The table is also checked in the reverse
+convenience: update this table deliberately and keep the reader-facing overview
+at docs/architecture/README.md accurate. This table owns the detailed import
+rules. It is also checked in the reverse
 direction — an ``ALLOWED`` entry with no live edge must be removed, so the
 contract can never drift into aspiration. Function-local imports stay outside
 this table; ``tests/architecture/test_import_edges.py`` ratchets the ones whose

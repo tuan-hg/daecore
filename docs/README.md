@@ -34,7 +34,11 @@ capability discovery and the setup skill.
 
 ## How it works and how to contribute
 
-- [Architecture](ARCHITECTURE.md)
+- [Architecture](architecture/README.md)
+- [How search works](architecture/search.md): scope, ranking, fallbacks and exact reads.
+- [How memory works](architecture/memory.md): saving, publication, corrections, lifecycle and imports.
+- [Storage and recovery](architecture/storage.md): encryption, checkpoints, transfer and failure recovery.
+- [Documents and indexing](architecture/documents.md): discovery, parsing, document structure and synchronization.
 - [Tests](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
 - [Schema versioning](https://github.com/tuan-hg/daecore/blob/main/docs/development/schema-versioning.md)
 - [Documentation style](https://github.com/tuan-hg/daecore/blob/main/docs/development/style.md)

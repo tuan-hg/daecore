@@ -7,6 +7,8 @@ Retrieval and model inference run on your machine. Connected agents receive the 
 
 ## Requirements
 
+- Windows 11 x64 for supported use; see the
+  [platform limits](limitations.md#supported-operating-conditions) for Linux and macOS.
 - Python `>=3.12,<3.15`. Both Daecore and its native companion, `daecore-core`,
   require this range.
 - pipx for the installation below, and access to package and model downloads.

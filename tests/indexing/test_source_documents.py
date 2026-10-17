@@ -25,7 +25,7 @@ from daecore.workspace.registry import WorkspaceEntry, load_registry, register_w
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
 
 _WSID = 'ws-docs'
-_ARCHITECTURE = Path(__file__).resolve().parents[2] / 'docs' / 'ARCHITECTURE.md'
+_ARCHITECTURE = Path(__file__).resolve().parents[2] / 'docs' / 'architecture' / 'documents.md'
 
 # Longer than the section cap with H3 headings: the chunker splits it at them.
 _LONG_SECTION = '\n\n'.join(

@@ -1,0 +1,85 @@
+# Architecture
+
+Daecore connects your agent to indexed documents and saved memory through a
+shared local service. Documents supply source passages; memory holds saved
+findings and their history. Search brings eligible evidence from both into one
+ranking while keeping its identity and source visible. Start with
+[how search works](search.md) for the query path and
+[how memory works](memory.md) for saving, corrections and imports.
+Continue with the deep dives on [storage](storage.md) and
+[documents](documents.md).
+
+## From your agent to the service
+
+The standard host connection uses a small relay between the host's MCP stream
+and the daemon. The relay discovers the service's capabilities, forwards
+requests and stamps its launch directory on them. It avoids loading the
+native search and model libraries, allowing that connection process to survive
+replacement of the managed runtime. The daemon owns the actual tools and their
+serving resources; the relay does not implement a second memory store or search
+pipeline.
+
+The server application explicitly registers the public tools and checks that
+registration against its public inventory. Tool handlers validate requests and
+call the shared read or memory services. This keeps the advertised interface
+connected to the implementation without making every internal helper a public
+tool. Use the generated [MCP reference](../reference/mcp-tools.md) for arguments and
+responses, and the [CLI reference](../reference/cli.md) for command syntax.
+
+## A shared serving lifetime
+
+One serving context owns the searcher, model resources, memory store, file
+watchers and background memory publication work. Resources can be prepared
+lazily or warmed outside a request. If a required search component is still
+cold, the service can report a retryable warm-up condition; an unavailable
+reranker can instead permit the documented search fallback. A listening process
+is therefore not, by itself, proof that every read path is ready.
+
+The daemon's lifetime follows authenticated attachments and work in progress.
+After the final attachment ends and work finishes, an idle grace period allows
+it to stop. The keep-running setting can retain it after a demand start. On
+shutdown, the serving context stops watchers and new work, waits for accepted
+work to finish, then stops the publication worker and closes owned resources.
+Cleanup failures are reported and retained for another close attempt instead of
+being treated as completed shutdown.
+
+## Scope belongs to each request
+
+The request's working directory selects the deepest matching registered
+workspace by default. Explicit workspace selectors can widen document searches
+when needed. There is no daemon-wide “current workspace” borrowed from whichever
+host connected first. Two hosts can share the daemon while keeping their
+document scopes separate. If a usable workspace cannot be resolved, document
+search is excluded with a notice rather than silently widened.
+
+Saved memory is installation-wide. Its originating workspace is attribution,
+not a visibility boundary or ranking boost. Imported memory has additional
+source-consent checks, and retired or otherwise ineligible records are excluded
+before search selection. These distinctions let a reusable decision travel
+across workspaces without treating every document in every workspace as part of
+every query.
+
+## Settings and package boundaries
+
+The installation settings file controls service and workspace source policy;
+the workspace registry records registered locations. The running service uses
+its resolved configuration rather than the directory that happened to launch
+it. Ordinary configuration reads can use a validated last-accepted copy when an
+edited file is invalid. Operations that must check the active file exactly,
+such as update, refuse the invalid file instead. With no usable configuration,
+the error is reported rather than silently replacing established settings with
+defaults. See [settings and workspace sources](../configuring.md).
+
+The Python application package owns the CLI, MCP application and coordination
+of search and memory work. Its matching `daecore-core` companion supplies native
+storage and retrieval components. The relay is kept separate from those native
+dependencies. Within the application, the saved memory record and its history
+are distinct from the search entry published from them: a completed save can
+precede search visibility, and current-record checks prevent stale search
+entries from reviving retired memory.
+
+For setup and daily use, follow [first use](../quickstart.md) and
+[ongoing use](../usage.md). The [environment reference](../reference/environment.md)
+describes supported environment settings, and
+[troubleshooting](../troubleshooting.md) explains what to check when connection,
+readiness or publication fails.

@@ -55,6 +55,26 @@ def test_current_source_tree_has_no_doc_lint_findings() -> None:
     assert doc_lint.lint_tree(ROOT) == []
 
 
+def test_search_guide_matches_the_result_selection_policy() -> None:
+    from daecore.retrieval.channel_fusion import RERANK_MAX
+    from daecore.retrieval.prefix_selection import (
+        FALLBACK_RESULTS,
+        MAX_SELECTED,
+        MIN_RESULT_USEFULNESS,
+    )
+    from daecore.server.reads.service import CLI_RESULT_LIMIT
+
+    text = ' '.join((ROOT / 'docs/architecture/search.md').read_text(encoding='utf-8').split())
+    for statement in (
+        f'Reranking scores at most {RERANK_MAX} candidates.',
+        f'at least {MIN_RESULT_USEFULNESS:.0%} estimated relevance',
+        f'returning at most {MAX_SELECTED} ranked items.',
+        f'fills a short selection to {FALLBACK_RESULTS} if that many candidates exist',
+        f'CLI search caps the selected list at {CLI_RESULT_LIMIT}.',
+    ):
+        assert statement in text, statement
+
+
 def test_doc_lint_never_walks_private_or_build_trees(tmp_path, monkeypatch) -> None:
     doc_lint = _load_doc_lint()
     (tmp_path / 'native').mkdir()

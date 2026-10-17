@@ -316,7 +316,7 @@ See [Writing retrievable documents](docs/usage.md#writing-retrievable-documents)
 
 Local corpus → parser → a shared SQLCipher index with compact vectors and encrypted Tantivy keyword data. An atomic pointer selects the published index generation. Queries use BM25 + dense RRF fusion, then the default-on cross-encoder reranker under CUDA and Vulkan; `DAECORE_RERANK_MODE=off` disables it, while CPU preserves fusion order and reports that posture. Every index generation uses a domain-separated installation key. Generated memory is canonical in one installation-global SQLCipher `store.enc` database and projected into the shared index. The English-focused release stack is fixed: `daecore/embeddinggemma-300m-memory-ft-v2` for embedding, `daecore/ettin-150m-memory-reranker-ft-v1` for reranking, and the registered Daecore classifier bundle. Model changes ship as a tested Daecore release rather than a per-install configuration choice.
 
-Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Full details: [Architecture](docs/architecture/README.md).
 
 ## Documentation tree
 
@@ -329,7 +329,7 @@ The [documentation index](docs/README.md) lists the guides, references and devel
 | [`docs/usage.md`](docs/usage.md) | Searching, saving, synchronization, updates and removal |
 | [`docs/configuring.md`](docs/configuring.md) | The configuration authority, workspace sources and ignore policy, and save reactivity |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Cryptic-error → fix table |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Durable architecture description |
+| [Architecture](docs/architecture/README.md) | Overview and deep dives into search, memory, storage and documents |
 | [`docs/limitations.md`](docs/limitations.md) | Explicit non-goals — single-user, English-focused default models, ~50K-100K chunk practical ceiling, local parser-bounded source watching |
 
 ## At-rest encryption

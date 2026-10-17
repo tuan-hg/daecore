@@ -1,0 +1,228 @@
+# How memory works
+
+Daecore keeps saved memory separately from the search entries used to find it.
+The saved record holds the text, its origin and its history; the search entry
+helps retrieve that record alongside documents. This separation matters when a
+save succeeds before search catches up, a correction retires old wording, or an
+imported source disappears. This page follows those transitions. The
+[MCP reference](../reference/mcp-tools.md) describes the tools and their exact
+arguments.
+
+## Save a settled finding
+
+Consider this hypothetical decision: **“Keep the last successful site build
+until a replacement passes its checks, so a failed build does not remove the
+working site.”** It contains a choice and its reason, so it can stand on its own
+when a future question asks why a failed build left the previous site available.
+`remember` is intended for this kind of settled finding, decision or reusable
+lesson. A session transcript, unfinished proposal or unrelated collection of
+facts is a poor substitute for that focused record.
+
+The write tool validates the body and any supplied citations before saving.
+Memory has a content-size limit measured in UTF-8 bytes; an oversized body is
+refused, not silently shortened. Split a large finding into coherent records or
+keep the longer material in a source document. The saved record can carry the
+originating workspace and known client or model attribution. Unknown attribution
+stays unknown. The workspace is provenance: saving the decision from one
+workspace does not restrict its later use to that workspace.
+
+Exact content determines an owned memory's identity. Newline encoding and a
+leading byte-order mark are normalized for that identity, while case,
+indentation and other spacing remain significant. A new save action with the
+same current content reuses the record and records a reaffirmation. With the
+same agent and workspace, an identical tool call within the retry window instead
+replays its earlier committed result, without writing or refreshing lifecycle
+state. Exact content does not create a separate copy for another workspace.
+This comparison is deliberately different from deciding that two differently
+worded sentences mean the same thing.
+
+Similarity can suggest nearby memories, but it cannot silently merge a new body
+into one of them or reject it as redundant. A valid, distinct body is saved even
+if similar content exists. If similarity lookup is unavailable, the write can
+still proceed with a notice. Review the suggestions as possible relationships,
+not an automatic correction decision. Conversely, remembering the exact text
+of a retired record does not revive it; inspect its history and use the
+appropriate correction operation.
+
+## Commit the record before publishing it
+
+The memory engine performs the stored change under the writer lock. Creation,
+its history events, citation changes supplied with the save, and the durable
+follow-up work are committed together. Rechecking state inside that boundary
+prevents an earlier similarity check from deciding a later write against stale
+records. If persistence fails, the tool reports that failure rather than
+claiming a save. A busy store can instead return a retryable result.
+
+A successful save does not promise that the record is already in the ranked
+search results. New owned memory first queues classification, bound to the
+specific record and content revision. Search publication follows that stage.
+The obligation is stored with the record, so it is not merely an in-memory
+callback that disappears when the process stops. The background worker can
+resume outstanding work from the durable queue.
+
+For the build decision, this creates an ordinary intermediate state: the record
+exists, but its search entry is still pending. Recall can expose a matching
+recently saved record separately as `pending`, outside the ranked results. That
+small addition is bounded and does not turn all unpublished memory into a
+second ranking. Use the returned identity to inspect the saved record when you
+need to check the write itself, and distinguish that check from proving normal
+search publication has finished.
+
+## Classify without blocking the save
+
+Classification describes the role a passage appears to play, such as a decision,
+constraint, mechanism or procedure. You do not need to add those tags to a
+`remember` request. Newly written text can be saved before the classifier runs.
+The worker performs inference outside the writer lock, then checks that the
+result still belongs to the same record and content revision before applying
+it. Work for superseded content must not relabel its replacement.
+
+The write classifier is shared by the serving process and is constructed when
+needed or during warm-up. The ordinary save path does not load it. Temporary
+model-staging or accelerator problems can leave work pending for a later
+attempt. When classification is unavailable and the worker completes that
+stage without scores, publication can still proceed with the record unscored.
+Missing classification must remain visible as unknown; it is not a confident
+decision that no content role applies.
+
+The `roles` field uses scores qualified under the current classifier contract.
+Inspection can also show the stored scores, labels and classifier identity.
+An unscored record differs from a scored passage
+whose labels fall back to `observation`. Neither is a verdict about truth,
+importance or completeness. In the example, a decision label can help you read
+for the choice and reason, but it cannot establish that the deployment system
+actually follows that choice. Read the evidence and check the relevant source
+when the distinction matters.
+
+## Follow a publication failure
+
+Suppose the build decision is saved successfully, then the search index cannot
+accept its update. The publication worker retains the outstanding obligation
+instead of undoing the saved record or acknowledging work that did not finish.
+It marks publication complete only after the corresponding index operation
+succeeds. A later attempt can repeat work safely if the index change completed
+but acknowledging it in the queue did not.
+
+Different failures have different retry treatment. Waiting for a key, a lock or
+model staging does not consume the same failure budget as repeatedly failing
+work on a particular record. The queue uses delays and attempt tracking rather
+than an unconditional tight retry loop. A persistent failure therefore needs
+diagnosis; “saved” is not a guarantee that every later publication attempt will
+succeed. Use the reported status and
+[troubleshooting guidance](../troubleshooting.md) instead of repeatedly saving
+slightly different copies to force them into search.
+
+Readers also defend the boundary. Ranked memory must still match an eligible
+saved record, including its current text. Retirement, revoked import consent or
+a changed body cannot be bypassed by an older index entry that has not yet been
+removed. If the memory store cannot be read, search can report memory as
+unavailable while still returning usable document evidence. It does not treat
+the index copy alone as sufficient proof that a memory remains eligible.
+
+## Correct the claim that is already saved
+
+If the build policy changes, a new unrelated memory would leave both claims
+looking current. `supersede_memory` expresses the replacement explicitly: retire
+an owned record with a reason and, when appropriate, provide its replacement
+body. You can also retire the record without replacing it. Retirement preserves
+the earlier text and correction history for inspection while excluding that
+record from current recall. It is distinct from permanent
+[erasure](../erasure.md).
+
+A replacement is kept out of ordinary search until the correction commits. The
+engine rechecks all named participants under the writer lock, then commits the
+changed records and correction events together. A failure before that commit
+must not expose an unfinished replacement as current. The transaction also
+queues the necessary search updates. A new replacement body does not silently
+inherit citations that were supplied for the old wording; provide the support
+that applies to the corrected claim.
+
+`merge_memories` handles owned records that really are duplicates or fragments
+of the same fact. It records the combined statement and retires the named
+inputs together, preserving their history. Similarity hints can help identify
+candidates, but they do not decide that a merge is justified. If one passage
+states a deployment policy and another explains an exception, keeping the
+distinction may be more accurate than combining them into a broader claim.
+
+`revert_correction` can reverse a correction using its retained history. It is
+not permission to overwrite whatever happened afterward. The engine checks
+that the correction can still be replayed safely and refuses when subsequent
+changes make that ambiguous. Inspect the affected records and the reported
+reason before trying another write. A refusal preserves later work instead of
+guessing which state you intended to restore.
+
+Use `annotate_memory` when the core claim still stands but needs an additional
+condition, qualification or warning. Notes leave the body and its classification,
+ranking and lifecycle state unchanged. They can be added to owned or imported
+memory; a document passage must be corrected at its source. Notes have a bounded
+active set, and editing or withdrawing an existing note uses its revision
+information so another writer's change is not silently overwritten. Citation
+edits likewise use their own revision token and leave the body unchanged.
+
+## Understand lifecycle without treating it as a score
+
+Owned memory has an effective `short` or `long` tier and an `active` or `dormant`
+attention state. These are derived from recorded events and deadlines, rather
+than a relevance score that decays on every read. Creation, arrival through a
+continuity transfer, exact reaffirmation and qualifying returned evidence can
+reset the attention clock. An annotation cannot. The labels describe the
+record's lifecycle, not whether its claim is correct or whether it should rank
+above another passage.
+
+Repeated qualifying returns on separate days can promote a record to the longer
+tier, and later qualifying use can renew it. The policy also lets that promotion
+expire. Dormancy breaks the accumulated active period; a later qualifying event
+can make the record active again with a fresh period. This is a time-based
+policy over each owned revision's own history, not a competition in which a
+fixed population limit forces older records out.
+
+Being returned is a narrower event than merely being considered by search. The
+response recorder observes a completed response write and validates the exact
+delivered payload. Lifecycle credit also requires a current owned revision, a
+confident selection, a qualifying final rank and enough time since its previous
+credit. A record changed or retired before credit is committed cannot redirect
+that credit to its replacement. Recording the delivery and any qualifying
+lifecycle change is one store transaction.
+
+This evidence proves only that the response was written. It does not prove that
+the host read it, the agent used it, or the task succeeded. Lower-ranked or
+unconfirmed evidence can be recorded as delivered without earning lifecycle
+credit. Exact reads such as `browse` and `inspect` do not earn it. Dormant memory
+still participates in reactive recall; retirement, consent and other eligibility
+checks are separate. A useful older decision can therefore be found without
+pretending that age alone makes it irrelevant.
+
+## Keep imported memory connected to its source
+
+Native imports bring memory from supported hosts' dedicated memory locations
+into Daecore after consent. This is separate from indexing your workspace
+documents and from reading host instruction files, skills or conversation
+logs. Imported records retain their provider and source identity. They are
+mirrors of source content, not owned memories with the same lifecycle rules.
+See the [integration guide](../integrations/README.md) for the supported host
+connections.
+
+Import reads are bounded and validate the source files. Unsafe or unreadable
+inputs, oversized bodies and invalid text are reported; a file changed during
+parsing is not accepted as a stable read. Parsing maps source content into
+memory records, and classification may accompany that work. The records then
+use the durable publication queue to reach search. An unclassified import can
+remain unscored rather than acquiring invented labels.
+
+Reconciliation distinguishes absence from a failed scan. An unavailable
+directory or an unreadable route is not enough evidence to withdraw everything
+that used to be there. Positive evidence of removal, or repeated readable
+absence with the required separation, can withdraw the corresponding mirrored
+records. A partial scan only reconciles the routes it actually covered. Source
+withdrawal and its history are committed together, preserving the distinction
+between a missing source and an empty result caused by a read failure.
+
+Consent is checked again when imported evidence is selected. Revoking it can
+exclude the source even while older search entries still exist. To change an
+imported claim, edit the originating memory source and let synchronization
+reconcile it; owned-memory replacement and merge operations do not take over
+that source's content. A local annotation can qualify the imported claim
+without rewriting it. Removing a stored mirror is a separate operation with
+its own checks, not an automatic consequence of a temporarily unreachable host.
+
+[Documentation index](../README.md) · [How search works](search.md)
