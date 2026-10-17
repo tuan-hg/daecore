@@ -258,7 +258,7 @@ def test_runtime_provider_reports_missing_committed_pointer(tmp_path, monkeypatc
     from daecore.assurance.providers import ObservationVerdict
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.assurance_runtime.provider_set import build_assurance_provider_set
-    from daecore.config import packaged_authority_template_bytes
+    from daecore.config import ResourcesConfig, packaged_authority_template_bytes
 
     good = make_runtime_target(tmp_path)
     _receipt(tmp_path, good)
@@ -266,7 +266,7 @@ def test_runtime_provider_reports_missing_committed_pointer(tmp_path, monkeypatc
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     catalog = build_builtin_catalog()
     providers = build_assurance_provider_set(
-        home=tmp_path, config=SimpleNamespace(index_path=tmp_path / 'index.db'),
+        home=tmp_path, config=SimpleNamespace(index_path=tmp_path / 'index.db', resources=ResourcesConfig()),
         master=SimpleNamespace(key=b'k' * 32),
         ledger=SimpleNamespace(), catalog=catalog, checkpoint_engine=SimpleNamespace(),
         integrity_owner=SimpleNamespace(), workspace_count=0,
