@@ -338,9 +338,8 @@ def test_probe_enabled_by_default_runs_rungs(monkeypatch):
 
 
 def test_probe_env_var_registered():
-    """Behavior: DAECORE_RESIDENCY_PROBE must be registered or doctor's
-    unknown-env check warns and the typed read falls over. Mutation killed:
-    forgetting the registration."""
+    """Behavior: DAECORE_RESIDENCY_PROBE must be registered or the typed read
+    falls over. Mutation killed: forgetting the registration."""
     from daecore import envconf
 
     spec = envconf.REGISTRY["DAECORE_RESIDENCY_PROBE"]

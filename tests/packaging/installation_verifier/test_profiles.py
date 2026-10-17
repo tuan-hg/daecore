@@ -365,11 +365,13 @@ def test_non_update_profile_refuses_a_baseline_manifest(
     assert caught.value.code == 2
 
 
+@pytest.mark.parametrize('boundary', ['install', 'test-launch', 'preloaded-test-support'])
 def test_unexpected_harness_abort_retains_state_and_seals_the_receipt(
     box,
     tmp_path,
     monkeypatch,
     verify_installation,
+    boundary,
 ) -> None:
     manifest = tmp_path / 'release-custody.json'
     manifest.write_text('{}', encoding='utf-8')
@@ -411,7 +413,16 @@ def test_unexpected_harness_abort_retains_state_and_seals_the_receipt(
         ),
     )
 
-    with pytest.raises(RuntimeError, match='unexpected harness boundary'):
+    from daecore.testing import launch
+
+    reason = 'unexpected harness boundary'
+    if boundary == 'test-launch':
+        monkeypatch.setattr(launch, 'activate', lambda *_a: (_ for _ in ()).throw(RuntimeError(reason)))
+    elif boundary == 'preloaded-test-support':
+        monkeypatch.setattr(launch, '__file__', str(tmp_path / 'another-source/testing/launch.py'))
+        reason = 'test support was imported from a different source tree'
+
+    with pytest.raises(RuntimeError, match=reason):
         verify_installation.main([
             '--manifest', str(manifest),
             '--tooling-root', str(tmp_path / 'tooling'),

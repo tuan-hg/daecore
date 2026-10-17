@@ -130,6 +130,31 @@ full suite is the developer's gate above and never runs in CI.
 `ci-gate` is the one aggregator; a branch rule that requires anything should
 require only that name.
 
+### Explicit test launches
+
+Ordinary runs ignore the weak-key and crashpoint controls, including wheels
+built from local source. For an isolated test command, use
+`python -m daecore.testing.launch -- COMMAND [ARG ...]`. The launcher holds an
+OS lock for the command's lifetime and supplies its live owner identity to
+children. An environment setting alone cannot enable the controls; a stale or
+released lease is ignored silently. Keep every test home, control directory and
+model directory isolated, and stop test daemons before ending the launch.
+
+The pytest bootstrap activates the same lease before test modules are imported.
+Crashpoint arming is captured once at import, so changing admission or the
+boundary later does not arm a running process. Admitted tests still set
+`DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1` or `DAECORE_CRASHPOINT=drill:<boundary>`
+explicitly; admission alone enables neither behavior.
+
+Run the verifier with the project's development interpreter; test admission
+uses the existing `psutil` process identity support. Its receipt binds the
+supervisor's source package as well as its scripts. The installation verifier
+holds its lease through daemon cleanup. Quick and
+update profiles deliberately pass admission to their installed commands; release
+commands receive none, except explicit fault drills. Release verification keeps
+its strong-key requirement. The real console wrappers and relay remain the
+measured entry points.
+
 ### Installed candidate profiles
 
 Source tests do not prove the wheel, pipx launcher, user-scoped host wiring,

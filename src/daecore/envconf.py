@@ -1,9 +1,7 @@
 """Declarative ``DAECORE_*`` env-var registry.
 
-Every env var Daecore reads must appear in :data:`REGISTRY`. The doctor
-``_check_environment`` walks ``os.environ`` and warns on any
-``DAECORE_*`` key not in the registry — typos like
-``DAECORE_RERANK_MOD=cross-encoder`` would otherwise be silently ignored.
+Every env var Daecore reads must appear in :data:`REGISTRY`; an
+unregistered ``DAECORE_*`` name has no effect.
 
 Type coercion (str → int/bool/float/Path) lives here; callers go
 through :func:`get` and receive a typed value. Defaults live alongside
@@ -16,7 +14,6 @@ Public surface:
   - :class:`EnvironmentValueError` — an invalid boolean value.
   - :data:`REGISTRY` — read-only ``MappingProxyType`` over the entries.
   - :func:`get` — typed read of one var.
-  - :func:`unknown_env_vars` — list ``DAECORE_*`` keys present but unregistered.
 """
 from __future__ import annotations
 
@@ -138,8 +135,7 @@ _REGISTRY: dict[str, EnvVar] = {
     # bundle-registry/adaptive-custom-reranker knobs) are deliberately
     # absent: configuration has exactly one home — the installation's
     # authority file — and DAECORE_HOME selects isolated installations
-    # wholesale. A shell still exporting one surfaces in doctor's
-    # unknown-env check as ignored.
+    # wholesale. A shell still exporting one has no effect.
     'DAECORE_SERVE_HANDOFF': EnvVar(
         'DAECORE_SERVE_HANDOFF', str, None,
         'Set by an outdated installation on the serve successor it spawned '
@@ -152,18 +148,6 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_SPAWN_OUTCOME': EnvVar(
         'DAECORE_SPAWN_OUTCOME', Path, None,
         'Private per-attempt result channel from serve to its spawner',
-        OwnerCategory.DAEMON,
-        category=EnvCategory.INTERNAL,
-    ),
-    'DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH': EnvVar(
-        'DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', str, None,
-        'Developer escape hatch for deliberately serving an old installation; '
-        'a stale daemon can read/write retired artifact formats. Also set to 1 '
-        'by product launchers when selection uses the committed update target '
-        'or newest intact runtime instead of runtime/current: retained serve '
-        'guards must serve that validated fallback without handing back to the '
-        'rejected pointer. Current guards still select and refuse broken '
-        'managed state before consulting this marker',
         OwnerCategory.DAEMON,
         category=EnvCategory.INTERNAL,
     ),
@@ -206,12 +190,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'Carries one already-rendered daemon command into the short-lived '
         'Windows WMI broker child (process plumbing, not an operator knob)',
         OwnerCategory.DAEMON,
-        category=EnvCategory.INTERNAL,
-    ),
-    'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME': EnvVar(
-        'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', bool, False,
-        'Allow setup to render MCP host configs from an editable/source runtime',
-        OwnerCategory.SETUP,
         category=EnvCategory.INTERNAL,
     ),
     'DAECORE_ALLOW_EMPTY_REBUILD': EnvVar(
@@ -332,6 +310,11 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_LIVE_REINDEX_DEBUG', bool, False,
         'Verbose live-reindex tracing', OwnerCategory.OBSERVABILITY,
     ),
+    'DAECORE_TEST_LAUNCH': EnvVar(
+        'DAECORE_TEST_LAUNCH', str, None,
+        'Live lease supplied by an explicit test launcher', OwnerCategory.SECURITY,
+        category=EnvCategory.TEST,
+    ),
     'DAECORE_CRASHPOINT': EnvVar(
         'DAECORE_CRASHPOINT', str, '',
         'Name of one durability boundary at which this process should die '
@@ -386,7 +369,7 @@ _REGISTRY: dict[str, EnvVar] = {
     # === Security ===
     'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK': EnvVar(
         'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', bool, False,
-        'Explicitly allow machine-derived encryption key fallback for development only.',
+        'Allow machine-derived encryption key fallback inside an explicit test launch.',
         OwnerCategory.SECURITY,
         category=EnvCategory.TEST,
     ),
@@ -425,11 +408,6 @@ def get(name: str, default: Any = None) -> Any:
     return _coerce(raw, spec.type_)
 
 
-def unknown_env_vars() -> list[str]:
-    """Return ``DAECORE_*`` env vars present in os.environ but not registered."""
-    return sorted(k for k in os.environ if k.startswith('DAECORE_') and k not in REGISTRY)
-
-
 __all__ = [
     'EnvVar',
     'EnvCategory',
@@ -437,5 +415,4 @@ __all__ = [
     'OwnerCategory',
     'REGISTRY',
     'get',
-    'unknown_env_vars',
 ]

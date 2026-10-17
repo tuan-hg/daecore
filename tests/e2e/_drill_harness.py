@@ -38,13 +38,15 @@ def control_root(home: Path) -> Path:
 def drill_env(home: Path, *, crash_at: str | None = None) -> dict[str, str]:
     """A child environment that cannot reach the operator's installation.
 
-    Every `DAECORE_*` variable is dropped rather than overridden: one inherited
+    Only the explicit test lease is forwarded. Other `DAECORE_*` values
+    are dropped rather than overridden: one inherited
     from the developer's shell would silently change what the drill exercises,
     and could point a child at a real installation. The control plane lives
     outside `DAECORE_HOME` by design, so it needs its own redirect or a drill
     would write user-wide state.
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith('DAECORE_')}
+    env['DAECORE_TEST_LAUNCH'] = os.environ['DAECORE_TEST_LAUNCH']
     env['PYTHONPATH'] = os.pathsep.join(
         value for value in (SRC, env.get('PYTHONPATH')) if value
     )

@@ -18,17 +18,10 @@ from daecore.envconf import EnvCategory, EnvVar, OwnerCategory  # noqa: E402
 
 class EntryStubVarsTests(unittest.TestCase):
     def test_entry_stub_process_vars_are_registered(self):
-        # Active plumbing stays registered; the retired re-exec bypass is
-        # ignored by the stub and reported as an unknown environment variable.
-        with mock.patch.dict(os.environ, {
-            'DAECORE_REEXEC': '1',
-            'DAECORE_SEED_VENV': 'C:/pipx/venvs/daecore',
-            'DAECORE_INSTALL_TRANSACTION_ID': 'completed-uninstall-id',
-        }, clear=False):
-            unknown = envconf.unknown_env_vars()
-        self.assertIn('DAECORE_REEXEC', unknown)
-        self.assertNotIn('DAECORE_SEED_VENV', unknown)
-        self.assertNotIn('DAECORE_INSTALL_TRANSACTION_ID', unknown)
+        # Active plumbing stays registered; the retired re-exec bypass is not.
+        self.assertNotIn('DAECORE_REEXEC', envconf.REGISTRY)
+        self.assertIn('DAECORE_SEED_VENV', envconf.REGISTRY)
+        self.assertIn('DAECORE_INSTALL_TRANSACTION_ID', envconf.REGISTRY)
 
     def test_internal_relay_process_vars_are_owned_but_not_documented(self):
         spec = envconf.REGISTRY['DAECORE_WMI_SPAWN_COMMAND']
@@ -87,20 +80,6 @@ class GetTests(unittest.TestCase):
             envconf.get('DAECORE_DOES_NOT_EXIST')
 
 
-class UnknownEnvVarsTests(unittest.TestCase):
-    def test_returns_empty_when_only_registered(self):
-        with mock.patch.dict(os.environ, {'DAECORE_HOME': '/tmp'}, clear=True):
-            self.assertEqual(envconf.unknown_env_vars(), [])
-
-    def test_returns_unknown_keys(self):
-        with mock.patch.dict(os.environ, {'DAECORE_TYPO': 'x'}, clear=True):
-            self.assertEqual(envconf.unknown_env_vars(), ['DAECORE_TYPO'])
-
-    def test_ignores_non_daecore_keys(self):
-        with mock.patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True):
-            self.assertEqual(envconf.unknown_env_vars(), [])
-
-
 class DaemonDefaultsTests(unittest.TestCase):
     def test_retired_lifetime_and_warmup_vars_are_unregistered(self):
         self.assertNotIn('DAECORE_IDLE_TIMEOUT_SEC', envconf.REGISTRY)
@@ -118,10 +97,11 @@ class DaemonDefaultsTests(unittest.TestCase):
         self.assertEqual(spec.default, 5.0)
         self.assertIs(spec.category, EnvCategory.TROUBLESHOOTING)
 
-    def test_retired_cli_environment_switches_are_reported_as_unknown(self):
-        retired = {'DAECORE_DEBUG': '1', 'DAECORE_SHOW_DEV': '1'}
-        with mock.patch.dict(os.environ, retired, clear=True):
-            self.assertEqual(envconf.unknown_env_vars(), sorted(retired))
+    def test_retired_environment_switches_are_unregistered(self):
+        for name in ('DAECORE_DEBUG', 'DAECORE_SHOW_DEV',
+                     'DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH',
+                     'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME'):
+            self.assertNotIn(name, envconf.REGISTRY)
 
 
 class RegistryShapeTests(unittest.TestCase):

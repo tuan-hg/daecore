@@ -345,7 +345,7 @@ def test_managed_child_does_not_inherit_import_overrides(relay, monkeypatch):
 
 
 @pytest.mark.parametrize('source', ['current', 'receipt', 'scan'])
-def test_spawn_marker_keeps_the_selected_runtime_when_current_changes(relay, monkeypatch, source):
+def test_spawn_keeps_the_selected_runtime_when_current_changes(relay, monkeypatch, source):
     from tests._helpers.runtime_targets import make_runtime_target
 
     home = relay.daecore_home()
@@ -356,7 +356,6 @@ def test_spawn_marker_keeps_the_selected_runtime_when_current_changes(relay, mon
     pointer.write_text(str(target) if source == 'current' else '', encoding='utf-8')
     if source == 'receipt':
         (home / 'update-state.json').write_text(json.dumps({'runtime_target': str(target)}))
-    monkeypatch.delenv('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', raising=False)
     monkeypatch.setattr(relay, '_spawn_turn', lambda *_a, **_k: 'lead')
     monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
     monkeypatch.setattr(relay, '_wait_local_daemon_identity', lambda *_a, **_k: True)
@@ -376,9 +375,8 @@ def test_spawn_marker_keeps_the_selected_runtime_when_current_changes(relay, mon
 
     monkeypatch.setattr(subprocess, 'Popen', popen)
     assert relay.maybe_spawn_daemon('127.0.0.1', 12345, 1)
-    (command, env), = observed
+    (command, _env), = observed
     assert Path(command[0]).parent.parent == target
-    assert env.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (None if source == 'current' else '1')
 
 
 @pytest.mark.parametrize('state', ['missing-pointer', 'empty-pointer', 'unreadable-pointer'])

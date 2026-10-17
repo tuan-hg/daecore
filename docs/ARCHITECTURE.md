@@ -479,7 +479,7 @@ operator      doctor ─→ assurance, assurance_runtime, backup
                                         write audit's model evidence)
 
 test support  testing                  (crash-injection boundaries for recovery
-                                        drills; inert unless a drill arms
+                                        drills; an explicit test lease admits
                                         DAECORE_CRASHPOINT; imports root leaves
                                         only, and production call sites import
                                         it lazily)

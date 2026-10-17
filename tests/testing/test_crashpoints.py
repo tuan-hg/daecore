@@ -234,16 +234,14 @@ def test_boundary_name_without_drill_acknowledgement_is_inert() -> None:
 
 # --- registration -----------------------------------------------------------
 
-def test_arming_variable_is_registered_so_the_env_census_stays_quiet() -> None:
+def test_arming_variable_is_registered() -> None:
     """``DAECORE_CRASHPOINT`` is a registry entry, not an ad-hoc getenv.
 
-    Behavior: the variable is in the registry, defaults to empty, and does not
-    appear in ``unknown_env_vars()`` while set. Defect it catches: reading the
-    variable directly from ``os.environ`` and never registering it — the
-    doctor's unknown-env-var check would then warn at every operator who has
-    it exported, and a typo in the name would be silently ignored.
+    Behavior: the variable is in the registry, defaults to empty, and reads
+    back through ``envconf.get``. Defect it catches: reading the variable
+    directly from ``os.environ`` without registering it.
     Killing mutation: delete the registry entry; the membership assertion
-    fails and the census reports it as unknown.
+    fails.
     """
     assert 'DAECORE_CRASHPOINT' in envconf.REGISTRY
     assert envconf.REGISTRY['DAECORE_CRASHPOINT'].default == ''
@@ -252,7 +250,6 @@ def test_arming_variable_is_registered_so_the_env_census_stays_quiet() -> None:
         os.environ, {'DAECORE_CRASHPOINT': 'pointer-replace-mid'}, clear=False,
     ):
         assert envconf.get('DAECORE_CRASHPOINT') == 'pointer-replace-mid'
-        assert 'DAECORE_CRASHPOINT' not in envconf.unknown_env_vars()
 
 
 # --- cost -------------------------------------------------------------------

@@ -120,7 +120,6 @@ def test_eval_import_surface_resolves(tmp_path):
         'DAECORE_HOME': str(home / '.daecore'),
         'LOCALAPPDATA': str(control / 'local-app-data'),
         'XDG_STATE_HOME': str(control / 'xdg-state'),
-        'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK': '1',
     })
     # A file, not ``-c``: 200+ generated statements exceed the Windows
     # command-line length limit (WinError 206).

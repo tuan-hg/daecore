@@ -192,12 +192,15 @@ def test_selection_parity(tmp_path, monkeypatch, case):
         selection = owner.select_runtime(home)
         assert selection.target == expected
         assert selection.managed is managed
-        assert selection.is_fallback is (expected is not None and case not in {'current', 'relative-symlink'})
         if managed and expected is None:
+            with pytest.raises(owner.DaemonRuntimeError, match='repair'):
+                selection.require_target()
             assert 'runtime/current' in selection.refusal()
             assert 'update-state.json' in selection.refusal()
             assert 'runtime/daecore-' in selection.refusal()
-        observed.append((selection.target, selection.managed, selection.problems, selection.evidence_mtime, selection.is_fallback))
+        else:
+            assert selection.require_target() == expected
+        observed.append((selection.target, selection.managed, selection.problems, selection.evidence_mtime))
     assert observed[0] == observed[1]
     if not managed:
         assert runtime.find_repair_target() is None
@@ -219,7 +222,7 @@ def test_partial_current_uses_intact_receipt(tmp_path, monkeypatch, fault):
     for owner in (entry, identity):
         selection = owner.select_runtime(tmp_path)
         assert selection.target == good
-        assert selection.is_fallback
+        assert selection.require_target() == good
     assert runtime.health().state is runtime.RuntimeState.BROKEN
     assert runtime.find_repair_target() == good
 

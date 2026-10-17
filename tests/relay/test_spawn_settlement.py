@@ -56,7 +56,7 @@ def test_managed_start_cannot_import_the_callers_package(isolated_home, tmp_path
         selected = relay.select_runtime(isolated_home)
         prefix = relay._daecore_serve_commands(selected)[0]
         accepted, attempt = relay.spawn_daemon_process(
-            [*prefix, 'serve'], env=relay._relay_spawn_env(prefix, selected), cwd=None, boot_log=None,
+            [*prefix, 'serve'], env=relay._relay_spawn_env(prefix), cwd=None, boot_log=None,
         )
         assert accepted
         attempts.append(attempt)

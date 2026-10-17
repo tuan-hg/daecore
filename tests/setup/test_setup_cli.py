@@ -156,7 +156,8 @@ def test_setup_refusal_uses_the_designed_error_frame(monkeypatch, capsys):
 
 
 def test_emit_plan_writes_yaml(capsys):
-    rc = run_host_setup(['--emit-plan'])
+    # A sample plan writes nothing, so it takes no editable-runtime opt-in.
+    rc = cli.run(cli.parse_args(['--emit-plan']))
 
     out = capsys.readouterr().out
     assert rc == 0
@@ -257,7 +258,7 @@ def test_every_host_refuses_an_editable_runtime_without_opt_in(
     monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
     monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
 
-    rc = run_host_setup(['--host', host, '--yes'])
+    rc = cli.run(cli.parse_args(['--host', host, '--yes']))
 
     assert rc == 2
     assert 'editable/source Daecore runtime' in capsys.readouterr().err
@@ -267,7 +268,7 @@ def test_allow_editable_runtime_opt_in_permits_the_write(wired, monkeypatch):
     monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
     monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
 
-    rc = run_host_setup(['--host', 'codex', '--yes', '--allow-editable-runtime'])
+    rc = cli.run(cli.parse_args(['--host', 'codex', '--yes', '--allow-editable-runtime']))
 
     assert rc == 0
     assert wired.codex_config.is_file()
@@ -281,7 +282,7 @@ def test_check_reports_drift_from_a_source_runtime_instead_of_refusing(
     monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
     monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
 
-    rc = run_host_setup(['--host', 'claude', '--check'])
+    rc = cli.run(cli.parse_args(['--host', 'claude', '--check']))
 
     assert rc == 1
     assert not wired.claude_mcp.exists()
@@ -754,9 +755,7 @@ def test_cursor_node_advisory_fires_only_for_cursor_without_node(wired, monkeypa
     from daecore.relay_support import startup
     original = startup.find_executable
     monkeypatch.setattr(startup, 'find_executable', lambda name: node if name == 'node' else original(name))
-    options = cli.CliOptions(hosts=tuple(selected), plan_file=None, yes=True, force=False,
-                             refresh_templates=False, check=False, emit_plan=False, interactive=False)
-    plan = cli.resolve_setup_plan(options)
+    plan = cli.resolve_setup_plan(_options(hosts=tuple(selected)))
     assert isinstance(plan, cli.ResolvedSetupPlan)
     assert bool(plan.advisories) is warning
     output = capsys.readouterr().out
@@ -771,9 +770,7 @@ def test_plan_discloses_the_selected_hosts_current_platform_sandbox(
 ):
     import os
 
-    options = cli.CliOptions(hosts=selected, plan_file=None, yes=True, force=False,
-                             refresh_templates=False, check=False, emit_plan=False, interactive=False)
-    assert isinstance(cli.resolve_setup_plan(options), cli.ResolvedSetupPlan)
+    assert isinstance(cli.resolve_setup_plan(_options(hosts=selected)), cli.ResolvedSetupPlan)
     output = capsys.readouterr().out
     expected = os.name == 'nt' and 'codex' in selected
     assert ('CodexSandboxUsers' in output) is expected
@@ -782,10 +779,10 @@ def test_plan_discloses_the_selected_hosts_current_platform_sandbox(
         assert 'not as exposure' in output
 
 
-@pytest.mark.parametrize('raw', ['', 'yes', 'flase'])
-def test_invalid_editable_runtime_environment_refuses_host_writes(wired, monkeypatch, capsys, raw):
+@pytest.mark.parametrize('raw', ['1', 'true', '', 'yes', 'flase'])
+def test_retired_editable_runtime_environment_cannot_authorize_host_writes(wired, monkeypatch, capsys, raw):
     monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raw)
     monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
-    assert run_host_setup(['--host', 'codex', '--yes']) == 2
-    assert 'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME must be' in capsys.readouterr().err
+    assert cli.run(cli.parse_args(['--host', 'codex', '--yes'])) == 2
+    assert 'editable/source Daecore runtime' in capsys.readouterr().err
     assert not wired.codex_config.exists()

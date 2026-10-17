@@ -40,7 +40,6 @@ def wired(tmp_path, monkeypatch, relay_renderer):
     monkeypatch.setenv('CODEX_HOME', str(codex))
     monkeypatch.setenv('COPILOT_HOME', str(copilot))
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'daecore-home'))
-    monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
     monkeypatch.chdir(tmp_path)
     # The relay fixture pins the base interpreter; public CLI hooks stay stable.
     monkeypatch.setattr(render_mod, 'find_executable', lambda name: f'C:/bin/{name}.exe')
@@ -70,7 +69,6 @@ def install_project(tmp_path, monkeypatch):
         "DAECORE_HOME": user / ".daecore",
     }.items():
         monkeypatch.setenv(name, str(path))
-    monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
     project = tmp_path / "workspace"
     project.mkdir()
     from daecore.operations.contract import Initiator

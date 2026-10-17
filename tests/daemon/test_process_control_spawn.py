@@ -194,9 +194,7 @@ class SpawnDetachedTests:
 
         assert Path(captured["cmd"][0]) == python
         assert captured["env"].get("PYTHONPATH") == str(unrelated)
-        assert captured["env"].get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (
-            None if source == 'current' else '1'
-        )
+        assert captured["env"].get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') is None
 
     def test_spawn_does_not_inherit_an_unselected_venv_launcher(self, home, monkeypatch):
         monkeypatch.setenv("__PYVENV_LAUNCHER__", str(home / "unrelated" / "python.exe"))

@@ -186,7 +186,7 @@ def test_main_reexecs_into_selected_runtime(tmp_path, monkeypatch, command, sour
         assert "DAECORE_REEXEC" not in call_env
         assert call_env["DAECORE_HOME"] == str(tmp_path)
         assert call_env.get("DAECORE_SEED_VENV") == expected_seed
-        assert call_env.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (None if source == 'current' else '1')
+        assert call_env.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') is None
     else:
         with mock.patch("os.execve") as execve_mock:
             _daecore_entry.main()
@@ -200,7 +200,7 @@ def test_main_reexecs_into_selected_runtime(tmp_path, monkeypatch, command, sour
         assert "DAECORE_REEXEC" not in env_arg
         assert env_arg["DAECORE_HOME"] == str(tmp_path)
         assert env_arg.get("DAECORE_SEED_VENV") == expected_seed
-        assert env_arg.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (None if source == 'current' else '1')
+        assert env_arg.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') is None
     select.assert_called_once_with(tmp_path)
 
 

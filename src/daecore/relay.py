@@ -1917,14 +1917,12 @@ class RuntimeSelection:
 
     def __init__(
         self, target: Path | None, managed: bool, problems: tuple[str, ...] = (),
-        evidence_mtime: int | None = None, *, is_fallback: bool = False,
+        evidence_mtime: int | None = None,
     ):
         self.target = target
         self.managed = managed
         self.problems = problems
         self.evidence_mtime = evidence_mtime
-        # Launchers must keep retained serve guards from returning to rejected current.
-        self.is_fallback = is_fallback
 
     def require_target(self) -> Path | None:
         """Return the serving target, or None only for an unmanaged install."""
@@ -2000,7 +1998,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
     if update_target is not None:
         problem = runtime_target_problem(update_target, root)
         if problem is None:
-            return RuntimeSelection(update_target.resolve(), True, is_fallback=True)
+            return RuntimeSelection(update_target.resolve(), True)
         problems.append(f"update-state.json runtime_target: {problem}")
 
     try:
@@ -2030,7 +2028,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
     for _mtime, _name, target in sorted(candidates):
         problem = runtime_target_problem(target, root)
         if problem is None:
-            return RuntimeSelection(target.resolve(), True, is_fallback=True)
+            return RuntimeSelection(target.resolve(), True)
         problems.append(f"runtime/{target.name}: {problem}")
     problems.append("runtime/daecore-*: no intact candidate")
     return RuntimeSelection(None, True, tuple(problems), _managed_evidence_mtime(home))
@@ -2606,13 +2604,11 @@ def _daecore_serve_commands(selection: RuntimeSelection | None = None) -> list[l
     return commands
 
 
-def _relay_spawn_env(prefix: list[str], selection: RuntimeSelection) -> dict[str, str]:
+def _relay_spawn_env(prefix: list[str]) -> dict[str, str]:
     env = dict(os.environ)
     env.pop('__PYVENV_LAUNCHER__', None)
     if prefix[1:] == ['-I', '-m', 'daecore.cli']:
         env.pop('PYTHONPATH', None)
-    if selection.is_fallback:
-        env['DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH'] = '1'
     return env
 
 
@@ -4059,7 +4055,7 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
             return False
         cmd = [*prefix, 'serve', '--host', host, '--port', str(port)]
         accepted, process = spawn_daemon_process(
-            cmd, env=_relay_spawn_env(prefix, selection), cwd=None,
+            cmd, env=_relay_spawn_env(prefix), cwd=None,
             boot_log=_open_daemon_boot_log(cmd),
             startup_allowance_sec=max(SPAWN_RECOVERY_WAIT_SEC, deadline - time.monotonic()),
         )

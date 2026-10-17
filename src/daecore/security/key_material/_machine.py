@@ -2,9 +2,9 @@
 
 This is not a provider. It persists nothing, is never selected for a home, and
 is never reached as a production fallback. It exists so a developer can run
-Daecore on a host with no usable credential store by setting
-``DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1`` and accepting that the key is
-recoverable from the host alone.
+isolated tests on a host with no usable credential store. An explicit test
+launch and ``DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1`` are both required;
+the key is recoverable from the host alone.
 
 Because it is recomputed rather than stored, material from this source never
 counts as previously persisted key material: it can never satisfy a home whose
@@ -38,8 +38,10 @@ WARNING = (
 
 
 def override_enabled() -> bool:
-    """True only when the operator explicitly opted into the weak key."""
-    return envconf.get(OVERRIDE_ENV)
+    """True only for an admitted test that explicitly enables the weak key."""
+    from daecore.testing.launch import admitted
+
+    return admitted() and envconf.get(OVERRIDE_ENV)
 
 
 def _host_id() -> str:

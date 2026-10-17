@@ -830,14 +830,12 @@ class RuntimeSelection:
 
     def __init__(
         self, target: Path | None, managed: bool, problems: tuple[str, ...] = (),
-        evidence_mtime: int | None = None, *, is_fallback: bool = False,
+        evidence_mtime: int | None = None,
     ):
         self.target = target
         self.managed = managed
         self.problems = problems
         self.evidence_mtime = evidence_mtime
-        # Launchers must keep retained serve guards from returning to rejected current.
-        self.is_fallback = is_fallback
 
     def require_target(self) -> Path | None:
         """Return the serving target, or None only for an unmanaged install."""
@@ -913,7 +911,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
     if update_target is not None:
         problem = runtime_target_problem(update_target, root)
         if problem is None:
-            return RuntimeSelection(update_target.resolve(), True, is_fallback=True)
+            return RuntimeSelection(update_target.resolve(), True)
         problems.append(f"update-state.json runtime_target: {problem}")
 
     try:
@@ -943,7 +941,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
     for _mtime, _name, target in sorted(candidates):
         problem = runtime_target_problem(target, root)
         if problem is None:
-            return RuntimeSelection(target.resolve(), True, is_fallback=True)
+            return RuntimeSelection(target.resolve(), True)
         problems.append(f"runtime/{target.name}: {problem}")
     problems.append("runtime/daecore-*: no intact candidate")
     return RuntimeSelection(None, True, tuple(problems), _managed_evidence_mtime(home))

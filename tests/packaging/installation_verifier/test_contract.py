@@ -53,6 +53,60 @@ def _members() -> dict[str, str]:
     return {'daecore/__init__.py': 'a' * 64, '_daecore_entry.py': 'b' * 64}
 
 
+def test_verifier_digest_binds_its_source_test_support(tmp_path, monkeypatch, verify_installation):
+    scripts = tmp_path / 'scripts'
+    support = tmp_path / 'src/daecore'
+    inputs = [scripts / 'verify_installation.py', scripts / 'build_release.py',
+              scripts / 'installation_verifier/runner.py', support / 'testing/launch.py',
+              support / 'held_lock.py', support / 'lifecycle_gate.py',
+              support / 'relay_support/identity.py']
+    for path in inputs:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'# original\n')
+    monkeypatch.setattr(verify_installation, '__file__', str(inputs[0]))
+    original = verify_installation.verifier_closure_sha256()
+    for path in inputs:
+        path.write_bytes(b'# changed\n')
+        assert verify_installation.verifier_closure_sha256() != original, path
+        path.write_bytes(b'# original\n')
+    (tmp_path / 'README.md').write_bytes(b'unrelated documentation\n')
+    assert verify_installation.verifier_closure_sha256() == original
+
+
+@pytest.mark.parametrize(('weak', 'crash_at', 'expected'), [
+    (True, None, True), (False, None, False), (False, 'selected', True),
+])
+def test_runner_admits_only_test_commands_without_replacing_the_launcher(
+    box, tmp_path, monkeypatch, weak, crash_at, expected,
+):
+    from daecore.testing.launch import TEST_LAUNCH_ENV, activate, admitted
+
+    observed = []
+
+    def child(command, **kwargs):
+        observed.append((command, kwargs['env']))
+        with monkeypatch.context() as child_environment:
+            child_environment.delenv(TEST_LAUNCH_ENV, raising=False)
+            if TEST_LAUNCH_ENV in kwargs['env']:
+                child_environment.setenv(TEST_LAUNCH_ENV, kwargs['env'][TEST_LAUNCH_ENV])
+            assert admitted() is expected
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    monkeypatch.setattr(runner.subprocess, 'run', child)
+    with activate(tmp_path) as admission:
+        drive = runner.Runner(box, _receipt(tmp_path, roles=box.roles()),
+                              allow_weak_encryption=weak, test_admission=admission)
+        assert drive.run('status', crash_at=crash_at).ok
+    command, environment = observed[0]
+    assert command == (str(box.daecore_exe), 'status')
+    assert ('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK' in environment) is weak
+    assert environment.get('DAECORE_CRASHPOINT') == (f'drill:{crash_at}' if crash_at else None)
+    assert 'PYTHONPATH' not in environment
+    if expected:
+        monkeypatch.setenv(TEST_LAUNCH_ENV, environment[TEST_LAUNCH_ENV])
+        assert not admitted()
+
+
 def test_dependency_wheels_are_captured_and_bound_for_both_installers(box, tmp_path, monkeypatch):
     wheel = tmp_path / 'daecore_core-0.1.0-py3-none-any.whl'
     with ZipFile(wheel, 'w') as archive:

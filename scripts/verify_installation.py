@@ -38,6 +38,7 @@ import json
 import shutil
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -112,10 +113,12 @@ def _say(message: str) -> None:
     sys.stdout.flush()
 
 
-def _verifier_closure_sha256() -> str:
-    """Bind scenarios, fixture inputs, transport probes, and receipt policy."""
-    root = Path(__file__).resolve().parent
-    members = [Path(__file__).resolve(), root / 'build_release.py', *sorted((root / 'installation_verifier').rglob('*.py'))]
+def verifier_closure_sha256() -> str:
+    """Bind verifier scripts and the source package used for test admission."""
+    root = Path(__file__).resolve().parents[1]
+    members = [Path(__file__).resolve(), root / 'scripts/build_release.py',
+               *sorted((root / 'scripts/installation_verifier').rglob('*.py')),
+               *sorted((root / 'src/daecore').rglob('*.py'))]
     digest = hashlib.sha256()
     for path in members:
         name = path.relative_to(root).as_posix().encode('utf-8')
@@ -393,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
         sandbox.remove(box)
         raise
     receipt.artifact(
-        verifier_closure_sha256=_verifier_closure_sha256(),
+        verifier_closure_sha256=verifier_closure_sha256(),
         update_crash_boundary=args.update_crash_at,
         requested_accelerator=args.accelerator,
         candidate_manifest=str(manifest.name),
@@ -423,6 +426,7 @@ def main(argv: list[str] | None = None) -> int:
             },
         )
 
+    test_launch = ExitStack()
     drive = runner.Runner(
         box,
         receipt,
@@ -433,6 +437,15 @@ def main(argv: list[str] | None = None) -> int:
 
     cacheable = False
     try:
+        # Only this supervisor imports source test support. Measured children
+        # retain their allow-listed environment and installed entry points.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+        from daecore.testing import launch
+
+        expected_support = Path(__file__).resolve().parents[1] / 'src/daecore/testing/launch.py'
+        if Path(launch.__file__).resolve() != expected_support:
+            raise RuntimeError('test support was imported from a different source tree')
+        drive.test_admission = test_launch.enter_context(launch.activate(box.root.parent))
         drive.bind_dependency_wheels(
             args.baseline_dependency_wheel or args.dependency_wheel,
             artifact_role='baseline' if args.baseline_dependency_wheel else 'candidate',
@@ -579,7 +592,10 @@ def main(argv: list[str] | None = None) -> int:
                     receipt.finish(finished_at=runner.utc_stamp())
             raise
         finally:
-            receipt.close()
+            try:
+                test_launch.close()
+            finally:
+                receipt.close()
     return verdict
 
 

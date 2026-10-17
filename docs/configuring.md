@@ -296,7 +296,7 @@ you remove it.
 
 See [environment variables](env-vars.md) for the remaining process and
 operational controls. Retired model, index, and config-path overrides are not
-registered; `daecore doctor` reports them as ignored unknown variables.
+registered and have no effect.
 
 ## What happens after a save
 

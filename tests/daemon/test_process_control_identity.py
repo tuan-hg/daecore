@@ -426,3 +426,27 @@ class EndpointTests:
         rendered = capsys.readouterr().err
         assert "invalid environment variable" in rendered
         assert "DAECORE_ARTIFACT_PRUNE_DISABLED must be 1, 0, true or false" in rendered
+
+    @pytest.mark.parametrize('test_launch', [False, True])
+    def test_serve_only_validates_the_weak_boolean_in_a_test_launch(
+        self, home, monkeypatch, listener, capsys, test_launch,
+    ):
+        from daecore.cli.commands.serve import cmd_serve
+        from tests._authority_fixtures import write_authority
+
+        monkeypatch.delenv('DAECORE_DAEMON_PORT', raising=False)
+        monkeypatch.setenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', 'invalid')
+        if not test_launch:
+            monkeypatch.delenv('DAECORE_TEST_LAUNCH', raising=False)
+        home.mkdir(parents=True)
+        write_authority(home, top_level='[setup.daemon]\nport = 7431')
+
+        result = cmd_serve(SimpleNamespace())
+        if test_launch:
+            assert result == 1
+            assert listener.served == []
+            assert 'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK must be' in capsys.readouterr().err
+        else:
+            assert result is None
+            assert listener.served == [7431]
+            assert 'invalid environment variable' not in capsys.readouterr().err

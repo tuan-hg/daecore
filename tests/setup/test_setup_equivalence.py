@@ -72,7 +72,6 @@ def test_yes_and_interactive_yes_produce_equivalent_mutations(tmp_path, monkeypa
         monkeypatch.setenv('CODEX_HOME', str(home / '.codex'))
         monkeypatch.setenv('COPILOT_HOME', str(home / '.copilot'))
         monkeypatch.setenv('DAECORE_HOME', str(root / 'daecore-home'))
-        monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
         monkeypatch.chdir(root)
         monkeypatch.setattr(
             cli.sys, 'stdin', type('S', (), {'isatty': lambda self: True})(),

@@ -16,7 +16,6 @@ def test_setup_materializes_optional_capability_defaults(tmp_path, monkeypatch, 
     monkeypatch.setenv("USERPROFILE", str(user_home))
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setenv("COPILOT_HOME", str(user_home / ".copilot"))
-    monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
     monkeypatch.setattr(
         render_mod,
         "find_executable",

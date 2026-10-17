@@ -60,7 +60,6 @@ def outdated_runtime_spawn_divergence(
     they cannot override a structural refusal. Identical wheel content (a
     flavor twin of the same build) is not divergence.
     """
-    from daecore import envconf
     from daecore.paths import home
     from daecore.relay_support.identity import select_runtime
 
@@ -68,10 +67,6 @@ def outdated_runtime_spawn_divergence(
     if current is None:
         return None
 
-    if str(
-        envconf.get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') or ''
-    ).strip().lower() in {'1', 'true', 'yes', 'on'}:
-        return None
     if package_file is None:
         import daecore
 
@@ -178,8 +173,6 @@ def hand_off_serve_to_current(
     env.pop('__PYVENV_LAUNCHER__', None)
     env.pop('PYTHONPATH', None)
     env['DAECORE_SERVE_HANDOFF'] = '1'
-    if selected.is_fallback:
-        env['DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH'] = '1'
     kwargs: dict = {
         'stdin': subprocess.DEVNULL,
         'stdout': subprocess.DEVNULL,

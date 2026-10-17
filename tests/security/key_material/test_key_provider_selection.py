@@ -18,6 +18,18 @@ pytestmark = pytest.mark.usefixtures('key_material_provision_authority')
 
 
 class TestFreshHome:
+    @pytest.mark.parametrize('raw', ['1', 'true', '', 'invalid'])
+    def test_ordinary_bootstrap_never_uses_the_test_key(self, monkeypatch, raw):
+        monkeypatch.delenv('DAECORE_TEST_LAUNCH', raising=False)
+        monkeypatch.setenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', raw)
+        monkeypatch.setattr(km, 'provisioning_order', tuple)
+
+        assert not km.development_key_enabled()
+        with pytest.raises(km.KeyMaterialUnavailableError, match='refuses to provision') as error:
+            km.bootstrap_master()
+        assert 'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK' not in str(error.value)
+        assert not km.provider_record_path().exists()
+
     def test_bootstrap_records_the_selected_provider(self, keychain_only):
         master = km.bootstrap_master()
 

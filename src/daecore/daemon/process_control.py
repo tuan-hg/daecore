@@ -884,7 +884,6 @@ class DaemonInterpreter(NamedTuple):
     python: str
     pyvenv_launcher: str | None = None
     managed: bool = False
-    is_fallback: bool = False
 
 
 def daemon_interpreter() -> DaemonInterpreter:
@@ -902,10 +901,10 @@ def daemon_interpreter() -> DaemonInterpreter:
     candidate = Path(target_python) if target_python is not None else Path(sys.executable)
     if os.name == "nt":
         return _windows_daemon_interpreter(candidate)._replace(
-            managed=target_python is not None, is_fallback=selection.is_fallback,
+            managed=target_python is not None,
         )
     return DaemonInterpreter(
-        str(candidate), managed=target_python is not None, is_fallback=selection.is_fallback,
+        str(candidate), managed=target_python is not None,
     )
 
 
@@ -948,8 +947,6 @@ def daemon_spawn_env(interpreter: DaemonInterpreter) -> dict[str, str]:
         env["__PYVENV_LAUNCHER__"] = interpreter.pyvenv_launcher
     if interpreter.managed:
         _remove_shadowing_pythonpath_entries(env)
-    if interpreter.is_fallback:
-        env['DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH'] = '1'
     return env
 
 

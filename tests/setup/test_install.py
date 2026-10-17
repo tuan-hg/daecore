@@ -209,7 +209,6 @@ class OrchestratorTests:
         monkeypatch.setenv("CODEX_HOME", str(codex_home))
         monkeypatch.setenv("COPILOT_HOME", str(fake_home / ".copilot"))
         monkeypatch.setenv("DAECORE_HOME", str(fake_home / ".daecore"))
-        monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
         # A selected host whose own target cannot be decoded: the refusal must
         # come from that host's plan, not from rejecting the host name.
         (codex_home / "AGENTS.md").write_bytes(b"\xff\xfe")
@@ -358,7 +357,6 @@ class OrchestratorTests:
         monkeypatch.setenv("COPILOT_HOME", str(fake_home / ".copilot"))
         monkeypatch.setenv("HOME", str(fake_home))
         monkeypatch.setenv("USERPROFILE", str(fake_home))
-        monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
         mem_home = fake_home / ".daecore" / "memory"
         mem_home.mkdir(parents=True)
 
@@ -409,7 +407,6 @@ class OrchestratorTests:
         monkeypatch.setenv("CODEX_HOME", str(fake_home / ".codex"))
         monkeypatch.setenv("COPILOT_HOME", str(fake_home / ".copilot"))
         monkeypatch.setenv("DAECORE_HOME", str(fake_home / ".daecore"))
-        monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
 
         opts = install_types.InstallOptions(
             skip=frozenset({"models", "add", "refresh", "doctor"}),

@@ -518,11 +518,18 @@ def _recorded_provider(home: Path) -> tuple[ProviderId, str] | None:
     return provider, record['home_id']
 
 
+def development_key_enabled() -> bool:
+    """Whether this admitted test run explicitly permits the development key."""
+    from daecore.security.key_material import _machine
+
+    return _machine.override_enabled()
+
+
 def _from_machine_override(home: Path, config=None) -> MasterKey | None:
-    """The development key, only when the operator explicitly enabled it."""
+    """The development key, only when an admitted test explicitly enabled it."""
     import daecore.security.key_material._machine as _machine
 
-    if not _machine.override_enabled():
+    if not development_key_enabled():
         return None
     candidate = _machine.derive()
     existing = (
@@ -750,15 +757,14 @@ def bootstrap_master(*, config=None, home: Path | None = None) -> MasterKey:
                     )
                 return MasterKey(key, provider)
 
-    if _machine.override_enabled():
+    if development_key_enabled():
         # Deliberately unrecorded: a recomputed key is never persisted key
         # material, so it must never bind a home to a provider.
         return MasterKey(_machine.derive(), ProviderId.MACHINE_DERIVED)
     raise KeyMaterialUnavailableError(
         'at-rest encryption is mandatory but no supported key provider is '
         'usable on this host, so Daecore refuses to provision. Install or '
-        f'repair an OS credential store, or set {_machine.OVERRIDE_ENV}=1 for '
-        'local development only.'
+        'repair a supported OS credential store.'
     )
 
 
@@ -1089,6 +1095,7 @@ __all__ = [
     'ProviderStatus',
     'bootstrap_master',
     'credential_backend_available',
+    'development_key_enabled',
     'derive_erasure_fingerprint_key',
     'derive_erasure_ledger_key',
     'derive_index_key',

@@ -45,7 +45,7 @@ def test_update_child_accepts_live_parent_before_checking_request(tmp_path, defe
     env = {
         key: os.environ[key] for key in (
             'SystemRoot', 'PATH', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR',
-            'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH',
+            'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH', 'DAECORE_TEST_LAUNCH',
         ) if key in os.environ
     }
     env.update({

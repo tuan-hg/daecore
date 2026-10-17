@@ -171,10 +171,12 @@ class Runner:
         receipt: Receipt,
         *,
         allow_weak_encryption: bool = True,
+        test_admission: dict[str, str] | None = None,
     ) -> None:
         self.box = box
         self.receipt = receipt
         self.allow_weak_encryption = allow_weak_encryption
+        self.test_admission = dict(test_admission or {})
         self._dependency_constraint: Path | None = None
         # Every child that did not exit zero, kept whole. The receipt records
         # a failure as a digest because it is meant to be publishable, which
@@ -269,6 +271,9 @@ class Runner:
             # unwinds through the same code.
             env['DAECORE_CRASHPOINT'] = f'drill:{crash_at}'
         env.update(environment or {})
+        env.pop('DAECORE_TEST_LAUNCH', None)
+        if self.allow_weak_encryption or crash_at is not None:
+            env.update(self.test_admission)
         try:
             done = subprocess.run(
                 command,

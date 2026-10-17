@@ -38,7 +38,6 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(codex))
     monkeypatch.setenv("COPILOT_HOME", str(user / ".copilot"))
     monkeypatch.setenv("DAECORE_HOME", str(user / ".daecore"))
-    monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
     root = tmp_path / "workspace"
     root.mkdir()
     from daecore.operations.contract import Initiator

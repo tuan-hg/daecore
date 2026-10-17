@@ -1,11 +1,12 @@
 """Instruments that exist so tests can observe behavior they cannot provoke.
 
-Nothing here participates in normal operation. Each module is inert unless a
-test explicitly arms it, and the arming surface is always a registered
-``DAECORE_*`` environment variable so an unarmed process pays no configuration
-cost and the doctor's env-var census stays quiet.
+Test controls are inert in ordinary processes. An explicit test launch
+holds a temporary OS lock and supplies its live owner identity to intended
+children; setting an arming variable alone grants no test admission.
 
 Modules:
+  - :mod:`daecore.testing.launch` — activation and validation of a test lease,
+    and the explicit command launcher.
   - :mod:`daecore.testing.crashpoints` — named boundaries where a drill can
     kill the process outright, simulating power loss inside a durability
     sequence.

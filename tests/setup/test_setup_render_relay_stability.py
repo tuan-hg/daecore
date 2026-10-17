@@ -101,7 +101,6 @@ class SetupCliProvisionsStableRelayEndToEndTests:
         dhome = tmp_path / 'dhome'
         monkeypatch.setenv('CODEX_HOME', str(codex_home))
         monkeypatch.setenv('COPILOT_HOME', str(fake_home / '.copilot'))
-        monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
         monkeypatch.setenv('HOME', str(fake_home))
         monkeypatch.setenv('USERPROFILE', str(fake_home))
         monkeypatch.setenv('DAECORE_HOME', str(dhome))
@@ -142,7 +141,6 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         dhome = tmp_path / 'dhome'
         monkeypatch.setenv('CODEX_HOME', str(codex_home))
         monkeypatch.setenv('COPILOT_HOME', str(fake_home / '.copilot'))
-        monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
         monkeypatch.setenv('HOME', str(fake_home))
         monkeypatch.setenv('USERPROFILE', str(fake_home))
         monkeypatch.setenv('DAECORE_HOME', str(dhome))

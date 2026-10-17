@@ -20,7 +20,7 @@ import errno
 import json
 import os
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -165,3 +165,28 @@ def lock_is_fresh(path: Path) -> bool:
     if not state or state.get('state') != 'active':
         return False
     return pid_is_alive(state.get('pid'))
+
+
+def lock_is_held(path: Path) -> bool:
+    """Check an existing OS lock without creating or changing its state file."""
+    lock, unlock = _platform_lock_ops()
+    with path.open('r+b') as handle:
+        try:
+            lock(handle.fileno())
+        except OSError as exc:
+            if exc.errno in {errno.EACCES, errno.EAGAIN}:
+                return True
+            raise
+        unlock(handle.fileno())
+    return False
+
+
+@contextmanager
+def hold_file_lock(handle):
+    """Hold an OS lock on an already-open ephemeral file; do not publish state."""
+    lock, unlock = _platform_lock_ops()
+    lock(handle.fileno())
+    try:
+        yield
+    finally:
+        unlock(handle.fileno())

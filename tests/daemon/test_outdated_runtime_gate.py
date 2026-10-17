@@ -102,7 +102,7 @@ def test_unreadable_target_metadata_fails_open(monkeypatch, tmp_path):
     assert spawn_guard.outdated_runtime_spawn_divergence(str(pkg)) is None
 
 
-def test_escape_hatch_disables_the_gate(monkeypatch, tmp_path):
+def test_retired_escape_hatch_cannot_disable_the_gate(monkeypatch, tmp_path):
     from daecore.daemon import identity, spawn_guard
 
     monkeypatch.setenv('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', '1')
@@ -112,7 +112,7 @@ def test_escape_hatch_disables_the_gate(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(identity, 'runtime_fingerprint', lambda: 'ancient-fp')
     pkg = _foreign_install(tmp_path)
-    assert spawn_guard.outdated_runtime_spawn_divergence(str(pkg)) is None
+    assert spawn_guard.outdated_runtime_spawn_divergence(str(pkg)) is not None
 
 
 class _RunningProc:
@@ -170,7 +170,7 @@ def test_hand_off_spawns_selected_runtime_with_loop_marker(monkeypatch, tmp_path
     assert cmd[1:5] == ['-I', '-m', 'daecore.cli', 'serve']
     assert '--port' in cmd and '7424' in cmd
     assert kwargs['env']['DAECORE_SERVE_HANDOFF'] == '1'
-    assert kwargs['env'].get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') == (None if source == 'current' else '1')
+    assert kwargs['env'].get('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH') is None
     if os.name == 'nt':
         assert kwargs['creationflags'] & subprocess.CREATE_BREAKAWAY_FROM_JOB
     # Success is claimed only through the bind confirmation.

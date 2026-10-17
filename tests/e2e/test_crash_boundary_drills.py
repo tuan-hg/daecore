@@ -229,6 +229,7 @@ def _run_build(
     # from the developer's shell (a pinned index path, a classifier bundle, an
     # encryption opt-in) would silently change what the drill exercises.
     env = {k: v for k, v in os.environ.items() if not k.startswith('DAECORE_')}
+    env['DAECORE_TEST_LAUNCH'] = os.environ['DAECORE_TEST_LAUNCH']
     env['PYTHONPATH'] = os.pathsep.join(
         value for value in (_SRC, env.get('PYTHONPATH')) if value
     )

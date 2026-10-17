@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: test controls require an explicit test launch (2026-10-17).**
+  Ordinary runs ignore weak-key fallback and crash injection, including wheels
+  built from local source. The test suite and installation verifier use a live
+  test lease. The runtime-mismatch environment bypass and editable-setup alias
+  are removed; deliberate source setup still uses `--allow-editable-runtime`.
+
 - **Changed: environment values and CLI diagnostics are explicit (2026-10-17).**
   Boolean environment values accept only `1`, `0`, `true` and `false`, ignoring
   case and surrounding whitespace; invalid or empty values refuse instead of

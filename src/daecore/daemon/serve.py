@@ -29,9 +29,10 @@ def _daemon_note(status: str, label: str, *, detail=None) -> None:
 def _invalid_boolean_environment() -> str | None:
     """The first boolean variable this process cannot read, as its refusal."""
     from daecore import envconf
+    from daecore.testing.launch import admitted
 
     for name, spec in envconf.REGISTRY.items():
-        if spec.type_ is bool:
+        if spec.type_ is bool and (spec.category is not envconf.EnvCategory.TEST or admitted()):
             try:
                 envconf.get(name)
             except envconf.EnvironmentValueError as exc:

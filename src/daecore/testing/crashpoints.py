@@ -11,8 +11,8 @@ exactly as the last completed syscall left it. No logging, no printing, no
 unwinding — emitting anything would itself be a flush the real failure would
 not have granted.
 
-Arming is one internal registered environment variable, ``DAECORE_CRASHPOINT``,
-holding ``drill:<boundary-name>``. The acknowledgement prefix keeps an
+Arming requires an explicit test launch and ``DAECORE_CRASHPOINT`` holding
+``drill:<boundary-name>``. The acknowledgement prefix keeps an
 accidental boundary-name value inert. It is read ONCE at import into a
 module-level constant, so
 a call reduces to comparing the caller's literal against that constant: no
@@ -42,18 +42,24 @@ from daecore import envconf
 #: for a boundary crash.
 CRASH_EXIT_CODE = 97
 
+
+def _armed_from_environment() -> str | None:
+    raw = str(envconf.get('DAECORE_CRASHPOINT') or '').strip()
+    name = raw.removeprefix('drill:')
+    if not raw.startswith('drill:') or not name:
+        return None
+    # Only a drill value pays for the admission check and its imports.
+    from daecore.testing.launch import admitted
+
+    return name if admitted() else None
+
+
 #: The single boundary armed for this process, or ``None`` when the process is
 #: unarmed. Resolved once at import: re-reading the environment per call would
 #: put a lookup on a production path for a facility production never uses, and
 #: would let a mid-run environment mutation arm a live process. ``None`` rather
 #: than the empty string so a blank setting cannot arm an empty-named call.
-_RAW_CRASHPOINT = str(envconf.get('DAECORE_CRASHPOINT') or '').strip()
-_ARMED_CRASHPOINT: str | None = (
-    _RAW_CRASHPOINT.removeprefix('drill:')
-    if _RAW_CRASHPOINT.startswith('drill:')
-    and _RAW_CRASHPOINT.removeprefix('drill:')
-    else None
-)
+_ARMED_CRASHPOINT: str | None = _armed_from_environment()
 
 
 def armed_crashpoint() -> str | None:

@@ -466,6 +466,13 @@ import tempfile as _tempfile  # noqa: E402
 os.environ['DAECORE_HOME'] = _collect_home = _tempfile.mkdtemp(prefix='daecore-collect-home-')
 _atexit.register(_shutil.rmtree, _collect_home, True)
 
+from daecore.testing.launch import activate as _activate_test_launch  # noqa: E402
+
+_test_launch = _activate_test_launch(Path(_collect_home).parent)
+_test_admission = _test_launch.__enter__()
+os.environ.update(_test_admission)
+_atexit.register(_test_launch.__exit__, None, None, None)
+
 # Fail fast if the bootstrap landed on a stale installed copy.
 import daecore as _daecore_bootstrap_probe  # noqa: E402
 
@@ -534,6 +541,7 @@ def _daecore_env_isolation(tmp_path):
     ):
         os.environ.pop(key, None)
     os.environ.update({
+        **_test_admission,
         'HOME': str(isolated_home),
         'USERPROFILE': str(isolated_home),
         # The uninstall/startup control plane is intentionally independent of
