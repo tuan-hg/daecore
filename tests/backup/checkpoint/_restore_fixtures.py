@@ -49,10 +49,13 @@ def _project_with(monkeypatch, tmp_path, rebuild=None, *, workspaces: bool = Tru
 
 
 def _config(home):
+    from daecore.config import ResourcesConfig
+
     return SimpleNamespace(
         repo_root=home / "workspace",
         memory_root=home / "memory",
         index_path=home / "index.db",
+        resources=ResourcesConfig(),
     )
 
 

@@ -1047,11 +1047,12 @@ class TransferHomes:
 
         from daecore.assurance_runtime.builtin import build_builtin_catalog
         from daecore.assurance_runtime.provider_set import build_assurance_provider_set
+        from daecore.config import ResourcesConfig
 
         catalog = build_builtin_catalog()
         providers = build_assurance_provider_set(
             home=self.destination,
-            config=SimpleNamespace(index_path=self.destination / 'index.db'),
+            config=SimpleNamespace(index_path=self.destination / 'index.db', resources=ResourcesConfig()),
             master=SimpleNamespace(key=self.destination_master()),
             ledger=SimpleNamespace(),
             catalog=catalog,
