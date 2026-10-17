@@ -35,7 +35,7 @@ includes files from every enabled workspace. Inspection reads one exact result
 rather than running another ranked search.
 
 Saved and imported memories are shared across your installation; workspaces scope documents, not memory.
-See [privacy limits](limitations.md#security-and-privacy) before connecting
+See [privacy and security](privacy-and-security.md) before connecting
 sensitive sources. Query logs are encrypted per entry and kept until deleted;
 `forget` does not remove them. The [settings page](configuring.md#installation-wide-tables)
 explains how to stop future query-log writes.

@@ -1,68 +1,92 @@
-# Limitations and non-goals
+# Limitations
 
-Daecore is a local-first retrieval and memory workbench for coding agents. It is not a hosted knowledge platform, a multi-user service, or a general model registry.
+Daecore provides local memory and document retrieval for an installation. It is
+not a hosted knowledge service, a multi-user permission system or a replacement
+for your source files. Start with [usage](usage.md) and
+[privacy and security](privacy-and-security.md) for those boundaries.
 
-## Security and privacy
+## Retrieval and models
 
-- **Local query persistence is intentional.** Recall telemetry is stored in `~/.daecore/queries.jsonl` by default as individually sealed records under the installation telemetry key and retained indefinitely. To disable future writes, set `[query_log] enabled = false` in `~/.daecore/daecore.toml`, then run `daecore restart`; saving alone does not stop writes. `DAECORE_QUERY_LOG_PATH` still overrides the path; no product command deletes retained query history.
-- **No hosted telemetry.** Daecore does not phone home or send usage data to a hosted service. Query logs, operation/event logs, and host-integration telemetry remain on your workstation.
-- **At-rest encryption is mandatory.** Memory content lives in one installation-global SQLCipher `store.enc` store and the shared retrieval index uses a separate domain-separated SQLCipher key. Daemon control state stays plaintext. See `## Encrypted storage limitations` below.
-- **Local telemetry is a separate boundary.** Content-bearing query telemetry is sealed at rest and remains outside generated-memory forget scope; content-free operational logs may remain plaintext.
-- **Retired plaintext capture paths are unsupported residue.** The near-duplicate full-capture sink and Claude failed-write outbox have no current writer or reader. If either artifact reappears, treat it as unsupported plaintext residue rather than a supported store.
-- **Local files are the trust boundary.** If a user points Daecore at sensitive docs, those chunks are indexed locally and can be displayed by local CLI and MCP surfaces.
+Retrieval can miss useful evidence or return irrelevant passages. Candidate
+selection, document structure and query context affect what a reranker can see.
+Read result notices and inspect source passages before relying on an answer;
+classification and relevance scores do not establish that the content is true.
 
-## Retrieval and evaluation
+The release's model artifacts are pinned. There is no supported per-installation
+model registry or arbitrary embedder/reranker selection. The published models
+are English-focused; semantic quality on unrelated languages and documents is
+not established by their development panels. Component scores and provider checks
+have the limits described on [the evaluation page](evaluation.md).
 
-- **Memory eval scoring is only as honest as the golden set.** Repository evaluation tooling supports unresolved-entry handling and bootstrap confidence intervals, but biased or stale expected substrings still produce biased metrics. Evaluation is not an installed Daecore command.
-- **Hybrid retrieval still depends on corpus quality.** BM25 + dense + fusion + rerank helps common coding-memory queries, but a poorly structured corpus will still produce poor recall.
-- **English-focused default models.** The fine-tuned Gemma embedder and Ettin reranker are qualified on English material. Non-English corpora can be indexed, but their semantic retrieval quality is not qualified. Release model choices cannot be overridden per installation.
-- **Substring resolution is brittle.** Golden-set entries use source substrings to resolve expected chunks. Large doc rewrites can invalidate entries even when the intent still exists.
-- **Scale evidence is scoped.** Million-row storage, rebuild, interruption, and recovery checks and ten-million-row search components have measured receipts. These do not establish complete installation latency for arbitrary content or hardware. Large model-processing times are estimates from bounded real-input measurements, not full ten-million-passage inference runs.
-- **Automatic source sync is local and policy-bounded.** Convention discovery currently sweeps `.md`, `.markdown`, `.mdx`, `.rst`, `.adoc`, `.org`, `.txt`, and `.jsonl`. Ordinary JSON and CSV require explicit declaration, and evaluation directories use a narrower provenance policy. Other formats require a registered source provider; Daecore does not provide hosted or cross-machine file synchronization.
+If the reranker is unavailable, service can expose a documented degraded posture
+rather than the full ranking path. A missing or rejected relevance calibration
+uses an explicit bounded fallback. Those results are not equivalent to a fully
+ready, calibrated search. Status, Doctor and result notices identify what is
+available; do not conceal the notice when comparing results.
 
-## Workspace boundary
+## Documents and synchronization
 
-Workspace selection isolates the workspace documents only. Every registered local
-root is its own workspace, including two clones of one repository and a clone
-and its linked worktree. A bare recall is scoped to the workspace the request
-itself resolves to — from the working directory the caller was in — and returns
-no corpus rows when the request resolves to none; `workspaces="all"` is the
-explicit merged-corpus posture. There is no installation-wide "current"
-workspace, so concurrent callers from different checkouts never share scope.
+Automatic discovery supports Markdown and plain-text document formats. Structured
+CSV, JSON, JSONL and NDJSON files require explicit sources. Narrative logs have a
+restricted discovery path inside evaluation folders; declare other logs explicitly.
+PDF, HTML, word-processing and presentation files are not native document inputs.
+See [source settings](configuring.md#workspace-sources-and-discovery).
 
-Generated and imported memory is deliberately installation-global under every
-corpus selection. Its `workspace_id` records provenance and does not grant
-membership or confidentiality. There is no `[scope]` table and no per-call
-memory workspace selector. Deploy separate Daecore installations when generated
-memory itself must be isolated between trust domains; this single-user design
-does not provide multi-tenant memory separation.
+Only admitted files enter the index. Ignore policy, source containment, supported
+formats and parser decisions can exclude a file even when its directory is
+registered. Use `daecore sources` to inspect the stored decision. Automatic
+synchronization covers local workspace files and consented native memory; it is
+not hosted synchronization between machines.
 
-## Operations
+A background rebuild that cannot fit alongside serving is deferred. The existing
+index remains available but can be stale until the reported foreground repair
+completes. A foreground rebuild can require an offline maintenance window;
+content reads are then refused. Available memory and the selected models limit
+what a particular machine can process.
 
-- **Finish operation work before moving the home.** `store relocate` refuses unfinished transfers, retained work, active publication, and unknown work files. Finish their owning operations, then run `daecore prune --apply` before retrying. Relocation rechecks after shutdown; it does not migrate unfinished work or discard it to permit a move. Empty bookkeeping can move safely.
+## Workspace and memory scope
 
-- **The encrypted assurance meta-store is an exact-version cut.** This source reads only the current meta-store format. An unsupported format is refused: candidate validation refuses it before activating the new runtime and leaves it unchanged. No converter or predecessor reader ships with the product. A supported promotion therefore proves that `meta.enc` is absent or already current. If this refusal appears, keep using the runtime that owns the file; do not delete, edit, or relabel it.
-- **The erasure-ledger cut must precede runtime promotion.** This source reads only the current erasure-ledger format, whose checked rows distinguish exact-incarnation markers from identity-only transfer fences. An unsupported ledger format is refused: candidate validation refuses it before activating the new runtime and leaves it unchanged. No converter or predecessor reader ships with the product. The supported cut therefore proves that `erasure.enc` is absent or already current before promotion. If this refusal appears, keep using the runtime that owns the ledger; do not delete, edit, or relabel it. Old completed erasures cannot gain identity-only markers because their plaintext targets were deliberately removed; the next bullet explains that boundary.
-- **A transfer converts the old device's agent memory, and that is not reversible on the new machine.** Claude, Codex, and other native memory arrives as memory Daecore owns, because the new machine has no source behind it. That is what makes it correctable and forgettable there, but it also means the new installation no longer treats it as a mirror of anything: nothing will refresh it from a file. You approve this on each terminal before any memory is read.
-- **Forgetting protects the identity from a later transfer, not the words themselves.** Erasing an owned memory does not delete the Claude or Codex file behind a mirror of the same text; that file is the source's, and only its own tooling removes it. Daecore records that it forgot that identity, so a transfer withholds both a native mirror and memory derived from an earlier native conversion instead of re-owning it, and says how many it withheld. Two boundaries are worth naming. Erasures executed before this behaviour shipped sealed no identity marker, so a mirror of that text can still convert on a move; forget it again on the new device. And because owned identity is derived from content, any surviving copy of the words re-derives the same identity — Daecore refuses to do that automatically, but deliberately remembering the text again creates a new admissible incarnation, by design.
-- **Documents do not move with a transfer.** Only memory moves. Reattach and absorb the repositories and documents you want on the new machine. A memory that cites a corpus chunk keeps the citation, which reads as unavailable until you absorb that source again.
-- **Transfer and backup are different tools.** `daecore store import` / `daecore store export` move memory between two installations over one direct authenticated connection; both machines must reach each other on a LAN or VPN, you confirm fingerprints interactively on both machines, and the destination must be empty. There is no offline bundle, no file you can keep, and no merge into existing memory. `daecore store backup DIR` is the same-host full path for saved memory stores; it preserves encryption and copies `store.enc` without decrypting it. Only the current backup schema is restorable. Do not treat `cp -r ~/.daecore/` as an equivalent backup while Daecore may be running.
-- **No hosted synchronization.** Cross-machine sharing beyond a one-time direct transfer is outside the current product scope.
-- **No multi-tenant guarantees.** Query logs, bundle cache, and local indexes assume a trusted single-user workstation.
-- **No mirror workflow.** The OSS checkout is the source tree. Consumer projects should refresh their installed Daecore runtime and run consumer-side drills after implementation batches.
-- **Maintenance recovery is evidence-bound and fail-closed — some states require operation-specific manual recovery.** On the next admitted mutation or daemon/MCP demand start, Daecore automatically continues or rolls back an interrupted offline operation only when its own journal, preimage checks, and verifier prove one exact disposition. `daecore status` reports the barrier, owner, and action without changing it. Corrupt, ambiguous, incompatible, consent-requiring, or unowned state remains closed and must be resolved through the named owning command and compatible runtime. Preserve the reported artifacts; never delete a barrier merely to make commands run. There is no generic recovery or force-clear command.
-- **A memory-escalated refresh is an offline window.** When the residency decision rules that a whole-index rebuild cannot fit beside live serving, `daecore refresh` enters exclusive offline maintenance automatically: the daemon is stopped for the duration of the rebuild and restarted when the fence reopens, and recall is refused in that window. There is no supported way to force a live build on such a host; the `DAECORE_RESIDENCY` override is honored verbatim and may overcommit memory.
-- **The daemon defers, never performs, a rebuild that needs the offline fence.** On a memory-constrained host the daemon's automatic background rebuild is skipped with a durable marker (surfaced by `daecore doctor` and `daecore status`), and the index keeps serving the previous index until you run `daecore refresh --all`. Corpus freshness on such a host is under your control, not automatic.
-- **Checkpoint restore is coherently all-or-nothing.** Restore includes rebuilding the derived retrieval index. If the host cannot satisfy that rebuild's memory floor, Daecore rolls the restore back and leaves the prior home readable rather than serving restored saved memory beside a stale index. Restoring saved memory while recording an index rebuild as owed is not currently supported.
-- **Full uninstall fences admission, but writes that finish first are still deleted.** Full-system `daecore uninstall` / `--purge` is an offline destructive operation: it waits for live operations to finish, then holds the exclusive operation-admission lease through the destructive window, and its durable transaction journal keeps ordinary operations refused after a crash until the next `daecore uninstall` converges it. What the fence cannot change: a write acknowledged *before* the destructive window opened is still removed with the home — uninstalling deletes recent data by definition. After a *completed* uninstall the admission barrier lifts so `daecore install` can rebuild; running other Daecore commands between uninstall and reinstall is unsupported.
-- **Interrupted `store relocate` restarts only from ownership-proven residuals.** Relocation activates the target only after a sealed staging payload verifies. The next admitted opportunity automatically restores the journal-bound pre-move backup when exactly one safe disposition is proved. Target-side content that is an exact subset of that backup can be removed after revalidation; extra, divergent, corrupt, unreadable, symlinked, or non-directory state is moved intact to a journal-bound hidden preserved path so rollback can complete without discarding evidence. Multiple target-side copies, conflicting preserved paths, a marker bound to another operation, a lost backup marker, or several backups keep the installation closed; `daecore status` names the relocate owner action.
+Workspace selection scopes documents. Saved and imported memory is shared across
+the installation, even when its metadata records an originating workspace.
+Removing a workspace does not erase those memories. Native-source disconnection
+removes Daecore's mirror without deleting the original host files. Separate
+installations are needed when saved memory must remain isolated.
 
-## Encrypted storage limitations
+## Recovery and transfer
 
-- **Strong-key dependency.** The daemon refuses to start if neither the host-sealed nor OS-keychain tier returns a key. Ordinary runs ignore the weak-key test control, including installations built from local source. Headless environments need a supported key backend; isolated tests can use the explicit test launcher described in [test discipline](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md).
-- **Host-sealed keys are not portable.** Windows uses a DPAPI-sealed highest-priority key tier. The sealed key does not survive an account/hardware boundary by itself; transfer memory to the new machine with `daecore store import` / `store export` while the original key remains accessible.
-- **SQLCipher overhead is workload-dependent.** Index metadata refers to shared encrypted text, compact vectors and Tantivy keyword pages. Each vector stores a float32 peak and signed bytes. Dense discovery scans compact sign codes per searchable text and rescores a bounded head with float32 accumulation. Both dense stages are approximate and require matched quality evidence. Codes, encoded vectors, keyword readers and eligibility masks share one bounded cache. The wider search budget also accounts for metadata, shared-payload and memory-store readers. Sharing reduces repeated payload storage; it adds lookup and durability work and does not make every cold read or snapshot faster. Active reads and inference need additional RAM. Large-corpus latency and recovery still require physical measurements on the target host.
-- **Native dependency releases need platform qualification.** `daecore-core` supplies Tantivy and SQLCipher together. SQLCipher's page-integrity check supports offsets beyond 4 GiB; verification still authenticates every page, including free pages. A compiler-free install requires a wheel for the selected Python and platform. See [native storage builds](https://github.com/tuan-hg/daecore/blob/main/native/README.md) for the release matrix and source-build requirements.
-- **No plaintext backend or decrypt-side reverse verb.** Daecore never writes memory to a decrypted file; `daecore search --inspect REF` is the supported way to read an exact record.
-- **Locked mode is diagnostic only.** If the key is missing, wrong, or cannot decrypt an existing encrypted artifact, the daemon exposes health/control diagnostics and refuses content-bearing tools and resources until the key problem is repaired.
-- **Windows-only host-sealed tier currently.** Windows DPAPI sealing is implemented. Linux TPM2 and macOS Secure Enclave modules are stable-contract scaffolds; those platforms rely on the OS keychain tier until hardware-backed implementations land.
+A checkpoint is an authenticated, installation-bound backup of the saved state
+it inventories. It excludes derived indexes, model bundles, query telemetry
+archives, source files and host configuration. Restore replaces that state and
+rebuilds the index; it does not merge selected memories into a live store or
+serve restored memory beside an unfinished index. See
+[checkpoint recovery](troubleshooting.md#restoring-from-a-checkpoint).
+
+`daecore memory send` and `daecore memory receive` perform a direct authenticated
+transfer to an empty destination, with approval at both ends. They do not provide
+an offline export file, merge into existing memory, move documents or configure
+the destination's source connections. Transferred native memory becomes saved
+memory on the destination rather than a live mirror of the old machine's files.
+
+Unsupported stored formats are refused. No general converter or ladder of older
+readers ships with the product. Keep the files and the runtime that can read them
+when a compatibility check fails; do not delete or relabel data to bypass it.
+Recovery may remain blocked when its journal, key or other required evidence
+cannot establish a safe continuation or rollback.
+
+[Erasure](erasure.md) governs saved-memory records through supported Daecore
+paths. It does not delete query history, source documents, host histories,
+external backups or retained damaged-store copies. Encryption and purge also do
+not promise physical-media sanitization. The full boundaries are on
+[the privacy page](privacy-and-security.md#erasure-and-retained-copies).
+
+## Supported operating conditions
+
+The encrypted stores require a verified local filesystem and usable key storage.
+A cloud-synced or network home can be refused. Changing `DAECORE_HOME` selects a
+path; it does not relocate existing state. Use the reported
+[relocation action](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
+
+A platform being supported does not mean every GPU or driver is qualified. Setup
+and Doctor check the selected execution profile, and repair can require a package
+or model download. A wheel-free source installation also needs the native build
+toolchain. See [native build requirements](https://github.com/tuan-hg/daecore/blob/main/native/README.md).

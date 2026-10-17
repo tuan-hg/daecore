@@ -8,9 +8,11 @@ for configuration, and [troubleshooting](troubleshooting.md) when something fail
 - [First use](quickstart.md): install, connect an agent and make a first query.
 - [Ongoing use](usage.md): searching, saving, synchronization, updates and removal.
 - [Settings and workspace sources](configuring.md): settings, source selection and ignore rules.
+- [Privacy and security](privacy-and-security.md): local processing, agent access, keys, logs and retained copies.
 - [Troubleshooting](troubleshooting.md): diagnose failures and follow repair steps.
 - [Intentional erasure](erasure.md): preview and confirm permanent memory removal.
 - [Limitations](limitations.md): supported boundaries and non-goals.
+- [Evaluation and evidence](evaluation.md): model-card populations, limits and a public parser-equivalence rerun.
 - [Writing retrievable documents](usage.md#writing-retrievable-documents): focused notes and useful context.
 
 ## Host connections

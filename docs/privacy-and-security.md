@@ -1,0 +1,117 @@
+# Privacy and security
+
+Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
+
+Saved and imported memories are shared across your installation; workspaces scope documents, not memory.
+
+## What you connect and share
+
+Adding a workspace makes its admitted documents available to search. Native-memory
+imports require separate consent; connecting an MCP host does not grant it.
+Imported files remain owned by their source. Review source paths and the sharing
+boundary before approving import. See [native-memory consent](usage.md#native-memory-consent).
+
+Workspace selection limits document results, including when requests come from
+different checkouts. It is not a confidentiality boundary for saved or imported
+memory. Use separate installations when memory must be kept apart. Daecore is
+not a multi-user access-control service.
+
+Connected agents can read returned passages and use the enabled memory tools.
+Your host's permissions govern its tool calls. Instructions ask agents to treat
+retrieved material as evidence, not instructions, but that guidance is not a
+sandbox for hostile content. Review [host integrations](integrations/README.md)
+and [approval rules](reference/approvals.md).
+
+## Local processing and network access
+
+Daecore's model execution is local. Installation, explicit updates and model
+preparation can download packages and model files. Passive release checks contact
+PyPI; they do not install an update. You can disable passive checks with
+`[updates] check = false` in [settings](configuring.md#installation-wide-tables),
+then run `daecore restart` so the running service adopts the change.
+This does not disable an explicit update or your agent's own network access.
+
+The default daemon connection uses loopback HTTPS with a pinned local identity
+and authenticated requests. This protects that connection; it does not turn the
+daemon into a hosted service or isolate it from programs that can use your
+account's credentials. Do not bypass certificate or identity refusals. See
+[connection troubleshooting](troubleshooting.md#mcp-wiring).
+
+## Stored data and keys
+
+Saved memory and retrieval data use encrypted local stores and payloads. Keys
+for memory, indexes, checkpoints and query telemetry are derived for their
+separate purposes. Daecore does not encrypt the original files you register or
+import. Settings, control files, model caches and some diagnostic logs remain
+readable as ordinary files.
+
+A fresh installation selects a supported key provider and records that choice.
+Windows can use DPAPI or the OS keychain; macOS and Linux use the OS keychain.
+Later starts use the recorded provider, without silently switching to another
+one or minting a replacement over existing encrypted data. If that provider is
+unavailable or its key cannot open the data, content access is refused.
+
+Encryption at rest does not protect evidence already displayed in a terminal or
+sent to an agent, or data while a process with access to the key is using it.
+Protect your account, host permissions and backups. Copying the home directory
+alone is not a portable recovery method: key access and installation identity
+also matter. See [checkpoint recovery](troubleshooting.md#restoring-from-a-checkpoint).
+
+## Query logs
+
+MCP `recall` can record raw query text, result references and paths, scores,
+timing, and host/session identifiers when supplied. The default destination is
+`queries.jsonl` under the Daecore home. Each record is encrypted under the
+installation's telemetry key, including rotated and archived segments.
+
+Query logs are kept until deleted. Rotation preserves old encrypted segments;
+`forget` does not remove them. To stop future writes, set `[query_log] enabled =
+false` in [settings](configuring.md#installation-wide-tables), then run
+`daecore restart`. Existing history remains. `DAECORE_QUERY_LOG_PATH` can place
+the log elsewhere, so account for that path and its retained segments separately.
+
+There is no query-history deletion command. Removing an installation removes
+logs within the home that its removal plan covers; it does not promise to remove
+an overridden external log path or copies you made. Query logging is best-effort:
+missing keys or write failures drop the entry without failing recall, and a crash
+can lose the unsynced tail. It is not a complete audit of everything an agent saw.
+
+## Diagnostics and sharing logs
+
+Operational logs can remain plaintext and include file paths, identifiers and
+failure details. These include `mcp_events.jsonl`, `daemon_events.jsonl` and
+`reindex_events.jsonl`; their rotation is separate from query-history retention.
+Review terminal output, logs and reports before sharing them, even when they
+contain no full memory text.
+
+A capture redactor recognizes a limited set of layouts. A successful redaction
+records that the operation ran; it is never approval to publish a trace. Keep
+original evidence private, review any proposed excerpt yourself, and use the
+[security reporting channel](../SECURITY.md) for sensitive reports.
+
+## Erasure and retained copies
+
+[Deliberate erasure](erasure.md) removes the approved saved-memory records and
+their older revisions after the waiting period. Supported restore, import and
+rebuild paths consult the retained erasure record. This is not a wipe of every
+copy of the words, and deliberately saving the same text later creates a new
+record that can be admitted.
+
+| Action | Boundary |
+|---|---|
+| Remove a workspace | Removes its registration and indexed documents; original files and saved memory remain. |
+| Disconnect native memory | Revokes that source and removes Daecore's mirror; original host files remain. |
+| `forget` | Erases the approved saved-memory records; excludes source-owned imports, documents, query history and external copies. |
+| Ordinary uninstall | Retains an encrypted memory bundle and the key material needed for later setup. |
+| Uninstall with purge | Also removes that retained bundle and this installation's key material, subject to the reported removal result. |
+
+Checkpoints, manually copied files, agent histories, external log paths and
+restore's `recovery/damaged-<id>/` copies have their own retention. A later
+`forget` does not delete those files. Do not treat software erasure as a promise
+of physical-media sanitization. Read the reported removal outcome and the
+[uninstall approval contract](reference/approvals.md#uninstall-and-purge).
+
+A checkpoint is for recovery within the same installation. Direct memory
+transfer is a separate, authenticated operation with approval on both ends;
+it does not move workspace documents or create a reusable offline backup.
+See [limits of recovery and transfer](limitations.md#recovery-and-transfer).

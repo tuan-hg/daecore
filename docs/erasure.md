@@ -10,6 +10,18 @@ starts, Daecore cannot restore those memories. Newer replacements are erased onl
 if the selector directly includes them, as `--all` can do.
 Copies managed outside Daecore are unaffected.
 
+**Query logs are outside erasure scope.** They are encrypted per entry and kept
+until deleted; `forget` does not remove them. Source-owned imported memories,
+workspace documents, original host files and host conversation histories are also
+outside this command's scope. Disconnect a native source to revoke its mirror;
+use that source's own tools to remove its original files.
+
+Checkpoints and restore's retained `recovery/damaged-<id>/` copies have separate
+retention. Supported restore and import paths use erasure evidence to refuse
+erased records; that does not delete every file that may still contain the words.
+See [privacy and retained copies](privacy-and-security.md#erasure-and-retained-copies)
+and [checkpoint recovery](troubleshooting.md#restoring-from-a-checkpoint).
+
 Preview first:
 
 ```text

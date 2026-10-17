@@ -35,8 +35,9 @@ def test_quickstart_python_range_matches_both_packages():
         assert f"`{metadata['project']['requires-python']}`" in text
 
 
-def test_quickstart_states_processing_and_sharing_boundaries():
-    text = ' '.join((ROOT / 'docs/quickstart.md').read_text(encoding='utf-8').split())
+@pytest.mark.parametrize('relative', ['docs/quickstart.md', 'docs/privacy-and-security.md'])
+def test_guides_state_processing_and_sharing_boundaries(relative):
+    text = ' '.join((ROOT / relative).read_text(encoding='utf-8').split())
     assert ('Retrieval and model inference run on your machine. Connected agents receive the evidence '
             'Daecore returns and handle it under their own settings and provider policies.') in text
     assert ('Saved and imported memories are shared across your installation; '
@@ -47,10 +48,11 @@ def test_quickstart_states_processing_and_sharing_boundaries():
     'docs/quickstart.md', 'docs/usage.md', 'docs/reference/approvals.md',
     'docs/integrations/README.md', 'docs/integrations/claude-code.md',
     'docs/integrations/codex.md', 'docs/integrations/copilot.md', 'docs/integrations/cursor.md',
+    'docs/troubleshooting.md', 'docs/erasure.md',
 ])
 def test_documented_command_examples_parse_without_running_them(relative):
     text = (ROOT / relative).read_text(encoding='utf-8')
-    examples = [line for block in re.findall(r'```bash\n(.*?)\n```', text, re.DOTALL)
+    examples = [line for block in re.findall(r'```(?:bash|text)\n(.*?)\n```', text, re.DOTALL)
                 for line in block.splitlines() if line.startswith('daecore ')]
     assert examples, relative
     parser = build_parser()
