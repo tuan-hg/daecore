@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import runpy
 import subprocess
 import sys
 import threading
@@ -108,6 +109,52 @@ def test_bounded_note_thread_failure_releases_ownership_for_a_later_note(tmp_pat
                 assert not worker.is_alive()
         stderr_note('recovered', bounded=True)
     assert (tmp_path / 'notes.txt').read_text(encoding='utf-8').endswith('recovered\n')
+
+
+@pytest.mark.ci
+@pytest.mark.parametrize('artifact', [False, True], ids=['source', 'bundle'])
+@pytest.mark.parametrize('stage', ['worker', 'bootstrap'])
+def test_bounded_note_close_failure_allows_a_later_note(tmp_path, monkeypatch, artifact, stage):
+    from daecore.relay_support import diagnostics
+
+    # Fresh globals isolate a stranded lock in the failing implementation.
+    note = (load_relay().stderr_note if artifact else
+            runpy.run_path(diagnostics.__file__)['stderr_note'])
+    close, start = os.close, threading.Thread.start
+    workers, failures, closed = [], [], []
+
+    def fail_close(descriptor):
+        close(descriptor)
+        closed.append(descriptor)
+        raise OSError('descriptor close failed')
+
+    def start_writer(worker):
+        workers.append(worker)
+        start(worker)
+        if stage == 'bootstrap':
+            raise RuntimeError('thread bootstrap failed after starting')
+
+    path = tmp_path / 'notes.txt'
+    with path.open('w', encoding='utf-8') as stream:
+        with monkeypatch.context() as fault:
+            fault.setattr(os, 'close', fail_close)
+            fault.setattr(threading.Thread, 'start', start_writer)
+            fault.setattr(threading, 'excepthook', lambda args: failures.append(args.exc_value))
+            try:
+                note('optional first note', bounded=True, stream=stream)
+            except OSError as exc:
+                failures.append(exc)
+            for worker in workers:
+                worker.join(timeout=2)
+                assert not worker.is_alive()
+        assert len(closed) == 1
+        note('recovered', bounded=True, stream=stream)
+        for worker in threading.enumerate():
+            if worker.name == 'daecore-stderr-note':
+                worker.join(timeout=2)
+                assert not worker.is_alive()
+    assert path.read_text(encoding='utf-8').endswith('recovered\n')
+    assert not failures
 
 
 def test_interrupted_note_bootstrap_cannot_write_to_a_reused_descriptor(tmp_path, monkeypatch):

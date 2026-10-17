@@ -85,9 +85,12 @@ def _bounded_note(stream, message: str) -> None:
                 with contextlib.suppress(OSError):
                     os.write(descriptor, content)
             finally:
-                os.close(descriptor)
-                _NOTE_WRITER.release()
-                finished.set()
+                try:
+                    with contextlib.suppress(OSError):
+                        os.close(descriptor)
+                finally:
+                    _NOTE_WRITER.release()
+                    finished.set()
 
         worker = threading.Thread(target=write, name='daecore-stderr-note', daemon=True)
         worker.start()
@@ -95,10 +98,13 @@ def _bounded_note(stream, message: str) -> None:
         # No descriptor reaches the worker until start has returned. Even an
         # interrupted bootstrap can later wake safely without touching a
         # closed/reused descriptor or releasing a subsequent writer's lock.
-        if descriptor is not None:
-            os.close(descriptor)
-        descriptor = None
-        _NOTE_WRITER.release()
+        closing, descriptor = descriptor, None
+        try:
+            if closing is not None:
+                with contextlib.suppress(OSError):
+                    os.close(closing)
+        finally:
+            _NOTE_WRITER.release()
         if isinstance(exc, AttributeError | OSError | ValueError | RuntimeError):
             return
         raise
