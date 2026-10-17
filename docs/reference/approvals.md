@@ -25,7 +25,7 @@ process exit code as well. Invalid arguments retain ordinary usage output and ex
 |---|---|---|---|
 | `daecore setup` | Native-memory sources use a multi-select; host defaults are resolved interactively; the complete install intent then uses yes/no. | Filesystem safety, exact step/skip set, explicit setup hosts, native-memory selection, repairs for already registered workspaces, template policy, and live readiness postconditions. | Supply exact repeated `--host` values, `--plan`, or explicit `--host detected`. `--yes` approves only the binary install intent and never selects hosts or newly detected native-memory sources. Add `--confirm-detected` only when every newly detected source should be selected. Previously consented sources remain selected. |
 | `daecore setup --refresh-templates` | Each customized replacement offers yes/no/all/quit. | Exact stale/customized targets and their merge actions. Per-file declines become no-ops before apply. | `--yes` is equivalent to interactive **all**: every displayed replacement in the resolved plan is applied. It does not switch to sidecar behavior. `--check`, `--guide` and `--emit-plan` apply no installation changes and need no approval. |
-| `daecore add` | Yes/no after the workspace summary. | Workspace identity, convention discovery, resolved source files, the exact registry entry and authority stanza, and the shared-index target. | `--yes` approves that same registration-and-index plan. It does not approve a changed or widened plan. Repository-local configuration files are inert. An empty workspace still registers. |
+| `daecore add` | Yes/no after the workspace summary. | Workspace identity, convention discovery, resolved source files, the exact registry entry and settings entry, and the shared-index target. | `--yes` approves that same registration-and-index plan. It does not approve a changed or widened plan. Repository-local configuration files are inert. An empty workspace still registers. |
 | `daecore uninstall` | Yes/no after the full removal or scoped-unwiring plan and safety preflight. | Scope, sentinel-owned host artifacts, system/store homes, daemon stop, keychain applicability, home-reduction blast radius, and final verification. | `--yes` approves the ordinary resolved uninstall plan. It does not weaken preflight or expand scope. |
 | `daecore uninstall --purge` | Type the exact token `PURGE`. | The same uninstall plan plus permanent store, home, and namespaced-keychain removal. | Unattended purge requires both `--yes` and `--confirm-purge PURGE`. Either flag alone, a wrong token, or a non-interactive call with neither is refused before mutation. `--purge --dry-run` is write-free and needs no destructive confirmation. |
 | Managed setup after `daecore update` | No separate prompt inside the managed update transaction. | Setup derives exact hosts from existing Daecore ownership evidence and applies the owned-block convergence policy. | The internal refresh call uses `--yes --force`, then resolves only ownership-backed host rows. Detection alone cannot onboard a host; `--yes` approves the ownership-derived plan and `--force` supplies the separately documented owned-block update policy. |
@@ -56,7 +56,7 @@ and original files are untouched. Imported agent memory is unrelated to workspac
 Restore verifies the actual backup before presenting its replacement plan and rechecks
 both backup and destination before applying it.
 
-[Deliberate erasure](erasure.md) has a stronger typed confirmation, a fixed 24-hour delay
+[Deliberate erasure](../erasure.md) has a stronger typed confirmation, a fixed 24-hour delay
 and exact sealed targets. Filters select current memories by default and include their
 older revisions. Neither a preview nor a filter file is saved approval. Update and simple
 enable/disable controls have no preview flag.
@@ -71,7 +71,7 @@ of these states:
 - `ready`: daemon, MCP, and a non-empty ready corpus index were verified.
 - `memory-ready`: daemon, MCP, and generated-memory access were verified, but
   no indexed corpus is available yet.
-- `partial`: one or more explicit operator-selected skips were requested; the
+- `partial`: one or more explicit skips you selected were requested; the
   install remains usable only to the extent verified and exits `4`.
 - `failed`: a required step, daemon/MCP proof, doctor check, or recovery
   finalization failed; the command exits `1`.
@@ -80,8 +80,8 @@ An orphaned encrypted-memory recovery marker is retained until live readiness
 has been verified. If marker cleanup fails, install reports `failed` and
 leaves the recoverable marker in place.
 
-Repeat installs resolve and verify the same complete plan. When the serving
-generation, configuration fingerprint, registry signature, exact workspace
+Repeat installs resolve and verify the same complete plan. When the served
+index, configuration fingerprint, registry signature, exact workspace
 source set, and build-persisted discovery candidate inventory are current,
 install skips the refresh and leaves unchanged native-
 import and filesystem acknowledgement receipts byte-for-byte intact. If those
@@ -90,7 +90,7 @@ of silently expanding the approved work. A package refresh may require install
 to replace an ownership-proven stale daemon before the live proof; the same
 installed artifact keeps an already-current daemon and durable state unchanged.
 
-Authoritative discovery builds use a one-shot, disk-backed candidate snapshot.
+Discovery builds use a one-shot, disk-backed candidate snapshot.
 Admission, parsers, and source-derived frontmatter planning read the same bytes,
 including a declared source that discovery rejected. The snapshot is deleted
 after planning, is not retained by daemon or watcher resolution, and cannot be

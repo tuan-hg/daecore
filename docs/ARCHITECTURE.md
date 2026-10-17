@@ -9,7 +9,7 @@ authority at `~/.daecore/daecore.toml`.
 This doc describes the durable shape of the system. For the user-facing
 walkthrough see [`quickstart.md`](quickstart.md); for the full config
 surface see [`configuring.md`](configuring.md); for what daecore does
-NOT do see [`../LIMITATIONS.md`](../LIMITATIONS.md).
+NOT do see [limitations](limitations.md).
 
 ## Pipeline
 
@@ -1005,7 +1005,7 @@ supported scale claim.
 
 Physical storage and component receipts exist: million-row storage, rebuild,
 interruption and recovery checks, and ten-million-row search components (see
-[`../LIMITATIONS.md`](../LIMITATIONS.md)). Decision-grade full-path evidence does
+[limitations](limitations.md)). Decision-grade full-path evidence does
 not exist yet. The scale gate must bank current-corpus and deterministic
 synthetic-100k cold, warm, delta, and reclassification runs. Evidence includes
 per-stage p50/p95, total throughput, peak process-tree RSS, available/peak
@@ -1055,4 +1055,4 @@ build within the full-path gate above has not yet run.
 - A cloud service (single-machine, single-file storage; no multi-tenant story).
 - An LLM (optional cross-encoder rerankers are classifiers, not generative models, in the retrieval path).
 
-See [`../LIMITATIONS.md`](../LIMITATIONS.md) for the explicit non-goals list.
+See [limitations](limitations.md) for the explicit non-goals list.

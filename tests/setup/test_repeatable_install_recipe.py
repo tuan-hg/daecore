@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+pytestmark = pytest.mark.ci
 
 
 @pytest.mark.parametrize('relative', ['README.md', 'docs/quickstart.md', 'docs/setup.md'])

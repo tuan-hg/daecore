@@ -20,8 +20,8 @@ search box.
 > **Measured retrieval quality.** The release pipeline has been replayed on a
 > 970-query panel with existing passage judgments. Model quality, adaptive
 > selection, storage scale, and installed operation have separate evidence.
-> See [retrieval evaluation](eval/retrieval/README.md) and the
-> [selector results](eval/retrieval/selector-calibration.md).
+> See [retrieval evaluation](https://github.com/tuan-hg/daecore/blob/main/eval/retrieval/README.md) and the
+> [selector results](https://github.com/tuan-hg/daecore/blob/main/eval/retrieval/selector-calibration.md).
 
 ## What's in the box
 
@@ -254,7 +254,7 @@ same retrieval engine as MCP `recall`; the agent tools provide richer controls.
 | `daecore uninstall [--yes] [--purge --confirm-purge PURGE]` | Remove host wiring and the system while preserving the encrypted memory bundle; purge requires typed intent |
 | `daecore remember TEXT` | Write or reaffirm generated memory |
 
-The [generated CLI reference](docs/cli-reference.md) lists the normal command surface and options.
+The [generated CLI reference](docs/reference/cli.md) lists the normal command surface and options.
 
 `status` shows recorded tool use over the past 24 hours. `status --verbose` adds
 all-time counts from the displayed tracking date, per-tool processing time, agent
@@ -269,7 +269,7 @@ Hidden verbs remain callable by name.
 
 Evaluation is a source-tree development job, not an installed Daecore command.
 The repository keeps its governed harnesses and fixtures under
-[`eval/`](eval/README.md), with reusable memory scoring under `daecore.eval`,
+[`eval/`](https://github.com/tuan-hg/daecore/blob/main/eval/README.md), with reusable memory scoring under `daecore.eval`,
 which the published package leaves out.
 The retired assessment-derived training export and live context-bundle capture
 have no hidden replacement. There is no forgetting sweep to schedule:
@@ -320,15 +320,17 @@ Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Documentation tree
 
+The [documentation index](docs/README.md) lists the guides, references and development pages.
+
 | Doc | What it covers |
 |---|---|
 | [`docs/quickstart.md`](docs/quickstart.md) | Fastest path from zero to first useful query |
-| [`docs/cli-approvals.md`](docs/cli-approvals.md) | `--yes`, typed purge intent, dry-run, and install readiness contracts |
+| [`docs/reference/approvals.md`](docs/reference/approvals.md) | `--yes`, typed purge intent, dry-run, and install readiness contracts |
 | [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) | Optional source-layout patterns — four logical shapes, archive-rotation threshold |
 | [`docs/configuring.md`](docs/configuring.md) | The configuration authority, workspace sources and ignore policy, and save reactivity |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Cryptic-error → fix table |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Durable architecture description |
-| [`LIMITATIONS.md`](LIMITATIONS.md) | Explicit non-goals — single-user, English-focused default models, ~50K-100K chunk practical ceiling, local parser-bounded source watching |
+| [`docs/limitations.md`](docs/limitations.md) | Explicit non-goals — single-user, English-focused default models, ~50K-100K chunk practical ceiling, local parser-bounded source watching |
 
 ## At-rest encryption
 

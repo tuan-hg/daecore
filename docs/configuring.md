@@ -294,7 +294,7 @@ Ranking is fixed by the release. The updater never rewrites authored
 configuration: a setting an older release used is ignored and listed until
 you remove it.
 
-See [environment variables](env-vars.md) for the remaining process and
+See [environment variables](reference/environment.md) for the remaining process and
 operational controls. Retired model, index, and config-path overrides are not
 registered and have no effect.
 

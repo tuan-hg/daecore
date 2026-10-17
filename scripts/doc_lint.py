@@ -23,7 +23,7 @@ SCAN_SUFFIXES = {
     '.cfg', '.cmd', '.html', '.js', '.json', '.md', '.patch', '.py', '.toml',
     '.tmpl', '.txt', '.yaml', '.yml',
 }
-ROOT_FILES = {'README.md', 'CHANGELOG.md', 'LIMITATIONS.md', 'pyproject.toml'}
+ROOT_FILES = {'README.md', 'CHANGELOG.md', 'SECURITY.md', 'pyproject.toml'}
 SCAN_DIRS = {'docs', 'scripts', 'src', 'native'}
 SKIP_PARTS = {
     '.git',

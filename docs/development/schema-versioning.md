@@ -1,0 +1,90 @@
+# Schema versioning
+
+Daecore versions stored data, messages between processes, command results and
+identity recipes separately. A change to one does not change the others. Read
+current values from their source owners; this page records how to change them.
+
+The [executable inventory](../../tests/architecture/_version_contracts.py) names
+version owners, compatibility rules and test owners, including smaller journals
+and caches. [Architecture checks](../../tests/architecture/test_version_contracts.py)
+classify version-shaped declarations and literals and verify that declared test
+owners exist and contain tests. They do not discover every reader or writer. An
+inventory entry alone does not prove that its boundary behavior has been tested.
+
+## Stored data
+
+| Data | Token and source owner | Change rule |
+|---|---|---|
+| Installation settings, `daecore.toml` | `AUTHORITY_SCHEMA_VERSION` in [config/authority.py](../../src/daecore/config/authority.py) | Change when the accepted file format changes; validate before accepting settings. |
+| Normalized source descriptions saved with an index | `SOURCE_CONFIG_SCHEMA_VERSION` in [config/schema.py](../../src/daecore/config/schema.py) | Change when a persisted source description changes meaning; this is not another settings file. |
+| Retrieval index | `INDEX_SCHEMA_VERSION` in [schema_versions.py](../../src/daecore/schema_versions.py), re-exported as `SCHEMA_VERSION` by [storage/index/schema.py](../../src/daecore/storage/index/schema.py) | Build a new index and switch the pointer only after it passes validation; never alter a served index in place. |
+| Memory store, `store.enc` | `ENCRYPTED_SCHEMA_VERSION` in [memory/canonical/store_schema.py](../../src/daecore/memory/canonical/store_schema.py) | Refuse unsupported table layouts without changing the file. |
+| Memory records and events | `MEMORY_SCHEMA_VERSION` in [schema_versions.py](../../src/daecore/schema_versions.py), re-exported by [memory/records/schema.py](../../src/daecore/memory/records/schema.py) | Change when a record or event has a meaning an existing reader cannot implement. |
+| Integrity and operation state, `meta.enc` | `ENCRYPTED_META_SCHEMA_VERSION` in [storage/encrypted_meta_schema.py](../../src/daecore/storage/encrypted_meta_schema.py) | Validate an existing file read-only before an update activates a candidate; refusal leaves the active runtime and file unchanged. |
+| Automatic-sync choice, `sync-policy.json` | `SYNC_POLICY_SCHEMA_VERSION` in [daemon/sync_policy.py](../../src/daecore/daemon/sync_policy.py) | Keep the reader, writer and policy tests together. |
+| Workspace registry, `workspaces.toml` | `REGISTRY_VERSION` in [workspace/registry.py](../../src/daecore/workspace/registry.py) | Validate the exact stored shape; do not infer missing workspace identity fields. |
+| Native-memory permissions, `external_imports.json` | `CONSENT_SCHEMA_VERSION` in [memory/consent.py](../../src/daecore/memory/consent.py) | Permissions describe sources on this machine. A transfer must not grant source access or rewrite this file. |
+| Native-source discovery, `native-discovery.json` | `DISCOVERY_SCHEMA_VERSION` in [sync/discovery.py](../../src/daecore/sync/discovery.py) | Keep discovery evidence distinct from permission to import a source. |
+| Erasure ledger, `erasure.enc` | `ERASURE_LEDGER_SCHEMA_VERSION` in [memory/canonical/erasure_ledger.py](../../src/daecore/memory/canonical/erasure_ledger.py) | Preserve both exact-record restore refusals and identity-based re-import refusals; validate before activation without changing unsupported files. |
+| Checkpoints | `CHECKPOINT_SCHEMA_VERSION` in [backup/checkpoint/contracts.py](../../src/daecore/backup/checkpoint/contracts.py) | Validate the complete backup contract and its recovery path, independently of the live store format. |
+
+The supported format of a file is not evidence of the format already installed.
+A source test cannot establish which bytes an installation holds. Do not relabel
+an old file to make its stamp match, or delete it to bypass a refusal.
+
+## Results and messages
+
+| Boundary | Token and source owner | Change rule |
+|---|---|---|
+| `status --json` | `STATUS_SCHEMA_VERSION` in [status/snapshot.py](../../src/daecore/status/snapshot.py) | Update the result contract and its consumer tests. |
+| `sources --json` | `SOURCES_SCHEMA_VERSION` in [status/sources.py](../../src/daecore/status/sources.py) | Update the result contract and its consumer tests. |
+| `doctor --json` | `DOCTOR_JSON_SCHEMA_VERSION` in [doctor/contracts.py](../../src/daecore/doctor/contracts.py) | Update the finding/result contract and its consumer tests. |
+| Evidence inspection | `INSPECTION_SCHEMA_VERSION` in [memory/evidence_inspection.py](../../src/daecore/memory/evidence_inspection.py) | A changed exact response shape requires a new version, even when its underlying record field is additive. |
+| Transfer request, wire messages, private state, publication receipt and result | `RECEIVE_REQUEST_VERSION`, `TRANSFER_WIRE_VERSION`, `TRANSFER_STATE_SCHEMA`, `PUBLICATION_RECEIPT_SCHEMA_VERSION`, `TRANSFER_RESULT_SCHEMA_VERSION` in [transfer/contracts.py](../../src/daecore/transfer/contracts.py) | Change each affected boundary and its sender/receiver tests together; these tokens are not aliases for storage schemas. |
+
+Additive compatibility is permitted only when the owning contract explicitly
+allows it. For messages between independently running processes, test the
+old/new pairing and every intentional copy of the protocol definition. An
+external standard's version follows that standard's negotiation rules.
+
+## Identities and validation
+
+| Meaning | Token and source owner | Change rule |
+|---|---|---|
+| Workspace membership digest | `REGISTRY_SIGNATURE_VERSION` in [workspace/registry.py](../../src/daecore/workspace/registry.py) | Change the digest recipe and golden vectors together; unrelated registry metadata must not change membership identity. |
+| Memory record validation | `MEMORY_RECORD_VALIDATOR_REVISION` in [memory/records/schema.py](../../src/daecore/memory/records/schema.py) | Recheck held records when validation semantics change, without claiming that the stored payload format changed. |
+| Durable references | `DURABLE_REFERENCE_INDEX_REVISION` in [memory/canonical/backend.py](../../src/daecore/memory/canonical/backend.py) | Rebuild derived references on a writable open; read-only recovery must not rewrite them, and an unknown newer revision is refused. |
+| Transferred memory's origin description | `CONTINUITY_PROVENANCE_SCHEMA` in [memory/records/continuity_provenance.py](../../src/daecore/memory/records/continuity_provenance.py) | Validate this optional record field through ordinary record validation; assess its validator, payload and inspection contracts separately. |
+
+Digest and cache-key revisions describe recipes, not migration steps. Model and
+policy identities must be derived from their actual artifacts or text and tested
+at their consumers. Evaluation-file versions belong to the tools that produce
+and read them; product startup must not depend on private evaluation results.
+
+## Changing a contract
+
+Before changing a registered contract:
+
+1. Map its writers, readers, intentional copies, stored bytes and public results.
+2. Decide whether readers accept the change, refuse it, rebuild derived data,
+   reset disposable state, or require external preparation.
+3. Change the owning token only when an unchanged token would let a reader
+   accept bytes with a meaning it does not implement. Comments and internal
+   refactors do not need a bump.
+4. Update the boundary tests and executable inventory. Test refusal and recovery
+   as well as the successful path.
+5. If multiple stored formats change together, prove their consistency through
+   one guarded activation and its interruption paths.
+
+There is no automatic version incrementer and no general ladder of historical
+layouts. Opaque equality tokens do not encode an upgrade sequence; identical
+numbers on different contracts have no relationship.
+
+One-time conversion tools and their data stay outside the tracked product.
+External preparation must bind the source and target formats, hold the
+installation maintenance lock, test rollback or safe continuation, validate the
+prepared data through normal reads and writes, and retain a runtime that can
+read it. The product owns current-format validation and recurring checkpoint,
+index rebuild and update recovery operations.
+
+Use [the test guide](tests.md) for source and installed-candidate checks.

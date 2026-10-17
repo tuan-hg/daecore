@@ -208,6 +208,7 @@ exclude = [
     "attic/**",
     # Git ignore rules alone are not a distribution boundary.
     "/docs/master-design",
+    "/docs/development",
     # Evaluation code serves source-tree development; nothing installed imports it.
     "/src/daecore/eval",
 ]
@@ -265,7 +266,6 @@ only-include = [
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
-    "LIMITATIONS.md",
     "docs",
 ]
 

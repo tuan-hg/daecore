@@ -428,7 +428,7 @@ Daemon shutdown is checkpointed only after the singleton is stopped or its
 absence is proven, so an unverifiable live daemon stops the operation before
 host files, keys, or homes are changed.
 
-See [CLI approvals and unattended operation](cli-approvals.md) for the full
+See [CLI approvals and unattended operation](reference/approvals.md) for the full
 command-by-command contract.
 
 Manual removal is also safe when you preserve sibling user entries:

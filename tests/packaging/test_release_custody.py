@@ -52,7 +52,7 @@ SDIST_METADATA: dict[str, bytes] = {
     'README.md': b'# daecore\n',
     'LICENSE': b'Apache-2.0\n',
     'CHANGELOG.md': b'# changelog\n',
-    'LIMITATIONS.md': b'# limitations\n',
+    'docs/limitations.md': b'# limitations\n',
     '.gitignore': b'dist/\n',
     'docs/quickstart.md': b'# quickstart\n',
     'scripts/relay_build_hook.py': b'class RelayFreshness:\n    pass\n',
@@ -437,6 +437,24 @@ def test_source_archive_development_surface_leak_fails(build_release, tmp_path: 
 
     with pytest.raises(build_release.ReleaseError, match='unexpected source-archive member'):
         build_release.read_sdist(sdist_path, VERSION)
+
+
+@pytest.mark.parametrize('name', ['docs/development/tests.md', 'docs/development/nested/rules.md'])
+def test_development_documentation_leak_fails_for_either_archive(build_release, tmp_path, name):
+    wheel = write_wheel(tmp_path / f'daecore-{VERSION}-py3-none-any.whl',
+                        payload={**RUNTIME_PAYLOAD, name: b'# development\n'})
+    sdist = write_sdist(tmp_path / f'daecore-{VERSION}.tar.gz', extra={name: b'# development\n'})
+    with pytest.raises(build_release.ReleaseError, match='unexpected wheel member'):
+        build_release.read_wheel(wheel, VERSION)
+    for residue in (build_release.residue.scan_wheel(wheel), build_release.read_sdist(sdist, VERSION).residue):
+        with pytest.raises(build_release.ReleaseError, match='development documentation'):
+            build_release.require_clean_residue(residue)
+
+
+def test_source_archive_refuses_the_removed_root_limitations_page(build_release, tmp_path):
+    sdist = write_sdist(tmp_path / f'daecore-{VERSION}.tar.gz', extra={'LIMITATIONS.md': b'old path'})
+    with pytest.raises(build_release.ReleaseError, match='unexpected source-archive member'):
+        build_release.read_sdist(sdist, VERSION)
 
 
 def test_stale_brand_string_residue_fails(build_release, tmp_path: Path) -> None:

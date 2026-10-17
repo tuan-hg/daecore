@@ -1092,7 +1092,7 @@ def private_reach_by_module() -> dict[str, dict[str, list[str]]]:
     """``{source module: {private name: [test files]}}`` across ``tests/``.
 
     Behaviour-level names only: uppercase constants are excluded because
-    ``docs/test-discipline.md`` permits pinning costs and timeouts.
+    ``docs/development/tests.md`` permits pinning costs and timeouts.
     """
     reach: dict[str, dict[str, set[str]]] = {}
     for path in sorted((REPO / 'tests').rglob('*.py')):

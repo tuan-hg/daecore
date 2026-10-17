@@ -9,6 +9,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
+pytestmark = pytest.mark.ci
+
 def _load_generator():
     spec = importlib.util.spec_from_file_location('gen_settings_doc', ROOT / 'scripts' / 'gen_settings_doc.py')
     assert spec is not None and spec.loader is not None

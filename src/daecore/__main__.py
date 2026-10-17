@@ -3,7 +3,7 @@
 The installed ``daecore`` console script is the normal invocation path.
 When that script's directory is absent from ``PATH`` (common on Windows
 when the user profile contains a space), ``python -m daecore`` is the
-documented recovery spelling — see ``docs/setup.md`` § Troubleshooting.
+documented recovery spelling — see ``docs/troubleshooting.md``.
 
 Both spellings share one runtime-selection authority: this module delegates
 to the same ``_daecore_entry`` redirect stub the console script targets, so

@@ -6332,6 +6332,6 @@ publicly. The public history starts here, but the project does not.
 
 ### Known limitations
 
-See [`LIMITATIONS.md`](LIMITATIONS.md). Summary: single-user
+See [limitations](docs/limitations.md). Summary: single-user
 local-only, English-only embedders by default, ~50K-100K chunk
 practical ceiling, no pre-trained LoRA distribution, markdown only.

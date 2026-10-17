@@ -166,7 +166,7 @@ def test_release_sdist_selects_public_roots_without_nested_namesakes(
         'LICENSE': 'Public license',
         'NOTICE': 'Public attributions',
         'CHANGELOG.md': 'Public changes',
-        'LIMITATIONS.md': 'Public limitations',
+        'docs/limitations.md': 'Public limitations',
         'docs/guide.md': 'Public documentation',
     }
     private = {
@@ -178,6 +178,9 @@ def test_release_sdist_selects_public_roots_without_nested_namesakes(
         'docs/master-design/README.md',
         'docs/master-design/specs/data.toml',
         'docs/master-design/archive/notes.txt',
+        'docs/development/tests.md',
+        'docs/development/nested/data.json',
+        'LIMITATIONS.md',
     }
     for name, content in public.items():
         path = tmp_path / name
@@ -211,6 +214,8 @@ def test_distributions_leave_out_the_evaluation_package(tmp_path: Path) -> None:
         'src/daecore/_version.py': "__version__ = '0.2.0'\n",
         'src/daecore/eval/__init__.py': '',
         'src/daecore/eval/memory.py': 'SCORE = 1\n',
+        'docs/development/tests.md': 'Development guide',
+        'docs/development/nested/rules.md': 'Nested development guide',
         'src/_daecore_entry.py': '',
         'pyproject.toml': (ROOT / 'pyproject.toml').read_text(encoding='utf-8'),
         'README.md': 'Public readme',
@@ -239,7 +244,8 @@ def test_distributions_leave_out_the_evaluation_package(tmp_path: Path) -> None:
         assert not any(line.startswith((b'Author-email:', b'Maintainer-email:')) for line in headers)
 
     assert 'daecore/__init__.py' in wheel_names and 'src/daecore/__init__.py' in sdist_names
-    assert not [name for name in (*wheel_names, *sdist_names) if 'daecore/eval' in name]
+    assert not [name for name in (*wheel_names, *sdist_names)
+                if 'daecore/eval' in name or name.startswith('docs/development/')]
 
 
 def test_readme_documents_canonical_install_and_language_limit() -> None:

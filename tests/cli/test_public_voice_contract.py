@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
 from pathlib import Path
 
+import pytest
+
 from daecore.memory.erasure_selection import required_confirmation_phrase
+
+pytestmark = pytest.mark.ci
 
 _FIRST_PERSON = re.compile(
     r'\b(?:I|we|our|us|me|my)\b|\bthe maintainer\b',
@@ -65,15 +70,11 @@ def _public_markdown_paths(root: Path) -> list[Path]:
     paths = [
         root / 'CHANGELOG.md',
         root / 'README.md',
-        root / 'LIMITATIONS.md',
         root / 'SECURITY.md',
     ]
-    private_canon = root / 'docs' / 'master-design'
-    paths.extend(
-        path
-        for path in (root / 'docs').rglob('*.md')
-        if not path.is_relative_to(private_canon)
-    )
+    for directory, children, files in os.walk(root / 'docs'):
+        children[:] = [name for name in children if name != 'master-design']
+        paths.extend(Path(directory) / name for name in files if name.endswith('.md'))
     return paths
 
 

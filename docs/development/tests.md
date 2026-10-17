@@ -53,7 +53,7 @@ it must not preserve an obsolete implementation for its own sake.
 
 `tests/architecture/test_hygiene_ratchets.py` keeps the portfolio honest:
 
-- ordinary test modules stay at or below 1,200 physical lines; inherited
+- ordinary test modules stay within the size limit set by that guard; inherited
   oversized modules may only hold or shrink until their owning subsystem splits
   them;
 - test directories map to a production package or a named infrastructure
@@ -88,9 +88,9 @@ distinct behavior.
 ## Validation cadence
 
 The root harness clears registered Daecore environment settings before collection
-and each test. Tests of operator overrides set their own values explicitly. User,
+and each test. Tests of user overrides set their own values explicitly. User,
 control, and temporary directories stay inside the test run's temporary base;
-child processes inherit that temporary directory. Canonical Daecore home resolution
+child processes inherit that temporary directory. Daecore home resolution
 refuses paths outside the run sandbox, including during operation teardown. A caught
 refusal still fails the test, so best-effort telemetry cannot hide escaped writes.
 This guards Daecore's home resolution; it is not an operating-system filesystem sandbox.
@@ -115,8 +115,7 @@ full suite is the developer's gate above and never runs in CI.
   contracts, the smoke gate, and the attested wheel installed with the
   compiled core and its entry points loaded. The compiled core is rebuilt only
   when its native inputs change, and then for Linux and Windows alone; macOS
-  is a portability target whose runners bill ten times the Linux rate, so a
-  release proves it.
+  is a portability target proved by the release checks.
 - **A release candidate**, when a `v<version>` or `core-v<version>` GitHub
   release is published as a pre-release: the wheel is exercised on every
   supported operating system and Python version, uploaded to TestPyPI, and
@@ -172,11 +171,11 @@ the matching profile through `scripts/verify_installation.py`:
 - `--profile update --baseline-manifest PATH --installed-runtime DIR` is
   required when an update, setup, schema, storage, migration, or activation
   change depends on prior installed state. The baseline is explicit; the
-  verifier never guesses a tag or treats the operator installation as its
+  verifier never guesses a tag or treats your installation as its
   predecessor. `--installed-runtime` names the installed runtime the rebuilt
   baseline must reproduce file by file (package, compiled core, and launcher
   stub); it is only read, and the profile refuses to start without it. A
-  supported baseline must expose local-source update and version 1 of the
+  supported baseline must expose local-source update and the
   candidate-owned update protocol; older baselines are refused before state is
   seeded. A release that changes models must first establish this compatible
   updater baseline. Right after install, the predecessor updates itself from
@@ -184,15 +183,14 @@ the matching profile through `scripts/verify_installation.py`:
   `runtime/current` selects, as installed runtimes do.
   The sandbox predecessor completes workspace and index setup through its
   public `setup` (the CPU profile first, then the Codex host) and `add`
-  commands. It must already use pinned daemon connections (2026-10-13 or
-  later); an older predecessor stops before the update. It proves a readable
-  served generation before update, so the gate never manufactures an invalid
+  commands. It must already use pinned daemon connections; an older predecessor stops before the update. It proves a readable
+  served index before update, so the gate never manufactures an invalid
   baseline and blames the candidate for refusing it. When intake is honestly
   deferred by the hardware-residency gate, the verifier first proves a public
   memory write, follows the printed public `refresh` repair, requires a
   positive served chunk count, and only then proves memory readback.
   Before promotion, the profile forces a rollback at four boundaries before the
-  update's decision (checkpoint sealed, projection converged, runtime selected,
+  update's decision (checkpoint sealed, index synchronized, runtime selected,
   data verified): the candidate is killed there, and the configuration gains
   a comment so the candidate cannot certify itself. Recovery starts from a
   request through the command the host is configured with (the stable relay);
@@ -213,45 +211,46 @@ the matching profile through `scripts/verify_installation.py`:
   candidate checkout must match its custody bundle; update and repeat then use
   one sandbox extraction of that sealed source archive, so later checkout edits
   cannot change the tested payload.
-  Before/after probes compare canonical memory field by field, event history
+  Before/after probes compare saved memory field by field, event history
   in order, and corpus source atoms, require complete classifier stamps and
-  exact memory projections, reject pending work, and execute both classifier
+  exact memory index entries, reject pending work, and execute both classifier
   roles on their recorded providers. After a rollback, stored rows must also
-  match byte for byte, and the generation pointer, update provenance, and
+  match byte for byte, and the index pointer, update provenance, and
   profile selection must equal their state before the update. Unchanged
   embedding identity requires unchanged vectors. Changed embedding identity may
-  replace vectors but cannot excuse lost canonical content. Every corpus chunk
+  replace vectors but cannot excuse lost saved content. Every corpus chunk
   and passage must have a present, correctly sized, finite vector; overflow
-  parents intentionally have none. Canonical memory requires complete facet
+  parents intentionally have none. Saved memory requires complete facet
   evidence as well as current version labels.
   `--accelerator cpu|cuda|vulkan` states the expected candidate mode (default
   CPU), which the predecessor runs too.
   A pass does not establish untested hardware. `--update-crash-at` can
-  interrupt checkpoint, projection, runtime selection, data verification,
+  interrupt checkpoint, index synchronization, runtime selection, data verification,
   selected-identity publication or reopening. Each fresh sandbox must then
   recover through ordinary update and pass the same pipeline and no-op checks.
   Source crash tests exercise every boundary; installed receipts identify the
   exact boundaries actually run. The receipt also binds the verifier source.
-  If the cut requires an operator-run migration that
+  If the cut requires a migration you run that
   intentionally lives outside the product, rehearse that exact predecessor,
   migration, update, and readback in an isolated home as a separate recorded
   gate. The update profile does not turn an external migration into product
   code or silently assume it happened.
 - `--profile release` retains the full cold lifecycle and measurement contract.
   It bypasses the reusable model cache, refuses the weak encryption fallback,
-  and on Windows requires a read-back of the sandbox's DPAPI-sealed key. The
-  operator's OS keychain is disabled for every profile. Release is not a
+  and on Windows requires a read-back of the sandbox's DPAPI-sealed key. Your
+  OS keychain is disabled for every profile. Release is not a
   routine local gate.
 
 The verifier automatically provisions a pinned pipx interpreter under its own
 sentinel-marked, user-scoped tooling root. Package download caches remain inside
 each disposable run. Update may reuse content-addressed model bytes from a
-12-GiB bounded cache, but the verifier hashes each blob on admission and reuse,
+bounded cache, but the verifier hashes each blob on admission and reuse,
 never transfers Daecore's stamp-bound verification sidecars, and therefore makes
 the candidate perform its ordinary full verification. Every product home,
 store, port, host file, and model-serving path remains per-run. Teardown happens
-before the receipt seals so its result contributes to the verdict. Neither
-profile reads or mutates the operator's Daecore installation.
+before the receipt seals so its result contributes to the verdict. Every profile
+uses an isolated home and leaves your installation unchanged. The update profile
+reads the runtime supplied through `--installed-runtime`.
 
 On Windows the disposable product roots live under `C:\daecore-sandbox`, a short
 base that keeps runtime overlays below legacy path limits. One Windows account owns
@@ -264,7 +263,7 @@ An ordinary product failure still tears its sandbox down. An unexpected
 verifier exception marks the sandbox retained so the state needed to diagnose
 the harness itself is not destroyed. A forcibly killed run is
 reaped by a later verifier invocation only after one hour, after its OS-held run
-lease is free, its sentinel and canonical path match, and its daemon port is no
+lease is free, its sentinel and resolved path match, and its daemon port is no
 longer listening. `--keep-sandbox` marks the run as retained and excludes it
 from that reaper.
 

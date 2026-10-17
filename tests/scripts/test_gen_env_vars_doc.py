@@ -3,10 +3,14 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 from daecore import envconf
 
 ROOT = Path(__file__).resolve().parents[2]
 
+
+pytestmark = pytest.mark.ci
 
 def _load_generator():
     spec = importlib.util.spec_from_file_location('gen_env_vars_doc', ROOT / 'scripts' / 'gen_env_vars_doc.py')
@@ -53,8 +57,8 @@ def test_an_entry_category_controls_its_section(monkeypatch):
 def test_check_refuses_stale_content_then_generation_writes_utf8_lf(tmp_path, capsys):
     generator = _load_generator()
     generator.ROOT = tmp_path
-    page = tmp_path / 'docs' / 'env-vars.md'
-    page.parent.mkdir()
+    page = tmp_path / 'docs' / 'reference' / 'environment.md'
+    page.parent.mkdir(parents=True)
     page.write_bytes(b'stale\n')
     assert generator.main(['--check']) == 1
     assert 'OUT OF SYNC' in capsys.readouterr().err

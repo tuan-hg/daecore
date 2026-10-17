@@ -66,7 +66,7 @@ daecore setup --host detected --yes
 You may instead repeat exact `--host NAME` choices or supply `--plan FILE`.
 `--yes` approves the resolved plan; it does not choose hosts or new memory sources.
 Add `--confirm-detected` only when importing every newly detected memory source
-has been explicitly approved. See [approval rules](cli-approvals.md).
+has been explicitly approved. See [approval rules](reference/approvals.md).
 
 ### Hardware and completion
 
@@ -116,5 +116,5 @@ not prove which managed runtime your agents use.
 `daecore doctor` runs full checks and reports the next action for a problem.
 `daecore status --watch` observes ongoing work; Ctrl-C stops only the view.
 Installed agent guidance includes focused connection, maintenance and diagnosis
-references. See the [CLI reference](cli-reference.md), [setup details](setup.md)
+references. See the [CLI reference](reference/cli.md), [setup details](setup.md)
 and [troubleshooting](troubleshooting.md) for the complete contracts.

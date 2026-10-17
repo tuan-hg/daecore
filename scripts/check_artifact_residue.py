@@ -68,6 +68,7 @@ FORBIDDEN_ROOTS: dict[str, str] = {
 # Forbidden path prefixes for surfaces nested under an otherwise shippable root.
 FORBIDDEN_PREFIXES: dict[str, str] = {
     "docs/master-design/": "private design canon",
+    "docs/development/": "development documentation (build exclusion)",
     # A wheel holds the package at its root; a source archive under src/.
     "daecore/eval/": "evaluation package (build exclusion)",
     "src/daecore/eval/": "evaluation package (build exclusion)",

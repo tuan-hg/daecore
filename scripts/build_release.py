@@ -123,7 +123,6 @@ SDIST_METADATA_FILES = frozenset({
     'LICENSE',
     'NOTICE',
     'CHANGELOG.md',
-    'LIMITATIONS.md',
     '.gitignore',
     *SDIST_BUILD_INPUTS,
 })

@@ -237,8 +237,8 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_REFRESH_PRIORITY_WAIT_SEC': EnvVar(
         'DAECORE_REFRESH_PRIORITY_WAIT_SEC', int, 180,
-        'How long a manual refresh waits for an automatic build to yield the '
-        'generation lifecycle. The manual run holds a priority fence: the '
+        'How long a manual refresh waits for an automatic build to release the '
+        'index build lease. The manual run holds a priority fence: the '
         'in-flight automatic build cancels at its next durable batch boundary '
         '(its candidate work is preserved) and the daemon defers new '
         'automatic index mutation until the manual run finishes. 0 = fail '

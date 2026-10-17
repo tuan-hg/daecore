@@ -1,4 +1,4 @@
-"""Regenerate ``docs/env-vars.md`` from :mod:`daecore.envconf`.
+"""Regenerate ``docs/reference/environment.md`` from :mod:`daecore.envconf`.
 
 The doc lists everyday and troubleshooting variables by category, with type,
 default, and description sourced directly from the registry. Re-run
@@ -7,7 +7,7 @@ it without installing the package.
 
 Usage: ``python scripts/gen_env_vars_doc.py [--check]``.
 
-  - Default mode rewrites ``docs/env-vars.md``.
+  - Default mode rewrites ``docs/reference/environment.md``.
   - ``--check`` exits non-zero if the on-disk doc is out of sync with
     the registry. Suitable for a pre-commit hook.
 """
@@ -29,7 +29,7 @@ HEADER = '''# DAECORE_* environment variables
 Generated from `daecore.envconf.REGISTRY` by `scripts/gen_env_vars_doc.py`.
 Do not edit by hand — re-run the generator after changing the registry.
 
-Use [the settings file](configuring.md) for persistent configuration. Set
+Use [the settings file](../configuring.md) for persistent configuration. Set
 troubleshooting variables temporarily for the process you are diagnosing;
 internal and test variables are not part of this reference.
 
@@ -88,19 +88,19 @@ def main(argv=None) -> int:
     parser.add_argument(
         '--check',
         action='store_true',
-        help='Exit non-zero if docs/env-vars.md is stale instead of rewriting it.',
+        help='Exit non-zero if docs/reference/environment.md is stale instead of rewriting it.',
     )
     args = parser.parse_args(argv)
 
-    target = ROOT / 'docs' / 'env-vars.md'
+    target = ROOT / 'docs' / 'reference' / 'environment.md'
     rendered = render()
     if args.check:
         on_disk = target.read_text(encoding='utf-8') if target.exists() else ''
         if on_disk == rendered:
-            print('docs/env-vars.md is in sync with envconf.REGISTRY')
+            print('docs/reference/environment.md is in sync with envconf.REGISTRY')
             return 0
         print(
-            'docs/env-vars.md is OUT OF SYNC with envconf.REGISTRY. '
+            'docs/reference/environment.md is OUT OF SYNC with envconf.REGISTRY. '
             'Re-run `python scripts/gen_env_vars_doc.py`.',
             file=sys.stderr,
         )

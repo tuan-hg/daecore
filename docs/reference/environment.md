@@ -3,7 +3,7 @@
 Generated from `daecore.envconf.REGISTRY` by `scripts/gen_env_vars_doc.py`.
 Do not edit by hand — re-run the generator after changing the registry.
 
-Use [the settings file](configuring.md) for persistent configuration. Set
+Use [the settings file](../configuring.md) for persistent configuration. Set
 troubleshooting variables temporarily for the process you are diagnosing;
 internal and test variables are not part of this reference.
 
@@ -43,7 +43,7 @@ boolean to use its default. Empty values of other types are treated as unset.
 | `DAECORE_PROFILE_WARMUP` | bool | `false` | Emit warmup profile events |
 | `DAECORE_QUERY_LOG_PATH` | Path | _(unset)_ | Override queries.jsonl path |
 | `DAECORE_RAM_RESERVE_MB` | int | `0` | Additional host RAM headroom (MiB) beyond measured external use and its 60-second peak, for all model admission. 0 adds no fixed reserve. |
-| `DAECORE_REFRESH_PRIORITY_WAIT_SEC` | int | `180` | How long a manual refresh waits for an automatic build to yield the generation lifecycle. The manual run holds a priority fence: the in-flight automatic build cancels at its next durable batch boundary (its candidate work is preserved) and the daemon defers new automatic index mutation until the manual run finishes. 0 = fail fast on a held lease (the pre-fence behavior). |
+| `DAECORE_REFRESH_PRIORITY_WAIT_SEC` | int | `180` | How long a manual refresh waits for an automatic build to release the index build lease. The manual run holds a priority fence: the in-flight automatic build cancels at its next durable batch boundary (its candidate work is preserved) and the daemon defers new automatic index mutation until the manual run finishes. 0 = fail fast on a held lease (the pre-fence behavior). |
 | `DAECORE_REINDEX_LOG_PATH` | Path | _(unset)_ | Override reindex_events.jsonl path |
 | `DAECORE_RERANK_MODE` | str | `replace` | Rerank mode: replace (default; cross-encoder reorder) \| off (disable) |
 | `DAECORE_RESIDENCY` | str | `auto` | Force the build residency mode: auto (default; decide from probed memory) \| coresident \| sequential \| cpu \| offline. This overrides planning; every native batch still passes live admission. |
