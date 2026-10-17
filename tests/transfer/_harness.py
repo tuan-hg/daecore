@@ -754,35 +754,6 @@ class TransferHomes:
         seeded['record_ids'] = sorted(seeded['record_ids'] + [record.id])
         return record.id
 
-    def set_source_evidence(self, record_id: str, evidence: dict[str, Any]) -> None:
-        """Persist structured evidence on one owned source record."""
-
-        from daecore.config import load_config
-        from daecore.memory.records.contracts import MemoryEventType
-        from daecore.memory.records.schema import MemoryEvent
-        from daecore.memory.store import MemoryStore
-        from daecore.time_utils import utc_now
-
-        with self.as_source():
-            store = MemoryStore(load_config())
-            try:
-                record = store.get(record_id)
-                assert record is not None
-                record.evidence = dict(evidence)
-                at = max(utc_now(), record.updated_at)
-                record.updated_at = at
-                event = MemoryEvent(
-                    record_id=record.id,
-                    event_type=MemoryEventType.REINFORCED,
-                    created_at=at,
-                    reason='structured evidence updated for transfer test',
-                    metadata={'lifecycle_credit': False},
-                )
-                with canonical_mutation():
-                    store.backend.commit_record_events([record], [event])
-            finally:
-                store.close()
-
     def backup_destination(self, destination_path: Path) -> Path:
         """Take one same-installation checkpoint through the real backup path."""
         from daecore.cli.commands.memory.backup import _run_backup
@@ -1414,15 +1385,6 @@ class TransferHomes:
 
         path = home / CONSENT_FILENAME
         return path.read_bytes() if path.is_file() else None
-
-    def read_ledger(self, home: Path) -> dict[str, dict[str, Any]]:
-        from daecore.memory.consent import CONSENT_FILENAME
-
-        path = home / CONSENT_FILENAME
-        if not path.is_file():
-            return {}
-        document = json.loads(path.read_text(encoding='utf-8'))
-        return {entry['consent_key']: entry for entry in document['sources']}
 
     def index_memory_ids(self, home: Path, user: str) -> set[str]:
         from daecore.config import load_config
