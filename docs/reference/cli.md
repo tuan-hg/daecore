@@ -136,9 +136,17 @@ daecore update
 daecore update --models
 ```
 
+## `daecore restart`
+
+Replace the running Daecore with a fresh start, so settings that apply at the next start take effect. Connected agents stay attached. Starts Daecore if it is stopped; if Daecore is disabled, follow the reported `daecore enable` command first.
+
+| Argument | Meaning |
+|---|---|
+| `-h, --help` | Show help |
+
 ## `daecore enable`
 
-Without a workspace, turn Daecore back on: remove the disabled state, then restart and verify Daecore even if it was already on. With a workspace (name, or NAME@SUFFIX when names collide), turn that workspace back on; Daecore catches up its file changes, or run `daecore refresh` there.
+Without a workspace, turn Daecore back on: remove the disabled state, then restart and verify Daecore even if it was already on. With a workspace (name, or NAME@SUFFIX when names collide), turn that workspace back on. With automatic sync on, Daecore catches up its file changes while it runs or at its next start; otherwise run `daecore sync`.
 
 | Argument | Meaning |
 |---|---|

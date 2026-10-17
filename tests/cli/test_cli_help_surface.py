@@ -62,28 +62,25 @@ def test_refresh_is_hidden_from_normal_and_developer_help() -> None:
     assert build_parser().parse_args(['refresh', '--all', '--cold']).rebuild_global is True
 
 
-def test_default_help_hides_dev_only_commands() -> None:
+def test_default_help_lists_lifecycle_commands_and_hides_the_rest() -> None:
     result = _run_cli('--help')
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert {'setup', 'doctor', 'update'} <= commands
-    for hidden in ('install', 'restart', 'serve', 'models', 'archon'):
+    assert {'setup', 'doctor', 'update', 'enable', 'disable', 'restart'} <= commands
+    for hidden in ('install', 'serve', 'models', 'archon'):
         assert hidden not in commands
         assert f'    {hidden}' not in result.stdout
-    # Hidden is not retired: the sync and refresh findings that print
-    # `daecore restart` must still name a command that parses.
-    from daecore.cli.parser import build_parser
-    assert build_parser().parse_args(['restart']).cmd == 'restart'
 
 
 @pytest.mark.parametrize('flags', [('--help', '--all'), ('--all', '--help'), ('-h', '--all')])
-def test_all_help_reveals_advanced_commands(flags) -> None:
+def test_root_all_help_lists_the_normal_inventory(flags) -> None:
+    # No top-level command is developer-only; `--all` reveals group members.
     result = _run_cli(*flags)
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert 'restart' in commands
+    assert commands == _screen_commands(_run_cli('--help').stdout)
     assert 'verify' not in commands
     assert 'maintenance' not in commands
     assert 'archon' not in commands
@@ -179,9 +176,9 @@ def test_update_help_describes_automatic_normal_data_convergence(columns) -> Non
 
 
 def test_retired_help_environment_variable_cannot_reveal_commands():
-    result = _run_cli('--help', env={'DAECORE_SHOW_DEV': '1'})
+    result = _run_cli('memory', '--help', env={'DAECORE_SHOW_DEV': '1'})
     assert result.returncode == 0
-    assert 'restart' not in _screen_commands(result.stdout)
+    assert 'reclassify' not in _screen_commands(result.stdout)
 
 
 @pytest.mark.parametrize('argv', [('--all',), ('--all', 'status')])
@@ -192,9 +189,9 @@ def test_root_all_without_help_is_a_usage_error(argv):
 
 
 def test_all_help_does_not_reinterpret_literal_arguments():
-    ordinary = _run_cli('--help', '--', '--all')
+    ordinary = _run_cli('memory', '--help', '--', '--all')
     assert ordinary.returncode == 0
-    assert 'restart' not in _screen_commands(ordinary.stdout)
+    assert 'reclassify' not in _screen_commands(ordinary.stdout)
     result = _run_cli('memory', '--', '--help', '--all')
     assert result.returncode == 2
     assert not result.stdout

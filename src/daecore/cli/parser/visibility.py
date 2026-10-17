@@ -59,11 +59,10 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'disable': VisibilityClass.OPERATOR,
     # Versioning, update & daemon
     'update': VisibilityClass.OPERATOR,
-    # Daemon lifetime is demand-driven: hosts start it, `update`/`sync` replace
-    # it, and Doctor names `restart` when diagnosis proves it is needed. The
-    # command stays invocable by exact name, but an operator who learns it from help
-    # inventory is being handed the daemon to manage by hand.
-    'restart': VisibilityClass.DEV_ONLY,
+    # Hosts start the daemon on demand and `update`/`sync` replace it, but
+    # settings read at daemon start take effect only after `restart`, so it is
+    # listed beside `enable` and `disable` (operator ruling, 2026-10-17).
+    'restart': VisibilityClass.OPERATOR,
     # Diagnostics
     'status': VisibilityClass.OPERATOR,
     'sources': VisibilityClass.OPERATOR,
@@ -133,13 +132,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         'exact repair command.',
         owner='sync/catchup.py',
         evidence='daecore refresh',
-    ),
-    'restart': RecoveryDisclosure(
-        DiscoveryKind.FINDING,
-        'Sync, refresh, and runtime findings print it when the live daemon '
-        'still carries superseded state.',
-        owner='cli/commands/sync.py',
-        evidence='daecore restart',
     ),
     'serve': RecoveryDisclosure(
         DiscoveryKind.CALLER,

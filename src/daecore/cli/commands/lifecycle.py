@@ -345,10 +345,10 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
         )
     else:
         term.summary(
-            "Daecore catches up this workspace's file changes while it "
-            'runs, or at its next start; if a full refresh ran while it was '
-            'disabled, run `daecore refresh` in the workspace to restore its '
-            'rows',
+            "With automatic sync on, Daecore catches up this workspace's file "
+            'changes while it runs or at its next start; otherwise run '
+            '`daecore sync`. If a full refresh ran while it was disabled, run '
+            '`daecore refresh` in the workspace to restore its rows',
             stream=sys.stdout,
         )
     # The registry flip stands (it is authoritative), but a failed mirror

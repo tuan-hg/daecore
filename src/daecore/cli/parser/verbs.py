@@ -239,7 +239,13 @@ def _wire_versioning_verbs(sub):
     )
     sub.add_parser(
         'restart',
-        help='Restart Daecore in place',
+        help='Restart Daecore so settings read at start take effect',
+        description=(
+            'Replace the running Daecore with a fresh start, so settings that '
+            'apply at the next start take effect. Connected agents stay '
+            'attached. Starts Daecore if it is stopped; if Daecore is disabled, '
+            'follow the reported `daecore enable` command first.'
+        ),
     )
 
     enable_p = sub.add_parser(
@@ -249,8 +255,9 @@ def _wire_versioning_verbs(sub):
             'Without a workspace, turn Daecore back on: remove the disabled '
             'state, then restart and verify Daecore even if it was already on. '
             'With a workspace (name, or NAME@SUFFIX when names collide), turn '
-            'that workspace back on; Daecore catches up its file changes, or run '
-            '`daecore refresh` there.'
+            'that workspace back on. With automatic sync on, Daecore catches up '
+            'its file changes while it runs or at its next start; otherwise run '
+            '`daecore sync`.'
         ),
     )
     enable_p.add_argument(

@@ -19,6 +19,7 @@ Installation
   status     Show installation and workspace status; -v for details
   enable     Re-enable Daecore entirely, or enable one workspace
   disable    Disable Daecore entirely, or disable one workspace
+  restart    Restart Daecore so settings read at start take effect
   uninstall  Remove this Daecore installation while preserving memory
 
 Options

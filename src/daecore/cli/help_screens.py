@@ -10,7 +10,7 @@ from daecore.term.verb_help import heading, help_rows, help_text
 _ROOT_SECTIONS = (
     ('Memory', ('search', 'remember', 'forget', 'memory')),
     ('Workspaces', ('add', 'remove', 'sources', 'sync')),
-    ('Installation', ('setup', 'update', 'doctor', 'status', 'enable', 'disable', 'uninstall')),
+    ('Installation', ('setup', 'update', 'doctor', 'status', 'enable', 'disable', 'restart', 'uninstall')),
 )
 
 

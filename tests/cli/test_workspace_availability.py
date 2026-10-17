@@ -67,6 +67,7 @@ def test_enable_clears_registry_flag_and_mirror(tmp_path, capsys):
     assert "workspace enabled" in out
     # The catch-up contract is stated on the receipt.
     assert "catches up this workspace" in out
+    assert "daecore sync" in out
     assert "daecore refresh" in out
 
 

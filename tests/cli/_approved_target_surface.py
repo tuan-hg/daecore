@@ -33,6 +33,7 @@ APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
     'update',
     'enable',
     'disable',
+    'restart',
     'uninstall',
     # Memory rights and controls
     'memory revert',
@@ -47,7 +48,6 @@ APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
 
 APPROVED_WITHOUT_NORMAL_HELP: frozenset[str] = frozenset({
     'refresh',
-    'restart',
     'memory reclassify',
     'memory restore',
     'relocate',
