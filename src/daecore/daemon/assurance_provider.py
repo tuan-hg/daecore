@@ -346,8 +346,9 @@ class BackgroundServicesProvider:
         record = None
         certificate = ''
         try:
-            port = int(os.environ.get("DAECORE_DAEMON_PORT", "7424"))
-        except ValueError:
+            raw_port = os.environ.get("DAECORE_DAEMON_PORT", "").strip()
+            port = int(raw_port) if raw_port else _settings_port(self._home)
+        except (OSError, ValueError):
             port = 7424
         try:
             from daecore.daemon.pidfile import read_pidfile
@@ -629,6 +630,16 @@ def _identity(value: object, field: str) -> str:
 
 
 MAX_STANDARD_CONFIG_BYTES = 1_048_576
+
+
+def _settings_port(home: Path) -> int:
+    """The ``[setup.daemon] port`` of the settings file in ``home``."""
+    from daecore.config import build_setup_config, load_authority_document
+
+    document = load_authority_document(home / "daecore.toml")
+    return build_setup_config(
+        document.raw.get("setup") or {}, approval_source=home / "daecore.toml",
+    ).daemon_port
 
 
 class RuntimeConfigurationProvider:

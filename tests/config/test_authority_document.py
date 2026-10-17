@@ -368,3 +368,10 @@ def test_load_authority_document_defaults_to_home(tmp_path: Path) -> None:
 def test_load_authority_document_missing_raises_typed_error() -> None:
     with pytest.raises(AuthorityMissingError):
         load_authority_document()
+
+
+@pytest.mark.parametrize('port', [0, 65536])
+def test_the_daemon_port_must_be_a_tcp_port(port: int) -> None:
+    payload = f'schema_version = 2\n[setup.daemon]\nport = {port}\n'.encode()
+    with pytest.raises(AuthorityConfigError, match=r'setup\.daemon\.port must be from 1 to 65535'):
+        parse_authority_document(payload, source=Path('daecore.toml'))

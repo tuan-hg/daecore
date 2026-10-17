@@ -236,6 +236,8 @@ def _validate_table(
                 raise _fail(source, f'{child_where} must be a finite number')
         if expected is str and not value.strip():
             raise _fail(source, f'{child_where} must not be empty')
+        if child_where == 'setup.daemon.port' and not 1 <= value <= 65535:
+            raise _fail(source, f'{child_where} must be from 1 to 65535 (got {value!r})')
 
 
 def _parse_stanza(

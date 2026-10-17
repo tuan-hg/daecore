@@ -87,11 +87,19 @@ def pidfile_path() -> Path:
 def resolve_endpoint() -> tuple[str, str, int, bool]:
     """Return ``(url, host, port, explicit)`` for the daemon to probe or proxy.
 
-    The relay owns the ladder (``DAECORE_DAEMON_URL`` → pidfile → default
-    port); every trust decision here is made on exactly the endpoint a relay
-    is later handed.
+    The relay owns the ladder (``DAECORE_DAEMON_URL`` → pidfile →
+    ``DAECORE_DAEMON_PORT``); every trust decision here is made on exactly the
+    endpoint a relay is later handed. Past the ladder the CLI uses the settings
+    file's ``[setup.daemon] port``, the port setup writes into every host.
     """
-    return identity.resolve_daemon_url(home())
+    return identity.resolve_daemon_url(home(), default_port=settings_daemon_port)
+
+
+def settings_daemon_port() -> int:
+    """The ``[setup.daemon] port`` the settings file names (default 7424)."""
+    from daecore.setup.config import load_setup_config
+
+    return load_setup_config().daemon_port
 
 
 def pidfile_record():

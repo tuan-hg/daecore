@@ -91,7 +91,7 @@ def _launcher_action_hint(host: str, port: int) -> str:
     return (
         "action_hint: run `daecore restart`, then retry the MCP client. "
         f"If {host}:{port} is owned by another local process, stop that process "
-        "or set DAECORE_DAEMON_PORT to a free localhost port."
+        "or set a free [setup.daemon] port in daecore.toml and run `daecore setup`."
     )
 
 

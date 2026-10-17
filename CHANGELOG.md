@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: the daemon starts on the port setup gave every host
+  (2026-10-16).** When no running daemon or `DAECORE_DAEMON_PORT` names a
+  port, commands that start the daemon, and a bare `daecore serve`, use
+  `[setup.daemon] port` from `daecore.toml`, the port hosts were set up to
+  reach, instead of the built-in 7424. A port outside 1 to 65535 is a
+  settings error that names the key, and a failed bind says where to change
+  the port.
+
 - **Changed: four tuning tables leave the settings file (2026-10-16).**
   `[index]`, `[live_reindex]`, `[memory]` and `[maintenance]` are no longer
   settings; a file that still has them keeps working, and `status` and

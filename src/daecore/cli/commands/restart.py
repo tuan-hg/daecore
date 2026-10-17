@@ -111,7 +111,8 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                     f'{host}:{port} is bound, but /health and this '
                     'installation pidfile do not identify the same Daecore '
                     'process; no process was terminated. Inspect `daecore '
-                    'status` or choose a free DAECORE_DAEMON_PORT'
+                    'status`, or set a free [setup.daemon] port in daecore.toml '
+                    'and run `daecore setup`'
                 ),
                 stream=sys.stderr,
             )

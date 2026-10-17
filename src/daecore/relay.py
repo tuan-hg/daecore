@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -1431,11 +1432,14 @@ def _daemon_generation_from_pidfile(url: str) -> tuple[str, int, str, str, str] 
     )
 
 
-def resolve_daemon_url(home: Path) -> tuple[str, str, int, bool]:
+def resolve_daemon_url(
+    home: Path, *, default_port: Callable[[], int] | None = None,
+) -> tuple[str, str, int, bool]:
     """Return ``(url, host, port, explicit)`` for the daemon to probe or proxy.
 
     Order: ``DAECORE_DAEMON_URL`` -> the pidfile under ``home`` -> the default
-    loopback host with ``DAECORE_DAEMON_PORT`` (default 7424). The last
+    loopback host with ``DAECORE_DAEMON_PORT``, else ``default_port()``, else
+    7424. ``default_port`` is read only when nothing earlier answers. The last
     element marks an explicit operator override, trusted as an operator
     decision and never authorizing a local spawn. An explicit bare root URL
     gains ``/mcp``; a path the operator chose is kept. A malformed URL or port
@@ -1461,15 +1465,26 @@ def resolve_daemon_url(home: Path) -> tuple[str, str, int, bool]:
         except (TypeError, ValueError, OverflowError):
             pass
 
+    port = configured_daemon_port(default_port)
+    url = http_url(DEFAULT_DAEMON_HOST, port, MCP_ROUTE)
+    return url, DEFAULT_DAEMON_HOST, port, False
+
+
+def configured_daemon_port(default_port: Callable[[], int] | None = None) -> int:
+    """``DAECORE_DAEMON_PORT``, else ``default_port()``, else 7424.
+
+    A malformed ``DAECORE_DAEMON_PORT`` raises ``ValueError``.
+    """
     raw_port = os.environ.get("DAECORE_DAEMON_PORT", "").strip()
+    if not raw_port:
+        return DEFAULT_DAEMON_PORT if default_port is None else default_port()
     try:
-        port = int(raw_port) if raw_port else DEFAULT_DAEMON_PORT
+        port = int(raw_port)
     except ValueError as exc:
         raise ValueError("DAECORE_DAEMON_PORT must be an integer port") from exc
     if not 1 <= port <= 65535:
         raise ValueError("DAECORE_DAEMON_PORT must be between 1 and 65535")
-    url = http_url(DEFAULT_DAEMON_HOST, port, MCP_ROUTE)
-    return url, DEFAULT_DAEMON_HOST, port, False
+    return port
 
 
 def _resolve_daemon_url() -> tuple[str, str, int, bool]:

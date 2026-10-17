@@ -486,6 +486,23 @@ or query out of distribution.
 (default 0.20 for MCP tools, 0.30 for CLI). The agent can do this
 without asking the user.
 
+### The daemon cannot bind its port
+
+`cannot bind 127.0.0.1:7424` means another Daecore daemon or another program
+already listens on the port. Run `daecore status` first: when it reports a
+running daemon, restart it with `daecore restart` rather than stopping a process
+by hand. When another program owns the port, choose a free one in
+`~/.daecore/daecore.toml`:
+
+```toml
+[setup.daemon]
+port = 7431
+```
+
+Then run `daecore setup`, which writes the new port into every agent
+connection, and `daecore restart`. Commands that start the daemon read the same
+setting, so the daemon and your agents agree on the port.
+
 ### MCP tool call hangs or times out
 
 **Cause:** the daemon is reachable, but a tool handler or proxy session

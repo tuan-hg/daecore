@@ -499,8 +499,9 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                 _daemon_note(
                     'fail', f'cannot bind {host}:{port}',
                     detail=(
-                        f'{e}; another daemon may already be running. Check the '
-                        'pidfile before stopping any process'
+                        f'{e}; another daemon or program may already use this port. '
+                        'Check the pidfile before stopping any process, or set a free '
+                        '[setup.daemon] port in daecore.toml and run `daecore setup`'
                     ),
                 )
                 raise SystemExit(exit_codes.USAGE) from None

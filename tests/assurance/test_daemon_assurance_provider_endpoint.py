@@ -162,6 +162,24 @@ def test_a_public_answer_from_another_process_is_not_busy(tmp_path):
     assert result.busy is False
 
 
+def test_without_a_pidfile_the_probe_reads_its_own_home_settings_port(tmp_path, monkeypatch):
+    provider_home = tmp_path / 'provider'
+    ambient_home = tmp_path / 'ambient'
+    for home, port in ((provider_home, 7431), (ambient_home, 7432)):
+        home.mkdir()
+        (home / 'daecore.toml').write_text(
+            f'schema_version = 2\n[setup.daemon]\nport = {port}\n', encoding='utf-8',
+        )
+    monkeypatch.setenv('DAECORE_HOME', str(ambient_home))
+    monkeypatch.delenv('DAECORE_DAEMON_PORT', raising=False)
+
+    with mock.patch('socket.create_connection', side_effect=OSError('refused')) as connect:
+        result = BackgroundServicesProvider(provider_home)._probe_local_service()
+
+    assert result.listening is False
+    assert connect.call_args.args[0] == ('127.0.0.1', 7431)
+
+
 def test_assurance_uses_its_own_home_pin_for_challenge_and_health(tmp_path, monkeypatch):
     from daecore.daemon.tls import generate_identity
     from tests.daemon.test_pinned_tls import listener, publish

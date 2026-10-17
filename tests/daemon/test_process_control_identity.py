@@ -236,3 +236,46 @@ class OwnedProcessTests:
         home.mkdir(parents=True)
         (home / "daemon.pid").write_text("{not-json", encoding="utf-8")
         assert control.pidfile_record() is None
+
+
+class EndpointTests:
+    """Without a pidfile, CLI starts use the port setup writes into every host."""
+
+    def test_the_settings_port_answers_when_no_pidfile_or_override_does(self, home, monkeypatch):
+        from tests._authority_fixtures import write_authority
+
+        monkeypatch.delenv("DAECORE_DAEMON_PORT", raising=False)
+        home.mkdir(parents=True)
+        write_authority(home, top_level="[setup.daemon]\nport = 7431")
+
+        assert control.resolve_endpoint()[2] == 7431
+        # The relay keeps its own ladder: hosts carry the port in their environment.
+        assert identity.resolve_daemon_url(home)[2] == protocol.DEFAULT_DAEMON_PORT
+        monkeypatch.setenv("DAECORE_DAEMON_PORT", "7432")
+        assert control.resolve_endpoint()[2] == 7432
+        _publish_pidfile(home)
+        assert control.resolve_endpoint()[2] == PORT
+
+    def test_serve_without_a_port_binds_the_configured_one(self, home, monkeypatch):
+        from types import SimpleNamespace
+
+        from daecore.cli.commands.serve import cmd_serve
+        from tests._authority_fixtures import write_authority
+
+        monkeypatch.delenv("DAECORE_DAEMON_PORT", raising=False)
+        home.mkdir(parents=True)
+        write_authority(home, top_level="[setup.daemon]\nport = 7431")
+        bound = []
+        monkeypatch.setattr(
+            "daecore.daemon.serve.run_daemon", lambda **kwargs: bound.append(kwargs["port"]),
+        )
+
+        def serve(port):
+            cmd_serve(SimpleNamespace(host="127.0.0.1", port=port, pidfile=None, allow_remote=False))
+
+        serve(None)
+        serve(7433)
+        monkeypatch.setenv("DAECORE_DAEMON_PORT", "7432")
+        serve(None)
+
+        assert bound == [7431, 7433, 7432]

@@ -327,8 +327,11 @@ def _wire_daemon_verbs(sub):
         ),
     )
     serve_p.add_argument(
-        '--port', type=_tcp_port, default=7424,
-        help='Bind port (default: 7424)',
+        '--port', type=_tcp_port, default=None,
+        help=(
+            'Bind port (default: DAECORE_DAEMON_PORT, else [setup.daemon] '
+            'port in daecore.toml, else 7424)'
+        ),
     )
     serve_p.add_argument(
         '--pidfile',
