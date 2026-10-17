@@ -437,31 +437,6 @@ class RegisterRoutingTests:
             assert (out, reg.call_count, stg.call_count) == (str(Path("X")), 1, 1)
             own.assert_called_once_with(mr.embed_bundle(MODEL), wait=True)
 
-    def test_serving_open_never_stages_or_records_ownership(self):
-        bundle = mock.Mock()
-        bundle.dir.return_value = Path("X")
-        with mock.patch.object(mr, "embed_bundle", return_value=bundle), \
-             mock.patch.object(mr, "bundle_ready", return_value=True), \
-             mock.patch.object(mr, "_register_custom") as register, \
-             mock.patch.object(mr, "_stage_model") as stage, \
-             mock.patch("daecore.inference.model.cache.record_runtime_bundle") as own:
-            out = mr.open_registered_embed_model(MODEL)
-
-        assert out == str(Path("X"))
-        register.assert_called_once_with(mr.get_embed_spec(MODEL))
-        stage.assert_not_called()
-        own.assert_not_called()
-
-    def test_serving_open_refuses_an_incomplete_bundle(self):
-        bundle = mock.Mock()
-        bundle.dir.return_value = Path("X")
-        with mock.patch.object(mr, "embed_bundle", return_value=bundle), \
-             mock.patch.object(mr, "bundle_ready", return_value=False), \
-             mock.patch.object(mr, "_register_custom") as register:
-            with pytest.raises(FileNotFoundError, match="missing or incomplete"):
-                mr.open_registered_embed_model(MODEL)
-        register.assert_not_called()
-
 
 class RegisterCustomTests:
     def test_add_custom_model_called_when_not_yet_known(self):

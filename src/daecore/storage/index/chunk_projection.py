@@ -309,18 +309,6 @@ def recreate_vec_chunks(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) ->
     advance_search_revision(conn)
 
 
-def insert_chunk_vector(
-    conn: sqlite3.Connection,
-    rowid: int,
-    embedding: bytes | list[float],
-) -> None:
-    """Insert one dense vector keyed by an existing ``chunks.rowid``.
-
-    Writes only the vec row, leaving content, FTS and facets untouched, unlike
-    ``insert_chunk``. Keeps vector serialization inside storage."""
-    insert_vector_batch(conn, [(rowid, pack_embedding(embedding))])
-
-
 def insert_vector_batch(
     conn: sqlite3.Connection,
     rows,

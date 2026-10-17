@@ -1023,42 +1023,6 @@ def _ownership_hash_matches(doc: dict[str, Any], content_hash: str | None) -> bo
     )
 
 
-def mcp_json_patches() -> list[dict[str, Any]]:
-    """Load the ownership declarations for the bundled `.mcp.json` template.
-
-    The parsing authority for the packaged template's ownership
-    declarations: the content hash is template-anchored, so anything that
-    reasons about the owned `.mcp.json` section must start from these exact
-    patch declarations. The shared parser used by ``plan`` validates the
-    template. Unrendered values are normalized to JSON null because key
-    ownership uses only the operation, path, and sentinel; a missing or
-    malformed packaged template is a loud SetupError.
-    """
-    from daecore.setup import template_root
-
-    try:
-        raw = template_root().joinpath(
-            'claude-code', 'mcp.json.patch'
-        ).read_text(encoding='utf-8')
-    except OSError as exc:
-        raise SetupError(
-            f'Could not read bundled .mcp.json ownership template: {exc}'
-        ) from exc
-    patches = _parse_patch_template(raw, allow_unrendered=True)
-    declarations = [
-        patch for patch in patches
-        if isinstance(patch, dict)
-        and patch.get('op') == 'upsert-by-key'
-        and isinstance(patch.get('path'), str)
-        and isinstance(patch.get('sentinel'), str)
-    ]
-    if not declarations:
-        raise SetupError(
-            'Bundled .mcp.json template declares no owned key patches.'
-        )
-    return declarations
-
-
 def _parse_patch_template(
     template: str,
     *,

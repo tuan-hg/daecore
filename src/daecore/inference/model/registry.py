@@ -328,22 +328,3 @@ def register_embed_model(model_id: str, *, wait: bool = True) -> str:
 
     record_runtime_bundle(bundle, wait=wait)
     return str(staged)
-
-
-def open_registered_embed_model(model_id: str) -> str:
-    """Register an already-published embedder without staging or ownership writes.
-
-    Serving subprocesses use this after the parent has resolved the exact
-    managed path. A missing or incomplete bundle is refused; this function
-    never downloads, repairs, publishes, or records cache ownership.
-    """
-    spec = get_embed_spec(model_id)
-    bundle = embed_bundle(model_id)
-    if spec is None or bundle is None:
-        raise ValueError(f"embedder model {model_id!r} is not registered by this Daecore release")
-    if not bundle_ready(bundle):
-        raise FileNotFoundError(
-            f"registered embedder bundle is missing or incomplete: {bundle.dir()}"
-        )
-    _register_custom(spec)
-    return str(bundle.dir())

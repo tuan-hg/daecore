@@ -109,7 +109,6 @@ def test_incomplete_admission_inventory_blocks_authoritative_publication(
     assert report.discovery_inventory.complete is False
     assert report.discovery_inventory.error == 'TraversalFileLimitExceeded'
     assert report.discovery_inventory.files_seen == 2
-    assert 'enumeration=INCOMPLETE' in report.format_report()
     config = SimpleNamespace(
         discovery_inventory=report.discovery_inventory,
         discovery_snapshot_required=True,

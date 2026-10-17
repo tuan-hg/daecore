@@ -148,7 +148,7 @@ def test_vector_replacement_and_rollback_preserve_shared_ownership(index):
     index.commit()
     index.execute('BEGIN')
     chunk_projection.recreate_vec_chunks(index, embed_dim=3)
-    chunk_projection.insert_chunk_vector(index, first, [0.0, 1.0, 0.0])
+    chunk_projection.insert_vector_batch(index, [(first, vector_encoding.pack_embedding([0.0, 1.0, 0.0]))])
     assert _vectors(index, 'chunk_vectors') == [
         vector_encoding.pack_embedding([0.0, 1.0, 0.0]),
     ] * 2
@@ -227,7 +227,7 @@ def test_finite_peak_with_overflowing_components_is_refused(index, repair):
 
             replace_chunk_vector(index, rowid, corrupt)
         else:
-            chunk_projection.insert_chunk_vector(index, rowid, corrupt)
+            chunk_projection.insert_vector_batch(index, [(rowid, vector_encoding.pack_embedding(corrupt))])
     assert index.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 0
 
 

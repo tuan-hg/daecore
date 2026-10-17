@@ -223,7 +223,7 @@ def delta_update_for_file(
     db_path = str(resolve_index_path(Path(config.index_path)))
     if not Path(db_path).exists():
         # No index yet — nothing to delta against. Caller should run a
-        # full build_index first.
+        # full build first.
         return {
             'action': 'no_index',
             'source_path': source_path_str,

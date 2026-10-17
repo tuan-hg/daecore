@@ -149,13 +149,13 @@ try:
     )
     out["ready_wrong_token_status"] = status
 
-    from daecore.relay_support.identity import acquire_ticket
+    from daecore.relay_support.identity import acquire_ticket_detail
     from daecore.relay_support.protocol import ticket_header
 
     def auth():
         # Every request needs its own single-use ticket minted through the
         # daemon's challenge; the raw secret never crosses the socket.
-        ticket = acquire_ticket("127.0.0.1", port, token, timeout=5.0)
+        ticket = acquire_ticket_detail("127.0.0.1", port, token, timeout=5.0)[0]
         assert ticket is not None, "daemon did not answer the credential challenge"
         return ticket_header(ticket)
     status, body, _ = http("/attach/ready", {"wait_sec": 55}, headers=auth())

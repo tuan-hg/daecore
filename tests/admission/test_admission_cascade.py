@@ -692,60 +692,6 @@ def test_prototype_cache_busts_on_embed_budget_change(tmp_path):
     assert proto_texts in rec.calls[n1:]
 
 
-# ---------------------------------------------------------------------------
-# AdmissionReport.format_report must surface the flagged/unsure dimension
-# ---------------------------------------------------------------------------
-
-def test_format_report_surfaces_flagged_count_and_section():
-    """The operator-facing report must show the flagged/unsure
-    dimension, not just admitted/rejected/walker-excluded -- an uncertain-band
-    admit is exactly the file an operator most needs to see surfaced."""
-    flagged_verdict = FileVerdict(
-        "STRAY.md", "admit", "stage3", "uncertain: prototype margin 0.010 -> fail-open admit+flag",
-        confidence=0.01,
-    )
-    plain_admit = FileVerdict("docs/guide.md", "admit", "stage1", "prose under a knowledge root")
-    report = AdmissionReport(
-        root=Path("."),
-        admitted=(flagged_verdict, plain_admit),
-        rejected=(FileVerdict(
-            "docs/junk.txt", "reject", "stage1", "matched configured ignore policy",
-        ),),
-        unsure=(flagged_verdict,),
-        walker_excluded=(),
-    )
-    text = report.format_report()
-    assert "flagged=1" in text, "the header must count the flagged/unsure dimension"
-    # A dedicated section calls out the flagged file for operator review,
-    # distinct from the plain ADMITTED listing.
-    lines = text.splitlines()
-    section_idx = next(i for i, ln in enumerate(lines) if "FLAGGED" in ln.upper())
-    assert any("STRAY.md" in ln for ln in lines[section_idx:]), (
-        "a FLAGGED/UNSURE section must list the flagged file"
-    )
-
-
-def test_format_report_omits_flagged_section_when_nothing_flagged():
-    report = AdmissionReport(
-        root=Path("."),
-        admitted=(FileVerdict("docs/guide.md", "admit", "stage1", "prose under a knowledge root"),),
-        rejected=(),
-        unsure=(),
-        walker_excluded=(),
-    )
-    text = report.format_report()
-    assert "flagged=0" in text
-
-
-def test_format_report_surfaces_stage2_degradation():
-    report = AdmissionReport(
-        root=Path("."), admitted=(), rejected=(), unsure=(),
-        student_error="invalid packaged student",
-    )
-
-    assert "stage2=DEGRADED" in report.format_report()
-
-
 def test_classify_report_fingerprints_the_exact_walker_candidates(tmp_path):
     """The admission report owns the candidate snapshot used by the build.
 

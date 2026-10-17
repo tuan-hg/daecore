@@ -8,7 +8,6 @@ from daecore.setup.merge.json_patch import (
     SETUP_HASH_BASIS,
     SETUP_HASH_BASIS_KEY,
     JsonPatchEngine,
-    mcp_json_patches,
 )
 from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.types import MergeAction
@@ -182,18 +181,6 @@ class JsonPatchHostStrippedSentinelTests:
             )
             assert plan.action == MergeAction.NOOP
             assert plan.payload is None
-
-
-def test_mcp_patch_declarations_fail_loudly_when_template_is_missing(
-    monkeypatch, tmp_path,
-):
-    import daecore.setup
-    from daecore.setup.merge.types import SetupError
-
-    monkeypatch.setattr(daecore.setup, 'template_root', lambda: tmp_path)
-
-    with pytest.raises(SetupError, match='Could not read bundled'):
-        mcp_json_patches()
 
 
 class WholeFileRenderedPathTests:

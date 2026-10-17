@@ -145,7 +145,7 @@ class TestAcquireTicket:
             relay, "urlopen", _challenge_answering_urlopen(relay, seen, health={}),
         )
 
-        ticket = relay.acquire_ticket("127.0.0.1", 7424, _SECRET)
+        ticket = relay.acquire_ticket_detail("127.0.0.1", 7424, _SECRET)[0]
 
         client_nonce, server_nonce, mac = relay.parse_ticket(ticket)
         assert mac == relay.client_ticket_mac(_SECRET, client_nonce, server_nonce)
@@ -158,7 +158,7 @@ class TestAcquireTicket:
             _challenge_answering_urlopen(relay, [], secret="squatter", health={}),
         )
 
-        assert relay.acquire_ticket("127.0.0.1", 7424, _SECRET) is None
+        assert relay.acquire_ticket_detail("127.0.0.1", 7424, _SECRET)[0] is None
 
     @pytest.mark.parametrize("body", [
         b"not json", b"[]", b'{"nonce": "short", "proof": "x"}', b'{"proof": "x"}',
@@ -166,7 +166,7 @@ class TestAcquireTicket:
     def test_a_malformed_challenge_answer_yields_no_ticket(self, relay, monkeypatch, body):
         monkeypatch.setattr(relay, "urlopen", lambda *_a, **_k: _Response(body))
 
-        assert relay.acquire_ticket("127.0.0.1", 7424, _SECRET) is None
+        assert relay.acquire_ticket_detail("127.0.0.1", 7424, _SECRET)[0] is None
 
     def test_an_unreachable_or_routeless_listener_yields_no_ticket(self, relay, monkeypatch):
         import urllib.error
@@ -175,13 +175,13 @@ class TestAcquireTicket:
             raise urllib.error.URLError(ConnectionRefusedError())
 
         monkeypatch.setattr(relay, "urlopen", refused)
-        assert relay.acquire_ticket("127.0.0.1", 7424, _SECRET) is None
+        assert relay.acquire_ticket_detail("127.0.0.1", 7424, _SECRET)[0] is None
 
         def not_found(*_a, **_k):
             raise urllib.error.HTTPError("u", 404, "no route", {}, io.BytesIO(b""))
 
         monkeypatch.setattr(relay, "urlopen", not_found)
-        assert relay.acquire_ticket("127.0.0.1", 7424, _SECRET) is None
+        assert relay.acquire_ticket_detail("127.0.0.1", 7424, _SECRET)[0] is None
 
 
 class TestReadDaemonHealth:

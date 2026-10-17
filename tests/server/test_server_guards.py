@@ -48,7 +48,7 @@ class BackgroundRebuildEmptySwapGuardTests:
 
     def test_zero_chunks_with_override_env_proceeds(self):
         """`DAECORE_ALLOW_EMPTY_REBUILD=1` opts back into the original
-        behavior (intentional clear). Mirrors `build_index`'s gate."""
+        behavior (intentional clear). Mirrors the build core's empty-rebuild gate."""
         from unittest.mock import patch
         server, _ = configured_server(_BASIC_TOML)
         from daecore.retrieval.build import global_build

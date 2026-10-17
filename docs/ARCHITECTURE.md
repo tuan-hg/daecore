@@ -19,8 +19,8 @@ markdown corpus (per authority workspace stanza)
        ├─ universal parser — auto-dispatches Markdown variants,
        │                     JSONL records, and plain text blocks
        ▼
-   retrieval.build.global_build.build_index()  ← bounded, checkpointed candidate build;
-       │                                         exact-contract resume + content-hash reuse
+   retrieval.build.global_build.build_global_index()  ← bounded, checkpointed candidate build;
+       │                                                exact-contract resume + content-hash reuse
        ▼
    SQLCipher generation metadata + shared encrypted text, vectors and keyword pages
        │  logical base: ~/.daecore/index.db; immutable generations selected by pointer

@@ -136,7 +136,7 @@ def test_single_vector_insert_accepts_already_packed_bytes(tmp_path) -> None:
         conn.commit()
         packed = vector_encoding.pack_embedding([0.25, -0.5, 1.0])
 
-        chunk_projection.insert_chunk_vector(conn, rowid, packed)
+        chunk_projection.insert_vector_batch(conn, [(rowid, vector_encoding.pack_embedding(packed))])
 
         stored = conn.execute(
             "SELECT embedding_ref FROM vec_chunks WHERE rowid = ?", (rowid,)

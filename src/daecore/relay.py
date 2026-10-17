@@ -1219,20 +1219,6 @@ def acquire_ticket_detail(
     return ticket, TICKET_OK
 
 
-def acquire_ticket(
-    host: str,
-    port: int,
-    secret: str,
-    *,
-    timeout: float = 2.0,
-    client_nonce: str | None = None,
-) -> str | None:
-    """Challenge the daemon and mint one ticket, or ``None`` when unproven."""
-    return acquire_ticket_detail(
-        host, port, secret, timeout=timeout, client_nonce=client_nonce,
-    )[0]
-
-
 def credential_header_detail(
     host: str,
     port: int,

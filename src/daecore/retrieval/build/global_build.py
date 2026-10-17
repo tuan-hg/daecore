@@ -19,38 +19,6 @@ from daecore.storage.index import connections, metadata, model_policy
 LAST_INDEX_DURATION_MS_META = 'last_index_duration_ms'
 
 
-def build_index(config: Config) -> dict:
-    """Full corpus rebuild — the single convenience entry point.
-
-    Thin wrapper over the SOLE build core (`build_global_index`): loads the
-    workspace registry and rebuilds every registered workspace into the shared
-    index. A single-repo user is the N=1 degenerate case (one absorbed
-    workspace), so there is no separate single-repo build path.
-
-    The build core owns atomicity (temp-build + atomic swap, strictly safer than
-    the old in-place snapshot/restore — the live index is never touched until the
-    swap) and the empty-rebuild guard (`DAECORE_ALLOW_EMPTY_REBUILD=1` relaxes
-    it).
-
-    Raises if no workspace has been absorbed yet — `daecore add` (or the
-    confirm-gated `daecore setup`) is the deliberate intake that registers the
-    first workspace. In steady state this is unreachable: an index exists only
-    after an absorb, so any caller holding a populated index already has a
-    registry.
-    """
-    from daecore.workspace.registry import load_registry
-
-    registry = load_registry()
-    if registry is None or not registry.workspaces:
-        raise discovery.EmptyRebuildError(
-            "no workspace registered — nothing to build. Run `daecore add` "
-            "here first (or `daecore setup`) to intake this repo as a "
-            "workspace; `daecore refresh` then rebuilds the shared index."
-        )
-    result = build_global_index(config, registry)
-    return result
-
-
 def discard_generation(target: Path) -> None:
     """Best-effort removal of an uncommitted generation file + its sidecars."""
     for f in (target, Path(str(target) + '-wal'), Path(str(target) + '-shm')):
@@ -135,7 +103,7 @@ def build_global_index(
     """Build and publish one global generation under the lifecycle lease.
 
     Duration is stamped HERE, at the sole build core, so every caller
-    (`daecore refresh`, `absorb`, the wrapper `build_index`) records it —
+    (`daecore refresh`, `absorb`) records it —
     stamping only in a wrapper left generational builds without the meta and
     `reports stats` showing an unknown build time. Stamped on full publication
     only: a withheld publication keeps the previous successful duration.

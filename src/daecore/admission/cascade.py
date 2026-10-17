@@ -214,56 +214,6 @@ class AdmissionReport:
     def admitted_paths(self) -> tuple[str, ...]:
         return tuple(v.rel_path for v in self.admitted)
 
-    def format_report(self) -> str:
-        """Human-readable admit/reject/unsure summary with per-file reasons.
-
-        Surfaces the flagged/unsure dimension: `unsure` is the
-        uncertain-band and fail-open admits that MOST need operator review
-        (they were admitted, but without a confident signal), so the header
-        count and a dedicated section call them out distinctly from the
-        plain ADMITTED listing they are also a subset of.
-        """
-        lines: list[str] = []
-        lines.append(f'daecore admission (root: {self.root})')
-        lines.append(
-            f'  admitted={len(self.admitted)} '
-            f'rejected={len(self.rejected)} '
-            f'flagged={len(self.unsure)} '
-            f'walker-excluded={len(self.walker_excluded)}'
-        )
-        if self.student_error is not None:
-            lines.append(f'  stage2=DEGRADED error={self.student_error}')
-        if self.discovery_inventory is not None:
-            inventory = self.discovery_inventory
-            status = 'complete' if inventory.complete else 'INCOMPLETE'
-            detail = f' error={inventory.error}' if inventory.error else ''
-            lines.append(
-                f'  enumeration={status} directories={inventory.directories_seen} '
-                f'files={inventory.files_seen}{detail}'
-            )
-        if self.admitted:
-            lines.append('  ADMITTED:')
-            for v in self.admitted:
-                conf = _format_verdict_confidence(v)
-                lines.append(f'    + {v.rel_path}  [{v.stage}] {v.reason}{conf}')
-        if self.rejected:
-            lines.append('  REJECTED:')
-            for v in self.rejected:
-                lines.append(f'    - {v.rel_path}  [{v.stage}] {v.reason}')
-        if self.unsure:
-            lines.append('  FLAGGED (admitted, needs operator review):')
-            for v in self.unsure:
-                conf = _format_verdict_confidence(v)
-                lines.append(f'    ? {v.rel_path}  [{v.stage}] {v.reason}{conf}')
-        return '\n'.join(lines)
-
-
-def _format_verdict_confidence(verdict: FileVerdict) -> str:
-    if verdict.confidence is None:
-        return ''
-    label = 'logit' if verdict.stage == 'stage2' else 'margin'
-    return f' ({label}={verdict.confidence:.2f})'
-
 
 # ---------------------------------------------------------------------------
 # Ignore policy (operator exclude layers)

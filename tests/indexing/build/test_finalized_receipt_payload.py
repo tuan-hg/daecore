@@ -16,7 +16,7 @@ from daecore.retrieval.build.state import (
     read_finalized_build_receipt,
     vector_membership,
 )
-from daecore.storage.index import chunk_projection, connections
+from daecore.storage.index import chunk_projection, connections, vector_encoding
 from tests._helpers.build_contract import make_build_semantic_contract
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 
@@ -158,7 +158,7 @@ def test_finalized_receipt_rejects_changed_vector_bytes(tmp_path: Path) -> None:
     conn = connections.open_db(path)
     try:
         conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (rowid,))
-        chunk_projection.insert_chunk_vector(conn, rowid, [1.0, 0.0, 0.0])
+        chunk_projection.insert_vector_batch(conn, [(rowid, vector_encoding.pack_embedding([1.0, 0.0, 0.0]))])
         conn.commit()
     finally:
         conn.close()

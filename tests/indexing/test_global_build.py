@@ -745,7 +745,7 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
 # ---------------------------------------------------------------------------
 # Build-core contracts re-homed from the deleted single-repo `_build_index_core`.
 # These pinned snapshot/restore + empty-guard on the old in-place core; the
-# SOLE core (`build_global_index` / `build_index`) now uses the generational
+# SOLE core (`build_global_index`) now uses the generational
 # build-then-pointer-flip install (`daecore.storage.index.generations`),
 # strictly safer than a temp-build + rename-swap, so the same contracts —
 # "a failed or empty rebuild never destroys a working index" — are re-pinned
@@ -1364,26 +1364,13 @@ def test_build_global_zero_chunks_allowed_with_override(tmp_path):
         history.close()
 
 
-def test_build_index_wrapper_raises_without_registry(tmp_path):
-    # The `build_index` convenience wrapper requires an absorbed workspace.
-    # With no registry it raises (the deliberate-intake contract: absorb first).
-    a = tmp_path / "solo"
-    _make_workspace(a, doc_name="x.md", body="# X\n\nSolo content.\n")
-    assert load_registry().workspaces == ()
-    _sync_stanzas()
-    cfg = load_config(repo_root=a)
-    with pytest.raises(discovery_module.EmptyRebuildError):
-        global_build.build_index(cfg)
-
-
 def test_global_build_has_one_shipping_corpus_kernel() -> None:
     assert not hasattr(global_build, "_build_global_index_core")
     assert not hasattr(global_build, "build_index_into")
 
 
-def test_build_index_wrapper_records_duration(tmp_path):
-    # The wrapper records last-index duration metadata for health, same as the
-    # old single-repo build_index did.
+def test_the_build_core_records_its_duration(tmp_path):
+    # The build core records last-index duration metadata for health.
     from daecore.storage.index import connections, metadata
 
     a = tmp_path / "repo-a"
@@ -1399,7 +1386,7 @@ def test_build_index_wrapper_records_duration(tmp_path):
         embedders, "make_embedder", return_value=_FakeEmbedder()
     ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        result = global_build.build_index(cfg)
+        result = global_build.build_global_index(cfg, load_registry())
     assert global_build.LAST_INDEX_DURATION_MS_META in result
     conn = connections.open_db(str(cfg.index_path))
     try:
