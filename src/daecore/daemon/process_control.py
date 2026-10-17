@@ -92,7 +92,7 @@ def resolve_endpoint() -> tuple[str, str, int, bool]:
     endpoint a relay is later handed. Past the ladder the CLI uses the settings
     file's ``[setup.daemon] port``, the port setup writes into every host.
     """
-    return identity.resolve_daemon_url(home(), default_port=settings_daemon_port)
+    return identity.resolve_daemon_url(home(), default_port=_probe_port)
 
 
 def settings_daemon_port() -> int:
@@ -100,6 +100,18 @@ def settings_daemon_port() -> int:
     from daecore.setup.config import load_setup_config
 
     return load_setup_config().daemon_port
+
+
+def _probe_port() -> int:
+    # No daemon starts from settings that cannot be resolved, and a running one
+    # is found through its pidfile first, so probes and repairs such as
+    # checkpoint restore look on the default port instead of failing.
+    from daecore.config import ConfigError
+
+    try:
+        return settings_daemon_port()
+    except (ConfigError, OSError):
+        return protocol.DEFAULT_DAEMON_PORT
 
 
 def pidfile_record():

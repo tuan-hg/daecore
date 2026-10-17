@@ -255,6 +255,20 @@ class EndpointTests:
         _publish_pidfile(home)
         assert control.resolve_endpoint()[2] == PORT
 
+    @pytest.mark.parametrize("unreadable", ["missing", "not_a_file"])
+    def test_unresolvable_settings_leave_probes_on_the_default_port(self, home, monkeypatch, unreadable):
+        # An established home whose settings cannot be read fails closed for
+        # the daemon itself; finding where a daemon would listen must not.
+        monkeypatch.delenv("DAECORE_DAEMON_PORT", raising=False)
+        home.mkdir(parents=True)
+        (home / "index.db").write_bytes(b"")
+        if unreadable == "not_a_file":
+            (home / "daecore.toml").mkdir()
+
+        assert control.resolve_endpoint()[2] == protocol.DEFAULT_DAEMON_PORT
+        _publish_pidfile(home)
+        assert control.resolve_endpoint()[2] == PORT
+
     def test_serve_without_a_port_binds_the_configured_one(self, home, monkeypatch):
         from types import SimpleNamespace
 
