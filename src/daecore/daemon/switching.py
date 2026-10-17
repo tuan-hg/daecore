@@ -20,6 +20,7 @@ from packaging.version import InvalidVersion, Version
 from daecore import paths
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.operations.contract import Authority, Effect
+from daecore.relay_support.environment import child_environment
 
 
 def update_lock_path(home: Path | None = None) -> Path:
@@ -86,7 +87,7 @@ def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
         "from daecore.daemon.status import build_snapshot\n"
         "print(json.dumps(build_snapshot(), sort_keys=True))\n"
     )
-    env = {**os.environ}
+    env = child_environment()
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
 
@@ -539,7 +540,7 @@ def restart_runtime_daemon(exe: str) -> bool:
     """Start a verified daemon through ``exe restart``; True on success."""
     from daecore.subprocesses import no_window_kwargs
 
-    env = {**os.environ}
+    env = child_environment()
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
     try:

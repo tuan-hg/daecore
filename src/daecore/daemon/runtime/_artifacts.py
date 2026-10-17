@@ -27,6 +27,7 @@ import ast
 import hashlib
 import json
 import os
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,7 @@ from pathlib import Path
 from daecore._atomic_file import atomic_copy_file, publish_bytes
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.paths import relay_script_path
+from daecore.relay_support.environment import handoff_value
 from daecore.work import PreimageChanged
 
 
@@ -336,6 +338,20 @@ def _launcher_seed_venv(launcher: Path) -> tuple[Path | None, bool, str]:
     except OSError as exc:
         return None, False, f'launcher is unreadable: {exc}'
     wrapper_current = b'_daecore_entry' in payload
+    if payload.startswith(b'#!/bin/sh\n'):
+        # Distlib uses this exact trampoline for spaces and long shebangs.
+        lines = payload.splitlines()
+        prefix, suffix = b"'''exec' ", b' "$0" "$@"'
+        if (len(lines) < 3 or lines[2] != b"' '''"
+                or not lines[1].startswith(prefix) or not lines[1].endswith(suffix)):
+            return None, wrapper_current, 'launcher interpreter trampoline is malformed'
+        try:
+            command = shlex.split(lines[1][len(prefix):-len(suffix)].decode('utf-8'))
+        except (UnicodeDecodeError, ValueError):
+            return None, wrapper_current, 'launcher interpreter trampoline is malformed'
+        if not command:
+            return None, wrapper_current, 'launcher interpreter path is empty'
+        return Path(command[0]).parent.parent, wrapper_current, 'launcher interpreter resolved'
     if payload.startswith(b'#!'):
         marker = 0
         end = payload.find(b'\n', marker)
@@ -372,31 +388,48 @@ def _expected_launcher_protocol() -> int:
     return value
 
 
-def _recorded_seed_venv() -> Path | None:
-    """Resolve the pipx seed without consulting ambient command lookup.
+def recorded_seed_venv(environ=None) -> Path | None:
+    """Resolve a seed hint only against pipx, its wrapper and this runtime.
 
-    Redirected runtimes receive the exact seed in ``DAECORE_SEED_VENV``. On
-    the first managed update there is no redirect yet, so accept the current
-    interpreter's venv only when pipx metadata names Daecore as its main app.
+    A directory alone is not provenance. Direct seed runs use their own venv;
+    redirected runs must execute an intact runtime belonging to this home.
     """
-    if seed_path := (os.environ.get(SEED_ENV_VAR) or '').strip():
-        return Path(seed_path)
-    candidate = Path(sys.executable).resolve().parent.parent
-    metadata_path = candidate / 'pipx_metadata.json'
-    try:
-        payload = json.loads(metadata_path.read_text(encoding='utf-8'))
-        apps = payload['main_package']['apps']
-    except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError):
-        return None
-    normalized = {str(app).lower() for app in apps} if isinstance(apps, list) else set()
-    return candidate if normalized.intersection({'daecore', 'daecore.exe'}) else None
+    from daecore.paths import home
+    from daecore.relay_support.identity import runtime_target_problem
+
+    running = Path(sys.executable).absolute().parent.parent
+    raw = (handoff_value(SEED_ENV_VAR) if environ is None else environ.get(SEED_ENV_VAR)) or ''
+    raw = raw.strip()
+    candidates = [Path(raw), running] if raw else [running]
+    for candidate in candidates:
+        try:
+            if not candidate.is_absolute():
+                continue
+            candidate = candidate.resolve()
+            payload = json.loads((candidate / 'pipx_metadata.json').read_text(encoding='utf-8'))
+            apps = payload['main_package']['apps']
+            if not isinstance(apps, list) or not {'daecore', 'daecore.exe'}.intersection(
+                str(app).lower() for app in apps
+            ):
+                continue
+            if running.resolve() != candidate:
+                launcher = candidate / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
+                owner, _current, _detail = _launcher_seed_venv(launcher)
+                if owner is None or owner.resolve() != candidate:
+                    continue
+                if runtime_target_problem(running, home() / 'runtime') is not None:
+                    continue
+            return candidate
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, RuntimeError):
+            continue
+    return None
 
 
 def _seed_launcher_executable(launcher_executable: str | Path | None) -> Path | None:
     """The console wrapper to inspect: an explicit one, else the recorded seed's."""
     if launcher_executable is not None:
         return Path(launcher_executable)
-    if (seed := _recorded_seed_venv()) is not None:
+    if (seed := recorded_seed_venv()) is not None:
         return seed / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
     return None
 
@@ -415,6 +448,19 @@ def inspect_seed_launcher(
             'this invocation did not come through a managed pipx seed',
         )
     seed, wrapper_current, detail = _launcher_seed_venv(resolved)
+    if launcher_executable is None and seed is not None:
+        try:
+            matches = seed.resolve() == resolved.parent.parent.resolve()
+        except (OSError, ValueError, RuntimeError) as exc:
+            return SeedLauncherStatus(
+                resolved, None, None, None, expected, wrapper_current, False,
+                f'launcher interpreter owner is unreadable: {exc}',
+            )
+        if not matches:
+            return SeedLauncherStatus(
+                resolved, None, None, None, expected, wrapper_current, False,
+                'launcher interpreter does not belong to the recorded pipx seed',
+            )
     if seed is None:
         return SeedLauncherStatus(
             resolved, None, None, None, expected, wrapper_current, False, detail,
@@ -556,11 +602,10 @@ def detect_seed_drift(
     pointer redirect would otherwise hide forever. ``active_version``
     defaults to the running package's version.
     """
-    env = environ if environ is not None else os.environ
-    seed_path = (env.get(SEED_ENV_VAR) or '').strip()
-    if not seed_path:
+    raw = handoff_value(SEED_ENV_VAR) if environ is None else environ.get(SEED_ENV_VAR)
+    if not raw or (seed := recorded_seed_venv(environ)) is None:
         return None
-    seed_version = _seed_dist_version(Path(seed_path))
+    seed_version = _seed_dist_version(seed)
     if not seed_version:
         return None
     active = active_version if active_version is not None else _active_version()
@@ -683,8 +728,9 @@ def _relay_state(root: Path, home: Path | None) -> tuple[ArtifactState, tuple[Pa
 
 
 def _launcher_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:
-    seed_metadata = Path(sys.executable).resolve().parent.parent / 'pipx_metadata.json'
     launcher = _seed_launcher_executable(None)
+    seed = launcher.parent.parent if launcher is not None else Path(sys.executable).absolute().parent.parent
+    seed_metadata = seed / 'pipx_metadata.json'
     if launcher is None:
         return ArtifactState(
             False, False, 'this invocation did not come through a managed pipx seed',
@@ -700,7 +746,7 @@ def _launcher_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:
             assessed=False,
         ), inputs
     status = inspect_seed_launcher(
-        launcher_executable=launcher, expected_protocol=expected,
+        expected_protocol=expected,
     )
     if status.seed_venv is not None:
         inputs += _artifact_inputs(status.seed_venv, '_daecore_entry.py')
@@ -721,6 +767,7 @@ __all__ = [
     'publish_seed_launcher',
     'publish_selected_relay',
     'refresh_seed_launcher',
+    'recorded_seed_venv',
     'relay_source',
     'running_relay_source',
     'selected_relay_source',

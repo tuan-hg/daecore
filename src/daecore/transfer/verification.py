@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from daecore import exception_text
+from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import no_window_kwargs, python_module_command
 from daecore.transfer.contracts import TransferError
 
@@ -24,7 +24,7 @@ def verify_in_fresh_process(
 ) -> None:
     """Read the published state back through a separate interpreter."""
     payload = json.dumps({'home': str(home), 'expected': expected}, sort_keys=True)
-    env = dict(os.environ)
+    env = child_environment()
     env['DAECORE_HOME'] = str(home)
     try:
         timeout = min(

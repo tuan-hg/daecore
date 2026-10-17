@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
+from daecore.relay_support.environment import child_environment
 from daecore.relay_support.startup import find_executable
 from daecore.subprocesses import failure_output, no_window_kwargs
 
@@ -82,7 +83,7 @@ def install_packages(python_executable: str, requirements: tuple[str, ...], *,
         '--python', python_executable, *requirements,
     ]
     with private_uv_project() as project, TemporaryFile() as transcript:
-        env = {**os.environ, 'UV_PROJECT': str(project)}
+        env = {**child_environment(), 'UV_PROJECT': str(project)}
         try:
             result = subprocess.run(
                 command, stdout=transcript, stderr=subprocess.STDOUT,

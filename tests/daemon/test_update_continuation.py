@@ -54,7 +54,7 @@ def test_update_child_accepts_live_parent_before_checking_request(tmp_path, defe
         'HOME': str(home), 'USERPROFILE': str(home), 'DAECORE_HOME': str(home),
         'LOCALAPPDATA': str(tmp_path / 'local-app-data'),
         'XDG_STATE_HOME': str(tmp_path / 'xdg-state'),
-        'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK': '1', 'DAECORE_UPDATE_CONVERGENCE': '1',
+        'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK': '1',
     })
     lock = acquire_held_lock(update_lock_path(), purpose='update')
     assert lock is not None

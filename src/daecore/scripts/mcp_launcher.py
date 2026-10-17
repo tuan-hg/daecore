@@ -195,6 +195,9 @@ def _route_and_run() -> None:
     off            — run in-process over stdio (operator's explicit choice).
     force          — proxy to daemon; fail hard if not reachable.
     """
+    from daecore.relay_support.environment import capture_handoffs
+
+    capture_handoffs()
     from daecore.relay_support.diagnostics import stderr_note
 
     _exit_if_lifecycle_disabled()

@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import json
 import os
+import sys
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -991,6 +992,32 @@ def process_start_token(pid: int) -> str | None:
         if os.name == 'nt':
             with _spawn_process_handle(pid) as (kernel, handle, start):
                 return '' if kernel.WaitForSingleObject(handle, 0) == 0 else start
+        if sys.platform == 'darwin':
+            import ctypes
+
+            # proc_pidinfo(PROC_PIDTBSDINFO), from sys/proc_info.h.
+            class BsdInfo(ctypes.Structure):
+                _fields_ = [
+                    ('flags', ctypes.c_uint32), ('status', ctypes.c_uint32),
+                    ('exit_status', ctypes.c_uint32), ('pid', ctypes.c_uint32),
+                    ('parent', ctypes.c_uint32), ('credentials', ctypes.c_uint32 * 7),
+                    ('command', ctypes.c_char * 16), ('name', ctypes.c_char * 32),
+                    ('terminal', ctypes.c_uint32 * 6),
+                    ('start_seconds', ctypes.c_uint64), ('start_microseconds', ctypes.c_uint64),
+                ]
+
+            library = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+            query = library.proc_pidinfo
+            query.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+            query.restype = ctypes.c_int
+            info = BsdInfo()
+            if query(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
+                return None
+            if info.status == 5:  # SZOMB
+                return ''
+            if info.pid != pid or not info.start_seconds or info.start_microseconds >= 1_000_000:
+                return None
+            return str(info.start_seconds * 1_000_000 + info.start_microseconds)
         # Linux start ticks plus boot identity survive PID reuse and reboot.
         stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
         if stat[0] == 'Z':
@@ -1016,7 +1043,7 @@ def _valid_process_start_token(token) -> bool:
     if not isinstance(token, str):
         return False
     ticks = token
-    if os.name != 'nt':
+    if os.name != 'nt' and sys.platform != 'darwin':
         boot, separator, ticks = token.partition(':')
         try:
             if not separator or str(uuid.UUID(boot)) != boot:

@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from textwrap import indent
 
+from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import no_window_kwargs, python_command
 
 PROBE_TIMEOUT_SECONDS = 120.0
@@ -25,7 +26,7 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
     preserving its environment so kill and wait address the actual owner.
     """
     executable = Path(python or sys.executable)
-    env = os.environ.copy()
+    env = child_environment()
     env.pop('__PYVENV_LAUNCHER__', None)
     env['PYTHONIOENCODING'] = 'utf-8'  # matches the diagnostic decoder below
     if os.name == 'nt':

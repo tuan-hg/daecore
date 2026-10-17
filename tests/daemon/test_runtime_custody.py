@@ -17,6 +17,7 @@ import pytest
 
 from daecore.daemon import runtime
 from daecore.paths import relay_script_path
+from tests._helpers.handoffs import capture_handoffs
 from tests._helpers.runtime_targets import make_runtime_target
 
 pytestmark = pytest.mark.usefixtures('host_configuration_authority')
@@ -361,6 +362,10 @@ class SeedLauncherTests:
         target_entry = _entry_module(_site(target), protocol + 1)
         _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+        capture_handoffs(monkeypatch)
+        seed.mkdir(parents=True, exist_ok=True)
+        (seed / 'pipx_metadata.json').write_bytes(json.dumps({'main_package': {'apps': ['daecore']}}).encode())
+        monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts/python.exe'))
         assert runtime.inspect_seed_launcher().current
 
         published = runtime.publish_seed_launcher(target)
@@ -383,6 +388,10 @@ class SeedLauncherTests:
         _entry_module(_site(seed), 1)
         _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed, target=b'daecore.cli')
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+        capture_handoffs(monkeypatch)
+        seed.mkdir(parents=True, exist_ok=True)
+        (seed / 'pipx_metadata.json').write_bytes(json.dumps({'main_package': {'apps': ['daecore']}}).encode())
+        monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts/python.exe'))
         target = tmp_path / 'target'
         _entry_module(_site(target), 2)
 
@@ -396,6 +405,10 @@ class SeedLauncherTests:
         _entry_module(_site(seed), _stub_protocol())
         launcher = _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+        capture_handoffs(monkeypatch)
+        seed.mkdir(parents=True, exist_ok=True)
+        (seed / 'pipx_metadata.json').write_bytes(json.dumps({'main_package': {'apps': ['daecore']}}).encode())
+        monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts/python.exe'))
 
         status = runtime.inspect_seed_launcher()
 
@@ -403,15 +416,67 @@ class SeedLauncherTests:
         assert status.seed_venv == seed
         assert status.current is True
 
-    def test_inspection_does_not_hide_a_missing_recorded_seed_launcher(self, tmp_path, monkeypatch):
+    @pytest.mark.ci
+    @pytest.mark.parametrize('damage', ['missing', 'unreadable', 'wrong-owner', OSError, ValueError, RuntimeError])
+    def test_direct_seed_recognition_preserves_wrapper_faults(self, tmp_path, monkeypatch, damage):
         seed = tmp_path / 'seed'
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+        capture_handoffs(monkeypatch)
+        seed.mkdir(parents=True, exist_ok=True)
+        (seed / 'pipx_metadata.json').write_bytes(json.dumps({'main_package': {'apps': ['daecore']}}).encode())
+        monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts/python.exe'))
+        launcher = seed / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
+        if damage == 'unreadable':
+            launcher.mkdir(parents=True)
+        elif damage == 'wrong-owner' or isinstance(damage, type):
+            _console_wrapper(launcher, tmp_path / 'foreign')
+            if isinstance(damage, type):
+                resolve = Path.resolve
+
+                def fail_foreign_owner(path, *args, **kwargs):
+                    if path == tmp_path / 'foreign':
+                        raise damage('unreadable owner')
+                    return resolve(path, *args, **kwargs)
+
+                monkeypatch.setattr(Path, 'resolve', fail_foreign_owner)
 
         status = runtime.inspect_seed_launcher()
 
-        assert status.launcher_executable == seed / 'Scripts' / 'daecore.exe'
+        assert runtime.recorded_seed_venv() == seed
+        assert status.launcher_executable == launcher
+        assert status.seed_venv is None
         assert status.current is False
-        assert 'unreadable' in status.detail
+        assert ('does not belong' if damage == 'wrong-owner' else 'unreadable') in status.detail
+        target = tmp_path / 'target'
+        _entry_module(_site(target), _stub_protocol())
+        assert runtime.artifact_currency(target).launcher.applicable
+        with pytest.raises(runtime.RuntimeCustodyError, match='does not belong|unreadable'):
+            runtime.publish_seed_launcher(target)
+
+    @pytest.mark.ci
+    @pytest.mark.parametrize('name', ['seed with spaces', 'seed-' + 's' * 50])
+    def test_distlib_shell_trampoline_names_its_python_owner(self, tmp_path, name):
+        seed = tmp_path / name
+        _entry_module(_site(seed, 'posix'), _stub_protocol())
+        python = (seed / 'bin/python').as_posix()
+        launcher = tmp_path / 'daecore'
+        launcher.write_bytes((f'#!/bin/sh\n\'\'\'exec\' "{python}" "$0" "$@"\n'
+                              "' '''\nfrom _daecore_entry import main\n").encode())
+        status = runtime.inspect_seed_launcher(launcher_executable=launcher)
+        assert status.seed_venv == seed
+        assert status.current
+
+    @pytest.mark.ci
+    @pytest.mark.parametrize('body', [
+        b"#!/bin/sh\n", b"#!/bin/sh\nexec python\n' '''\n",
+        b"#!/bin/sh\n'''exec' \"broken \"$0\" \"$@\"\n' '''\n",
+    ])
+    def test_malformed_shell_trampoline_is_a_launcher_fault(self, tmp_path, body):
+        launcher = tmp_path / 'daecore'
+        launcher.write_bytes(body)
+        status = runtime.inspect_seed_launcher(launcher_executable=launcher)
+        assert status.seed_venv is None and not status.current
+        assert 'trampoline is malformed' in status.detail
 
     def test_first_managed_update_recognizes_its_own_pipx_seed(self, tmp_path, monkeypatch):
         seed = tmp_path / 'seed'
@@ -549,6 +614,10 @@ class ArtifactCurrencyTests:
         _entry_module(_site(seed), 7)
         _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+        capture_handoffs(monkeypatch)
+        seed.mkdir(parents=True, exist_ok=True)
+        (seed / 'pipx_metadata.json').write_bytes(json.dumps({'main_package': {'apps': ['daecore']}}).encode())
+        monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts/python.exe'))
 
         _entry_module(_site(root), 8)
         behind = runtime.artifact_currency(root, home=home)
@@ -571,6 +640,10 @@ class ArtifactCurrencyTests:
         _entry_module(_site(seed), 7)
         _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+        capture_handoffs(monkeypatch)
+        seed.mkdir(parents=True, exist_ok=True)
+        (seed / 'pipx_metadata.json').write_bytes(json.dumps({'main_package': {'apps': ['daecore']}}).encode())
+        monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts/python.exe'))
 
         report = runtime.artifact_currency(root, home=home)
 
@@ -595,6 +668,10 @@ class ArtifactCurrencyTests:
         _site(seed)  # site-packages exists, the entry module does not
         _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
         monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+        capture_handoffs(monkeypatch)
+        seed.mkdir(parents=True, exist_ok=True)
+        (seed / 'pipx_metadata.json').write_bytes(json.dumps({'main_package': {'apps': ['daecore']}}).encode())
+        monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts/python.exe'))
 
         report = runtime.artifact_currency(root, home=home)
 

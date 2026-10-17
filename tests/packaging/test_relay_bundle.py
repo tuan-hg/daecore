@@ -9,6 +9,7 @@ import pytest
 _BOOTSTRAP = '"""Error mode."""\nimport os\n\n\ndef suppress_windows_error_dialogs() -> None:\n    return None\n'
 _PATH_RULE = 'def relay_artifact_path() -> Path:\n    return Path(__file__).resolve().parent.parent / "relay.py"\n'
 _SOURCES = {
+    'environment': 'def child_environment():\n    return {}\n',
     'custody': 'def read_identity_bytes(path):\n    return path.read_bytes()\n',
     'diagnostics': 'def note(message):\n    return message\n',
     'protocol': 'ROUTE = "/mcp"\n',
@@ -84,3 +85,16 @@ def test_the_sources_flatten_into_one_module_that_runs_without_daecore(relay_bun
 def test_the_generator_refuses_what_it_cannot_flatten(relay_bundle, tmp_path, module, body, refusal):
     with pytest.raises(relay_bundle.BundleError, match=refusal):
         relay_bundle.generate(_tree(tmp_path, **{module: body}))
+
+
+def test_seed_environment_copy_is_checked_with_the_relay(relay_bundle, tmp_path):
+    root = _tree(tmp_path)
+    seed = root / relay_bundle.ENTRY_ARTIFACT
+    seed.write_bytes((relay_bundle.ROOT / relay_bundle.ENTRY_ARTIFACT).read_bytes())
+    seed.write_bytes(relay_bundle.generate_entry(root))
+    (root / relay_bundle.ARTIFACT).write_bytes(relay_bundle.generate(root))
+    assert not relay_bundle.stale(root)
+    seed.write_bytes(seed.read_bytes().replace(b'return {}', b'return {"stale": "value"}', 1))
+    assert relay_bundle.stale(root)
+    with pytest.raises(relay_bundle.BundleError, match='_daecore_entry'):
+        relay_bundle.require_fresh(root)

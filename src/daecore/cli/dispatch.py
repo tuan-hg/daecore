@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 
 import daecore.cli.handlers as handlers
@@ -97,15 +96,9 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
     from daecore.operations.registry import cli_entrypoint_path, while_disabled_permission
     active_update_child = False
     try:
-        from daecore.daemon.update import (
-            UPDATE_CONVERGENCE_ENV_VAR,
-            update_in_progress,
-        )
+        from daecore.daemon.update import update_convergence_owner
 
-        active_update_child = (
-            os.environ.get(UPDATE_CONVERGENCE_ENV_VAR) == '1'
-            and update_in_progress()
-        )
+        active_update_child = update_convergence_owner() is not None
     except (OSError, ValueError):
         # Failure to prove live update ownership keeps conditional children
         # fenced. Ordinary unconditional inspection exemptions are unaffected.

@@ -18,7 +18,7 @@ import time
 import uuid
 from pathlib import Path
 
-from daecore.relay_support import diagnostics, identity, protocol
+from daecore.relay_support import diagnostics, environment, identity, protocol
 
 
 def find_executable(name: str, *, path: str | None = None) -> str | None:
@@ -499,7 +499,7 @@ def _daecore_serve_commands(selection: identity.RuntimeSelection | None = None) 
 
 
 def _relay_spawn_env(prefix: list[str]) -> dict[str, str]:
-    env = dict(os.environ)
+    env = environment.child_environment()
     env.pop('__PYVENV_LAUNCHER__', None)
     if prefix[1:] == ['-I', '-m', 'daecore.cli']:
         env.pop('PYTHONPATH', None)
@@ -958,7 +958,7 @@ def settle_pending_spawn(home: Path) -> bool:
 class DaemonSpawnAttempt:
     """One private result channel plus a direct or brokered child monitor."""
 
-    def __init__(self, env: dict[str, str]) -> None:
+    def __init__(self, env: dict[str, str], *, handoff: bool = False) -> None:
         directory = identity.daecore_home() / 'relay'
         directory.mkdir(parents=True, exist_ok=True)
         self.identity = uuid.uuid4().hex
@@ -969,7 +969,9 @@ class DaemonSpawnAttempt:
             self._sweep_stale(directory)
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-                json.dump({'schema': SPAWN_OUTCOME_SCHEMA_VERSION, 'attempt': self.identity, 'outcome': 'pending'}, stream)
+                json.dump({'schema': SPAWN_OUTCOME_SCHEMA_VERSION, 'attempt': self.identity,
+                           'outcome': 'handed-off' if handoff else 'pending',
+                           **({'pid': os.getpid()} if handoff else {})}, stream)
             self._write({
                 'schema': SPAWN_OUTCOME_SCHEMA_VERSION, 'attempt': self.identity,
                 'owner': {'pid': os.getpid(), 'start': identity.process_start_token(os.getpid())},
@@ -1215,6 +1217,74 @@ class DaemonSpawnAttempt:
             pass
 
 
+def _channel_attempt(value: str, home: Path) -> DaemonSpawnAttempt:
+    path = Path(value)
+    attempt = DaemonSpawnAttempt.__new__(DaemonSpawnAttempt)
+    attempt.path = path
+    attempt.identity = path.stem.removeprefix('.daemon-outcome-')
+    if (not path.is_absolute() or path.parent.resolve() != (home / 'relay').resolve()
+            or not protocol.is_lower_hex(attempt.identity, 32)
+            or path.name != f'.daemon-outcome-{attempt.identity}.json'
+            or not path.is_file() or not attempt.state_path.is_file()
+            or not (path.parent / '.daemon-outcomes.lock').is_file()):
+        raise ValueError('invalid daemon spawn channel')
+    return attempt
+
+
+def _live_spawn_state(attempt, *, reservation_path=None, receiver=False):
+    state = attempt._read()
+    if (state.get('cancelled') or state.get('settled')
+            or _spawn_record_status(state.get('owner')) != 'live'):
+        raise ValueError('daemon spawn owner is no longer live')
+    if state.get('reserved'):
+        pending = _read_spawn_pending(reservation_path or _pending_spawn_path(attempt.path.parent.parent))
+        if (pending.get('attempt') != attempt.identity or pending.get('path') != str(attempt.path)
+                or pending.get('owner') != state['owner'] or pending.get('cancelled')):
+            raise ValueError('daemon spawn reservation was released')
+    if receiver:
+        current = {'pid': os.getpid(), 'start': identity.process_start_token(os.getpid())}
+        if not current['start'] or current not in _spawn_child_tree(state['children']):
+            raise ValueError('process is not a child of this daemon spawn')
+    return state
+
+
+def relinquish_spawn_outcome() -> None:
+    """End this process's publication ownership after bind or handoff."""
+    environment.handoff_value(SPAWN_OUTCOME_ENV, consume=True)
+
+
+def spawn_outcome_channel() -> str | None:
+    """The current child's live, home-bound channel, or no handoff authority."""
+    value = environment.handoff_value(SPAWN_OUTCOME_ENV)
+    if not value:
+        return None
+    try:
+        attempt = _channel_attempt(value, identity.daecore_home())
+        # Child creation holds this lock until its identity is recorded.
+        with attempt._locked(attempt.path.parent):
+            _live_spawn_state(attempt, receiver=True)
+        return value
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, RuntimeError):
+        return None
+
+
+def serve_handoff_received() -> bool:
+    """A loop marker applies only to the successor in a real tracked handoff."""
+    if environment.handoff_value('DAECORE_SERVE_HANDOFF') != '1':
+        return False
+    if (value := spawn_outcome_channel()) is None:
+        return False
+    try:
+        attempt = _channel_attempt(value, identity.daecore_home())
+        with attempt._locked(attempt.path.parent):
+            state = _live_spawn_state(attempt, receiver=True)
+            result = json.loads(attempt.path.read_text(encoding='utf-8'))
+            return (result.get('attempt') == attempt.identity and result.get('outcome') == 'handed-off'
+                    and result.get('pid') in {state['owner']['pid'], *(c['pid'] for c in state['children'])})
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, RuntimeError):
+        return False
+
+
 def tracked_daemon_popen(cmd, *, reservation_path: Path | None = None, **kwargs):
     """Serialize child creation/identity publication with attempt cancellation.
 
@@ -1226,27 +1296,26 @@ def tracked_daemon_popen(cmd, *, reservation_path: Path | None = None, **kwargs)
 
     if os.name == 'nt':
         kwargs['creationflags'] = kwargs.get('creationflags', 0) | subprocess.CREATE_NO_WINDOW
-    value = kwargs.get('env', {}).get(SPAWN_OUTCOME_ENV)
+    supplied = kwargs.get('env')
+    kwargs['env'] = environment.child_environment(supplied, handoff={
+        name: supplied[name] for name in (SPAWN_OUTCOME_ENV, 'DAECORE_SERVE_HANDOFF',
+                                         'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_SEED_VENV')
+        if supplied is not None and name in supplied
+    })
+    value = supplied.get(SPAWN_OUTCOME_ENV) if supplied is not None else None
     if not value:
         return subprocess.Popen(cmd, **kwargs)
-    attempt = DaemonSpawnAttempt.__new__(DaemonSpawnAttempt)
-    attempt.path = Path(value)
-    attempt.identity = attempt.path.stem.removeprefix('.daemon-outcome-')
+    try:
+        # The broker has an explicit reservation, independent of its service environment.
+        home = Path(value).parent.parent if reservation_path is not None else identity.daecore_home()
+        attempt = _channel_attempt(value, home)
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        raise OSError('invalid daemon spawn channel') from exc
     with attempt._locked(attempt.path.parent):
-        state = attempt._read()
-        if state.get('cancelled'):
-            raise OSError('daemon spawn attempt was cancelled')
-        if state.get('reserved'):
-            # Recovery may retire an unreadable attempt while a broker is
-            # paused. Its private state cannot authorize a later dispatch.
-            # A WMI broker inherits the service's environment. Its caller
-            # supplies the already resolved control path across that boundary.
-            pending = _read_spawn_pending(
-                reservation_path if reservation_path is not None
-                else _pending_spawn_path(attempt.path.parent.parent)
-            )
-            if pending['attempt'] != attempt.identity:
-                raise OSError('daemon spawn reservation was released')
+        try:
+            state = _live_spawn_state(attempt, reservation_path=reservation_path)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+            raise OSError('daemon spawn attempt was cancelled or released') from exc
         state['launching'] = True
         attempt._write(state)
         try:
@@ -1277,8 +1346,8 @@ def publish_spawn_outcome(outcome: str, *, only_if_pending: bool = False) -> Non
     """
     if outcome not in _SPAWN_OUTCOMES:
         raise ValueError('unknown daemon spawn outcome')
-    value = os.environ.get(SPAWN_OUTCOME_ENV)
-    if not value:
+    value = spawn_outcome_channel()
+    if value is None:
         return
     path = Path(value)
     # Do not append a second UUID to the reservation's full name: on Windows
@@ -1286,6 +1355,8 @@ def publish_spawn_outcome(outcome: str, *, only_if_pending: bool = False) -> Non
     temporary = path.with_name(f'.daemon-outcome-{uuid.uuid4().hex}.tmp')
     try:
         with DaemonSpawnAttempt._locked(path.parent):
+            attempt = _channel_attempt(value, identity.daecore_home())
+            state = _live_spawn_state(attempt, receiver=True)
             if path.stat().st_size > 4096:
                 return
             reservation = json.loads(path.read_text(encoding='utf-8'))
@@ -1299,6 +1370,11 @@ def publish_spawn_outcome(outcome: str, *, only_if_pending: bool = False) -> Non
                                          or reservation['outcome'] not in {'pending', 'handed-off'}))
             ):
                 return
+            if outcome == 'handed-off':
+                publisher = {'pid': os.getpid(), 'start': identity.process_start_token(os.getpid())}
+                if publisher not in state['children']:
+                    state['children'].append(publisher)
+                    attempt._write(state)
             payload = {
                 'schema': SPAWN_OUTCOME_SCHEMA_VERSION, 'attempt': reservation['attempt'],
                 'outcome': outcome, 'pid': os.getpid(),
@@ -1309,7 +1385,7 @@ def publish_spawn_outcome(outcome: str, *, only_if_pending: bool = False) -> Non
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, path)
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, RuntimeError):
         pass
     finally:
         try:
@@ -1589,7 +1665,7 @@ def _spawn_via_windows_broker(
         "if([int]$r.ReturnValue -ne 0){exit 3}"
     )
     encoded = base64.b64encode(source.encode("utf-16-le")).decode("ascii")
-    broker_env = dict(os.environ)
+    broker_env = environment.child_environment()
     broker_env["DAECORE_WMI_SPAWN_COMMAND"] = broker_command
     accepted = False
     try:
@@ -1663,6 +1739,7 @@ def _spawn_via_windows_broker(
 
 def _run_daemon_spawn_broker(request_path: Path) -> int:
     """Consume one private request and start the daemon outside the host job."""
+    environment.capture_handoffs()
     import subprocess
 
     try:
@@ -1712,6 +1789,14 @@ def _run_daemon_spawn_broker(request_path: Path) -> int:
     except (OSError, RuntimeError, ValueError):
         return 2
     reservation_path = control / reservation_path.name
+    try:
+        attempt = _channel_attempt(env.get(SPAWN_OUTCOME_ENV, ''), request_path.parent.parent)
+        state = _live_spawn_state(attempt, reservation_path=reservation_path)
+        if not state.get('reserved'):
+            raise ValueError('daemon spawn reservation is missing')
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, RuntimeError):
+        _write_spawn_result(request_path, pid=None)
+        return 1
     stderr = subprocess.DEVNULL
     log_handle = None
     if boot_log_path:
@@ -1771,7 +1856,10 @@ def spawn_daemon_process(
     """Spawn directly when uncontained; use the WMI broker inside a job."""
     import subprocess
 
-    child_env = dict(os.environ) if env is None else dict(env)
+    child_env = environment.child_environment(env, handoff={
+        name: env[name] for name in ('DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_SEED_VENV')
+        if env is not None and name in env
+    })
     attempt = DaemonSpawnAttempt(child_env)
     try:
         attempt.reserve(startup_allowance_sec)

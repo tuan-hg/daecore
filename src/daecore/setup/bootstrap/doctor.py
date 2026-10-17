@@ -90,6 +90,9 @@ def verify(runtime_config):
 
 
 def main(argv=None):
+    from daecore.relay_support.environment import capture_handoffs
+
+    capture_handoffs()
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--authority', required=True)
     parser.add_argument('--runtime', required=True, type=Path)

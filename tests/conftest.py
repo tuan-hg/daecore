@@ -39,6 +39,15 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _isolated_handoff_capture(monkeypatch):
+    from daecore.relay_support import environment
+
+    monkeypatch.setattr(environment, '_CAPTURED_HANDOFFS', None)
+    if (seed := sys.modules.get('_daecore_entry')) is not None:
+        monkeypatch.setattr(seed, '_CAPTURED_HANDOFFS', None)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_rolling_windows(monkeypatch):
     """No test inherits process-wide calls or faults recorded by another."""
     from daecore.observability import rolling

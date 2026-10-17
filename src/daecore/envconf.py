@@ -162,8 +162,8 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_INSTALL_TRANSACTION_ID': EnvVar(
         'DAECORE_INSTALL_TRANSACTION_ID', str, None,
         'Exact completed full-uninstall transaction temporarily passed by an '
-        'approved install to its readiness daemon child; consumed before the '
-        'daemon enters its long-lived environment (process plumbing, not an '
+        'approved install to its readiness daemon child; validated again by a '
+        'serve successor and stripped from other children (process plumbing, not an '
         'operator knob)',
         OwnerCategory.DAEMON,
         category=EnvCategory.INTERNAL,
@@ -180,15 +180,15 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_UPDATE_CONVERGENCE': EnvVar(
         'DAECORE_UPDATE_CONVERGENCE', str, None,
         'Set only on candidate-runtime children launched by a live update. '
-        'The disabled-command gate also requires a live update-lock owner, so '
+        'The disabled-command gate also verifies the owner start identity and OS update lock, so '
         'this marker alone grants nothing (process plumbing, not an operator knob)',
         OwnerCategory.DAEMON,
         category=EnvCategory.INTERNAL,
     ),
     'DAECORE_WMI_SPAWN_COMMAND': EnvVar(
         'DAECORE_WMI_SPAWN_COMMAND', str, None,
-        'Carries one already-rendered daemon command into the short-lived '
-        'Windows WMI broker child (process plumbing, not an operator knob)',
+        'Carries a freshly constructed broker command to the short-lived '
+        'PowerShell WMI client (process plumbing, not an operator knob)',
         OwnerCategory.DAEMON,
         category=EnvCategory.INTERNAL,
     ),

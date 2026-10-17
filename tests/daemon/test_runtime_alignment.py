@@ -63,6 +63,9 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
         process = dispatch(command, **kwargs)
         with monkeypatch.context() as child:
             child.setenv(startup.SPAWN_OUTCOME_ENV, kwargs['env'][startup.SPAWN_OUTCOME_ENV])
+            from tests._helpers.handoffs import capture_handoffs
+
+            capture_handoffs(child)
             assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.OK
         return process
 

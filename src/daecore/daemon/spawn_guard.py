@@ -118,6 +118,7 @@ def hand_off_serve_to_current(
     port: int,
     pidfile: str | None = None,
     allow_remote: bool = False,
+    install_transaction_id: str | None = None,
 ) -> bool:
     """Spawn the promoted runtime's serve in this process's place.
 
@@ -148,7 +149,10 @@ def hand_off_serve_to_current(
     from daecore.relay_support.identity import select_runtime
     from daecore.relay_support.startup import (
         SPAWN_OUTCOME_ENV,
+        DaemonSpawnAttempt,
         publish_spawn_outcome,
+        relinquish_spawn_outcome,
+        spawn_outcome_channel,
         tracked_daemon_popen,
     )
 
@@ -169,7 +173,19 @@ def hand_off_serve_to_current(
     if exe is None:
         publish_spawn_outcome('failed')
         return False
-    env = dict(os.environ)
+    from daecore.relay_support.environment import child_environment
+
+    env = child_environment()
+    from daecore.daemon.runtime import recorded_seed_venv
+
+    if (seed := recorded_seed_venv()) is not None:
+        env['DAECORE_SEED_VENV'] = str(seed)
+    if install_transaction_id is not None and completed_uninstall_allows_install_start(
+        install_transaction_id, require_home=home(),
+    ):
+        from daecore.daemon.uninstall_transaction import INSTALL_TRANSACTION_ENV_VAR
+
+        env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
     env.pop('__PYVENV_LAUNCHER__', None)
     env.pop('PYTHONPATH', None)
     env['DAECORE_SERVE_HANDOFF'] = '1'
@@ -200,15 +216,28 @@ def hand_off_serve_to_current(
     # Transfer the result channel before dispatch. Once a successor can
     # exist, only it may classify admission; even a failed bind wait here
     # must not overwrite its refusal or turn an uncertain start into failure.
-    publish_spawn_outcome('handed-off')
+    owned = None
+    if channel := spawn_outcome_channel():
+        env[SPAWN_OUTCOME_ENV] = channel
+        publish_spawn_outcome('handed-off')
+    else:
+        # A manual serve has no election reservation or cancellation owner.
+        # Record the handoff without introducing launcher settlement (which
+        # assumes the default pidfile, unlike manual --pidfile invocations).
+        owned = DaemonSpawnAttempt(env, handoff=True)
     try:
-        proc = tracked_daemon_popen(argv, **kwargs)
-    except OSError:
-        publish_spawn_outcome('failed')
-        return False
+        try:
+            proc = tracked_daemon_popen(argv, **kwargs)
+        except OSError:
+            publish_spawn_outcome('failed')
+            return False
+        relinquish_spawn_outcome()
+        if owned is not None:
+            owned.process = proc
+        return _wait_for_successor_bind(proc, host, port)
     finally:
-        os.environ.pop(SPAWN_OUTCOME_ENV, None)
-    return _wait_for_successor_bind(proc, host, port)
+        if owned is not None:
+            owned.close()
 
 
 def _wait_for_successor_bind(proc, host: str, port: int) -> bool:

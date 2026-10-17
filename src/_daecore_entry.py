@@ -54,6 +54,48 @@ suppress_windows_error_dialogs()
 # protocol without importing the full package from the seed.
 LAUNCHER_PROTOCOL_VERSION = 4
 
+# BEGIN GENERATED HANDOFF ENVIRONMENT
+HANDOFF_ENV_VARS = frozenset({
+    'DAECORE_SERVE_HANDOFF', 'DAECORE_SPAWN_OUTCOME',
+    'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
+    'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND',
+})
+
+_CAPTURED_HANDOFFS = None
+
+def capture_handoffs(source=None) -> None:
+    """Move entry-time handoffs out of the environment before starting work.
+
+    The seed stub can transfer its capture directly when it enters the package
+    in the same process. Repeated entry calls cannot replace or revive values.
+    """
+    global _CAPTURED_HANDOFFS
+    source = os.environ if source is None else source
+    if _CAPTURED_HANDOFFS is None:
+        _CAPTURED_HANDOFFS = {name: source[name] for name in HANDOFF_ENV_VARS if name in source}
+    for name in tuple(source):
+        if name.upper() in HANDOFF_ENV_VARS:
+            source.pop(name)
+
+def handoff_value(name: str, *, consume: bool = False) -> str | None:
+    """Read captured transport evidence; the receiver must still validate it."""
+    if _CAPTURED_HANDOFFS is None:
+        return None
+    return _CAPTURED_HANDOFFS.pop(name, None) if consume else _CAPTURED_HANDOFFS.get(name)
+
+def child_environment(environ=None, *, handoff=None) -> dict[str, str]:
+    """Copy ordinary configuration; forward only explicitly selected handoffs.
+
+    Receivers still validate their evidence. Host configuration and the test
+    lease are not handoffs and keep their existing inheritance.
+    """
+    env = {name: value for name, value in (os.environ if environ is None else environ).items()
+           if name.upper() not in HANDOFF_ENV_VARS}
+    if handoff:
+        env.update(handoff)
+    return env
+# END GENERATED HANDOFF ENVIRONMENT
+
 # Set on the child: the venv this stub is running from (the pipx seed).
 # The redirected runtime compares the seed's installed version against its
 # own to detect an external `pipx upgrade`/reinstall that the pointer
@@ -78,12 +120,14 @@ def _managed_seed_venv(venv: Path) -> Path | None:
     seed makes the redirected runtime inspect a launcher that cannot exist
     there and turns a successful source update into a false failure.
     """
+    if not venv.is_absolute():
+        return None
     try:
         payload = json.loads(
             (venv / "pipx_metadata.json").read_text(encoding="utf-8")
         )
         apps = payload["main_package"]["apps"]
-    except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError):
+    except (KeyError, TypeError, ValueError, OSError, RecursionError, RuntimeError):
         return None
     if not isinstance(apps, list):
         return None
@@ -523,6 +567,8 @@ def main() -> None:
         print(f"daecore: {exc}", file=sys.stderr)
         sys.exit(1)
     if target is None:
+        # This stub is refreshed independently of the seed's package. Leave
+        # handoffs for that package's entry without requiring newer modules.
         return run()
 
     target_python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -536,10 +582,23 @@ def main() -> None:
         + ("main()" if command == "daecore-mcp" else "sys.exit(main())")
     )
     own_venv = Path(sys.prefix).resolve()
-    env = dict(os.environ)
-    env.pop(_SEED_ENV_VAR, None)
+    # Redirect the same logical command. The selected package validates
+    # attempts, install journals and update ownership before using them.
+    forwarded = {}
+    if command == 'daecore':
+        forwarded = {name: value for name in (
+            'DAECORE_SERVE_HANDOFF', 'DAECORE_SPAWN_OUTCOME', 'DAECORE_INSTALL_TRANSACTION_ID',
+            'DAECORE_UPDATE_CONVERGENCE',
+        ) if (value := os.environ.get(name)) is not None}
+    env = child_environment(handoff=forwarded)
     if (seed := _managed_seed_venv(own_venv)) is not None:
         env[_SEED_ENV_VAR] = str(seed)
+    elif runtime_target_problem(own_venv, home / 'runtime') is None:
+        # An update candidate's wrapper may redirect once more. Preserve its
+        # seed hint only for the final package's full provenance check.
+        raw_seed = os.environ.get(_SEED_ENV_VAR)
+        if raw_seed and (seed := _managed_seed_venv(Path(raw_seed))) is not None:
+            env[_SEED_ENV_VAR] = str(seed)
     argv = [str(target_python), "-I", "-c", bootstrap, *sys.argv[1:]]
 
     if os.name == "nt":

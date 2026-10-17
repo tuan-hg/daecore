@@ -46,7 +46,7 @@ _DISABLED_UPDATE_CHILD_PROBE = textwrap.dedent(
     import sys
     from unittest import mock
 
-    from daecore.cli import dispatch, handlers as command_handlers
+    from daecore.cli import main, dispatch, handlers as command_handlers
 
     reached = []
     handlers = command_handlers._build_command_handlers()
@@ -56,7 +56,10 @@ _DISABLED_UPDATE_CHILD_PROBE = textwrap.dedent(
         mock.patch.object(command_handlers, '_build_command_handlers', return_value=handlers),
         mock.patch.object(dispatch, '_maybe_capture_drift'),
     ):
-        result = dispatch._dispatch()
+        try:
+            result = main()
+        except SystemExit as exc:
+            result = exc.code
     print(f'CHILD_RESULT={result};REACHED={reached!r}')
     raise SystemExit(result)
     """
@@ -75,10 +78,10 @@ def _run_child_probe() -> subprocess.CompletedProcess[str]:
     )
 
 
-def _run_disabled_update_child() -> subprocess.CompletedProcess[str]:
+def _run_disabled_update_child(proof=None) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env['PYTHONPATH'] = _SRC + os.pathsep + env.get('PYTHONPATH', '')
-    env[update.UPDATE_CONVERGENCE_ENV_VAR] = '1'
+    env.update(update.update_convergence_environment() if proof is None else proof)
     return subprocess.run(
         [sys.executable, '-c', _DISABLED_UPDATE_CHILD_PROBE],
         capture_output=True,
@@ -236,3 +239,15 @@ def test_live_update_lock_admits_its_marked_child_through_the_disabled_gate(
 
     assert result.returncode == 0, result.stderr
     assert "CHILD_RESULT=0;REACHED=['setup']" in result.stdout
+
+
+def test_live_update_lock_does_not_admit_a_bare_ambient_marker(isolated_control):
+    home = Path(os.environ['DAECORE_HOME'])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / 'disabled').write_bytes(b'{}')
+    lock = update.acquire_update_lock(switching.update_lock_path())
+    assert lock is not None
+    with lock:
+        result = _run_disabled_update_child({update.UPDATE_CONVERGENCE_ENV_VAR: '1'})
+    assert result.returncode != 0
+    assert "REACHED=[]" in result.stdout

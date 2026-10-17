@@ -890,7 +890,8 @@ def completed_uninstall_allows_install_start(
     This is an install-scoped exception to the durable spawn fence, not a
     generic override.  The journal remains authoritative until live readiness
     succeeds; the child daemon receives only the matching transaction id and
-    consumes it before entering its long-lived process environment.
+    validates it before startup. Child builders forward it only to a serve
+    successor that validates the journal again.
     """
     if not transaction_id or not transaction_id.strip():
         return False

@@ -39,6 +39,7 @@ from daecore.held_lock import (
     acquire_held_lock,
 )
 from daecore.relay_support import protocol, startup
+from daecore.relay_support.environment import child_environment, handoff_value
 from daecore.subprocesses import executable_path, no_window_kwargs
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
@@ -217,7 +218,7 @@ def committed_revision(source_path: str | Path) -> str | None:
     try:
         proc = subprocess.run(
             [executable_path('git'), '-C', str(Path(source_path)), 'rev-parse', 'HEAD'],
-            capture_output=True,
+            env=child_environment(), capture_output=True,
             text=True,
             encoding='utf-8',
             errors='replace',
@@ -259,7 +260,7 @@ def _newer_committed_revision(
                 executable_path('git'), '-C', str(Path(source_path)),
                 'merge-base', '--is-ancestor', installed_revision, latest,
             ],
-            capture_output=True,
+            env=child_environment(), capture_output=True,
             timeout=5,
             **no_window_kwargs(),
         )
@@ -754,7 +755,7 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
     # replace what the candidate actually has installed and hide a missing
     # requirement. `--no-config` skips discovered configuration files, and
     # dropping UV_* settings also drops UV_CONFIG_FILE, which uv still obeys.
-    probe_env = {name: value for name, value in os.environ.items() if not name.upper().startswith('UV_')}
+    probe_env = {name: value for name, value in child_environment().items() if not name.upper().startswith('UV_')}
     probe_env.pop('PYTHONPATH', None)
     probe_env.pop('PYTHONHOME', None)
     probe_env['DAECORE_HOME'] = str(home())
@@ -814,12 +815,62 @@ def update_in_progress() -> bool:
 
 
 UPDATE_CONVERGENCE_ENV_VAR = 'DAECORE_UPDATE_CONVERGENCE'
-"""Mark a candidate-runtime child launched by the live update coordinator.
 
-The disabled-command gate accepts this marker only while ``update.lock`` is
-owned by a live process, and only for the closed set of post-commit convergence
-operations. The marker alone is never an override.
-"""
+
+def update_owner_is_live(pid: int, start: str) -> bool:
+    """Prove the original coordinator still owns this home's OS update lock."""
+    from daecore.daemon.switching import update_lock_path
+    from daecore.held_lock import lock_is_held
+    from daecore.lifecycle_gate import process_start_identity
+    from daecore.relay_support.identity import read_lock_state
+
+    if type(pid) is not int or pid <= 0 or not isinstance(start, str) or not start:
+        return False
+    try:
+        path = update_lock_path()
+        state = read_lock_state(path) or {}
+        return (state.get('pid') == pid and state.get('state') == 'active'
+                and state.get('purpose') in (None, 'update')
+                and process_start_identity(pid) == start and lock_is_held(path))
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return False
+
+
+def update_convergence_owner() -> tuple[int, str] | None:
+    """Ignore an ambient marker unless it names this home's live coordinator."""
+    from daecore.paths import home
+
+    try:
+        value = json.loads(handoff_value(UPDATE_CONVERGENCE_ENV_VAR) or 'null')
+        if (not isinstance(value, dict) or set(value) != {'home', 'pid', 'start'}
+                or value['home'] != str(home().resolve())
+                or not update_owner_is_live(value['pid'], value['start'])):
+            return None
+        return value['pid'], value['start']
+    except (OSError, ValueError, TypeError, RecursionError, RuntimeError):
+        return None
+
+
+def update_convergence_environment() -> dict[str, str]:
+    """Forward the original owner through candidate checks and convergence."""
+    from daecore.lifecycle_gate import process_start_identity
+    from daecore.paths import home
+
+    owner = update_convergence_owner()
+    if owner is None:
+        pid = os.getpid()
+        start = process_start_identity(pid)
+        if not update_owner_is_live(pid, start):
+            return {}
+        owner = pid, start
+    env = {UPDATE_CONVERGENCE_ENV_VAR: json.dumps({
+        'home': str(home().resolve()), 'pid': owner[0], 'start': owner[1],
+    }, separators=(',', ':'))}
+    from daecore.daemon.runtime import recorded_seed_venv
+
+    if (seed := recorded_seed_venv()) is not None:
+        env['DAECORE_SEED_VENV'] = str(seed)
+    return env
 
 
 def _default_create_venv(target_dir: Path) -> None:
@@ -898,6 +949,9 @@ __all__ = [
     'POLL_TIMEOUT_SEC',
     'PYPI_JSON_URL',
     'UPDATE_CONVERGENCE_ENV_VAR',
+    'update_convergence_environment',
+    'update_convergence_owner',
+    'update_owner_is_live',
     'VersionPollResult',
     'acquire_update_lock',
     'claim_human_release_notice',

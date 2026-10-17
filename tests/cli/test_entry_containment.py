@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore.relay_support.environment import HANDOFF_ENV_VARS
 from tests._helpers.runtime_targets import make_runtime_target
 
 SRC = Path(__file__).resolve().parents[2] / 'src'
@@ -73,6 +74,43 @@ def _installed_probe(target: Path) -> None:
         "raise AssertionError('LEGACY_STUB_RESELECTED_CURRENT')\n", encoding='utf-8',
     )
     shutil.copy2(SRC / 'daecore/__main__.py', site / 'daecore/__main__.py')
+
+
+@pytest.mark.ci
+@pytest.mark.parametrize('command', ['daecore', 'daecore-mcp'])
+def test_refreshed_stub_falls_through_to_a_seed_without_the_environment_module(tmp_path, command):
+    seed = tmp_path / 'seed'
+    python = _poisoned_seed(seed)
+    site = seed / (
+        'Lib/site-packages' if os.name == 'nt'
+        else f'lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
+    )
+    support = site / 'daecore/relay_support'
+    support.mkdir()
+    (support / '__init__.py').write_text('', encoding='utf-8')
+    assert not (support / 'environment.py').exists()
+    values = {name: 'legacy-' + name for name in sorted(HANDOFF_ENV_VARS)}
+    probe = (
+        'import json, os, sys\n'
+        'def main():\n'
+        f'    print(json.dumps({{"entry": __name__, "handoffs": {{name: os.environ.get(name) for name in {list(values)!r}}}}}))\n'
+        '    raise SystemExit(7)\n'
+    )
+    (site / 'daecore/cli.py').write_text(probe, encoding='utf-8')
+    (site / 'daecore/scripts/mcp_launcher.py').write_text(probe, encoding='utf-8')
+    home = tmp_path / 'fresh-home'
+    env = dict(os.environ, DAECORE_HOME=str(home), **values)
+    wrapper = f'import sys, _daecore_entry; sys.argv[0] = {command!r}; _daecore_entry.main()'
+    result = subprocess.run(
+        [str(python), '-I', '-c', wrapper], env=env, cwd=tmp_path,
+        capture_output=True, text=True, timeout=15,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+    assert result.returncode == 7, result.stdout + result.stderr
+    observed = json.loads(result.stdout)
+    assert observed['entry'] == ('daecore.cli' if command == 'daecore' else 'daecore.scripts.mcp_launcher')
+    assert observed['handoffs'] == values
+    assert not (home / 'runtime').exists()
 
 
 @pytest.mark.parametrize('spelling', ['daecore', 'daecore-mcp', 'module'])

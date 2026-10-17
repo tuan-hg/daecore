@@ -35,6 +35,7 @@ from daecore import envconf, exception_text
 from daecore.paths import home, paths_equal
 from daecore.relay_support import identity, protocol, startup
 from daecore.relay_support.diagnostics import stderr_note
+from daecore.relay_support.environment import child_environment
 
 # Replacement waits for accepted calls within the daemon's 30 s force-close
 # budget. A caller must allow that whole interval before termination.
@@ -769,6 +770,7 @@ def _taskkill_pid_windows(pid: int) -> bool:
             stderr=subprocess.DEVNULL,
             check=False,
             timeout=5,
+            env=child_environment(),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -941,7 +943,11 @@ def daemon_spawn_env(interpreter: DaemonInterpreter) -> dict[str, str]:
     Managed starts also use -I: neither the working directory nor Python's
     environment and user-site imports may override that selected package.
     """
-    env = os.environ.copy()
+    env = child_environment()
+    from daecore.daemon.runtime import recorded_seed_venv
+
+    if (seed := recorded_seed_venv()) is not None:
+        env['DAECORE_SEED_VENV'] = str(seed)
     env.pop("__PYVENV_LAUNCHER__", None)
     if interpreter.pyvenv_launcher:
         env["__PYVENV_LAUNCHER__"] = interpreter.pyvenv_launcher

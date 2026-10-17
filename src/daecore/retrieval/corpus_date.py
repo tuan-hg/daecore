@@ -34,6 +34,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import executable_path, no_window_kwargs
 from daecore.time_utils import leading_instant, utc_instant
 
@@ -127,7 +128,7 @@ def _git_probe(start: Path) -> tuple[Path, str] | None:
     try:
         probe = subprocess.run(
             [executable_path("git"), "rev-parse", "--is-inside-work-tree", "--show-toplevel", "HEAD"],
-            cwd=str(start),
+            env=child_environment(), cwd=str(start),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -229,12 +230,12 @@ def _inspect_git(root: Path, head: str, arguments: list[str], *, timeout: float)
     options = dict(cwd=str(root), capture_output=True, text=True, encoding='utf-8',
                    errors='replace', timeout=_GIT_TIMEOUT_SECONDS, **no_window_kwargs())
     paths = subprocess.run([executable_path('git'), 'rev-parse', '--path-format=absolute', '--git-path', 'objects',
-                            '--git-path', 'index'], check=True, **options).stdout.splitlines()
+                            '--git-path', 'index'], env=child_environment(), check=True, **options).stdout.splitlines()
     if len(paths) != 2:
         raise OSError('unsupported Git inspection settings')
     settings = subprocess.run([executable_path('git'), 'config', '--null', '--get-regexp',
                                r'^core\.(autocrlf|eol|filemode|ignorecase|symlinks)$'],
-                              check=False, **options)
+                              env=child_environment(), check=False, **options)
     if settings.returncode not in (0, 1):
         raise OSError('unsupported Git inspection settings')
     config = ['[core]', 'bare = false', 'fsmonitor = false', 'quotePath = false']
@@ -247,7 +248,7 @@ def _inspect_git(root: Path, head: str, arguments: list[str], *, timeout: float)
         if value.lower() not in {'true', 'false', 'yes', 'no', 'on', 'off', '0', '1', 'input', 'lf', 'crlf', 'native'}:
             raise OSError('unsupported Git inspection settings')
         config.append(f'{key[5:]} = {value.lower()}')
-    environment = {key: value for key, value in os.environ.items()
+    environment = {key: value for key, value in child_environment().items()
                    if not key.startswith('GIT_')}
     environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                        GIT_CONFIG_SYSTEM=os.devnull, GIT_INDEX_FILE=paths[1],

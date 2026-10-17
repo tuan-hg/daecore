@@ -30,6 +30,7 @@ from collections.abc import Container
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import executable_path, no_window_kwargs
 
 _PREFIX = "ws-"
@@ -76,7 +77,7 @@ def _run_git(root: Path, *args: str) -> str | None:
     try:
         out = subprocess.run(
             [executable_path("git"), "-C", str(root), *args],
-            capture_output=True,
+            env=child_environment(), capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",

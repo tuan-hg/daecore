@@ -26,6 +26,7 @@ from daecore import paths
 from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon.maintenance.events import measure_update_phases, measure_update_step
 from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
+from daecore.relay_support.environment import capture_handoffs, child_environment
 
 PROTOCOL_VERSION = 1
 OPERATION = "daecore.internal.runtime.update"
@@ -223,10 +224,11 @@ def prepare_request(request, candidate: Path, *, explicit_accelerator: bool = Fa
 
 
 def _child_environment() -> dict[str, str]:
-    env = dict(os.environ)
+    from daecore.daemon.update import update_convergence_environment
+
+    env = child_environment(handoff=update_convergence_environment())
     for name in ("PYTHONPATH", "PYTHONHOME"):
         env.pop(name, None)
-    env["DAECORE_UPDATE_CONVERGENCE"] = "1"
     return env
 
 
@@ -237,7 +239,7 @@ def verify_protocol(candidate: Path) -> None:
 
     probe = subprocess.run(
         [candidate_exe(candidate, "python"), "-I", "-X", "utf8", "-m", __name__, "--protocol"],
-        env=_child_environment(),
+        env=child_environment(),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1616,11 +1618,10 @@ def _execute(request, directory, *, restart_service: bool = True):
 
 
 def main(argv=None) -> int:
+    capture_handoffs()
     from daecore import term
-    from daecore.daemon.switching import update_lock_path
+    from daecore.daemon.update import update_owner_is_live
     from daecore.held_lock import acquire_held_lock
-    from daecore.lifecycle_gate import process_start_identity
-    from daecore.relay_support.identity import read_lock_state
 
     args = list(sys.argv[1:] if argv is None else argv)
     if args == ["--protocol"]:
@@ -1633,18 +1634,8 @@ def main(argv=None) -> int:
         raise RuntimeError("candidate continuation requires a request and live parent custody")
     journal_id, pid_text, start = args
     parent = int(pid_text)
-    custody = read_lock_state(update_lock_path()) or {}
-    if (
-        custody.get("pid") != parent
-        or custody.get("state") != "active"
-        or str(process_start_identity(parent)) != start
-        or start == "None"
-    ):
-        raise RuntimeError("update parent custody is no longer live")
-    probe = acquire_held_lock(update_lock_path())
-    if probe is not None:
-        probe.release()
-        raise RuntimeError("update parent does not hold the OS update lock")
+    if not update_owner_is_live(parent, start):
+        raise RuntimeError("update parent custody is no longer live or does not hold the OS update lock")
     executor = acquire_held_lock(executor_lock_path())
     if executor is None:
         raise RuntimeError("the update candidate is already executing")

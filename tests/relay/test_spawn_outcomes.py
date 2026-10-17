@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._helpers.handoffs import capture_handoffs, register_current_receiver
 from tests.relay._support import load_relay
 
 
@@ -30,7 +31,9 @@ def test_typed_outcome_controls_wait_regardless_of_exit_code(
 ):
     env = {}
     attempt = relay.DaemonSpawnAttempt(env)
+    register_current_receiver(relay, monkeypatch, env)
     monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, env[relay.SPAWN_OUTCOME_ENV])
+    capture_handoffs(monkeypatch, relay)
     attempt.process = SimpleNamespace(poll=lambda: exit_status)
     try:
         relay.publish_spawn_outcome(outcome)
@@ -74,7 +77,9 @@ def test_result_publication_fits_the_reservations_windows_path_budget(relay, mon
     monkeypatch.setenv('DAECORE_HOME', str(home))
     env = {}
     attempt = relay.DaemonSpawnAttempt(env)
+    register_current_receiver(relay, monkeypatch, env)
     monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, env[relay.SPAWN_OUTCOME_ENV])
+    capture_handoffs(monkeypatch, relay)
     try:
         assert len(str(attempt.path)) == 250
         relay.publish_spawn_outcome('disabled')
@@ -104,7 +109,9 @@ def test_deadline_final_probe_cannot_override_a_typed_refusal(relay, monkeypatch
 def test_late_child_does_not_recreate_a_closed_result(relay, monkeypatch):
     env = {}
     attempt = relay.DaemonSpawnAttempt(env)
+    register_current_receiver(relay, monkeypatch, env)
     monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, env[relay.SPAWN_OUTCOME_ENV])
+    capture_handoffs(monkeypatch, relay)
     attempt.close()
     relay.publish_spawn_outcome('peer-startup')
     assert not attempt.path.exists()
@@ -115,7 +122,9 @@ def test_late_child_does_not_recreate_a_closed_result(relay, monkeypatch):
 def test_failure_report_leaves_a_malformed_reservation_alone(relay, monkeypatch, stored):
     env = {}
     attempt = relay.DaemonSpawnAttempt(env)
+    register_current_receiver(relay, monkeypatch, env)
     monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, env[relay.SPAWN_OUTCOME_ENV])
+    capture_handoffs(monkeypatch, relay)
     try:
         reservation = json.loads(attempt.path.read_text(encoding='utf-8'))
         attempt.path.write_text(json.dumps({**reservation, 'outcome': stored}), encoding='utf-8')
@@ -130,7 +139,9 @@ def test_failure_report_leaves_a_malformed_reservation_alone(relay, monkeypatch,
 def test_close_waits_for_publication_then_removes_its_result(relay, monkeypatch):
     env = {}
     attempt = relay.DaemonSpawnAttempt(env)
+    register_current_receiver(relay, monkeypatch, env)
     monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, env[relay.SPAWN_OUTCOME_ENV])
+    capture_handoffs(monkeypatch, relay)
     replacing, resume, closed = (threading.Event() for _ in range(3))
     replace = os.replace
 
@@ -166,7 +177,9 @@ def test_close_waits_for_publication_then_removes_its_result(relay, monkeypatch)
 def test_publication_waits_for_an_open_result_reader(relay, monkeypatch):
     env = {}
     attempt = relay.DaemonSpawnAttempt(env)
+    register_current_receiver(relay, monkeypatch, env)
     monkeypatch.setenv(relay.SPAWN_OUTCOME_ENV, env[relay.SPAWN_OUTCOME_ENV])
+    capture_handoffs(monkeypatch, relay)
     reading, resume, published = (threading.Event() for _ in range(3))
     read_text = Path.read_text
 

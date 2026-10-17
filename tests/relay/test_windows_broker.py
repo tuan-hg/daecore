@@ -125,6 +125,8 @@ def test_wmi_command_exposes_only_the_private_request_path(
     relay = load_relay("daecore_mcp_relay_wmi_request")
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     monkeypatch.setattr(relay, "find_executable", lambda name, **_k: str(tmp_path / "powershell.exe") if name == 'powershell.exe' else str(tmp_path / name))
+    for name in relay.HANDOFF_ENV_VARS:
+        monkeypatch.setenv(name, 'ambient-poison')
     observed: dict = {}
 
     def fake_run(args, **kwargs):
@@ -148,6 +150,8 @@ def test_wmi_command_exposes_only_the_private_request_path(
 
     assert accepted is False
     assert process is None
+    assert {name for name in relay.HANDOFF_ENV_VARS if name in observed['env']} == {'DAECORE_WMI_SPAWN_COMMAND'}
+    assert observed['env']['DAECORE_WMI_SPAWN_COMMAND'] != 'ambient-poison'
     assert observed["payload"]["env"] == {
         "DAECORE_PRIVATE_TEST_VALUE": "not-for-the-process-list",
     }
@@ -168,9 +172,12 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
     relay = load_relay("daecore_mcp_relay_broker_child")
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     boot_log = tmp_path / "daemon-boot.log"
+    env = {"DAECORE_HOME": str(tmp_path), "TOKEN": "private"}
+    attempt = relay.DaemonSpawnAttempt(env)
+    attempt.reserve()
     request = relay._write_spawn_request(
         [sys.executable, "serve", "--port", "7424"],
-        env={"DAECORE_HOME": str(tmp_path), "TOKEN": "private"},
+        env=env,
         cwd=str(tmp_path),
         boot_log_path=str(boot_log),
     )
@@ -193,6 +200,7 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
     assert captured["cmd"] == [sys.executable, "serve", "--port", "7424"]
     assert captured["kwargs"]["env"] == {
         "DAECORE_HOME": str(tmp_path), "TOKEN": "private",
+        relay.SPAWN_OUTCOME_ENV: str(attempt.path),
     }
     assert captured["kwargs"]["cwd"] == str(tmp_path)
     assert captured["kwargs"]["stderr"].closed is True
@@ -200,6 +208,8 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
         flags = captured["kwargs"]["creationflags"]
         assert flags & subprocess.CREATE_NO_WINDOW
         assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
+
+    attempt.close()
 
 
 def test_wmi_broker_returns_a_monitor_for_the_spawned_child(

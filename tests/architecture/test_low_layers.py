@@ -55,8 +55,8 @@ MODULE_LEVEL = {
         'daecore.paths',
         'daecore.time_utils',
     }),
-    # Probes run their tools without a console window.
-    'hardware': frozenset({'daecore.subprocesses'}),
+    # Probes suppress windows and strip one-hop handoffs with the stdlib leaf.
+    'hardware': frozenset({'daecore.subprocesses', 'daecore.relay_support.environment'}),
     'native': frozenset(),
 }
 # Layer -> what its modules import from outside it only when a function runs.
@@ -88,7 +88,7 @@ LOADED_PACKAGES = {
     'records': frozenset({'daecore.documents', 'daecore.relay_support'}),
     # The provider identities qualify names through the workspace identity.
     'consent': frozenset({'daecore.relay_support', 'daecore.workspace'}),
-    'hardware': frozenset(),
+    'hardware': frozenset({'daecore.relay_support'}),
     'native': frozenset(),
 }
 # Top-level modules that importing a low layer must never load.

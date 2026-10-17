@@ -463,6 +463,9 @@ def _resolve_in_work(root, registry, workspace_ids, embedder_model, authority_te
 
 
 def main(argv: list[str] | None = None) -> int:
+    from daecore.relay_support.environment import capture_handoffs
+
+    capture_handoffs()
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--request', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)

@@ -93,7 +93,7 @@ import time
 import uuid
 from pathlib import Path
 
-from daecore.relay_support import diagnostics, identity, protocol, startup
+from daecore.relay_support import diagnostics, environment, identity, protocol, startup
 
 # MCP protocol version the relay echoes to a host whose initialize named none.
 # The host-facing handshake is answered locally: the daemon speaks the
@@ -2107,6 +2107,7 @@ def main() -> None:
     does not end the relay: the pump accepts the handshake without tools, and
     its conversation worker announces them once the daemon is reachable.
     """
+    environment.capture_handoffs()
     force_utf8_stdio()
     start_parent_watchdog()
     try:

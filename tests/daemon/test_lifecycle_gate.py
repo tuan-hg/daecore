@@ -622,10 +622,15 @@ def test_cmd_serve_accepts_only_the_matching_approved_install_start(
         disposition='purged',
     )
     monkeypatch.setenv(INSTALL_TRANSACTION_ENV_VAR, transaction.transaction_id)
+    from daecore.relay_support.environment import handoff_value
+    from tests._helpers.handoffs import capture_handoffs
+
+    capture_handoffs(monkeypatch)
 
     def run_authorized(*, startup_lease, host, port, pidfile, allow_remote):
         assert startup_lease is not None
         assert INSTALL_TRANSACTION_ENV_VAR not in os.environ
+        assert handoff_value(INSTALL_TRANSACTION_ENV_VAR) is None
         return exit_codes.OK
 
     monkeypatch.setattr(

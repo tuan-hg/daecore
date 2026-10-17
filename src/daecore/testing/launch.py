@@ -11,6 +11,7 @@ from pathlib import Path
 
 from daecore.held_lock import hold_file_lock, lock_is_held
 from daecore.lifecycle_gate import process_start_identity
+from daecore.relay_support.environment import child_environment
 from daecore.relay_support.identity import read_lock_state
 
 TEST_LAUNCH_ENV = 'DAECORE_TEST_LAUNCH'
@@ -73,6 +74,9 @@ def activate(directory: Path | None = None):
 
 
 def main(argv: list[str] | None = None) -> int:
+    from daecore.relay_support.environment import capture_handoffs
+
+    capture_handoffs()
     from daecore import term
     from daecore.subprocesses import console_handoff_kwargs
 
@@ -85,7 +89,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     with activate() as admission:
         # A foreground command keeps the caller's console and streams.
-        return subprocess.run(args, env={**os.environ, **admission}, **console_handoff_kwargs()).returncode
+        return subprocess.run(args, env={**child_environment(), **admission},
+                              **console_handoff_kwargs()).returncode
 
 
 if __name__ == '__main__':

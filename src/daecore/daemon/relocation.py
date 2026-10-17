@@ -39,6 +39,7 @@ from daecore.home_activation import (
 )
 from daecore.paths import home as daecore_home
 from daecore.private_files import control_directory, create_private_directory
+from daecore.relay_support.environment import child_environment
 from daecore.storage import database
 from daecore.storage.database import invalidate_path
 from daecore.tree_copy import copy_private_tree, remove_control_tree
@@ -279,7 +280,7 @@ def restart_daemon(target: Path) -> bool:
         render_daemon_spawn_refusal(refusal)
         return False
 
-    env = os.environ.copy()
+    env = child_environment()
     env["DAECORE_HOME"] = str(target)
     from daecore.subprocesses import python_module_command
 

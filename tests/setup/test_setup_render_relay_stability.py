@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._helpers.handoffs import capture_handoffs
+from tests._helpers.runtime_targets import make_runtime_target
 from tests._helpers.setup import run_host_setup
 
 pytestmark = pytest.mark.usefixtures('host_configuration_authority')
@@ -55,23 +57,34 @@ class RendererEmitsStablePathTests:
         assert 'runtime/daecore-' not in rendered_arg
         assert '+src' not in rendered_arg
 
+    @pytest.mark.ci
     def test_daecore_cli_prefers_seed_venv_under_a_versioned_runtime(self, monkeypatch, tmp_path):
         """`DAECORE_CLI` must not bake the versioned runtime's own console
         script either -- it too dangles once that runtime is GC'd. When the
-        pipx entry stub's re-exec has set `DAECORE_SEED_VENV` (proof this
-        process IS running under a versioned, GC-able runtime -- see
+        pipx entry stub's re-exec has set `DAECORE_SEED_VENV`, its metadata
+        and console wrapper must prove the seed -- see
         `_daecore_entry.py`), the seed's own script -- which re-resolves
         `runtime/current` on every future invocation -- must win over the
         plain venv-relative lookup."""
-        interpreter_layout(monkeypatch, tmp_path, platform='win32')
+        interpreter = interpreter_layout(monkeypatch, tmp_path)
+        home = tmp_path / 'home'
+        monkeypatch.setenv('DAECORE_HOME', str(home))
+        managed = make_runtime_target(home)
         seed_venv = tmp_path / 'pipx' / 'venvs' / 'daecore'
-        seed_scripts = seed_venv / 'Scripts'
+        seed_scripts = seed_venv / ('Scripts' if os.name == 'nt' else 'bin')
         seed_scripts.mkdir(parents=True)
-        seed_daecore = seed_scripts / 'daecore.exe'
-        seed_daecore.write_text('', encoding='utf-8')
+        name = 'daecore.exe' if os.name == 'nt' else 'daecore'
+        seed_daecore = seed_scripts / name
+        seed_daecore.write_bytes(f'#!{seed_scripts / "python"}\nfrom _daecore_entry import main\n'.encode())
+        (seed_venv / 'pipx_metadata.json').write_bytes(json.dumps({'main_package': {'apps': ['daecore']}}).encode())
+        executable = managed / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        monkeypatch.setattr(sys, 'executable', str(executable))
+        interpreter.executable = str(executable)
+        interpreter.prefix = str(managed)
         monkeypatch.setenv('DAECORE_SEED_VENV', str(seed_venv))
-        versioned = Path(render_mod.sys.executable).with_name('daecore.exe')
-        versioned.touch()
+        capture_handoffs(monkeypatch)
+        versioned = executable.with_name(name)
+        assert versioned.is_file() and versioned != seed_daecore
 
         command = render_mod.build_render_params(daecore_version='test').daecore_command
 

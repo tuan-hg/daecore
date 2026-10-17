@@ -330,7 +330,9 @@ root leaves   relay_support · paths · envconf · classifier_facets · cpu_capa
               `relay_support` holds the stdlib-only modules the standalone
               relay `daecore/relay.py` is generated from
               (`scripts/relay_bundle.py`): its protocol owns the relay/daemon
-              wire contract, and `paths` and `time_utils` import it so the
+              wire contract; `environment` strips internal handoffs from child
+              environments and is also generated into the seed entry.
+              `paths` and `time_utils` import the protocol so the
               published relay copy and the package share one definition.
               `read_posture` carries only call-local frozen content time and
               effect suppression; it grants no mutation authority.

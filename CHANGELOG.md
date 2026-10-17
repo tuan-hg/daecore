@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: internal handoffs are confined to their receivers (2026-10-17).**
+  Child processes inherit ordinary configuration without stale launch markers.
+  Daemon startup, update convergence and seed hints validate their existing
+  attempt, transaction, lock and runtime evidence before using a handoff.
+
 - **Changed: test controls require an explicit test launch (2026-10-17).**
   Ordinary runs ignore weak-key fallback and crash injection, including wheels
   built from local source. The test suite and installation verifier use a live

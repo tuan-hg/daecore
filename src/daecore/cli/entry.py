@@ -204,6 +204,9 @@ def main():
     renders ``‒ aborted`` and exits 130. ``SystemExit`` passes through —
     argparse usage errors (2) and verb return codes own their meaning.
     """
+    from daecore.relay_support.environment import capture_handoffs
+
+    capture_handoffs()
     from daecore import exit_codes
     from daecore.cli.dispatch import _dispatch
     argv = sys.argv[1:]

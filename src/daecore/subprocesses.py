@@ -10,6 +10,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from daecore.relay_support.environment import child_environment
+
 FAILURE_LOGS_KEPT = 5
 _MAX_FAILURE_LOGS = 4096
 _FAILURE_CENSUS_SECONDS = 2.0
@@ -204,7 +206,7 @@ def run_captured(command, *, env=None, cwd=None, timeout=None, max_output=8 * 10
 
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         child = subprocess.Popen(command, stdout=output, stderr=errors,
-                                 stdin=subprocess.DEVNULL, env=env, cwd=cwd,
+                                 stdin=subprocess.DEVNULL, env=child_environment(env), cwd=cwd,
                                  **(no_window_kwargs() if os.name == 'nt' else {'start_new_session': True}))
         try:
             code = child.wait(timeout=timeout)
@@ -215,7 +217,7 @@ def run_captured(command, *, env=None, cwd=None, timeout=None, max_output=8 * 10
                 if os.name == 'nt':
                     try:
                         subprocess.run([executable_path('taskkill'), '/PID', str(child.pid), '/T', '/F'],
-                                       capture_output=True, timeout=10, check=True, **no_window_kwargs())
+                                       capture_output=True, timeout=10, check=True, env=child_environment(), **no_window_kwargs())
                     except (OSError, subprocess.SubprocessError):
                         # A missing or failed taskkill must not leave the helper
                         # alive or replace the original interruption/timeout.
@@ -313,9 +315,9 @@ if os.name == 'nt':
             executable = spawn.get_executable()
             if popen_spawn_win32.WINENV and popen_spawn_win32._path_eq(executable, sys.executable):
                 command[0] = executable = sys._base_executable
-                env = dict(os.environ, __PYVENV_LAUNCHER__=sys.executable)
+                env = {**child_environment(), '__PYVENV_LAUNCHER__': sys.executable}
             else:
-                env = None
+                env = child_environment()
             command_line = ' '.join(f'"{part}"' for part in command)
             with open(write_fd, 'wb', closefd=True) as to_child:
                 try:

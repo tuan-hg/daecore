@@ -245,6 +245,8 @@ def test_retired_attempt_cleanup_cannot_remove_a_successors_reservation(isolated
 
 
 def test_handoff_successor_is_settled_after_its_predecessor_exits(isolated_home, tmp_path, monkeypatch):
+    import psutil
+
     target = make_runtime_target(isolated_home)
     shutil.copy2(Path(sys.prefix) / 'pyvenv.cfg', target / 'pyvenv.cfg')
     binaries = target / ('Scripts' if os.name == 'nt' else 'bin')
@@ -254,23 +256,44 @@ def test_handoff_successor_is_settled_after_its_predecessor_exits(isolated_home,
     installed = identity.installed_package_root(target)
     assert installed is not None
     (installed / 'cli.py').write_text('import time; time.sleep(60)')
-    attempt = _sleeping_attempt()
-    successor = []
+    evidence = tmp_path / 'successor.json'
+    script = '''
+from daecore.relay_support.environment import capture_handoffs
+capture_handoffs()
+import json, sys
+from pathlib import Path
+from daecore.daemon import spawn_guard
+from daecore.relay_support import identity
+def observe(process, *_args):
+    Path(sys.argv[2]).write_text(json.dumps({
+        'pid': process.pid, 'start': identity.process_start_token(process.pid),
+    }))
+    return False
+spawn_guard._wait_for_successor_bind = observe
+divergence = spawn_guard.OutdatedRuntimeDivergence(Path(sys.argv[1]), 'old', 'new')
+assert not spawn_guard.hand_off_serve_to_current(divergence, host='127.0.0.1', port=12345)
+'''
+    accepted, attempt = startup.spawn_daemon_process(
+        [sys.executable, '-c', script, str(target), str(evidence)],
+        env=dict(os.environ), cwd=None, boot_log=None,
+    )
+    assert accepted
+    successor = None
     try:
-        monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, str(attempt.path))
-        monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda process, *_a: successor.append(process) or False)
-        divergence = spawn_guard.OutdatedRuntimeDivergence(target, 'old', 'new')
-        assert not spawn_guard.hand_off_serve_to_current(divergence, host='127.0.0.1', port=12345)
-        attempt.process.kill()
-        attempt.process.wait(timeout=5)
-        assert successor[0].poll() is None
+        assert attempt.process.wait(timeout=15) == 0
+        record = json.loads(evidence.read_bytes())
+        successor = psutil.Process(record['pid'])
+        assert identity.process_start_token(record['pid']) == record['start']
+        assert record in json.loads(attempt.state_path.read_bytes())['children']
         assert attempt.finish()
-        assert successor[0].poll() is not None
+        assert identity.process_start_token(record['pid']) == ''
     finally:
-        for process in successor:
-            if process.poll() is None:
-                process.kill()
-            process.wait(timeout=5)
+        if successor is None and evidence.exists():
+            with contextlib.suppress(psutil.NoSuchProcess):
+                successor = psutil.Process(json.loads(evidence.read_bytes())['pid'])
+        if successor is not None and successor.is_running():
+            successor.kill()
+            successor.wait(timeout=5)
         _cleanup(attempt)
 
 

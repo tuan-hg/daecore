@@ -47,6 +47,7 @@ from daecore._atomic_file import atomic_copy_file
 from daecore.cli import data
 from daecore.daemon.profile_setup import reconcile_assurance_intents as _reconcile_assurance_intents
 from daecore.package_install import runtime_executable as _exe
+from daecore.relay_support.environment import child_environment
 from daecore.relay_support.protocol import maintenance_refusal
 from daecore.subprocesses import console_handoff_kwargs, no_window_kwargs
 
@@ -171,7 +172,7 @@ def _isolated_runtime_env(overrides: dict | None = None) -> dict[str, str]:
     removing Python import overrides that could silently redirect that
     executable back into the source checkout.
     """
-    env = {**os.environ, **(overrides or {})}
+    env = child_environment(handoff=overrides)
     env.pop('PYTHONPATH', None)
     env.pop('PYTHONHOME', None)
     return env
@@ -179,9 +180,9 @@ def _isolated_runtime_env(overrides: dict | None = None) -> dict[str, str]:
 
 def _update_convergence_env() -> dict[str, str]:
     """Mark candidate children that belong to this live update process."""
-    from daecore.daemon.update import UPDATE_CONVERGENCE_ENV_VAR
+    from daecore.daemon.update import update_convergence_environment
 
-    return {UPDATE_CONVERGENCE_ENV_VAR: '1'}
+    return update_convergence_environment()
 
 
 def _installation_fenced_for_update() -> bool:
@@ -435,7 +436,7 @@ def _run(
     merged_env = (
         _isolated_runtime_env(env)
         if isolated_python
-        else ({**os.environ, **env} if env else None)
+        else child_environment(handoff=env)
     )
     kwargs = console_handoff_kwargs()
     if quiet:

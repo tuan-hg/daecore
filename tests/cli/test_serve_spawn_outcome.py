@@ -13,15 +13,21 @@ import daecore.cli.commands.serve as serve_command
 import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes, lifecycle_gate
 from daecore.daemon import automatic_recovery, spawn_guard, uninstall_transaction
-from daecore.relay_support import identity, startup
+from daecore.relay_support import environment, identity, startup
 from tests._helpers.broken_stream import BrokenStream
+from tests._helpers.handoffs import capture_handoffs
 
 
 @pytest.fixture
-def attempt(monkeypatch):
+def attempt(monkeypatch, tmp_path):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     env = {}
     result = startup.DaemonSpawnAttempt(env)
+    with monkeypatch.context() as launch:
+        launch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(pid=os.getpid(), poll=lambda: None))
+        startup.tracked_daemon_popen(['synthetic-daemon'], env=env)
     monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, env[startup.SPAWN_OUTCOME_ENV])
+    capture_handoffs(monkeypatch)
     monkeypatch.setattr(uninstall_transaction, 'recover_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
     monkeypatch.setattr(uninstall_transaction, 'completed_uninstall_allows_install_start', lambda *_a, **_k: False)
     monkeypatch.setattr(automatic_recovery, 'attempt_automatic_maintenance_recovery', lambda **_k: SimpleNamespace(state=None))
@@ -113,6 +119,9 @@ def test_successor_outcome_survives_predecessor_exit(
     assert code == (exit_codes.OK if handed_off else exit_codes.FAILED)
     assert attempt.outcome() == successor_outcome
     assert startup.SPAWN_OUTCOME_ENV not in os.environ
+    assert environment.handoff_value(startup.SPAWN_OUTCOME_ENV) is None
+    startup.publish_spawn_outcome("failed")
+    assert attempt.outcome() == successor_outcome
 
 
 @pytest.mark.parametrize('failure', ['missing-interpreter', 'creation-error', 'handoff-loop'])
@@ -121,7 +130,10 @@ def test_handoff_without_a_successor_records_failure(attempt, monkeypatch, tmp_p
     if failure == 'missing-interpreter':
         executable.unlink()
     elif failure == 'handoff-loop':
+        startup.publish_spawn_outcome('handed-off')
         monkeypatch.setenv('DAECORE_SERVE_HANDOFF', '1')
+        monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, str(attempt.path))
+        capture_handoffs(monkeypatch)
 
     def no_child(*_a, **_k):
         assert failure == 'creation-error'
@@ -244,3 +256,18 @@ def test_unclassified_early_failure_records_failed(attempt, monkeypatch, failure
     else:
         assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert attempt.outcome() == 'failed'
+
+
+@pytest.mark.parametrize('valid', [False, True])
+def test_install_authority_survives_only_a_validated_successor_handoff(
+    port_handoff, monkeypatch, valid,
+):
+    value = 'synthetic-install-transaction'
+    monkeypatch.setenv(uninstall_transaction.INSTALL_TRANSACTION_ENV_VAR, value)
+    capture_handoffs(monkeypatch)
+    monkeypatch.setattr(uninstall_transaction, 'completed_uninstall_allows_install_start',
+                        lambda transaction_id, **_k: valid and transaction_id == value)
+    assert serve_command.cmd_serve(SimpleNamespace(port=7431)) == exit_codes.OK
+    assert port_handoff.call_args.kwargs['install_transaction_id'] == (value if valid else None)
+    assert uninstall_transaction.INSTALL_TRANSACTION_ENV_VAR not in os.environ
+    assert environment.handoff_value(uninstall_transaction.INSTALL_TRANSACTION_ENV_VAR) is None

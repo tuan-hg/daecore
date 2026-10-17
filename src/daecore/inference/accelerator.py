@@ -26,6 +26,7 @@ from daecore.inference.hardware import (
     VULKAN_PROVIDER,
     VULKAN_RUNTIME_REQUIREMENT,
 )
+from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import no_window_kwargs, python_command
 
 _ACCEL_PROVIDER_LABELS = {
@@ -187,7 +188,7 @@ def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
                     "import json; from daecore.inference.accelerator import available_provider_names;"
                     "print(json.dumps(available_provider_names()))",
                 ),
-                capture_output=True,
+                env=child_environment(), capture_output=True,
                 text=True,
                 timeout=30.0,
                 check=False,

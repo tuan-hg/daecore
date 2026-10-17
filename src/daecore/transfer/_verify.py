@@ -114,6 +114,9 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
 
 
 def main() -> int:
+    from daecore.relay_support.environment import capture_handoffs
+
+    capture_handoffs()
     try:
         payload = json.load(sys.stdin)
         result = verify(Path(payload['home']), payload['expected'])

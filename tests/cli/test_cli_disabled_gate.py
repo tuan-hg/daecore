@@ -6,6 +6,7 @@ the fence holds, and the absence of any per-invocation escape hatch.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from unittest import mock
 
@@ -20,6 +21,7 @@ from daecore.operations.registry import (
     while_disabled_permission,
 )
 from daecore.relay_support.protocol import ON_OFF_UNREADABLE
+from tests._helpers.handoffs import capture_handoffs
 from tests._helpers.workspace_marker import write_workspace_marker
 
 # The gate's whole contract, spelled leaf by leaf. Anything absent refuses.
@@ -288,19 +290,20 @@ def test_delegated_setup_path_is_gated_too(disabled_home, monkeypatch, capsys):
 def test_marked_setup_child_runs_only_while_the_update_lock_is_live(
     disabled_home, monkeypatch,
 ):
-    from daecore.daemon import update
+    from daecore.daemon import switching, update
+    from daecore.held_lock import hold_file_lock
 
     reached: list[str] = []
-    monkeypatch.setenv(update.UPDATE_CONVERGENCE_ENV_VAR, '1')
-    monkeypatch.setattr(update, 'update_in_progress', lambda: True)
-
-    code = _run(
-        ['daecore', 'setup', '--refresh-templates', '--yes', '--force'],
-        monkeypatch,
-        handlers=_reaching_handlers('setup', reached),
-    )
-
-    assert code == exit_codes.OK
+    path = switching.update_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(json.dumps({'pid': os.getpid(), 'state': 'active', 'purpose': 'update'}).encode())
+    argv = ['daecore', 'setup', '--refresh-templates', '--yes', '--force']
+    with path.open('r+b') as handle, hold_file_lock(handle):
+        proof = update.update_convergence_environment()[update.UPDATE_CONVERGENCE_ENV_VAR]
+        monkeypatch.setenv(update.UPDATE_CONVERGENCE_ENV_VAR, proof)
+        capture_handoffs(monkeypatch)
+        assert _run(argv, monkeypatch, handlers=_reaching_handlers('setup', reached)) == exit_codes.OK
+    assert _run(argv, monkeypatch, handlers=_exploding_handlers('setup')) == exit_codes.DISABLED
     assert reached == ['setup']
 
 
@@ -310,6 +313,7 @@ def test_update_child_marker_without_a_live_update_stays_fenced(
     from daecore.daemon import update
 
     monkeypatch.setenv(update.UPDATE_CONVERGENCE_ENV_VAR, '1')
+    capture_handoffs(monkeypatch)
     monkeypatch.setattr(update, 'update_in_progress', lambda: False)
 
     code = _run(

@@ -92,8 +92,10 @@ class ServeKeyMaterialTests:
         import daecore.daemon.services as daemon_services
         import daecore.security.key_material as key_material
         from daecore.relay_support import startup
+        from daecore.relay_support.environment import handoff_value
         from daecore.security import lock_state
         from daecore.security.key_material import KeyMaterialUnavailableError
+        from tests._helpers.handoffs import capture_handoffs, register_current_receiver
 
         store = self._tmp / 'projects' / 'default' / 'store.enc'
         store.parent.mkdir(parents=True)
@@ -115,7 +117,9 @@ class ServeKeyMaterialTests:
         missing = KeyMaterialUnavailableError('test key unavailable')
         env = {}
         attempt = startup.DaemonSpawnAttempt(env)
+        register_current_receiver(startup, monkeypatch, env)
         monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, env[startup.SPAWN_OUTCOME_ENV])
+        capture_handoffs(monkeypatch)
         real_thread = threading.Thread
         thread = mock.MagicMock()
         diagnostic_threads = []
@@ -141,8 +145,10 @@ class ServeKeyMaterialTests:
                 # A child started after publication inherits no startup
                 # channel, and returning from serving must not publish failed.
                 assert startup.SPAWN_OUTCOME_ENV not in os.environ.copy()
+                assert handoff_value(startup.SPAWN_OUTCOME_ENV) is None
             else:
-                assert os.environ[startup.SPAWN_OUTCOME_ENV] == str(attempt.path)
+                assert startup.SPAWN_OUTCOME_ENV not in os.environ
+                assert handoff_value(startup.SPAWN_OUTCOME_ENV) == str(attempt.path)
 
         from daecore.inference.memory_budget import gpu_reserve_mb, pin_gpu_reserve_mb
 

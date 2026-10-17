@@ -12,7 +12,11 @@ from daecore.daemon import services
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import maintenance_refusal
-from daecore.relay_support.startup import publish_spawn_outcome, report_spawn_failure
+from daecore.relay_support.startup import (
+    publish_spawn_outcome,
+    relinquish_spawn_outcome,
+    report_spawn_failure,
+)
 from daecore.security import key_material
 from daecore.security.key_material import validate_master
 from daecore.storage.database import read_virtualization_ack
@@ -131,7 +135,6 @@ def _launch_noncritical_daemon_services(**kwargs):
 def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote: bool):
     """Acquire the external startup lease, then enter the daemon lifecycle."""
     import json
-    import os
 
     from daecore.daemon.spawn_guard import (
         hand_off_serve_to_current,
@@ -159,7 +162,9 @@ def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote
     # deliberately does not revive the daemon. Every uninstall is
     # installation-wide, so any journal still in a recoverable phase fences
     # startup rather than leaving a daemon serving beside it.
-    install_transaction_id = os.environ.pop(INSTALL_TRANSACTION_ENV_VAR, None)
+    from daecore.relay_support.environment import handoff_value
+
+    install_transaction_id = handoff_value(INSTALL_TRANSACTION_ENV_VAR, consume=True)
     recovery = recover_uninstall_transaction()
     install_start_allowed = completed_uninstall_allows_install_start(
         install_transaction_id,
@@ -224,11 +229,9 @@ def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote
         publish_spawn_outcome('failed')
         return exit_codes.FAILED
     if divergence is not None:
-        from daecore import envconf
+        from daecore.relay_support.startup import serve_handoff_received
 
-        already_handed_off = (
-            str(envconf.get('DAECORE_SERVE_HANDOFF') or '').strip() == '1'
-        )
+        already_handed_off = serve_handoff_received()
         handed_off = False
         if already_handed_off:
             publish_spawn_outcome('failed')
@@ -245,6 +248,7 @@ def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote
                 port=port,
                 pidfile=pidfile,
                 allow_remote=allow_remote,
+                install_transaction_id=install_transaction_id if install_start_allowed else None,
             )
         stderr_note(json.dumps({
             'kind': 'daecore.serve.outdated_runtime',
@@ -689,7 +693,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                                 # Startup is confirmed. This private channel must
                                 # not follow background children or be written by
                                 # the entrypoint's failure fallback at shutdown.
-                                _os.environ.pop('DAECORE_SPAWN_OUTCOME', None)
+                                relinquish_spawn_outcome()
                                 # A drain requested before publication (an early
                                 # /admin/replace or maintenance quiesce) must not
                                 # be erased by this later 'running' write.

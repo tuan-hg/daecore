@@ -1,0 +1,47 @@
+"""One-hop environment transport for internal handoffs."""
+from __future__ import annotations
+
+import os
+
+HANDOFF_ENV_VARS = frozenset({
+    'DAECORE_SERVE_HANDOFF', 'DAECORE_SPAWN_OUTCOME',
+    'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
+    'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND',
+})
+
+_CAPTURED_HANDOFFS = None
+
+
+def capture_handoffs(source=None) -> None:
+    """Move entry-time handoffs out of the environment before starting work.
+
+    The seed stub can transfer its capture directly when it enters the package
+    in the same process. Repeated entry calls cannot replace or revive values.
+    """
+    global _CAPTURED_HANDOFFS
+    source = os.environ if source is None else source
+    if _CAPTURED_HANDOFFS is None:
+        _CAPTURED_HANDOFFS = {name: source[name] for name in HANDOFF_ENV_VARS if name in source}
+    for name in tuple(source):
+        if name.upper() in HANDOFF_ENV_VARS:
+            source.pop(name)
+
+
+def handoff_value(name: str, *, consume: bool = False) -> str | None:
+    """Read captured transport evidence; the receiver must still validate it."""
+    if _CAPTURED_HANDOFFS is None:
+        return None
+    return _CAPTURED_HANDOFFS.pop(name, None) if consume else _CAPTURED_HANDOFFS.get(name)
+
+
+def child_environment(environ=None, *, handoff=None) -> dict[str, str]:
+    """Copy ordinary configuration; forward only explicitly selected handoffs.
+
+    Receivers still validate their evidence. Host configuration and the test
+    lease are not handoffs and keep their existing inheritance.
+    """
+    env = {name: value for name, value in (os.environ if environ is None else environ).items()
+           if name.upper() not in HANDOFF_ENV_VARS}
+    if handoff:
+        env.update(handoff)
+    return env

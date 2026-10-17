@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from daecore.relay_support.environment import child_environment
 from daecore.relay_support.startup import find_executable
 from daecore.subprocesses import no_window_kwargs
 
@@ -24,7 +25,7 @@ def _processor() -> str:
                     return line.partition(':')[2].strip()
         if sys.platform == 'darwin':
             result = subprocess.run(['sysctl', '-n', 'machdep.cpu.brand_string'],
-                                    capture_output=True, text=True, timeout=2, check=False, **no_window_kwargs())
+                                    env=child_environment(), capture_output=True, text=True, timeout=2, check=False, **no_window_kwargs())
             if result.returncode == 0 and result.stdout.strip():
                 return result.stdout.strip()
     except (OSError, subprocess.SubprocessError):
@@ -42,7 +43,7 @@ def _gpu(detail: str | None) -> str:
         try:
             result = subprocess.run(
                 [executable, '--id', identity, '--query-gpu=memory.total', '--format=csv,noheader,nounits'],
-                capture_output=True, text=True, timeout=3, check=False, **no_window_kwargs(),
+                env=child_environment(), capture_output=True, text=True, timeout=3, check=False, **no_window_kwargs(),
             )
             total = float(result.stdout.strip())
             if result.returncode == 0 and total > 0:

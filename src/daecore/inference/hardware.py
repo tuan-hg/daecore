@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import no_window_kwargs, python_command
 
 CPU_PROVIDER = "CPUExecutionProvider"
@@ -57,7 +58,7 @@ def _nvidia_smi_gpu() -> str | None:
     try:
         out = subprocess.run(
             [exe, "-L"],
-            capture_output=True,
+            env=child_environment(), capture_output=True,
             text=True,
             timeout=3.0,
             check=False,
@@ -93,7 +94,7 @@ def _windows_video_controller() -> str | None:
                     "Select-Object -First 1 -ExpandProperty Name"
                 ),
             ],
-            capture_output=True,
+            env=child_environment(), capture_output=True,
             text=True,
             timeout=5.0,
             check=False,
@@ -167,7 +168,7 @@ def _windows_registry_vram_gb() -> float | None:
     try:
         out = subprocess.run(
             [powershell, "-NoProfile", "-Command", script],
-            capture_output=True,
+            env=child_environment(), capture_output=True,
             text=True,
             timeout=5.0,
             check=False,
@@ -227,7 +228,7 @@ def _nvidia_smi_vram_mb() -> tuple[float, float] | None:
     try:
         out = subprocess.run(
             [exe, "--query-gpu=memory.total,memory.free", "--format=csv,noheader,nounits"],
-            capture_output=True,
+            env=child_environment(), capture_output=True,
             text=True,
             timeout=3.0,
             check=False,
@@ -378,7 +379,7 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
     try:
         completed = subprocess.run(
             python_command(probe, python=python_executable),
-            capture_output=True,
+            env=child_environment(), capture_output=True,
             text=True,
             timeout=30.0,
             check=False,

@@ -96,6 +96,7 @@ def test_posix_policies_preserve_executable_and_redirected_streams(monkeypatch, 
     monkeypatch.setattr(multiprocessing, 'set_executable', configured)
     monkeypatch.setattr(multiprocessing, 'get_context', context)
     assert subprocesses.windowless_spawn_context() is context.return_value
+    context.assert_called_once_with('spawn')
     with (tmp_path / 'output.txt').open('w') as output:
         for name in ('stdin', 'stdout', 'stderr'):
             monkeypatch.setattr(sys, name, output)

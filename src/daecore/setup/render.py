@@ -240,17 +240,19 @@ def _stable_daecore_console_script() -> str | None:
     """Resolve ``DAECORE_CLI`` to the pipx seed's ``daecore`` script, if resolvable.
 
     ``DAECORE_SEED_VENV`` is set by the pipx entry stub (``_daecore_entry.py``)
-    when it re-execs into a versioned runtime and is the exact answer. It is
-    absent in every process the stub did not launch — the daemon (spawned
-    with the runtime python directly), source checkouts, tests — so those
-    contexts derive the same script structurally: ``daecore`` on PATH is the
+    when it re-execs into a versioned runtime; its metadata and wrapper
+    must still prove the seed relationship. Intended daemon and update
+    children can receive the same validated seed. Without that evidence,
+    resolve the script structurally: ``daecore`` on PATH is the
     pipx bin shim, and pipx's documented layout puts the seed venv at
     ``<PIPX_HOME>/venvs/daecore`` beside ``<PIPX_HOME>/bin``. Both routes
     return the SAME path on a pipx-managed install; a PATH hit that lies
     under the managed ``runtime/`` root is rejected rather than baked.
     Returns None when no route resolves (non-pipx installs).
     """
-    seed = os.environ.get('DAECORE_SEED_VENV', '').strip()
+    from daecore.daemon.runtime import recorded_seed_venv
+
+    seed = recorded_seed_venv()
     if seed:
         script = _console_script_at(Path(seed), 'daecore')
         if script:
