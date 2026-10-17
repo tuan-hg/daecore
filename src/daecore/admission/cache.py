@@ -117,13 +117,9 @@ class AdmissionDecisionCache:
                 ) WITHOUT ROWID
             """)
         columns = {row[1] for row in conn.execute('PRAGMA table_info(decisions_v2)')}
-        original = {'cache_key', 'input_sha256', 'policy_fingerprint', 'payload_json', 'payload_sha256'}
-        if columns not in (original, original | {'last_used'}):
+        current = {'cache_key', 'input_sha256', 'policy_fingerprint', 'payload_json', 'payload_sha256', 'last_used'}
+        if columns != current:
             raise ValueError('unrecognized admission cache columns')
-        if 'last_used' not in columns:
-            # The constant default gives undated v2 entries one retention
-            # grace period without rewriting every row on the first lookup.
-            conn.execute(f'ALTER TABLE decisions_v2 ADD COLUMN last_used REAL NOT NULL DEFAULT {now!r}')
         indexes = {row[1] for row in conn.execute('PRAGMA index_list(decisions_v2)')}
         if 'decisions_last_used' not in indexes:
             conn.execute('CREATE INDEX IF NOT EXISTS decisions_last_used ON decisions_v2(last_used, cache_key)')
@@ -204,11 +200,6 @@ class AdmissionDecisionCache:
                 pending_removals = self._trim(conn, self._clock())
                 conn.commit()
                 removed = pending_removals
-                if int(conn.execute('PRAGMA auto_vacuum').fetchone()[0]) == 0:
-                    # One migration for pre-retention databases. It is atomic
-                    # and cancellable; later passes reclaim bounded page batches.
-                    conn.execute('PRAGMA auto_vacuum=INCREMENTAL')
-                    conn.execute('VACUUM')
                 conn.execute('PRAGMA incremental_vacuum(4096)').fetchall()
             released = max(0, before - self.path.stat().st_size)
             return WorkResult(self.path, 'removed' if removed or released else 'retained',

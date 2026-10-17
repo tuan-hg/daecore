@@ -343,14 +343,15 @@ def test_source_archive_missing_a_wheel_build_input_fails(build_release, tmp_pat
     assert build_release.verify_bundle(manifest, packages, require_contents=False) == []
 
 
-def test_a_baseline_may_ship_what_this_build_now_leaves_out(build_release, tmp_path: Path) -> None:
-    # Released before the build left the evaluation package out.
+def test_a_baseline_is_held_to_the_same_path_rules(build_release, tmp_path: Path) -> None:
     packages, manifest = make_bundle(
         build_release, tmp_path, payload={**RUNTIME_PAYLOAD, 'daecore/eval/__init__.py': b'EVAL = 1\n'},
     )
-    assert any('evaluation package' in problem for problem in build_release.verify_bundle(manifest, packages))
-    assert build_release.verify_bundle(manifest, packages, require_contents=False) == []
-    # Hygiene still binds a baseline: cached bytecode is refused either way.
+    for require_contents in (True, False):
+        assert any(
+            'evaluation package' in problem
+            for problem in build_release.verify_bundle(manifest, packages, require_contents=require_contents)
+        )
     packages, manifest = make_bundle(
         build_release, tmp_path / 'cached',
         payload={**RUNTIME_PAYLOAD, 'daecore/__pycache__/stale.cpython-312.pyc': b'\x00'},

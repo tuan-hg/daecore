@@ -254,36 +254,17 @@ def test_expiry_and_compaction_preserve_recent_decisions(tmp_path):
     assert cache.lookup(identity(1), POLICY) is None
 
 
-def test_existing_v2_entries_keep_their_exact_payload_and_receive_a_grace_period(tmp_path):
-    original = AdmissionDecisionCache(tmp_path / 'producer.sqlite3')
-    original.store(identity(0), POLICY, DECISION)
-    with original._connect() as connection:
-        row = connection.execute('SELECT cache_key, input_sha256, policy_fingerprint, payload_json, payload_sha256 FROM decisions_v2').fetchone()
-    legacy = tmp_path / 'legacy.sqlite3'
-    with closing(sqlite3.connect(legacy)) as connection, connection:
-        connection.execute('CREATE TABLE decisions_v2 (cache_key TEXT PRIMARY KEY, input_sha256 TEXT NOT NULL, policy_fingerprint TEXT NOT NULL, payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL) WITHOUT ROWID')
-        connection.execute('INSERT INTO decisions_v2 VALUES (?, ?, ?, ?, ?)', tuple(row))
-    now = [1_800_000_000.0]
-    cache = AdmissionDecisionCache(legacy, clock=lambda: now[0])
-    assert cache.lookup(identity(0), POLICY) == DECISION
-    with cache._connect() as connection:
-        after = connection.execute('SELECT cache_key, input_sha256, policy_fingerprint, payload_json, payload_sha256 FROM decisions_v2').fetchone()
-        assert tuple(after) == tuple(row)
-    result = cache.collect()
-    assert result.status in {'retained', 'removed'}
-    with cache._connect() as connection:
-        assert connection.execute('PRAGMA auto_vacuum').fetchone()[0] == 2
-    assert cache.lookup(identity(0), POLICY) == DECISION
-    now[0] += module.MAX_IDLE_SECONDS + 1
-    assert cache.collect().status == 'removed'
-    assert cache.lookup(identity(0), POLICY) is None
-
-
-def test_an_unrecognized_database_is_preserved(tmp_path):
+@pytest.mark.parametrize('statements', [
+    ('CREATE TABLE user_data (body TEXT)', "INSERT INTO user_data VALUES ('keep')"),
+    # A cache from before retention support has no last_used column.
+    ('CREATE TABLE decisions_v2 (cache_key TEXT PRIMARY KEY, input_sha256 TEXT NOT NULL, policy_fingerprint TEXT NOT NULL, '
+     'payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL) WITHOUT ROWID',),
+])
+def test_an_unrecognized_database_is_preserved(tmp_path, statements):
     path = tmp_path / 'decisions.sqlite3'
     with closing(sqlite3.connect(path)) as connection, connection:
-        connection.execute('CREATE TABLE user_data (body TEXT)')
-        connection.execute("INSERT INTO user_data VALUES ('keep')")
+        for statement in statements:
+            connection.execute(statement)
     before = path.read_bytes()
     cache = AdmissionDecisionCache(path)
     assert cache.lookup(identity(0), POLICY) is None

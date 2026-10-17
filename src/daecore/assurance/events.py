@@ -30,7 +30,6 @@ class AssuranceEventFamily(str, Enum):
     CHECKPOINT = "checkpoint"
     RECOVERY_POLICY = "recovery_policy"
     BREACH = "breach"
-    MIGRATION = "migration"
 
 
 class AssuranceEventType(str, Enum):
@@ -63,7 +62,6 @@ class AssuranceEventType(str, Enum):
     CHECKPOINT_FAILED = "checkpoint.failed"
     RECOVERY_APPLICABILITY_LATCHED = "recovery.applicability_latched"
     BREACH_OPENED = "breach.opened"
-    MIGRATION_COMPLETED = "migration.completed"
 
 
 _OBSERVATION_TYPES = frozenset({
@@ -119,7 +117,6 @@ _EVENT_FAMILIES = {
     AssuranceEventFamily.CHECKPOINT: _CHECKPOINT_TYPES,
     AssuranceEventFamily.RECOVERY_POLICY: _RECOVERY_POLICY_TYPES,
     AssuranceEventFamily.BREACH: _BREACH_TYPES,
-    AssuranceEventFamily.MIGRATION: frozenset({AssuranceEventType.MIGRATION_COMPLETED}),
 }
 _EVENT_TO_FAMILY: dict[AssuranceEventType, AssuranceEventFamily] = {}
 for _family, _event_types in _EVENT_FAMILIES.items():
@@ -177,7 +174,6 @@ _REQUIRED_FIELDS = {
     AssuranceEventFamily.CHECKPOINT: frozenset({"checkpoint_id", "state"}),
     AssuranceEventFamily.RECOVERY_POLICY: frozenset({"state"}),
     AssuranceEventFamily.BREACH: frozenset({"issue_key", "state"}),
-    AssuranceEventFamily.MIGRATION: frozenset({"source_digest", "event_count"}),
 }
 _OPTIONAL_FIELDS = {
     AssuranceEventFamily.DECISION: frozenset(
@@ -224,7 +220,6 @@ _OPTIONAL_FIELDS = {
         {"reason_code", "evidence_digest"}
     ),
     AssuranceEventFamily.BREACH: frozenset({"reason_code", "evidence_digest"}),
-    AssuranceEventFamily.MIGRATION: frozenset({"catalog_digest"}),
 }
 _REFERENCE_FIELDS = frozenset(
     {
@@ -256,7 +251,6 @@ _DIGEST_FIELDS = frozenset(
         "evidence_digest",
         "manifest_digest",
         "seal_digest",
-        "source_digest",
     }
 )
 _TIMESTAMP_FIELDS = frozenset({"observed_at", "window_started_at", "window_ended_at"})
@@ -264,7 +258,6 @@ _INTEGER_FIELDS = frozenset(
     {
         "attempt",
         "evaluation_count",
-        "event_count",
         "provider_count",
         "passed_count",
         "failed_count",

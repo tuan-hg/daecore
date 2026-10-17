@@ -1158,10 +1158,7 @@ class AssuranceLedger:
             self._project_recovery_policy(conn, event)
         elif family is AssuranceEventFamily.BREACH:
             self._project_breach(conn, event)
-        elif family not in {
-            AssuranceEventFamily.DECISION,
-            AssuranceEventFamily.MIGRATION,
-        }:
+        elif family is not AssuranceEventFamily.DECISION:
             raise ValueError(f"assurance event family lacks a projection: {family.value}")
 
     def _projection_rows(self, conn, table: str) -> list[dict[str, Any]]:

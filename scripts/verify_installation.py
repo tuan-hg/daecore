@@ -171,8 +171,9 @@ def _tooling_root(path: Path | None) -> Path:
 def _resolve_artifacts(manifest_path: Path, *, baseline: bool = False) -> tuple[Path, Path, dict]:
     """Read the custody manifest and bind the exact bytes it attests to.
 
-    A baseline was released under its own content rules, so only its custody
-    is checked; the candidate is also held to this release's contents.
+    A baseline skips this release's required runtime payload and build
+    inputs; both are held to custody, archive hygiene, version identity and
+    wheel/sdist parity.
     """
     try:
         payload = json.loads(manifest_path.read_text(encoding='utf-8'))

@@ -59,7 +59,7 @@ import tarfile
 import tomllib
 import zipfile
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -939,23 +939,15 @@ def validate_manifest(manifest: object) -> list[str]:
 # Bundle verification
 # ---------------------------------------------------------------------------
 
-def _predecessor_residue(result: residue.ScanResult) -> residue.ScanResult:
-    """A predecessor's scan without the path hits only this source's build layout raises."""
-    return replace(result, hits=tuple(
-        hit for hit in result.hits
-        if hit[1] != 0 or residue.forbidden_path_reason(hit[0], layout=False) is not None
-    ))
-
-
 def verify_bundle(manifest: dict, packages_dir: Path, *, require_contents: bool = True) -> list[str]:
     """Re-derive every recorded fact from the artifacts on disk.
 
     Returns the list of problems; an empty list means the bytes in
     ``packages_dir`` are exactly the bytes the manifest attests to.
-    ``require_contents`` also holds the archives to the contents this
-    release requires. An update rehearsal's baseline was built by an
-    earlier release under its own content rules, so it is checked for
-    custody alone.
+    ``require_contents`` also holds the archives to the runtime payload
+    and build inputs this release requires; an update rehearsal's
+    baseline skips those. Both modes enforce custody, archive hygiene,
+    version identity and wheel/sdist parity.
     """
     problems = validate_manifest(manifest)
     if problems:
@@ -1019,12 +1011,11 @@ def verify_bundle(manifest: dict, packages_dir: Path, *, require_contents: bool 
             lambda: require_runtime_payload('source archive', sdist.runtime),
             lambda: require_sdist_build_inputs(sdist),
         ) if require_contents else ()
-        scanned = (lambda result: result) if require_contents else _predecessor_residue
         for check in (
             lambda: require_version_identity(version=version, wheel=wheel, sdist=sdist),
             *contents,
-            lambda: require_clean_residue(scanned(wheel.residue)),
-            lambda: require_clean_residue(scanned(sdist.residue)),
+            lambda: require_clean_residue(wheel.residue),
+            lambda: require_clean_residue(sdist.residue),
             lambda: compare_runtime_payloads(wheel, sdist),
         ):
             try:
