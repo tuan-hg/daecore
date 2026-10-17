@@ -384,7 +384,6 @@ def test_hard_exclusions_survive_a_full_sweep_even_when_old(tmp_path):
     now = 1_800_000_000.0
     protected_names = [
         'queries.jsonl',
-        'audit.jsonl',
         'erasure.enc',
         'erasure.enc-wal',
         'erasure.enc-shm',

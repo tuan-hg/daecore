@@ -12,13 +12,8 @@ from daecore.observability.rotate import (
     rotated_log_paths,
 )
 from daecore.path_lock import serialized_path
-from daecore.time_utils import parse_time
 
 SEMCONV_VERSION = 1
-
-LEGACY_NATIVE_PRUNE_HISTORY_CUTOFF = datetime(
-    2026, 7, 24, 14, 26, 22, tzinfo=UTC,
-)
 
 _LEVELS = {'debug', 'info', 'warn', 'error'}
 
@@ -184,15 +179,6 @@ _MCP_EVENTS = {
         'retry_after_ms': INT,
         'current_count': INT,
     }),
-    # No longer written: the call's own audit row now records the refusal and
-    # its `rejected_arguments`. Kept so rows already in rotated logs verify.
-    'mcp_tool_invalid_arguments': _schema(optional={
-        'tool': STR,
-        'requester': STR,
-        'client_id': STR,
-        'unknown_arguments': LIST,
-        'accepted_arguments': LIST,
-    }),
     'recall_return': _schema({'outcome': STR, 'credited': INT}),
     'mcp_connection_opened': _schema({
         'connection_id': STR,
@@ -284,14 +270,6 @@ _DAEMON_EVENTS = {
     }, {
         'prior_dir': NULLABLE_STR,
     }),
-    # Historical-only vocabulary. The configuration cutover producer and route
-    # are retired, but retained rotation rings still contain its valid receipt.
-    'update.config_migrated': _schema({
-        'workspaces': INT,
-        'content_sha256': STR,
-    }, {
-        'stanzas_added': INT,
-    }),
     'reconcile.drift_detected': _schema({
         'source': STR,
         'drifted_rules': LIST,
@@ -301,18 +279,6 @@ _DAEMON_EVENTS = {
     'reconcile.deferred': _schema({
         'reason': STR,
         'rules': LIST,
-    }),
-    # Historical-only vocabulary. The background auto-reconcile executor and
-    # its retry state are retired — every registered rule is operator-owned —
-    # but retained rotation rings may still contain these valid records.
-    'reconcile.rule_failed': _schema({
-        'rule': STR,
-        'attempts': INT,
-        'error': STR,
-    }),
-    'reconcile.state_write_failed': _schema({
-        'rule': STR,
-        'detail': STR,
     }),
     'reconcile.snapshot_write_failed': _schema({
         'source': STR,
@@ -631,26 +597,6 @@ _REINDEX_EVENTS = {
     }),
 }
 
-_AUDIT_EVENTS = {
-    'inspect_invoked': _schema({
-        'subcommand': STR,
-        'args': DICT,
-        'operator': STR,
-        'cwd': STR,
-    }),
-}
-
-_LEGACY_NATIVE_PRUNE_EVENT = _schema({
-    'level': STR,
-    'timestamp': STR,
-    'source_kind': STR,
-    'source_path': STR,
-    'source_consent_key': STR,
-    'record_count': INT,
-    'record_ids': LIST,
-    'retention_days': INT,
-})
-
 LOG_SCHEMAS: dict[str, LogSchema] = {
     'mcp_events': LogSchema(
         filename='mcp_events.jsonl',
@@ -704,16 +650,6 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
         synthetic_event='query_recorded',
         sealed=True,
     ),
-    'audit': LogSchema(
-        filename='audit.jsonl',
-        base_required={
-            'schema_version': INT,
-            'kind': STR,
-            'created_at': STR,
-        },
-        events=_AUDIT_EVENTS,
-        base_optional=_GENERIC_EVENT_OPTIONAL,
-    ),
 }
 
 _LOG_BY_FILENAME = {schema.filename: name for name, schema in LOG_SCHEMAS.items()}
@@ -758,7 +694,6 @@ def _validate_event_record(
     *,
     file: str | None,
     line: int | None,
-    schema_event_override: EventSchema | None = None,
 ) -> list[EventValidationIssue]:
     schema = LOG_SCHEMAS.get(log_name)
     event_timestamp = _event_timestamp(record)
@@ -805,7 +740,7 @@ def _validate_event_record(
             event_timestamp=event_timestamp,
         ))
         return issues
-    if schema_event_override is None and event_name not in schema.events:
+    if event_name not in schema.events:
         issues.append(_issue(
             log_name,
             'unknown_event_name',
@@ -817,7 +752,7 @@ def _validate_event_record(
         ))
         return issues
 
-    event_schema = schema_event_override or schema.events[event_name]
+    event_schema = schema.events[event_name]
     issues.extend(_validate_fields(
         log_name,
         record,
@@ -985,7 +920,7 @@ def verify_event_logs(
                     line_number,
                 ))
                 continue
-            issues.extend(_validate_persisted_event_record(
+            issues.extend(_validate_event_record(
                 log_name,
                 row,
                 file=segment.name,
@@ -998,35 +933,6 @@ def verify_event_logs(
         issues=issues,
         verified_at=datetime.now(tz=UTC).isoformat(timespec='seconds'),
     )
-
-
-def _validate_persisted_event_record(
-    log_name: str,
-    record: dict[str, Any],
-    *,
-    file: str | None,
-    line: int | None,
-) -> list[EventValidationIssue]:
-    schema_event_override = _legacy_event_schema(log_name, record)
-    return _validate_event_record(
-        log_name,
-        record,
-        file=file,
-        line=line,
-        schema_event_override=schema_event_override,
-    )
-
-
-def _legacy_event_schema(
-    log_name: str,
-    record: dict[str, Any],
-) -> EventSchema | None:
-    if log_name != 'audit' or record.get('kind') != 'native_memory_pruned':
-        return None
-    event_time = parse_time(record.get('created_at') or record.get('timestamp'))
-    if event_time is None or event_time >= LEGACY_NATIVE_PRUNE_HISTORY_CUTOFF:
-        return None
-    return _LEGACY_NATIVE_PRUNE_EVENT
 
 
 def _event_timestamp(record: dict[str, Any]) -> str | None:

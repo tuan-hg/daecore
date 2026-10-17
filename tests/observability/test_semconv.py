@@ -502,41 +502,6 @@ def test_verify_event_logs_checks_rotated_segments(tmp_path) -> None:
     ]
 
 
-def test_retired_native_prune_event_is_tolerated_only_as_history(tmp_path) -> None:
-    from daecore.observability.semconv import verify_event_logs
-
-    def _row(created_at: str) -> dict:
-        return {
-            'schema_version': 1,
-            'kind': 'native_memory_pruned',
-            'created_at': created_at,
-            'timestamp': created_at,
-            'level': 'info',
-            'source_kind': 'codex',
-            'source_path': 'C:/example',
-            'source_consent_key': 'imported:codex',
-            'record_count': 2,
-            'record_ids': ['m1', 'm2'],
-            'retention_days': 3,
-        }
-
-    (tmp_path / 'audit.jsonl').write_text(
-        '\n'.join([
-            json.dumps(_row('2026-05-27T03:00:47Z')),
-            json.dumps(_row('2026-07-25T03:00:47Z')),
-        ]) + '\n',
-        encoding='utf-8',
-    )
-
-    report = verify_event_logs(tmp_path)
-
-    assert [
-        (issue.code, issue.event_timestamp)
-        for issue in report.issues
-        if issue.event_name == 'native_memory_pruned'
-    ] == [('unknown_event_name', '2026-07-25T03:00:47Z')]
-
-
 def test_runtime_validation_rejects_retired_upgrade_name_even_before_cutover() -> None:
     from daecore.observability.semconv import validate_event_record
 

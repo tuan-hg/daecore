@@ -165,7 +165,6 @@ def _path_preimage(path: Path) -> tuple | None:
 _NEVER_TOUCH_NAMES = frozenset({
     # Telemetry/event logs -- retention belongs to the owning subsystem.
     'queries.jsonl',
-    'audit.jsonl',
     # Encrypted final-erasure authority. It owns pending requests, receipts,
     # and permanent markers as one database.
     'erasure.enc',
