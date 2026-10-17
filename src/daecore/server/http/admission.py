@@ -51,7 +51,7 @@ class MaintenanceAdmissionCache:
             return None if self._cached is None else dict(self._cached)
 
 
-def _run_http_operation(path: str, fn, *, arrived: float | None = None):
+def _run_http_operation(path: str, fn, *, arrived: float | None = None, timeout_sec: float | None = None):
     """Execute one registered lifecycle route under central admission. A
     routine call is slow from its monotonic ``arrived`` time, so waiting for
     a worker or for admission counts too."""
@@ -72,7 +72,7 @@ def _run_http_operation(path: str, fn, *, arrived: float | None = None):
 
     routine = path in _ROUTINE_ROUTES
     with operation_scope(operation_type, initiator=Initiator.HTTP, trace_routine_lifecycle=not routine,
-                         trace_completion=notable if routine else None, arrived=arrived):
+                         trace_completion=notable if routine else None, arrived=arrived, timeout_sec=timeout_sec):
         result = fn()
     return result
 

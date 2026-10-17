@@ -357,8 +357,8 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC': EnvVar(
         'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', float, 5.0,
-        'Grace period after a tool timeout before Daecore terminates a worker '
-        'process that is still running; 0 exits immediately, and a value above '
+        'Grace after an MCP tool or CLI retrieval deadline before the daemon '
+        'exits if its worker is still running; 0 exits immediately, and a value above '
         '999985 is capped there',
         OwnerCategory.SERVER,
     ),
@@ -385,7 +385,8 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC': EnvVar(
         'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', float, 30.0,
-        'Overall daemon auto-spawn budget before a host connector gives up',
+        'Budget for host connector auto-spawn and CLI search preparation '
+        '(start, identity and attachment)',
         OwnerCategory.DAEMON,
     ),
     'DAECORE_UPDATE_CHECK': EnvVar(

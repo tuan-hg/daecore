@@ -174,7 +174,8 @@ def cmd_search(args):
                 retryable=exc.retryable,
             ).to_payload())
         else:
-            term.step('fail', 'Search unavailable', detail=str(exc), stream=sys.stderr)
+            term.step('fail', 'Search failed' if exc.code == 'deadline_exceeded' else 'Search unavailable',
+                      detail=str(exc), stream=sys.stderr)
             term.fix_hint('daecore doctor', stream=sys.stderr)
         return exit_codes.FAILED
     if machine_mode:

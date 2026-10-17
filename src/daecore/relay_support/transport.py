@@ -625,7 +625,7 @@ class _ConversationAttachment:
 
 # The relay's HTTP read timeout: the daemon's tool deadline plus headroom, so
 # the daemon's own timeout error always arrives first (see run_relay).
-_READ_TIMEOUT_SEC = protocol.TOOL_TIMEOUT_SEC + 15.0
+_READ_TIMEOUT_SEC = protocol.TOOL_RESPONSE_TIMEOUT_SEC
 
 
 # --------------------------------------------------------------------------- #

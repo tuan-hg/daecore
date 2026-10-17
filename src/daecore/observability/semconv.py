@@ -247,6 +247,10 @@ _MCP_EVENTS = {
 }
 
 _DAEMON_EVENTS = {
+    'retrieval.runtime': _schema({'route': STR, 'outcome': STR}, {
+        'timeout_sec': NUMBER, 'duration_ms': NUMBER, 'active_timed_workers': INT,
+        'hard_exit_after_sec': NUMBER, 'exit_code': INT,
+    }, closed=True),
     'update.phase_duration': _schema({
         'phase': STR,
         'duration_ms': NUMBER,

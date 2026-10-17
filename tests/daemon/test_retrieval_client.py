@@ -125,7 +125,7 @@ def test_search_delivers_ten_whole_memories_even_when_json_escaping_exceeds_eigh
     assert 8 * 1024 * 1024 < len(raw) < 16 * 1024 * 1024
     paths = wire_response(raw)
 
-    result = retrieval_client.execute_daemon_retrieval(request, deadline_sec=30)
+    result = retrieval_client.execute_daemon_retrieval(request)
 
     assert result == expected
     assert [item['excerpt'] for item in result.items] == texts
@@ -139,7 +139,7 @@ def test_oversized_response_is_refused_and_releases_lease(wire_response, mode, l
     paths = wire_response(b' ' * (limit + 1))
 
     with pytest.raises(retrieval_client.DaemonRetrievalError) as raised:
-        retrieval_client.execute_daemon_retrieval(request, deadline_sec=30)
+        retrieval_client.execute_daemon_retrieval(request)
 
     assert raised.value.code == 'response_too_large'
     assert raised.value.retryable is False
@@ -150,7 +150,7 @@ def test_one_shot_search_acquires_and_releases_one_operation_lease(tmp_path, wir
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     calls = []
     paths = wire_response(json.dumps(_response(request).to_payload()).encode(), calls=calls)
-    result = retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
+    result = retrieval_client.execute_daemon_retrieval(request)
     assert result == _response(request)
     assert paths == ['/attach', '/retrieval', '/attach/release']
     assert calls == [{'kind': 'operation'}, request.to_payload(), {'attachment_id': 'lease'}]
@@ -179,11 +179,11 @@ def test_explicit_daemon_url_refuses_before_reading_attachment_credentials(
         retrieval_client.DaemonRetrievalError,
         match='local authenticated Daecore service',
     ):
-        retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
+        retrieval_client.execute_daemon_retrieval(request)
 
 
 def test_deadline_expires_before_daemon_start(monkeypatch, tmp_path) -> None:
-
+    monkeypatch.setenv('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', '0')
     monkeypatch.setattr(
         retrieval_client,
         'ensure_daemon_for_demand',
@@ -193,16 +193,16 @@ def test_deadline_expires_before_daemon_start(monkeypatch, tmp_path) -> None:
 
     with pytest.raises(
         retrieval_client.DaemonRetrievalError,
-        match='deadline expired',
+        match='Daecore preparation timed out before the search could start',
     ):
-        retrieval_client.execute_daemon_retrieval(request, deadline_sec=0)
+        retrieval_client.execute_daemon_retrieval(request)
 
 
 def test_incompatible_daemon_response_still_releases_the_lease(tmp_path, wire_response):
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     paths = wire_response(b'{"not":"the contract"}')
     with pytest.raises(retrieval_client.DaemonRetrievalError, match='incompatible search response'):
-        retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
+        retrieval_client.execute_daemon_retrieval(request)
     assert paths == ['/attach', '/retrieval', '/attach/release']
 
 
@@ -220,7 +220,7 @@ def test_retrieval_error_survives_generator_context_unwinding(wire_response):
             raise
 
     with pytest.raises(retrieval_client.DaemonRetrievalError) as raised, boundary():
-        retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
+        retrieval_client.execute_daemon_retrieval(request)
 
     assert observed == [raised.value]
     assert raised.value.__traceback__ is not None
@@ -235,7 +235,7 @@ def test_http_status_cannot_contradict_a_success_envelope(tmp_path, wire_respons
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     paths = wire_response(json.dumps(_response(request).to_payload()).encode(), status=503)
     with pytest.raises(retrieval_client.DaemonRetrievalError, match='status contradicted'):
-        retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
+        retrieval_client.execute_daemon_retrieval(request)
     assert paths == ['/attach', '/retrieval', '/attach/release']
 
 
@@ -244,7 +244,7 @@ def test_response_for_another_request_is_rejected_and_releases_the_lease(tmp_pat
     other = RetrievalRequest.search('different query', cwd=str(tmp_path))
     paths = wire_response(json.dumps(_response(other).to_payload()).encode())
     with pytest.raises(retrieval_client.DaemonRetrievalError, match='belongs to another request'):
-        retrieval_client.execute_daemon_retrieval(request, deadline_sec=10)
+        retrieval_client.execute_daemon_retrieval(request)
     assert paths == ['/attach', '/retrieval', '/attach/release']
 
 
@@ -254,5 +254,158 @@ def test_pre_execution_failure_need_not_echo_the_request(tmp_path, wire_response
         None, mode='search', error='retrieval authentication failed', code='authentication_failed',
     )
     paths = wire_response(json.dumps(refusal.to_payload()).encode(), status=403)
-    assert retrieval_client.execute_daemon_retrieval(request, deadline_sec=10) == refusal
+    assert retrieval_client.execute_daemon_retrieval(request) == refusal
     assert paths == ['/attach', '/retrieval', '/attach/release']
+
+
+@pytest.fixture
+def clock_wire(monkeypatch):
+    """Advance a fake clock at the actual health, challenge and HTTP boundaries."""
+    from types import SimpleNamespace
+
+    from daecore.daemon import pidfile, process_control
+    from daecore.relay_support import protocol
+
+    clock = [0.0]
+    calls = []
+    monkeypatch.setattr(retrieval_client, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setenv('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', '30')
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30)
+    record = SimpleNamespace(kind='current', state='running', complete_current_identity=True,
+                             pid=123, fields={'host': '127.0.0.1', 'port': 12346,
+                                              'attach_token': 'test-token'})
+    monkeypatch.setattr(pidfile, 'read_pidfile', lambda _path: record)
+
+    def health(*_args, **kwargs):
+        calls.append(('health', kwargs['timeout']))
+        clock[0] += 1
+        return {'pid': 123, 'version': '0.2.0', 'drain': {}}
+
+    monkeypatch.setattr(process_control, 'daemon_health', health)
+
+    def supply(request, *, preparation=8, outcome='success', cleanup_failure=None):
+        routes = iter(('/attach', '/retrieval', '/attach/release'))
+
+        def ensure(**kwargs):
+            calls.append(('start', kwargs['budget_sec']))
+            clock[0] += preparation - 2
+            return ('https://127.0.0.1:12346/mcp', '127.0.0.1', 12346, False)
+
+        def credential(*_args, **kwargs):
+            route = next(routes)
+            calls.append((route + ':challenge', kwargs['timeout']))
+            clock[0] += {'/attach': .5, '/retrieval': 1, '/attach/release': .25}[route]
+            return {'X-Test': 'ticket'}
+
+        def open_response(http_request, *, timeout):
+            from urllib.error import HTTPError, URLError
+
+            route = http_request.full_url.removeprefix('https://127.0.0.1:12346')
+            calls.append((route, timeout))
+            if route == '/attach':
+                clock[0] += .5
+                raw = b'{"attachment_id":"lease"}'
+            elif route == '/attach/release':
+                clock[0] += .25
+                if cleanup_failure == 'unexpected':
+                    raise RuntimeError('cleanup failed')
+                if cleanup_failure == 'transport':
+                    raise URLError('cleanup unavailable')
+                raw = b'{"released":true}'
+            else:
+                clock[0] += 24 if outcome != 'transport_timeout' else timeout
+                calls.append(('response_at', clock[0]))
+                if outcome == 'transport_timeout':
+                    raise URLError(TimeoutError('socket expired'))
+                if outcome == 'malformed':
+                    raw = b'{'
+                elif outcome == 'daemon_timeout':
+                    failure = RetrievalResponse.failure(
+                        request, mode=request.mode, code='deadline_exceeded', retryable=True,
+                        error='Retrieval timed out after 30 seconds. Retry once; if it repeats, run `daecore doctor`.',
+                    )
+                    raise HTTPError(http_request.full_url, 503, 'busy', {},
+                                    io.BytesIO(json.dumps(failure.to_payload()).encode()))
+                else:
+                    raw = json.dumps(_response(request).to_payload()).encode()
+            response = io.BytesIO(raw)
+            response.status = 200
+            return response
+
+        monkeypatch.setattr(retrieval_client, 'ensure_daemon_for_demand', ensure)
+        monkeypatch.setattr(retrieval_client, 'credential_header', credential)
+        monkeypatch.setattr(retrieval_client, 'urlopen', open_response)
+        return calls, clock
+
+    return supply
+
+
+@pytest.mark.parametrize('preparation', [8, 29])
+def test_preparation_does_not_consume_the_response_allowance(clock_wire, preparation):
+    from daecore.relay_support import protocol
+
+    request = RetrievalRequest.search('query')
+    calls, clock = clock_wire(request, preparation=preparation)
+
+    assert retrieval_client.execute_daemon_retrieval(request) == _response(request)
+    assert calls == [
+        ('start', 30), ('health', 2), ('/attach:challenge', min(2, 31 - preparation)),
+        ('/attach', 30.5 - preparation), ('/retrieval:challenge', 2),
+        ('/retrieval', protocol.TOOL_RESPONSE_TIMEOUT_SEC - 1),
+        ('response_at', preparation + 25), ('/attach/release:challenge', 2),
+        ('/attach/release', 1.75),
+    ]
+    assert protocol.TOOL_RESPONSE_TIMEOUT_SEC == protocol.TOOL_TIMEOUT_SEC + 15 == 45
+    assert clock[0] == preparation + 25.5
+
+
+@pytest.mark.parametrize('outcome', ['success', 'daemon_timeout', 'malformed', 'transport_timeout'])
+@pytest.mark.parametrize('cleanup_failure', [None, 'transport', 'unexpected'])
+def test_search_keeps_its_outcome_and_always_gets_fresh_cleanup(clock_wire, outcome, cleanup_failure):
+    request = RetrievalRequest.search('query')
+    calls, _ = clock_wire(request, outcome=outcome, cleanup_failure=cleanup_failure)
+    if outcome == 'success':
+        assert retrieval_client.execute_daemon_retrieval(request) == _response(request)
+    elif outcome == 'daemon_timeout':
+        result = retrieval_client.execute_daemon_retrieval(request)
+        assert not result.ok and result.code == 'deadline_exceeded' and result.retryable
+        assert result.request == request.to_payload()
+        assert result.error == 'Retrieval timed out after 30 seconds. Retry once; if it repeats, run `daecore doctor`.'
+    else:
+        with pytest.raises(retrieval_client.DaemonRetrievalError) as raised:
+            retrieval_client.execute_daemon_retrieval(request)
+        assert raised.value.code == ('invalid_response' if outcome == 'malformed' else 'deadline_exceeded')
+        if outcome == 'transport_timeout':
+            assert str(raised.value) == (
+                'Daecore did not answer before the response deadline; the request may still be running.'
+            )
+            assert raised.value.retryable
+    assert calls[-2:] == [('/attach/release:challenge', 2), ('/attach/release', 1.75)]
+
+
+@pytest.mark.parametrize('trusted_after_recovery', [True, False])
+def test_completed_recovery_cannot_restart_an_expired_preparation_budget(monkeypatch, trusted_after_recovery):
+    from types import SimpleNamespace
+
+    from daecore.daemon import automatic_recovery, pidfile, process_control
+
+    clock = [0.0]
+    recovered = []
+    monkeypatch.setenv('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', '30')
+    monkeypatch.setattr(retrieval_client, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(process_control, 'resolve_endpoint',
+                        lambda: ('https://127.0.0.1:12346/mcp', '127.0.0.1', 12346, False))
+    monkeypatch.setattr(process_control, 'daemon_trusted',
+                        lambda *a, **kw: bool(recovered) and trusted_after_recovery)
+
+    def recover():
+        clock[0] += 35
+        recovered.append('finished')
+
+    monkeypatch.setattr(automatic_recovery, 'attempt_automatic_maintenance_recovery', recover)
+    monkeypatch.setattr(pidfile, 'read_pidfile', lambda *_: pytest.fail('preparation already expired'))
+    monkeypatch.setattr(process_control, 'spawn_and_wait', lambda *a, **kw: pytest.fail('no new spawn'))
+    with pytest.raises(retrieval_client.DaemonRetrievalError, match='preparation timed out') as raised:
+        retrieval_client.execute_daemon_retrieval(RetrievalRequest.search('query'))
+    assert raised.value.code == 'deadline_exceeded'
+    assert recovered == ['finished']

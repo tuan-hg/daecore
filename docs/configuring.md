@@ -231,12 +231,15 @@ Unset settings use their defaults. An invalid value keeps the last accepted sett
 | `[setup.codex]` `approval_mode` | string | `"approve"` or `"auto"` | `"approve"` | next `daecore setup` or `daecore update` | Allow Daecore tools without asking (`approve`) or follow Codex's approval policy (`auto`). |
 <!-- End of the generated settings table. -->
 
-Agent tool calls have two fixed limits that are not settings: each call ends
-after 30 seconds with a timeout error, and each agent session may call one tool
+Agent tool calls have two fixed limits that are not settings: each call has a
+30-second execution deadline, and each agent session may call one tool
 at most 180 times a minute. Agents keep their own limits too: `daecore setup`
 gives Codex `tool_timeout_sec = 60`, so Daecore's own timeout reply reaches it
 first, while an agent that stops waiting sooner than 30 seconds ends the call
-before that reply arrives.
+before that reply arrives. CLI search uses the same 30-second execution deadline.
+Starting and attaching the daemon has a separate preparation budget (default
+30 seconds); after attachment, the CLI waits 45 seconds for the answer, as the
+relay does.
 
 `[posture] trusted_principals` lists the principals you have deliberately
 granted access to the Daecore home, its relay directory, or its pidfile: a

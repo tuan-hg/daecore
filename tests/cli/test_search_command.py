@@ -417,3 +417,33 @@ def test_unresolved_workspace_notice_names_the_disabled_workspace(monkeypatch, c
     assert "Searched memory only: the workspace 'docs' owning this directory is disabled" in err
     assert '`daecore enable docs` restores it' in err
     assert CORPUS_UNRESOLVED_CODE not in err and 'channel' not in err
+
+
+@pytest.mark.parametrize('json_mode', [False, True])
+@pytest.mark.parametrize('failure', ['deadline_exceeded', 'operation_refused', 'transport_timeout'])
+def test_search_deadline_and_capacity_failures_exit_one(monkeypatch, capsys, json_mode, failure):
+    from daecore.daemon.retrieval_client import DaemonRetrievalError
+
+    message = {
+        'deadline_exceeded': 'Retrieval timed out after 30 seconds. Retry once; if it repeats, run `daecore doctor`.',
+        'operation_refused': 'Daecore is busy with other requests; retry shortly.',
+        'transport_timeout': 'Daecore did not answer before the response deadline; the request may still be running.',
+    }[failure]
+    code = 'deadline_exceeded' if failure == 'transport_timeout' else failure
+
+    def execute(request):
+        if failure == 'transport_timeout':
+            raise DaemonRetrievalError(message, code=code)
+        return RetrievalResponse.failure(request, mode=request.mode, error=message, code=code, retryable=True)
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args(json=json_mode)) == 1
+    streams = capsys.readouterr()
+    if json_mode:
+        payload = json.loads(streams.out)
+        assert streams.err == ''
+        assert payload['ok'] is False and payload['retryable'] is True
+        assert payload['mode'] == 'search' and payload['code'] == code
+        assert payload['error'] == message and payload['items'] == []
+    else:
+        assert 'Search failed' in streams.err and message in streams.err

@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: CLI search shares the tool execution deadline (2026-10-17).**
+  Starting and attaching the daemon no longer consumes search time. The
+  daemon enforces the same 30-second deadline as MCP tools, and the CLI
+  allows 45 seconds for its response. Timeout and capacity failures return
+  a retryable error and exit 1; late work retains its resources until it
+  finishes or the daemon exits after the containment grace.
+
 - **Changed: one fixed tool deadline and rate limit (2026-10-16).** Every
   agent tool call ends after 30 seconds, and each agent session may call a
   tool at most 180 times a minute, whichever process started the daemon;

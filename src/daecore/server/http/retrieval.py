@@ -6,10 +6,14 @@ import json
 from starlette.responses import JSONResponse
 
 from daecore import exception_text
+from daecore.evidence_identity import EvidenceIdentityError
+from daecore.inference.model.registry import ModelStagingInProgress
+from daecore.memory.evidence_inspection import InvalidContinuation, StaleEvidenceReference
+from daecore.operations.errors import OperationRefusedError
 from daecore.server import attachments as server_attachments
 from daecore.server.auth_gate import SCOPE_CONTENT
-from daecore.server.http import admission as server_http_admission
-from daecore.server.lifecycle import get_context
+from daecore.server.reads.service import InspectionUnavailable
+from daecore.server.tool_runtime import ToolDeadlineExceeded, ToolWorkersBusy, run_http_tool
 
 
 async def retrieval(request):
@@ -84,44 +88,37 @@ async def retrieval(request):
             status_code=400,
         )
 
-    import asyncio as _asyncio
-
-    from daecore.evidence_identity import EvidenceIdentityError
-    from daecore.inference.model.registry import ModelStagingInProgress
-    from daecore.memory.evidence_inspection import (
-        InvalidContinuation,
-        StaleEvidenceReference,
-    )
-    from daecore.operations.errors import OperationRefusedError
-    from daecore.server.reads.service import InspectionUnavailable, execute_retrieval
-
-    serving = get_context()
-
     def _execute_retrieval():
         from daecore.server.content_access import check_content_access
+        from daecore.server.reads.service import execute_retrieval
 
-        with serving.request():
-            check_content_access('retrieval', breach_check=True, content_readiness=parsed.mode == 'search')
-            execution = execute_retrieval(parsed)
-            from daecore.server.response_write import prepare_return
+        check_content_access('retrieval', breach_check=True, content_readiness=parsed.mode == 'search')
+        execution = execute_retrieval(parsed)
+        from daecore.server.response_write import prepare_return
 
-            return prepare_return(
-                execution.response.to_payload(), bundle=execution.bundle,
-                request=request, requester='cli',
-                retrieval_identity=(execution.response.ranking or {}).get('identity'),
-                eligible=(execution.response.ok and parsed.mode == 'search'
-                          and execution.bundle is not None
-                          and execution.bundle['selection']['status'] == 'confident'),
-            )
+        response_payload = prepare_return(
+            execution.response.to_payload(), bundle=execution.bundle,
+            request=request, requester='cli',
+            retrieval_identity=(execution.response.ranking or {}).get('identity'),
+            eligible=(execution.response.ok and parsed.mode == 'search'
+                      and execution.bundle is not None
+                      and execution.bundle['selection']['status'] == 'confident'),
+        )
+        # JSONResponse encodes here, inside the same timed and admitted worker.
+        status = 200
+        if not execution.response.ok:
+            status = 503 if execution.response.retryable else 500
+            if execution.response.code == 'invalid_request':
+                status = 400
+        return JSONResponse(response_payload, status_code=status)
 
     try:
-        response_payload = await _asyncio.get_running_loop().run_in_executor(
-            None,
-            lambda: server_http_admission._run_http_operation(
-                '/retrieval',
-                _execute_retrieval,
-            ),
-        )
+        return await run_http_tool('/retrieval', _execute_retrieval)
+    except (ToolDeadlineExceeded, ToolWorkersBusy) as exc:
+        return JSONResponse(RetrievalResponse.failure(
+            parsed, mode=parsed.mode, error=str(exc), retryable=True,
+            code='deadline_exceeded' if isinstance(exc, ToolDeadlineExceeded) else 'operation_refused',
+        ).to_payload(), status_code=503)
     except InvalidContinuation as exc:
         response_payload = RetrievalResponse.failure(
             parsed,
@@ -188,7 +185,7 @@ async def retrieval(request):
                 ('models_staging', 'model_staging'),
                 ('models_warming', 'models_warming'),
                 ('daemon_stopping', 'daemon_stopping'),
-            ) if data.get(flag)), data.get('failure_class') or 'content_refused')
+            ) if data.get(flag)), data.get('code') or data.get('failure_class') or 'content_refused')
             return JSONResponse(RetrievalResponse.failure(
                 parsed, mode=parsed.mode, error=refusal.message, code=code,
                 retryable=bool(data.get('retryable', False)),
@@ -200,4 +197,3 @@ async def retrieval(request):
             code='retrieval_failed',
         ).to_payload()
         return JSONResponse(response_payload, status_code=500)
-    return JSONResponse(response_payload)

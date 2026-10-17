@@ -503,14 +503,19 @@ Then run `daecore setup`, which writes the new port into every agent
 connection, and `daecore restart`. Commands that start the daemon read the same
 setting, so the daemon and your agents agree on the port.
 
-### MCP tool call hangs or times out
+### Tool call or CLI search hangs or times out
 
 **Cause:** the daemon is reachable, but a tool handler or proxy session
 is not completing. Codex may show its own tool timeout; hosts without a
 client-side deadline can appear to hang indefinitely.
 
-**Fix:** Daecore ends every tool call after 30 seconds with a timeout
-error. When it fires, inspect:
+**Fix:** MCP tools and CLI search share a 30-second execution deadline.
+CLI startup and attachment have a separate preparation budget (default 30
+seconds), followed by a fresh 45-second response allowance. A daemon timeout
+prints `Search failed` with `Retrieval timed out after 30 seconds`; JSON mode
+returns a retryable `deadline_exceeded` envelope. Both modes exit 1. A full
+worker pool instead returns `operation_refused` and asks you to retry shortly.
+When a timeout repeats, inspect:
 
 ```bash
 daecore doctor
@@ -518,13 +523,19 @@ daecore doctor
 
 and check `~/.daecore/mcp_events.jsonl` for `mcp_tool_timed_out`,
 `mcp_tool_busy`, `mcp_tool_timeout_hard_exit`, or `mcp_connection_failed`.
+For CLI search, check `~/.daecore/daemon_events.jsonl` for `retrieval.runtime`
+with outcome `timed_out`, `busy`, `late_finished` or `hard_exit`.
 Active/recent proxy state is best-effort in
 `~/.daecore/mcp_connections.json`. When a tool exceeds the native deadline,
 Daecore returns a structured timeout error immediately. If the worker is still
 running after the hard-exit grace
 (`DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC`, default 5s), the daemon terminates so the
 launcher can respawn a clean process instead of leaving a runaway Python worker
-burning CPU/RAM.
+burning CPU/RAM. The same containment applies to CLI retrieval. Zero grace,
+watchdog creation failure or connection loss can prevent the timeout reply
+from arriving. A client response timeout says the request may still be running;
+it does not establish that the daemon is unavailable. Attachment release still
+gets its own two-second attempt and never replaces the search outcome.
 
 `mcp_connection_closed` is connection-lifecycle telemetry, including sessions
 that the stable relay deliberately replaces before reconnecting. It remains in

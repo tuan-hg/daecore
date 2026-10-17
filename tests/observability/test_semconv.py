@@ -66,6 +66,22 @@ def test_registry_covers_current_event_surfaces() -> None:
     assert 'adoption_ledger' not in LOG_SCHEMAS
 
 
+@pytest.mark.parametrize('outcome,fields', [
+    ('timed_out', {'timeout_sec': 30, 'duration_ms': 30001.2, 'hard_exit_after_sec': 5, 'active_timed_workers': 1}),
+    ('busy', {'active_timed_workers': 4}),
+    ('late_finished', {'duration_ms': 31000.0}),
+    ('hard_exit', {'hard_exit_after_sec': 5, 'exit_code': 124}),
+])
+def test_retrieval_runtime_event_is_content_free(outcome, fields):
+    from daecore.observability.semconv import validate_event_record
+
+    row = {'timestamp': '2026-10-17T00:00:00Z', 'kind': 'retrieval.runtime', 'level': 'error',
+           'route': '/retrieval', 'outcome': outcome, **fields}
+    assert validate_event_record('daemon_events', row) == []
+    assert validate_event_record('daemon_events', {**row, 'query': 'must not be logged'})
+    assert validate_event_record('daemon_events', {key: value for key, value in row.items() if key != 'route'})
+
+
 def test_return_outcome_is_registered_and_persisted(tmp_path, monkeypatch):
     from daecore.observability import event_log
     from daecore.observability.semconv import validate_event_record

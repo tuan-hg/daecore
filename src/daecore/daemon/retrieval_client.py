@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
+from daecore import envconf
+from daecore.relay_support import protocol
 from daecore.relay_support.identity import credential_header, health_identifies_daecore, urlopen
 from daecore.relay_support.protocol import (
     ATTACH_ROUTE_ACQUIRE,
     ATTACH_ROUTE_RELEASE,
-    TOOL_TIMEOUT_SEC,
     UNAUTHENTICATED_KIND,
     http_url,
     parse_host_port,
@@ -21,6 +22,11 @@ from daecore.retrieval.contracts import (
     RetrievalRequest,
     RetrievalResponse,
 )
+
+_RESPONSE_DEADLINE_MESSAGE = (
+    'Daecore did not answer before the response deadline; the request may still be running.'
+)
+_PREPARATION_DEADLINE_MESSAGE = 'Daecore preparation timed out before the search could start.'
 
 _CONTROL_RESPONSE_BYTES = 65_536
 # Search returns up to ten whole 200 KiB memories, plus pending memory and
@@ -41,8 +47,9 @@ class DaemonRetrievalError(RuntimeError):
 
 
 class _Deadline:
-    def __init__(self, seconds: float) -> None:
+    def __init__(self, seconds: float, *, message: str = _RESPONSE_DEADLINE_MESSAGE) -> None:
         self._ends = time.monotonic() + max(0.0, seconds)
+        self._message = message
 
     @property
     def remaining(self) -> float:
@@ -52,7 +59,7 @@ class _Deadline:
         remaining = self.remaining
         if remaining <= 0:
             raise DaemonRetrievalError(
-                'the search deadline expired before Daecore answered',
+                self._message,
                 code='deadline_exceeded',
             )
         return remaining
@@ -68,26 +75,33 @@ def _post_json(
 ) -> tuple[int, dict]:
     # One per-request ticket minted from the pidfile secret after the daemon
     # proved it; a listener that fails the challenge receives nothing.
+    deadline = _Deadline(timeout)
     host, port = parse_host_port(url)
-    credential = credential_header(host, port, token, timeout=max(0.1, min(2.0, timeout)))
-    if credential is None:
-        raise DaemonRetrievalError('Daecore identity could not be verified')
-    request = Request(
-        url,
-        data=json.dumps(payload, separators=(',', ':')).encode('utf-8'),
-        headers={'Content-Type': 'application/json', **credential},
-        method='POST',
-    )
     try:
-        with urlopen(request, timeout=max(0.1, timeout)) as response:  # noqa: S310
-            status = int(response.status)
-            raw = response.read(byte_limit + 1)
-    except HTTPError as exc:
-        status = int(exc.code)
-        raw = exc.read(byte_limit + 1)
+        credential = credential_header(host, port, token, timeout=min(2.0, deadline.require()))
+        deadline.require()
+        if credential is None:
+            raise DaemonRetrievalError('Daecore identity could not be verified')
+        request = Request(
+            url,
+            data=json.dumps(payload, separators=(',', ':')).encode('utf-8'),
+            headers={'Content-Type': 'application/json', **credential},
+            method='POST',
+        )
+        try:
+            with urlopen(request, timeout=deadline.require()) as response:  # noqa: S310
+                status = int(response.status)
+                raw = response.read(byte_limit + 1)
+        except HTTPError as exc:
+            with exc:
+                status = int(exc.code)
+                raw = exc.read(byte_limit + 1)
+        deadline.require()
     except (OSError, TimeoutError, URLError) as exc:
         from daecore.term import reason
 
+        if isinstance(exc, TimeoutError) or isinstance(getattr(exc, 'reason', None), TimeoutError):
+            raise DaemonRetrievalError(_RESPONSE_DEADLINE_MESSAGE, code='deadline_exceeded') from exc
         raise DaemonRetrievalError(f'Daecore did not answer: {reason(exc)}') from exc
     if len(raw) > byte_limit:
         raise DaemonRetrievalError(
@@ -121,6 +135,7 @@ def _credentials(
     from daecore.daemon import process_control as control
     from daecore.daemon.pidfile import STATE_RUNNING, read_pidfile
 
+    deadline = _Deadline(timeout, message=_PREPARATION_DEADLINE_MESSAGE)
     record = read_pidfile(control.pidfile_path())
     if (
         record is None
@@ -143,7 +158,7 @@ def _credentials(
     health = control.daemon_health(
         host,
         port,
-        timeout=max(0.01, min(2.0, timeout)),
+        timeout=min(2.0, deadline.require()),
     )
     if (
         not health_identifies_daecore(health)
@@ -165,7 +180,6 @@ def ensure_daemon_for_demand(
     belongs to its operator: an unreachable remote URL never becomes authority
     to start a local process.
     """
-    from daecore import envconf
     from daecore.daemon import process_control as control
 
     total_budget = (
@@ -191,6 +205,9 @@ def ensure_daemon_for_demand(
     )
 
     attempt_automatic_maintenance_recovery()
+    if remaining() <= 0:
+        # Recovery runs to completion; an expired budget then ends preparation either way.
+        raise DaemonRetrievalError(_PREPARATION_DEADLINE_MESSAGE, code='deadline_exceeded')
     if control.daemon_trusted(host, port, explicit_url=False):
         return url, host, port, explicit_url
 
@@ -204,18 +221,13 @@ def ensure_daemon_for_demand(
     return url, host, port, explicit_url
 
 
-def execute_daemon_retrieval(
-    request: RetrievalRequest,
-    *,
-    deadline_sec: float | None = None,
-) -> RetrievalResponse:
-    """Demand-start, attach, execute, and release under one deadline."""
-    deadline = _Deadline(
-        TOOL_TIMEOUT_SEC if deadline_sec is None else float(deadline_sec)
-    )
+def execute_daemon_retrieval(request: RetrievalRequest) -> RetrievalResponse:
+    """Prepare once, then give retrieval and attachment cleanup independent budgets."""
+    preparation = _Deadline(float(envconf.get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC')),
+                            message=_PREPARATION_DEADLINE_MESSAGE)
     try:
         _mcp_url, host, port, explicit_url = ensure_daemon_for_demand(
-            budget_sec=deadline.require(),
+            budget_sec=preparation.require(),
         )
     except DaemonRetrievalError:
         raise
@@ -233,13 +245,13 @@ def execute_daemon_retrieval(
     host, port, token = _credentials(
         host,
         port,
-        timeout=deadline.require(),
+        timeout=preparation.require(),
     )
     status, attached = _post_json(
         http_url(host, port, ATTACH_ROUTE_ACQUIRE),
         token,
         {'kind': 'operation'},
-        timeout=deadline.require(),
+        timeout=preparation.require(),
         byte_limit=_CONTROL_RESPONSE_BYTES,
     )
     attachment_id = attached.get('attachment_id')
@@ -249,11 +261,12 @@ def execute_daemon_retrieval(
             code='attachment_refused',
         )
     try:
+        preparation.require()
         _status, payload = _post_json(
             http_url(host, port, '/retrieval'),
             token,
             request.to_payload(),
-            timeout=deadline.require(),
+            timeout=protocol.TOOL_RESPONSE_TIMEOUT_SEC,
             byte_limit=(_SEARCH_RESPONSE_BYTES if request.mode == 'search'
                         else _INSPECTION_RESPONSE_BYTES),
         )
@@ -286,20 +299,17 @@ def execute_daemon_retrieval(
             )
         return response
     finally:
-        remaining = deadline.remaining
-        if remaining > 0:
-            try:
-                _post_json(
-                    http_url(host, port, ATTACH_ROUTE_RELEASE),
-                    token,
-                    {'attachment_id': attachment_id},
-                    timeout=min(2.0, remaining),
-                    byte_limit=_CONTROL_RESPONSE_BYTES,
-                )
-            except DaemonRetrievalError:
-                # The in-memory lease expires by itself. Never replace the
-                # completed search result with a cleanup-only transport fault.
-                pass
+        try:
+            _post_json(
+                http_url(host, port, ATTACH_ROUTE_RELEASE),
+                token,
+                {'attachment_id': attachment_id},
+                timeout=2.0,
+                byte_limit=_CONTROL_RESPONSE_BYTES,
+            )
+        except Exception:  # noqa: BLE001 - cleanup cannot replace the search outcome
+            # Lease expiry remains the fallback; cleanup cannot replace the primary outcome.
+            pass
 
 
 __all__ = [

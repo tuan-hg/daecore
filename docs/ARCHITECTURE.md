@@ -653,15 +653,39 @@ The admitted mutation transaction stamps new events before their atomic insertio
 
 Index rebuild is operator-owned through `daecore refresh`; the MCP surface cannot request one.
 
-Every MCP tool is wrapped by the server-side runtime guard with one fixed
-30-second deadline. The relay waits 15 seconds longer, so it never mistakes a
-slow call for an unreachable daemon, and Codex is set up to wait 60 seconds.
+Every MCP tool and authenticated CLI retrieval shares the server runtime's fixed
+30-second execution deadline and four-worker capacity. The MCP deadline starts
+at dispatch; `/retrieval` starts after authentication and bounded request validation,
+before scheduling and operation admission. Its deadline covers retrieval, result
+construction and JSON encoding. HTTP search still refuses while models warm;
+inspection does not need models. The relay and CLI allow 45 seconds for a response,
+and Codex is set up to wait 60 seconds.
 Each agent session may call one tool at most 180 times a
-minute; neither limit is a setting.
+minute; the tool deadline and rate limit are not settings.
+
+CLI search prepares the daemon under `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC`
+(default 30 seconds), covering demand start, identity verification and attachment.
+Only then does its fresh 45-second response allowance begin, including the
+credential challenge. Attachment release gets a separate two seconds even after
+a failure. Startup maintenance recovery is not cancelled when preparation expires;
+once it finishes, an expired preparation budget refuses further work.
+
+A timed-out or cancelled caller cannot release a running body's worker slot,
+serving resources or operation admission. Queued work can be cancelled; running
+work retains its original deadline plus the hard-exit grace (default five seconds).
+Completion releases its slot once; a body still running after the grace makes the
+daemon exit with code 124. Zero grace or a failed watchdog setup can prevent the
+timeout reply from reaching the caller. A late HTTP result earns no returned-evidence
+credit. HTTP deadline and capacity refusals are retryable 503 envelopes, with
+`deadline_exceeded` and `operation_refused` respectively; the CLI exits 1.
+
 Timeout and saturated-worker events are written to
-`~/.daecore/mcp_events.jsonl`. Every MCP tool call, including one refused for
+`~/.daecore/mcp_events.jsonl` for MCP. HTTP records the route and outcome
+(`timed_out`, `busy`, `late_finished` or `hard_exit`) in the content-free
+`retrieval.runtime` event in `~/.daecore/daemon_events.jsonl`.
+Every MCP tool call, including one refused for
 an unknown argument name, an invalid value or a missing tool name, leaves
-exactly one content-free audit row there, written by the request middleware
+exactly one content-free audit row in `mcp_events.jsonl`, written by the request middleware
 once the reply exists:
 `write_audit` for the six memory-writing tools and `read_audit` for every other
 tool, `health` included. A row names the tool, the host and session, the

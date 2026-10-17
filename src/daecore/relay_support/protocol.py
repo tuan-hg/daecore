@@ -24,9 +24,10 @@ RELAY_PROTOCOL_VERSION = 1
 
 DEFAULT_DAEMON_HOST = "127.0.0.1"
 DEFAULT_DAEMON_PORT = 7424
-# Every MCP tool call's deadline. The daemon enforces it and the relay waits past it, so a slow call that
-# is still running is never mistaken for an unreachable daemon.
+# MCP tools and HTTP retrieval share one execution deadline. The relay and CLI allow another
+# 15 seconds for the response, independently of daemon startup and attachment.
 TOOL_TIMEOUT_SEC = 30.0
+TOOL_RESPONSE_TIMEOUT_SEC = TOOL_TIMEOUT_SEC + 15.0
 
 
 # Optional update-window negotiation, independent of relay framing version.

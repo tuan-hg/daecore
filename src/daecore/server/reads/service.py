@@ -296,8 +296,8 @@ def execute_search(
     result_limit: int = MAX_SELECTED,
 ) -> RetrievalExecution:
     from daecore.inference.execution import inference_request
-    # MCP supplies its dispatch deadline. Direct CLI/HTTP callers receive the
-    # same availability allowance without importing a transport's timeout policy.
+    # MCP and HTTP supply their execution deadlines. Direct internal callers
+    # receive the availability allowance without a transport timeout policy.
     with inference_request(deadline=None):
         return _execute_search(request, focus=focus, bounded=bounded, result_limit=result_limit)
 

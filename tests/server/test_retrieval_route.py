@@ -23,11 +23,16 @@ def _build_app(monkeypatch):
     return server_http.wrap_http_app(inner)
 
 
-def _drive(
+def _drive(*args, **kwargs):
+    return asyncio.run(_drive_async(*args, **kwargs))
+
+
+async def _drive_async(
     app,
     payload,
     *,
     token=_TOKEN,
+    path='/retrieval',
     raw_body: bytes | None = None,
     declared_length: int | None = -1,
 ):
@@ -58,9 +63,9 @@ def _drive(
         scope = {
             'type': 'http',
             'http_version': '1.1',
-            'method': 'POST',
-            'path': '/retrieval',
-            'raw_path': b'/retrieval',
+            'method': 'GET' if path == '/health' else 'POST',
+            'path': path,
+            'raw_path': path.encode(),
             'query_string': b'',
             'headers': headers,
             'scheme': 'http',
@@ -71,7 +76,7 @@ def _drive(
         await app(scope, receive, send)
         return messages
 
-    messages = asyncio.run(run())
+    messages = await run()
     status = next(
         message['status']
         for message in messages
@@ -160,7 +165,7 @@ def test_http_readiness_gate_precedes_model_work_and_allows_inspection(monkeypat
             assert status == 503 and payload['code'] == 'models_warming'
             assert payload['retryable'] is True
         else:
-            assert status == 200, payload
+            assert status == 500 and payload['code'] == 'test_read', payload
             assert executed == ['inspect']
     finally:
         release.set()
@@ -337,3 +342,541 @@ def test_inspection_access_failure_is_retryable_over_http(monkeypatch, registry)
     assert status == 503
     assert payload['ok'] is False and payload['mode'] == 'inspect'
     assert payload['code'] == 'inspection_unavailable' and payload['retryable'] is True
+
+
+@pytest.fixture
+def runtime_probe(monkeypatch):
+    """Observe real worker ownership independently of disk admission and models."""
+    import threading
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from daecore.observability import event_log
+    from daecore.operations import runtime
+    from daecore.relay_support import protocol
+    from daecore.server import content_access
+    from daecore.server.lifecycle import get_context
+
+    probe = SimpleNamespace(scopes=[], events=[], settled=threading.Event())
+    serving = get_context()
+    request_scope = serving.request
+
+    @contextmanager
+    def request():
+        with request_scope():
+            probe.scopes.append('serving')
+            try:
+                yield
+            finally:
+                probe.scopes.remove('serving')
+
+    @contextmanager
+    def admit(operation_type, **kwargs):
+        probe.scopes.append('admission')
+        try:
+            yield
+        finally:
+            probe.scopes.remove('admission')
+
+    def event(kind, level, **fields):
+        probe.events.append({'kind': kind, 'level': level, **fields})
+        if fields.get('outcome') == 'late_finished':
+            probe.settled.set()
+        return True
+
+    monkeypatch.setattr(serving, 'request', request)
+    monkeypatch.setattr(runtime, 'operation_scope', admit)
+    monkeypatch.setattr(content_access, 'check_content_access', lambda *a, **kw: None)
+    monkeypatch.setattr(event_log, 'append_daemon_event', event)
+    monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '5')
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30)
+    return probe
+
+
+@pytest.mark.parametrize('admission_seconds', [5, 31])
+@pytest.mark.parametrize('admitted', [True, False])
+def test_http_worker_keeps_the_original_deadline_after_scheduling_and_admission(
+    monkeypatch, registry, runtime_probe, admission_seconds, admitted,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from daecore.inference.execution import request_budget
+    from daecore.operations import runtime
+    from daecore.operations.contract import Initiator
+    from daecore.operations.errors import OperationRefusal, OperationRefusedError
+    from daecore.operations.registry import HTTP_ENTRYPOINT_OPERATION_TYPES
+    from daecore.server import tool_runtime
+    from daecore.server.reads import service
+
+    clock = [1000.0]
+    seen = []
+    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
+
+    class ScheduledExecutor(ThreadPoolExecutor):
+        def submit(self, fn, *args, **kwargs):
+            clock[0] += 2
+            future = super().submit(fn, *args, **kwargs)
+            future.exception(timeout=2)
+            return future
+
+    @contextmanager
+    def admit(operation_type, **kwargs):
+        assert operation_type == HTTP_ENTRYPOINT_OPERATION_TYPES['/retrieval']
+        assert kwargs['initiator'] == Initiator.HTTP
+        assert kwargs['timeout_sec'] == 28
+        clock[0] += admission_seconds
+        if not admitted:
+            raise OperationRefusedError(OperationRefusal(
+                code='operation.admission_busy', requested_operation=operation_type,
+                reason='installation maintenance is still active', blocked_by='installation maintenance',
+                posture='offline', retryable=True, retry_after_class='after-maintenance',
+                recovery_action=None, correlation_id=None,
+            ))
+        yield
+
+    def execute(parsed):
+        seen.append(request_budget().deadline)
+        return service.RetrievalExecution(parsed, RetrievalResponse.failure(
+            parsed, mode=parsed.mode, error='executed', code='test_read',
+        ))
+
+    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', ScheduledExecutor)
+    monkeypatch.setattr(runtime, 'operation_scope', admit)
+    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    request = RetrievalRequest.search('query')
+    status, payload = _drive(_build_app(monkeypatch), request.to_payload())
+    if admission_seconds < 30 and admitted:
+        assert status == 500 and payload['code'] == 'test_read' and seen == [1030.0]
+    elif admission_seconds < 30:
+        assert status == 503 and seen == [] and payload['code'] == 'operation_refused'
+        assert payload['error'] == 'installation maintenance is still active'
+        assert runtime_probe.events == []
+    else:
+        assert seen == []
+        assert status == 503 and payload['code'] == 'deadline_exceeded'
+        assert payload['request'] == request.to_payload() and payload['items'] == []
+        assert payload['error'] == 'Retrieval timed out after 30 seconds. Retry once; if it repeats, run `daecore doctor`.'
+    assert runtime_probe.scopes == []
+
+
+@pytest.mark.parametrize('mode', ['search', 'inspect'])
+def test_http_deadline_replies_while_the_actual_body_still_owns_its_scopes(
+    monkeypatch, registry, runtime_probe, mode,
+):
+    import threading
+
+    from daecore.relay_support import protocol
+    from daecore.server.reads import service
+
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .05)
+
+    def execute(parsed):
+        entered.set()
+        assert release.wait(3)
+        return service.RetrievalExecution(parsed, RetrievalResponse.failure(
+            parsed, mode=parsed.mode, error='late result', code='test_read',
+        ))
+
+    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    request = (RetrievalRequest.search('query') if mode == 'search' else
+               RetrievalRequest.inspect('mem_' + 'a' * 64, cursor='opaque-cursor'))
+    try:
+        status, payload = _drive(_build_app(monkeypatch), request.to_payload())
+        assert entered.is_set()
+        assert status == 503 and payload['mode'] == mode and payload['retryable'] is True
+        assert payload['code'] == 'deadline_exceeded' and payload['request'] == request.to_payload()
+        assert not payload['ok'] and not payload.get('items') and not payload.get('inspection')
+        assert runtime_probe.scopes == ['serving', 'admission']
+        assert registry.snapshot()['active_requests'] == 0
+        timeout, = runtime_probe.events
+        assert timeout['kind'] == 'retrieval.runtime' and timeout['route'] == '/retrieval'
+        assert timeout['outcome'] == 'timed_out' and timeout['active_timed_workers'] == 1
+    finally:
+        release.set()
+        assert runtime_probe.settled.wait(3)
+    assert runtime_probe.scopes == []
+    assert [event['outcome'] for event in runtime_probe.events] == ['timed_out', 'late_finished']
+
+
+@pytest.mark.parametrize('error_kind', ['timeout', 'accelerator'])
+def test_http_worker_errors_are_not_relabelled_as_the_tool_deadline(
+    monkeypatch, registry, runtime_probe, error_kind,
+):
+    from daecore.inference.execution import AcceleratorError
+    from daecore.server.reads import service
+
+    error = (TimeoutError('upstream timed out') if error_kind == 'timeout' else
+             AcceleratorError('gpu_execution_timeout', provider='CUDAExecutionProvider', operation='run'))
+
+    def execute(_parsed):
+        raise error
+
+    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.search('query').to_payload())
+    assert status == (500 if error_kind == 'timeout' else 503)
+    assert payload['code'] == ('retrieval_failed' if error_kind == 'timeout' else 'gpu_execution_timeout')
+    assert payload['error'] == str(error)
+    assert runtime_probe.events == [] and runtime_probe.scopes == []
+
+
+def test_cancelled_http_wait_keeps_the_original_deadline_and_slot_until_completion(monkeypatch, runtime_probe):
+    import threading
+    from types import SimpleNamespace
+
+    from daecore.server import tool_runtime
+
+    entered, release, watchdog_started, watchdog_done = (threading.Event() for _ in range(4))
+    clock = [1000.0]
+    waits = []
+    real_wait = threading.Event.wait
+    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
+
+    def watch_wait(event, timeout=None):
+        if threading.current_thread().name.startswith('daecore-timeout-hard-exit-'):
+            waits.append(timeout)
+            watchdog_started.set()
+            try:
+                return real_wait(event, timeout)
+            finally:
+                watchdog_done.set()
+        return real_wait(event, timeout)
+
+    monkeypatch.setattr(threading.Event, 'wait', watch_wait)
+
+    def execute():
+        entered.set()
+        assert release.wait(3)
+
+    async def run():
+        task = asyncio.create_task(tool_runtime.run_http_tool('/retrieval', execute))
+        assert await asyncio.to_thread(entered.wait, 2)
+        clock[0] += 8
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await asyncio.to_thread(watchdog_started.wait, 2)
+        assert waits == [27]  # The original 30 seconds minus eight, then five seconds of grace.
+        assert runtime_probe.scopes == ['serving', 'admission']
+        assert runtime_probe.events == []
+
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+        assert runtime_probe.settled.wait(3) and watchdog_done.wait(3)
+    assert runtime_probe.scopes == []
+    assert [event['outcome'] for event in runtime_probe.events] == ['late_finished']
+
+
+def test_cancelled_queued_http_future_never_runs_or_arms_containment(monkeypatch, runtime_probe):
+    import threading
+    from concurrent.futures import Future
+
+    from daecore.server import tool_runtime
+
+    queued = Future()
+    submitted = asyncio.Event()
+
+    class QueuedExecutor:
+        def __init__(self, **_kwargs):
+            pass
+
+        def submit(self, fn):
+            submitted.set()
+            return queued
+
+        def shutdown(self, **_kwargs):
+            pass
+
+    real_start = threading.Thread.start
+
+    def start(thread):
+        assert not thread.name.startswith('daecore-timeout-hard-exit-')
+        return real_start(thread)
+
+    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', QueuedExecutor)
+    monkeypatch.setattr(threading.Thread, 'start', start)
+
+    async def run():
+        task = asyncio.create_task(tool_runtime.run_http_tool('/retrieval', lambda: pytest.fail('queued body ran')))
+        await submitted.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert queued.cancelled() and not queued.set_running_or_notify_cancel()
+    assert runtime_probe.events == [] and runtime_probe.scopes == []
+
+
+@pytest.mark.parametrize('end_wait', ['timeout', 'cancel'])
+def test_mcp_and_http_share_capacity_until_the_actual_http_body_ends(
+    monkeypatch, registry, runtime_probe, end_wait,
+):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.relay_support import protocol
+    from daecore.server import health, tool_runtime
+    from daecore.server.reads import service
+
+    release = threading.Event()
+    entered = [threading.Event() for _ in range(4)]
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .1 if end_wait == 'timeout' else 5)
+    monkeypatch.setattr(health, 'build_health_snapshot', lambda **kw: {'pid': 123, 'version': '0.2.0'})
+
+    def hold(index):
+        entered[index].set()
+        assert release.wait(4)
+
+    def mcp(index):
+        with tool_runtime.request_deadline(time.perf_counter(), 5):
+            return tool_runtime.run_mcp_tool('health', None, lambda: hold(index))
+
+    def execute(parsed):
+        hold(3)
+        return service.RetrievalExecution(parsed, RetrievalResponse.failure(
+            parsed, mode=parsed.mode, error='executed', code='test_read',
+        ))
+
+    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    app = _build_app(monkeypatch)
+    request = RetrievalRequest.search('query').to_payload()
+
+    async def run():
+        task = asyncio.create_task(_drive_async(app, request))
+        assert await asyncio.to_thread(entered[3].wait, 2)
+        if end_wait == 'timeout':
+            status, payload = await task
+            assert status == 503 and payload['code'] == 'deadline_exceeded'
+        else:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert runtime_probe.scopes.count('serving') == 4
+        status, payload = await _drive_async(app, request)
+        assert status == 503 and payload['code'] == 'operation_refused'
+        assert payload['retryable'] is True and payload['request'] == request
+        assert payload['error'] == 'Daecore is busy with other requests; retry shortly.'
+        status, payload = await asyncio.wait_for(_drive_async(app, {}, path='/health', token=None), 1)
+        assert status == 200 and payload['pid'] == 123
+
+    with ThreadPoolExecutor(max_workers=3) as callers:
+        futures = [callers.submit(mcp, index) for index in range(3)]
+        try:
+            assert all(event.wait(2) for event in entered[:3])
+            asyncio.run(run())
+        finally:
+            release.set()
+            for future in futures:
+                future.result(3)
+            assert runtime_probe.settled.wait(3)
+    assert runtime_probe.scopes == []
+    assert sum(event['outcome'] == 'late_finished' for event in runtime_probe.events) == 1
+    status, payload = _drive(app, request)
+    assert status == 500 and payload['code'] == 'test_read'
+
+
+def test_stuck_http_body_exits_the_process_with_124(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = r'''
+import asyncio
+import os
+import threading
+from contextlib import contextmanager
+from starlette.applications import Starlette
+from daecore.daemon.attachments import AttachmentRegistry, install_registry
+from daecore.operations import runtime
+from daecore.relay_support import protocol
+from daecore.retrieval.contracts import RetrievalRequest
+from daecore.server import content_access, maintenance
+from daecore.server.http.builder import wrap_http_app
+from daecore.server.reads import service
+from tests.server._auth_support import ticket_header_bytes
+
+@contextmanager
+def admit(*args, **kwargs):
+    yield
+runtime.operation_scope = admit
+content_access.check_content_access = lambda *a, **kw: None
+maintenance.maintenance_admission_refusal = lambda: None
+protocol.TOOL_TIMEOUT_SEC = .5
+os.environ['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'] = '.1'
+registry = install_registry(AttachmentRegistry())
+registry.install_attach_token('test-token')
+def stuck(parsed):
+    print('body entered', flush=True)
+    threading.Event().wait(30)
+service.execute_retrieval = stuck
+app = wrap_http_app(Starlette())
+import json
+body = json.dumps(RetrievalRequest.search('query').to_payload()).encode()
+scope = {'type': 'http', 'http_version': '1.1', 'method': 'POST', 'path': '/retrieval',
+         'raw_path': b'/retrieval', 'query_string': b'', 'scheme': 'http', 'root_path': '',
+         'server': ('127.0.0.1', 7424), 'client': ('127.0.0.1', 1234),
+         'headers': [ticket_header_bytes(registry, 'test-token'), (b'content-type', b'application/json')]}
+async def main():
+    sent = False
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {'type': 'http.request', 'body': body, 'more_body': False}
+        return {'type': 'http.disconnect'}
+    async def send(message):
+        if message['type'] == 'http.response.start':
+            assert message['status'] == 503
+    await app(scope, receive, send)
+    print('timeout returned', flush=True)
+    await asyncio.sleep(30)
+asyncio.run(main())
+'''
+    result = subprocess.run(
+        [sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[2],
+        env={**os.environ, 'DAECORE_HOME': str(tmp_path)}, capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 124, (result.stdout, result.stderr)
+    assert result.stdout.splitlines() == ['body entered', 'timeout returned']
+
+
+@pytest.mark.parametrize('block_at', ['retrieval', 'encoding', 'finished_late'])
+def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_probe, block_at):
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from starlette.responses import JSONResponse
+
+    from daecore.relay_support import protocol
+    from daecore.server import return_credit, tool_runtime
+    from daecore.server.reads import service
+
+    entered, release = threading.Event(), threading.Event()
+    recorded = []
+    slow = [True]
+    offset = [0.0]
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .05)
+    monkeypatch.setattr(return_credit, 'record_written', lambda recalled, serving: recorded.append(recalled))
+    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0]))
+
+    def block():
+        if slow[0]:
+            if block_at == 'finished_late':
+                # The body completes past the deadline without blocking, so its waiter
+                # finds a finished future rather than observing the timeout first.
+                offset[0] += 60
+                return
+            entered.set()
+            assert release.wait(3)
+
+    def execute(parsed):
+        if block_at in ('retrieval', 'finished_late'):
+            block()
+        item = {
+            'reference': 'mem_' + 'a' * 64, 'kind': 'owned_memory', 'channel': 'memory',
+            'rank': 1, 'score': .9, 'score_kind': 'reranker', 'excerpt': 'evidence',
+            'source': None, 'source_path': None, 'section_path': None, 'origin': 'authored',
+            'lifecycle': {'attention': 'active'}, 'annotations': [], 'evidence': {},
+            'fused_rank': 0, 'hybrid_rank': 0, 'pending_projection': False,
+            'usefulness_probability': .9, 'selection_confident': True, 'search_text_id': None,
+            'provenance': [], 'provenance_count': 1, 'original_length': 8,
+            'truncated': False, 'corroboration_count': None, 'created_at': None,
+        }
+        selection = {'policy': 'relevance-threshold', 'status': 'confident', 'depth': 1,
+                     'calibration_id': 'b' * 64, 'estimated_precision': .9}
+        response = RetrievalResponse.success_search(
+            parsed, items=[item], pending=[], selection=selection,
+            ranking={'pipeline': 'hybrid_rerank', 'fusion': 'rrf', 'embedder': 'embedder',
+                     'reranker': 'reranker', 'reranker_state': 'served', 'generation': 1,
+                     'index_signature': 'a' * 16, 'memory_pipeline': 'memory_hybrid', 'identity': 'f' * 64},
+            channels={name: {'attempted': True, 'delivered': int(name == 'memory'),
+                             'degraded': False, 'reason': None} for name in ('corpus', 'memory')},
+        )
+        return service.RetrievalExecution(parsed, response, bundle={
+            'query': parsed.query, 'selection': selection,
+            'items': [{**item, 'memory_id': item['reference']}],
+        })
+
+    render = JSONResponse.render
+
+    def encode(response, content):
+        if block_at == 'encoding' and content.get('ok') is True:
+            block()
+        return render(response, content)
+
+    monkeypatch.setattr(JSONResponse, 'render', encode)
+    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    app = _build_app(monkeypatch)
+    request = RetrievalRequest.search('query').to_payload()
+    try:
+        status, payload = _drive(app, request)
+        assert (block_at == 'finished_late' or entered.is_set())
+        assert status == 503 and payload['code'] == 'deadline_exceeded'
+        assert recorded == []
+    finally:
+        release.set()
+        if block_at != 'finished_late':
+            assert runtime_probe.settled.wait(3)
+    assert recorded == []
+    slow[0] = False
+    status, payload = _drive(app, request)
+    assert status == 200 and RetrievalResponse.from_payload(payload).ok
+    assert len(recorded) == 1 and recorded[0].requester == 'cli'
+    assert recorded[0].links[0]['lifecycle_credit'] is True
+
+
+@pytest.mark.parametrize('code,retryable,expected_status', [
+    ('gpu_request_deadline', True, 503), ('gpu_execution_timeout', False, 500),
+    ('invalid_request', False, 400),
+])
+def test_returned_failure_survives_http_status_and_cli_client_decoding(
+    monkeypatch, registry, runtime_probe, code, retryable, expected_status,
+):
+    import io
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+
+    from daecore.daemon import pidfile, process_control, retrieval_client
+    from daecore.server.reads import service
+
+    request = RetrievalRequest.search('query')
+    expected = RetrievalResponse.failure(request, mode='search', code=code,
+                                         retryable=retryable, error='execution refused')
+    monkeypatch.setattr(service, 'execute_retrieval', lambda parsed: service.RetrievalExecution(parsed, expected))
+    monkeypatch.setattr(retrieval_client, 'ensure_daemon_for_demand',
+                        lambda **kw: ('https://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False))
+    monkeypatch.setattr(pidfile, 'read_pidfile', lambda _: SimpleNamespace(
+        kind='current', state='running', complete_current_identity=True, pid=123,
+        fields={'host': '127.0.0.1', 'port': 7424, 'attach_token': _TOKEN},
+    ))
+    monkeypatch.setattr(process_control, 'daemon_health',
+                        lambda *a, **kw: {'pid': 123, 'version': '0.2.0', 'drain': {}})
+    monkeypatch.setattr(retrieval_client, 'credential_header', lambda *a, **kw: {})
+    app = _build_app(monkeypatch)
+    paths = []
+
+    def post(http_request, **_kwargs):
+        route = http_request.full_url.removeprefix('https://127.0.0.1:7424')
+        paths.append(route)
+        if route == '/retrieval':
+            status, payload = _drive(app, json.loads(http_request.data))
+            assert status == expected_status
+            raise HTTPError(http_request.full_url, status, 'refused', {},
+                            io.BytesIO(json.dumps(payload).encode()))
+        raw = b'{"attachment_id":"lease"}' if route == '/attach' else b'{"released":true}'
+        response = io.BytesIO(raw)
+        response.status = 200
+        return response
+
+    monkeypatch.setattr(retrieval_client, 'urlopen', post)
+    assert retrieval_client.execute_daemon_retrieval(request) == expected
+    assert paths == ['/attach', '/retrieval', '/attach/release']
+    assert runtime_probe.events == []

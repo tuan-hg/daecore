@@ -22,7 +22,7 @@ applies.
 | `DAECORE_DAEMON_PORT` | int | `7424` | Daemon HTTP port |
 | `DAECORE_DAEMON_URL` | str | _(unset)_ | Connect to an explicit daemon URL; never authorises local auto-spawn |
 | `DAECORE_INSTALL_TRANSACTION_ID` | str | _(unset)_ | Exact completed full-uninstall transaction temporarily passed by an approved install to its readiness daemon child; consumed before the daemon enters its long-lived environment (process plumbing, not an operator knob) |
-| `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Overall daemon auto-spawn budget before a host connector gives up |
+| `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Budget for host connector auto-spawn and CLI search preparation (start, identity and attachment) |
 | `DAECORE_SEED_VENV` | Path | _(unset)_ | Set by the entry stub on the redirected child: the pipx seed venv this invocation came through, read by seed-drift detection (process plumbing, not an operator knob) |
 | `DAECORE_SERVE_HANDOFF` | str | _(unset)_ | Set by an outdated installation on the serve successor it spawned from runtime/current, so a successor that still diverges refuses instead of hopping again (loop breaker; process plumbing, not an operator knob) |
 | `DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH` | str | _(unset)_ | Developer escape hatch for deliberately serving an old installation; a stale daemon can read/write retired artifact formats. Also set to 1 by product launchers when selection uses the committed update target or newest intact runtime instead of runtime/current: retained serve guards must serve that validated fallback without handing back to the rejected pointer. Current guards still select and refuse broken managed state before consulting this marker |
@@ -81,7 +81,7 @@ applies.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `DAECORE_AUTO_REFRESH_ON_STALE` | bool | `False` | Auto-trigger refresh when a read path detects a stale index |
-| `DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC` | float | `5.0` | Grace period after a tool timeout before Daecore terminates a worker process that is still running; 0 exits immediately, and a value above 999985 is capped there |
+| `DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC` | float | `5.0` | Grace after an MCP tool or CLI retrieval deadline before the daemon exits if its worker is still running; 0 exits immediately, and a value above 999985 is capped there |
 
 ## setup
 
