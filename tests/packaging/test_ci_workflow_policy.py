@@ -311,11 +311,16 @@ CI_MARKED_MODULES = frozenset({
     'test_contracts_catalog.py',
     'test_deferred_classification.py',
     'test_dense_codes.py',
+    'test_diagnostics.py',
     'test_durable_file.py',
     'test_encrypted_open.py',
     'test_encrypted_schema.py',
+    'test_entry_capture.py',
+    'test_entry_containment.py',
+    'test_handoff_environment.py',
     'test_lexical.py',
     'test_meta_store.py',
+    'test_outdated_runtime_gate.py',
     'test_projection_outbox_retry_policy.py',
     'test_projection_transactions.py',
     'test_reader_admission.py',
@@ -323,6 +328,7 @@ CI_MARKED_MODULES = frozenset({
     'test_semconv.py',
     'test_shared_generations.py',
     'test_sqlite_identity.py',
+    'test_update_convergence.py',
 })
 
 
