@@ -659,7 +659,6 @@ def test_the_guard_waits_while_a_publication_may_be_replacing_the_receipt(discov
     corpus = discovered_corpus
     watchers = corpus.harness.serving.watchers
     watchers.reconcile_corpus(on_available=_Dispatcher())
-    watchers.workspaces_republished(('ws-test',))
     config = SimpleNamespace(
         workspace_id='ws-test', index_path=corpus.base, repo_root=corpus.root, embedder_model='model',
     )
@@ -683,7 +682,10 @@ def test_the_guard_waits_while_a_publication_may_be_replacing_the_receipt(discov
     thread.start()
     try:
         assert held.wait(5)
-        # A publication owns the lease: its receipt may replace this one, so nothing pauses.
+        # The rebuild lands while a publication owns the lease: its receipt may
+        # replace this one, so nothing pauses. Marked any earlier, the startup
+        # replay could pause the workspace before the lease is taken.
+        watchers.workspaces_republished(('ws-test',))
         assert watchers.readmission_needed(config, drift) is None
         assert read_corpus_pause(scope='ws-test') is None
     finally:
