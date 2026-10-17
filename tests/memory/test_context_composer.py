@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import types
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -24,6 +23,7 @@ from eval.memory.context import (
 )
 from tests._helpers.evidence_ids import evt_ref, mem_ref, shown
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.memory_store import store_config
 from tests._helpers.recall_packet import packaged
 from tests._helpers.records import make_record
 
@@ -43,13 +43,9 @@ def test_context_schema_version_fences_class_free_annotations() -> None:
     assert CONTEXT_SCHEMA_VERSION == 8
 
 
-def _config(root: Path):
-    return types.SimpleNamespace(repo_root=root)
-
-
 @pytest.fixture
 def store(tmp_path):
-    value = MemoryStore(_config(tmp_path))
+    value = MemoryStore(store_config(tmp_path))
     try:
         yield value
     finally:

@@ -20,6 +20,7 @@ from daecore.memory.canonical.reference_cleanup import (
 )
 from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY
 from tests._helpers.annotations import make_annotated_event
+from tests._helpers.memory_store import store_config
 
 QUOTED = 'mem_' + 'a1' * 32
 LINKED = 'mem_' + 'b2' * 32
@@ -81,7 +82,7 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
     from daecore.memory.records.citations import CitationInput, citations_revision_for
     from daecore.memory.store import MemoryStore
 
-    with closing(MemoryStore(tmp_path, encryption_key=b'o' * 32)) as store:
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b'o' * 32)) as store:
         target = store.remember('Reference evidence.').record
         source = store.remember('Reference owner.', linked_memory_ids=[target.id],
                                 citations=(CitationInput(target.id),)).record

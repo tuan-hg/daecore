@@ -91,15 +91,7 @@ class StoreNotProvisionedError(RuntimeError):
     """
 
 
-def _active_store_home_for(config_or_root) -> Path | None:
-    """Derive the home guarded before the encrypted store is constructed."""
-    try:
-        return resolve_memory_store_location(config_or_root).home
-    except TypeError:
-        return None
-
-
-def ensure_master_key_provisioned(config_or_root) -> None:
+def ensure_master_key_provisioned(config) -> None:
     """Provision the home's single master key under the store's minting rules.
 
     A fresh home mints once (domain-authority scoped); a home with any
@@ -109,11 +101,11 @@ def ensure_master_key_provisioned(config_or_root) -> None:
     the mid-build store bootstrap seals a strong-backend master — one home,
     two keys, and the next process cannot open the index it just built.
     """
-    _resolve_memory_store_key(config_or_root, create=True)
+    _resolve_memory_store_key(config, create=True)
 
 
 def _resolve_memory_store_key(
-    config_or_root, *, create: bool = True,
+    config, *, create: bool = True,
 ) -> tuple[Path, bytes]:
     """Resolve the canonical directory and mandatory domain-separated key.
 
@@ -121,7 +113,7 @@ def _resolve_memory_store_key(
     ``projects/default`` store. No caller-controlled project/workspace value
     participates in path or key selection.
     """
-    location = resolve_memory_store_location(config_or_root)
+    location = resolve_memory_store_location(config)
     home = location.home
 
     memory_store_dir = location.store_dir
@@ -144,9 +136,9 @@ def _resolve_memory_store_key(
         # store was sealed can never win and strand it, and an ordinary read
         # never claims mutation authority.
         if create and not store_exists:
-            master = bootstrap_master(config=config_or_root, home=home)
+            master = bootstrap_master(config=config, home=home)
         else:
-            master = resolve_master(config=config_or_root, home=home)
+            master = resolve_master(config=config, home=home)
     except Exception as exc:
         raise EcsRequiredButUnavailableError(
             f"mandatory encrypted memory at {home} cannot resolve its key: "
@@ -166,7 +158,7 @@ class MemoryStore:
 
     def __init__(
         self,
-        config_or_root,
+        config,
         *,
         encryption_key: bytes | None = None,
         create: bool = True,
@@ -197,19 +189,18 @@ class MemoryStore:
         the store-level lock.
         """
         injected_encryption_key = encryption_key is not None
-        location = resolve_memory_store_location(config_or_root)
-        active_home = _active_store_home_for(config_or_root)
-        if active_home is not None and not recovery_ro:
+        location = resolve_memory_store_location(config)
+        if not recovery_ro:
             from daecore.storage.database import ensure_active_store_fs, read_virtualization_ack
 
             ack_present = read_virtualization_ack() is not None
-            ensure_active_store_fs(active_home, ack_present=ack_present)
+            ensure_active_store_fs(location.home, ack_present=ack_present)
 
         store_dir = location.store_dir
         if encryption_key is None:
             resolve_create = False if recovery_ro else create
             store_dir, encryption_key = _resolve_memory_store_key(
-                config_or_root, create=resolve_create,
+                config, create=resolve_create,
             )
         elif not create and not (store_dir / 'store.enc').exists():
             raise StoreNotProvisionedError(str(store_dir))
@@ -224,14 +215,12 @@ class MemoryStore:
         self._thread_lock = threading.RLock()
         self._lock_depth = 0
         self._lock_handle = None
-        # Home for the installation-wide access lease (see access_lock). None
-        # when the caller cannot anchor a home, in which case there is no
-        # store for a replacing operation to contend over either.
-        self._access_home = _active_store_home_for(config_or_root)
+        # Home for the installation-wide access lease (see access_lock).
+        self._access_home = location.home
         self.lock_timeout_seconds = max(
             0.0,
             float(getattr(
-                config_or_root,
+                config,
                 'lock_timeout_seconds',
                 DEFAULT_LOCK_TIMEOUT_SECONDS,
             )),
@@ -239,18 +228,14 @@ class MemoryStore:
         self.lock_retry_interval_seconds = max(
             0.001,
             float(getattr(
-                config_or_root,
+                config,
                 'lock_retry_interval_seconds',
                 DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
             )),
         )
-        if (
-            not recovery_ro
-            and not injected_encryption_key
-            and getattr(config_or_root, 'memory_root', None) is not None
-        ):
+        if not recovery_ro and not injected_encryption_key:
             try:
-                self._converge_erasure_before_use(config_or_root)
+                self._converge_erasure_before_use(config)
             except BaseException as exc:
                 # The caller never receives this object. Its exception can
                 # retain the backend through a traceback during rollback.
@@ -265,9 +250,7 @@ class MemoryStore:
 
         from daecore.memory.canonical.erasure_ledger import erasure_ledger_path
 
-        if self._access_home is None or not erasure_ledger_path(
-            self._access_home
-        ).exists():
+        if not erasure_ledger_path(self._access_home).exists():
             return
         from daecore.memory.forget import (
             due_forget_mutation_unit,
@@ -378,10 +361,6 @@ class MemoryStore:
         def remaining():
             return None if deadline is None else max(0.0, deadline - time.monotonic())
 
-        if self._access_home is None:
-            with self._locked_store(timeout_seconds=remaining()):
-                yield
-            return
         from daecore.memory.canonical.access_lock import store_access
 
         with store_access(

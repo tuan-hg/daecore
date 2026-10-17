@@ -8,6 +8,7 @@ from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
 from daecore.retrieval.contracts import RetrievalRequest
 from daecore.server.lifecycle import get_context
 from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.memory_store import store_config
 
 
 def _config():
@@ -137,7 +138,7 @@ def test_index_failure_keeps_pending_write_without_a_store_scan(
     from daecore.memory.store import MemoryStore
     from daecore.server.reads import service
 
-    store = MemoryStore(tmp_path, encryption_key=b'N' * 32)
+    store = MemoryStore(store_config(tmp_path), encryption_key=b'N' * 32)
     try:
         record = store.remember('quoralis acknowledged pending evidence').record
         monkeypatch.setattr(get_context(), 'config', _config)
@@ -272,7 +273,7 @@ def test_memory_only_search_discloses_staging_and_keeps_pending_write(
     from daecore.memory.store import MemoryStore
     from daecore.server.reads import service
 
-    store = MemoryStore(tmp_path, encryption_key=b'N' * 32)
+    store = MemoryStore(store_config(tmp_path), encryption_key=b'N' * 32)
     try:
         record = store.remember('query evidence acknowledged while models stage').record
         monkeypatch.setattr(get_context(), 'config', _config)

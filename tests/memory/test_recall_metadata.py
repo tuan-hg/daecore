@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import tempfile
-import types
 from datetime import UTC, datetime
-from pathlib import Path
 
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
@@ -15,11 +13,8 @@ from daecore.retrieval.context_composer import (
 )
 from daecore.retrieval.prefix_selection import select_prefix
 from tests._helpers.evidence_ids import mem_ref, shown
+from tests._helpers.memory_store import store_config
 from tests._helpers.recall_packet import packaged
-
-
-def _config(root: Path):
-    return types.SimpleNamespace(repo_root=root)
 
 
 def _atom(kind: str, text: str, tag: str, *, channel: str | None = None) -> dict:
@@ -49,7 +44,7 @@ def test_owned_imported_and_corpus_passages_share_one_whole_text_policy():
 def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(monkeypatch) -> None:
     now = datetime(2026, 9, 5, tzinfo=UTC)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-        store = MemoryStore(_config(Path(td)))
+        store = MemoryStore(store_config(td))
         store.remember(
             'The CUDA reranker needs the same CPU shape allowance as Vulkan.',
             now=now,

@@ -14,6 +14,7 @@ from daecore.memory.canonical.retry_outcomes import (
     MutationRetryError,
 )
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW_MS = 1_800_000_000_000
@@ -24,7 +25,7 @@ KEY = b'I' * 32
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr('time.time_ns', lambda: (NOW_MS) * 1_000_000)
-    instance = MemoryStore(tmp_path, encryption_key=KEY)
+    instance = MemoryStore(store_config(tmp_path), encryption_key=KEY)
     yield instance
     instance.close()
 
@@ -332,6 +333,8 @@ def test_non_json_arguments_refuse_before_any_write(store):
 
 _PROCESS_WRITER = r'''
 import os, sys
+from pathlib import Path
+from types import SimpleNamespace
 from daecore.memory.canonical.retry_outcomes import MutationInvocation
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
@@ -341,7 +344,11 @@ root, now, mode, body = sys.argv[1:]
 import time
 time.time_ns = lambda: int(now) * 1_000_000
 with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
-    store = MemoryStore(root, encryption_key=b'I' * 32)
+    root = Path(root)
+    store = MemoryStore(
+        SimpleNamespace(memory_root=root / '.daecore' / 'memory', repo_root=root),
+        encryption_key=b'I' * 32,
+    )
     with MutationInvocation(store, 'remember', {'content': body}, agent='claude-code') as invocation:
         if mode == 'hold':
             print('reserved', flush=True)

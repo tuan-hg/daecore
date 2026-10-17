@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import types
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -26,6 +25,7 @@ from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('reclassify_apply_authority')
 
@@ -48,7 +48,7 @@ RESTAMP_OWNED_FIELDS = {
 
 @contextmanager
 def _store(root, **kwargs):
-    store = MemoryStore(types.SimpleNamespace(repo_root=root), **kwargs)
+    store = MemoryStore(store_config(root), **kwargs)
     try:
         yield store
     finally:

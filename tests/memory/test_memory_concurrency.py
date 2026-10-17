@@ -10,15 +10,11 @@ from __future__ import annotations
 
 import tempfile
 import threading
-import types
 import unittest
 from pathlib import Path
 
 from daecore.memory.store import MemoryStore
-
-
-def _config(root: Path):
-    return types.SimpleNamespace(repo_root=root)
+from tests._helpers.memory_store import store_config
 
 
 class MemoryStoreConcurrencyTests(unittest.TestCase):
@@ -27,7 +23,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def _make_store(self, root: Path) -> MemoryStore:
-        return MemoryStore(_config(root))
+        return MemoryStore(store_config(root))
 
     # ------------------------------------------------------------------
     # Test 1: two threads × 100 remember() calls → 200 distinct records

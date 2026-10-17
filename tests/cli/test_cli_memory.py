@@ -14,6 +14,7 @@ from daecore.cli.handlers import (
 )
 from daecore.cli.parser import build_parser  # noqa: E402
 from tests._helpers.evidence_ids import corr_ref, mem_ref
+from tests._helpers.memory_store import store_config
 
 # Direct handler invocations reach guarded store writers without the parser's
 # admission step; run the module under the registered internal coordinator.
@@ -49,7 +50,7 @@ def test_visible_revert_correction_command_restores_the_exact_target(
     from daecore.memory.correction import supersede_record
     from daecore.memory.store import MemoryStore
 
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     try:
         target = store.remember('the retained correction target').record
         correction = supersede_record(

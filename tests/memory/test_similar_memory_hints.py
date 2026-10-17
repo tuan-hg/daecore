@@ -11,13 +11,14 @@ from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import imp_ref
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 @pytest.fixture
 def store(tmp_path):
-    with closing(MemoryStore(tmp_path)) as value:
+    with closing(MemoryStore(store_config(tmp_path))) as value:
         yield value
 
 

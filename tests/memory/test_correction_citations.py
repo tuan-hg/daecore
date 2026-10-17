@@ -24,6 +24,7 @@ from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.memory_store import store_config
 
 NOW = datetime(2026, 9, 17, tzinfo=UTC)
 KEY = b'C' * 32
@@ -47,7 +48,7 @@ def test_a_quote_span_counts_overlapping_occurrences(text, quote, expected) -> N
 
 def test_a_retired_revision_refuses_new_citations_instead_of_dropping_them(tmp_path) -> None:
     """The hidden-winner retry path reinforces an inactive exact match; citations there are an error."""
-    store = MemoryStore(tmp_path, encryption_key=KEY)
+    store = MemoryStore(store_config(tmp_path), encryption_key=KEY)
     try:
         evidence = store.remember('measured under load', now=NOW).record
         target = store.remember('The earlier pool size.', now=NOW).record

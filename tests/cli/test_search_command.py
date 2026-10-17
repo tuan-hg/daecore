@@ -7,6 +7,7 @@ import pytest
 
 from daecore.cli.commands.retrieval.search import cmd_search
 from daecore.retrieval.contracts import RetrievalResponse
+from tests._helpers.memory_store import store_config
 
 
 def _response(request, *, items, **kwargs):
@@ -69,7 +70,7 @@ def test_inspection_renders_retained_predecessors(tmp_path, canonical_store_auth
     from daecore.memory.store import MemoryStore
 
     at = datetime(2026, 1, 1, tzinfo=UTC)
-    with closing(MemoryStore(tmp_path, encryption_key=b'r' * 32)) as store:
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b'r' * 32)) as store:
         prior = store.remember('Original wording.', now=at).record
         winner = store.remember('Corrected wording.', now=at + timedelta(seconds=1)).record
         supersede_record(store, prior.id, winner=winner, reason='Corrected.', now=at + timedelta(seconds=2))

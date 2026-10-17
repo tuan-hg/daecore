@@ -428,7 +428,7 @@ def converge_projection(
         from daecore.paths import store_presence
 
         def prove_no_links(_result_ids):
-            if store_presence(config)[0] != 'absent':
+            if store_presence()[0] != 'absent':
                 raise RuntimeError('canonical store absence was not proven during query withdrawal')
 
         withdrawals = IndexQueryWithdrawalJournal(config.index_path)

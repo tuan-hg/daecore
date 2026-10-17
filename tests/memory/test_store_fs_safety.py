@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._helpers.memory_store import store_config
+
 
 def test_memory_store_refuses_unsafe_home_before_backend_use(
     monkeypatch,
@@ -24,7 +26,7 @@ def test_memory_store_refuses_unsafe_home_before_backend_use(
     monkeypatch.setattr(database, 'read_virtualization_ack', lambda: None)
 
     with pytest.raises(database.StoreFsUnsafeError, match='injected unsafe'):
-        MemoryStore(repo)
+        MemoryStore(store_config(repo))
 
     assert guarded == [(repo / '.daecore', False)]
     assert not (repo / '.daecore').exists()
@@ -44,6 +46,6 @@ def test_memory_store_create_false_still_enforces_active_guard(monkeypatch, tmp_
     )
 
     with pytest.raises(database.StoreFsUnsafeError, match='active open refused'):
-        MemoryStore(repo, create=False)
+        MemoryStore(store_config(repo), create=False)
 
     assert not (repo / '.daecore').exists()

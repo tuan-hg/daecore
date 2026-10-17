@@ -25,6 +25,7 @@ from daecore.storage.index.document_writers import IndexedDocument, write_docume
 from tests._helpers.classification import complete_pending_classification
 from tests._helpers.document_targets import document_target
 from tests._helpers.memory_links import current_memory_links
+from tests._helpers.memory_store import store_config
 from tests._helpers.serving_index import create_index
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -41,7 +42,7 @@ def _resolve(reference):
 
 @pytest.fixture
 def world(tmp_path):
-    store = MemoryStore(tmp_path / 'store', encryption_key=b'L' * 32)
+    store = MemoryStore(store_config(tmp_path / 'store'), encryption_key=b'L' * 32)
     index = tmp_path / 'index.db'
     create_index(index)
     with closing(connections.open_db(index)) as conn:

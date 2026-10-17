@@ -34,6 +34,7 @@ from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.document_targets import document_target
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.memory_store import store_config
 from tests._helpers.records import make_record, source_id_fixture
 from tests._helpers.serving_index import create_index
 
@@ -79,7 +80,7 @@ def _cite(path, quote=None):
 
 @pytest.fixture
 def store(tmp_path):
-    value = MemoryStore(tmp_path / 'store', encryption_key=b'I' * 32)
+    value = MemoryStore(store_config(tmp_path / 'store'), encryption_key=b'I' * 32)
     try:
         yield value
     finally:
@@ -602,7 +603,7 @@ def test_holds_hide_reason_evidence_before_paging_and_release_restores_the_looku
         else:
             assert page == () and examined == 0, 'held sources must not consume even a one-entry page'
     store.close()
-    with closing(MemoryStore(tmp_path / 'store', encryption_key=b'I' * 32)) as reopened:
+    with closing(MemoryStore(store_config(tmp_path / 'store'), encryption_key=b'I' * 32)) as reopened:
         page, after, examined = reason_citation_page(
             reopened, winner.id, consent={}, history=False, after=None, examine=1,
         )

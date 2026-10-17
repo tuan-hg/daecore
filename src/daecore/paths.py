@@ -241,10 +241,9 @@ def transfer_state_paths(home: Path, *, on_error=None) -> list[Path]:
     return found
 
 
-def store_presence(config=None) -> tuple[str, str | None]:
-    """``('present' | 'absent' | 'error', detail)`` for the generated-memory
-    store of ``config`` — a loaded Config object, a project-root str/Path,
-    or None for the global home.
+def store_presence() -> tuple[str, str | None]:
+    """``('present' | 'absent' | 'error', detail)`` for the installation's
+    generated-memory store.
 
     Pure path probing — never constructs a ``MemoryStore``, whose
     constructor lazily provisions the encrypted store and seals key
@@ -259,29 +258,22 @@ def store_presence(config=None) -> tuple[str, str | None]:
     ``detail`` carries the failure for that surface.
 
     Only the canonical encrypted authority counts as present.
-
-    ``config`` is duck-typed (``memory_root`` attribute) so this leaf
-    module never imports the config package.
     """
     try:
-        if isinstance(config, str | Path):
-            # MemoryStore also accepts a project-root Path.
-            found = memory_store_present(Path(config) / ".daecore")
-        else:
-            found = memory_store_present(home())
+        found = memory_store_present(home())
     except OSError as exc:
         return ("error", exception_text.reason(exc))
     return ("present", None) if found else ("absent", None)
 
 
-def store_on_disk(config=None) -> bool:
+def store_on_disk() -> bool:
     """Planner-facing bool over :func:`store_presence`: True only when a
     store is provably present. A probe ``error`` reads as not-present here
     because planners (reconcile eligibility, update currency) must never
     act on a store they cannot read — surfacing the error is doctor's job,
     via :func:`store_presence` directly.
     """
-    return store_presence(config)[0] == "present"
+    return store_presence()[0] == "present"
 
 
 __all__ = [

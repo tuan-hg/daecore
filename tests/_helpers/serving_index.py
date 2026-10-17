@@ -9,7 +9,11 @@ from tests._helpers.chunk_geometry import character_geometry, stamp_build_contra
 
 
 def config_for_index(path):
-    return Config(path.parent, None, path, model_policy.EMBED_MODEL, model_policy.RERANKER_MODEL, ())
+    """A config for this index whose canonical store lives under ``path.parent/.daecore``."""
+    return Config(
+        path.parent, None, path, model_policy.EMBED_MODEL, model_policy.RERANKER_MODEL, (),
+        memory_root=path.parent / '.daecore' / 'memory',
+    )
 
 
 def create_index(path):

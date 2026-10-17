@@ -14,7 +14,10 @@ from daecore.server.work import ServingClosed
 
 
 def _config(tmp_path):
-    return Config(tmp_path, None, tmp_path / 'index.db', 'test/embedder', 'test/reranker', ())
+    return Config(
+        tmp_path, None, tmp_path / 'index.db', 'test/embedder', 'test/reranker', (),
+        memory_root=tmp_path / '.daecore' / 'memory',
+    )
 
 
 class _Model:
@@ -37,6 +40,7 @@ def test_construction_and_queryless_observation_create_nothing(tmp_path, monkeyp
             assert store is None
     assert not (tmp_path / 'index.db').exists()
     assert not home.exists()
+    assert not (tmp_path / '.daecore').exists()
 
 
 def test_snapshot_preparation_drains_work_while_shutdown_also_joins_supervisors(tmp_path):
@@ -397,3 +401,4 @@ def test_memory_resource_and_health_observation_do_not_initialize_a_store(tmp_pa
     assert any('not been initialized' in notice.get('reason', '') for notice in packet['notices'])
     assert not (home / 'meta.enc').exists()
     assert not (home / 'projects').exists()
+    assert not (tmp_path / '.daecore').exists()

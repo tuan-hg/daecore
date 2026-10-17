@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from tests._helpers.checkpoints import write_empty_managed_checkpoint
+from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
@@ -115,7 +116,7 @@ def test_checkpoint_verification_does_not_block_a_memory_write(tmp_path, monkeyp
     repo = tmp_path / 'repo'
     home = repo / '.daecore'
     monkeypatch.setenv('DAECORE_HOME', str(home))
-    store = MemoryStore(repo, encryption_key=derive_project_key(MASTER_KEY, 'default'))
+    store = MemoryStore(store_config(repo), encryption_key=derive_project_key(MASTER_KEY, 'default'))
     entered, resume = Event(), Event()
     engine = checkpoint_engine.CanonicalCheckpointEngine(home, MASTER_KEY)
     owner, name = {

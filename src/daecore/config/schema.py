@@ -278,11 +278,8 @@ class Config:
     posture: PostureConfig = field(default_factory=PostureConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
-    # Generated memory is installation-global, so the store lives under the
-    # user home rather than `<repo_root>/.daecore/memory/`. None
-    # falls back to the per-repo path inside `MemoryStore` (preserves
-    # back-compat for tests / scripts that construct stores without a
-    # full Config).
+    # Generated memory is installation-global: the store lives under the home
+    # that holds this root, and `MemoryStore` refuses a config without one.
     memory_root: Path | None = None
     # Global-index mode fields. `is_global` is set True by the loader for all
     # served configs — the index lives at `~/.daecore/index.db` and every chunk

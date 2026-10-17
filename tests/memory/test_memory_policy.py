@@ -9,6 +9,7 @@ from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.lifecycle import SHORT_DORMANCY, MemoryTier, TierMode
 from daecore.memory.search import search_memory
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_store import store_config
 
 
 def _stamped(store: MemoryStore, content: str, content_types: list[str], **kwargs):
@@ -27,7 +28,7 @@ def _stamped(store: MemoryStore, content: str, content_types: list[str], **kwarg
 
 
 def test_remember_stamps_the_authored_producer(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     record = store.remember(
         "origin policy for ordinary memory",
         producer_id="Codex CLI",
@@ -37,14 +38,14 @@ def test_remember_stamps_the_authored_producer(tmp_path) -> None:
 
 def test_remember_has_no_origin_selection_switch(tmp_path) -> None:
     with pytest.raises(TypeError, match="producer_kind"):
-        MemoryStore(tmp_path).remember(
+        MemoryStore(store_config(tmp_path)).remember(
             "source-owned content cannot enter through remember",
             producer_kind="native_import",
         )
 
 
 def test_exact_duplicate_preserves_first_origin_and_audits_later_producer(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     first = store.remember(
         "One durable fact.",
         producer_id="codex",
@@ -67,7 +68,7 @@ def test_delivered_query_history_is_receipt_backed_not_recall_counted(
     history is now retained only for acknowledged deliveries, so a record with
     no settled delivery has no delivered-query history at all.
     """
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     record = store.remember("A fact that gets surfaced a lot.").record
 
     assert store.delivered_queries_for(record.id) == []
@@ -86,7 +87,7 @@ def test_unpinned_writes_take_auto_mode_regardless_of_facets(
     content_types: list[str],
 ) -> None:
     record = _stamped(
-        MemoryStore(tmp_path),
+        MemoryStore(store_config(tmp_path)),
         f"conservative derivation for {'-'.join(content_types)}",
         content_types,
     )
@@ -103,7 +104,7 @@ def test_store_location_uses_one_installation_global_default(tmp_path) -> None:
 
 
 def test_memory_search_is_global_across_workspace_attribution(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     first = store.remember("shared ledger constraint alpha", workspace_id="ws-a").record
     second = store.remember("shared ledger constraint beta", workspace_id="ws-b").record
     hits = search_memory(store, "shared ledger constraint")

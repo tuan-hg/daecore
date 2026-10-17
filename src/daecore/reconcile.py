@@ -284,7 +284,7 @@ def store_classifier_state(config) -> tuple[str | None, bool]:
     from daecore.paths import store_presence
     from daecore.storage.database import StoreFsUnsafeError
 
-    presence, _ = store_presence(config)
+    presence, _ = store_presence()
     if presence != 'present':
         return None, presence != 'absent'
     try:
@@ -386,7 +386,7 @@ def subjects_on_disk(config) -> frozenset[str]:
     present = set()
     if index_exists(config.index_path):
         present.add('index')
-    if store_on_disk(config):
+    if store_on_disk():
         present.add('store')
     return frozenset(present)
 
@@ -405,7 +405,7 @@ def eligible_rules(
 
     subjects = {rule.subject for rule in rules}
     store_has_records = False
-    if subjects & {'store', 'facets'} and store_on_disk(config):
+    if subjects & {'store', 'facets'} and store_on_disk():
         from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
         try:

@@ -18,6 +18,7 @@ from daecore.memory.records.lifecycle import (
     derive_lifecycle,
 )
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -45,7 +46,7 @@ def test_concurrent_annotation_and_reaffirmation_writes_lose_no_events_or_state(
     # Fill the new-note admission limit while the reaffirmer keeps writing
     # lifecycle events past it. Retained older collections may contain more notes.
     notes = ANNOTATIONS_CAP
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     try:
         record = store.remember("a record with concurrent additive notes").record
         start = threading.Barrier(2)

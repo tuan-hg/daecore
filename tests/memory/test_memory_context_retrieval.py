@@ -6,13 +6,14 @@ import pytest
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import prepare_memory_context
+from tests._helpers.memory_store import store_config
 
 _NOW = datetime(2026, 9, 8, tzinfo=UTC)
 
 
 @pytest.fixture
 def store(tmp_path, canonical_store_authority):
-    store = MemoryStore(tmp_path, encryption_key=b'M' * 32)
+    store = MemoryStore(store_config(tmp_path), encryption_key=b'M' * 32)
     try:
         yield store
     finally:

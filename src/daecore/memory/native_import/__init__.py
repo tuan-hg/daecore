@@ -25,7 +25,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 from daecore import exception_text
@@ -53,7 +52,6 @@ from daecore.memory.native_import.reconcile import (
     _reconcile_native_records,
 )
 from daecore.memory.store import MemoryStore, StoreNotProvisionedError
-from daecore.paths import home
 
 # Default for `import_native_memory_sources(classifier=...)`: resolve via
 # `load_default()`. An explicit instance (seam tests inject a deterministic one)
@@ -62,14 +60,13 @@ _AUTO_CLASSIFIER: Any = object()
 
 
 def native_mirror_record_ids(
-    config_or_root: Any,
+    config: Any,
     consent_key: str,
 ) -> tuple[str, ...]:
     """Return exact record ids for one native consent unit, held rows included."""
 
-    cfg = _memory_store_config(config_or_root)
     try:
-        store = MemoryStore(cfg, create=False)
+        store = MemoryStore(config, create=False)
     except StoreNotProvisionedError:
         return ()
     try:
@@ -82,7 +79,7 @@ def native_mirror_record_ids(
 
 
 def remove_native_mirror(
-    config_or_root: Any,
+    config: Any,
     consent_key: str,
     record_ids: tuple[str, ...],
 ) -> int:
@@ -92,7 +89,6 @@ def remove_native_mirror(
     mirror population approved by the caller.
     """
 
-    cfg = _memory_store_config(config_or_root)
     consent = _consent.consent_state().get(consent_key)
     if consent is None:
         if record_ids:
@@ -108,7 +104,7 @@ def remove_native_mirror(
             'native import consent must be revoked before mirror cleanup'
         )
     try:
-        store = MemoryStore(cfg, create=False)
+        store = MemoryStore(config, create=False)
     except StoreNotProvisionedError:
         if record_ids:
             raise ValueError(
@@ -126,7 +122,7 @@ def remove_native_mirror(
 
 
 def import_native_memory_sources(
-    config_or_root: Any,
+    config: Any,
     sources: list[NativeMemorySource] | tuple[NativeMemorySource, ...],
     *,
     classifier: Any = _AUTO_CLASSIFIER,
@@ -175,11 +171,10 @@ def import_native_memory_sources(
     once more with ``item=None`` for that logical source's reconciliation and receipt.
     The default keeps direct import behavior unchanged.
     """
-    cfg = _memory_store_config(config_or_root)
     owned_store = store is None
-    store = store or MemoryStore(cfg)
+    store = store or MemoryStore(config)
     try:
-        reconciliation = reconciliation or _new_reconciliation(cfg)
+        reconciliation = reconciliation or _new_reconciliation(config)
         if classifier is _AUTO_CLASSIFIER:
             # Resolve ONCE per run. None (no staged bundle / missing inference deps)
             # degrades imports to the observation residual — the same posture as a
@@ -310,18 +305,6 @@ def import_native_memory_sources(
     finally:
         if owned_store:
             store.close()
-
-
-def _memory_store_config(config_or_root: Any) -> Any:
-    memory_root = getattr(config_or_root, 'memory_root', None)
-    repo_root = getattr(config_or_root, 'repo_root', None)
-    if memory_root is not None or repo_root is not None:
-        return config_or_root
-    root = Path(config_or_root)
-    return SimpleNamespace(
-        repo_root=root,
-        memory_root=home() / 'memory',
-    )
 
 
 __all__ = [

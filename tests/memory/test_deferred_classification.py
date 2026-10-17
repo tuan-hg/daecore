@@ -20,6 +20,7 @@ from daecore.memory.records.remember import ClassificationState, RememberDisposi
 from daecore.memory.store import MemoryStore
 from tests._helpers.classification import FakeClassifier, complete_pending_classification
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.memory_store import store_config
 
 NOW = datetime(2026, 9, 17, tzinfo=UTC)
 KEY = b'C' * 32
@@ -489,7 +490,7 @@ def test_reopening_releases_a_validated_hold_without_canceling_classification(st
                     current_runtime_identity='prior-runtime')
         conn.commit()
     store.close()
-    with closing(MemoryStore(tmp_path, encryption_key=KEY)) as reopened:
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=KEY)) as reopened:
         assert reopened.get(record.id) is not None
         assert not reopened.backend.is_record_held(record.id)
         assert next(item for item in reopened.backend.pending_projection() if item.record_id == record.id) == stage
@@ -615,7 +616,7 @@ def test_failed_completion_rolls_back_every_effect_and_resumes_after_reopen(stor
     assert store.backend.pending_projection() == [stage]
     assert store.backend.read_stamp_ledger() == []
     store.close()
-    with closing(MemoryStore(tmp_path, encryption_key=KEY)) as reopened:
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=KEY)) as reopened:
         assert reopened.backend.pending_projection() == [stage]
         assert classify_obligation(reopened, stage, classifier=FakeClassifier()) == 'stamped'
         assert classify_obligation(reopened, stage, classifier=FakeClassifier()) == 'stale'

@@ -49,6 +49,7 @@ from tests._helpers.annotations import make_annotation
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.document_targets import document_target
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.memory_store import store_config
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
 from tests._helpers.records import make_record, source_id_fixture
 from tests._helpers.serving_index import create_index, index_memory_snapshot
@@ -99,7 +100,7 @@ def _write(conn, path, text, *, workspace=WS):
 
 @pytest.fixture
 def store(tmp_path):
-    value = MemoryStore(tmp_path / 'store', encryption_key=b'G' * 32)
+    value = MemoryStore(store_config(tmp_path / 'store'), encryption_key=b'G' * 32)
     try:
         yield value
     finally:

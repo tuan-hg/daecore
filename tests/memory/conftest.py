@@ -14,6 +14,8 @@ from datetime import datetime
 
 import pytest
 
+from tests._helpers.memory_store import store_config
+
 
 @pytest.fixture(autouse=True)
 def _isolate_daecore_home(checked_daecore_home):
@@ -25,7 +27,7 @@ def store(tmp_path):
     """A canonical store under ``tmp_path``, opened with a fixed test key."""
     from daecore.memory.store import MemoryStore
 
-    value = MemoryStore(tmp_path, encryption_key=b'C' * 32)
+    value = MemoryStore(store_config(tmp_path), encryption_key=b'C' * 32)
     try:
         yield value
     finally:

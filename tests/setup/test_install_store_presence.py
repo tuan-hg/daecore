@@ -74,16 +74,6 @@ def test_store_presence_only_counts_the_canonical_authority(install_project):
     assert store_presence() == ("present", None)
 
 
-def test_project_root_presence_matches_the_local_store_location(tmp_path):
-    from daecore.paths import store_presence
-
-    project = tmp_path / "project"
-    store = project / ".daecore" / "projects" / "default" / "store.enc"
-    store.parent.mkdir(parents=True)
-    store.touch()
-    assert store_presence(project) == ("present", None)
-
-
 def test_global_presence_ignores_the_retired_memory_home_selector(
     install_project, tmp_path, monkeypatch
 ):

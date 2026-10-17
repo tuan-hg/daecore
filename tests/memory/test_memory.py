@@ -1,7 +1,6 @@
 """Core encrypted generated-memory behavior."""
 from __future__ import annotations
 
-import types
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from unittest import mock
@@ -11,13 +10,14 @@ import pytest
 from daecore.memory.records.contracts import MemoryEventType, memory_id
 from daecore.memory.records.lifecycle import SHORT_DORMANCY, Attention, TierMode
 from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout
+from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 @contextmanager
 def _store(root, **kwargs):
-    store = MemoryStore(types.SimpleNamespace(repo_root=root), **kwargs)
+    store = MemoryStore(store_config(root), **kwargs)
     try:
         yield store
     finally:
@@ -190,11 +190,9 @@ def test_remember_refuses_an_exact_inactive_revision(tmp_path) -> None:
 
 
 def test_remember_times_out_when_store_lock_is_unavailable(tmp_path) -> None:
-    config = types.SimpleNamespace(
-        repo_root=tmp_path,
-        lock_timeout_seconds=0.01,
-        lock_retry_interval_seconds=0.001,
-    )
+    config = store_config(tmp_path)
+    config.lock_timeout_seconds = 0.01
+    config.lock_retry_interval_seconds = 0.001
     store = MemoryStore(config)
     try:
         with mock.patch.object(

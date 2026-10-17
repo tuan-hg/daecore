@@ -12,6 +12,7 @@ from daecore.memory.correction import (
 )
 from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 EARLY = datetime(2026, 1, 1, tzinfo=UTC)
@@ -20,7 +21,7 @@ LATE = EARLY + timedelta(seconds=1)
 
 @pytest.fixture
 def store(tmp_path):
-    value = MemoryStore(tmp_path, encryption_key=b't' * 32)
+    value = MemoryStore(store_config(tmp_path), encryption_key=b't' * 32)
     yield value
     value.close()
 
@@ -161,7 +162,7 @@ def test_concurrent_exact_winner_ignores_the_unused_suggested_candidate_clock(st
     from contextlib import closing
 
     candidate = store.remember('The probe candidate has a later clock.', now=LATE).record
-    with closing(MemoryStore(tmp_path, encryption_key=b't' * 32)) as concurrent:
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b't' * 32)) as concurrent:
         def probe(content):
             # The exact record appears after the optimistic lookup but before
             # admission. It alone owns the ensuing reaffirmation.

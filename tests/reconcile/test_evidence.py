@@ -100,7 +100,7 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
     from daecore.storage.database import StoreFsUnsafeError
 
     _prepare_home(tmp_path, monkeypatch)
-    monkeypatch.setattr(paths, 'store_presence', lambda _config: ('present', None))
+    monkeypatch.setattr(paths, 'store_presence', lambda: ('present', None))
     opens = []
 
     def refuse(*_args, **_kwargs):
@@ -297,7 +297,7 @@ def test_store_classifier_probe_opens_read_only(monkeypatch):
         def close(self):
             captured['closed'] = True
 
-    monkeypatch.setattr('daecore.paths.store_presence', lambda _c: ('present', None))
+    monkeypatch.setattr('daecore.paths.store_presence', lambda: ('present', None))
     monkeypatch.setattr(memory_store, 'MemoryStore', _FakeStore)
     monkeypatch.setattr(
         facet_restamp, 'read_store_meta', lambda _s: {'classifier_version': 'v1'},

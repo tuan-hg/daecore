@@ -19,6 +19,7 @@ from daecore.memory.correction import (
     supersede_record,
 )
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -31,7 +32,7 @@ TICK = timedelta(microseconds=1)
 
 @pytest.fixture
 def store(tmp_path):
-    value = MemoryStore(tmp_path, encryption_key=b'H' * 32)
+    value = MemoryStore(store_config(tmp_path), encryption_key=b'H' * 32)
     try:
         yield value
     finally:

@@ -16,6 +16,7 @@ from daecore.memory.canonical.store_schema import (
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import DatabaseIntegrityError
+from tests._helpers.memory_store import store_config
 
 pytestmark = [pytest.mark.usefixtures("canonical_store_authority"), pytest.mark.ci]
 
@@ -451,7 +452,7 @@ def test_pending_winner_constraint_rejects_a_closed_or_superseded_revision(tmp_p
     from daecore.storage.database import DB_ERRORS
     from tests._helpers.evidence_ids import mem_ref
 
-    with closing(MemoryStore(tmp_path, encryption_key=b'p' * 32)) as store:
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b'p' * 32)) as store:
         record = store.remember('An uncommitted replacement.').record
         conn = store.backend._connection()
         conn.execute('UPDATE records SET pending_winner_for = ? WHERE id = ?',
@@ -469,7 +470,7 @@ def test_payload_dates_do_not_impose_one_clock_across_installations(tmp_path) ->
 
     from daecore.memory.store import MemoryStore
 
-    with closing(MemoryStore(tmp_path, encryption_key=b't' * 32)) as store:
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b't' * 32)) as store:
         record = store.remember('A same-second correction.', now=datetime(2026, 1, 1, tzinfo=UTC)).record
         conn = store.backend._connection()
         conn.execute('UPDATE records SET invalid_at = ? WHERE id = ?', ('2026-01-01T00:00:00.000001Z', record.id))

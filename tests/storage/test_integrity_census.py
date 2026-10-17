@@ -8,10 +8,10 @@ def test_store_presence_errors_do_not_masquerade_as_absence(monkeypatch) -> None
         raise PermissionError("ACL denied")
 
     monkeypatch.setattr(paths, "memory_store_present", _boom)
-    state, detail = paths.store_presence(None)
+    state, detail = paths.store_presence()
     assert state == "error"
     assert detail == "ACL denied"
-    assert paths.store_on_disk(None) is False
+    assert paths.store_on_disk() is False
 
 
 def test_plaintext_census_reports_paths_without_reading_content(tmp_path) -> None:

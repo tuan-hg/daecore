@@ -32,26 +32,20 @@ def memory_store_location_for_home(
     )
 
 
-def resolve_memory_store_location(config_or_root) -> MemoryStoreLocation:
-    """Resolve the one canonical store without consulting cwd or project ids."""
+def resolve_memory_store_location(config) -> MemoryStoreLocation:
+    """Resolve the one canonical store from the config's memory root.
 
-    memory_root = getattr(config_or_root, "memory_root", None)
-    repo_root_value = getattr(config_or_root, "repo_root", None)
-    if memory_root is not None:
-        home = Path(memory_root).parent
-        repo_root = Path(repo_root_value) if repo_root_value is not None else None
-    else:
-        if repo_root_value is None and not hasattr(config_or_root, "memory_root"):
-            repo_root_value = config_or_root
-        if repo_root_value is None:
-            raise TypeError(
-                "MemoryStore requires either memory_root or repo_root on the config"
-            )
-        repo_root = Path(repo_root_value)
-        home = repo_root / ".daecore"
+    The store lives beside that root under its home; neither the working
+    directory nor a project id takes part.
+    """
+
+    memory_root = getattr(config, "memory_root", None)
+    if memory_root is None:
+        raise TypeError("MemoryStore requires a config with memory_root")
+    repo_root = getattr(config, "repo_root", None)
     return memory_store_location_for_home(
-        home,
-        repo_root=repo_root,
+        Path(memory_root).parent,
+        repo_root=Path(repo_root) if repo_root is not None else None,
     )
 
 

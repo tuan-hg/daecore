@@ -162,7 +162,7 @@ class MutationInvocation:
             if current_invocation() is not None:
                 raise RuntimeError('memory mutation invocations cannot be nested')
             self.backend._connection()  # provision/validate before opening a private handle
-            directory = (self.store._access_home or self.store.memory_dir) / '.mutation-requests'
+            directory = self.store._access_home / '.mutation-requests'
             directory.mkdir(parents=True, exist_ok=True)
             stripe = int(self.request_digest[:2], 16) % _LEASE_STRIPES
             _enter_slot(self._resources, directory / f'{stripe:02x}.lock')

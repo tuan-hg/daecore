@@ -9,6 +9,7 @@ from daecore.memory.correction import annotate_record
 from daecore.memory.records.lifecycle import Attention
 from daecore.memory.records.validation import RecordValidationError, validate_record
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_store import store_config
 from tests._helpers.records import make_record
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -17,7 +18,7 @@ NOW = datetime(2026, 6, 24, tzinfo=UTC)
 
 
 def test_annotation_changes_neither_lifecycle_nor_classifier_evidence(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     record = store.remember(
         'Annotations add context without changing lifecycle or classifier output.',
         content_types=['constraint'],

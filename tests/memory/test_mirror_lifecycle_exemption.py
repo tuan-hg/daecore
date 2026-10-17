@@ -9,7 +9,6 @@ in what the write surfaces will accept.
 """
 from __future__ import annotations
 
-import types
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -24,6 +23,7 @@ from daecore.memory.records.schema import (
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import imp_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.memory_store import store_config
 from tests._helpers.records import make_record
 
 NOW = datetime(2026, 7, 27, tzinfo=UTC)
@@ -41,7 +41,7 @@ _MIRRORED = (Origin.IMPORTED,)
 
 @contextmanager
 def _store(root, **kwargs):
-    store = MemoryStore(types.SimpleNamespace(repo_root=root), **kwargs)
+    store = MemoryStore(store_config(root), **kwargs)
     try:
         yield store
     finally:

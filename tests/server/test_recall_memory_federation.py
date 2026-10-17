@@ -14,6 +14,7 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.memory_store import store_config
 from tests._server_test_helpers import text_of as _text
 
 
@@ -209,7 +210,7 @@ def test_memory_items_keep_current_content_types_as_labels(tmp_path) -> None:
     from daecore.retrieval.context_composer import prepare_memory_context
 
     now = datetime(2026, 6, 18, tzinfo=UTC)
-    store = MemoryStore(tmp_path, encryption_key=b"F" * 32)
+    store = MemoryStore(store_config(tmp_path), encryption_key=b"F" * 32)
     try:
         store.remember(
             "Always validate trap handling before deployment.",

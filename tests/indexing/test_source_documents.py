@@ -59,6 +59,7 @@ def _config(repo: Path) -> Config:
         repo_root=repo,
         config_path=None,
         index_path=repo / 'index.db',
+        memory_root=repo / '.daecore' / 'memory',
         embedder_model=model_policy.DEFAULT_EMBED_MODEL,
         reranker_model=model_policy.DEFAULT_RERANKER_MODEL,
         sources=(

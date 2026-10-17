@@ -8,6 +8,7 @@ from daecore.memory.index_projection import record_to_chunk
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index import chunk_projection, connections, metadata, vector_encoding
 from daecore.time_utils import utc_now
+from tests._helpers.memory_store import store_config
 from tests._helpers.records import commit_test_records, make_record
 from tests._helpers.reranking import serving_reranker
 from tests.retrieval.test_unique_text_ranking import _put
@@ -171,7 +172,7 @@ def test_a_correction_during_scoring_retries_without_returning_the_retired_body(
     from daecore.memory.correction import supersede_record
     from daecore.memory.store import MemoryStore
 
-    with closing(MemoryStore(tmp_path, encryption_key=b'm' * 32)) as store:
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b'm' * 32)) as store:
         old = store.remember('anchor old interval is ten seconds.').record
         winner = store.remember('anchor new interval is two seconds.').record
         _project(native_text_searcher, old)

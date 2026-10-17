@@ -22,6 +22,7 @@ from daecore.operations.registry import (
 )
 from daecore.operations.runtime import domain_authority_scope, operation_scope
 from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.memory_store import store_config
 from tests._helpers.setup_targets import on_disk
 
 
@@ -556,7 +557,7 @@ def test_low_level_canonical_store_write_requires_runtime_authority(
 ) -> None:
     from daecore.memory.store import MemoryStore
 
-    store = MemoryStore(tmp_path / "memory", encryption_key=b"k" * 32)
+    store = MemoryStore(store_config(tmp_path / "memory"), encryption_key=b"k" * 32)
     try:
         with pytest.raises(OperationAuthorityError, match="admitted operation context"):
             store.backend.enqueue_projection(mem_ref("authority_probe"))
@@ -1092,7 +1093,7 @@ def test_migration_backup_requires_recovery_artifact_authority(
     from daecore.memory.facet_restamp import backup_store
     from daecore.memory.store import MemoryStore
 
-    store = MemoryStore(tmp_path / "source", encryption_key=b"k" * 32)
+    store = MemoryStore(store_config(tmp_path / "source"), encryption_key=b"k" * 32)
     try:
         with pytest.raises(OperationAuthorityError, match="admitted operation context"):
             backup_store(store, tmp_path / "backup")

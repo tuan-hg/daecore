@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import types
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -17,6 +16,7 @@ from daecore.memory.facet_restamp import (
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('reclassify_apply_authority')
 
@@ -25,7 +25,7 @@ NOW = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
 
 @contextmanager
 def _store(root):
-    store = MemoryStore(types.SimpleNamespace(repo_root=root))
+    store = MemoryStore(store_config(root))
     try:
         yield store
     finally:

@@ -28,6 +28,7 @@ from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now as _utc_now
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.memory_store import store_config
 
 
 def _prepared(result: PreparedMemoryAction | MemoryActionRefusal) -> PreparedMemoryAction:
@@ -62,7 +63,7 @@ def test_action_registry_is_exactly_the_five_public_agent_mutations() -> None:
 
 
 def test_unknown_action_fails_closed_with_typed_refusal(tmp_path: Path) -> None:
-    result = _refusal(prepare_memory_action("forget", store=MemoryStore(tmp_path)))
+    result = _refusal(prepare_memory_action("forget", store=MemoryStore(store_config(tmp_path))))
 
     assert result.code == "action_preflight.unknown_action"
     assert result.as_text().startswith("REFUSED [action_preflight.unknown_action]")
@@ -91,7 +92,7 @@ def test_corpus_mutation_refusal_gives_the_source_repair_route_before_store_acce
 
 
 def test_remember_reports_creation_reaffirmation_and_optional_hint(tmp_path: Path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     first_text = "retry budgets must be bounded so an outage cannot amplify load"
     near_text = "cap retry budgets because unlimited retries magnify an outage"
 
@@ -136,7 +137,7 @@ def test_remember_reports_creation_reaffirmation_and_optional_hint(tmp_path: Pat
 
 
 def test_similarity_probe_failure_saves_with_a_warning(tmp_path: Path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     store._engine._similar_memory_enabled = True
     store._engine._similar_memory_probe = lambda _content: (_ for _ in ()).throw(
         RuntimeError("probe unavailable")
@@ -159,7 +160,7 @@ def test_similarity_probe_failure_saves_with_a_warning(tmp_path: Path) -> None:
 def test_annotate_allows_active_and_dormant_targets(
     tmp_path: Path,
 ) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     target = store.remember("the worker polls every ten seconds").record
 
     ready = prepare_memory_action(
@@ -188,7 +189,7 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
 
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     target = store.remember("the old worker interval was sixty seconds").record
     with domain_authority_scope(
         internal_operation_type=INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
@@ -226,7 +227,7 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
 def test_prepared_values_are_normalized_immutable_and_commit_exactly(
     tmp_path: Path,
 ) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     target = store.remember("the worker polls every ten seconds").record
     prepared = _prepared(
         prepare_memory_action(
@@ -263,7 +264,7 @@ def test_prepared_values_are_normalized_immutable_and_commit_exactly(
 
 
 def test_remember_preparation_carries_resolved_workspace_and_origin(tmp_path: Path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     content = "  a durable observation with an attested origin  "
     prepared = _prepared(
         prepare_memory_action(
@@ -283,7 +284,7 @@ def test_remember_preparation_carries_resolved_workspace_and_origin(tmp_path: Pa
 def test_remember_preparation_rejects_malformed_trusted_provenance(
     tmp_path: Path,
 ) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
 
     missing_producer = _refusal(
         prepare_memory_action(
@@ -317,7 +318,7 @@ def test_remember_preparation_rejects_malformed_trusted_provenance(
 
 
 def test_merge_refuses_cross_workspace_targets_before_winner_mint(tmp_path: Path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     first = store.remember("fragment one", workspace_id="ws-aaaa").record
     second = store.remember("fragment two", workspace_id="ws-bbbb").record
 
@@ -344,7 +345,7 @@ def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path)
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
 
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     first = store.remember("fragment one", workspace_id="ws-aaaa").record
     second = store.remember("fragment two", workspace_id="ws-aaaa").record
     prepared = _prepared(
@@ -374,7 +375,7 @@ def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path)
 
 
 def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     target = store.remember("outdated fact").record
 
     result = _refusal(

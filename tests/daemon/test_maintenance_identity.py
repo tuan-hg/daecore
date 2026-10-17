@@ -15,19 +15,27 @@ from daecore.memory.store import MemoryStore
 from daecore.storage.index import chunk_projection, connections, metadata, schema
 from daecore.storage.index.generations import commit_generation
 from tests._helpers.crypto import TEST_KEY
+from tests._helpers.memory_store import store_config
 
 
 def test_capture_uses_workspace_signature_when_registry_signature_is_absent(tmp_path, monkeypatch):
     from daecore.daemon import identity
 
     config = SimpleNamespace(
-        config_path=None, index_path=tmp_path / "index.db",
+        config_path=None, index_path=tmp_path / "index.db", memory_root=tmp_path / "home" / "memory",
         registry_signature=None, index_signature=lambda: "d" * 16,
     )
     monkeypatch.setattr(identity, "runtime_fingerprint", lambda: "a" * 32)
     captured = capture_installation_identity(config)
     assert captured.config_sha256 is None
     assert captured.config_index_signature == "d" * 16
+    assert captured.store_schema_version == "absent"
+
+
+def test_a_config_without_a_memory_root_refuses_identity_capture(tmp_path):
+    config = SimpleNamespace(index_path=tmp_path / "index.db")
+    with pytest.raises(identity_module.MaintenanceIdentityError, match="could not open the canonical store"):
+        capture_installation_identity(config)
 
 
 def test_missing_or_unreadable_configured_authority_refuses_identity_capture():
@@ -49,7 +57,7 @@ def test_missing_or_unreadable_configured_authority_refuses_identity_capture():
 
 
 def test_encrypted_store_snapshot_is_read_only_and_complete(tmp_path: Path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     try:
         snapshot = store.read_identity_snapshot()
     finally:

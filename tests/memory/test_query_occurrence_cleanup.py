@@ -10,6 +10,7 @@ from daecore.memory.canonical.record_holds import payload_sha256
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import format_time
+from tests._helpers.memory_store import store_config
 from tests._helpers.records import make_created_event, make_record, source_id_fixture
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -55,7 +56,7 @@ def _erase(store: MemoryStore, records) -> None:
 
 
 def test_occurrence_survives_until_its_final_result_link_is_deleted(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     first = _remember(store, 'first delivered memory')
     second = _remember(store, 'second delivered memory')
     _record_return(store, 'occ-shared', [first, second])
@@ -73,7 +74,7 @@ def test_occurrence_survives_until_its_final_result_link_is_deleted(tmp_path) ->
 
 
 def test_historical_corpus_link_preserves_its_delivered_occurrence(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     record = _remember(store, 'owned result delivered beside corpus evidence')
     at = record.created_at + timedelta(seconds=1)
     corpus_id = 'corp_' + 'a' * 64
@@ -120,7 +121,7 @@ def test_historical_corpus_link_preserves_its_delivered_occurrence(tmp_path) -> 
 
 
 def test_source_withdrawal_link_and_occurrence_roll_back_together(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     corpus_id = 'corp_' + 'b' * 64
     at = _remember(store, 'clock source for corpus occurrence').created_at
     store.record_return(
@@ -162,7 +163,7 @@ def test_source_withdrawal_link_and_occurrence_roll_back_together(tmp_path) -> N
 
 
 def test_link_and_final_occurrence_deletion_roll_back_together(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     record = _remember(store, 'rollback keeps query evidence closed')
     _record_return(store, 'occ-rollback', [record])
     conn = store.backend._connection()
@@ -188,7 +189,7 @@ def test_link_and_final_occurrence_deletion_roll_back_together(tmp_path) -> None
 
 
 def test_reading_an_existing_orphan_never_performs_cleanup(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     record = _remember(store, 'read-only query history remains read-only')
     _record_return(store, 'occ-read-only', [record])
     conn = store.backend._connection()
@@ -215,7 +216,7 @@ def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation,
     monkeypatch.setattr(memory_consent, 'consent_state', lambda: {
         'imported:codex': {'enabled': True, 'lifecycle': 'current', 'source_id': source_id_fixture()},
     })
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     survivor = _remember(store, f'{mutation} survivor record')
     if mutation == 'mirror_removal':
         removed = make_record(
@@ -247,7 +248,7 @@ def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation,
 def test_erasing_other_records_preserves_links_to_held_records_that_still_exist(
     tmp_path,
 ) -> None:
-    store = MemoryStore(tmp_path)
+    store = MemoryStore(store_config(tmp_path))
     held = _remember(store, 'held record with delivered evidence')
     other = _remember(store, 'independently erased record')
     _record_return(store, 'occ-held', [held])

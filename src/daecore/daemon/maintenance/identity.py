@@ -120,12 +120,6 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
             projection_outbox_max_seq=0,
         )
 
-    if (
-        getattr(config, "memory_root", None) is None
-        and getattr(config, "repo_root", None) is None
-    ):
-        return absent()
-
     try:
         store = MemoryStore(config, create=False, recovery_ro=True)
     except StoreNotProvisionedError:
@@ -134,10 +128,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
         from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
         from daecore.security.key_material import encrypted_artifacts_present
 
-        # `or "."`: memory_root can be present-but-None (repo_root-only
-        # configs pass the guard above) and must degrade like an absent
-        # attribute instead of raising from inside this handler.
-        home = Path(getattr(config, "memory_root", None) or ".").parent
+        home = Path(config.memory_root).parent
         if not encrypted_artifacts_present(home):
             return absent()
         store_path = home / "projects" / GLOBAL_MEMORY_STORE_ID / "store.enc"
