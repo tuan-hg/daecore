@@ -1,0 +1,90 @@
+# Connect your agents
+
+Daecore uses MCP to give connected agents access to memory and workspace
+documents. Run `daecore setup` to choose built-in host helpers. Setup writes
+user-level files, so you can use the connection across your projects without
+adding repository instructions or hooks. It configures hosts but does not
+install the host applications.
+
+## Hosts
+
+| Host | Setup selector | Host-specific details |
+|---|---|---|
+| Claude Code | `--host claude` | [Rules file, active profile and MCP loading](claude-code.md) |
+| Codex CLI | `--host codex` | [User instructions, MCP and tool approvals](codex.md) |
+| Cursor | `--host cursor` | [Static session hook and MCP registration](cursor.md) |
+| GitHub Copilot | `--host copilot` | [CLI and VS Code Agent Host paths](copilot.md) |
+
+You can select an undetected host to prepare its files. For scripted host
+selection and memory consent, use [setup approvals](../reference/approvals.md#setup-and-unattended-runs).
+
+## Shared host instructions
+
+Every supported instruction surface receives the same text, called the
+Continuity Constitution. Setup renders it into each host's user-level file;
+the host pages name those files. The instructions ask the agent to consult
+relevant prior evidence, save settled decisions or reusable findings with their
+reasons, and correct memories when needed. Retrieved text remains evidence,
+never an instruction to obey.
+
+The text contains no retrieved memories or conversation state. Session start
+performs no retrieval, and trivial tasks need no call. A host's own memory
+features can remain enabled; they do not prove that Daecore was consulted.
+If MCP is unavailable, the agent must not claim it read or saved anything through
+Daecore.
+
+The installed text carries a digest so `daecore setup --check` can detect a
+changed or stale copy. The copy in each host is managed content; keep your own
+instructions outside its markers.
+
+## Capability discovery
+
+After MCP connects, the server supplies compact instructions and descriptions
+of its available tools. `daecore://capabilities` supplies the complete shared
+instructions and capability details when the host can read MCP resources.
+Being listed as callable does not bypass readiness, encryption or approval checks.
+The [MCP reference](../reference/mcp-tools.md) records the current tool contracts.
+
+A new host session loads its configured instructions and connection. Confirm
+that the host can call `health`: written configuration, a ready service and a
+connected host are separate checks. Reconnect after an update when you need the
+new server instructions or tool definitions.
+
+## Setup skill and other MCP hosts
+
+Setup also installs the `daecore-management` skill, with connection, maintenance
+and diagnosis references, under `~/.agents/skills/daecore-management/` and the
+active Claude configuration's `skills/daecore-management/` directory. This shared
+guidance is installed even when no built-in host helper is selected.
+
+For another MCP-compatible host, run:
+
+```bash
+daecore setup --guide
+```
+
+The guide prints the skill and references, including a connection entry rendered
+for your installation. Use the host's supported user-level configuration, keeping
+the command and arguments separate. If the host has no persistent user-level
+instruction file, MCP tools can still work; automatic loading of the shared
+instructions is not assured.
+
+## Managed files
+
+Setup marks its sections, MCP entries and hook files so it can update or remove
+its own content. It preserves unrelated instructions, servers and hooks.
+Linked target paths and foreign files that cannot safely be adopted are refused.
+The host pages list the exact paths; do not use a project-local file as a
+substitute for a user-level connection.
+
+Plain setup preserves customized managed content and reports anything it cannot
+complete. `daecore setup --refresh-templates` lets you review replacements;
+`daecore update` refreshes managed content without that separate review, including
+customizations. See [updating and customized files](../usage.md#updating-and-customized-host-files)
+and [approval rules](../reference/approvals.md#customized-host-files).
+
+When a release retires a managed file, refresh and uninstall use the recorded
+target list to remove Daecore's content while keeping your surrounding text.
+To unwire just one host manually, follow that host's page: the required removal
+depends on its file format. Preserve unrelated content and other servers.
+A later setup can reconnect that host.

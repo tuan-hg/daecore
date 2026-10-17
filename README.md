@@ -310,7 +310,7 @@ The detected shapes (informational; not user-configurable) are:
 
 For dated-entry files, `[sources.parser_options] labels = [...]` restricts which `TYPE` values are indexed. See [`docs/configuring.md`](docs/configuring.md) for source configuration.
 
-See [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional corpus-layout patterns: the four logical shapes a maintained AI knowledge corpus often contains and why splitting them improves retrieval quality.
+See [Writing retrievable documents](docs/usage.md#writing-retrievable-documents) for focused notes, clear headings and context that remains useful when retrieved on its own.
 
 ## Architecture (one-paragraph)
 
@@ -326,7 +326,7 @@ The [documentation index](docs/README.md) lists the guides, references and devel
 |---|---|
 | [`docs/quickstart.md`](docs/quickstart.md) | Fastest path from zero to first useful query |
 | [`docs/reference/approvals.md`](docs/reference/approvals.md) | `--yes`, typed purge intent, dry-run, and install readiness contracts |
-| [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) | Optional source-layout patterns — four logical shapes, archive-rotation threshold |
+| [`docs/usage.md`](docs/usage.md) | Searching, saving, synchronization, updates and removal |
 | [`docs/configuring.md`](docs/configuring.md) | The configuration authority, workspace sources and ignore policy, and save reactivity |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Cryptic-error → fix table |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Durable architecture description |

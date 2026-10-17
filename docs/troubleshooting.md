@@ -24,6 +24,71 @@ cancellation exits 130. A large installation can take longer to verify.
 
 ## Install / setup
 
+### `daecore` is not found after installation
+
+Check the application directory reported by pipx and whether it is on the PATH
+used by your terminal. Run `pipx ensurepath`, then close and reopen the terminal
+so it inherits the updated environment.
+
+You can diagnose a missing command through the Python interpreter in Daecore's
+pipx virtual environment. Use the actual environment path reported by pipx,
+not an unrelated system Python. For example, in PowerShell, replace the quoted
+path before running:
+
+```powershell
+& 'PATH/TO/DAECORE-VENV/Scripts/python.exe' -m daecore doctor --verbose
+```
+
+Module invocation selects the same managed runtime as the installed command.
+After correcting PATH, reopen your terminal and try `daecore doctor` normally.
+
+### Setup refuses an editable runtime
+
+Host connections must not change whenever a source checkout is edited. Use a
+normal pipx installation for everyday use. For deliberate Daecore development,
+`daecore setup --allow-editable-runtime` opts into editable host wiring.
+`daecore setup --check` remains available from a checkout because it only
+inspects managed files.
+
+If pip reported "Defaulting to user installation", the package went into a
+per-user Python directory that cannot supply the managed runtime setup needs.
+Use pipx or a virtual environment instead of that installation.
+
+### Setup refuses a cloud-synced or network home
+
+Daecore requires local filesystem behavior for its encrypted store and service
+state. Setup refuses a network filesystem, cloud-backed reparse point, or a
+location it cannot verify. A folder name associated with a sync service is a
+separate advisory.
+
+For a fresh installation, choose a local, non-synced `DAECORE_HOME`. Setting that
+variable does not move existing files. For an existing installation, use the
+reported relocation action, `daecore relocate --to PATH`, with your chosen
+local destination.
+
+`--force-virtualized-fs` on full setup accepts only the folder-name advisory.
+It does not override a network, cloud-tagged or unverifiable filesystem, and
+Doctor continues to show that the advisory was acknowledged.
+
+### Doctor reports access by another account
+
+If you deliberately granted another Windows account access to Daecore's home,
+relay directory or pidfile, list only that trusted account in `daecore.toml`:
+
+```toml
+[posture]
+trusted_principals = ['COMPUTER\Reader']
+```
+
+Replace the example with the intended account name or Windows SID, then run
+`daecore restart`. This acknowledges trusted Windows accounts and grants them
+read access to newly published daemon pidfiles. It does not repair existing
+directory permissions. The setting has no effect on POSIX permission checks.
+
+When Daecore manages Codex, its local `CodexSandboxUsers` read grant is already
+recognized and reported as the Codex sandbox. You do not need to add that group
+manually. Do not treat an unfamiliar account as trusted just to clear a finding.
+
 ### An update takes a long time or a source build fails
 
 Update shows the current step while checking packages, preparing acceleration,
@@ -499,9 +564,11 @@ by hand. When another program owns the port, choose a free one in
 port = 7431
 ```
 
-Then run `daecore setup`, which writes the new port into every agent
-connection, and `daecore restart`. Commands that start the daemon read the same
-setting, so the daemon and your agents agree on the port.
+Run `daecore setup` to refresh the selected agent connections, then
+`daecore restart`. Start new sessions in those agents so they load the updated
+connection settings. A plain `daecore serve` uses the configured port; an explicit
+`--port` or `DAECORE_DAEMON_PORT` overrides it. Keep those overrides consistent
+with the connection you intend to use.
 
 ### Tool call or CLI search hangs or times out
 

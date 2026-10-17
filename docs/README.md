@@ -6,19 +6,22 @@ for configuration, and [troubleshooting](troubleshooting.md) when something fail
 ## Using Daecore
 
 - [First use](quickstart.md): install, connect an agent and make a first query.
-- [Setup details](setup.md): setup choices and repeatable installation.
+- [Ongoing use](usage.md): searching, saving, synchronization, updates and removal.
 - [Settings and workspace sources](configuring.md): settings, source selection and ignore rules.
 - [Troubleshooting](troubleshooting.md): diagnose failures and follow repair steps.
 - [Intentional erasure](erasure.md): preview and confirm permanent memory removal.
 - [Limitations](limitations.md): supported boundaries and non-goals.
-- [Optional document layouts](ai-workflow-template.md): ways to organize source documents.
+- [Writing retrievable documents](usage.md#writing-retrievable-documents): focused notes and useful context.
 
 ## Host connections
 
-- [Claude Code](integration/claude-code.md)
-- [Codex](integration/codex.md)
-- [GitHub Copilot](integration/copilot.md)
-- [Cursor](integration/cursor.md)
+Read the [shared integration guide](integrations/README.md) for host instructions,
+capability discovery and the setup skill.
+
+- [Claude Code](integrations/claude-code.md)
+- [Codex](integrations/codex.md)
+- [GitHub Copilot](integrations/copilot.md)
+- [Cursor](integrations/cursor.md)
 
 ## Reference
 

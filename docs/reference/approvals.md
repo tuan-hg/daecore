@@ -1,119 +1,169 @@
-# CLI approvals and unattended operation
+# Approvals and unattended commands
 
-Daecore resolves and validates a command's action plan before asking for
-approval. Approval does not change that plan:
+Daecore resolves the changes and checks that they can be applied before asking
+for approval. Approval covers that resolved plan. If relevant files or choices
+change before application, the command refuses and requires a new plan.
 
-```text
-resolve action plan -> validate and preflight -> obtain approval -> apply the unchanged plan
+`--yes` answers a yes/no approval prompt. It does not choose hosts or memory
+sources, skip validation, enlarge a removal, or replace a typed destructive
+confirmation. Preview commands need no approval.
+
+## Setup and unattended runs
+
+Full `daecore setup` prepares Daecore, selects hosts and native-memory sources,
+and shows the resulting changes for approval. Interactive selection lets you
+review the paths before continuing. In unattended runs, name the host choices:
+
+```bash
+daecore setup --host claude --host codex --yes
 ```
 
-`--yes` is only the unattended spelling of an affirmative answer to a binary
-prompt. It does not skip applicability checks, safety gates, preflight,
-dry-run behavior, or error handling. It also does not choose among materially
-different hosts, files, or import sources.
+Or deliberately choose detection-based defaults:
 
-With `--json`, admission refusals and interruptions retain the selected command's
-schema. An unexpected error after a backup, restore, relocation or transfer starts
-can return `outcome_unknown: true` with `error` and `code`, without invented counts
-or a claim that nothing changed. Inspect the operation before retrying. Errors
-after result output starts do not append a second JSON document; always check the
-process exit code as well. Invalid arguments retain ordinary usage output and exit 2.
+```bash
+daecore setup --host detected --yes
+```
 
-## Command contracts
+Without `--host` or `--plan`, a non-interactive full setup refuses rather than
+choosing hosts. Detection checks user configuration directories; it does not
+install host applications. You can name a supported host that was not detected.
 
-| Surface | Interactive choices | Plan resolved before approval | Unattended contract |
-|---|---|---|---|
-| `daecore setup` | Native-memory sources use a multi-select; host defaults are resolved interactively; the complete install intent then uses yes/no. | Filesystem safety, exact step/skip set, explicit setup hosts, native-memory selection, repairs for already registered workspaces, template policy, and live readiness postconditions. | Supply exact repeated `--host` values, `--plan`, or explicit `--host detected`. `--yes` approves only the binary install intent and never selects hosts or newly detected native-memory sources. Add `--confirm-detected` only when every newly detected source should be selected. Previously consented sources remain selected. |
-| `daecore setup --refresh-templates` | Each customized replacement offers yes/no/all/quit. | Exact stale/customized targets and their merge actions. Per-file declines become no-ops before apply. | `--yes` is equivalent to interactive **all**: every displayed replacement in the resolved plan is applied. It does not switch to sidecar behavior. `--check`, `--guide` and `--emit-plan` apply no installation changes and need no approval. |
-| `daecore add` | Yes/no after the workspace summary. | Workspace identity, convention discovery, resolved source files, the exact registry entry and settings entry, and the shared-index target. | `--yes` approves that same registration-and-index plan. It does not approve a changed or widened plan. Repository-local configuration files are inert. An empty workspace still registers. |
-| `daecore uninstall` | Yes/no after the full removal or scoped-unwiring plan and safety preflight. | Scope, sentinel-owned host artifacts, system/store homes, daemon stop, keychain applicability, home-reduction blast radius, and final verification. | `--yes` approves the ordinary resolved uninstall plan. It does not weaken preflight or expand scope. |
-| `daecore uninstall --purge` | Type the exact token `PURGE`. | The same uninstall plan plus permanent store, home, and namespaced-keychain removal. | Unattended purge requires both `--yes` and `--confirm-purge PURGE`. Either flag alone, a wrong token, or a non-interactive call with neither is refused before mutation. `--purge --dry-run` is write-free and needs no destructive confirmation. |
-| Managed setup after `daecore update` | No separate prompt inside the managed update transaction. | Setup derives exact hosts from existing Daecore ownership evidence and applies the owned-block convergence policy. | The internal refresh call uses `--yes --force`, then resolves only ownership-backed host rows. Detection alone cannot onboard a host; `--yes` approves the ownership-derived plan and `--force` supplies the separately documented owned-block update policy. |
+New native-memory consent is separate. `--yes` never selects newly detected
+sources. Add `--confirm-detected` only after approving the import of **every**
+newly detected source. Otherwise unattended setup shows and skips new sources
+while retaining earlier consent. To connect selected sources later, use
+[the exact actions shown by sources](#source-connections). Previous disconnections
+are respected unless you explicitly reconnect them.
 
-`daecore sync connect SOURCE` and `daecore sync disconnect SOURCE` require
-`--yes` for JSON or any other non-interactive mutation. `--yes` never
-implies `--json`, and `--json` never implies approval.
+### Plan files
 
-`daecore setup --confirm-detected` has no generic `--yes` substitution.
-Its explicit flag is a source-selection instruction, not a binary approval
-shortcut.
+Generate a current plan rather than copying a version number from documentation:
 
-## Change previews
+```bash
+daecore setup --emit-plan > setup.yaml
+```
 
-`add`, `remove`, `forget` and the emergency `memory restore` accept `--dry-run`.
-Preview needs no approval, including with `--json`; combining `--dry-run` and `--yes`
-refuses. A preview writes no approval receipt, performs no recovery and starts no daemon.
-Read-only SQLite can create empty WAL/SHM coordination files. Restore verification
-also uses owned temporary scratch; neither changes installation content.
+Save and edit it as UTF-8, select the intended hosts, then apply it:
 
-Intake shows candidate files and any admission decisions it cannot settle without
-an embedding model. The small packaged classifier still runs; no persistent
-admission cache is written. Apply resolves the
-full plan, obtains approval and rechecks source bytes, root identity and configuration.
-Removal reports indexed file chunks, document inventory and pending/cancel state;
-changed contents or cancellation invalidate the approved plan. Saved memories remain,
-and original files are untouched. Imported agent memory is unrelated to workspace removal.
-Restore verifies the actual backup before presenting its replacement plan and rechecks
-both backup and destination before applying it.
+```bash
+daecore setup --plan setup.yaml --yes
+```
 
-[Deliberate erasure](../erasure.md) has a stronger typed confirmation, a fixed 24-hour delay
-and exact sealed targets. Filters select current memories by default and include their
-older revisions. Neither a preview nor a filter file is saved approval. Update and simple
-enable/disable controls have no preview flag.
+The supported top-level keys are `version` and `hosts`; each named host accepts
+only `enabled`. Use YAML booleans for `enabled`. The emitted sample names the
+supported hosts. Host names and unknown keys are checked, and unsupported plan
+versions are refused. Omitted hosts are not selected. `--plan -` reads the plan
+from standard input. `--plan` and `--host` are alternative selectors.
 
-## Install completion states
+A plan file selects hosts; it does not grant native-memory consent or change
+customized-file replacement rules. `--yes` approves the resolved changes from
+that selection, not later edits to the plan or host files.
 
-A successful process exit is not, by itself, presented as full readiness.
-Install verifies a guarded daemon startup, a real MCP initialize handshake,
-the advertised tool list, and a live `health` tool call before reporting one
-of these states:
+### Inspection and completion
 
-- `ready`: daemon, MCP, and a non-empty ready corpus index were verified.
-- `memory-ready`: daemon, MCP, and generated-memory access were verified, but
-  no indexed corpus is available yet.
-- `partial`: one or more explicit skips you selected were requested; the
-  install remains usable only to the extent verified and exits `4`.
-- `failed`: a required step, daemon/MCP proof, doctor check, or recovery
-  finalization failed; the command exits `1`.
+`--check`, `--guide` and `--emit-plan` apply no installation changes.
+`--check` reports current managed files with exit `0`, or drift with exit `1`.
+It and `--refresh-templates` can derive their targets from files Daecore already
+manages without a host selector. `--guide` prints setup guidance for any MCP host.
 
-An orphaned encrypted-memory recovery marker is retained until live readiness
-has been verified. If marker cleanup fails, install reports `failed` and
-leaves the recoverable marker in place.
+Full setup verifies the service, MCP initialization, the tool inventory and
+`health`, along with its required setup checks. Its final states distinguish:
 
-Repeat installs resolve and verify the same complete plan. When the served
-index, configuration fingerprint, registry signature, exact workspace
-source set, and build-persisted discovery candidate inventory are current,
-install skips the refresh and leaves unchanged native-
-import and filesystem acknowledgement receipts byte-for-byte intact. If those
-inputs change after approval, apply fails closed and asks for a new plan instead
-of silently expanding the approved work. A package refresh may require install
-to replace an ownership-proven stale daemon before the live proof; the same
-installed artifact keeps an already-current daemon and durable state unchanged.
+| Result | Meaning |
+|---|---|
+| `ready` | Service, MCP and a populated ready index were verified. |
+| `memory-ready` | Service, MCP and memory were verified; no workspace index was applicable. |
+| `partial` | Some requested work was skipped, customized content was preserved, or acceleration remains unfinished. Read the stated remaining action; exit `4`. |
+| `failed` | A required step or readiness check failed; exit `1`. |
 
-Discovery builds use a one-shot, disk-backed candidate snapshot.
-Admission, parsers, and source-derived frontmatter planning read the same bytes,
-including a declared source that discovery rejected. The snapshot is deleted
-after planning, is not retained by daemon or watcher resolution, and cannot be
-reused for a later build; a retry resolves a new plan. Source membership is
-frozen per source as well, so parsing does not re-expand live globs after the
-approval boundary.
+A completed setup exits `0`. Interrupted selection exits `130`; declining
+approval of the resolved install plan exits `1` without applying that plan.
+A file being written is not proof that a host has loaded it. Open a new host
+session and check its actual Daecore connection. Setup retains an adopted memory bundle's recovery marker
+until readiness is verified; failed finalization remains visible as a failure.
 
-## Uninstall maintenance mode
+## Customized host files
 
-Full uninstall and purge acquire a process-external maintenance lease before
-stopping the daemon. Launchers, relays, and client-triggered spawn
-paths return a structured maintenance refusal while the destructive window is
-open, so they cannot recreate runtime state that uninstall is removing. The
-lease survives removal of the Daecore home, identifies its owner by process and
-start identity, and safely recovers a stale owner after a crashed uninstaller.
+Ordinary setup preserves customized managed content and reports what remains
+unfinished. `--force` explicitly permits replacing Daecore-owned content in
+that plan. It does not select more hosts or override unsafe/foreign-file refusals.
 
-Uninstall also stores a non-secret transaction journal outside the Daecore
-home. Work is staged before a durable commit; an interrupted pre-commit plan is
-rolled back, while an interrupted committed plan is resumed idempotently to its
-approved terminal state. `daecore doctor` reports unresolved recovery state.
-There is no public `--resume` shortcut and dry-run or check-only commands inspect
-the journal without recovering or mutating it. A completed purge remains a
-durable spawn barrier: automatic and explicitly in-process MCP launcher modes
-return the structured uninstall result without recreating the Daecore home.
-Only install may restore its already-approved host-wiring subplan behind the
-barrier, then clear it after the rebuilt system passes live readiness.
+Interactive `daecore setup --refresh-templates` shows differences and offers
+accept, decline, accept the rest, or quit. Unattended refresh with `--yes` has
+the same replacement meaning as accepting the rest: applicable customized
+content is replaced, not saved to a sidecar. Review or save your changes first.
+
+`daecore update` refreshes already-managed host content with that replacement
+policy, without another per-file prompt. Newly detected hosts are not enrolled
+by that refresh. Keep personal instructions outside Daecore's marked sections
+and use [the settings file](../configuring.md) for persistent settings. Unrelated
+instructions, MCP servers and hooks are preserved.
+
+See [managed files](../integrations/README.md#managed-files) and the host pages
+for exact paths and ownership markers.
+
+## Workspace changes and previews
+
+`daecore add` and `daecore remove` show the affected workspace and require yes/no
+approval; `--yes` approves the same resolved scope in a script. An empty workspace
+can still be registered. Removing one leaves original files and saved memory
+intact and does not disconnect agent-memory sources.
+
+`add`, `remove`, `forget` and `memory restore` support `--dry-run` and refuse
+combining it with `--yes`. A preview does not save approval or authorize a later
+changed plan. Read-only database checks
+can create empty coordination files, and restore verification uses temporary
+scratch; the installation's content is unchanged. Apply rechecks the relevant
+source and destination state.
+
+[Intentional erasure](../erasure.md) has its own typed confirmation and undo
+window. Neither a saved filter nor a successful preview is approval to erase.
+
+## Source connections
+
+Use the exact source reference printed by `daecore sources`. `sync connect` and
+`sync disconnect` support `--dry-run`, then ask you to approve their resolved
+scope. For a non-interactive change, including JSON output, provide `--yes`:
+
+```bash
+daecore sync connect SOURCE --yes --json
+daecore sync disconnect SOURCE --yes --json
+```
+
+`--json` selects output format, not approval. Disconnection removes Daecore's
+mirror without changing original files. See [native-memory consent](../usage.md#native-memory-consent).
+
+## Uninstall and purge
+
+Ordinary `daecore uninstall` uses yes/no approval and accepts `--yes` for a
+script. It removes the installation while retaining its encrypted memory bundle.
+Purge also removes that bundle and its key material, so it requires the exact
+confirmation token `PURGE`.
+
+```bash
+daecore uninstall --purge --dry-run
+daecore uninstall --purge
+daecore uninstall --purge --yes --confirm-purge PURGE
+```
+
+The first command previews without destructive confirmation. The second asks
+for confirmation interactively. The third is the unattended form: both flags
+and the exact token are required. An unattended purge with only one flag or a
+wrong token is refused before removal. In an interactive run, `--confirm-purge`
+alone does not replace the typed confirmation. Read
+[what uninstall removes](../usage.md#uninstalling) first.
+
+Removal stops the daemon under a maintenance lock before changing host files
+or installation data. Automatic starts cannot recreate the installation while
+removal is in progress. After an interrupted removal, follow the recovery action
+reported by `daecore status` or `daecore doctor`; do not delete the journal or
+force-clear the block. A completed purge continues to block automatic starts
+until a new approved setup rebuilds and verifies Daecore.
+
+## Scripts and results
+
+Check the process exit code as well as the output. Invalid arguments retain
+usage errors; `--json` does not make an invalid command valid. An operation
+interrupted after it starts may report `outcome_unknown: true` with an error
+instead of claiming nothing changed. Inspect the operation before retrying.
+A command does not append a second JSON document after result output has begun.
