@@ -119,16 +119,6 @@ class JsonPatchHostStrippedSentinelTests:
 
         assert plan.action == MergeAction.CUSTOMIZED
 
-    def test_legacy_hash_basis_never_grants_edit_amnesty(self, tmp_path):
-        eng, doc = self._stripped_install(tmp_path)
-        doc.pop(SETUP_HASH_BASIS_KEY)
-        doc['hooks']['SessionStart'][0]['matcher'] = 'Task'
-
-        plan = eng.plan(_render_test_json(doc), JSON_PATCH, '1.0.0', template_hash='h1')
-
-        assert plan.action == MergeAction.CUSTOMIZED
-        assert 'cannot safely infer' in plan.rationale
-
     def test_stripped_duplicate_entry_is_one_time_stale(self, tmp_path):
         eng, doc = self._stripped_install(tmp_path)
         doc['hooks']['SessionStart'].append(

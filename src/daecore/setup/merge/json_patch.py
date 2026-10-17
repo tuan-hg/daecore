@@ -136,9 +136,9 @@ class JsonPatchEngine:
             if comparison_projection else None
         )
         if retired:
-            # Older planners could leave undeclared entries outside their
-            # installed hash. A matching current-declaration hash proves
-            # that case; equality with the new template alone proves no such
+            # A marked entry no patch declares may lie outside the installed
+            # hash. A matching current-declaration hash proves the rest is
+            # untouched; equality with the new template alone proves no such
             # thing when the edits are confined to a retired entry.
             declared_projection = _projection_with_repairable_nulls(
                 current_owned_projection, base, patches, expected_owned_projection,
@@ -203,21 +203,22 @@ class JsonPatchEngine:
             action = MergeAction.MERGE_KEYS
             rationale = 'Daecore patches absent; inserting alongside existing entries.'
         elif recorded_hash_basis != SETUP_HASH_BASIS:
+            # A hash stamped under a missing or unknown basis proves nothing
+            # about the content it covers, so it never authorizes a rewrite.
             if current_owned_projection == expected_owned_projection:
                 action = MergeAction.STALE_REFRESH
                 rationale = (
-                    'Daecore ownership metadata uses an older hash format, '
+                    'Daecore ownership metadata names no supported hash basis, '
                     'but the owned entries match the current template; '
                     'refreshing metadata without treating the file as edited.'
                 )
             else:
                 action = MergeAction.CUSTOMIZED
                 rationale = (
-                    'Daecore ownership metadata predates the comparable hash '
-                    'format and the owned entries differ from the current '
-                    'template. Review the diff before approving a refresh; '
-                    'setup cannot safely infer whether the difference is an '
-                    'operator edit or an older rendered path.'
+                    'Daecore ownership metadata names no supported hash basis '
+                    'and the owned entries differ from the current template. '
+                    'Review the diff before approving a refresh; setup cannot '
+                    'safely infer whether the difference is an operator edit.'
                 )
         elif (
             not isinstance(stamped_content_hash, str)

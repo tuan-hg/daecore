@@ -8,7 +8,7 @@ import json
 import pytest
 
 from daecore.setup.execute import apply_plans
-from daecore.setup.merge.json_patch import JsonPatchEngine
+from daecore.setup.merge.json_patch import SETUP_HASH_BASIS_KEY, JsonPatchEngine
 from daecore.setup.merge.types import MergeAction
 from daecore.setup.plan import HostPlan, PlanItem
 from daecore.setup.uninstall import UninstallItem, apply_uninstall, resolve_uninstall_plan
@@ -138,6 +138,24 @@ def test_new_array_under_a_retired_parent_does_not_repair_the_old_hash():
     plan = _plan(installed, [new], version='2', template_hash='new')
     assert plan.action is MergeAction.STALE_REFRESH
     assert json.loads(plan.payload)['parent'] == {'child': [new['value']]}
+
+
+@pytest.mark.parametrize('basis', [None, 3])
+@pytest.mark.parametrize('change', ['template', 'edit'])
+def test_an_unsupported_hash_basis_never_authorizes_replacing_owned_content(basis, change):
+    installed = _key(command='old')
+    doc = json.loads(_plan(None, [installed]).payload)
+    if basis is None:
+        del doc[SETUP_HASH_BASIS_KEY]
+    else:
+        doc[SETUP_HASH_BASIS_KEY] = basis
+    if change == 'edit':
+        doc['mcpServers']['daecore']['command'] = 'operator-edit'
+    target = _key(command='new') if change == 'template' else installed
+
+    plan = _plan(json.dumps(doc), [target], version='2', template_hash='new')
+
+    assert plan.action is MergeAction.CUSTOMIZED
 
 
 def test_decoded_pointer_and_direct_array_membership_define_ownership():
