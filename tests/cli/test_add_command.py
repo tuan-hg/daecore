@@ -678,6 +678,29 @@ def test_add_refuses_when_approved_source_plan_becomes_stale(
     assert 'approved workspace intake no longer matches disk' in rendered
 
 
+def test_add_refuses_a_config_change_that_lands_after_the_final_check(tmp_path, monkeypatch, capsys):
+    """The registering transaction re-checks the configuration the plan approved."""
+    from daecore.config import authority_config_path
+    from daecore.workspace import intake
+
+    root = tmp_path / 'repo-late-config'
+    _make_workspace(root, doc_name='guide.md', body='# Guide\n\nApproved source content.\n')
+    validate = intake.validate_intake_plan
+
+    def validate_then_change(plan):
+        stale = validate(plan)
+        authority = authority_config_path()
+        before = authority.read_bytes() if authority.exists() else b'schema_version = 2\n'
+        authority.write_bytes(before + b'# changed after the final check\n')
+        return stale
+
+    monkeypatch.setattr(intake, 'validate_intake_plan', validate_then_change)
+
+    assert cmd_add(SimpleNamespace(path=str(root), yes=True)) == exit_codes.FAILED
+    assert 'configuration authority existence changed after approval' in capsys.readouterr().err
+    assert load_registry().workspaces == ()
+
+
 def test_add_residency_escalation_keeps_registration_and_refuses_neutrally(
     tmp_path, capsys,
 ):

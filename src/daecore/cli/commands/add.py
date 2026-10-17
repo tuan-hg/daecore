@@ -66,6 +66,7 @@ def _apply_intake(plan, flow) -> tuple[int, str, dict]:
         flow.stage('apply', 'Adding workspace', detail=entry.display_name, settled='Workspace registered')
         registry = intake.perform_workspace_intake(
             entry, declared_config=plan.workspace_config, expected_registry=plan.registry,
+            expected_authority_existed=plan.authority_exists, expected_authority_sha256=plan.authority_hash,
             expected_policy_hash=plan.workspace_config.policy_hash,
         )
     if not plan.document_count:
