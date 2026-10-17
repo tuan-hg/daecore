@@ -2050,13 +2050,11 @@ def start_parent_watchdog() -> None:
 def force_utf8_stdio() -> None:
     """Force UTF-8 on the host stdio pipes.
 
-    A piped subprocess on Windows defaults stdio to the locale code page
-    (cp1252 here, not UTF-8 -- PEP 686's UTF-8 default lands in 3.15). MCP
-    payloads carry arbitrary Unicode (memory
-    content contains Vietnamese diacritics), so without this the first non-ASCII
-    recall result raises UnicodeEncodeError in ``_write_frame`` and crashes the
-    relay. The replaced SDK ``stdio_server`` forced UTF-8 explicitly; this keeps
-    that guarantee.
+    Piped subprocesses on Windows can use a legacy locale code page. MCP
+    payloads and memory content can contain any script, so literal UTF-8
+    input must not be decoded using that code page. Reconfigure both streams
+    for consistent Unicode transport. The replaced SDK ``stdio_server``
+    forced UTF-8 explicitly; this keeps that guarantee.
     """
     for stream in (sys.stdin, sys.stdout):
         reconfigure = getattr(stream, "reconfigure", None)

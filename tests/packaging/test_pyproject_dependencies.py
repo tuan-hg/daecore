@@ -226,8 +226,16 @@ def test_distributions_leave_out_the_evaluation_package(tmp_path: Path) -> None:
     sdist, = SdistBuilder(str(tmp_path)).build(directory=str(tmp_path / 'dist'))
     with zipfile.ZipFile(wheel) as archive:
         wheel_names = archive.namelist()
+        wheel_metadata = archive.read(next(name for name in wheel_names if name.endswith('/METADATA')))
     with tarfile.open(sdist) as archive:
         sdist_names = [member.name.split('/', 1)[1] for member in archive.getmembers() if member.isfile()]
+        member = next(member for member in archive.getmembers() if member.name.endswith('/PKG-INFO'))
+        sdist_metadata = archive.extractfile(member).read()
+    for metadata in (wheel_metadata, sdist_metadata):
+        headers = metadata.split(b'\n\n', 1)[0].splitlines()
+        assert b'Author: Tuan Hoang' in headers
+        assert b'Maintainer: Tuan Hoang' in headers
+        assert not any(line.startswith((b'Author-email:', b'Maintainer-email:')) for line in headers)
 
     assert 'daecore/__init__.py' in wheel_names and 'src/daecore/__init__.py' in sdist_names
     assert not [name for name in (*wheel_names, *sdist_names) if 'daecore/eval' in name]

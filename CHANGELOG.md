@@ -5129,15 +5129,15 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   attribution, portable memory home, scoped recall, and distinct-query
   candidate promotion gate. The public sync boundary was tightened so
   rejected eval archives, generated results, workspaces, and internal
-  cleanup audits stay canonical-only.
+  cleanup notes remain excluded from public source.
 
 - **`eval/analyze_query_log.py` now separates organic adoption telemetry
   from harness fixtures (2026-05-11).** The analyzer filters known test
   probes by default, reports the nonzero-result proxy at requested K,
   producer-attribution coverage, per-tool/per-runtime breakdowns, and
   optional baseline/post windows. This keeps adoption measurements
-  from being dominated by repeated fixture rows like `q` / `regional payout
-  fees` and avoids calling unlabeled telemetry true hit@K.
+  from being dominated by repeated synthetic fixture queries and avoids
+  calling unlabeled telemetry true hit@K.
 
 ### Rejected experiments
 
@@ -6155,14 +6155,14 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   rebuilds against `refresh_archive` so the swap can't clobber a
   concurrent in-place build. Empty-rebuild guard does not apply to
   `build_index_into`; caller decides whether to swap in an empty index.
-- **NF-3** (`server.py:_collect_terms`): multi-capture-group patterns
+- **Multi-group term extraction** (`server.py:_collect_terms`): multi-capture-group patterns
   in `prepare_context_patterns` no longer drop silently. `re.findall`
   returns tuples for 2+ capture groups and the previous
   `isinstance(match, str)` arm dropped them entirely; pattern
   `(ADR|IDR)-(\d+)` against `IDR-007` now produces `007` instead of
   nothing. Takes the LAST non-empty group (most-specific) when a
   tuple is returned.
-- **NF-4** (`storage.verify_schema`): missing `chunks_fts` virtual table
+- **Schema verification** (`storage.verify_schema`): missing `chunks_fts` virtual table
   is now surfaced as `SchemaMismatchError`. Without this the searcher's
   BM25 lane silently degraded to dense-only on FTS corruption — ~10pp
   recall drop with no log line. Both readers and writers go through
@@ -6202,7 +6202,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
 
 ### Security
 
-- **NF-5** (`server.refresh_archive`): the only WRITE tool exposed
+- **MCP refresh authorization** (`server.refresh_archive`): the only WRITE tool exposed
   over MCP now defaults to refusing the call. A prompt-injected agent
   could otherwise spam rebuilds (DoS) or coerce a refresh against an
   attacker-controlled corpus snapshot. Set `DAECORE_MCP_ALLOW_REFRESH=1`

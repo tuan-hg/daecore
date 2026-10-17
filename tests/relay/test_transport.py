@@ -932,10 +932,9 @@ def test_cancel_during_tool_call_is_dropped_after_the_call_completes():
 # Real-pipe Unicode round-trip (the test StringIO cannot exercise).
 # --------------------------------------------------------------------------- #
 
-# A piped subprocess on Windows defaults stdio to cp1252, so a Vietnamese
-# payload would raise UnicodeEncodeError in the relay's stdout write unless
-# main() reconfigures stdio to UTF-8. StringIO pump tests never touch that OS
-# boundary; this drives the relay over REAL pipes against a stdlib mock daemon.
+# Force a legacy code page and send literal Unicode so this round trip
+# depends on UTF-8 reconfiguration regardless of the parent environment.
+# StringIO cannot exercise that boundary; this uses real pipes and a mock daemon.
 _REALPIPE_DRIVER = r"""
 import importlib.util, json, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -944,6 +943,9 @@ from tests._helpers.daemon_tls import tls_context
 spec = importlib.util.spec_from_file_location("relay_rp", r"%s")
 relay = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(relay)
+# The driver runs run_relay rather than main, so it applies main's own stdio
+# reconfiguration: breaking that function must break this round trip.
+relay.force_utf8_stdio()
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -973,35 +975,28 @@ relay.run_relay(url="https://127.0.0.1:%%d/mcp" %% port, host="127.0.0.1", port=
 
 
 def test_relay_unicode_round_trip_over_real_pipes(tmp_path):
-    """A Vietnamese payload must survive stdin->daemon->stdout byte-for-byte.
+    """A mixed-script payload must survive stdin->daemon->stdout byte-for-byte.
 
-    Drives the relay's main()-equivalent stdio reconfig + pump over real OS
-    pipes (cp1252 default on Windows) against a stdlib mock daemon. Without the
-    UTF-8 reconfig in main() this raises UnicodeEncodeError and crashes."""
-    vietnamese = "Tieng Viet: ca phe, dong, nguoi gui"  # ascii-safe label
-    payload_text = "Tiếng Việt: cà phê đồng người gửi"
+    Drives the stdio reconfiguration and pump over real OS pipes against a
+    mock daemon. Without reconfiguration, the forced legacy encoding either
+    rejects or corrupts the literal Unicode input."""
+    payload_text = "Café · Καλημέρα · 図書館 · 🌿"
     driver = _REALPIPE_DRIVER % str(RELAY_FILE)
-    # The driver runs run_relay (not main), so reconfigure stdio here in the
-    # child exactly as main() does, to prove the reconfig is what saves it.
-    driver = (
-        "import sys\n"
-        "for s in (sys.stdin, sys.stdout):\n"
-        "    r = getattr(s, 'reconfigure', None)\n"
-        "    r and r(encoding='utf-8', newline='\\n')\n" + driver
-    )
     frames = (
         json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         + "\n"
         + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
         + "\n"
         + json.dumps(
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"text": payload_text}}
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"text": payload_text}},
+            ensure_ascii=False,
         )
         + "\n"
     )
     proc = subprocess.run(
         [sys.executable, "-c", driver],
         input=frames.encode("utf-8"),
+        env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
         capture_output=True,
         timeout=60,
     )
@@ -1012,4 +1007,3 @@ def test_relay_unicode_round_trip_over_real_pipes(tmp_path):
     assert echo["result"]["text"] == payload_text, (
         f"Unicode payload corrupted in transit; got {echo['result']['text']!r}"
     )
-    assert vietnamese  # keep the ascii label referenced

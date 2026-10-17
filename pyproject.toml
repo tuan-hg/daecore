@@ -17,8 +17,8 @@ requires-python = ">=3.12,<3.15"
 license = "Apache-2.0"
 # NOTICE attributes bundled third-party source and model artifacts fetched at runtime.
 license-files = ["LICENSE", "NOTICE"]
-authors = [{name = "Tuan Hoang", email = "tuanhoang571839@gmail.com"}]
-maintainers = [{name = "Tuan Hoang", email = "tuanhoang571839@gmail.com"}]
+authors = [{name = "Tuan Hoang"}]
+maintainers = [{name = "Tuan Hoang"}]
 keywords = [
     "rag", "retrieval-augmented-generation", "mcp",
     "claude-code", "semantic-search", "sqlite", "fastembed",

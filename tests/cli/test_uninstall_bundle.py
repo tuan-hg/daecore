@@ -301,7 +301,7 @@ def test_reduce_refuses_directory_with_only_generic_config_toml(tmp_path):
 
 
 def test_reduce_refuses_directory_with_only_generic_runtime_dir(tmp_path):
-    # C1: a bare `runtime/` directory (no `current` pointer, no versioned
+    # A bare `runtime/` directory (no `current` pointer, no versioned
     # `daecore-*` dirs) is not proof of a Daecore home either.
     target = tmp_path / 'build-tool'
     target.mkdir()

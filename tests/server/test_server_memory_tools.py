@@ -173,7 +173,7 @@ class RecallSurfaceTests(unittest.TestCase):
                 'memory_id': mem_ref('m-abc'),
                 'kind': 'owned_memory',
                 'origin': 'authored',
-                'text': 'fee chart for regional payouts is in product spec',
+                'text': 'size chart for PNG exports is in product spec',
                 'score': 0.91,
                 'score_kind': 'hybrid_fused',
             },
@@ -188,7 +188,7 @@ class RecallSurfaceTests(unittest.TestCase):
             fake_store.return_value = types.SimpleNamespace(
                 backend=_InertStoreBackend(),
             )
-            body = _text(server_tools_recall.recall('regional payout fees', workspaces='all'))
+            body = _text(server_tools_recall.recall('PNG export sizes', workspaces='all'))
         self.assertNotIn('focus', json.loads(body))
         self.assertEqual(len(json.loads(body)['items']), 1)
         self.assertEqual(json.loads(body)['items'][0]['id'], shown(mem_ref('m-abc')))
@@ -198,7 +198,7 @@ class RecallSurfaceTests(unittest.TestCase):
         # This search serves no reranking, so its selection is not confident and
         # the reply names the exact search for the query's words in its scope.
         self.assertEqual(json.loads(body)['selection'], 'ranking_degraded')
-        self.assertIn('browse(filters={"contains": "regional payout fees", "match": "all"}, workspaces="all")',
+        self.assertIn('browse(filters={"contains": "PNG export sizes", "match": "all"}, workspaces="all")',
                       json.loads(body)['next'])
 
     def test_recall_zero_result_states_the_absence_it_actually_proves(self):
