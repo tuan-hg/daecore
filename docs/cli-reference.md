@@ -10,7 +10,8 @@ Use `--help` at any level. See [first use](quickstart.md), [approval rules](cli-
 |---|---|
 | `-h, --help` | Show help |
 | `--version` | Print the active version |
-| `--debug` | Show full tracebacks on unexpected errors (or set DAECORE_DEBUG=1) |
+| `--debug` | Show full tracebacks on unexpected errors |
+| `--all` | Include advanced commands with --help |
 
 ## `daecore sync`
 

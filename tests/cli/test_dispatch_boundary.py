@@ -1,8 +1,8 @@
 """Dispatch boundary: no raw traceback ever reaches an operator.
 
 An unexpected exception renders one crash frame (type + message + log
-pointer) and exits 1; the full traceback appears only under ``--debug`` /
-``DAECORE_DEBUG=1``; Ctrl-C renders ``‒ aborted`` and exits 130; argparse
+pointer) and exits 1; the full traceback appears only under ``--debug``; Ctrl-C
+renders ``‒ aborted`` and exits 130; argparse
 usage errors keep exit 2.
 """
 from __future__ import annotations
@@ -127,7 +127,6 @@ def _minimal_leaf_argv(
 @pytest.fixture
 def crash_home(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    monkeypatch.delenv('DAECORE_DEBUG', raising=False)
     return tmp_path / 'home'
 
 
@@ -517,7 +516,7 @@ def test_crash_log_redacts_positional_arguments_and_uses_serialized_rotation(
     assert 'Traceback' in captured['payload']
 
 
-def test_debug_env_prints_traceback(crash_home, monkeypatch, capsys):
+def test_retired_debug_env_cannot_print_a_traceback(crash_home, monkeypatch, capsys):
     monkeypatch.setenv('DAECORE_DEBUG', '1')
 
     def _boom(args):
@@ -525,7 +524,8 @@ def test_debug_env_prints_traceback(crash_home, monkeypatch, capsys):
     code = _run_main_with(_boom, ['daecore', 'status'], monkeypatch)
     err = capsys.readouterr().err
     assert code == 1
-    assert 'Traceback' in err
+    assert 'Traceback' not in err
+    assert 'ValueError: verbose' in err
 
 
 def test_debug_flag_is_consumed_before_parsing(crash_home, monkeypatch, capsys):
@@ -658,3 +658,20 @@ def test_handler_return_code_passes_through(crash_home, monkeypatch):
     assert code == 0
     code = _run_main_with(lambda args: 3, ['daecore', 'status'], monkeypatch)
     assert code == 3
+
+
+def test_invalid_boolean_is_a_designed_refusal(crash_home, monkeypatch, capsys):
+    from daecore import envconf
+
+    monkeypatch.setenv('DAECORE_DISABLE_PROFILE_FILE', 'private\nvalue')
+
+    def read_environment(args):
+        envconf.get('DAECORE_DISABLE_PROFILE_FILE')
+
+    code = _run_main_with(read_environment, ['daecore', 'status'], monkeypatch)
+    out, err = capsys.readouterr()
+    assert code == 1 and not out
+    assert 'Environment variable invalid' in err
+    assert 'DAECORE_DISABLE_PROFILE_FILE must be 1, 0, true or false' in ' '.join(err.split())
+    assert 'private' not in err and 'Traceback' not in err and 'unexpected error' not in err
+    assert not (crash_home / 'cli-crash.log').exists()

@@ -53,7 +53,7 @@ def crash_frame(exc: BaseException, *, log_pointer: str | None = None, stream=No
 
     Shows the exception type + message, where to find the full record, and
     how to see the traceback. The dispatch boundary prints the traceback
-    itself only under ``--debug`` / ``DAECORE_DEBUG=1``.
+    itself only under ``--debug``.
     """
     s = _err_stream(stream)
     mark = style(glyph('✗', s), 'red', 'bold', stream=s)
@@ -64,7 +64,7 @@ def crash_frame(exc: BaseException, *, log_pointer: str | None = None, stream=No
             f'{dash} {kind}: {msg}\n')
     if log_pointer:
         text += '    ' + style(f'log: {safe_text(log_pointer)}', 'dim', stream=s) + '\n'
-    text += '    ' + style('re-run with --debug (or DAECORE_DEBUG=1) for the full traceback',
+    text += '    ' + style('re-run with --debug for the full traceback',
                            'dim', stream=s) + '\n'
     _emit_text(s, text)
 

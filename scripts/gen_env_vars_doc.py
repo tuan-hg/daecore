@@ -1,6 +1,6 @@
 """Regenerate ``docs/env-vars.md`` from :mod:`daecore.envconf`.
 
-The doc lists every ``DAECORE_*`` env var grouped by owner, with type,
+The doc lists everyday and troubleshooting variables by category, with type,
 default, and description sourced directly from the registry. Re-run
 after any registry edit; the doc is checked in so consumers can browse
 it without installing the package.
@@ -29,8 +29,14 @@ HEADER = '''# DAECORE_* environment variables
 Generated from `daecore.envconf.REGISTRY` by `scripts/gen_env_vars_doc.py`.
 Do not edit by hand — re-run the generator after changing the registry.
 
-Empty-string env values are treated as unset; the registry default
-applies.
+Use [the settings file](configuring.md) for persistent configuration. Set
+troubleshooting variables temporarily for the process you are diagnosing;
+internal and test variables are not part of this reference.
+
+Booleans accept only `1`, `0`, `true` and `false`, ignoring case and surrounding
+whitespace. Any other supplied value, including an empty value, refuses the
+read with an error naming the variable; no default is substituted. Unset a
+boolean to use its default. Empty values of other types are treated as unset.
 '''
 
 TYPE_LABELS = {
@@ -52,25 +58,21 @@ def _default_label(value) -> str:
     if value is None:
         return '_(unset)_'
     if isinstance(value, bool):
-        return '`True`' if value else '`False`'
+        return '`true`' if value else '`false`'
     if isinstance(value, str):
         return f'`{value!r}`' if value == '' else f'`{value}`'
     return f'`{value}`'
 
 
 def render() -> str:
-    by_owner: dict[str, list] = {}
-    for name, spec in envconf.REGISTRY.items():
-        if not spec.documented:
-            continue
-        by_owner.setdefault(spec.owner.value, []).append((name, spec))
-
     out: list[str] = [HEADER]
-    for owner in sorted(by_owner):
-        out.append(f'## {owner}\n')
+    for category in (envconf.EnvCategory.EVERYDAY, envconf.EnvCategory.TROUBLESHOOTING):
+        out.append(f'## {category.value}\n')
         out.append('| Name | Type | Default | Description |')
         out.append('|---|---|---|---|')
-        for name, spec in sorted(by_owner[owner]):
+        for name, spec in sorted(envconf.REGISTRY.items()):
+            if spec.category is not category:
+                continue
             description = spec.description.replace('|', '\\|')
             out.append(
                 f'| `{name}` | {_type_label(spec.type_)} | {_default_label(spec.default)} | {description} |'
@@ -81,14 +83,14 @@ def render() -> str:
     return '\n'.join(out).rstrip('\n') + '\n'
 
 
-def main() -> int:
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         '--check',
         action='store_true',
         help='Exit non-zero if docs/env-vars.md is stale instead of rewriting it.',
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     target = ROOT / 'docs' / 'env-vars.md'
     rendered = render()
@@ -105,8 +107,8 @@ def main() -> int:
         return 1
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(rendered, encoding='utf-8')
-    print(f'wrote {target.relative_to(ROOT)} ({len(envconf.REGISTRY)} entries)')
+    target.write_bytes(rendered.encode('utf-8'))
+    print(f'wrote {target.relative_to(ROOT)}')
     return 0
 
 

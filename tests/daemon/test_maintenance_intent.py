@@ -33,9 +33,7 @@ from daecore.lifecycle_gate import (
 @pytest.fixture
 def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     system_home = tmp_path / "system-home"
-    memory_home = tmp_path / "memory-home"
     monkeypatch.setenv("DAECORE_HOME", str(system_home))
-    monkeypatch.setenv("DAECORE_MEMORY_HOME", str(memory_home / "projects"))
     if os.name == "nt":
         base = tmp_path / "local-app-data"
         monkeypatch.setenv("LOCALAPPDATA", str(base))
@@ -82,8 +80,7 @@ def test_intent_uses_persistent_external_lifecycle_state(
 
     assert path == lifecycle_state_dir() / "maintenance-intent.json"
     assert path.parent == isolated_control
-    for name in ("DAECORE_HOME", "DAECORE_MEMORY_HOME"):
-        assert not path.is_relative_to(Path(os.environ[name]).resolve(strict=False))
+    assert not path.is_relative_to(Path(os.environ["DAECORE_HOME"]).resolve(strict=False))
     if os.name != "nt":
         assert "XDG_RUNTIME_DIR" not in str(path)
 

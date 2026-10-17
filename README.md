@@ -263,8 +263,8 @@ explicit. Disk use is dated, counts shared files once and does not estimate spac
 that deletion would reclaim. `status --watch` stays open until Ctrl-C; stopping
 the view does not stop the work.
 
-Set `DAECORE_SHOW_DEV=1` to include developer commands in
-top-level help and hidden governance verbs in `daecore memory --help`.
+Use `daecore --help --all` to include advanced commands, or
+`daecore memory --help --all` for advanced memory commands.
 Hidden verbs remain callable by name.
 
 Evaluation is a source-tree development job, not an installed Daecore command.

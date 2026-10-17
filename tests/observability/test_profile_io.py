@@ -95,3 +95,15 @@ def test_busy_log_cannot_hold_the_request_thread(log):
         with serialized_path(log):
             pool.submit(profile_io.profile_write, 'busy').result(1)
             assert not log.exists()
+
+
+@pytest.mark.parametrize('raw', ['', 'tru', 'false\nprivate'])
+def test_invalid_profile_file_choice_refuses_without_writing(log, monkeypatch, capsys, raw):
+    from daecore import envconf
+
+    monkeypatch.setenv('DAECORE_DISABLE_PROFILE_FILE', raw)
+    with pytest.raises(envconf.EnvironmentValueError, match='DAECORE_DISABLE_PROFILE_FILE must be'):
+        profile_io.profile_write('must not be written')
+    assert not log.exists()
+    out, err = capsys.readouterr()
+    assert out == err == ''

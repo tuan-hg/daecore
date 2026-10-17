@@ -64,6 +64,9 @@ def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
 
 def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -> bool:
     """Render a known operational failure after dispatch loaded its owner."""
+    if isinstance(exc, envconf.EnvironmentValueError):
+        term.step('fail', 'Environment variable invalid', detail=str(exc), stream=sys.stderr)
+        return True
     try:
         from daecore.config import (
             AuthorityConfigError,
@@ -197,8 +200,7 @@ def main():
 
     A raw traceback reaching an operator is a defect: unexpected exceptions
     render one crash frame (type + message + log pointer) with the full
-    traceback available under ``--debug`` /
-    ``DAECORE_DEBUG=1``; Ctrl-C
+    traceback available under ``--debug``; Ctrl-C
     renders ``‒ aborted`` and exits 130. ``SystemExit`` passes through —
     argparse usage errors (2) and verb return codes own their meaning.
     """
@@ -207,7 +209,7 @@ def main():
     argv = sys.argv[1:]
     boundary = argv.index('--') if '--' in argv else len(argv)
     options, literals = argv[:boundary], argv[boundary:]
-    debug = envconf.get('DAECORE_DEBUG') or '--debug' in options
+    debug = '--debug' in options
     # Delegated parsers also receive this global control. After --, it is data.
     sys.argv = [sys.argv[0], *(a for a in options if a != '--debug'), *literals]
     from daecore import term

@@ -301,7 +301,7 @@ class TestDevelopmentOverride:
         with pytest.raises(km.KeyMaterialUnavailableError):
             km.bootstrap_master()
 
-    @pytest.mark.parametrize('token', ['1', 'true', 'yes', 'on', 'TRUE', 'YES'])
+    @pytest.mark.parametrize('token', ['1', 'true', 'TRUE', ' True '])
     def test_documented_truthy_tokens_all_enable_it(
         self, monkeypatch, no_dpapi, fake_keyring, token,
     ):
@@ -312,6 +312,18 @@ class TestDevelopmentOverride:
 
         assert master.provider is km.ProviderId.MACHINE_DERIVED
         assert master.strong is False
+
+    @pytest.mark.parametrize('token', ['', 'yes', 'no', 'on', 'off', 'tru'])
+    def test_invalid_weak_key_choice_refuses_without_selecting_a_provider(
+        self, monkeypatch, no_dpapi, fake_keyring, token,
+    ):
+        from daecore import envconf
+
+        monkeypatch.setattr(km, 'provisioning_order', tuple)
+        monkeypatch.setenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', token)
+        with pytest.raises(envconf.EnvironmentValueError, match='DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK must be'):
+            km.bootstrap_master()
+        assert not km.provider_record_path().exists()
 
     def test_it_never_records_itself_as_this_home_provider(
         self, monkeypatch, no_dpapi, fake_keyring,

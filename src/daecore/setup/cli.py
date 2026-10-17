@@ -1143,9 +1143,9 @@ def _validate_runtime_isolation(enabled: dict[str, bool], opts: CliOptions) -> N
         return
     if opts.allow_editable_runtime:
         return
-    if os.environ.get('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '').strip().lower() in {
-        '1', 'true', 'yes', 'on',
-    }:
+    from daecore import envconf
+
+    if envconf.get('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME'):
         return
     source_backed = runtime_project_location()
     if source_backed is None:

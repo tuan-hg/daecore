@@ -26,6 +26,19 @@ def _daemon_note(status: str, label: str, *, detail=None) -> None:
     stderr_note(f'{term.status_mark(status, sys.stderr)} {text}', bounded=True)
 
 
+def _invalid_boolean_environment() -> str | None:
+    """The first boolean variable this process cannot read, as its refusal."""
+    from daecore import envconf
+
+    for name, spec in envconf.REGISTRY.items():
+        if spec.type_ is bool:
+            try:
+                envconf.get(name)
+            except envconf.EnvironmentValueError as exc:
+                return str(exc)
+    return None
+
+
 def _settings_port_or_refuse() -> int | None:
     """The settings file's daemon port, or None once the refusal is reported."""
     from daecore.daemon.process_control import settings_daemon_port
@@ -406,6 +419,12 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                     'fail', 'could not load the configuration authority',
                     detail=diagnostic_text(exc),
                 )
+                return exit_codes.FAILED
+            # Background services read boolean switches only after the listener
+            # is published, where a refusal would just skip them; refuse now.
+            invalid = _invalid_boolean_environment()
+            if invalid is not None:
+                _daemon_note('fail', 'invalid environment variable', detail=invalid)
                 return exit_codes.FAILED
             from daecore.storage.database import StoreFsUnsafeError
             try:

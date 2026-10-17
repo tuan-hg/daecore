@@ -988,8 +988,8 @@ that may reach a daemon internal, each with the failure it fakes.
 | `daecore sources [-w WORKSPACE] [--path PATH \| --all] [--json]` | Show source connections, synchronization policy and stored file decisions; `--all` requires a workspace |
 | `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, the execution profile and its GPU runtime route, schema, ingestion-report integrity, index generation, host wiring, and memory-store state |
 
-Set `DAECORE_SHOW_DEV=1` to include developer commands in
-top-level help and developer memory controls in `daecore memory --help`.
+Use `daecore --help --all` to include advanced commands, or
+`daecore memory --help --all` for advanced memory commands.
 
 ## Performance and scale status
 

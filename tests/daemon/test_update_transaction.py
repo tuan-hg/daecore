@@ -1543,7 +1543,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
 
 
 @pytest.mark.parametrize('debug', [False, True])
-def test_worker_failure_is_one_plain_row_and_debug_adds_the_traceback(installation, monkeypatch, capsys, debug):
+def test_worker_failure_keeps_traceback_in_the_log_despite_retired_debug_env(installation, monkeypatch, capsys, debug):
     def fail(*args):
         return {}['missing']
 
@@ -1555,7 +1555,8 @@ def test_worker_failure_is_one_plain_row_and_debug_adds_the_traceback(installati
     transaction._execute(installation.payload, installation.directory)
     out, err = capsys.readouterr()
     assert out.count("'missing'") == 1 and 'KeyError' not in out
-    if debug:
-        assert 'Traceback' in err and "KeyError: 'missing'" in err
-    else:
-        assert 'KeyError' not in err and 'Traceback' not in err
+    assert 'KeyError' not in err and 'Traceback' not in err
+    from daecore.paths import home
+
+    logged = (home() / 'cli-crash.log').read_text(encoding='utf-8')
+    assert 'Traceback' in logged and "KeyError: 'missing'" in logged

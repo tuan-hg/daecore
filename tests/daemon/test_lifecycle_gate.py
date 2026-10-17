@@ -33,7 +33,6 @@ from tests._helpers.processes import kill_process_tree
 def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     system_home = tmp_path / 'system-home'
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
-    monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
     if os.name == 'nt':
         base = tmp_path / 'local-app-data'
         monkeypatch.setenv('LOCALAPPDATA', str(base))
@@ -56,7 +55,6 @@ def test_recommended_localappdata_home_does_not_overlap_control_plane(
     recommended_home = base / 'daecore'
     monkeypatch.setenv('LOCALAPPDATA', str(base))
     monkeypatch.setenv('DAECORE_HOME', str(recommended_home))
-    monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
 
     control = lifecycle_control_dir()
 
@@ -99,7 +97,6 @@ def test_control_directory_inside_removable_home_fails_closed(
         monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
         monkeypatch.setenv('XDG_STATE_HOME', str(base))
         monkeypatch.setenv('DAECORE_HOME', str(base))
-    monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
 
     with pytest.raises(UnsafeControlPathError):
         lifecycle_control_dir()

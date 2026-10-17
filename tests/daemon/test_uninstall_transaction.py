@@ -610,7 +610,6 @@ def test_whole_file_deletion_recipe_replays_without_inventory(tmp_path: Path) ->
 @pytest.fixture(autouse=True)
 def _assert_external_journal() -> None:
     path = uninstall_journal_path()
-    for env_name in ('DAECORE_HOME', 'DAECORE_MEMORY_HOME'):
-        value = os.environ.get(env_name)
-        if value:
-            assert not path.is_relative_to(Path(value).resolve(strict=False))
+    value = os.environ.get('DAECORE_HOME')
+    if value:
+        assert not path.is_relative_to(Path(value).resolve(strict=False))

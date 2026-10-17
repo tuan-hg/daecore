@@ -24,7 +24,6 @@ def _isolate_operation_control(
 ) -> None:
     home = tmp_path / "home"
     monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.setenv("DAECORE_MEMORY_HOME", str(home / "projects"))
     if sys.platform == "win32":
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
     else:

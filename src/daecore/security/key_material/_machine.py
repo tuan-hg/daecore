@@ -18,6 +18,8 @@ import os
 import platform
 import socket
 
+from daecore import envconf
+
 DESCRIPTION = 'machine-derived development key (recoverable from this host)'
 
 KEY_BYTES = 32
@@ -37,8 +39,7 @@ WARNING = (
 
 def override_enabled() -> bool:
     """True only when the operator explicitly opted into the weak key."""
-    raw = os.environ.get(OVERRIDE_ENV, '').strip().lower()
-    return raw in {'1', 'true', 'yes', 'on'}
+    return envconf.get(OVERRIDE_ENV)
 
 
 def _host_id() -> str:

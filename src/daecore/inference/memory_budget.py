@@ -133,7 +133,7 @@ class MemoryBudget:
 
         key = (os.getpid(), *(os.environ.get(name) for name in (
             'LOCALAPPDATA', 'XDG_RUNTIME_DIR', 'XDG_STATE_HOME', 'HOME', 'USERPROFILE',
-            'DAECORE_HOME', 'DAECORE_MEMORY_HOME',
+            'DAECORE_HOME',
         )))
         if self._cached is None or self._cached[0] != key:
             self._cached = (key, MemoryState(lifecycle_control_dir()), [os.getpid(), psutil.Process().create_time()])

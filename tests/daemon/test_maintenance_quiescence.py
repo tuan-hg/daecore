@@ -26,10 +26,6 @@ _RESTORE_OPERATION = "daecore.cli.store.restore"
 @pytest.fixture(autouse=True)
 def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "system-home"))
-    monkeypatch.setenv(
-        "DAECORE_MEMORY_HOME",
-        str(tmp_path / "memory-home" / "projects"),
-    )
     if os.name == "nt":
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
     else:

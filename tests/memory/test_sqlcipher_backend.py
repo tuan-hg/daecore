@@ -60,7 +60,6 @@ class SqlcipherBackendTests:
     def _isolated_home(self, tmp_path, monkeypatch, canonical_store_authority):
         self._tmp = tmp_path
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'system-home'))
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'memory-home'))
         control_root = tmp_path.with_name(f'{tmp_path.name}-control')
         monkeypatch.setenv('LOCALAPPDATA' if os.name == 'nt' else 'XDG_STATE_HOME', str(control_root))
 

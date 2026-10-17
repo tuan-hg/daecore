@@ -10,7 +10,7 @@ in a FRESH interpreter and assert on
 ``sys.modules`` — an in-process check would be contaminated by whichever earlier
 test imported the package, so it would pass while production imported it too.
 
-``DAECORE_SHOW_DEV`` gets its own case because it is the one switch that widens
+``--help --all`` gets its own case because it is the switch that widens
 what the CLI advertises; it must widen help for finished advanced commands and
 nothing else.
 """
@@ -100,7 +100,6 @@ def _imports_package(name: str, package: str) -> bool:
 def _fresh_process(code: str, env: dict[str, str] | None = None) -> set[str]:
     """Run ``code`` in a clean interpreter; return product and eval imports."""
     run_env = os.environ.copy()
-    run_env.pop('DAECORE_SHOW_DEV', None)
     run_env['PYTHONPATH'] = str(SRC)
     if env:
         run_env.update(env)
@@ -171,9 +170,9 @@ def test_retired_sink_modules_are_absent_from_the_package():
             None,
         ),
         (
-            'cli-parser-show-dev',
-            'from daecore.cli.parser import build_parser; build_parser()',
-            {'DAECORE_SHOW_DEV': '1'},
+            'cli-parser-all-help',
+            'from daecore.cli.parser import build_parser; build_parser(show_all=True)',
+            None,
         ),
         (
             'mcp-server-import',

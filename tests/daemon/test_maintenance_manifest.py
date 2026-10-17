@@ -605,7 +605,7 @@ def test_manifest_document_contains_no_absolute_home_paths(
 
     serialized = json.dumps(payload, sort_keys=True)
     assert str(Path(os.environ["DAECORE_HOME"])) not in serialized
-    assert str(Path(os.environ["DAECORE_MEMORY_HOME"])) not in serialized
+    assert str(isolated_control) not in serialized
 
 
 def test_entering_to_fenced_requires_exact_hash_and_frozen_identity(

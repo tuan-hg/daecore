@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: environment values and CLI diagnostics are explicit (2026-10-17).**
+  Boolean environment values accept only `1`, `0`, `true` and `false`, ignoring
+  case and surrounding whitespace; invalid or empty values refuse instead of
+  selecting a default, and the daemon refuses to start with one. Use `--debug`
+  for CLI tracebacks and `--help --all` for advanced commands; `DAECORE_DEBUG`
+  and `DAECORE_SHOW_DEV` are removed. The environment reference separates
+  everyday and troubleshooting variables and omits internal and test controls.
+  Remaining `DAECORE_MEMORY_HOME` reads are removed; `DAECORE_HOME` selects the
+  installation.
+
 - **Changed: the workspace registry is `workspaces.toml` (2026-10-17).**
   The machine-written workspace list is distinct from operator settings in
   `daecore.toml`. A leftover `config.toml` is refused and names the required

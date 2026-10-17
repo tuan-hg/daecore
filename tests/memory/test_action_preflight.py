@@ -457,7 +457,6 @@ def test_imported_memory_admits_annotation_and_refuses_owned_rewrites(
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setenv("USERPROFILE", str(fake_home))
     monkeypatch.setenv("DAECORE_HOME", str(fake_home / ".daecore"))
-    monkeypatch.setenv("DAECORE_MEMORY_HOME", str(fake_home / ".daecore" / "memory"))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
 
     config = SimpleNamespace(

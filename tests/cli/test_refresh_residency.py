@@ -507,7 +507,6 @@ def _verification(seed: str = "b"):
 @pytest.fixture
 def _isolated_control(tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "system-home"))
-    monkeypatch.setenv("DAECORE_MEMORY_HOME", str(tmp_path / "memory-home" / "projects"))
     if os.name == "nt":
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
     else:

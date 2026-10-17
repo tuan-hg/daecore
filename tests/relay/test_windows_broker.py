@@ -414,7 +414,7 @@ def test_broker_preserves_relative_path_overrides(monkeypatch, tmp_path, cwd, la
     broker_directory.mkdir()
     monkeypatch.chdir(caller)
     monkeypatch.setenv('DAECORE_HOME', 'state')
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', 'memories')
+    monkeypatch.setenv('DAECORE_MODELS_HOME', 'models')
     env = dict(os.environ)
     attempt = relay.DaemonSpawnAttempt(env)
     attempt.reserve()
@@ -430,7 +430,7 @@ def test_broker_preserves_relative_path_overrides(monkeypatch, tmp_path, cwd, la
         executable, '-I', '-c',
         'import json, os, sys; from pathlib import Path; '
         'Path(sys.argv[1]).write_text(json.dumps({key: str(Path(os.environ[key]).resolve()) '
-        'for key in ("DAECORE_HOME", "DAECORE_MEMORY_HOME")}))', str(output),
+        'for key in ("DAECORE_HOME", "DAECORE_MODELS_HOME")}))', str(output),
     ]
     request = relay._write_spawn_request(command, env=env, cwd=cwd, boot_log_path='startup.log')
     try:
@@ -450,7 +450,7 @@ def test_broker_preserves_relative_path_overrides(monkeypatch, tmp_path, cwd, la
         expected = caller if cwd is None else caller / cwd
         assert json.loads(output.read_text()) == {
             'DAECORE_HOME': str(expected / 'state'),
-            'DAECORE_MEMORY_HOME': str(expected / 'memories'),
+            'DAECORE_MODELS_HOME': str(expected / 'models'),
         }
     finally:
         assert attempt.finish()

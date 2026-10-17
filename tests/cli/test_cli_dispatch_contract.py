@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import unittest
 
 
@@ -16,22 +15,11 @@ def _subparser_choices(parser: argparse.ArgumentParser) -> set[str]:
 
 class CliDispatchContractTests(unittest.TestCase):
     def test_registered_choices_are_independent_of_dev_visibility(self) -> None:
-        # _show_dev_commands() gates help VISIBILITY only, never subparser
-        # registration; the dispatch contract must hold regardless of the env,
-        # so a contract test reading choices must not flake on DAECORE_SHOW_DEV.
+        # Help visibility never changes registration or dispatch.
         from daecore.cli.parser import build_parser
 
-        prior = os.environ.get('DAECORE_SHOW_DEV')
-        try:
-            os.environ.pop('DAECORE_SHOW_DEV', None)
-            operator_view = _subparser_choices(build_parser())
-            os.environ['DAECORE_SHOW_DEV'] = '1'
-            dev_view = _subparser_choices(build_parser())
-        finally:
-            if prior is None:
-                os.environ.pop('DAECORE_SHOW_DEV', None)
-            else:
-                os.environ['DAECORE_SHOW_DEV'] = prior
+        operator_view = _subparser_choices(build_parser())
+        dev_view = _subparser_choices(build_parser(show_all=True))
         self.assertEqual(operator_view, dev_view)
 
     def test_nested_groups_fail_closed_on_unknown_subcommand(self) -> None:

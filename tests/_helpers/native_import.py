@@ -21,7 +21,6 @@ def _wire_home(monkeypatch, tmp_path):
     monkeypatch.setenv('HOME', str(fake_home))
     monkeypatch.setenv('USERPROFILE', str(fake_home))
     monkeypatch.setenv('DAECORE_HOME', str(daecore_home))
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(daecore_home / 'memory'))
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: fake_home))
     return fake_home
 

@@ -486,8 +486,7 @@ def _build_config(
 
     # Memory home: generated memory is portable across workspaces, so it
     # lives under the user home. Isolated installations select a different
-    # home wholesale via DAECORE_HOME; the retired per-plane
-    # DAECORE_MEMORY_HOME override no longer participates.
+    # home wholesale via DAECORE_HOME.
     memory_root = home() / 'memory'
 
     try:

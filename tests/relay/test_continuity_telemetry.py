@@ -127,7 +127,6 @@ class RelayObserverTests:
 @pytest.fixture
 def telemetry_home(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
     return tmp_path
 
 

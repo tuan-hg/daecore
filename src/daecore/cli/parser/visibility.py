@@ -15,8 +15,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
-from daecore import envconf
-
 # The daemon is a cross-workspace singleton, so one project's sentinel must
 # not decide whether it may run: project scope means "stay quiet in this
 # project", never "stop the daemon every other workspace shares". These verbs
@@ -37,7 +35,7 @@ class VisibilityClass(str, Enum):
 
 # Surface taxonomy: a small operator core stays top-level; the long tail nests
 # under noun groups. DEV_ONLY gates dev machinery out of default help (it still
-# runs; shown under DAECORE_SHOW_DEV). Every registered name needs a row —
+# runs; shown with --help --all). Every registered name needs a row —
 # there is no default class.
 _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Indexing & workspace intake
@@ -174,10 +172,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         owner='doctor/guidance.py', evidence='daecore memory restore',
     ),
 }
-
-def _show_dev_commands() -> bool:
-    return envconf.get('DAECORE_SHOW_DEV')
-
 
 def classification_for(
     name: str,

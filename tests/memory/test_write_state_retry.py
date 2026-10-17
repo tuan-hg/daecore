@@ -16,7 +16,6 @@ def _pinned_store_key(tmp_path, monkeypatch):
     """Pin the home and master key so every open decrypts deterministically."""
     from daecore.security.key_material import MasterKey, ProviderId
 
-    monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     monkeypatch.setattr(
         'daecore.security.key_material.resolve_master',

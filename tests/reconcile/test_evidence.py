@@ -31,7 +31,6 @@ def _prepare_home(tmp_path, monkeypatch):
     home = tmp_path / 'home'
     home.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(home))
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'mem'))
     write_authority(home)
     # These probes exercise real store/index I/O; resolve keys from a fixed
     # test verdict so no real TPM/OS keychain is ever consulted.

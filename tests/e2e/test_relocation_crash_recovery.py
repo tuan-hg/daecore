@@ -26,7 +26,6 @@ _DRIVER = textwrap.dedent('''
     target = source.parent / 'target'
     profiles = source.parent / 'profiles'
     action = sys.argv[2]
-    os.environ.pop('DAECORE_MEMORY_HOME', None)
     os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
     key_material.provisioning_order = tuple
     identity.tcp_alive = lambda *_a, **_k: False

@@ -408,3 +408,21 @@ class EndpointTests:
         rendered = capsys.readouterr().err
         assert "could not load the configuration authority" in rendered
         assert "falling back" not in rendered
+
+    def test_serve_refuses_an_invalid_boolean_before_listening(self, home, monkeypatch, listener, capsys):
+        # The scheduler reads its pruning stop only after the listener is published,
+        # where a refusal would leave a running daemon without housekeeping.
+        from daecore import exit_codes
+        from daecore.cli.commands.serve import cmd_serve
+        from tests._authority_fixtures import write_authority
+
+        monkeypatch.delenv("DAECORE_DAEMON_PORT", raising=False)
+        monkeypatch.setenv("DAECORE_ARTIFACT_PRUNE_DISABLED", "yes")
+        home.mkdir(parents=True)
+        write_authority(home, top_level="[setup.daemon]\nport = 7431")
+
+        assert cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+        assert listener.served == []
+        rendered = capsys.readouterr().err
+        assert "invalid environment variable" in rendered
+        assert "DAECORE_ARTIFACT_PRUNE_DISABLED must be 1, 0, true or false" in rendered

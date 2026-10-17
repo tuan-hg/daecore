@@ -117,7 +117,6 @@ def test_typo_suggestions_never_advertise_a_hidden_route(
     """
     import pytest
 
-    monkeypatch.delenv('DAECORE_SHOW_DEV', raising=False)
     parser = build_parser()
     by_parent: dict[tuple[str, ...], set[str]] = {}
     for route in routes:
@@ -188,7 +187,6 @@ def test_an_empty_command_group_fails_construction():
 
 
 def test_hidden_commands_keep_descriptions_after_help_filtering(monkeypatch):
-    monkeypatch.delenv('DAECORE_SHOW_DEV', raising=False)
     parser = build_parser()
     serve = next(
         action for action in parser._actions

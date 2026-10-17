@@ -7,7 +7,6 @@ import sys
 from daecore import exit_codes
 from daecore.cli.parser.visibility import (
     _is_visible,
-    _show_dev_commands,
 )
 from daecore.term.verb_help import DesignedVerbParser, render_usage_error
 
@@ -61,7 +60,7 @@ class _SuggestiveParser(DesignedVerbParser):
             return choices
         show_dev = getattr(action, '_dc_show_dev', None)
         if show_dev is None:
-            show_dev = getattr(self, '_dc_show_dev', _show_dev_commands())
+            show_dev = getattr(self, '_dc_show_dev', False)
         return [c for c in choices if _is_visible(c, show_dev, visibility)]
 
     def print_help(self, file=None):

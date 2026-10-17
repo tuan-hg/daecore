@@ -280,13 +280,9 @@ def isolated_daecore_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A system home, memory home and platform state directory of the test's own, for code that
+    """An installation home and platform state directory of the test's own, for code that
     takes the control-plane locks and records. Returns the control-plane directory they live in."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "system-home"))
-    monkeypatch.setenv(
-        "DAECORE_MEMORY_HOME",
-        str(tmp_path / "memory-home" / "projects"),
-    )
     if os.name == "nt":
         base = tmp_path / "local-app-data"
         monkeypatch.setenv("LOCALAPPDATA", str(base))
@@ -530,7 +526,6 @@ def _daecore_env_isolation(tmp_path):
     for key in _DAECORE_ENV_REGISTRY:
         os.environ.pop(key, None)
     for key in (
-        'DAECORE_MEMORY_HOME',
         'DAECORE_CONFIG',
         'DAECORE_INDEX',
         'CODEX_HOME',

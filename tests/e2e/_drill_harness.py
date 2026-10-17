@@ -49,7 +49,6 @@ def drill_env(home: Path, *, crash_at: str | None = None) -> dict[str, str]:
         value for value in (SRC, env.get('PYTHONPATH')) if value
     )
     env['DAECORE_HOME'] = str(home)
-    env['DAECORE_MEMORY_HOME'] = str(home / 'memory')
     # Home isolation must include the TCP endpoint: the default port may belong
     # to the operator's live daemon, which this child must never probe or stop.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:

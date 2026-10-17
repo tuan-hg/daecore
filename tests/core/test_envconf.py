@@ -1,4 +1,4 @@
-"""Tests for :mod:`daecore.envconf` — registry + coercion + 5 hardening patches."""
+"""Tests for :mod:`daecore.envconf` — registry, coercion and defaults."""
 from __future__ import annotations
 
 import os
@@ -13,7 +13,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore import envconf  # noqa: E402
-from daecore.envconf import EnvVar, OwnerCategory  # noqa: E402
+from daecore.envconf import EnvCategory, EnvVar, OwnerCategory  # noqa: E402
 
 
 class EntryStubVarsTests(unittest.TestCase):
@@ -33,7 +33,7 @@ class EntryStubVarsTests(unittest.TestCase):
     def test_internal_relay_process_vars_are_owned_but_not_documented(self):
         spec = envconf.REGISTRY['DAECORE_WMI_SPAWN_COMMAND']
         self.assertIs(spec.owner, OwnerCategory.DAEMON)
-        self.assertFalse(spec.documented)
+        self.assertIs(spec.category, EnvCategory.INTERNAL)
 
 
 class GetTests(unittest.TestCase):
@@ -46,18 +46,29 @@ class GetTests(unittest.TestCase):
             self.assertEqual(envconf.get('DAECORE_DAEMON_PORT'), 9999)
 
     def test_bool_coercion_truthy(self):
-        for raw in ('1', 'true', 'yes', 'on', 'TRUE', 'On'):
+        for raw in ('1', 'true', 'TRUE', ' True '):
             with mock.patch.dict(os.environ, {'DAECORE_MODELS_READ_ONLY': raw}, clear=False):
                 self.assertTrue(envconf.get('DAECORE_MODELS_READ_ONLY'), f'expected truthy for {raw!r}')
 
     def test_bool_coercion_falsy(self):
-        for raw in ('0', 'false', 'no', 'off'):
+        for raw in ('0', 'false', 'FALSE', ' False '):
             with mock.patch.dict(os.environ, {'DAECORE_MODELS_READ_ONLY': raw}, clear=False):
                 self.assertFalse(envconf.get('DAECORE_MODELS_READ_ONLY'), f'expected falsy for {raw!r}')
 
-    def test_bool_coercion_empty_string_returns_default(self):
-        with mock.patch.dict(os.environ, {'DAECORE_MODELS_READ_ONLY': ''}, clear=False):
-            self.assertFalse(envconf.get('DAECORE_MODELS_READ_ONLY'))
+    def test_invalid_booleans_never_choose_a_default(self):
+        for name in ('DAECORE_MODELS_READ_ONLY', 'DAECORE_SEARCH_PRELOAD'):
+            for raw in ('', ' ', 'yes', 'no', 'on', 'off', 'tru', '2', 'private\nvalue'):
+                with self.subTest(name=name, raw=raw), mock.patch.dict(os.environ, {name: raw}):
+                    with self.assertRaises(envconf.EnvironmentValueError) as raised:
+                        envconf.get(name, default=True)
+                    self.assertEqual(str(raised.exception),
+                                     f'{name} must be 1, 0, true or false; unset it to use the default')
+
+    def test_all_boolean_defaults_apply_only_when_unset(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            for name, spec in envconf.REGISTRY.items():
+                if spec.type_ is bool:
+                    self.assertIs(envconf.get(name), spec.default)
 
     def test_path_coercion(self):
         with mock.patch.dict(os.environ, {'DAECORE_HOME': '/tmp/dae'}, clear=False):
@@ -105,14 +116,12 @@ class DaemonDefaultsTests(unittest.TestCase):
     def test_timeout_hard_exit_default_is_five_seconds(self):
         spec = envconf.REGISTRY['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC']
         self.assertEqual(spec.default, 5.0)
-        self.assertTrue(spec.documented)
+        self.assertIs(spec.category, EnvCategory.TROUBLESHOOTING)
 
-    def test_cli_diagnostic_switches_are_documented_booleans(self):
-        for name in ('DAECORE_DEBUG', 'DAECORE_SHOW_DEV'):
-            spec = envconf.REGISTRY[name]
-            self.assertIs(spec.type_, bool)
-            self.assertFalse(spec.default)
-            self.assertTrue(spec.documented)
+    def test_retired_cli_environment_switches_are_reported_as_unknown(self):
+        retired = {'DAECORE_DEBUG': '1', 'DAECORE_SHOW_DEV': '1'}
+        with mock.patch.dict(os.environ, retired, clear=True):
+            self.assertEqual(envconf.unknown_env_vars(), sorted(retired))
 
 
 class RegistryShapeTests(unittest.TestCase):
@@ -122,6 +131,10 @@ class RegistryShapeTests(unittest.TestCase):
     def test_every_entry_has_description(self):
         for name, spec in envconf.REGISTRY.items():
             self.assertTrue(spec.description, f'{name} has empty description')
+
+    def test_every_entry_category_is_enum(self):
+        for name, spec in envconf.REGISTRY.items():
+            self.assertIsInstance(spec.category, EnvCategory, f'{name} has non-enum category')
 
     def test_every_entry_owner_is_enum(self):
         for name, spec in envconf.REGISTRY.items():

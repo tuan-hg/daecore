@@ -12,6 +12,8 @@ the spec so every consumer reads the same fallback.
 Public surface:
   - :class:`EnvVar` — one registry entry.
   - :class:`OwnerCategory` — enum of allowed owner tags.
+  - :class:`EnvCategory` — audience for the environment reference.
+  - :class:`EnvironmentValueError` — an invalid boolean value.
   - :data:`REGISTRY` — read-only ``MappingProxyType`` over the entries.
   - :func:`get` — typed read of one var.
   - :func:`unknown_env_vars` — list ``DAECORE_*`` keys present but unregistered.
@@ -49,10 +51,6 @@ class OwnerCategory(str, Enum):
 
 # === Coercion ===
 
-def _bool(raw: str) -> bool:
-    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
-
-
 def _coerce(raw: str, type_: type) -> Any:
     if type_ is str:
         return raw
@@ -60,14 +58,23 @@ def _coerce(raw: str, type_: type) -> Any:
         return int(raw)
     if type_ is float:
         return float(raw)
-    if type_ is bool:
-        return _bool(raw)
     if type_ is Path:
         return Path(raw).expanduser()
     raise ValueError(f'unsupported envconf type: {type_}')
 
 
 # === Schema ===
+
+class EnvCategory(str, Enum):
+    EVERYDAY = 'Everyday'
+    TROUBLESHOOTING = 'Troubleshooting'
+    INTERNAL = 'Internal'
+    TEST = 'Test'
+
+
+class EnvironmentValueError(ValueError):
+    """An environment value cannot be used without guessing the intended choice."""
+
 
 @dataclass(frozen=True)
 class EnvVar:
@@ -85,7 +92,7 @@ class EnvVar:
     default: Any
     description: str
     owner: OwnerCategory
-    documented: bool = True
+    category: EnvCategory = EnvCategory.TROUBLESHOOTING
 
     def __post_init__(self) -> None:
         if self.default is None:
@@ -112,10 +119,12 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_HOME': EnvVar(
         'DAECORE_HOME', Path, None,
         'Override for ~/.daecore', OwnerCategory.PATHS,
+        category=EnvCategory.EVERYDAY,
     ),
     'DAECORE_MODELS_HOME': EnvVar(
         'DAECORE_MODELS_HOME', Path, None,
         'Override for the model-asset directory', OwnerCategory.PATHS,
+        category=EnvCategory.EVERYDAY,
     ),
     'DAECORE_MODELS_READ_ONLY': EnvVar(
         'DAECORE_MODELS_READ_ONLY', bool, False,
@@ -123,7 +132,7 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     # === Config / index ===
     # The retired selector/override vars (DAECORE_CONFIG, DAECORE_INDEX,
-    # DAECORE_MEMORY_HOME, DAECORE_EMBED_MODEL, DAECORE_RERANKER,
+    # DAECORE_EMBED_MODEL, DAECORE_RERANKER,
     # DAECORE_LORA_ONNX_DIR, DAECORE_LORA_RERANKER_DIR,
     # DAECORE_CLASSIFIER_DIR, DAECORE_ALLOW_ARBITRARY_MODELS, and the retired
     # bundle-registry/adaptive-custom-reranker knobs) are deliberately
@@ -138,11 +147,13 @@ _REGISTRY: dict[str, EnvVar] = {
         'instead of hopping again (loop breaker; process plumbing, not an '
         'operator knob)',
         OwnerCategory.DAEMON,
+        category=EnvCategory.INTERNAL,
     ),
     'DAECORE_SPAWN_OUTCOME': EnvVar(
         'DAECORE_SPAWN_OUTCOME', Path, None,
         'Private per-attempt result channel from serve to its spawner',
-        OwnerCategory.DAEMON, documented=False,
+        OwnerCategory.DAEMON,
+        category=EnvCategory.INTERNAL,
     ),
     'DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH': EnvVar(
         'DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', str, None,
@@ -154,6 +165,7 @@ _REGISTRY: dict[str, EnvVar] = {
         'rejected pointer. Current guards still select and refuse broken '
         'managed state before consulting this marker',
         OwnerCategory.DAEMON,
+        category=EnvCategory.INTERNAL,
     ),
     'DAECORE_SEED_VENV': EnvVar(
         'DAECORE_SEED_VENV', Path, None,
@@ -161,6 +173,7 @@ _REGISTRY: dict[str, EnvVar] = {
         'this invocation came through, read by seed-drift detection '
         '(process plumbing, not an operator knob)',
         OwnerCategory.DAEMON,
+        category=EnvCategory.INTERNAL,
     ),
     'DAECORE_INSTALL_TRANSACTION_ID': EnvVar(
         'DAECORE_INSTALL_TRANSACTION_ID', str, None,
@@ -169,6 +182,7 @@ _REGISTRY: dict[str, EnvVar] = {
         'daemon enters its long-lived environment (process plumbing, not an '
         'operator knob)',
         OwnerCategory.DAEMON,
+        category=EnvCategory.INTERNAL,
     ),
     'DAECORE_CLI': EnvVar(
         'DAECORE_CLI', Path, None,
@@ -177,6 +191,7 @@ _REGISTRY: dict[str, EnvVar] = {
         'neither the sandboxed runtime/current interpreter nor a prior '
         'pidfile interpreter is available',
         OwnerCategory.DAEMON,
+        category=EnvCategory.INTERNAL,
     ),
     'DAECORE_UPDATE_CONVERGENCE': EnvVar(
         'DAECORE_UPDATE_CONVERGENCE', str, None,
@@ -184,18 +199,20 @@ _REGISTRY: dict[str, EnvVar] = {
         'The disabled-command gate also requires a live update-lock owner, so '
         'this marker alone grants nothing (process plumbing, not an operator knob)',
         OwnerCategory.DAEMON,
+        category=EnvCategory.INTERNAL,
     ),
     'DAECORE_WMI_SPAWN_COMMAND': EnvVar(
         'DAECORE_WMI_SPAWN_COMMAND', str, None,
         'Carries one already-rendered daemon command into the short-lived '
         'Windows WMI broker child (process plumbing, not an operator knob)',
         OwnerCategory.DAEMON,
-        documented=False,
+        category=EnvCategory.INTERNAL,
     ),
     'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME': EnvVar(
         'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', bool, False,
         'Allow setup to render MCP host configs from an editable/source runtime',
         OwnerCategory.SETUP,
+        category=EnvCategory.INTERNAL,
     ),
     'DAECORE_ALLOW_EMPTY_REBUILD': EnvVar(
         'DAECORE_ALLOW_EMPTY_REBUILD', bool, False,
@@ -309,7 +326,7 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_REINDEX_LOG_PATH': EnvVar(
         'DAECORE_REINDEX_LOG_PATH', Path, None,
-        'Override reindex.jsonl path', OwnerCategory.OBSERVABILITY,
+        'Override reindex_events.jsonl path', OwnerCategory.OBSERVABILITY,
     ),
     'DAECORE_LIVE_REINDEX_DEBUG': EnvVar(
         'DAECORE_LIVE_REINDEX_DEBUG', bool, False,
@@ -322,21 +339,7 @@ _REGISTRY: dict[str, EnvVar] = {
         'survives. Empty (the default) leaves every boundary inert; only a '
         'drill that owns the child process sets it',
         OwnerCategory.OBSERVABILITY,
-        documented=False,
-    ),
-
-    # === UI ===
-    'DAECORE_DEBUG': EnvVar(
-        'DAECORE_DEBUG', bool, False,
-        'Print the full traceback for an unexpected CLI failure; equivalent '
-        'to `--debug`',
-        OwnerCategory.UI,
-    ),
-    'DAECORE_SHOW_DEV': EnvVar(
-        'DAECORE_SHOW_DEV', bool, False,
-        'Include supported advanced commands in CLI help; internal routes '
-        'remain hidden',
-        OwnerCategory.UI,
+        category=EnvCategory.TEST,
     ),
 
     # === Server / MCP ===
@@ -385,6 +388,7 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', bool, False,
         'Explicitly allow machine-derived encryption key fallback for development only.',
         OwnerCategory.SECURITY,
+        category=EnvCategory.TEST,
     ),
 }
 
@@ -401,11 +405,22 @@ REGISTRY: Mapping[str, EnvVar] = MappingProxyType(_REGISTRY)
 def get(name: str, default: Any = None) -> Any:
     """Type-coerced env-var read going through the registry.
 
-    Raises ``KeyError`` if ``name`` is not registered.
+    Raises ``KeyError`` if ``name`` is not registered. Boolean values accept
+    only 1/0/true/false, ignoring case and surrounding whitespace; any other
+    supplied value raises ``EnvironmentValueError`` without echoing its contents.
     """
     spec = REGISTRY[name]
     raw = os.environ.get(name)
-    if raw is None or raw.strip() == '':
+    if raw is None:
+        return spec.default if default is None else default
+    if spec.type_ is bool:
+        value = raw.strip().lower()
+        if value not in ('1', '0', 'true', 'false'):
+            raise EnvironmentValueError(
+                f'{name} must be 1, 0, true or false; unset it to use the default'
+            )
+        return value in ('1', 'true')
+    if raw.strip() == '':
         return spec.default if default is None else default
     return _coerce(raw, spec.type_)
 
@@ -417,6 +432,8 @@ def unknown_env_vars() -> list[str]:
 
 __all__ = [
     'EnvVar',
+    'EnvCategory',
+    'EnvironmentValueError',
     'OwnerCategory',
     'REGISTRY',
     'get',

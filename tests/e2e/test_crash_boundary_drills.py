@@ -32,7 +32,7 @@ Cost control: model inputs and embeddings are controlled, the corpus is three
 small documents, and one published home is copied per drill. Real encryption,
 publication, abrupt process death and recovery remain under test.
 
-Isolation: every child runs with ``DAECORE_HOME``, ``DAECORE_MEMORY_HOME``,
+Isolation: every child runs with ``DAECORE_HOME``,
 ``DAECORE_MODELS_HOME`` and the platform control-plane roots redirected under
 the session temp directory, and with every other ``DAECORE_*`` variable
 stripped from its environment, so no drill can observe or touch a real
@@ -237,7 +237,6 @@ def _run_build(
     # OS keychain (the deterministic analog of the retired plaintext opt-out).
     env['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
     env['DAECORE_HOME'] = str(home)
-    env['DAECORE_MEMORY_HOME'] = str(home / 'memory')
     env['DAECORE_MODELS_HOME'] = str(session.models_home)
     # The lifecycle/operation control plane lives outside DAECORE_HOME by
     # design, so it needs its own redirect or a drill would write user-wide

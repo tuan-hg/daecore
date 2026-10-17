@@ -247,7 +247,6 @@ class OrchestratorTests:
         monkeypatch.setenv("HOME", str(fake_home))
         monkeypatch.setenv("USERPROFILE", str(fake_home))
         monkeypatch.setenv("DAECORE_HOME", str(fake_home / ".daecore"))
-        monkeypatch.setenv("DAECORE_MEMORY_HOME", str(fake_home / ".daecore" / "memory"))
         codex_home = fake_home / ".codex"
         codex_memory = codex_home / "memories"
         codex_memory.mkdir(parents=True)
@@ -298,7 +297,6 @@ class OrchestratorTests:
         monkeypatch.setenv("HOME", str(fake_home))
         monkeypatch.setenv("USERPROFILE", str(fake_home))
         monkeypatch.setenv("DAECORE_HOME", str(fake_home / ".daecore"))
-        monkeypatch.setenv("DAECORE_MEMORY_HOME", str(fake_home / ".daecore" / "memory"))
         if ci_value is None:
             monkeypatch.delenv("CI", raising=False)
         else:
@@ -363,7 +361,6 @@ class OrchestratorTests:
         monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
         mem_home = fake_home / ".daecore" / "memory"
         mem_home.mkdir(parents=True)
-        monkeypatch.setenv("DAECORE_MEMORY_HOME", str(mem_home))
 
         opts = install_types.InstallOptions(
             skip=frozenset({"models", "refresh", "doctor"}),
@@ -412,7 +409,6 @@ class OrchestratorTests:
         monkeypatch.setenv("CODEX_HOME", str(fake_home / ".codex"))
         monkeypatch.setenv("COPILOT_HOME", str(fake_home / ".copilot"))
         monkeypatch.setenv("DAECORE_HOME", str(fake_home / ".daecore"))
-        monkeypatch.setenv("DAECORE_MEMORY_HOME", str(fake_home / ".daecore" / "memory"))
         monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
 
         opts = install_types.InstallOptions(
@@ -450,7 +446,6 @@ class OrchestratorTests:
         # Keep records.jsonl reads hermetic — no external memory records.
         mem_home = fake_home / ".daecore" / "memory"
         mem_home.mkdir(parents=True)
-        monkeypatch.setenv("DAECORE_MEMORY_HOME", str(mem_home))
         (tmp_path / "AGENTS.md").write_text("# Project\n", encoding="utf-8")
 
         opts = install_types.InstallOptions(

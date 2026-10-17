@@ -780,3 +780,12 @@ def test_plan_discloses_the_selected_hosts_current_platform_sandbox(
     if expected:
         assert 'codex sandbox' in output
         assert 'not as exposure' in output
+
+
+@pytest.mark.parametrize('raw', ['', 'yes', 'flase'])
+def test_invalid_editable_runtime_environment_refuses_host_writes(wired, monkeypatch, capsys, raw):
+    monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raw)
+    monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
+    assert run_host_setup(['--host', 'codex', '--yes']) == 2
+    assert 'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME must be' in capsys.readouterr().err
+    assert not wired.codex_config.exists()

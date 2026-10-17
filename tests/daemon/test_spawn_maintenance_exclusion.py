@@ -34,9 +34,7 @@ def active_maintenance(
     monkeypatch: pytest.MonkeyPatch,
 ):
     system_home = tmp_path / 'system-home'
-    memory_home = tmp_path / 'memory-home'
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(memory_home / 'projects'))
     if os.name == 'nt':
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
     else:
@@ -688,9 +686,7 @@ def test_real_client_relay_and_launcher_spawns_defer_during_destructive_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     system_home = tmp_path / 'system-home'
-    memory_home = tmp_path / 'memory-home'
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(memory_home / 'projects'))
     if os.name == 'nt':
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
     else:
