@@ -69,7 +69,7 @@ def _make_home(tmp: Path, *, keystore: bool = True) -> Path:
         (ks / 'windows-dpapi.sealed').write_bytes(b'SEALED')
     # System artifacts — all must be swept.
     (home / 'index.db.gen-0001').write_bytes(b'IDX')
-    (home / 'config.toml').write_text('[x]')
+    (home / 'workspaces.toml').write_text('[x]')
     (home / 'daemon_events.jsonl').write_text('{}')
     (home / 'meta.enc').write_bytes(b'META')
     (home / 'models').mkdir()
@@ -201,7 +201,7 @@ def test_reduce_preserves_store_and_keystore_removes_system(tmp_path):
     assert (home / '.keystore' / 'windows-dpapi.sealed').exists()
 
     # System is swept.
-    for gone in ('index.db.gen-0001', 'config.toml', 'daemon_events.jsonl',
+    for gone in ('index.db.gen-0001', 'workspaces.toml', 'daemon_events.jsonl',
                  'meta.enc', 'models', 'backups'):
         assert not (home / gone).exists(), gone
 
@@ -279,14 +279,12 @@ def test_reduce_refuses_directory_without_ownership_markers(tmp_path):
     assert (target / 'photos' / 'p1.jpg').exists()
 
 
-def test_reduce_refuses_directory_with_only_generic_config_toml(tmp_path):
-    # A file merely NAMED config.toml is not proof of a Daecore home —
-    # countless unrelated projects have a top-level config.toml. Only a real
-    # Daecore REGISTRY config (registry_version / workspace_id) may authorise
-    # the destructive sweep; a mistyped DAECORE_HOME must not nuke a repo.
+@pytest.mark.parametrize('filename', ['config.toml', 'workspaces.toml'])
+def test_reduce_refuses_directory_with_only_generic_config_toml(tmp_path, filename):
+    # The current registry filename still needs content-based ownership proof.
     target = tmp_path / 'some-service'
     target.mkdir()
-    (target / 'config.toml').write_text('[server]\nport = 8080\n', encoding='utf-8')
+    (target / filename).write_text('[server]\nport = 8080\n', encoding='utf-8')
     (target / 'src').mkdir()
     (target / 'src' / 'main.py').write_text('print(1)\n', encoding='utf-8')
 
@@ -296,7 +294,7 @@ def test_reduce_refuses_directory_with_only_generic_config_toml(tmp_path):
     assert len(reports) == 1
     assert reports[0].status == 'error'
     assert 'no Daecore-authored artifact' in reports[0].detail
-    assert (target / 'config.toml').exists()
+    assert (target / filename).exists()
     assert (target / 'src' / 'main.py').exists()
 
 
@@ -321,10 +319,10 @@ def test_reduce_refuses_directory_with_only_generic_runtime_dir(tmp_path):
 def test_reduce_proceeds_with_real_registry_config(tmp_path):
     # Content-verification must ACCEPT a genuine Daecore registry config so real
     # homes still reduce: registry_version + a workspace_id entry is the
-    # signature no unrelated config.toml carries.
+    # signature no unrelated file carries.
     target = tmp_path / 'daecore-home'
     target.mkdir()
-    (target / 'config.toml').write_text(
+    (target / 'workspaces.toml').write_text(
         'registry_version = 3\n\n'
         '[[workspaces]]\n'
         'workspace_id = "ws-abc"\n'
@@ -404,7 +402,7 @@ def test_reduce_refuses_user_home_even_with_markers(tmp_path):
     # per-test isolated home from the root conftest.)
     home_dir = Path.home()
     home_dir.mkdir(parents=True, exist_ok=True)
-    (home_dir / 'config.toml').write_text('[x]', encoding='utf-8')
+    (home_dir / 'workspaces.toml').write_text('[x]', encoding='utf-8')
     (home_dir / 'documents').mkdir(exist_ok=True)
 
     reports = uninstall.reduce_home_to_bundle(
@@ -414,7 +412,7 @@ def test_reduce_refuses_user_home_even_with_markers(tmp_path):
     assert len(reports) == 1
     assert reports[0].status == 'error'
     assert 'user home' in reports[0].detail
-    assert (home_dir / 'config.toml').exists()
+    assert (home_dir / 'workspaces.toml').exists()
     assert (home_dir / 'documents').exists()
 
 

@@ -161,6 +161,7 @@ _REASON_ACTIONS = {
     "subject_identity_unverified": "Restore access to the reported state, then repeat the diagnosis.",
     "store_locked": "Restore access to this installation's recorded encryption key; do not create a replacement key.",
     'workspace_registry_unavailable': 'Restore read access to the workspace registry before relying on workspace coverage.',
+    'workspace_registry_rename_required': 'rename <home>/config.toml to workspaces.toml with the daemon stopped',
     'insufficient_scratch_space': 'Free temporary disk space, then repeat the diagnosis.',
     'scratch_preflight_failed': 'Restore access to temporary storage, then repeat the diagnosis.',
     'proof_persistence_failed': 'Restore write access to the assurance record; the observations have not been saved.',

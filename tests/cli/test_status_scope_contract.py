@@ -103,6 +103,23 @@ def test_status_names_registry_failure_without_inventing_a_workspace(
     assert "workspace_registry_unreadable" in snapshot.degradation
 
 
+@pytest.mark.parametrize('both', [False, True])
+def test_status_shows_the_registry_rename_instead_of_an_empty_installation(tmp_path, monkeypatch, capsys, both):
+    from daecore.cli.commands.status import cmd_status
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    (tmp_path / 'config.toml').write_bytes(b'registry_version = 3\n')
+    if both:
+        (tmp_path / 'workspaces.toml').write_bytes(b'registry_version = 3\n')
+    _bound_owners(monkeypatch)
+
+    cmd_status(SimpleNamespace(json=False, verbose=False, watch=False))
+
+    rendered = capsys.readouterr().out
+    assert f'rename {tmp_path / "config.toml"} to workspaces.toml with the daemon stopped' in rendered
+    assert 'workspace total unavailable' in rendered
+
+
 def test_status_exposes_failed_background_work_without_mutating_it(
     tmp_path, monkeypatch, capsys, daemon_scheduler_authority,
 ) -> None:

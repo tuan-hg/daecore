@@ -4,7 +4,7 @@
 # installation-wide settings at top level, plus one [workspace."ws-<id>"]
 # stanza per registered workspace (created by `daecore add`). The machine
 # keeps an exact recovery copy at daecore.toml.last-valid after validating a
-# save. Leave the adjacent machine-owned config.toml and recovery copy alone.
+# save. Leave the adjacent machine-owned workspaces.toml and recovery copy alone.
 # Runtime tuning defaults are omitted so upgrades can improve them.
 #
 # Editing this file:

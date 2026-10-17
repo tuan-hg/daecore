@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the workspace registry is `workspaces.toml` (2026-10-17).**
+  The machine-written workspace list is distinct from operator settings in
+  `daecore.toml`. A leftover `config.toml` is refused and names the required
+  manual rename with the daemon stopped, including when both files exist.
+  Registry contents and settings identities stay unchanged; no migration or
+  index rebuild runs for the rename.
+
 - **Changed: query logging, update checks and GPU headroom are settings
   (2026-10-17).** Use `[query_log] enabled`, `[updates] check` and
   `[resources] gpu_reserve_mb` in `daecore.toml`. The daemon applies changes

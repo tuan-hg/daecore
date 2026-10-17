@@ -103,7 +103,7 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     assert len(seeded['imported_ids']) == 1
     ledger_path = homes.destination / CONSENT_FILENAME
     ledger_before = ledger_path.read_bytes()
-    registry_path = homes.destination / 'config.toml'
+    registry_path = homes.destination / 'workspaces.toml'
     registry_before = registry_path.read_bytes()
     authority_path = homes.destination / 'daecore.toml'
     authority_before = authority_path.read_bytes()

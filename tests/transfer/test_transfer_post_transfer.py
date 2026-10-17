@@ -242,7 +242,7 @@ def test_a_converted_memory_survives_backup_and_restore_then_final_forget(
 
     target = transferred['a']
     checkpoint = homes.backup_destination(tmp_path / 'checkpoint')
-    registry_path = homes.destination / 'config.toml'
+    registry_path = homes.destination / 'workspaces.toml'
     authority_path = homes.destination / 'daecore.toml'
     registry_before, authority_before = registry_path.read_bytes(), authority_path.read_bytes()
     homes.restore_destination(checkpoint)

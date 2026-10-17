@@ -212,7 +212,7 @@ def test_invalid_authority_is_reported_while_commands_keep_the_last_accepted_cop
 
 def test_corrupt_registry_does_not_blame_the_authority(monkeypatch, tmp_path):
     install_home = _install(tmp_path, monkeypatch)
-    (install_home / 'config.toml').write_text(
+    (install_home / 'workspaces.toml').write_text(
         'registry_version = [', encoding='utf-8',
     )
 

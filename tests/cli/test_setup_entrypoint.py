@@ -7,6 +7,26 @@ from daecore.cli.entry import main
 from daecore.operations.context import current_operation_context
 
 
+@pytest.mark.parametrize('argv', [[], ['--check']])
+@pytest.mark.parametrize('both', [False, True])
+def test_setup_names_the_registry_rename_before_planning(tmp_path, monkeypatch, capsys, argv, both):
+    from daecore.cli.commands.setup import cmd_setup
+    from daecore.setup.cli import parse_args
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    (tmp_path / 'config.toml').write_bytes(b'registry_version = 3\n')
+    if both:
+        (tmp_path / 'workspaces.toml').write_bytes(b'registry_version = 3\n')
+    monkeypatch.setattr('daecore.setup.cli.run', lambda *_a: pytest.fail('setup must refuse before planning'))
+    monkeypatch.setattr(
+        'daecore.setup.bootstrap.run_from_args',
+        lambda *_a, **_k: pytest.fail('install must refuse before recovery or planning'),
+    )
+
+    assert cmd_setup(parse_args(argv)) == 2
+    assert f'rename {tmp_path / "config.toml"} to workspaces.toml with the daemon stopped' in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(('argv', 'expected', 'owner'), [
     (['--host', 'codex', '--yes'], 'daecore.cli.install', 'bootstrap'),
     (['--check'], 'daecore.cli.setup', 'hosts'),

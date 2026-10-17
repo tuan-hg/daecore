@@ -1,6 +1,51 @@
 from __future__ import annotations
 
 
+def test_subject_identity_observes_the_new_registry_and_a_leftover_name(tmp_path):
+    from daecore.doctor.identity import SubjectIdentity
+
+    identity = SubjectIdentity(tmp_path, catalog_digest='a' * 64, master_key=b'k' * 32,
+                               key_backend='os_keychain', index_base=tmp_path / 'index.db')
+    before = identity.capture()
+    (tmp_path / 'workspaces.toml').write_bytes(b'registry_version = 3\n')
+    current = identity.capture()
+    assert current != before
+    (tmp_path / 'config.toml').write_bytes(b'')
+    assert identity.capture() != current
+
+
+def test_subject_identity_observes_a_retired_entry_even_when_its_target_is_missing(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from daecore.doctor.identity import SubjectIdentity
+    from daecore.workspace.registry import (
+        RegistryRenameRequiredError,
+        require_current_registry_name,
+    )
+
+    identity = SubjectIdentity(tmp_path, catalog_digest='a' * 64, master_key=b'k' * 32,
+                               key_backend='os_keychain', index_base=tmp_path / 'index.db')
+    before = identity.capture()
+    old = tmp_path / 'config.toml'
+    old.write_bytes(b'')
+    stat = Path.stat
+
+    def missing_target(path, *, follow_symlinks=True):
+        # Model a dangling link without requiring Windows symlink privileges.
+        if path == old and follow_symlinks:
+            raise FileNotFoundError(path)
+        return stat(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, 'stat', missing_target)
+    try:
+        require_current_registry_name(tmp_path)
+    except RegistryRenameRequiredError:
+        pass
+    else:
+        raise AssertionError('the directory entry must still refuse registry access')
+    assert identity.capture() != before
+
+
 def test_subject_identity_changes_with_configuration_and_store_state(tmp_path) -> None:
     from daecore.doctor.identity import SubjectIdentity
 

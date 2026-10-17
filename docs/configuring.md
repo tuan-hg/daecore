@@ -12,8 +12,13 @@ no `--config` flag and no `DAECORE_CONFIG` selector. Repository-local
 neither import their settings nor require their removal. Configure each
 registered workspace only in the installation authority above.
 
-`~/.daecore/config.toml` is different: it is the machine-written workspace
+`~/.daecore/workspaces.toml` is different: it is the machine-written workspace
 registry. Do not put operator settings in it.
+
+A leftover `<home>/config.toml` is refused, even when `workspaces.toml` also
+exists. With the daemon stopped, rename the old registry to `workspaces.toml`;
+if both files exist, preserve them and resolve the duplicate first. No automatic
+migration or index rebuild accompanies the rename.
 
 ## Document shape
 
@@ -29,7 +34,7 @@ together, minting that root its own workspace ID. The ID is internal: it is
 never derived from the repository and never recomputed, so ordinary commands
 take the workspace's name instead — and `NAME@SUFFIX` when two workspaces
 share a name (any command refusing an ambiguous name prints the qualified
-forms to copy). The registry itself lives in `~/.daecore/config.toml`,
+forms to copy). The registry itself lives in `~/.daecore/workspaces.toml`,
 written by `daecore add`; each workspace's stanza in the authority file
 below is keyed by the same ID.
 

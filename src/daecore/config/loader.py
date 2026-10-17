@@ -146,7 +146,7 @@ def _installation_is_established() -> bool:
     """
     h = home()
     return (
-        (h / 'config.toml').exists()
+        (h / 'workspaces.toml').exists()
         or (h / 'index.db').exists()
         or (h / 'index.db.pointer.json').exists()
         or (h / 'memory').exists()

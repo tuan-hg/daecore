@@ -207,6 +207,22 @@ def test_handoff_refuses_an_unresolved_implicit_port(
     assert 'could not load the configuration authority' in capsys.readouterr().err
 
 
+@pytest.mark.parametrize('port', [None, 7431])
+def test_retired_registry_stops_startup_with_a_terminal_outcome(attempt, tmp_path, monkeypatch, capsys, port):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    (tmp_path / 'config.toml').write_bytes(b'registry_version = 3\n')
+    monkeypatch.setattr(
+        daemon_serve, 'run_daemon', lambda **_k: pytest.fail('retired registry must stop startup'),
+    )
+
+    assert serve_command.cmd_serve(SimpleNamespace(port=port)) == exit_codes.FAILED
+    assert attempt.outcome() == 'failed'
+    assert startup.spawn_wait_disposition(attempt) == 'stop'
+    assert capsys.readouterr().err.strip() == (
+        f'rename {tmp_path / "config.toml"} to workspaces.toml with the daemon stopped'
+    )
+
+
 @pytest.mark.parametrize('failure', ['return', 'exception', 'system-exit', 'lease-error'])
 def test_unclassified_early_failure_records_failed(attempt, monkeypatch, failure):
     def fail(*_a, **_k):

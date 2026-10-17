@@ -268,7 +268,7 @@ def test_sources_reports_an_unreadable_registry_without_a_crash_frame(
     capsys,
 ):
     message = (
-        'daecore registry at C:/home/config.toml has registry_version=2; '
+        'daecore registry at C:/home/workspaces.toml has registry_version=2; '
         'this Daecore expects 3'
     )
     with (

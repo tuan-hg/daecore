@@ -396,6 +396,7 @@ def test_hard_exclusions_survive_a_full_sweep_even_when_old(tmp_path):
         'update.lock',
         'spawn.lock',
         'config.toml',
+        'workspaces.toml',
         'scheduler_state.json',
         'resource-usage.json',
         'tool-usage.sqlite3',

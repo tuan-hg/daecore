@@ -121,7 +121,7 @@ class OwnershipTests:
         # stamps the stable authority-path identity. Registry creation must not
         # silently switch the owner's side of that contract.
         home.mkdir(parents=True)
-        (home / "config.toml").write_text("registry_version = 3\n", encoding="utf-8")
+        (home / "workspaces.toml").write_text("registry_version = 3\n", encoding="utf-8")
         _publish_pidfile(home)
 
         assert _trusted(monkeypatch, _health())

@@ -146,6 +146,7 @@ _REASON_MESSAGES = {
     "configuration_keys_ignored": "The settings file has keys this release ignores.",
     "configuration_authority_missing": "The Daecore configuration file is missing.",
     "configuration_authority_unreadable": "The Daecore configuration could not be read.",
+    "workspace_registry_rename_required": "The workspace registry still uses the retired filename.",
     "continuity_evidence_invalid": "The tool-transport continuity record is invalid.",
     "continuity_evidence_unavailable": "Tool-transport continuity could not be verified.",
     "continuity_shadow_pending": "A recent tool-transport handoff is still awaiting confirmation.",

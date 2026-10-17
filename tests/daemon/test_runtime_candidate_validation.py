@@ -44,7 +44,7 @@ def test_probe_uses_live_home_without_source_import_overrides(
     (live_home / 'daecore.toml').write_text(
         'schema_version = 2\n', encoding='utf-8',
     )
-    (live_home / 'config.toml').write_text(
+    (live_home / 'workspaces.toml').write_text(
         'registry_version = 3\n', encoding='utf-8',
     )
     monkeypatch.setenv('DAECORE_HOME', str(live_home))

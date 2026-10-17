@@ -5,6 +5,19 @@ from unittest.mock import patch
 from daecore.server import watch_routing
 
 
+def test_registry_routing_memo_refuses_a_retired_file_that_appears(tmp_path, monkeypatch):
+    from daecore.server.watcher import WatcherService
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    (tmp_path / 'workspaces.toml').write_bytes(b'registry_version = 3\n')
+    watcher = WatcherService(SimpleNamespace())
+    # An absent workspace needs no readmission; this also primes routing's memo.
+    assert watcher.readmission_failed('ws-absent', 1) is True
+    (tmp_path / 'config.toml').write_bytes(b'registry_version = 3\n')
+
+    assert watcher.readmission_failed('ws-absent', 1) is False
+
+
 def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.corpus_pause import latch_corpus_pause, read_corpus_pause

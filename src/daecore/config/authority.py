@@ -4,7 +4,7 @@ One file owns installation configuration and workspace corpus policy:
 installation-wide tables at top level, plus exactly one
 ``[workspace."ws-<id>"]`` stanza per registered workspace carrying that
 workspace's declared ``[[sources]]``, ``ignore`` patterns, and ``discovery``
-choice. The registry (``config.toml``) stays machine-owned membership only.
+choice. The registry (``workspaces.toml``) stays machine-owned membership only.
 Repository-local ``daecore.toml`` / ``.daecoreignore`` files are not
 consulted.
 

@@ -523,9 +523,9 @@ _OWNERSHIP_MARKERS: tuple[str, ...] = (
 
 
 def _is_daecore_registry_config(path: Path) -> bool:
-    """True only when ``path`` is a Daecore registry ``config.toml``.
+    """True only when ``path`` is a Daecore registry ``workspaces.toml``.
 
-    A generic project ``config.toml`` must never satisfy the ownership gate.
+    A file merely named ``workspaces.toml`` must never satisfy the ownership gate.
     Daecore's registry carries ``registry_version`` and/or a ``[[workspaces]]``
     array of ``workspace_id`` entries — a signature no unrelated file shares.
     """
@@ -622,7 +622,7 @@ def _looks_like_daecore_home(target: Path) -> bool:
                 return True
         if _daecore_store_present(target):
             return True
-        if _is_daecore_registry_config(target / 'config.toml'):
+        if _is_daecore_registry_config(target / 'workspaces.toml'):
             return True
         if _is_daecore_keystore(target / _KEYSTORE_DIRNAME):
             return True

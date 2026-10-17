@@ -134,6 +134,48 @@ def test_cached_registry_identity_includes_the_home_path(tmp_path, monkeypatch):
     assert loaded.get('ws-aaa') is None
 
 
+def test_manual_filename_rename_preserves_membership_settings_and_build_identity(tmp_path):
+    from daecore.config import (
+        config_from_authority,
+        load_authority,
+        load_daemon_config,
+        parse_authority_document,
+        semantic_group_identities,
+    )
+
+    entries = tuple(
+        WorkspaceEntry(workspace_id=f'ws-{name}', display_name=name,
+                       root_path=(tmp_path / name).as_posix(), source_ref=f'{name}@{name}')
+        for name in ('alpha', 'beta')
+    )
+    expected = Registry(workspaces=entries)
+    payload = 'registry_version = 3\n' + ''.join(
+        f'\n[[workspaces]]\nworkspace_id = "{entry.workspace_id}"\n'
+        f'display_name = "{entry.display_name}"\nroot_path = "{entry.root_path}"\n'
+        f'source_ref = "{entry.source_ref}"\n'
+        for entry in entries
+    )
+    settings = b'schema_version = 2\n[workspace.ws-alpha]\n[workspace.ws-beta]\n'
+    for name in ('daecore.toml', 'daecore.toml.last-valid'):
+        (tmp_path / name).write_bytes(settings)
+    document = parse_authority_document(settings, source=tmp_path / 'daecore.toml')
+    before = config_from_authority(document, tmp_path, registry=expected)
+    identities = semantic_group_identities(document)
+    old = tmp_path / 'config.toml'
+    old.write_bytes(payload.encode())
+
+    old.rename(tmp_path / 'workspaces.toml')
+
+    assert not old.exists()
+    assert registry_path().read_bytes() == payload.encode()
+    assert load_registry() == expected
+    assert load_registry().signature() == expected.signature()
+    assert load_daemon_config().registry_signature == before.registry_signature
+    assert semantic_group_identities(load_authority('exact')) == identities
+    for name in ('daecore.toml', 'daecore.toml.last-valid'):
+        assert (tmp_path / name).read_bytes() == settings
+
+
 @pytest.mark.skipif(
     os.sep != '/', reason='backslash is a filename character only on POSIX',
 )

@@ -27,9 +27,9 @@ def _digest_file(path: Path) -> str | None:
         return None
 
 
-def _file_identity(path: Path, *, content: bool = False) -> dict[str, object]:
+def _file_identity(path: Path, *, content: bool = False, follow_symlinks: bool = True) -> dict[str, object]:
     try:
-        stat = path.stat()
+        stat = path.stat() if follow_symlinks else path.lstat()
     except FileNotFoundError:
         return {"state": "absent"}
     except OSError as exc:
@@ -145,8 +145,11 @@ class SubjectIdentity:
                 content=True,
             ),
             "workspace_registry": _file_identity(
-                self._home / "config.toml",
+                self._home / "workspaces.toml",
                 content=True,
+            ),
+            "retired_workspace_registry": _file_identity(
+                self._home / "config.toml", follow_symlinks=False,
             ),
             "catalog_digest": self._catalog_digest,
             "key": {

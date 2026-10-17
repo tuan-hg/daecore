@@ -42,7 +42,7 @@ def _registry_file(home: Path, *ids_and_roots: tuple[str, str]) -> None:
             f'source_ref = "{mint_workspace_source_ref(ws_id, ws_id)}"',
             '',
         ]
-    (home / 'config.toml').write_text('\n'.join(lines), encoding='utf-8')
+    (home / 'workspaces.toml').write_text('\n'.join(lines), encoding='utf-8')
 
 
 def test_bare_load_reads_the_authority_file(_isolate_config_env) -> None:
@@ -328,7 +328,7 @@ def test_a_damaged_registry_is_never_blamed_on_the_settings_file(_isolate_config
     home = _isolate_config_env
     _accept(home, '')
     write_authority(home, top_level=active)
-    (home / 'config.toml').write_text('registry_version = [', encoding='utf-8')
+    (home / 'workspaces.toml').write_text('registry_version = [', encoding='utf-8')
 
     with pytest.raises(ValueError, match='registry') as caught:
         load_config()

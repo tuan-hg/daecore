@@ -751,6 +751,10 @@ class RuntimeConfigurationProvider:
         if health.provider_id != self.provider_id:
             raise ValueError("runtime provider received the wrong health contract")
         from daecore.private_files import control_refusal
+        from daecore.workspace.registry import (
+            RegistryRenameRequiredError,
+            require_current_registry_name,
+        )
 
         # The same check every control write makes before writing here.
         refusal = control_refusal(self._home) if self._home.is_dir() else None
@@ -758,6 +762,14 @@ class RuntimeConfigurationProvider:
             return self._result(
                 ObservationVerdict.FAIL,
                 _HOME_REFUSALS[refusal.kind],
+                {"configuration_files": 0, "runtime_pointer": 0},
+            )
+        try:
+            require_current_registry_name(self._home)
+        except RegistryRenameRequiredError:
+            return self._result(
+                ObservationVerdict.FAIL,
+                "workspace_registry_rename_required",
                 {"configuration_files": 0, "runtime_pointer": 0},
             )
         config_path = self._home / "daecore.toml"

@@ -1,4 +1,4 @@
-"""Global multi-workspace registry at `~/.daecore/config.toml`.
+"""Global multi-workspace registry at `~/.daecore/workspaces.toml`.
 
 Every workspace absorbed via `daecore add` is recorded here with its minted
 identity and source reference, display attribution, root, provenance, and
@@ -255,9 +255,26 @@ def workspace_entries_equivalent(
     )
 
 
+class RegistryRenameRequiredError(ValueError):
+    """The retired registry filename needs an explicit operator rename."""
+
+
+def require_current_registry_name(home_dir: Path | None = None) -> None:
+    """Refuse the retired name without reading or moving either file."""
+    directory = home() if home_dir is None else home_dir
+    old = directory / 'config.toml'
+    try:
+        old.lstat()
+    except FileNotFoundError:
+        return
+    raise RegistryRenameRequiredError(f'rename {old} to workspaces.toml with the daemon stopped')
+
+
 def registry_path() -> Path:
-    """Path to the global registry file (`$DAECORE_HOME/config.toml`)."""
-    return home() / "config.toml"
+    """Path to the global registry file (`$DAECORE_HOME/workspaces.toml`)."""
+    directory = home()
+    require_current_registry_name(directory)
+    return directory / "workspaces.toml"
 
 
 def registry_exists() -> bool:
@@ -415,10 +432,10 @@ def load_registry_cached() -> Registry:
     registry. A missing or unstattable file bypasses the memo entirely so
     absence and corruption keep `load_registry`'s exact semantics.
     """
+    path = registry_path()
     view = read_posture.current()
     if view is not None:
         return view.registry
-    path = registry_path()
     try:
         st = path.stat()
         identity: tuple[str, int, int, int, int] | None = (
@@ -654,6 +671,8 @@ def current_process_scope() -> WorkspaceScope:
     """
     try:
         registry = load_registry()
+    except RegistryRenameRequiredError:
+        raise  # an unrenamed registry refuses; it must never read as "no workspace"
     except (OSError, ValueError):
         return WorkspaceScope.unresolved("registry_unreadable")
     try:
@@ -668,6 +687,7 @@ __all__ = [
     "Registry",
     "REGISTRY_VERSION",
     "REGISTRY_SIGNATURE_VERSION",
+    "RegistryRenameRequiredError",
     "current_process_scope",
     "load_registry",
     "load_registry_cached",
@@ -677,6 +697,7 @@ __all__ = [
     "registry_path",
     "registry_writer_lock",
     "registry_writer_lock_path",
+    "require_current_registry_name",
     "save_registry",
     "save_registry_unlocked",
 ]

@@ -8,6 +8,32 @@ import pytest
 _VALID_DOCUMENT = SimpleNamespace(unknown_keys=())
 
 
+@pytest.mark.parametrize('both', [False, True])
+def test_runtime_provider_reports_the_registry_rename_with_a_manual_fix(tmp_path, monkeypatch, both):
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.render import message_for_reason
+
+    monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
+    (tmp_path / 'config.toml').write_bytes(b'registry_version = 3\n')
+    if both:
+        (tmp_path / 'workspaces.toml').write_bytes(b'registry_version = 3\n')
+    provider = RuntimeConfigurationProvider(
+        tmp_path, document_loader=lambda _path: pytest.fail('rename must precede settings reads'),
+    )
+
+    result = provider.observe(_health('runtime.configuration.health'))
+
+    assert result.verdict is ObservationVerdict.FAIL
+    assert result.reason_code == 'workspace_registry_rename_required'
+    assert result.details == ()
+    assert message_for_reason(result.reason_code) == 'The workspace registry still uses the retired filename.'
+    assert action_for_reason(result.reason_code) == (
+        'rename <home>/config.toml to workspaces.toml with the daemon stopped'
+    )
+
+
 def _health(health_id: str):
     from daecore.assurance_runtime.builtin import build_builtin_catalog
 

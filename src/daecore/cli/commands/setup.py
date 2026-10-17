@@ -19,6 +19,18 @@ from daecore.setup import uninstall_execution
 def cmd_setup(args):
     """Route focused setup modes or the complete reviewed setup workflow."""
     from daecore.setup.cli import run
+    from daecore.workspace.registry import (
+        RegistryRenameRequiredError,
+        require_current_registry_name,
+    )
+
+    try:
+        require_current_registry_name()
+    except RegistryRenameRequiredError as exc:
+        from daecore import exit_codes
+
+        term.step('fail', 'Setup refused', detail=str(exc), stream=sys.stderr)
+        return exit_codes.USAGE
     if not args.bootstrap:
         if args.accelerator:
             # Repair hints lead here too; refuse a per-user install before any work.

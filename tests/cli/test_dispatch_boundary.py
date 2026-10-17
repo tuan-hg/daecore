@@ -282,6 +282,24 @@ def test_authority_errors_are_designed_failures_without_a_crash_log(
     assert not (crash_home / 'cli-crash.log').exists()
 
 
+def test_a_retired_registry_name_is_a_designed_failure_without_a_crash_log(
+    crash_home, monkeypatch, capsys,
+):
+    from daecore.workspace.registry import RegistryRenameRequiredError
+
+    def _refuse(_args):
+        raise RegistryRenameRequiredError('rename <home>/config.toml to workspaces.toml with the daemon stopped')
+
+    code = _run_main_with(_refuse, ['daecore', 'status'], monkeypatch)
+    err = capsys.readouterr().err
+
+    assert code == 1
+    assert 'Workspace registry needs a rename' in err
+    assert 'workspaces.toml with the daemon stopped' in err
+    assert 'unexpected error' not in err
+    assert not (crash_home / 'cli-crash.log').exists()
+
+
 def test_unserved_candidate_is_a_clean_refusal_and_preserves_the_candidate(
     crash_home, monkeypatch, capsys,
 ):

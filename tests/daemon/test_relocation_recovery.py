@@ -73,7 +73,7 @@ def interrupted_move(tmp_path: Path):
         '{"id": "r1"}\n',
         encoding="utf-8",
     )
-    (source / "config.toml").write_text("schema_version = 1\n", encoding="utf-8")
+    (source / "workspaces.toml").write_text("schema_version = 1\n", encoding="utf-8")
 
     backup = tmp_path / "daecore-home.backup-20260718T000000Z"
     from daecore.private_files import create_private_directory
@@ -86,12 +86,12 @@ def interrupted_move(tmp_path: Path):
     )
     shutil.copytree(source, backup, dirs_exist_ok=True)
 
-    # The crash: the cross-volume move copied config.toml to the target and
+    # The crash: the cross-volume move copied workspaces.toml to the target and
     # already deleted it (and the index) from the source.
     target = tmp_path / "new-home"
     target.mkdir()
-    shutil.copy2(source / "config.toml", target / "config.toml")
-    (source / "config.toml").unlink()
+    shutil.copy2(source / "workspaces.toml", target / "workspaces.toml")
+    (source / "workspaces.toml").unlink()
 
     return _relocation_identity_config(source), source, backup, target
 
@@ -121,13 +121,16 @@ class HomeRelocationRecoveryTests:
         from daecore.tree_copy import copy_private_file
 
         config, source, backup, target = interrupted_move
+        # Rollback walks the backup in sorted order; redirect while restoring a
+        # file that comes before `memory/`, so the walk still has to cross it.
+        (backup / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
         outside = tmp_path / 'unrelated'
         outside.mkdir()
         plan = ADAPTER.inspect(config, _request())
 
         def copy_then_redirect(origin, destination):
             copy_private_file(origin, destination)
-            if destination == source / 'config.toml':
+            if destination == source / 'daecore.toml':
                 (source / 'memory').rename(source / 'saved-memory')
                 if os.name == 'nt':
                     import _winapi
@@ -198,13 +201,13 @@ class HomeRelocationRecoveryTests:
         assert again.evidence_sha256 == plan.evidence_sha256
 
         ADAPTER.apply(config, plan, operation_context=context)
-        assert (source / "config.toml").read_text(encoding="utf-8") == ("schema_version = 1\n")
+        assert (source / "workspaces.toml").read_text(encoding="utf-8") == ("schema_version = 1\n")
         assert (source / "memory" / "records.jsonl").is_file()
         assert not (source / "daecore.retired.json").exists()
         # The backup survives. The target is made explicitly inert before the
         # source is restored, then removed only after the finalize recheck.
         assert (backup / "daecore.retired.json").is_file()
-        assert (target / "config.toml").is_file()
+        assert (target / "workspaces.toml").is_file()
         assert (target / "daecore.retired.json").is_file()
 
         post_apply = ADAPTER.inspect(config, request)
@@ -238,8 +241,8 @@ class HomeRelocationRecoveryTests:
         monkeypatch.setattr(relocation_recovery, "copy_private_file", observe_copy)
         ADAPTER.apply(config, plan, operation_context=current_operation_context())
 
-        assert restores == [source / "config.toml"]
-        assert (source / "config.toml").read_bytes() == (backup / "config.toml").read_bytes()
+        assert restores == [source / "workspaces.toml"]
+        assert (source / "workspaces.toml").read_bytes() == (backup / "workspaces.toml").read_bytes()
 
     def test_recovery_preserves_extra_legacy_target_paths(
         self,
@@ -359,7 +362,7 @@ class HomeRelocationRecoveryTests:
         interrupted_move,
     ) -> None:
         config, source, _backup, target = interrupted_move
-        (target / "config.toml").write_text("divergent\n", encoding="utf-8")
+        (target / "workspaces.toml").write_text("divergent\n", encoding="utf-8")
 
         plan = ADAPTER.inspect(config, _request())
         assert "preserv" in plan.reason
@@ -377,8 +380,8 @@ class HomeRelocationRecoveryTests:
 
         preserved = list(target.parent.glob(f".{target.name}.daecore-relocate-preserved-*"))
         assert len(preserved) == 1
-        assert (preserved[0] / "config.toml").read_text(encoding="utf-8") == "divergent\n"
-        assert (source / "config.toml").read_text(encoding="utf-8") == "schema_version = 1\n"
+        assert (preserved[0] / "workspaces.toml").read_text(encoding="utf-8") == "divergent\n"
+        assert (source / "workspaces.toml").read_text(encoding="utf-8") == "schema_version = 1\n"
         assert not target.exists()
 
     def test_recovery_preserves_a_target_with_a_corrupt_receipt(
@@ -404,7 +407,7 @@ class HomeRelocationRecoveryTests:
         preserved = list(target.parent.glob(f".{target.name}.daecore-relocate-preserved-*"))
         assert len(preserved) == 1
         assert (preserved[0] / "relocation.json").read_text(encoding="utf-8") == "{"
-        assert (source / "config.toml").is_file()
+        assert (source / "workspaces.toml").is_file()
 
     @pytest.mark.parametrize("marked", [False, True])
     def test_recovery_preserves_a_target_with_an_unsealed_receipt(
@@ -433,7 +436,7 @@ class HomeRelocationRecoveryTests:
         preserved = list(target.parent.glob(f".{target.name}.daecore-relocate-preserved-*"))
         assert len(preserved) == 1
         assert (preserved[0] / "relocation.json").read_text(encoding="utf-8") == receipt
-        assert (source / "config.toml").read_text(encoding="utf-8") == "schema_version = 1\n"
+        assert (source / "workspaces.toml").read_text(encoding="utf-8") == "schema_version = 1\n"
 
     def test_recovery_removes_empty_markerless_staging_and_restores_source(
         self,
@@ -460,7 +463,7 @@ class HomeRelocationRecoveryTests:
         )
 
         assert not staging.exists()
-        assert (source / "config.toml").is_file()
+        assert (source / "workspaces.toml").is_file()
 
     def test_recovery_reactivates_source_marked_before_same_volume_rename(
         self,
@@ -471,7 +474,7 @@ class HomeRelocationRecoveryTests:
 
         config, source, backup, target = interrupted_move
         shutil.rmtree(target)
-        shutil.copy2(backup / "config.toml", source / "config.toml")
+        shutil.copy2(backup / "workspaces.toml", source / "workspaces.toml")
         publish_relocation_marker(
             source,
             source=source,
@@ -778,4 +781,4 @@ class HomeRelocationRecoveryTests:
         )
         with pytest.raises(OperationRecoveryError, match="changed after"):
             ADAPTER.apply(config, plan, operation_context=context)
-        assert not (source / "config.toml").exists()
+        assert not (source / "workspaces.toml").exists()

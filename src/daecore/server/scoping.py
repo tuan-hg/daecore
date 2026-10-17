@@ -66,10 +66,12 @@ class CorpusWorkspaceSelection:
 
 
 def load_registry_or_none():
-    from daecore.workspace.registry import load_registry_cached
+    from daecore.workspace.registry import RegistryRenameRequiredError, load_registry_cached
 
     try:
         return load_registry_cached()
+    except RegistryRenameRequiredError:
+        raise  # an unrenamed registry refuses; it must never read as "no workspace"
     except (OSError, ValueError):
         return None
 
