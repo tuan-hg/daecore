@@ -184,19 +184,20 @@ def test_setup_change_uses_its_own_application_receipt(monkeypatch, tmp_path):
     assert status.actions == ('daecore setup',)
 
 
-def test_invalid_authority_is_reported_without_last_good_fallback(
+def test_invalid_authority_is_reported_while_commands_keep_the_last_accepted_copy(
     monkeypatch, tmp_path,
 ):
     _install(tmp_path, monkeypatch)
-    (home() / 'daecore.toml').write_text(
-        'schema_version = 2\nthis is [not toml', encoding='utf-8',
-    )
+    active = home() / 'daecore.toml'
+    (home() / 'daecore.toml.last-valid').write_bytes(active.read_bytes())
+    active.write_text('schema_version = 2\nthis is [not toml', encoding='utf-8')
 
     status = inspect_config_application(daemon_running=True)
 
     assert status.valid is False
     assert 'daecore.toml: invalid TOML' in (status.error or '')
     assert status.actions == ('fix ~/.daecore/daecore.toml',)
+    assert load_config().config_path == active
 
 
 def test_corrupt_registry_does_not_blame_the_authority(monkeypatch, tmp_path):

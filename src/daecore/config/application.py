@@ -202,9 +202,9 @@ def inspect_config_application(
 ) -> ConfigApplicationStatus:
     """Compare the live authority with corpus, process, and setup receipts.
 
-    This is deliberately read-only.  Invalid authority or registry state is
-    reported without consulting a cached last-known-good document, while the
-    daemon may continue serving its last published generation.
+    This is deliberately read-only.  An invalid settings file or registry is
+    reported as such even while commands and the daemon run on the last
+    accepted copy and serve the last published generation.
     """
     from daecore.config.authority import AuthorityConfigError
 
@@ -217,7 +217,7 @@ def inspect_config_application(
         from daecore.workspace.registry import load_registry
 
         registry = load_registry()
-        doc = load_authority('ordinary')
+        doc = load_authority('exact')
         validate_authority_document(doc, registry)
         groups = semantic_group_identities(doc, registry)
         config = config_from_authority(doc, registry=registry)

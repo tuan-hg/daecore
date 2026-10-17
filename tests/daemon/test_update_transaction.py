@@ -675,6 +675,21 @@ def test_update_keeps_current_configuration_and_a_lagging_recovery_copy(installa
     assert recovery.read_bytes() == previous
 
 
+def test_update_refuses_an_invalid_settings_file_before_maintenance(installation):
+    # Commands may run on the last accepted copy; update certifies the file itself.
+    item = installation
+    active = item.home / 'daecore.toml'
+    (item.home / 'daecore.toml.last-valid').write_bytes(active.read_bytes())
+    active.write_bytes(b'schema_version = 2\nthis is [not toml')
+    transaction._execute(item.payload, item.directory)
+    result = json.loads((item.directory / 'result.json').read_text())
+    assert result['status'] == 'failed'
+    assert 'update preparation failed before maintenance' in result['detail']
+    assert 'invalid TOML' in result['detail']
+    assert runtime.current_target() == item.old
+    assert not read_maintenance_status().active
+
+
 def test_a_normal_update_plans_its_data_once_and_reads_the_plan_back_once(installation, monkeypatch):
     from daecore import reconcile
 

@@ -359,9 +359,11 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
             # start with the operator-visible
             # F-encstore-keychain-unreachable-at-startup error before
             # any pidfile or socket allocation.
-            # Load the installation authority once. Startup cannot use a
-            # fallback document: that would let the scheduler, serving layer,
-            # and publication identity disagree about operator intent.
+            # Load the installation authority once and pin it, so the
+            # scheduler, serving layer, and publication identity agree about
+            # operator intent. An invalid file starts from the last accepted
+            # copy; the configuration observer then pauses corpus work until
+            # a valid save.
             try:
                 from daecore.config import pin_daemon_config
 

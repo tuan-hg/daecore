@@ -314,8 +314,15 @@ If automatic sync is off, a valid save is still validated and backed up, but
 corpus work remains pending for `daecore sync`. Apply staged changes with
 the command listed in the table above.
 
-An invalid authority never overwrites the file and never replaces the served
-generation. It pauses automatic corpus work only. Generated-memory processing
+An invalid settings file is never rewritten and never replaces the served
+generation. Daecore keeps the last settings it accepted, the validated copy in
+`daecore.toml.last-valid`, instead of falling back to defaults, so a mistyped
+opt-out never turns a feature back on; a daemon that starts meanwhile uses the
+same copy. `daecore status` and `daecore doctor` name the file, the setting
+and the problem. Automatic corpus work pauses, and corpus builds,
+`daecore add`, `daecore setup` and `daecore update` refuse, until the file
+is fixed; a successful `daecore setup` keeps the settings it applied as the
+copy. Generated-memory processing
 and consented native-memory mirroring continue; Daecore's mirror lifecycle
 never mutates or deletes the live host files. Fixing and saving the file clears
 the pause automatically, and corpus edits observed during the pause remain
@@ -323,7 +330,8 @@ queued for the repaired policy. A deleted authority is restored byte-for-byte
 from the validated bytes of `daecore.toml.last-valid` when possible. Recovery
 preserves a file recreated by an editor while the backup is being checked;
 that new save goes through normal validation. If neither a valid active file
-nor a valid recovery copy is available, corpus synchronization fails closed.
+nor a valid recovery copy is available, commands that need the settings fail
+until the file is fixed.
 
 Use plain `daecore refresh` for a requested hard configuration swap. The
 command chooses the minimum correct rebuild and internally goes all-workspace

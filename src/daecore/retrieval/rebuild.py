@@ -224,10 +224,14 @@ def rebuild_while_leased(config, registry):
     """Run the daemon's automatic build while its caller owns the generation lease.
 
     The caller also owns residency deferral and its serving-resource lock.
-    Cooperative manual preemption stays enabled for this entry point.
+    Cooperative manual preemption stays enabled for this entry point. The
+    daemon may have started on older settings, so the build takes the corpus
+    policy saved in the settings file, as an operator refresh does.
     """
+    from daecore.retrieval.build import discovery
     from daecore.retrieval.build.global_build import build_global_index_leased
 
+    config = discovery._pin_build_authority_revision(config, registry)
     return build_global_index_leased(config, registry, yield_to_manual_priority=True)
 
 

@@ -97,6 +97,41 @@ def configuration_writer_locks(*, recover: bool = False):
         yield
 
 
+def accept_active_authority(setup_hash: str) -> bool:
+    """Keep the settings file setup just applied as the last accepted copy.
+
+    A daemon that later starts on an invalid file then falls back to what setup
+    applied rather than to an older copy. A file that has since changed to
+    other setup values, or become missing or invalid, is left to the observer
+    and status. False means the copy could not be written.
+    """
+    from daecore.config import (
+        authority_config_path,
+        parse_authority_document,
+        recovery_copy_path,
+        semantic_group_identities,
+        update_recovery_copy,
+        validate_authority_document,
+    )
+
+    try:
+        with configuration_writer_locks():
+            active = authority_config_path()
+            try:
+                payload = active.read_bytes()
+                doc = parse_authority_document(payload, source=active)
+                registry = workspace_registry.load_registry()
+                validate_authority_document(doc, registry)
+                applied = semantic_group_identities(doc, registry)['setup'] == setup_hash
+            except (OSError, ValueError):
+                return True
+            if applied:
+                update_recovery_copy(payload, recovery_copy_path())
+    except (OSError, TimeoutError):
+        return False
+    return True
+
+
 def _record_sha256(record: dict) -> str:
     body = {k: v for k, v in record.items() if k != 'record_sha256'}
     canonical = json.dumps(body, sort_keys=True, separators=(',', ':'))

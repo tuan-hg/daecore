@@ -111,6 +111,9 @@ def _where(source: Path | None) -> str:
 
 
 def _fail(source: Path | None, message: str) -> AuthorityConfigError:
+    # Settings messages, including the configuration errors wrapped here, name
+    # the key and the rule; a value they echo comes last as ` (got ...)`, so
+    # Doctor can show the rule without the value.
     return AuthorityConfigError(f'{_where(source)}: {message}')
 
 
@@ -173,8 +176,8 @@ def validate_ignore_pattern(
     if clean.startswith('#') or clean == '!':
         raise _fail(
             source,
-            f'{where}.patterns contains a non-rule {pattern!r}; use TOML '
-            'comments outside the array',
+            f'{where}.patterns contains a non-rule; use TOML comments '
+            f'outside the array (got {pattern!r})',
         )
     return clean
 
@@ -348,9 +351,9 @@ def parse_authority_document(
     if type(schema_version) is not int or schema_version != AUTHORITY_SCHEMA_VERSION:
         raise _fail(
             source,
-            f'schema_version = {AUTHORITY_SCHEMA_VERSION} is required '
-            f'(found {schema_version!r}); this release does not read or '
-            'migrate older configuration layouts',
+            f'schema_version = {AUTHORITY_SCHEMA_VERSION} is required; this '
+            'release does not read or migrate older configuration layouts '
+            f'(got {schema_version!r})',
         )
 
     unknown: list[str] = []
@@ -383,8 +386,8 @@ def parse_authority_document(
             if not WORKSPACE_ID_RE.fullmatch(key):
                 raise _fail(
                     source,
-                    f'[workspace."{key}"] is not a workspace id; stanza keys '
-                    'are stable ids of the form ws-<id> (see the registry)',
+                    'workspace stanza names must be workspace ids of the form '
+                    f'ws-<id> (see the registry) (got {key!r})',
                 )
             stanzas[key] = _parse_stanza(
                 key, value, source=source, unknown=unknown,

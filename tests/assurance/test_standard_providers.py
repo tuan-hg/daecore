@@ -91,6 +91,41 @@ def test_runtime_provider_bounds_any_number_and_length_of_ignored_keys(tmp_path)
     assert all(len(detail) <= 512 for detail in result.details)
 
 
+@pytest.mark.parametrize(("body", "detail"), [
+    ("[setup.daemon]\nport = 0\n", "daecore.toml: setup.daemon.port must be from 1 to 65535"),
+    (
+        '[ignore]\npatterns = ["#client-acme"]\n',
+        "daecore.toml: ignore.patterns contains a non-rule; use TOML comments outside the array",
+    ),
+    (
+        '[setup.codex]\napproval_mode = "client-acme"\n',
+        "daecore.toml: setup.codex.approval_mode must be one of ['approve', 'auto']",
+    ),
+    (
+        '[workspace."C:/clients/acme"]\n',
+        "daecore.toml: workspace stanza names must be workspace ids of the form ws-<id> (see the registry)",
+    ),
+    # The decoder quotes what was written, so only the position is kept.
+    ('["client-acme"]\nx = 1\n["client-acme"]\n', "daecore.toml: invalid TOML (at line 4, column 15)"),
+])
+def test_runtime_provider_names_an_invalid_setting_without_its_value(tmp_path, body, detail) -> None:
+    # Doctor records persist, so the detail carries the key and the rule but
+    # neither the value nor the full path.
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+
+    (tmp_path / "daecore.toml").write_text("schema_version = 2\n" + body, encoding="utf-8")
+
+    result = RuntimeConfigurationProvider(tmp_path).observe(
+        _health("runtime.configuration.health")
+    )
+
+    assert (result.verdict, result.reason_code) == (
+        ObservationVerdict.FAIL, "configuration_authority_invalid",
+    )
+    assert result.details == (detail,)
+
+
 def test_runtime_provider_reports_a_stale_runtime_artifact_for_attention(
     tmp_path, monkeypatch,
 ) -> None:

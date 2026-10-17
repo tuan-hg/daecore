@@ -42,9 +42,9 @@ def _parse_source(
     # portable and safe in logs, metadata, and derived cache keys.
     if not isinstance(name, str) or not _SOURCE_NAME_RE.fullmatch(name):
         raise ConfigError(
-            f"{where}.name {name!r} must match {_SOURCE_NAME_RE.pattern} "
-            f"(starts with a lowercase letter, then letters/digits/underscores; "
-            "used in provenance, diagnostics, and cache keys)"
+            f"{where}.name must match {_SOURCE_NAME_RE.pattern}: a lowercase "
+            "letter, then letters, digits or underscores, because it is used "
+            f"in provenance, diagnostics, and cache keys (got {name!r})"
         )
     has_path = "path" in d
     has_path_glob = "path_glob" in d
@@ -138,6 +138,6 @@ def parse_sources(
     seen_names: set[str] = set()
     for source in sources:
         if source.name in seen_names:
-            raise ConfigError(f"duplicate source name: {source.name!r}")
+            raise ConfigError(f"sources has a duplicate name (got {source.name!r})")
         seen_names.add(source.name)
     return sources

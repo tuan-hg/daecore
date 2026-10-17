@@ -460,7 +460,7 @@ def build_setup_config(setup_section: dict, *, approval_source: Path) -> SetupCo
     codex_approval_mode = str(codex_section.get('approval_mode', 'approve'))
     if codex_approval_mode not in VALID_CODEX_APPROVAL_MODES:
         raise ValueError(
-            f'{approval_source}: [setup.codex].approval_mode must be one of '
+            f'{approval_source}: setup.codex.approval_mode must be one of '
             f'{sorted(VALID_CODEX_APPROVAL_MODES)} (got {codex_approval_mode!r})',
         )
     return SetupConfig(

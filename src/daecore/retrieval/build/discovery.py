@@ -304,7 +304,7 @@ def _pin_build_authority_revision(config: Config, registry) -> Config:
         validate_authority_document,
     )
 
-    doc = load_authority('ordinary')
+    doc = load_authority('exact')
     validate_authority_document(doc, registry)
     requested = config_from_authority(doc, registry=registry)
     return project_corpus_plane(config, requested)
@@ -348,7 +348,7 @@ def config_revision_gate(
     if not participating and pinned_geometry is None:
         return None
     try:
-        doc = load_authority('ordinary')
+        doc = load_authority('exact')
         from daecore.workspace.registry import load_registry
 
         current_registry = load_registry()

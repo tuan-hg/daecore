@@ -206,6 +206,89 @@ def test_recovery_copy_marks_missing_authority_as_established(
         load_config()
 
 
+def _accept(home: Path, top_level: str) -> None:
+    """Write a valid settings file and keep it as the last accepted copy."""
+    write_authority(home, top_level=top_level)
+    (home / 'daecore.toml.last-valid').write_bytes((home / 'daecore.toml').read_bytes())
+
+
+@pytest.mark.parametrize('broken', [
+    'this is [not toml',
+    '[daemon]\nkeep_running = "yes"',
+    '[daemon]\nkeep_runing = true',
+    '[setup.codex]\napproval_mode = "sometimes"',
+    '[posture]\ntrusted_principals = [" "]',
+])
+def test_an_invalid_settings_file_keeps_the_last_accepted_settings(
+    _isolate_config_env, broken,
+) -> None:
+    home = _isolate_config_env
+    _accept(home, '[daemon]\nkeep_running = true')
+    write_authority(home, top_level=broken)
+
+    cfg = load_config()
+
+    # A default would turn keep_running off; the last accepted copy keeps it,
+    # read under the active file's name.
+    assert cfg.daemon.keep_running is True
+    assert cfg.config_path == home / 'daecore.toml'
+    with pytest.raises(AuthorityConfigError, match='daecore.toml: '):
+        load_authority('exact')
+
+
+@pytest.mark.parametrize('copy', [
+    None,
+    'schema_version = 2\nthis is [not toml',
+    'schema_version = 2\n[workspace."ws-alpha"]\n',
+])
+def test_without_a_usable_copy_the_active_error_is_raised(
+    _isolate_config_env, copy,
+) -> None:
+    home = _isolate_config_env
+    if copy is not None:
+        (home / 'daecore.toml.last-valid').write_text(copy, encoding='utf-8')
+    write_authority(home, top_level='[daemon]\nkeep_runing = true')
+
+    with pytest.raises(AuthorityConfigError, match='did you mean daemon.keep_running') as caught:
+        load_config()
+    assert 'last-valid' not in str(caught.value)
+
+
+def test_a_stanza_that_no_longer_matches_the_registry_keeps_the_copy(_isolate_config_env) -> None:
+    home = _isolate_config_env
+    _registry_file(home, ('ws-alpha', 'C:/repos/alpha'))
+    write_authority(home, workspace_ids=('ws-alpha',), top_level='[daemon]\nkeep_running = true')
+    (home / 'daecore.toml.last-valid').write_bytes((home / 'daecore.toml').read_bytes())
+    # A hand edit renames the registered stanza.
+    write_authority(home, workspace_ids=('ws-beta',), top_level='[daemon]\nkeep_running = true')
+
+    assert set(load_authority('ordinary').stanzas) == {'ws-alpha'}
+    assert load_config().daemon.keep_running is True
+    with pytest.raises(AuthorityConfigError, match='ws-alpha'):
+        load_authority('exact')
+
+
+@pytest.mark.parametrize('active', ['', 'this is [not toml'])
+def test_a_damaged_registry_is_never_blamed_on_the_settings_file(_isolate_config_env, active) -> None:
+    home = _isolate_config_env
+    _accept(home, '')
+    write_authority(home, top_level=active)
+    (home / 'config.toml').write_text('registry_version = [', encoding='utf-8')
+
+    with pytest.raises(ValueError, match='registry') as caught:
+        load_config()
+    assert not isinstance(caught.value, AuthorityConfigError)
+
+
+def test_install_reads_the_active_file_despite_a_valid_copy(_isolate_config_env) -> None:
+    home = _isolate_config_env
+    _accept(home, '')
+    write_authority(home, top_level='this is [not toml')
+
+    with pytest.raises(AuthorityConfigError, match='invalid TOML'):
+        load_authority('install')
+
+
 def test_missing_stanza_for_registered_workspace_fails_loud(
     _isolate_config_env,
 ) -> None:

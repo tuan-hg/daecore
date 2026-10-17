@@ -386,7 +386,7 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
     except FileNotFoundError:
         authority_payload = None
     root_config = load_config()
-    policy = None if registered else prospective_workspace_policy(load_authority('ordinary'), entry.workspace_id, (), None)
+    policy = None if registered else prospective_workspace_policy(load_authority('exact'), entry.workspace_id, (), None)
     with ExitStack() as resources:
         kwargs = dict(embedder_model=root_config.embedder_model, embed_for_admission=not preview,
                       persistent_admission_cache=not preview, scope_label=root.name)

@@ -702,6 +702,31 @@ def test_invalid_file_at_startup_is_observed_from_empty_baseline():
     assert pause is not None and pause.reason == REASON_INVALID
 
 
+def test_daemon_start_on_an_invalid_file_keeps_the_copy_and_pauses_corpus_work(
+    monkeypatch,
+):
+    from daecore.config import resolve_daemon_authority
+
+    _register('ws-a')
+    accepted = _authority_bytes(workspace_ids=('ws-a',), top_level='[daemon]\nkeep_running = true')
+    (home() / 'daecore.toml.last-valid').write_bytes(accepted)
+    _authority_bytes(workspace_ids=('ws-a',), top_level='[daemon]\nkeep_runing = true')
+    for rebuild in ('rebuild_workspace', 'rebuild_all'):
+        monkeypatch.setattr(
+            serving_context().watchers, rebuild,
+            lambda *_: pytest.fail('corpus work ran from the recovery copy'),
+        )
+
+    config, doc = resolve_daemon_authority()
+    observer = start_config_observer(serving=serving_context(), baseline_doc=doc)
+    assert observer is not None
+    observer.wait_idle()
+
+    assert config.daemon.keep_running is True
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None and pause.reason == REASON_INVALID
+
+
 def test_failed_rebuild_remains_pending_and_retries():
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))

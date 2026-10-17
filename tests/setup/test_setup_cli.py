@@ -348,6 +348,25 @@ def test_yes_refresh_replaces_the_same_file_as_interactive_all(wired):
     assert not wired.claude_rule.with_name(wired.claude_rule.name + '.new').exists()
 
 
+def test_setup_refuses_an_invalid_settings_file_and_keeps_what_it_applies(wired):
+    # Host files never take an older copy's values, and a successful setup
+    # leaves its settings as the copy a later bad edit falls back to.
+    from daecore.paths import home
+
+    home().mkdir(parents=True, exist_ok=True)
+    active = home() / 'daecore.toml'
+    copy = home() / 'daecore.toml.last-valid'
+    copy.write_text('schema_version = 2\n[setup.codex]\napproval_mode = "approve"\n', encoding='utf-8')
+    active.write_text('schema_version = 2\n[setup.codex]\napproval_mode = "yolo"\n', encoding='utf-8')
+
+    assert run_host_setup(['--host', 'codex', '--yes']) != 0
+    assert not wired.codex_config.exists()
+
+    active.write_text('schema_version = 2\n[setup.codex]\napproval_mode = "auto"\n', encoding='utf-8')
+    assert run_host_setup(['--host', 'codex', '--yes']) == 0
+    assert copy.read_bytes() == active.read_bytes()
+
+
 # === Stale-preimage refusals ===
 
 

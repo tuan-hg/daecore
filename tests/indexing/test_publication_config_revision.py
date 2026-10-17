@@ -243,6 +243,8 @@ def test_policy_revision_advancing_mid_build_withholds_publication(tmp_path):
 def test_invalid_authority_at_publication_withholds(tmp_path):
     _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
+    # A usable recovery copy must not let publication follow it.
+    (home() / 'daecore.toml.last-valid').write_bytes((home() / 'daecore.toml').read_bytes())
     config = load_config()
     real_pipeline = pipeline_mod.run_candidate_pipeline
 
@@ -265,6 +267,8 @@ def test_invalid_authority_at_publication_withholds(tmp_path):
 def test_loader_invalid_authority_at_publication_withholds(tmp_path):
     _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
+    # A usable recovery copy must not let publication follow it.
+    (home() / 'daecore.toml.last-valid').write_bytes((home() / 'daecore.toml').read_bytes())
     config = load_config()
     real_pipeline = pipeline_mod.run_candidate_pipeline
 
@@ -352,6 +356,37 @@ def test_registry_revision_present_before_build_is_pinned(tmp_path):
     conn = connections.open_db(pointer.path)
     try:
         assert metadata.get_meta(conn, 'config_hash') == expected.registry_signature
+    finally:
+        conn.close()
+
+
+def test_a_daemon_started_on_the_recovery_copy_publishes_the_repaired_policy(tmp_path):
+    # The daemon's automatic build takes the corpus policy saved in the file,
+    # not the one the daemon started with.
+    from daecore.retrieval.rebuild import rebuild_while_leased
+    from daecore.storage.index import generations as gens
+
+    _seed_workspace(tmp_path)
+    sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
+    (home() / 'daecore.toml.last-valid').write_bytes((home() / 'daecore.toml').read_bytes())
+    sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')}, top_level='[daemon]\nkeep_runing = true')
+    started_on_copy = load_config()
+    sync_authority_with_registry({'ws-a': _docs_stanza('ws-a', ignore='drafts/')})
+    repaired = load_config()
+    assert started_on_copy.registry_signature != repaired.registry_signature
+
+    with mock.patch.dict(os.environ), mock.patch.object(
+        embedders, 'make_embedder', return_value=_FakeEmbedder(),
+    ), gens.generation_lease(started_on_copy.index_path):
+        os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
+        result = rebuild_while_leased(started_on_copy, load_registry())
+
+    assert 'publication_incomplete' not in result
+    pointer = read_pointer(started_on_copy.index_path)
+    assert pointer is not None
+    conn = connections.open_db(pointer.path)
+    try:
+        assert metadata.get_meta(conn, 'config_hash') == repaired.registry_signature
     finally:
         conn.close()
 

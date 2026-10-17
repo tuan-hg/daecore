@@ -53,6 +53,7 @@ from daecore.config.loader import (
     load_daemon_config,
     pin_daemon_config,
     registry_signature,
+    resolve_authority_values,
     resolve_daemon_authority,
 )
 from daecore.config.schema import (
@@ -102,6 +103,7 @@ __all__ = [
     "parse_sources",
     "pin_daemon_config",
     "registry_signature",
+    "resolve_authority_values",
     "resolve_daemon_authority",
     # the authority document
     "AUTHORITY_SCHEMA_VERSION",

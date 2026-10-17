@@ -282,7 +282,7 @@ def resolve_setup_plan(
     the only object accepted by the approval and apply phases.
     """
     if setup_config is None:
-        setup_config = load_setup_config()
+        setup_config = load_setup_config('exact')
     from daecore.config import setup_identity
 
     setup_hash = setup_identity(setup_config)
@@ -867,8 +867,12 @@ def _apply_setup_plan_locked(
             rc = 1
     if rc == 0 and plan.setup_hash is not None:
         from daecore.config import write_setup_config_stamp
+        from daecore.workspace.config_transaction import accept_active_authority
 
-        if not write_setup_config_stamp(plan.setup_hash):
+        if not (
+            write_setup_config_stamp(plan.setup_hash)
+            and accept_active_authority(plan.setup_hash)
+        ):
             term.step(
                 'warn',
                 'Setup application receipt was not saved',

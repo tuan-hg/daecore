@@ -13,7 +13,7 @@ from daecore.config import ConfigError, parse_sources
     ([{'name': 'docs'}], "sources[0]: must declare either 'path' or 'path_glob'"),
     ([{'name': 'docs', 'path': 'docs', 'path_glob': '*.md'}],
      "sources[0]: declare 'path' or 'path_glob', not both"),
-    ([{'name': 'docs', 'path': 'docs'}] * 2, "duplicate source name: 'docs'"),
+    ([{'name': 'docs', 'path': 'docs'}] * 2, "sources has a duplicate name (got 'docs')"),
     ([{'name': 'docs', 'path': 'docs'}] * 2 + [{'path': 'other'}],
      "sources[2]: missing required field 'name'"),
 ])

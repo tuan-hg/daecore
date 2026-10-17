@@ -109,6 +109,24 @@ def test_happy_path_lands_both_writes_and_releases_the_journal():
     assert (home() / 'daecore.toml.last-valid').read_bytes() == active
 
 
+def test_accepting_keeps_only_the_settings_setup_applied():
+    from daecore.config import semantic_group_identities
+
+    preimage = _seed_installation()
+    copy = home() / 'daecore.toml.last-valid'
+    applied = semantic_group_identities(load_authority_document())['setup']
+
+    assert txn.accept_active_authority(applied) is True
+    assert copy.read_bytes() == preimage
+
+    # An edit saved while setup ran, to other setup values or to an invalid
+    # file, is left to the observer and status.
+    for edit in (b'\n[setup.codex]\napproval_mode = "auto"\n', b'\n[daemon]\nkeep_runing = true\n'):
+        (home() / 'daecore.toml').write_bytes(preimage + edit)
+        assert txn.accept_active_authority(applied) is True
+        assert copy.read_bytes() == preimage
+
+
 def test_an_older_journal_schema_is_reported_and_left_in_place():
     # Intake and reattachment recovery share this reader.
     _seed_installation()

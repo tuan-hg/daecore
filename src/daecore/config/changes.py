@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from pathlib import Path
 
 from daecore.config.authority import (
-    GLOBAL_CONFIG_FILENAME,
     AuthorityConfigError,
     AuthorityDocument,
     _fail,
@@ -16,8 +14,8 @@ from daecore.config.authority import (
     validate_against_registry,
     workspace_policy_hash,
 )
-from daecore.config.loader import config_from_authority
-from daecore.config.schema import ConfigError, build_setup_config
+from daecore.config.loader import resolve_authority_values
+from daecore.config.schema import ConfigError
 
 
 @dataclass(frozen=True)
@@ -38,20 +36,7 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
     defaults compare equal, and every supported value is parsed by the same
     code used at runtime before an observer may call a save valid.
     """
-    try:
-        cfg = config_from_authority(
-            doc,
-            validate_registry=False,
-            registry=registry,
-        )
-        setup = build_setup_config(
-            doc.raw.get('setup') or {},
-            approval_source=doc.path or Path(GLOBAL_CONFIG_FILENAME),
-        )
-    except AuthorityConfigError:
-        raise
-    except (ConfigError, TypeError, ValueError) as exc:
-        raise _fail(doc.path, str(exc)) from exc
+    cfg, setup = resolve_authority_values(doc, registry)
 
     process_stable = {
         'daemon': asdict(cfg.daemon),
@@ -74,17 +59,11 @@ def validate_authority_document(doc: AuthorityDocument, registry) -> None:
     """Validate one document exactly as runtime consumers will interpret it."""
     try:
         validate_against_registry(doc, registry)
-        # Registry signatures deliberately use a MISSING sentinel for an
-        # offline root. Validate every stanza separately so an offline
-        # workspace cannot make an unhashable policy the last-valid authority
-        # and fail only when the root returns.
-        for workspace_id in sorted(doc.stanzas):
-            workspace_policy_hash(doc, workspace_id)
-        semantic_group_identities(doc, registry)
     except AuthorityConfigError:
         raise
     except (ConfigError, TypeError, ValueError) as exc:
         raise _fail(doc.path, str(exc)) from exc
+    resolve_authority_values(doc, registry)
 
 
 def classify_change(

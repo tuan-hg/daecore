@@ -817,7 +817,7 @@ def _verify_candidate(
         from daecore.config import resolve_daemon_authority
         from daecore.daemon.maintenance.manifest import read_maintenance_manifest
 
-        _, authority = resolve_daemon_authority()
+        _, authority = resolve_daemon_authority('exact')
         current_sha256 = authority.content_sha256 if authority.path is not None else None
         manifest = read_maintenance_manifest()
         if (manifest is None or manifest.operation_journal_id != request['id']
@@ -1393,7 +1393,7 @@ def _execute(request, directory, *, restart_service: bool = True):
     # Phase timings a committed receipt keeps for the next update's read window.
     timings: dict[str, float] = {}
     try:
-        config, authority = resolve_daemon_authority()
+        config, authority = resolve_daemon_authority('exact')
         configuration_sha256 = authority.content_sha256 if authority.path is not None else None
         if not status.active and not state.get("decided"):
             _progress_stage("Preparing acceleration support")

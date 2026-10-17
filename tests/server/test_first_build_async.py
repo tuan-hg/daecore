@@ -193,3 +193,24 @@ def test_running_build_yields_when_a_manual_refresh_preempts(monkeypatch, tmp_pa
     with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
         assert serving.index_rebuilds.rebuild() is False
     assert 'yielded to a manual refresh' in capsys.readouterr().err
+
+
+def test_the_first_build_waits_for_a_valid_settings_file(monkeypatch, tmp_path, capsys):
+    # The daemon may run on the last accepted copy, but the first generation is
+    # built from the file itself, and starts once the file is fixed.
+    from daecore.paths import home
+
+    home().mkdir(parents=True, exist_ok=True)
+    active = home() / 'daecore.toml'
+    (home() / 'daecore.toml.last-valid').write_text('schema_version = 2\n', encoding='utf-8')
+    active.write_text('schema_version = 2\n[daemon]\nkeep_runing = true\n', encoding='utf-8')
+    calls = []
+    with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+        monkeypatch.setattr(serving.index_rebuilds, 'rebuild', lambda: calls.append(True))
+        serving.index_rebuilds.start_first_build()
+        time.sleep(0.3)
+        assert serving.index_rebuilds.first_build_in_progress() and calls == []
+        active.write_text('schema_version = 2\n', encoding='utf-8')
+        serving.index_rebuilds.wait_for_first_build()
+    assert calls == [True]
+    assert 'waits for a valid settings file' in capsys.readouterr().err

@@ -701,6 +701,25 @@ def test_add_refuses_a_config_change_that_lands_after_the_final_check(tmp_path, 
     assert load_registry().workspaces == ()
 
 
+def test_add_refuses_while_the_settings_file_is_invalid(tmp_path, capsys):
+    """Commands run on the last accepted copy, but a new workspace's policy is
+    never planned from it."""
+    from daecore.config import authority_config_path, recovery_copy_path
+
+    root = tmp_path / 'repo-invalid-config'
+    _make_workspace(root, doc_name='guide.md', body='# Guide\n\nApproved source content.\n')
+    authority = authority_config_path()
+    authority.parent.mkdir(parents=True, exist_ok=True)
+    recovery_copy_path().write_bytes(b'schema_version = 2\n')
+    broken = b'schema_version = 2\n[daemon]\nkeep_runing = true\n'
+    authority.write_bytes(broken)
+
+    assert cmd_add(SimpleNamespace(path=str(root), yes=True)) == exit_codes.FAILED
+    assert 'did you mean daemon.keep_running' in capsys.readouterr().err
+    assert load_registry().workspaces == ()
+    assert authority.read_bytes() == broken
+
+
 def test_add_residency_escalation_keeps_registration_and_refuses_neutrally(
     tmp_path, capsys,
 ):

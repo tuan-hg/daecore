@@ -642,6 +642,41 @@ def _settings_port(home: Path) -> int:
     ).daemon_port
 
 
+def _load_settings_document(path: Path):
+    """Parse the settings file and check each value as runtime readers will."""
+    from daecore.config import load_authority_document, resolve_authority_values
+    from daecore.workspace.registry import Registry
+
+    document = load_authority_document(path)
+    resolve_authority_values(document, Registry())
+    return document
+
+
+def _invalid_setting(exc: Exception, path: Path) -> tuple[str, ...]:
+    """The file, key and rule a settings error names, as a Doctor detail.
+
+    The full path and the echoed value stay out: a value is always the
+    message's trailing `` (got ...)``, so the rule before it is structure. A
+    TOML syntax error keeps only its position, since the decoder may quote
+    what was written.
+    """
+    import re
+
+    from daecore import exception_text
+    from daecore.config import AuthorityConfigError
+
+    prefix = ' '.join(str(path).split()) + ': '
+    text = exception_text.reason(exc)
+    if not isinstance(exc, AuthorityConfigError) or not text.startswith(prefix):
+        return ()
+    rule = text[len(prefix):].split(' (got ', 1)[0]
+    if rule.startswith('invalid TOML'):
+        position = re.search(r'\((at line \d+, column \d+|at end of document)\)$', rule)
+        rule = 'invalid TOML' + (f' {position.group(0)}' if position else '')
+    rule = ''.join(char if char.isprintable() else '?' for char in rule)
+    return (f'{path.name}: {rule}'[:512],)
+
+
 class RuntimeConfigurationProvider:
     """Runtime and configuration identity.
 
@@ -666,9 +701,7 @@ class RuntimeConfigurationProvider:
         clock=utc_now,
     ) -> None:
         if document_loader is None:
-            from daecore.config import load_authority_document
-
-            document_loader = load_authority_document
+            document_loader = _load_settings_document
         self._home = Path(home)
         self._document_loader = document_loader
         self._clock = clock
@@ -757,11 +790,12 @@ class RuntimeConfigurationProvider:
             )
         try:
             ignored_keys = self._document_loader(config_path).unknown_keys
-        except Exception:  # noqa: BLE001 - invalid authority is the evidence
+        except Exception as exc:  # noqa: BLE001 - invalid authority is the evidence
             return self._result(
                 ObservationVerdict.FAIL,
                 "configuration_authority_invalid",
                 {"configuration_files": 1, "runtime_pointer": 0},
+                details=_invalid_setting(exc, config_path),
             )
 
         pointer = self._home / "runtime" / "current"

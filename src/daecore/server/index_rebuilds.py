@@ -13,6 +13,8 @@ from daecore.server import boot_profile
 from daecore.server.work import ServingClosed, ServingWork
 
 _FIRST_BUILD = 'daecore-first-build'
+# The configuration observer's one-second cadence.
+_SETTINGS_RECHECK_SEC = 1.0
 
 
 def _record_build_error(error: str, chunk_count: int = 0) -> None:
@@ -31,6 +33,31 @@ def _record_build_error(error: str, chunk_count: int = 0) -> None:
         "unchanged": 0,
         "chunk_count": chunk_count,
     })
+
+
+def _wait_for_valid_settings(stopping: threading.Event) -> bool:
+    """Wait until the settings file is valid; False if the daemon stops first.
+
+    The daemon may be running on the last accepted copy, but the first
+    generation is built from the file itself, so it waits for a fix instead
+    of giving up until the next start.
+    """
+    from daecore.config import AuthorityConfigError, load_authority
+
+    noted = False
+    while True:
+        try:
+            load_authority('exact')
+            return True
+        except AuthorityConfigError as exc:
+            if not noted:
+                stderr_note(
+                    'daecore: the first index build waits for a valid settings file '
+                    f'({exception_text.reason(exc)})',
+                )
+                noted = True
+        if stopping.wait(_SETTINGS_RECHECK_SEC):
+            return False
 
 
 class IndexRebuilds:
@@ -72,6 +99,8 @@ class IndexRebuilds:
     def _background_first_build(self) -> None:
         from daecore.storage.index import generations as gens
 
+        if not _wait_for_valid_settings(self._work.stopping):
+            return
         # An operator may have published while this worker was starting.
         if gens.index_exists(self.config().index_path):
             return
@@ -86,9 +115,23 @@ class IndexRebuilds:
         )
 
     def _run_automatic_index_build(self) -> bool:
-        """Run one daemon-owned build only while background mutation is admitted."""
+        """Run one daemon-owned build only while background mutation is admitted.
+
+        The daemon may be running on the last accepted settings, but corpus
+        work waits for a valid file; the observer's first valid save queues
+        the catch-up.
+        """
+        from daecore.config import AuthorityConfigError, load_authority
         from daecore.daemon.quiescence import background_mutation_unit
 
+        try:
+            load_authority('exact')
+        except AuthorityConfigError as exc:
+            stderr_note(
+                'daecore: automatic index build waits for a valid settings file '
+                f'({exception_text.reason(exc)})',
+            )
+            return False
         with background_mutation_unit("automatic-index-build") as admitted:
             if not admitted:
                 return False

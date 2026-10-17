@@ -40,6 +40,7 @@ from daecore.config.schema import (
     DiscoveryConfig,
     McpConfig,
     PostureConfig,
+    build_setup_config,
     validate_current_config_data,
 )
 from daecore.config.source_parsing import parse_sources
@@ -171,31 +172,121 @@ def load_authority(purpose: str):
 
     ``'ordinary'`` serves every command but install: a missing authority
     fails closed (``AuthorityMissingError``) once the installation is
-    established and falls back to the packaged template on a fresh home.
+    established and falls back to the packaged template on a fresh home. An
+    active file with an invalid value, or with stanzas that no longer match
+    the workspace registry, yields the last accepted document, the validated
+    recovery copy, so a mistake never falls back to a default that could
+    invert intent; with no usable copy the active file's error is raised.
+
+    ``'exact'`` validates the same way but raises instead of falling back,
+    for readers that report the file itself or must not act on stale corpus
+    policy.
 
     ``'install'`` resolves ``daecore setup``'s read-only candidate without
     provisioning: with an empty registry it may approve the packaged template
     in memory, then write it only after the top-level install approval.
     Registered workspaces still make a missing authority fatal.
     """
-    if purpose not in ('ordinary', 'install'):
+    if purpose not in ('ordinary', 'exact', 'install'):
         raise ValueError(f'unknown authority purpose: {purpose!r}')
     from daecore.config.authority import (
+        AuthorityConfigError,
         AuthorityMissingError,
         load_authority_document,
+        validate_against_registry,
     )
+    from daecore.workspace.registry import load_registry
 
+    # Read before the file and outside the fallback, so registry damage is
+    # reported as the registry's, never as this file's.
+    registry = None if purpose == 'install' else load_registry()
     try:
-        return load_authority_document()
+        doc = load_authority_document()
     except AuthorityMissingError:
         if purpose == 'install':
-            from daecore.workspace.registry import load_registry
-
             if load_registry().workspaces:
                 raise
         elif _installation_is_established():
             raise
         return _packaged_authority_template()
+    except AuthorityConfigError as exc:
+        if purpose == 'ordinary':
+            return _last_accepted_authority(exc, registry)
+        raise
+    if purpose == 'install':
+        return doc
+    try:
+        validate_against_registry(doc, registry)
+        resolve_authority_values(doc, registry)
+    except AuthorityConfigError as exc:
+        if purpose == 'ordinary':
+            return _last_accepted_authority(exc, registry)
+        raise
+    return doc
+
+
+def _last_accepted_authority(error: Exception, registry):
+    """The recovery copy standing in for an invalid active file.
+
+    The copy is read under the active file's name and must pass the same
+    validation against the same registry; otherwise the active file's own
+    error is raised, never one about the copy.
+    """
+    from daecore.config.authority import (
+        authority_config_path,
+        parse_authority_document,
+        recovery_copy_path,
+        validate_against_registry,
+    )
+    from daecore.config.authority_store import read_recovery_copy
+
+    payload = read_recovery_copy(recovery_copy_path())
+    if payload is not None:
+        try:
+            doc = parse_authority_document(payload, source=authority_config_path())
+            validate_against_registry(doc, registry)
+            resolve_authority_values(doc, registry)
+        except (OSError, ValueError):
+            pass
+        else:
+            return doc
+    raise error
+
+
+def resolve_authority_values(doc, registry=None):
+    """Resolve ``doc``'s runtime config and setup values.
+
+    Every value is checked as runtime readers use it, and an error names the
+    file; registry membership is the caller's check.
+    """
+    from daecore.config.authority import (
+        GLOBAL_CONFIG_FILENAME,
+        AuthorityConfigError,
+        _fail,
+        workspace_policy_hash,
+    )
+
+    try:
+        # Registry signatures deliberately use a MISSING sentinel for an
+        # offline root. Validate every stanza separately so an offline
+        # workspace cannot make an unhashable policy the last-valid authority
+        # and fail only when the root returns.
+        for workspace_id in sorted(doc.stanzas):
+            workspace_policy_hash(doc, workspace_id)
+        cfg = config_from_authority(doc, validate_registry=False, registry=registry)
+    except AuthorityConfigError:
+        raise
+    except (ConfigError, TypeError, ValueError) as exc:
+        raise _fail(doc.path, str(exc)) from exc
+    try:
+        setup = build_setup_config(
+            doc.raw.get('setup') or {},
+            approval_source=doc.path or Path(GLOBAL_CONFIG_FILENAME),
+        )
+    except ValueError as exc:
+        # The setup error already names the file.
+        raise AuthorityConfigError(str(exc)) from exc
+    return cfg, setup
 
 
 def config_from_authority(
@@ -468,14 +559,16 @@ def _build_config(
 _PINNED_DAEMON_CONFIG: Config | None = None
 
 
-def resolve_daemon_authority() -> tuple[Config, object]:
+def resolve_daemon_authority(purpose: str = 'ordinary') -> tuple[Config, object]:
     """Resolve one exact authority revision without applying staged state.
 
     Daemon boot and the update transaction both start here. Boot validates
     geometry only after key bootstrap in ``cmd_serve``: an encrypted
-    generation cannot be inspected honestly before then.
+    generation cannot be inspected honestly before then. Update passes
+    ``'exact'``: it certifies the active file, so it refuses an invalid one
+    before maintenance rather than adopting the recovery copy.
     """
-    doc = load_authority('ordinary')
+    doc = load_authority(purpose)
     cfg = config_from_authority(doc, repo_root=home())
     return cfg, doc
 

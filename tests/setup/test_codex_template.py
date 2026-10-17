@@ -208,6 +208,27 @@ def test_load_setup_config_rejects_invalid_codex_approval_mode(
         load_setup_config()
 
 
+def test_host_writing_plans_never_take_the_recovery_copy(tmp_path, monkeypatch):
+    """Readers such as the daemon endpoint keep the last accepted settings,
+    but setup's plan refuses an invalid file rather than writing an older
+    copy's values into host files."""
+    from daecore.setup.config import load_setup_config
+
+    system_home = tmp_path / 'home'
+    system_home.mkdir()
+    _redirect_setup_config_home(monkeypatch, system_home)
+    (system_home / 'daecore.toml.last-valid').write_text(
+        'schema_version = 2\n[setup.codex]\napproval_mode = "auto"\n', encoding='utf-8',
+    )
+    (system_home / 'daecore.toml').write_text(
+        'schema_version = 2\n[setup.codex]\napproval_mode = "yolo"\n', encoding='utf-8',
+    )
+
+    assert load_setup_config().codex_approval_mode == 'auto'
+    with pytest.raises(ValueError, match='approval_mode'):
+        load_setup_config('exact')
+
+
 def _redirect_setup_config_home(monkeypatch, system_home: Path) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
 

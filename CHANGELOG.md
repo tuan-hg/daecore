@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: an invalid settings file keeps the last accepted settings
+  (2026-10-16).** A bad value in `daecore.toml` no longer stops commands or
+  a starting daemon, and never falls back to a default that could reverse a
+  choice: Daecore uses the copy it last accepted, `daecore.toml.last-valid`,
+  until the file is fixed. `daecore status` and `daecore doctor` name the
+  file, the setting and the problem; doctor's stored record leaves out the
+  value. Index builds, `daecore add`, `daecore setup` and `daecore update`
+  refuse until the file is valid, and automatic indexing pauses as before. A
+  successful `daecore setup` keeps the settings it applied as that copy.
+
 - **Fixed: the daemon starts on the port setup gave every host
   (2026-10-16).** When no running daemon or `DAECORE_DAEMON_PORT` names a
   port, commands that start the daemon, and a bare `daecore serve`, use

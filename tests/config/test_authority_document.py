@@ -114,7 +114,7 @@ def test_workspace_key_must_be_workspace_id(key) -> None:
     payload = f'schema_version = 2\n[workspace.{json.dumps(key)}]\n'.encode()
     with pytest.raises(AuthorityConfigError, match='workspace id') as error:
         parse_authority_document(payload, source=None)
-    assert key in str(error.value)
+    assert repr(key) in str(error.value)
 
 
 def test_source_name_cannot_end_with_a_newline():

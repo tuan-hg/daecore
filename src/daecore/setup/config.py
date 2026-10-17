@@ -6,18 +6,18 @@ from pathlib import Path
 from daecore.config import SetupConfig
 
 
-def load_setup_config() -> SetupConfig:
+def load_setup_config(purpose: str = 'ordinary') -> SetupConfig:
     """Resolve ``[setup.*]`` through the configuration authority loader.
 
     This intentionally exposes no alternate path argument. Tests and isolated
-    installations select a different authority with ``DAECORE_HOME``; setup
-    must reject the same invalid document as indexing, status, and the daemon.
+    installations select a different authority with ``DAECORE_HOME``. Readers
+    such as the daemon endpoint take the last accepted copy of an invalid
+    file; setup's host-writing plan passes ``'exact'`` and refuses it instead,
+    so host files never take an older copy's values.
     """
-    from daecore.config import build_setup_config, load_authority, validate_authority_document
-    from daecore.workspace.registry import load_registry
+    from daecore.config import build_setup_config, load_authority
 
-    document = load_authority('ordinary')
-    validate_authority_document(document, load_registry())
+    document = load_authority(purpose)
     return build_setup_config(
         document.raw.get('setup') or {},
         approval_source=document.path or Path('daecore.toml'),
