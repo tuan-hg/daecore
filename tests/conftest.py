@@ -460,9 +460,12 @@ for _ambient in _DAECORE_ENV_REGISTRY:
 # ambient DAECORE_HOME). The per-test isolation fixture below still owns
 # test-body state — it removes DAECORE_HOME and sandboxes HOME/USERPROFILE
 # for every test.
+import atexit as _atexit  # noqa: E402
+import shutil as _shutil  # noqa: E402
 import tempfile as _tempfile  # noqa: E402
 
-os.environ['DAECORE_HOME'] = _tempfile.mkdtemp(prefix='daecore-collect-home-')
+os.environ['DAECORE_HOME'] = _collect_home = _tempfile.mkdtemp(prefix='daecore-collect-home-')
+_atexit.register(_shutil.rmtree, _collect_home, True)
 
 # Fail fast if the bootstrap landed on a stale installed copy.
 import daecore as _daecore_bootstrap_probe  # noqa: E402
