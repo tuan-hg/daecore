@@ -157,6 +157,56 @@ def test_barrier_appearing_under_startup_lease_records_maintenance(attempt, monk
     assert attempt.outcome() == 'maintenance'
 
 
+@pytest.fixture
+def port_handoff(attempt, monkeypatch, tmp_path):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.delenv('DAECORE_DAEMON_PORT', raising=False)
+    monkeypatch.setattr(spawn_guard, 'outdated_runtime_spawn_divergence', lambda: SimpleNamespace(
+        running_fingerprint='old', current_fingerprint='new', current_target=tmp_path / 'runtime',
+    ))
+    monkeypatch.setattr(
+        lifecycle_gate, 'acquire_lifecycle_lease',
+        lambda *_a, **_k: pytest.fail('handoff must settle before startup ownership'),
+    )
+    handoff = Mock(return_value=True)
+    monkeypatch.setattr(spawn_guard, 'hand_off_serve_to_current', handoff)
+    return handoff
+
+
+@pytest.mark.parametrize('source', ['settings', 'argument', 'environment'])
+def test_handoff_chooses_a_concrete_port_before_the_startup_lease(
+    port_handoff, monkeypatch, tmp_path, source,
+):
+    from tests._authority_fixtures import write_authority
+
+    port = 7431 if source == 'argument' else None
+    if source == 'settings':
+        write_authority(tmp_path, top_level='[setup.daemon]\nport = 7431')
+    else:
+        # An explicit port crosses the handoff even with unresolved settings.
+        (tmp_path / 'memory').mkdir()
+        monkeypatch.setattr(
+            'daecore.daemon.process_control.settings_daemon_port',
+            lambda: pytest.fail('explicit handoff must not look up the settings port'),
+        )
+        monkeypatch.setenv('DAECORE_DAEMON_PORT', 'invalid' if source == 'argument' else '7431')
+
+    assert serve_command.cmd_serve(SimpleNamespace(port=port)) == exit_codes.OK
+    port_handoff.assert_called_once()
+    assert port_handoff.call_args.kwargs['port'] == 7431
+
+
+def test_handoff_refuses_an_unresolved_implicit_port(
+    attempt, port_handoff, tmp_path, capsys,
+):
+    (tmp_path / 'memory').mkdir()
+
+    assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+    port_handoff.assert_not_called()
+    assert attempt.outcome() == 'failed'
+    assert 'could not load the configuration authority' in capsys.readouterr().err
+
+
 @pytest.mark.parametrize('failure', ['return', 'exception', 'system-exit', 'lease-error'])
 def test_unclassified_early_failure_records_failed(attempt, monkeypatch, failure):
     def fail(*_a, **_k):

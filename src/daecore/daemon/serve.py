@@ -26,6 +26,17 @@ def _daemon_note(status: str, label: str, *, detail=None) -> None:
     stderr_note(f'{term.status_mark(status, sys.stderr)} {text}', bounded=True)
 
 
+def _settings_port_or_refuse() -> int | None:
+    """The settings file's daemon port, or None once the refusal is reported."""
+    from daecore.daemon.process_control import settings_daemon_port
+
+    try:
+        return settings_daemon_port()
+    except Exception as exc:  # noqa: BLE001 - unresolved settings refuse startup
+        _daemon_note('fail', 'could not load the configuration authority', detail=diagnostic_text(exc))
+        return None
+
+
 def _ensure_daemon_store_filesystems(_config) -> None:
     """Guard the installation home before daemon store use."""
     from daecore.paths import home
@@ -103,7 +114,7 @@ def _launch_noncritical_daemon_services(**kwargs):
 
 
 @report_spawn_failure
-def run_daemon(*, host: str, port: int, pidfile: str | None, allow_remote: bool):
+def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote: bool):
     """Acquire the external startup lease, then enter the daemon lifecycle."""
     import json
     import os
@@ -208,6 +219,12 @@ def run_daemon(*, host: str, port: int, pidfile: str | None, allow_remote: bool)
         if already_handed_off:
             publish_spawn_outcome('failed')
         else:
+            if port is None:
+                # The predecessor waits on a concrete successor endpoint.
+                # Refuse unresolved settings rather than handing off a guess.
+                port = _settings_port_or_refuse()
+                if port is None:
+                    return exit_codes.FAILED
             handed_off = hand_off_serve_to_current(
                 divergence,
                 host=host,
@@ -329,6 +346,12 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
             detail=diagnostic_text(exc),
         )
         return exit_codes.FAILED
+
+    if port is None:
+        # Recovery may repair the authority needed to choose the listener.
+        port = _settings_port_or_refuse()
+        if port is None:
+            return exit_codes.FAILED
 
     pidfile = Path(pidfile).expanduser() if pidfile else _default_pidfile_path()
 

@@ -9,8 +9,13 @@ owner's own public predicate.
 from __future__ import annotations
 
 import os
+import socket
 import sys
+import threading
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -240,6 +245,52 @@ class OwnedProcessTests:
 class EndpointTests:
     """Without a pidfile, CLI starts use the port setup writes into every host."""
 
+    @pytest.fixture
+    def listener(self, monkeypatch):
+        """Exercise startup through both bind boundaries without serving or workers."""
+        from daecore.server import transport
+
+        ports = SimpleNamespace(probed=[], served=[], lease=Mock())
+        monkeypatch.setattr(
+            "daecore.daemon.uninstall_transaction.recover_uninstall_transaction",
+            lambda: SimpleNamespace(spawn_allowed=True),
+        )
+        monkeypatch.setattr(
+            "daecore.daemon.uninstall_transaction.completed_uninstall_allows_install_start",
+            lambda *_a, **_k: False,
+        )
+        monkeypatch.setattr(
+            "daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery",
+            lambda **_k: SimpleNamespace(state=None),
+        )
+        for name in ("maintenance_artifact_spawn_refusal", "user_disabled_spawn_refusal",
+                     "outdated_runtime_spawn_divergence"):
+            monkeypatch.setattr(f"daecore.daemon.spawn_guard.{name}", lambda: None)
+        monkeypatch.setattr(
+            "daecore.lifecycle_gate.acquire_lifecycle_lease",
+            lambda *_a, **_k: SimpleNamespace(lease=ports.lease),
+        )
+        for name in ("config_transaction.recover_config_transaction", "reattach.recover_reattach"):
+            monkeypatch.setattr(
+                f"daecore.workspace.{name}", lambda: SimpleNamespace(status="none", detail=""),
+            )
+        monkeypatch.setattr("daecore.daemon_lock.acquire_exclusive", lambda _path: nullcontext())
+        monkeypatch.setattr("daecore.storage.database.ensure_active_store_fs", lambda *_a, **_k: None)
+        monkeypatch.setattr(
+            "daecore.security.key_material.bootstrap_master",
+            lambda **_k: SimpleNamespace(key=b"k" * 32),
+        )
+        monkeypatch.setattr("daecore.daemon.serve.validate_master", lambda *_a: None)
+        monkeypatch.setattr("daecore.config.write_runtime_config_stamp", lambda _doc: True)
+        monkeypatch.setattr("daecore.security.posture.publication_readers", lambda **_k: ())
+        monkeypatch.setattr("daecore.setup.assurance_provider.managed_host_sandboxes", lambda: ())
+        monkeypatch.setattr(threading.Thread, "start", lambda _thread: None)
+        probe = Mock()
+        probe.bind.side_effect = lambda address: ports.probed.append(address[1])
+        monkeypatch.setattr(socket, "socket", lambda *_a: probe)
+        monkeypatch.setattr(transport, "run_http", lambda **kwargs: ports.served.append(kwargs["port"]))
+        return ports
+
     def test_the_settings_port_answers_when_no_pidfile_or_override_does(self, home, monkeypatch):
         from tests._authority_fixtures import write_authority
 
@@ -269,26 +320,91 @@ class EndpointTests:
         _publish_pidfile(home)
         assert control.resolve_endpoint()[2] == PORT
 
-    def test_serve_without_a_port_binds_the_configured_one(self, home, monkeypatch):
-        from types import SimpleNamespace
-
+    def test_serve_without_a_port_binds_the_configured_one(self, home, monkeypatch, listener):
         from daecore.cli.commands.serve import cmd_serve
         from tests._authority_fixtures import write_authority
 
         monkeypatch.delenv("DAECORE_DAEMON_PORT", raising=False)
         home.mkdir(parents=True)
         write_authority(home, top_level="[setup.daemon]\nport = 7431")
-        bound = []
-        monkeypatch.setattr(
-            "daecore.daemon.serve.run_daemon", lambda **kwargs: bound.append(kwargs["port"]),
-        )
-
         def serve(port):
             cmd_serve(SimpleNamespace(host="127.0.0.1", port=port, pidfile=None, allow_remote=False))
 
         serve(None)
+        monkeypatch.setattr(
+            control, "settings_daemon_port",
+            lambda: pytest.fail("an explicit port must not look up the settings port"),
+        )
         serve(7433)
         monkeypatch.setenv("DAECORE_DAEMON_PORT", "7432")
         serve(None)
 
-        assert bound == [7431, 7433, 7432]
+        assert listener.probed == listener.served == [7431, 7433, 7432]
+
+    @pytest.mark.parametrize("restored_by", ["configuration", "reattachment"])
+    def test_serve_resolves_its_port_after_metadata_recovery(
+        self, home, monkeypatch, listener, restored_by,
+    ):
+        from daecore.cli.commands.serve import cmd_serve
+        from daecore.config import AuthorityMissingError
+        from tests._authority_fixtures import write_authority
+
+        monkeypatch.delenv("DAECORE_DAEMON_PORT", raising=False)
+        (home / "memory").mkdir(parents=True)
+        with pytest.raises(AuthorityMissingError):
+            control.settings_daemon_port()
+        events = []
+
+        def recover(name):
+            def run():
+                events.append(name)
+                if name == restored_by:
+                    write_authority(home, top_level="[setup.daemon]\nport = 7431")
+                return SimpleNamespace(status="completed", detail="")
+            return run
+
+        monkeypatch.setattr(
+            "daecore.workspace.config_transaction.recover_config_transaction", recover("configuration"),
+        )
+        monkeypatch.setattr("daecore.workspace.reattach.recover_reattach", recover("reattachment"))
+        settings_port = control.settings_daemon_port
+
+        def resolved_port():
+            assert events == ["configuration", "reattachment"]
+            listener.lease.release.assert_not_called()
+            events.append("port")
+            return settings_port()
+
+        def singleton_record(_path):
+            assert events == ["configuration", "reattachment", "port"]
+            return None
+
+        monkeypatch.setattr(control, "settings_daemon_port", resolved_port)
+        monkeypatch.setattr("daecore.daemon.pidfile.read_pidfile", singleton_record)
+
+        assert cmd_serve(SimpleNamespace()) is None
+        assert listener.probed == listener.served == [7431]
+        listener.lease.release.assert_called_once_with()
+
+    @pytest.mark.parametrize("file_state", ["missing", "invalid"])
+    def test_serve_refuses_an_unresolved_port_before_singleton_or_bind(
+        self, home, monkeypatch, listener, capsys, file_state,
+    ):
+        from daecore import exit_codes
+        from daecore.cli.commands.serve import cmd_serve
+
+        monkeypatch.delenv("DAECORE_DAEMON_PORT", raising=False)
+        (home / "memory").mkdir(parents=True)
+        if file_state == "invalid":
+            (home / "daecore.toml").write_bytes(b"schema_version = 2\n[setup.daemon]\nport = 'invalid'\n")
+        monkeypatch.setattr(
+            "daecore.daemon.pidfile.read_pidfile",
+            lambda _path: pytest.fail("an unresolved port must stop before singleton inspection"),
+        )
+
+        assert cmd_serve(SimpleNamespace()) == exit_codes.FAILED
+        assert listener.probed == listener.served == []
+        listener.lease.release.assert_called_once_with()
+        rendered = capsys.readouterr().err
+        assert "could not load the configuration authority" in rendered
+        assert "falling back" not in rendered
