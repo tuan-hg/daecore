@@ -125,7 +125,7 @@ def test_classifier_stamp_sets_primary_facet_and_its_confidence(tmp_path) -> Non
         classifier_version="classifier-current",
         tau_version="tau-current",
     ))
-    chunk = _chunk("notes", "notes/choice.md", "The ledger must use Postgres.")
+    chunk = _chunk("notes", "notes/choice.md", "Use one image manifest per Mossleaf theme.")
 
     facets.classify_and_stamp_facets(
         _config(tmp_path, source=source), [chunk], classifier=classifier,
@@ -269,7 +269,7 @@ def test_a_declared_type_is_provenance_and_the_classifier_still_labels_the_secti
 def test_a_source_named_for_a_facet_declares_it_without_labelling(tmp_path) -> None:
     source = SourceConfig(name="decisions", path_glob="decisions/**/*.md")
     classifier = _Classifier(_stamps("constraint"))
-    chunk = _chunk("decisions", "decisions/ledger.md", "The ledger stays on Postgres.")
+    chunk = _chunk("decisions", "decisions/images.md", "Use one image manifest per Mossleaf theme.")
 
     facets.classify_and_stamp_facets(_config(tmp_path, source=source), [chunk], classifier=classifier)
 
@@ -279,7 +279,7 @@ def test_a_source_named_for_a_facet_declares_it_without_labelling(tmp_path) -> N
 
 def test_a_dated_log_shape_is_classified_like_any_other_section(tmp_path) -> None:
     source = SourceConfig(name="history", path_glob="history/**/*.md")
-    chunk = _chunk("history", "history/incidents.md", "2026-03-01: the deploy stalled on the lock.")
+    chunk = _chunk("history", "history/incidents.md", "2037-08-19: Mossleaf omitted a caption in the preview.")
     chunk["metadata"] = {"parser_trace": {"base_shape": "dated_incidents"}}
 
     facets.classify_and_stamp_facets(_config(tmp_path, source=source), [chunk])

@@ -110,20 +110,27 @@ class BulletErrorsArchiveInheritanceTests(unittest.TestCase):
     """
 
     ARCHIVE = (
-        '## Archived 2026-05-06 (2 entries)\n\n'
-        '## Dispute hardening remediation\n\n'
-        '- **Issue:** something broke in the dispute flow and needed a fix\n'
-        '- **Fix:** added the guard and a regression test for disputes\n\n'
-        '## - Reg E dispute workflow\n\n'
-        '- **Issue:** the reg e workflow had a gap we needed to close\n\n'
-        '## Archived 2026-05-17 (1 entry)\n\n'
-        '## 2026-05-20 - A canonically dated entry\n\n'
-        '- **Fix:** this entry already carried a date header in canon form\n'
+        '## Archived 2037-08-14 (2 entries)\n'
+        '\n'
+        '## Shared image captions\n'
+        '\n'
+        '- **Issue:** A wrapping caption touched the neighbouring illustration.\n'
+        '- **Fix:** Keep each caption within its own figure element.\n'
+        '\n'
+        '## - Theme preview navigation\n'
+        '\n'
+        '- **Fix:** Build contents links from the completed heading nodes.\n'
+        '\n'
+        '## Archived 2037-11-02 (1 entry)\n'
+        '\n'
+        '## 2037-11-09 - Glyph atlas rebuild\n'
+        '\n'
+        '- **Fix:** List the selected font glyphs beside their visible samples.\n'
     )
 
     def _parse(self):
         with tempfile.TemporaryDirectory() as tmp:
-            f = Path(tmp) / 'errors-resolved-2026-05.md'
+            f = Path(tmp) / 'mossleaf-picture-notes.md'
             f.write_text(self.ARCHIVE, encoding='utf-8')
             return builtin.parse_dated_incidents(f, 'errors_archive', {}, Path(tmp))
 
@@ -136,18 +143,18 @@ class BulletErrorsArchiveInheritanceTests(unittest.TestCase):
     def test_group_date_inherited_by_dateless_entries(self):
         chunks = self._parse()
         by_title = {c['title']: c for c in chunks}
-        self.assertEqual(by_title['Dispute hardening remediation']['date'], '2026-05-06')
-        self.assertEqual(by_title['Reg E dispute workflow']['date'], '2026-05-06')
+        self.assertEqual(by_title['Shared image captions']['date'], '2037-08-14')
+        self.assertEqual(by_title['Theme preview navigation']['date'], '2037-08-14')
 
     def test_dateless_entry_title_dash_stripped(self):
-        # `## - Reg E dispute workflow` -> title without the leading decoration dash.
+        # The entry title excludes its leading decoration dash.
         chunks = self._parse()
-        self.assertIn('Reg E dispute workflow', {c['title'] for c in chunks})
+        self.assertIn('Theme preview navigation', {c['title'] for c in chunks})
 
     def test_canonical_dated_entry_still_parsed(self):
         chunks = self._parse()
         by_title = {c['title']: c for c in chunks}
-        self.assertEqual(by_title['A canonically dated entry']['date'], '2026-05-20')
+        self.assertEqual(by_title['Glyph atlas rebuild']['date'], '2037-11-09')
 
 
 class BulletErrorsDashFirstHeaderTests(unittest.TestCase):

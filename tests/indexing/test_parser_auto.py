@@ -150,9 +150,10 @@ class ShapeDetectorTests(unittest.TestCase):
         # stripped), so the detector must agree, not silently downgrade to
         # sections. Regression guard for the detect/extract grammar split.
         c = (
-            '## - 2026-05-12 Provider webhook signature mismatch\n\n'
-            '- **Issue:** inbound webhooks failed HMAC after a key rotation.\n'
-            '- **Fix:** reload the webhook secret on a verification failure.\n'
+            '## - 2037-08-12 Mossleaf caption preview\n'
+            '\n'
+            '- **Issue:** A figure lost its caption in the local gallery.\n'
+            '- **Fix:** Keep the caption inside the generated figure element.\n'
         )
         self.assertEqual(self._detect(c), 'dated_incidents')
 
@@ -160,9 +161,10 @@ class ShapeDetectorTests(unittest.TestCase):
         # `## YYYY-MM-DD Title` (no date->title separator): also parseable by the
         # extractor, so it must detect as an incident, not sections.
         c = (
-            '## 2026-05-12 Downstream service rejected finished job\n\n'
-            '- **Issue:** the downstream service rejected the job after it finished.\n'
-            '- **Fix:** validate the request before submitting the job.\n'
+            '## 2037-09-05 Mossleaf theme sampler\n'
+            '\n'
+            '- **Issue:** Several palette names shared the same example swatch.\n'
+            '- **Fix:** Create a separate swatch element for every palette entry.\n'
         )
         self.assertEqual(self._detect(c), 'dated_incidents')
 
@@ -171,12 +173,15 @@ class ShapeDetectorTests(unittest.TestCase):
         # cannot date the localized headers, so the safe superset `sections`
         # wins (parse_sections preserves all content, no loss).
         c = (
-            '## 2026年05月12日 - localized incident one\n\n'
-            '- **Issue:** the provider API timed out for large requests.\n'
-            '- **Fix:** raise the timeout and add an SLA monitor.\n\n'
-            '## 2026年05月09日 - localized incident two\n\n'
-            '- **Issue:** a double submit produced two jobs.\n'
-            '- **Fix:** derive the idempotency key from the intent id.\n'
+            '## 2037年08月24日 - 図版の余白が狭くなる\n'
+            '\n'
+            '- **Issue:** A long caption touched the next illustration in the Mossleaf gallery.\n'
+            '- **Fix:** Keep the caption within its own figure box.\n'
+            '\n'
+            '## 2037年10月08日 - 目次の項目が重なる\n'
+            '\n'
+            '- **Issue:** Two short chapter names opened the same heading.\n'
+            '- **Fix:** Read each heading identifier from its document node.\n'
         )
         self.assertEqual(self._detect(c), 'sections')
 
@@ -226,19 +231,22 @@ class ParseAutoDispatchTests(unittest.TestCase):
         # (a localized date) must NOT inherit the prior ISO entry's date, and its
         # bullets must be preserved (NULL-dated), not dropped.
         mixed = (
-            '## 2026-05-06 - Request name mismatch alert\n\n'
-            '- **Issue:** the name did not match the receiving account.\n'
-            '- **Fix:** call the name lookup before submitting.\n\n'
-            '## 2026年04月22日 - localized incident\n\n'
-            '- **Issue:** OCR failure rate spiked for scanned forms.\n'
-            '- **Fix:** roll back the OCR model and add a monitor.\n'
+            '## 2037-10-17 - Mossleaf gallery order\n'
+            '\n'
+            '- **Issue:** Renaming a sketch changed its place in the preview.\n'
+            '- **Fix:** Follow the authored illustration catalogue.\n'
+            '\n'
+            '## 2037年11月03日 - 図版の説明が消える\n'
+            '\n'
+            '- **Issue:** A preview card omitted the authored image description.\n'
+            '- **Fix:** Carry the description with the picture into its figure.\n'
         )
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 'mixed.md', mixed)
             chunks = builtin.parse_dated_incidents(f, 'errors', {}, Path(tmp))
         dates = [c.get('date') for c in chunks]
         self.assertEqual(len(chunks), 4)                # every bullet preserved, none dropped
-        self.assertEqual(dates.count('2026-05-06'), 2)  # only the ISO entry's bullets carry the date
+        self.assertEqual(dates.count('2037-10-17'), 2)  # only the ISO entry's bullets carry the date
         self.assertEqual(dates.count(None), 2)          # localized entry NULL-dated, not misdated
 
     def test_dispatch_to_titled_sections_via_frontmatter(self):
@@ -321,52 +329,52 @@ class JsonlRecordsTests(unittest.TestCase):
     def test_basic_records_extracted(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 'events.jsonl',
-                '{"ts": "2026-04-22T14:33:00Z", "service": "queue-monitor", "summary": "Alert spam from noisy threshold"}\n'
-                '{"ts": "2026-04-23T09:00:00Z", "service": "job-router", "summary": "Provider returned 503 retried twice"}\n'
+                '{"ts":"2037-08-12T06:18:42Z","summary":"Mossleaf picture captions wrap","severity":"notice","service":"gallery-preview"}\n'
+                '{"ts":"2037-11-03T19:41:26Z","summary":"Mossleaf theme palette refreshed","service":"theme-catalogue"}\n'
             )
             chunks = builtin.parse_jsonl_records_outcome(f, 'events', {}, Path(tmp)).chunks
         self.assertEqual(len(chunks), 2)
         # A timestamp that names its offset keeps its UTC instant on the date field.
-        self.assertEqual(chunks[0]['date'], '2026-04-22T14:33:00Z')
-        self.assertEqual(chunks[0]['title'], 'Alert spam from noisy threshold')
+        self.assertEqual(chunks[0]['date'], '2037-08-12T06:18:42Z')
+        self.assertEqual(chunks[0]['title'], 'Mossleaf picture captions wrap')
         # Rendered text uses `key: value` lines, not raw JSON.
-        self.assertIn('service: queue-monitor', chunks[0]['content'])
+        self.assertIn('service: gallery-preview', chunks[0]['content'])
         self.assertNotIn('{"ts"', chunks[0]['content'])
 
     def test_nested_object_flattened_with_dot_notation(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 'inc.jsonl',
-                '{"event": "incident", "cause": {"category": "config-drift", "detail": "threshold diverged between stage and prod"}, "impact": {"users": 47, "duration_min": 8}}\n'
+                '{"title":"Mossleaf illustration variants","thumbnail":{"format":"avif","width":384},"caption":{"lines":3,"style":"quiet"}}\n'
             )
             chunks = builtin.parse_jsonl_records_outcome(f, 'inc', {}, Path(tmp)).chunks
         self.assertEqual(len(chunks), 1)
         c = chunks[0]['content']
-        self.assertIn('cause.category: config-drift', c)
-        self.assertIn('cause.detail: threshold diverged', c)
-        self.assertIn('impact.users: 47', c)
-        self.assertIn('impact.duration_min: 8', c)
+        self.assertIn('thumbnail.format: avif', c)
+        self.assertIn('thumbnail.width: 384', c)
+        self.assertIn('caption.lines: 3', c)
+        self.assertIn('caption.style: quiet', c)
 
     def test_list_values_indexed(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 'tags.jsonl',
-                '{"summary": "Decision record with multiple alternatives rejected for cause", "alternatives_rejected": ["Wise-first", "Round-robin", "Manual routing"]}\n'
+                '{"title":"Mossleaf theme samples","sample_pages":["Gallery","Reading room","Contributor list"]}\n'
             )
             chunks = builtin.parse_jsonl_records_outcome(f, 'adr', {}, Path(tmp)).chunks
         c = chunks[0]['content']
-        self.assertIn('alternatives_rejected[0]: Wise-first', c)
-        self.assertIn('alternatives_rejected[1]: Round-robin', c)
-        self.assertIn('alternatives_rejected[2]: Manual routing', c)
+        self.assertIn('sample_pages[0]: Gallery', c)
+        self.assertIn('sample_pages[1]: Reading room', c)
+        self.assertIn('sample_pages[2]: Contributor list', c)
 
     def test_typed_metadata_severity_wins_over_category(self):
         # _JSONL_TYPE_KEYS order = (type, severity, category, ...). The first
         # present key wins: severity beats category here.
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 'find.jsonl',
-                '{"finding_id": "AUDIT-2026-Q2-017", "category": "tenant-isolation", "severity": "medium", "title": "Missing tenant_id predicate in query"}\n'
+                '{"category":"gallery","severity":"low","title":"Mossleaf theme sample lacks a picture credit"}\n'
             )
             chunks = builtin.parse_jsonl_records_outcome(f, 'audit', {}, Path(tmp)).chunks
-        self.assertEqual(chunks[0]['type'], 'medium')
-        self.assertEqual(chunks[0]['title'], 'Missing tenant_id predicate in query')
+        self.assertEqual(chunks[0]['type'], 'low')
+        self.assertEqual(chunks[0]['title'], 'Mossleaf theme sample lacks a picture credit')
 
     def test_malformed_lines_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
