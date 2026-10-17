@@ -234,7 +234,11 @@ class CmdServeLockWiringTests:
 
         from daecore.server import transport as srv_mod
 
-        config = types.SimpleNamespace(memory_root=tmp_path / 'memory', daemon=types.SimpleNamespace(keep_running=False))
+        config = types.SimpleNamespace(
+            memory_root=tmp_path / 'memory',
+            daemon=types.SimpleNamespace(keep_running=False),
+            resources=configuration.ResourcesConfig(),
+        )
         monkeypatch.setattr(
             configuration, 'resolve_daemon_authority', lambda: (config, None),
         )
