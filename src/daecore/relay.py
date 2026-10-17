@@ -1176,7 +1176,6 @@ def acquire_ticket_detail(
     secret: str,
     *,
     timeout: float = 2.0,
-    client_nonce: str | None = None,
     certificate: str | None = None,
 ) -> tuple[str | None, str]:
     """Challenge the daemon at ``host:port``; return ``(ticket, reason)``.
@@ -1190,7 +1189,7 @@ def acquire_ticket_detail(
     """
     from urllib.error import HTTPError
 
-    nonce = client_nonce or new_nonce()
+    nonce = new_nonce()
     request = _build_request(
         http_url(host, port, ATTACH_ROUTE_CHALLENGE),
         data=json.dumps({"nonce": nonce}).encode("utf-8"),

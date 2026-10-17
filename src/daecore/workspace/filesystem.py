@@ -188,7 +188,7 @@ def _present_observation(path: Path, identity: str) -> RootObservation:
     return RootObservation('present', str(path.resolve(strict=True)), identity)
 
 
-def inspect_root(root: str, identity: str = '', *, discover_moves: bool = True) -> RootObservation:
+def inspect_root(root: str, identity: str = '') -> RootObservation:
     path = Path(root)
     replaced = False
     if identity:
@@ -204,7 +204,7 @@ def inspect_root(root: str, identity: str = '', *, discover_moves: bool = True) 
         pass
     except OSError as exc:
         return RootObservation('inaccessible', root, detail=str(exc))
-    if identity and discover_moves:
+    if identity:
         moved = _find_move(path, identity)
         if moved is not None:
             try:

@@ -422,12 +422,14 @@ def _try_acquire(
         raise
 
 
+_LEASE_POLL_SEC = 0.05
+
+
 def acquire_lifecycle_lease(
     mode: LifecycleMode,
     *,
     operation: str,
     timeout_sec: float = 0.0,
-    poll_sec: float = 0.05,
 ) -> LeaseAttempt:
     """Acquire the lifecycle lease or return the structured active decision."""
     if not operation.strip():
@@ -452,7 +454,7 @@ def acquire_lifecycle_lease(
         decision = read_lifecycle_decision()
         if time.monotonic() >= deadline:
             return LeaseAttempt(lease=None, decision=decision)
-        time.sleep(max(0.001, poll_sec))
+        time.sleep(_LEASE_POLL_SEC)
 
 
 @contextmanager
@@ -500,7 +502,6 @@ def acquire_host_config_lease(
     *,
     operation: str,
     timeout_sec: float = 0.0,
-    poll_sec: float = 0.05,
 ) -> LeaseAttempt:
     """Acquire the user-wide host-configuration writer lease.
 
@@ -530,7 +531,7 @@ def acquire_host_config_lease(
         decision = read_host_config_decision()
         if time.monotonic() >= deadline:
             return LeaseAttempt(lease=None, decision=decision)
-        time.sleep(max(0.001, poll_sec))
+        time.sleep(_LEASE_POLL_SEC)
 
 
 __all__ = [

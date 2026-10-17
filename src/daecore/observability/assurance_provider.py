@@ -166,14 +166,11 @@ class EventSchemaProvider:
         home: Path,
         *,
         report_supplier: Callable[[], Any] | None = None,
-        full_report_supplier: Callable[[], Any] | None = None,
         clock=utc_now,
     ) -> None:
         self._home = Path(home)
         self._report_supplier = report_supplier or (lambda: verify_event_logs(self._home))
-        self._full_report_supplier = full_report_supplier or (
-            lambda: verify_event_logs(self._home, include_query_archive=True)
-        )
+        self._full_report_supplier = lambda: verify_event_logs(self._home, include_query_archive=True)
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:

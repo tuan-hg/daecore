@@ -78,11 +78,11 @@ def use_unicode(stream=None) -> bool:
     return 'utf' in enc
 
 
-def term_width(stream=None, *, default: int = 80, floor: int = 24) -> int:
+def term_width(stream=None, *, default: int = 80) -> int:
     """Visible column count for ``stream``'s terminal, or ``default`` when unknown.
 
     Prefers the stream's OWN fd (a redirected stdout must not borrow the tty's
-    width), then ``$COLUMNS``, then the controlling terminal. Clamped to ``floor``
+    width), then ``$COLUMNS``, then the controlling terminal. Clamped to 24 columns
     so a tiny/garbage value never collapses a panel or bar to nothing."""
     s = _resolve(stream)
     for getter in (
@@ -93,7 +93,7 @@ def term_width(stream=None, *, default: int = 80, floor: int = 24) -> int:
         try:
             cols = getter()
             if cols and cols > 0:
-                return max(floor, int(cols))
+                return max(24, int(cols))
         except Exception:  # noqa: BLE001 — no fd / not a tty / bad COLUMNS: try next source
             continue
     return default

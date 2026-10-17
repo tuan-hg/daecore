@@ -302,18 +302,17 @@ def capture_cli_preamble(
     *,
     environ: dict | None = None,
     path: Path | None = None,
-    min_interval_sec: float = _CLI_DRIFT_MIN_INTERVAL_SEC,
 ) -> DriftSnapshot | None:
     """Watermark-gated index-only capture for the CLI dispatch preamble.
 
     Reads the existing snapshot first (a tiny file) and skips the heavier index
-    reads when one was written within ``min_interval_sec`` — every command must
+    reads when one was written within the last ten minutes — every command must
     stay cheap, and drift only changes on a package/install event. Returns the
     existing (fresh) snapshot, the newly written one, or ``None`` when nothing
     is installed to have drifted.
     """
     existing = read_snapshot(path)
-    if existing is not None and _is_fresh(existing.captured_at, min_interval_sec):
+    if existing is not None and _is_fresh(existing.captured_at, _CLI_DRIFT_MIN_INTERVAL_SEC):
         return existing
     return capture(
         config, source='cli', include_store_axis=False, environ=environ, path=path,

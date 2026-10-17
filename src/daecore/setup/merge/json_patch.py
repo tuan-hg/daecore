@@ -36,7 +36,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import re
 from pathlib import Path
 from typing import Any
 
@@ -1023,19 +1022,10 @@ def _ownership_hash_matches(doc: dict[str, Any], content_hash: str | None) -> bo
     )
 
 
-def _parse_patch_template(
-    template: str,
-    *,
-    allow_unrendered: bool = False,
-) -> list[dict[str, Any]]:
+def _parse_patch_template(template: str) -> list[dict[str, Any]]:
     """Parse and validate one JSON patch template through the shared path."""
-    source = (
-        re.sub(r'\{\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\}', 'null', template)
-        if allow_unrendered
-        else template
-    )
     try:
-        patch_doc = json.loads(source)
+        patch_doc = json.loads(template)
     except json.JSONDecodeError as exc:
         raise SetupError(f'Patch template is not valid JSON: {exc.msg}') from exc
     if not isinstance(patch_doc, dict):

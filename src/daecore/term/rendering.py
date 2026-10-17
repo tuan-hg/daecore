@@ -630,7 +630,6 @@ def panel(
     rows,
     *,
     title_styles=('bold',),
-    label_styles=('dim',),
     subtitle: str | None = None,
     stream=None,
 ) -> None:
@@ -647,7 +646,7 @@ def panel(
     s = _resolve(stream)
     norm = [
         (safe_text(r[0]), safe_text(r[1]), tuple(r[2]) if len(r) >= 3 and r[2] else (),
-         tuple(r[3]) if len(r) >= 4 and r[3] else tuple(label_styles))
+         tuple(r[3]) if len(r) >= 4 and r[3] else ('dim',))
         for r in rows
     ]
     label_w = max((_visible_len(k) for k, *_ in norm), default=0)
@@ -744,20 +743,20 @@ def format_bytes(size: int | None) -> str:
     return f'{size / (1 << 30):.1f} GiB'
 
 
-def format_duration_ms_with_seconds(raw: Any, *, placeholder: str = '?') -> str:
+def format_duration_ms_with_seconds(raw: Any) -> str:
     """Render a millisecond duration in the largest human unit that fits.
 
     A raw millisecond count reads as noise past a few seconds ("2262000 ms"),
     so durations break down into ms / seconds / minutes / hours tiers.
     """
     if raw is None:
-        return placeholder
+        return '?'
     try:
         value = float(raw)
     except (TypeError, ValueError):
-        return placeholder
+        return '?'
     if not math.isfinite(value) or value < 0:
-        return placeholder
+        return '?'
     seconds = value / 1000.0
     if seconds < 1.0:
         return f'{value:.0f} ms'

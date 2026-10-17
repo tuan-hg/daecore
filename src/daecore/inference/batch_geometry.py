@@ -284,7 +284,6 @@ def plan_batches(
     token_lengths: Sequence[int],
     *,
     rows_for,
-    pad_multiple: int = PAD_MULTIPLE,
 ) -> list[list[int]]:
     """Group row indexes, longest first, so each group fits its padded length.
 
@@ -297,7 +296,7 @@ def plan_batches(
     groups: list[list[int]] = []
     position = 0
     while position < len(order):
-        padded = padded_length(token_lengths[order[position]], multiple=pad_multiple)
+        padded = padded_length(token_lengths[order[position]], multiple=PAD_MULTIPLE)
         rows = max(1, int(rows_for(padded)))
         groups.append(order[position:position + rows])
         position += rows

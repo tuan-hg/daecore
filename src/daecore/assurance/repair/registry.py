@@ -73,19 +73,15 @@ class RepairRegistry:
     def __init__(
         self,
         bindings: Iterable[RepairBinding] = (),
-        *,
-        descriptor_resolver=None,
     ) -> None:
-        if descriptor_resolver is None:
-            from daecore.operations.registry import descriptor_for
+        from daecore.operations.registry import descriptor_for
 
-            descriptor_resolver = descriptor_for
         registered: dict[str, RepairBinding] = {}
         for binding in bindings:
             recipe = binding.recipe
             if recipe.recipe_id in registered:
                 raise ValueError(f"repair recipe {recipe.recipe_id!r} is already registered")
-            descriptor = descriptor_resolver(recipe.operation_type)
+            descriptor = descriptor_for(recipe.operation_type)
             self._validate_binding(binding, descriptor)
             registered[recipe.recipe_id] = RepairBinding(
                 recipe=recipe,

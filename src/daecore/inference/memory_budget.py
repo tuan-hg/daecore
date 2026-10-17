@@ -165,18 +165,18 @@ class MemoryBudget:
             oldest = min(state['estimates'], key=lambda key: state['estimates'][key]['at'])
             del state['estimates'][oldest]
 
-    def observe(self, provider, *, reading=_UNSET, model=None, additional_bytes=0):
+    def observe(self, provider, *, reading=_UNSET, model=None):
         with MODEL_SCHEDULER.hold(provider=provider, operation='memory observation'):
             if reading is _UNSET:
                 reading = self.reading(provider)
             journal, identity = self._state()
             state, now = journal.read(), self.clock()
             self._prune(state, now, identity)
-            result = self._observe(state, identity, provider, reading, now, model, additional_bytes)
+            result = self._observe(state, identity, provider, reading, now, model)
             journal.write(state)
             return result
 
-    def _observe(self, state, identity, provider, reading, now, model, additional):
+    def _observe(self, state, identity, provider, reading, now, model):
         reserve = reserve_bytes(provider)
         if (not isinstance(reading, DeviceMemory) or reading.provider != provider
                 or not isinstance(reading.adapter, str) or not reading.adapter
@@ -215,7 +215,7 @@ class MemoryBudget:
                 device['unknown_until'] = max(device['unknown_until'], lost[0] + _WINDOW_NS)
             peak = max((row[1] for row in peaks), default=external)
             limit = max(0, reading.total_bytes - max(external, peak) - reserve)
-            available = max(0, limit - own - additional)
+            available = max(0, limit - own)
             if now < device['unknown_until']:
                 available = None
                 attribution = 'history-incomplete'
@@ -224,7 +224,7 @@ class MemoryBudget:
             attribution = 'process-budget-only' if reading.process_budget_bytes is not None else 'unknown'
         process_available = None
         if reading.process_budget_bytes is not None and reading.process_used_bytes is not None:
-            process_available = max(0, reading.process_budget_bytes - reading.process_used_bytes - reserve - additional)
+            process_available = max(0, reading.process_budget_bytes - reading.process_used_bytes - reserve)
             if available is not None:
                 available = min(available, process_available)
         resident = owner['models'].get(model, {}).get('bytes', 0)
@@ -237,7 +237,7 @@ class MemoryBudget:
             journal, identity = self._state()
             state, now = journal.read(), self.clock()
             self._prune(state, now, identity)
-            result = self._observe(state, identity, provider, after, now, session, 0)
+            result = self._observe(state, identity, provider, after, now, session)
             if result.adapter is not None and result.attribution != 'stale-observation':
                 key = ('ram:' if provider == CPU_PROVIDER else 'vram:') + after.adapter
                 owner = state['devices'][key]['owners'][f'{identity[0]}:{identity[1]}']

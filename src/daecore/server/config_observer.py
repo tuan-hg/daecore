@@ -34,7 +34,6 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
-from pathlib import Path
 
 from daecore import exception_text
 from daecore.config import (
@@ -84,8 +83,6 @@ class ConfigObserver:
         rebuild_workspace,
         rebuild_all,
         readmission_failed=None,
-        active_path: Path | None = None,
-        recovery_path: Path | None = None,
         synchronous: bool = False,
         hard_refresh_pending: bool = False,
         clock=time.monotonic,
@@ -93,8 +90,8 @@ class ConfigObserver:
         max_rebuild_attempts: int = 3,
     ) -> None:
         self._serving = serving
-        self._active_path = active_path or authority_config_path()
-        self._recovery_path = recovery_path or recovery_copy_path()
+        self._active_path = authority_config_path()
+        self._recovery_path = recovery_copy_path()
         self._baseline = baseline_doc
         self._rebuild_workspace = rebuild_workspace
         self._rebuild_all = rebuild_all

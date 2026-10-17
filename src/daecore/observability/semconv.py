@@ -758,7 +758,6 @@ def _validate_event_record(
     *,
     file: str | None,
     line: int | None,
-    schema_event_name: str | None = None,
     schema_event_override: EventSchema | None = None,
 ) -> list[EventValidationIssue]:
     schema = LOG_SCHEMAS.get(log_name)
@@ -806,8 +805,7 @@ def _validate_event_record(
             event_timestamp=event_timestamp,
         ))
         return issues
-    effective_event_name = schema_event_name or event_name
-    if schema_event_override is None and effective_event_name not in schema.events:
+    if schema_event_override is None and event_name not in schema.events:
         issues.append(_issue(
             log_name,
             'unknown_event_name',
@@ -819,7 +817,7 @@ def _validate_event_record(
         ))
         return issues
 
-    event_schema = schema_event_override or schema.events[effective_event_name]
+    event_schema = schema_event_override or schema.events[event_name]
     issues.extend(_validate_fields(
         log_name,
         record,

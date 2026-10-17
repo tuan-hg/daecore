@@ -181,11 +181,11 @@ def domain_operation_scope(operation_type: str) -> Iterator[OperationContext]:
         yield admitted
 
 
+_RESUME_TIMEOUT_SEC = 30.0
+
+
 @contextmanager
-def yield_operation_admission(
-    *,
-    resume_timeout_sec: float = 30.0,
-) -> Iterator[None]:
+def yield_operation_admission() -> Iterator[None]:
     """Let a child process acquire its own stronger registered posture.
 
     Direct domain calls and active lease-free maintenance-safe contexts need
@@ -207,7 +207,7 @@ def yield_operation_admission(
         try:
             resume_operation_admission(
                 current,
-                timeout_sec=resume_timeout_sec,
+                timeout_sec=_RESUME_TIMEOUT_SEC,
             )
         except BaseException as resume_exc:  # noqa: BLE001 - both failures are raised together below
             # A coordinator that could not regain admission must never remain
@@ -224,7 +224,7 @@ def yield_operation_admission(
         try:
             resume_operation_admission(
                 current,
-                timeout_sec=resume_timeout_sec,
+                timeout_sec=_RESUME_TIMEOUT_SEC,
             )
         except BaseException:
             current.close()

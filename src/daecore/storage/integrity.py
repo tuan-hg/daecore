@@ -195,7 +195,6 @@ def inspect_plaintext_residue(
         serving_index_encryption_probe
     ),
     candidates_supplier: Callable[[Any], Iterable[Path]] | None = None,
-    bearing_probe: Callable[[Path], str] = content_bearing_state,
 ) -> PlaintextResidueReport:
     """Census plaintext exposure without reading or retaining record bodies."""
     exposed: list[Path] = []
@@ -218,7 +217,7 @@ def inspect_plaintext_residue(
         candidates = ()
         unverified.append(f"plaintext artifact paths unresolved ({exception_text.error_kind(exc)})")
     for path in candidates:
-        bearing = bearing_probe(Path(path))
+        bearing = content_bearing_state(Path(path))
         if bearing == "yes":
             exposed.append(Path(path))
         elif bearing == "unknown":

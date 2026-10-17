@@ -101,18 +101,16 @@ class HintCaptureSession:
     def __init__(
         self,
         configs: Iterable[object] = (),
-        *,
-        observers: tuple[object, ...] = (),
     ) -> None:
         self._roots = _workspace_roots(configs)
-        self._observers = tuple(observers)
+        self._observers: tuple[object, ...] = ()
         self._lock = threading.Lock()
         self._buffer: list[tuple[float, str, str | None, str | None]] = []
         self._overflowed = False
         self._closed = False
         # Liveness is a latch: once evidence could have been missed, later
         # health cannot retroactively vouch for the gap.
-        self._alive_latched = bool(observers)
+        self._alive_latched = False
 
     # -- ingress ---------------------------------------------------------
 

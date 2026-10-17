@@ -61,7 +61,6 @@ def run_convergence_pass(
     config=None,
     plan_drift=None,
     update_in_flight=None,
-    snapshot_path=None,
     previous_pending=None,
 ) -> ConvergenceResult:
     """Run one daemon-owned drift-surfacing pass. See module docstring.
@@ -91,7 +90,7 @@ def run_convergence_pass(
     # fall through to the authoritative live re-plan below, which probes every
     # eligible axis and no-ops when the store carries no drift. (A non-empty
     # drift list always falls through, exactly as before.)
-    snapshot = read_snapshot(snapshot_path)
+    snapshot = read_snapshot()
     if snapshot is None:
         # A MISSING snapshot is UNKNOWN, not clean: the boot pass may have
         # detected real drift but failed to PERSIST it (a temp-file os.replace

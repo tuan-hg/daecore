@@ -302,7 +302,6 @@ def reconcile_lifecycle_intents(
     source: str,
     source_version: str,
     managed_capability_ids: frozenset[str],
-    disabled_reason: str = "operator_disabled",
     enabled_capability_ids: frozenset[str] = frozenset(),
 ) -> IntentRegistry:
     """Reconcile lifecycle-owned defaults without rewriting operator choices."""
@@ -334,7 +333,7 @@ def reconcile_lifecycle_intents(
         if existing is not None and existing.source == "operator":
             continue
         enabled = capability_id in enabled_capability_ids
-        reason = "operator_enabled" if enabled else disabled_reason
+        reason = "operator_enabled" if enabled else "operator_disabled"
         if not enabled and reason not in capability.allowed_disabled_reasons:
             reason = sorted(capability.allowed_disabled_reasons)[0]
         desired_intent = (

@@ -17,27 +17,11 @@ from daecore.server.tools import admin, browse, correction, explore, inspect, me
 from daecore.storage.index import profiles
 
 
-def _configured_source_entries(
-    config: Config | None = None,
-    *,
-    workspace_selection=None,
-):
-    """Applied source inventory, optionally narrowed to a recall scope."""
+def _configured_source_entries(config: Config | None = None):
+    """Applied source inventory."""
     from daecore.retrieval.workspace_resolution import configured_source_entries
 
-    entries = configured_source_entries(config or get_context().config())
-    if workspace_selection is None:
-        return entries
-    state = getattr(workspace_selection, 'state', None)
-    if state == 'merged':
-        return entries
-    if state == 'unresolved':
-        return ()
-    workspace_ids = getattr(workspace_selection, 'workspace_ids', None)
-    if workspace_ids is None:
-        workspace_ids = tuple(workspace_selection)
-    allowed = set(workspace_ids)
-    return tuple(entry for entry in entries if entry.workspace_id in allowed)
+    return configured_source_entries(config or get_context().config())
 
 # Hosts cut long MCP instruction text before the model sees it. Claude Code was
 # measured cutting this block at character 2,033 of a 6,441-character

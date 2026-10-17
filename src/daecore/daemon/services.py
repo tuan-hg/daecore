@@ -206,10 +206,12 @@ def start_scheduler(
     return scheduler
 
 
+_DRIFT_MONITOR_INITIAL_DELAY_SEC = 8.0
+
+
 def start_drift_monitor(
     config,
     *,
-    initial_delay_sec: float = 8.0,
     cadence_sec: float = 300.0,
     stop_event=None,
 ):
@@ -237,10 +239,10 @@ def start_drift_monitor(
         # pass; a missed snapshot just no-ops the gate and the next cadence
         # picks it up.
         if stop_event is not None:
-            if stop_event.wait(initial_delay_sec):
+            if stop_event.wait(_DRIFT_MONITOR_INITIAL_DELAY_SEC):
                 return
         else:
-            _time.sleep(initial_delay_sec)
+            _time.sleep(_DRIFT_MONITOR_INITIAL_DELAY_SEC)
         # The owed plan from this loop's last completed pass. An unchanged
         # plan is not re-logged or re-recorded — one line per change keeps a
         # standing migration visible without ~288 identical lines a day.
