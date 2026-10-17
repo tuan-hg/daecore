@@ -271,12 +271,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'probe VRAM/RAM) | off (no memory probes; attempt one row on the selected device).',
         OwnerCategory.SEARCH,
     ),
-    'DAECORE_VRAM_RESERVE_MB': EnvVar(
-        'DAECORE_VRAM_RESERVE_MB', int, 0,
-        'Additional VRAM headroom (MiB) beyond measured external use and its '
-        '60-second peak, for all model admission. 0 adds no fixed reserve.',
-        OwnerCategory.SEARCH,
-    ),
     'DAECORE_RAM_RESERVE_MB': EnvVar(
         'DAECORE_RAM_RESERVE_MB', int, 0,
         'Additional host RAM headroom (MiB) beyond measured external use and its '
@@ -308,10 +302,6 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_DISABLE_PROFILE_FILE': EnvVar(
         'DAECORE_DISABLE_PROFILE_FILE', bool, False,
         'Suppress profile.log writes', OwnerCategory.OBSERVABILITY,
-    ),
-    'DAECORE_QUERY_LOG': EnvVar(
-        'DAECORE_QUERY_LOG', bool, True,
-        'Enable query log writes', OwnerCategory.OBSERVABILITY,
     ),
     'DAECORE_QUERY_LOG_PATH': EnvVar(
         'DAECORE_QUERY_LOG_PATH', Path, None,
@@ -388,11 +378,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'Budget for host connector auto-spawn and CLI search preparation '
         '(start, identity and attachment)',
         OwnerCategory.DAEMON,
-    ),
-    'DAECORE_UPDATE_CHECK': EnvVar(
-        'DAECORE_UPDATE_CHECK', bool, True,
-        'Allow passive stable-release checks and notices; set to 0 to disable. '
-        'Explicit daecore update always checks live.', OwnerCategory.DAEMON,
     ),
 
     # === Security ===

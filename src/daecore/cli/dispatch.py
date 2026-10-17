@@ -408,6 +408,9 @@ def _resolve_dispatch_residency(args, operation_type: str) -> str:
         from daecore.retrieval.resource_posture import resolve_cli_residency
 
         config = load_config()
+        from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+        pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
         args._daecore_resolved_config = config
         scoped_requires_global = False
         if not getattr(args, 'rebuild_global', False):

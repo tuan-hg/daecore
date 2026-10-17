@@ -8,9 +8,12 @@ from daecore import exit_codes, term
 
 def _memory_store():
     from daecore.config import load_config
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
     from daecore.memory.store import MemoryStore
 
-    return MemoryStore(load_config())
+    config = load_config()
+    pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
+    return MemoryStore(config)
 
 
 def _render_store_busy(exc: BaseException, retry_command: str) -> int:

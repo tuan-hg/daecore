@@ -211,6 +211,62 @@ def test_empty_registry_catch_up_is_success(tmp_path, monkeypatch):
     restart.assert_not_called()
 
 
+def test_native_only_sync_imports_under_the_accepted_gpu_reserve(tmp_path, monkeypatch):
+    from daecore.inference.memory_budget import gpu_reserve_mb
+
+    native = SimpleNamespace(
+        kind='codex',
+        consent_key='imported:codex',
+        workspace_id=None,
+        path=tmp_path / 'codex',
+        readable=True,
+    )
+    seen = []
+
+    def imported(_config, _sources):
+        seen.append(gpu_reserve_mb())
+        return SimpleNamespace(errors=(), records_imported=1, records_updated=0)
+
+    with (
+        _catchup_home(tmp_path, monkeypatch, entries=(), native=(native,)),
+        patch(
+            'daecore.config.load_authority',
+            return_value=SimpleNamespace(raw={'resources': {'gpu_reserve_mb': 96}}),
+        ),
+        patch('daecore.cli.commands.retrieval.refresh.cmd_refresh') as refresh,
+        patch('daecore.memory.native_import.import_native_memory_sources', side_effect=imported),
+    ):
+        rc = cmd_sync(_args())
+
+    assert rc == exit_codes.OK
+    refresh.assert_not_called()
+    # No corpus refresh ran to apply the setting; the sync command applies it itself.
+    assert seen == [96]
+
+
+@pytest.mark.parametrize('action, mode', [(None, 'manual'), (None, 'auto'), ('connect', 'manual')])
+def test_sync_refuses_model_work_when_its_settings_cannot_be_read(tmp_path, monkeypatch, action, mode):
+    from daecore.config import AuthorityConfigError
+
+    native = SimpleNamespace(
+        kind='codex',
+        consent_key='imported:codex',
+        workspace_id=None,
+        path=tmp_path / 'codex',
+        readable=True,
+    )
+    with (
+        _catchup_home(tmp_path, monkeypatch, entries=(), native=(native,)),
+        patch('daecore.config.load_authority', side_effect=AuthorityConfigError('settings unreadable')),
+        patch('daecore.memory.native_import.import_native_memory_sources') as imported,
+    ):
+        # A repair that lands later in the run must not let an import start unpinned.
+        rc = cmd_sync(_args(mode, action=action, source_ref='codex', json_mode=True, yes=True))
+
+    assert rc == exit_codes.FAILED
+    imported.assert_not_called()
+
+
 def test_native_configuration_failure_preserves_discovered_unconnected_sources(
     tmp_path, monkeypatch, capsys,
 ):

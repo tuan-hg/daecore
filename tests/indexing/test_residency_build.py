@@ -205,7 +205,7 @@ def test_gate_fenced_nothing_fits_refuses_without_loading_models(
     # rung of the ladder (_RAM_STARVED: budget 452 MiB < the 1536 MiB floor).
     # An offline operation must fail cleanly before loading either model.
     for name in (
-        "DAECORE_RESIDENCY", "DAECORE_RAM_RESERVE_MB", "DAECORE_VRAM_RESERVE_MB",
+        "DAECORE_RESIDENCY", "DAECORE_RAM_RESERVE_MB",
     ):
         monkeypatch.delenv(name, raising=False)
     cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db")
@@ -228,7 +228,7 @@ def test_gate_fenced_with_a_fitting_mode_stays_unannotated(tmp_path, monkeypatch
     # the doctor on every healthy fenced build and drain the signal. Killing
     # mutation: annotating on posture instead of on the offline verdict.
     for name in (
-        "DAECORE_RESIDENCY", "DAECORE_RAM_RESERVE_MB", "DAECORE_VRAM_RESERVE_MB",
+        "DAECORE_RESIDENCY", "DAECORE_RAM_RESERVE_MB",
     ):
         monkeypatch.delenv(name, raising=False)
     cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db")

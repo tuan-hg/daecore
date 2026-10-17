@@ -1,6 +1,7 @@
 """The catalogue drives the public configuration parser and resolved defaults."""
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict
 from pathlib import Path
@@ -14,12 +15,16 @@ from daecore.config import (
     ConfigError,
     DaemonConfig,
     PostureConfig,
+    QueryLogConfig,
+    ResourcesConfig,
     Setting,
     SetupConfig,
+    UpdatesConfig,
     config_from_source_payload,
     parse_authority_document,
     resolve_authority_values,
     resolve_setting,
+    runtime_config_stamp_payload,
 )
 from daecore.workspace.registry import Registry
 
@@ -47,6 +52,12 @@ def test_empty_settings_use_catalogue_and_dataclass_defaults() -> None:
     defaults = {setting.key: setting.default for setting in SETTINGS_CATALOGUE}
     assert config.daemon == DaemonConfig()
     assert config.posture == PostureConfig()
+    assert config.query_log == QueryLogConfig()
+    assert config.updates == UpdatesConfig()
+    assert config.resources == ResourcesConfig()
+    assert asdict(config.query_log) == {'enabled': defaults['query_log.enabled']}
+    assert asdict(config.updates) == {'check': defaults['updates.check']}
+    assert asdict(config.resources) == {'gpu_reserve_mb': defaults['resources.gpu_reserve_mb']}
     assert setup == SetupConfig()
     assert asdict(config.daemon) == {'keep_running': defaults['daemon.keep_running']}
     assert asdict(config.posture) == {'trusted_principals': tuple(defaults['posture.trusted_principals'])}
@@ -63,8 +74,31 @@ def test_resolving_an_array_default_does_not_share_mutable_state() -> None:
     assert next(setting.default for setting in SETTINGS_CATALOGUE if setting.type is list) == []
 
 
+def test_boot_stamp_uses_the_extended_process_projection():
+    document = parse_authority_document(b'schema_version = 2\n', source=None)
+    config, _ = resolve_authority_values(document, Registry())
+    previous = hashlib.sha256(json.dumps(
+        {'daemon': asdict(config.daemon), 'posture': asdict(config.posture)},
+        sort_keys=True, separators=(',', ':'),
+    ).encode()).hexdigest()
+
+    stamp = runtime_config_stamp_payload(document)
+
+    assert stamp['process_stable_hash'] != previous
+    assert stamp['geometry_hash'] == config.authority_geometry_hash
+    assert 'setup_hash' in stamp
+
+
 @pytest.mark.parametrize(('key', 'value', 'rule'), [
     ('daemon.keep_running', 'yes', 'must be a boolean'),
+    ('query_log.enabled', 'false', 'must be a boolean'),
+    ('query_log.enabled', 0, 'must be a boolean'),
+    ('updates.check', 'true', 'must be a boolean'),
+    ('updates.check', 1, 'must be a boolean'),
+    ('resources.gpu_reserve_mb', True, 'must be an integer'),
+    ('resources.gpu_reserve_mb', '256', 'must be an integer'),
+    ('resources.gpu_reserve_mb', 1.5, 'must be an integer'),
+    ('resources.gpu_reserve_mb', -1, 'must be at least 0'),
     ('posture.trusted_principals', 'Everyone', 'must be a list'),
     ('setup.daemon.port', True, 'must be an integer'),
     ('setup.daemon.port', '7424', 'must be an integer'),
@@ -84,6 +118,9 @@ def test_catalogue_errors_name_the_rule_and_put_the_value_last(key, value, rule)
     ('setup.daemon.port', 1), ('setup.daemon.port', 65535),
     ('setup.codex.approval_mode', 'approve'), ('setup.codex.approval_mode', 'auto'),
     ('daemon.keep_running', True), ('daemon.keep_running', False),
+    ('query_log.enabled', True), ('query_log.enabled', False),
+    ('updates.check', True), ('updates.check', False),
+    ('resources.gpu_reserve_mb', 0), ('resources.gpu_reserve_mb', 768),
 ])
 def test_allowed_values_and_range_boundaries_resolve_unchanged(key, value) -> None:
     document = _document(key, value)

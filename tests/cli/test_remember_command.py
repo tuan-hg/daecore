@@ -10,6 +10,7 @@ import pytest
 
 from daecore import exit_codes
 from daecore.cli.commands.memory import remember as command
+from daecore.config import ResourcesConfig
 from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.remember import (
     ClassificationState,
@@ -191,7 +192,7 @@ def test_command_stamps_cli_provenance_and_returns_the_typed_result(
             pass
 
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
-    monkeypatch.setattr('daecore.config.load_config', lambda: object())
+    monkeypatch.setattr('daecore.config.load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
     monkeypatch.setattr(
         'daecore.workspace.registry.current_process_scope',
         lambda: SimpleNamespace(resolved=False, workspace_id=None),
@@ -237,7 +238,7 @@ def test_store_open_failure_is_one_contracted_json_error(monkeypatch, capsys) ->
             raise RuntimeError('encrypted store is unavailable')
 
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
-    monkeypatch.setattr('daecore.config.load_config', lambda: object())
+    monkeypatch.setattr('daecore.config.load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
     monkeypatch.setattr(
         'daecore.workspace.registry.current_process_scope',
         lambda: SimpleNamespace(resolved=False, workspace_id=None),
@@ -271,7 +272,7 @@ def test_store_access_contention_is_a_typed_busy_failure(
             pass
 
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
-    monkeypatch.setattr('daecore.config.load_config', lambda: object())
+    monkeypatch.setattr('daecore.config.load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
     monkeypatch.setattr(
         'daecore.workspace.registry.current_process_scope',
         lambda: SimpleNamespace(resolved=False, workspace_id=None),
@@ -304,7 +305,7 @@ def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys) 
             raise ValueError('synthetic close failure')
 
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
-    monkeypatch.setattr('daecore.config.load_config', lambda: object())
+    monkeypatch.setattr('daecore.config.load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
     monkeypatch.setattr(
         'daecore.workspace.registry.current_process_scope',
         lambda: SimpleNamespace(resolved=False, workspace_id=None),

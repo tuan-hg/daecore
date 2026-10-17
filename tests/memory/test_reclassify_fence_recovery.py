@@ -40,7 +40,8 @@ class _Fence:
 def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
     tmp_path, monkeypatch, failure_stage,
 ):
-    config = SimpleNamespace(index_path=tmp_path / 'missing-index.db', memory_root=tmp_path / 'projects')
+    config = SimpleNamespace(index_path=tmp_path / 'missing-index.db', memory_root=tmp_path / 'projects',
+                             resources=SimpleNamespace(gpu_reserve_mb=0))
     # An older classifier's stamp keeps the record in scope.
     record = SimpleNamespace(content_type='observation', content='record',
                              classifier_version='old', tau_version='old-tau')

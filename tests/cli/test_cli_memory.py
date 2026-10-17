@@ -274,7 +274,7 @@ def test_revert_store_failures_name_the_exact_retry(monkeypatch, capsys, failure
     def _fail(*_args, **_kwargs):
         raise error
 
-    monkeypatch.setattr('daecore.config.load_config', lambda: None)
+    monkeypatch.setattr('daecore.config.load_config', lambda: types.SimpleNamespace(resources=types.SimpleNamespace(gpu_reserve_mb=0)))
     monkeypatch.setattr('daecore.memory.store.MemoryStore', lambda _config: None)
     monkeypatch.setattr('daecore.memory.correction.revert_correction', _fail)
 

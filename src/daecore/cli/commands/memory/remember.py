@@ -160,7 +160,11 @@ def cmd_remember(args) -> int:
 
     def _write() -> RememberWriteResult:
         scope = current_process_scope()
-        store = MemoryStore(load_config())
+        from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+        config = load_config()
+        pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
+        store = MemoryStore(config)
         try:
             result = store.remember(
                 content,

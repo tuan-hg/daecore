@@ -423,6 +423,13 @@ def _handle_worker_request(
     raise ValueError(f"unknown Accelerator worker operation: {operation!r}")
 
 
+def _worker_bootstrap(connection, reserve_mb: int, worker_main) -> None:
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+    pin_gpu_reserve_mb(reserve_mb)
+    worker_main(connection)
+
+
 class _WorkerClient:
     def __init__(
         self,
@@ -476,9 +483,11 @@ class _WorkerClient:
         # large send, including subsequent garbage collection on Windows.
         parent_socket, child_socket = socket.socketpair()
         parent, child = Connection(parent_socket.detach()), Connection(child_socket.detach())
+        from daecore.inference.memory_budget import gpu_reserve_mb
+
         process = context.Process(
-            target=self._worker_main,
-            args=(child,),
+            target=_worker_bootstrap,
+            args=(child, gpu_reserve_mb(), self._worker_main),
             name="daecore-accelerator-worker",
             daemon=True,
         )

@@ -1394,6 +1394,9 @@ def _execute(request, directory, *, restart_service: bool = True):
     timings: dict[str, float] = {}
     try:
         config, authority = resolve_daemon_authority('exact')
+        from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+        pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
         configuration_sha256 = authority.content_sha256 if authority.path is not None else None
         if not status.active and not state.get("decided"):
             _progress_stage("Preparing acceleration support")

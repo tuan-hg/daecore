@@ -199,7 +199,6 @@ def test_frozen_reads_have_no_telemetry_history_credit_or_persistent_effects(fro
 
     world = frozen_world
     monkeypatch.setenv('DAECORE_DISABLE_PROFILE_FILE', '0')
-    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
     monkeypatch.setenv('DAECORE_PROFILE_RECALL', '1')
     writes = []
     monkeypatch.setattr(event_log, 'append_with_rotation', lambda *_a, **_k: writes.append('event'))
@@ -780,7 +779,6 @@ def test_frozen_trace_writers_do_not_even_create_their_destinations(frozen_world
     monkeypatch.setenv('DAECORE_PROFILE_LOG_PATH', str(profile))
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(queries))
     monkeypatch.setenv('DAECORE_DISABLE_PROFILE_FILE', '0')
-    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
     monkeypatch.setattr(query_log, 'telemetry_key', lambda: b'k' * 32)
     entry = {'tool': 'recall', 'query': 'cache', 'results': [], 'duration_ms': 1,
              'channel_status': channel_status()}

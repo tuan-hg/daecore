@@ -7,18 +7,18 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.config import UpdatesConfig
 from daecore.inference.model.cache import CacheCollectionReport
 
 
 def _config():
-    return SimpleNamespace()
+    return SimpleNamespace(updates=UpdatesConfig(check=False))
 
 
 def test_artifact_janitor_failure_does_not_suppress_model_collection(
     monkeypatch, tmp_path,
 ) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
     monkeypatch.setattr(
         'daecore.storage.janitor.collect_disposable',
@@ -50,7 +50,6 @@ def test_model_collection_failure_does_not_suppress_artifact_janitor(
     monkeypatch, tmp_path,
 ) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
     called = []
     monkeypatch.setattr(
@@ -82,7 +81,6 @@ def test_returned_cleanup_errors_receive_the_same_short_retry(monkeypatch, tmp_p
     import daecore.daemon.services as daemon_services
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
     monkeypatch.setattr(
         'daecore.storage.janitor.collect_disposable',

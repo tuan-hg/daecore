@@ -22,11 +22,34 @@ _WINDOW_NS = 60 * 1_000_000_000
 _MAX_PEAKS = 4096
 _MAX_ESTIMATES = 128
 _UNSET = object()
+_GPU_RESERVE_MB: int | None = None
+
+
+def pin_gpu_reserve_mb(value: int | None) -> None:
+    """Pin the reserve for this process; None resets an isolated test process."""
+    global _GPU_RESERVE_MB
+    if value is None:
+        _GPU_RESERVE_MB = None
+        return
+    if type(value) is not int or value < 0:
+        raise ValueError('GPU reserve must be a non-negative integer in MiB')
+    if _GPU_RESERVE_MB is not None and _GPU_RESERVE_MB != value:
+        raise RuntimeError(
+            "resources.gpu_reserve_mb changed after startup; retry the command or run 'daecore restart'"
+        )
+    _GPU_RESERVE_MB = value
+
+
+def gpu_reserve_mb() -> int:
+    """The process-pinned value handed to accelerator and probe children."""
+    return _GPU_RESERVE_MB if _GPU_RESERVE_MB is not None else 0
 
 
 def reserve_bytes(provider: str) -> int:
     """Additional operator headroom beyond observed external use; zero adds none."""
-    name = 'DAECORE_RAM_RESERVE_MB' if provider == CPU_PROVIDER else 'DAECORE_VRAM_RESERVE_MB'
+    if provider != CPU_PROVIDER:
+        return gpu_reserve_mb() * _MIB
+    name = 'DAECORE_RAM_RESERVE_MB'
     try:
         return max(0, int(envconf.get(name) or 0)) * _MIB
     except (TypeError, ValueError):

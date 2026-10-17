@@ -5,15 +5,15 @@ import threading
 from types import SimpleNamespace
 
 import daecore.daemon.services as daemon_services
+from daecore.config import UpdatesConfig
 
 
 def _stop_scheduler(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     stop = threading.Event()
     stop.set()  # This test exercises the synchronous cleanup/release pass.
     scheduler = daemon_services.start_scheduler(
-        config=SimpleNamespace(),
+        config=SimpleNamespace(updates=UpdatesConfig(check=False)),
         stop_event=stop,
         wake_sec=9999.0,
     )
@@ -42,7 +42,6 @@ def test_emergency_stop_disables_automatic_artifact_cleanup(monkeypatch, tmp_pat
 
 def test_release_refresh_starts_without_artifact_cleanup(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
     calls = []
     stop = threading.Event()
@@ -53,7 +52,7 @@ def test_release_refresh_starts_without_artifact_cleanup(monkeypatch, tmp_path) 
     )
 
     scheduler = daemon_services.start_scheduler(
-        config=SimpleNamespace(),
+        config=SimpleNamespace(updates=UpdatesConfig(check=True)),
         stop_event=stop,
         wake_sec=9999.0,
     )

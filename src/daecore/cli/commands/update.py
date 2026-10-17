@@ -947,8 +947,11 @@ def _cmd_update(
         term.summary('Update request refused', ok=False, stream=sys.stderr)
         return exit_codes.USAGE
 
+    from daecore.config import load_authority, resolve_setting
     from daecore.daemon import runtime, update, update_state
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
 
+    pin_gpu_reserve_mb(resolve_setting(load_authority('ordinary').raw, 'resources.gpu_reserve_mb'))
     current_rt = runtime.current_target()
     adopting_runtime = current_rt is None and _is_pipx_venv(plan.venv_root)
     # The pre-update executable: the active runtime's, or (first adoption) this
@@ -960,7 +963,7 @@ def _cmd_update(
 
     # --- Live currency and runtime checks (before any install). ---
     # A bare explicit update always polls PyPI when it owns a published runtime;
-    # DAECORE_UPDATE_CHECK controls passive notices only. Local trees use their
+    # updates.check controls passive notices only. Local trees use their
     # exact packaged bytes for install currency and committed Git revision only
     # for passive awareness.
     source_hash = package_build.source_tree_hash(plan.install_spec)

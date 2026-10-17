@@ -433,6 +433,9 @@ def _reset_loaded_daemon_process_state():
         config = sys.modules.get('daecore.config')
         if config is not None:
             config.pin_daemon_config(None)
+        memory_budget = sys.modules.get('daecore.inference.memory_budget')
+        if memory_budget is not None:
+            memory_budget.pin_gpu_reserve_mb(None)
 
     _reset()
     yield

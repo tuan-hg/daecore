@@ -231,7 +231,6 @@ class UpdateStateTests:
         assert base is not None and descendant is not None
         state_path = tmp_path / "update-state.json"
         monkeypatch.setattr(update_state, "update_state_path", lambda: state_path)
-        monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
         monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
         original = UpdateState(
             source_kind="local", installed_version="1.0.0", runtime_target=str(tmp_path / "runtime"),
@@ -251,7 +250,6 @@ class UpdateStateTests:
     def test_passive_refresh_records_notice_and_never_installs(self, tmp_path, monkeypatch):
         path = tmp_path / "update-state.json"
         monkeypatch.setattr(update_state, "update_state_path", lambda: path)
-        monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
         monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
         import daecore
         from daecore.daemon import runtime
@@ -275,17 +273,17 @@ class UpdateStateTests:
         assert state.latest_version == "1.1.0"
         assert state.checked_at == 100.0
 
-    def test_passive_opt_out_skips_even_the_probe(self, monkeypatch):
-        monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: False)
-
-        assert update.refresh_release_notice(
-            urlopen=lambda *_a, **_k: pytest.fail("network probe must not run"),
-        ) is False
+    def test_disabled_notices_do_not_claim_cached_state(self, tmp_path, monkeypatch):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        (tmp_path / 'daecore.toml').write_bytes(b'schema_version = 2\n[updates]\ncheck = false\n')
+        monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
+        monkeypatch.setattr(update_state, 'read_update_state',
+                            lambda: pytest.fail('disabled notices must not read or claim state'))
+        assert update.claim_human_release_notice() is None
 
     def test_in_flight_probe_cannot_overwrite_new_provenance(self, tmp_path, monkeypatch):
         path = tmp_path / "update-state.json"
         monkeypatch.setattr(update_state, "update_state_path", lambda: path)
-        monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
         monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
         original = UpdateState(
             source_kind="published",
@@ -317,7 +315,6 @@ class UpdateNoticeTests:
     ):
         path = tmp_path / "update-state.json"
         monkeypatch.setattr(update_state, "update_state_path", lambda: path)
-        monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
         monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
         update_state.write_update_state(UpdateState(
             source_kind="published", installed_version="1.0.0",
@@ -348,7 +345,6 @@ class UpdateNoticeTests:
     def test_human_notice_is_claimed_at_most_daily(self, tmp_path, monkeypatch):
         path = tmp_path / "update-state.json"
         monkeypatch.setattr(update_state, "update_state_path", lambda: path)
-        monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
         monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
         update_state.write_update_state(
             UpdateState(
@@ -360,6 +356,15 @@ class UpdateNoticeTests:
             path,
         )
 
+        monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
+        settings = tmp_path / 'daecore.toml'
+        disabled = b'schema_version = 2\n[updates]\ncheck = false\n'
+        settings.write_bytes(disabled)
+        prior = path.read_bytes()
+        assert update.claim_human_release_notice(now=100.0) is None
+        assert path.read_bytes() == prior
+        settings.write_bytes(b'schema_version = 2\n[updates]\ncheck = true\n')
+
         first = update.claim_human_release_notice(now=100.0)
         second = update.claim_human_release_notice(now=101.0)
         next_day = update.claim_human_release_notice(
@@ -369,11 +374,17 @@ class UpdateNoticeTests:
         assert first is not None and "1.1.0" in first
         assert second is None
         assert next_day is not None
+        (tmp_path / 'daecore.toml.last-valid').write_bytes(disabled)
+        settings.write_bytes(b'schema_version = 2\n[updates]\ncheck = 0\n')
+        assert update.claim_human_release_notice(now=100.0 + 2 * DEFAULT_POLL_INTERVAL_SEC) is None
 
-    def test_async_refresh_returns_before_probe_finishes(self, monkeypatch):
+    def test_async_refresh_returns_before_probe_finishes(self, monkeypatch, tmp_path):
         started = threading.Event()
         release = threading.Event()
-        monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
+        # Once the daemon scheduled this work, a saved opt-out waits for restart.
+        (tmp_path / 'daecore.toml').write_bytes(b'schema_version = 2\n[updates]\ncheck = false\n')
 
         def slow_refresh():
             started.set()

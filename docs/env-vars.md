@@ -27,7 +27,6 @@ applies.
 | `DAECORE_SERVE_HANDOFF` | str | _(unset)_ | Set by an outdated installation on the serve successor it spawned from runtime/current, so a successor that still diverges refuses instead of hopping again (loop breaker; process plumbing, not an operator knob) |
 | `DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH` | str | _(unset)_ | Developer escape hatch for deliberately serving an old installation; a stale daemon can read/write retired artifact formats. Also set to 1 by product launchers when selection uses the committed update target or newest intact runtime instead of runtime/current: retained serve guards must serve that validated fallback without handing back to the rejected pointer. Current guards still select and refuse broken managed state before consulting this marker |
 | `DAECORE_SPAWN_TIMEOUT` | float | `60.0` | Daemon spawn /health probe timeout (sec); ONNX cold start can take 30-60s on first daemon spawn, so 15s was insufficient |
-| `DAECORE_UPDATE_CHECK` | bool | `True` | Allow passive stable-release checks and notices; set to 0 to disable. Explicit daecore update always checks live. |
 | `DAECORE_UPDATE_CONVERGENCE` | str | _(unset)_ | Set only on candidate-runtime children launched by a live update. The disabled-command gate also requires a live update-lock owner, so this marker alone grants nothing (process plumbing, not an operator knob) |
 
 ## observability
@@ -40,7 +39,6 @@ applies.
 | `DAECORE_PROFILE_LOG_PATH` | Path | _(unset)_ | Override profile.log path |
 | `DAECORE_PROFILE_RECALL` | bool | `False` | Emit per-recall profile events |
 | `DAECORE_PROFILE_WARMUP` | bool | `False` | Emit warmup profile events |
-| `DAECORE_QUERY_LOG` | bool | `True` | Enable query log writes |
 | `DAECORE_QUERY_LOG_PATH` | Path | _(unset)_ | Override queries.jsonl path |
 | `DAECORE_REINDEX_LOG_PATH` | Path | _(unset)_ | Override reindex.jsonl path |
 
@@ -67,7 +65,6 @@ applies.
 | `DAECORE_SEARCH_CACHE_MB` | int | `0` | Search cache envelope in MiB; 0 = derive from host memory with a 1,536 MiB floor |
 | `DAECORE_SEARCH_PRELOAD` | bool | `True` | Warm sign codes, the keyword reader and resident vector rows in the background after the daemon starts, so the first recall does not pay their load |
 | `DAECORE_SEARCH_THREADS` | int | `0` | Worker threads for the native sign-code sweep; 0 = auto (half the physical cores, at least one) |
-| `DAECORE_VRAM_RESERVE_MB` | int | `0` | Additional VRAM headroom (MiB) beyond measured external use and its 60-second peak, for all model admission. 0 adds no fixed reserve. |
 | `DAECORE_WARMUP_SKIP_REBUILD` | bool | `False` | Skip rebuild during warmup (debug) |
 
 ## security

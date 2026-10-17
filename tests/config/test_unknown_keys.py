@@ -28,6 +28,9 @@ _TABLES = {
     'ignore': 'schema_version = 2\n[ignore]\n{line}\n',
     'daemon': 'schema_version = 2\n[daemon]\n{line}\n',
     'posture': 'schema_version = 2\n[posture]\n{line}\n',
+    'query_log': 'schema_version = 2\n[query_log]\n{line}\n',
+    'updates': 'schema_version = 2\n[updates]\n{line}\n',
+    'resources': 'schema_version = 2\n[resources]\n{line}\n',
     'setup': 'schema_version = 2\n[setup]\n{line}\n',
     'setup.daemon': 'schema_version = 2\n[setup.daemon]\n{line}\n',
     'setup.codex': 'schema_version = 2\n[setup.codex]\n{line}\n',
@@ -46,10 +49,14 @@ _TABLES = {
 
 # Every key each table accepts in this release.
 CURRENT = {
-    '': ('schema_version', 'workspace', 'ignore', 'daemon', 'posture', 'setup'),
+    '': ('schema_version', 'workspace', 'ignore', 'daemon', 'posture', 'setup',
+         'query_log', 'updates', 'resources'),
     'ignore': ('patterns',),
     'daemon': ('keep_running',),
     'posture': ('trusted_principals',),
+    'query_log': ('enabled',),
+    'updates': ('check',),
+    'resources': ('gpu_reserve_mb',),
     'setup': ('daemon', 'codex'),
     'setup.daemon': ('port',),
     'setup.codex': ('approval_mode',),
@@ -109,6 +116,12 @@ patterns = []
 keep_running = false
 [posture]
 trusted_principals = []
+[query_log]
+enabled = true
+[updates]
+check = true
+[resources]
+gpu_reserve_mb = 0
 [setup.daemon]
 port = 7424
 [setup.codex]
@@ -178,7 +191,7 @@ def test_every_key_is_long_enough_for_the_near_miss_rule() -> None:
 def test_a_one_character_slip_in_a_real_key_names_the_key_it_resembles(
     table: str, key: str,
 ) -> None:
-    for slip in sorted(_slips(key) - set(CURRENT[table])):
+    for slip in sorted(_slips(key) - set(CURRENT[table]) - set(RETIRED.get(table, ()))):
         with pytest.raises(AuthorityConfigError, match='did you mean') as error:
             _parse(table, f'{slip} = 1')
         guess = str(error.value).rsplit('did you mean ', 1)[1].rstrip('?')

@@ -105,6 +105,7 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
         ),
     )
     config = SimpleNamespace(
+        resources=configuration.ResourcesConfig(),
         embedder_model="model-a",
         index_path="index.db",
     )
@@ -275,6 +276,7 @@ def test_plain_refresh_promotes_a_hard_config_swap_to_global_cold(
     monkeypatch.chdir(repo)
     _register_cwd(repo)
     config = SimpleNamespace(
+        resources=configuration.ResourcesConfig(),
         index_path=tmp_path / 'index.db',
         sources=(),
         is_global=True,
@@ -328,6 +330,7 @@ def test_approved_install_refresh_stays_scoped_before_the_first_generation(
     repo.mkdir()
     ident = _register_cwd(repo)
     config = SimpleNamespace(
+        resources=configuration.ResourcesConfig(),
         index_path=tmp_path / 'index.db',
         sources=(),
         is_global=True,
@@ -392,6 +395,7 @@ def test_plain_hard_refresh_is_installation_wide_from_an_unregistered_cwd(
     outside.mkdir()
     monkeypatch.chdir(outside)
     config = SimpleNamespace(
+        resources=configuration.ResourcesConfig(),
         index_path=tmp_path / 'index.db',
         sources=(),
         is_global=True,
@@ -443,6 +447,7 @@ def test_hard_refresh_detection_uses_served_authority_geometry(
     index_path = tmp_path / 'index.db'
     index_path.write_bytes(b'placeholder')
     config = SimpleNamespace(
+        resources=configuration.ResourcesConfig(),
         index_path=index_path,
         authority_geometry_hash='new-geometry',
     )
@@ -605,7 +610,7 @@ def test_refresh_rebuild_global_bypasses_cwd_gate_when_registry_nonempty(
         "daecore.inference.accelerator.detect_accelerator_status",
         lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
-    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=True)
+    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=True, resources=configuration.ResourcesConfig())
     monkeypatch.setattr(configuration, "load_config", lambda: cfg)
     calls: list[str] = []
     from daecore.retrieval.build import global_build
@@ -643,6 +648,7 @@ def test_refresh_reports_partial_when_memory_projection_is_incomplete(
         lambda: None,
     )
     config = SimpleNamespace(
+        resources=configuration.ResourcesConfig(),
         index_path=tmp_path / "index.db",
         sources=(),
         is_global=True,
@@ -687,6 +693,7 @@ def _global_refresh_config(monkeypatch, tmp_path):
         lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
     config = SimpleNamespace(
+        resources=configuration.ResourcesConfig(),
         index_path=tmp_path / "index.db",
         sources=(),
         is_global=True,
@@ -964,7 +971,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     # routed to a now-deleted incremental builder. The live per-chunk delta is
     # owned by the watcher, not a refresh mode.
     calls: list[str] = []
-    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=())
+    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), resources=configuration.ResourcesConfig())
     # Even if a caller passes the old flag, it must not change behavior.
     args = SimpleNamespace(incremental=True)
 
@@ -1150,7 +1157,7 @@ def _make_alive_snap(accel_label: str = 'Vulkan', port: int = 7424) -> dict:
 
 
 def _make_full_cfg(tmp_path):
-    return SimpleNamespace(index_path=tmp_path / "index.db", sources=())
+    return SimpleNamespace(index_path=tmp_path / "index.db", sources=(), resources=configuration.ResourcesConfig())
 
 
 def _patch_build_global(monkeypatch, result=None):
@@ -1346,7 +1353,7 @@ def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_pa
 def _refresh_with_config(tmp_path, *, cold: bool = False) -> int:
     return retrieval.cmd_refresh(
         SimpleNamespace(rebuild_global=True, cold=True) if cold else SimpleNamespace(),
-        config_override=SimpleNamespace(index_path=tmp_path / 'index.db'),
+        config_override=SimpleNamespace(index_path=tmp_path / 'index.db', resources=configuration.ResourcesConfig()),
     )
 
 

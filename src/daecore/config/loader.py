@@ -39,6 +39,9 @@ from daecore.config.schema import (
     DaemonConfig,
     DiscoveryConfig,
     PostureConfig,
+    QueryLogConfig,
+    ResourcesConfig,
+    UpdatesConfig,
     build_setup_config,
     validate_current_config_data,
 )
@@ -490,6 +493,9 @@ def _build_config(
     try:
         daemon_cfg = DaemonConfig(keep_running=resolve_setting(data, 'daemon.keep_running'))
         posture_cfg = _parse_posture(data)
+        query_log_cfg = QueryLogConfig(enabled=resolve_setting(data, 'query_log.enabled'))
+        updates_cfg = UpdatesConfig(check=resolve_setting(data, 'updates.check'))
+        resources_cfg = ResourcesConfig(gpu_reserve_mb=resolve_setting(data, 'resources.gpu_reserve_mb'))
     except ConfigError:
         raise
     except ValueError as exc:
@@ -507,6 +513,9 @@ def _build_config(
         discovery=discovery_cfg,
         daemon=daemon_cfg,
         posture=posture_cfg,
+        query_log=query_log_cfg,
+        updates=updates_cfg,
+        resources=resources_cfg,
         memory_root=memory_root,
         is_global=is_global,
         registry_signature=signature,

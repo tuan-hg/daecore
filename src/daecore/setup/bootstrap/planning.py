@@ -557,6 +557,10 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         detail=f'{runtime_config.config.embedder_model}; authority validated',
     )
 
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+    pin_gpu_reserve_mb(runtime_config.config.resources.gpu_reserve_mb)
+
     # Resolve the execution profile only when the models lane is selected.
     # The approval preview covers the later side-by-side transition too.
     accelerator_needed = 'models' if 'models' not in opts.skip else None

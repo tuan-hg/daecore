@@ -11,6 +11,7 @@ import pytest
 from daecore import exit_codes
 from daecore.backup.checkpoint.contracts import CheckpointRestoreResult, CheckpointResult
 from daecore.cli.commands.memory import backup as backup_commands
+from daecore.config import ResourcesConfig
 from daecore.storage.encrypted_snapshot import BackupRestoreError
 from tests.term.shape import closing_verdicts, shape
 
@@ -36,7 +37,7 @@ def _restore_args(tmp_path, **overrides):
 
 def _engine_stub(monkeypatch, config=None, **members):
     """Pin the engine and config seams both commands resolve through."""
-    resolved = SimpleNamespace() if config is None else config
+    resolved = SimpleNamespace(resources=ResourcesConfig()) if config is None else config
     monkeypatch.setattr(backup_commands, "load_config", lambda: resolved)
     members.setdefault(
         'plan_explicit_restore',

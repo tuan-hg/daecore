@@ -36,7 +36,6 @@ def test_live_doctor_reads_preserve_content_and_suppress_durable_read_effects(fr
     world.view.close()
     current_operation_context().release_admission_lease()
     assert read_posture.current() is None
-    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
     monkeypatch.setenv('DAECORE_PROFILE_RECALL', '1')
     registry = install_registry(AttachmentRegistry())
     registry.install_attach_token('doctor-test')

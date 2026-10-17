@@ -53,8 +53,21 @@ _TOP_LEVEL_KEYS = frozenset(
 # later release retires never stops Daecore from starting. A near-miss of a
 # known key in the same table is an error instead: ignoring a misspelt opt-out
 # would silently invert it. The cutoff is measured: it catches any
-# one-character slip in a key of four or more characters and matches no
-# retired key (tests/config/test_unknown_keys.py).
+# one-character slip in a key of four or more characters. Exact retired
+# names are only reported, even if a later setting resembles them.
+_RETIRED_KEYS = {
+    '': frozenset({
+        'fusion', 'recall', 'embedder', 'reranker', 'induce', 'graph', 'overrides',
+        'roots', 'security', 'scope', 'update', 'sources', 'salience', 'retrieval',
+        'index', 'live_reindex', 'memory', 'maintenance', 'mcp',
+    }),
+    'daemon': frozenset({'idle_timeout_sec'}),
+    'setup.daemon': frozenset({'bind_host'}),
+    'workspace.sources': frozenset({
+        'purpose', 'examples', 'embedding_eligible', 'parser', 'reconstitute',
+        'origin', 'origin_subtype',
+    }),
+}
 NEAR_MISS_CUTOFF = 0.75
 _BARE_KEY_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 
@@ -131,6 +144,7 @@ def _drop_unknown(
     where: str,
     source: Path | None,
     unknown: list[str],
+    retired: frozenset[str] = frozenset(),
 ) -> None:
     """Remove the keys ``known`` lacks from ``table``, recording each one.
 
@@ -139,7 +153,7 @@ def _drop_unknown(
     """
     for key in [key for key in table if key not in known]:
         score, guess = max((_similarity(key, name), name) for name in sorted(known))
-        if score >= NEAR_MISS_CUTOFF:
+        if key not in retired and score >= NEAR_MISS_CUTOFF:
             raise _fail(
                 source,
                 f'{_key_path(where, key)} is not a known setting; '
@@ -192,7 +206,8 @@ def _validate_table(
 ) -> None:
     if not isinstance(raw, dict):
         raise _fail(source, f'{where} must be a table')
-    _drop_unknown(raw, schema, where=where, source=source, unknown=unknown)
+    _drop_unknown(raw, schema, where=where, source=source, unknown=unknown,
+                  retired=_RETIRED_KEYS.get(where, frozenset()))
     for key, child_schema in schema.items():
         if key not in raw:
             continue
@@ -265,7 +280,7 @@ def _parse_stanza(
             source_where = f'{where}.sources[{index}]'
             _drop_unknown(
                 raw_source, SOURCE_KEYS, where=source_where, source=source,
-                unknown=unknown,
+                unknown=unknown, retired=_RETIRED_KEYS['workspace.sources'],
             )
             options = raw_source.get('parser_options')
             if isinstance(options, dict):
@@ -328,7 +343,8 @@ def parse_authority_document(
         )
 
     unknown: list[str] = []
-    _drop_unknown(data, _TOP_LEVEL_KEYS, where='', source=source, unknown=unknown)
+    _drop_unknown(data, _TOP_LEVEL_KEYS, where='', source=source, unknown=unknown,
+                  retired=_RETIRED_KEYS[''])
     for table, schema in _GLOBAL_TABLE_SCHEMA.items():
         if table in data:
             _validate_table(

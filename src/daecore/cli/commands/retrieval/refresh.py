@@ -539,6 +539,9 @@ def _cmd_refresh(
         config = getattr(args, '_daecore_resolved_config', None)
         if config is None:
             config = configuration.load_config()
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+    pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
     pending_rc = _refuse_pending_profile_transition()
     if pending_rc is not None:
         return pending_rc

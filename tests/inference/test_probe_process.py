@@ -32,6 +32,33 @@ def test_probe_runs_in_the_selected_python_environment(monkeypatch):
     assert result.stdout.splitlines() == [sys.prefix, 'verified · café']
 
 
+@pytest.mark.parametrize('reserve', [0, 2])
+def test_probe_inherits_gpu_reserve_for_capacity_and_admission(monkeypatch, reserve):
+    import json
+
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+    pin_gpu_reserve_mb(reserve)
+    monkeypatch.setenv('DAECORE_VRAM_RESERVE_MB', '999')
+    monkeypatch.setenv('DAECORE_RAM_RESERVE_MB', '3')
+    result = probe.run_python_probe('''
+from daecore.inference.memory_budget import DeviceMemory, MemoryBudget, reserve_bytes
+from daecore.inference.hardware import CUDA_PROVIDER, CPU_PROVIDER
+sample = DeviceMemory(CUDA_PROVIDER, 'synthetic', 16 << 20, 4 << 20, None, 1 << 20, ('fake',))
+capacity = MemoryBudget().observe(CUDA_PROVIDER, reading=sample)
+capacity.admit(capacity.available_bytes)
+try:
+    capacity.admit(capacity.available_bytes + 1)
+except AcceleratorError as error:
+    refused = error.code
+else:
+    refused = None
+print(json.dumps([capacity.reserve_bytes, capacity.available_bytes, reserve_bytes(CPU_PROVIDER), refused]))
+''')
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [reserve << 20, (12 - reserve) << 20, 3 << 20, 'gpu_memory_insufficient']
+
+
 @pytest.mark.parametrize('code', ['gpu_memory_insufficient', 'gpu_queue_timeout', 'gpu_provider_failed'])
 def test_accelerator_cause_survives_the_real_probe_process(code):
     from daecore.inference.execution import AcceleratorError

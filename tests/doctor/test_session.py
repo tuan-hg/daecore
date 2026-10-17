@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+from daecore.config import ResourcesConfig
+
 
 def test_absent_authority_is_partial_unsealed_and_non_provisioning(tmp_path) -> None:
     from daecore.doctor.session import run_doctor
@@ -12,6 +14,7 @@ def test_absent_authority_is_partial_unsealed_and_non_provisioning(tmp_path) -> 
     result = run_doctor(
         home_dir=home,
         config_override=SimpleNamespace(
+            resources=ResourcesConfig(),
             repo_root=tmp_path,
             index_path=home / "index.db",
         ),
@@ -96,6 +99,7 @@ def test_session_holds_and_releases_one_campaign_lease(
     result = session.run_doctor(
         home_dir=tmp_path,
         config_override=SimpleNamespace(
+            resources=ResourcesConfig(),
             repo_root=tmp_path,
             index_path=tmp_path / "index.db",
         ),
@@ -136,6 +140,7 @@ def test_active_campaign_returns_typed_interrupted_result_without_waiting(
     result = session.run_doctor(
         home_dir=tmp_path,
         config_override=SimpleNamespace(
+            resources=ResourcesConfig(),
             repo_root=tmp_path,
             index_path=tmp_path / "index.db",
         ),

@@ -131,6 +131,13 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
         )
         return
 
+    from daecore.config import pin_daemon_config
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+    config = get_context().config()
+    pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
+    pin_daemon_config(config)
+
     # Pair recovery must finish before startup mutates or accepts any content
     # plane. In particular, a directly launched daemon must not initialize the
     # store while another live process is between runtime/index pointer moves.

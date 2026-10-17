@@ -12,6 +12,7 @@ from daecore.inference.memory_budget import (
     ModelMemory,
     artifact_bytes,
     model_identity,
+    pin_gpu_reserve_mb,
     reserve_bytes,
 )
 from daecore.lifecycle_gate import lifecycle_control_dir
@@ -89,21 +90,26 @@ def test_stale_observation_cannot_credit_a_later_allocation():
     assert next(iter(next(iter(state['devices'].values()))['owners'].values()))['used'] == 4000
 
 
-@pytest.mark.parametrize('provider,var', [(CUDA_PROVIDER, 'DAECORE_VRAM_RESERVE_MB'), (CPU_PROVIDER, 'DAECORE_RAM_RESERVE_MB')])
-def test_operator_reserve_is_additional_headroom_for_both_domains(monkeypatch, provider, var):
-    monkeypatch.delenv(var, raising=False)
+@pytest.mark.parametrize('provider', [CUDA_PROVIDER, CPU_PROVIDER])
+def test_operator_reserve_is_additional_headroom_for_both_domains(monkeypatch, provider):
+    monkeypatch.setenv('DAECORE_RAM_RESERVE_MB', '0')
+    monkeypatch.setenv('DAECORE_VRAM_RESERVE_MB', '999')
     assert reserve_bytes(provider) == 0
     sample = reading(provider=provider, total=16 << 20, used=4 << 20, own=1 << 20)
     owner = MemoryBudget()
     assert owner.observe(provider, reading=sample).available_bytes == 12 << 20
-    monkeypatch.setenv(var, '2')
+    if provider == CPU_PROVIDER:
+        monkeypatch.setenv('DAECORE_RAM_RESERVE_MB', '2')
+    else:
+        pin_gpu_reserve_mb(2)
     capacity = owner.observe(provider, reading=sample)
     assert capacity.reserve_bytes == 2 << 20 and capacity.available_bytes == 10 << 20
     capacity.admit(10 << 20)
     with pytest.raises(AcceleratorError) as caught:
         capacity.admit((10 << 20) + 1)
     assert caught.value.code == 'gpu_memory_insufficient'
-    monkeypatch.setenv(var, '-1')
+    monkeypatch.setenv('DAECORE_RAM_RESERVE_MB', '-1')
+    pin_gpu_reserve_mb(None)
     assert reserve_bytes(provider) == 0
 
 

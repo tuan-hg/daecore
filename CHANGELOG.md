@@ -6,6 +6,18 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: query logging, update checks and GPU headroom are settings
+  (2026-10-17).** Use `[query_log] enabled`, `[updates] check` and
+  `[resources] gpu_reserve_mb` in `daecore.toml`. The daemon applies changes
+  at its next start; `status` reports when a restart is needed. Standalone
+  commands read update and GPU settings when they start. The reserve is
+  extra headroom in MiB beyond measured GPU use by other programs. Disabling
+  query logging stops future entries after restart and keeps existing
+  history. `DAECORE_QUERY_LOG`, `DAECORE_UPDATE_CHECK` and
+  `DAECORE_VRAM_RESERVE_MB` no longer have an effect; the query-log path and
+  RAM reserve overrides remain available. Retired settings names remain
+  reported and ignored even when they resemble a new name.
+
 - **Fixed: CLI search shares the tool execution deadline (2026-10-17).**
   Starting and attaching the daemon no longer consumes search time. The
   daemon enforces the same 30-second deadline as MCP tools, and the CLI

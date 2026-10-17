@@ -150,6 +150,31 @@ def test_background_services_are_independent_of_readiness_and_each_other(monkeyp
     )
 
 
+def test_direct_stdio_boot_pins_settings_before_readiness(tmp_path, monkeypatch):
+    from daecore.config import load_config, load_daemon_config
+    from daecore.inference.memory_budget import gpu_reserve_mb
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    settings = tmp_path / 'daecore.toml'
+    settings.write_bytes(b'schema_version = 2\n[resources]\ngpu_reserve_mb = 12\n')
+    serving = isolated_content_plane(monkeypatch)
+    observed = []
+
+    def ready(**_kwargs):
+        observed.append(gpu_reserve_mb())
+        settings.write_bytes(b'schema_version = 2\n[resources]\ngpu_reserve_mb = 99\n')
+        assert load_config().resources.gpu_reserve_mb == 99
+        assert load_daemon_config() is serving.config()
+        assert load_daemon_config().resources.gpu_reserve_mb == 12
+
+    monkeypatch.setattr(serving.readiness, 'begin', ready)
+    server_boot.common_boot(start_lifecycle_services=False)
+    server_boot.common_boot(start_lifecycle_services=False)
+
+    assert observed == [12, 12]
+    assert gpu_reserve_mb() == 12
+
+
 def _posture_report(*exposed):
     return posture.PostureReport('nt', tuple(
         posture.PostureItem(label, posture.KIND_DIR, posture.STATE_EXPOSED, detail)

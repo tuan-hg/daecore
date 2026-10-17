@@ -229,6 +229,28 @@ def test_add_registers_and_builds(tmp_path, capsys):
         conn.close()
 
 
+def test_add_builds_its_index_under_the_accepted_gpu_reserve(tmp_path):
+    from daecore.inference.memory_budget import gpu_reserve_mb
+    from tests._authority_fixtures import write_authority
+
+    root = tmp_path / "repo-gpu"
+    _make_workspace(
+        root, doc_name="a.md",
+        body="# Alpha\n\nEnough body content for the section parser to index it as a chunk.\n",
+    )
+    (tmp_path / "home").mkdir(exist_ok=True)
+    write_authority(tmp_path / "home", top_level="[resources]\ngpu_reserve_mb = 64")
+    seen = []
+
+    def build(*_args, **_kwargs):
+        seen.append(gpu_reserve_mb())
+        return {'chunk_count': 1}
+
+    with mock.patch('daecore.retrieval.rebuild.rebuild_index', side_effect=build):
+        assert _add(root) == 0
+    assert seen == [64]
+
+
 def test_repeat_absorb_uses_authority_and_never_reimports_repository_files(
     tmp_path,
 ):

@@ -226,8 +226,11 @@ def run(args) -> int:
         term.emit_line(rendered_guide())
         return 0
     if args.accelerator:
+        from daecore.config import load_authority, resolve_setting
         from daecore.daemon.profile_setup import configure_accelerator
+        from daecore.inference.memory_budget import pin_gpu_reserve_mb
 
+        pin_gpu_reserve_mb(resolve_setting(load_authority('ordinary').raw, 'resources.gpu_reserve_mb'))
         return configure_accelerator(args.accelerator)
 
     if args.emit_plan:

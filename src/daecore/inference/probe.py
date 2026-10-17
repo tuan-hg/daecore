@@ -37,8 +37,12 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
             executable = base
         elif executable.parent.name.casefold() == 'scripts':
             raise OSError('probe interpreter has no verified venv base')
+    from daecore.inference.memory_budget import gpu_reserve_mb
+
     wrapped = (
         'import json\n'
+        'from daecore.inference.memory_budget import pin_gpu_reserve_mb\n'
+        f'pin_gpu_reserve_mb({gpu_reserve_mb()!r})\n'
         'from daecore.inference.execution import AcceleratorError\n'
         'try:\n' + indent(script, '    ') + '\n'
         'except AcceleratorError as exc:\n'

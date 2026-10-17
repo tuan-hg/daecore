@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.config import UpdatesConfig
 from daecore.status import resources
 
 
@@ -158,7 +159,6 @@ def test_resource_work_starts_off_the_readiness_thread_and_retries_failure(tmp_p
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
     entered, release, stop = threading.Event(), threading.Event(), threading.Event()
     threads = []
@@ -179,7 +179,7 @@ def test_resource_work_starts_off_the_readiness_thread_and_retries_failure(tmp_p
 
     monkeypatch.setattr(threading, 'Thread', thread)
     monkeypatch.setattr(resources, 'refresh_resources', measure)
-    scheduler = start_scheduler(config=SimpleNamespace(), stop_event=stop)
+    scheduler = start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False)), stop_event=stop)
     try:
         assert entered.wait(5)
         assert observations == [(threads[0].ident, BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'])]
@@ -201,7 +201,6 @@ def test_scheduler_retries_failed_state_publication_without_restart(tmp_path, mo
     from daecore.daemon.services import start_scheduler
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
     original = _atomic_file.atomic_write_bytes
     state_path = default_state_path()
@@ -224,7 +223,7 @@ def test_scheduler_retries_failed_state_publication_without_restart(tmp_path, mo
     monkeypatch.setattr(_atomic_file, 'atomic_write_bytes', publish)
     monkeypatch.setattr(threading, 'Thread', thread)
     monkeypatch.setattr(resources, 'refresh_resources', lambda _: observed.set())
-    scheduler = start_scheduler(config=SimpleNamespace(), stop_event=stop, wake_sec=1)
+    scheduler = start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False)), stop_event=stop, wake_sec=1)
     try:
         assert observed.wait(5)
     finally:

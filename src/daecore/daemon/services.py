@@ -59,7 +59,6 @@ def start_scheduler(
     from daecore.daemon.scheduler import Scheduler, default_state_path
     from daecore.daemon.update import (
         DEFAULT_POLL_INTERVAL_SEC,
-        passive_update_checks_enabled,
         start_release_notice_refresh,
     )
 
@@ -68,7 +67,7 @@ def start_scheduler(
         # config, never from the launch cwd's daecore.toml.
         config = load_daemon_config()
 
-    _release_checks_enabled = passive_update_checks_enabled()
+    _release_checks_enabled = config.updates.check
     _prune_enabled = not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED')
 
     _log = _logging.getLogger(__name__)

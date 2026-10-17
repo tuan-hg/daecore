@@ -393,7 +393,6 @@ def test_separate_passages_keep_valid_query_log_counts(
     # the assertion: the writer validates every entry and drops one whose
     # counts disagree rather than storing it degraded.
     configure_telemetry_key(b'k' * 32)
-    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
     assert write_query_entry(**captured)
     (entry,), _total = query_log.read_entries()
@@ -405,6 +404,43 @@ def test_separate_passages_keep_valid_query_log_counts(
     assert entry['channel_status']['corpus']['computed_only_rows'] == sum(
         row['shown'] == 'computed_only' for row in rows if row.get('memory_id') is None
     )
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_recall_logging_uses_its_serving_settings_and_keeps_history(fused_recall, monkeypatch, tmp_path, enabled):
+    from daecore.observability import query_log
+    from daecore.observability.telemetry_seal import configure_telemetry_key
+    from tests._helpers.query_log import channel_status
+
+    setting = f'[query_log]\nenabled = {str(enabled).lower()}\n'
+    fused_recall(_TWO_SOURCE_TOML.replace('schema_version = 2\n', 'schema_version = 2\n' + setting))
+    monkeypatch.setenv('DAECORE_QUERY_LOG', '0' if enabled else '1')
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
+    configure_telemetry_key(b'k' * 32)
+    assert write_query_entry(tool='recall', query='earlier query', results=[], duration_ms=1,
+                             channel_status=channel_status())
+    monkeypatch.setattr(query_log, 'append_recall', write_query_entry)
+
+    server_tools_recall.recall('render a page')
+    config = serving_context().config()
+    payload = config.config_path.read_bytes()
+    config.config_path.write_bytes(payload.replace(setting.encode(),
+        f'[query_log]\nenabled = {str(not enabled).lower()}\n'.encode()))
+    server_tools_recall.recall('render another page')
+
+    entries, total = query_log.read_entries()
+    assert total == 1 + 2 * enabled
+    assert {entry['query'] for entry in entries} == (
+        {'earlier query', 'render a page', 'render another page'} if enabled else {'earlier query'}
+    )
+    assert serving_context().config().query_log.enabled is enabled
+    from daecore.server.watch_events import append_reindex_event
+
+    reindex_log = tmp_path / 'reindex.jsonl'
+    monkeypatch.setenv('DAECORE_REINDEX_LOG_PATH', str(reindex_log))
+    append_reindex_event({'kind': 'watcher_failed', 'error': 'synthetic failure', 'pid': 123,
+                          'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0})
+    assert json.loads(reindex_log.read_bytes())['kind'] == 'watcher_failed'
 
 
 def test_recall_scores_both_channels_on_a_keyword_query(fused_recall, monkeypatch):

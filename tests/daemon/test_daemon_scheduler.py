@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.config import UpdatesConfig
 from daecore.daemon.scheduler import (
     SCHEDULER_STATE_VERSION,
     Scheduler,
@@ -372,11 +373,14 @@ class DaemonCommandSchedulerWiringTests:
         self, monkeypatch, tmp_path,
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
+        monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
         import daecore.daemon.services as daemon_services
 
-        cfg = SimpleNamespace()
+        monkeypatch.setattr('daecore.daemon.update.start_release_notice_refresh',
+                            lambda: pytest.fail('disabled checks must not start a probe'))
+
+        cfg = SimpleNamespace(updates=UpdatesConfig(check=False))
 
         stop = threading.Event()
         stop.set()
@@ -388,12 +392,12 @@ class DaemonCommandSchedulerWiringTests:
         self, monkeypatch, tmp_path,
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.delenv('DAECORE_UPDATE_CHECK', raising=False)
+        monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
         import daecore.daemon.services as daemon_services
         import daecore.daemon.update as update
 
-        cfg = SimpleNamespace()
+        cfg = SimpleNamespace(updates=UpdatesConfig(check=True))
         calls = []
         stop = threading.Event()
         stop.set()  # Resource-worker behavior has its own lifecycle test.
@@ -424,7 +428,6 @@ class DaemonCommandSchedulerWiringTests:
 
     def test_artifact_prune_runs_under_its_registered_operation(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
         monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
         import daecore.daemon.services as daemon_services
         import daecore.daemon.update as update
@@ -443,7 +446,7 @@ class DaemonCommandSchedulerWiringTests:
 
         monkeypatch.setattr(janitor, 'collect_disposable', collect_disposable)
         scheduler = daemon_services.start_scheduler(
-            config=SimpleNamespace(),
+            config=SimpleNamespace(updates=UpdatesConfig(check=True)),
             stop_event=stop,
             wake_sec=9999.0,
         )
@@ -457,7 +460,6 @@ def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
     import daecore.daemon.services as daemon_services
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
     monkeypatch.setattr('daecore.daemon.update.start_release_notice_refresh', lambda: None)
     monkeypatch.setattr('daecore.status.resources.refresh_resources', lambda _: None)
@@ -471,7 +473,7 @@ def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
 
     monkeypatch.setattr(threading, 'Thread', thread)
     stop = threading.Event()
-    daemon_services.start_scheduler(config=SimpleNamespace(),
+    daemon_services.start_scheduler(config=SimpleNamespace(updates=UpdatesConfig()),
                                      stop_event=stop, wake_sec=9999)
     stop.set()
     assert len(threads) == 1

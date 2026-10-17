@@ -406,54 +406,55 @@ def recall(
         1 for item in delivered if item.get('channel') == 'generated_memory'
     )
     elapsed_ms = (time.perf_counter() - t0) * 1000
-    query_log.append_recall(
-        tool='recall',
-        query=query,
-        results=log_results,
-        duration_ms=elapsed_ms,
-        max_results=len(bundle['items']),
-        agent_runtime=agent_runtime,
-        agent_session=agent_session,
-        recall_focus=resolved_focus,
-        focus_explicit=bool(focus_explicit),
-        strict_role_inventory={role: len(ranks) for role, ranks in bundle['focus_map'].items() if role != 'corrected'},
-        inspection_hint_reasons=(['correction_lineage'] if bundle['focus_map'].get('corrected') else []),
-        channel_status={
-            'corpus': {
-                'attempted': bool(corpus_channel_state.get('attempted', True)),
-                'delivered_rows': hits - memory_delivered,
-                'computed_only_rows': sum(
-                    1 for row in log_results
-                    if row.get('shown') == 'computed_only'
-                    and not row.get('memory_id')
-                ),
-                'degraded': bool(corpus_channel_state.get('degraded')),
-                **(
-                    {'degradation_reason': str(corpus_channel_state['reason'])}
-                    if corpus_channel_state.get('reason')
-                    else {}
-                ),
+    if get_context().config().query_log.enabled:
+        query_log.append_recall(
+            tool='recall',
+            query=query,
+            results=log_results,
+            duration_ms=elapsed_ms,
+            max_results=len(bundle['items']),
+            agent_runtime=agent_runtime,
+            agent_session=agent_session,
+            recall_focus=resolved_focus,
+            focus_explicit=bool(focus_explicit),
+            strict_role_inventory={role: len(ranks) for role, ranks in bundle['focus_map'].items() if role != 'corrected'},
+            inspection_hint_reasons=(['correction_lineage'] if bundle['focus_map'].get('corrected') else []),
+            channel_status={
+                'corpus': {
+                    'attempted': bool(corpus_channel_state.get('attempted', True)),
+                    'delivered_rows': hits - memory_delivered,
+                    'computed_only_rows': sum(
+                        1 for row in log_results
+                        if row.get('shown') == 'computed_only'
+                        and not row.get('memory_id')
+                    ),
+                    'degraded': bool(corpus_channel_state.get('degraded')),
+                    **(
+                        {'degradation_reason': str(corpus_channel_state['reason'])}
+                        if corpus_channel_state.get('reason')
+                        else {}
+                    ),
+                },
+                'memory': {
+                    'attempted': bool(memory_channel_state.get('attempted', True)),
+                    'delivered_rows': memory_delivered,
+                    'computed_only_rows': sum(
+                        1 for row in log_results
+                        if row.get('shown') == 'computed_only' and row.get('memory_id')
+                    ),
+                    'degraded': bool(memory_channel_state.get('degraded')),
+                    **(
+                        {
+                            'degradation_reason': str(
+                                memory_channel_state.get('reason')
+                            )
+                        }
+                        if memory_channel_state.get('reason')
+                        else {}
+                    ),
+                },
             },
-            'memory': {
-                'attempted': bool(memory_channel_state.get('attempted', True)),
-                'delivered_rows': memory_delivered,
-                'computed_only_rows': sum(
-                    1 for row in log_results
-                    if row.get('shown') == 'computed_only' and row.get('memory_id')
-                ),
-                'degraded': bool(memory_channel_state.get('degraded')),
-                **(
-                    {
-                        'degradation_reason': str(
-                            memory_channel_state.get('reason')
-                        )
-                    }
-                    if memory_channel_state.get('reason')
-                    else {}
-                ),
-            },
-        },
-    )
+        )
     audit = {
         'records_read': hits,
         'scores': [item.get('score') for item in delivered[:5] if item.get('score') is not None],

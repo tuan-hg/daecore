@@ -4,17 +4,21 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.config import ResourcesConfig
 
-def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) -> None:
+
+@pytest.mark.parametrize('reserve', [0, 96])
+def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path, reserve) -> None:
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.assurance_runtime.provider_set import build_assurance_provider_set
+    from daecore.inference.memory_budget import gpu_reserve_mb
     from daecore.observability.assurance_provider import EventSchemaCampaignProvider
 
     catalog = build_builtin_catalog()
     integrity_owner = SimpleNamespace()
     providers = build_assurance_provider_set(
         home=tmp_path,
-        config=SimpleNamespace(index_path=tmp_path / "index.db"),
+        config=SimpleNamespace(resources=ResourcesConfig(reserve), index_path=tmp_path / "index.db"),
         master=SimpleNamespace(key=b"k" * 32),
         ledger=SimpleNamespace(),
         catalog=catalog,
@@ -23,6 +27,7 @@ def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) 
         workspace_count=0,
     )
 
+    assert gpu_reserve_mb() == reserve
     assert providers.observations.ids() == catalog.provider_ids
     assert providers.campaign.ids() == catalog.provider_ids
     assert providers.integrity is integrity_owner
@@ -30,6 +35,41 @@ def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) 
         providers.campaign.require("observability.event-schema.provider"),
         EventSchemaCampaignProvider,
     )
+
+
+def test_without_settings_the_acceleration_probe_never_runs(tmp_path, monkeypatch) -> None:
+    from daecore.assurance.providers import ObservationUnavailable
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.provider_set import build_assurance_provider_set
+    from tests.assurance.test_execution_profile_findings import _accel_status, _seed_profile
+    from tests.assurance.test_feature_providers import _health
+
+    _seed_profile(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.detect_accelerator_status",
+        lambda: _accel_status(("WebGpuExecutionProvider", "CPUExecutionProvider")),
+    )
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.verify_runtime_provider",
+        lambda *_args, **_kwargs: pytest.fail("the execution probe must not run"),
+    )
+    providers = build_assurance_provider_set(
+        home=tmp_path,
+        config=None,
+        master=SimpleNamespace(key=b"k" * 32),
+        ledger=SimpleNamespace(),
+        catalog=build_builtin_catalog(),
+        checkpoint_engine=SimpleNamespace(),
+        integrity_owner=SimpleNamespace(),
+        workspace_count=0,
+    )
+    acceleration = providers.observations.require("models.acceleration.provider")
+
+    # Discovery still reports; only the probe that needs the reserve is unavailable.
+    assert acceleration.observe(_health(acceleration.provider_id)).verdict.value == "pass"
+    with pytest.raises(ObservationUnavailable) as raised:
+        acceleration.observe_campaign(_health(acceleration.provider_id), None)
+    assert raised.value.reason_code == "model_probe_unavailable"
 
 
 def test_storage_provider_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
@@ -44,7 +84,7 @@ def test_storage_provider_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
     integrity_owner = SimpleNamespace()
     providers = build_assurance_provider_set(
         home=home,
-        config=SimpleNamespace(index_path=home / "index.db"),
+        config=SimpleNamespace(resources=ResourcesConfig(), index_path=home / "index.db"),
         master=SimpleNamespace(key=b"k" * 32),
         ledger=SimpleNamespace(),
         catalog=catalog,
@@ -92,7 +132,7 @@ def test_encryption_subject_is_stable_across_a_real_read_only_open(tmp_path):
     assert not database.with_name('meta.enc-wal').exists()
     catalog = build_builtin_catalog()
     providers = build_assurance_provider_set(
-        home=tmp_path, config=SimpleNamespace(index_path=tmp_path / 'index.db'),
+        home=tmp_path, config=SimpleNamespace(resources=ResourcesConfig(), index_path=tmp_path / 'index.db'),
         master=SimpleNamespace(key=b'k' * 32),
         ledger=SimpleNamespace(), catalog=catalog, checkpoint_engine=SimpleNamespace(),
         integrity_owner=SimpleNamespace(), workspace_count=0,

@@ -142,6 +142,21 @@ class DaemonConfig:
 
 
 @dataclass(frozen=True)
+class QueryLogConfig:
+    enabled: bool = SETTINGS_BY_KEY['query_log.enabled'].default
+
+
+@dataclass(frozen=True)
+class UpdatesConfig:
+    check: bool = SETTINGS_BY_KEY['updates.check'].default
+
+
+@dataclass(frozen=True)
+class ResourcesConfig:
+    gpu_reserve_mb: int = SETTINGS_BY_KEY['resources.gpu_reserve_mb'].default
+
+
+@dataclass(frozen=True)
 class MemoryConfig:
     """Optional suggestions of similar owned memories after a distinct write.
 
@@ -267,6 +282,9 @@ class Config:
     live_reindex: LiveReindexConfig = field(default_factory=LiveReindexConfig)
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     posture: PostureConfig = field(default_factory=PostureConfig)
+    query_log: QueryLogConfig = field(default_factory=QueryLogConfig)
+    updates: UpdatesConfig = field(default_factory=UpdatesConfig)
+    resources: ResourcesConfig = field(default_factory=ResourcesConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     # Generated memory is installation-global: the store lives under the home
     # that holds this root, and `MemoryStore` refuses a config without one.

@@ -105,6 +105,12 @@ def test_explicit_defaults_are_a_semantic_noop() -> None:
     edited = BASE + '''
 [daemon]
 keep_running = false
+[query_log]
+enabled = true
+[updates]
+check = true
+[resources]
+gpu_reserve_mb = 0
 '''
     change = classify_change(
         _doc(BASE), _doc(edited), _registry('ws-alpha', 'ws-beta')
@@ -114,6 +120,9 @@ keep_running = false
 
 @pytest.mark.parametrize(('table', 'key'), [
     ('daemon', 'keep_running = true'),
+    ('query_log', 'enabled = false'),
+    ('updates', 'check = false'),
+    ('resources', 'gpu_reserve_mb = 768'),
     ('posture', 'trusted_principals = ["CodexSandboxUsers"]'),
 ])
 def test_process_stable_edit_stages_restart(table: str, key: str) -> None:
@@ -123,6 +132,8 @@ def test_process_stable_edit_stages_restart(table: str, key: str) -> None:
     )
     assert change.staged_restart is True
     assert change.changed_workspaces == ()
+    assert change.staged_setup is False
+    assert change.global_corpus_change is False
 
 
 def test_setup_edit_stages_setup() -> None:
@@ -142,5 +153,5 @@ def test_new_stanza_counts_as_changed_workspace() -> None:
 
 def test_every_global_authority_table_has_a_response_class() -> None:
     assert GLOBAL_TABLE_NAMES == {
-        'setup', 'daemon', 'posture',
+        'setup', 'daemon', 'posture', 'query_log', 'updates', 'resources',
     }

@@ -12,7 +12,6 @@ from tests._helpers.query_log import channel_status
 def _chunk_summary(tmp_path, monkeypatch):
     """Log one recall through the public writer and return its stored chunk summary."""
     configure_telemetry_key(b'k' * 32)
-    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
 
     def summarize(result):

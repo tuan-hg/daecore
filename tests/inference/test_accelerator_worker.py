@@ -236,7 +236,16 @@ def _memory_after_ready(connection) -> None:
     worker._worker_main(connection)
 
 
-def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_reuse_it(monkeypatch):
+@pytest.mark.parametrize('reserve_mb', [0, 1])
+def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_reuse_it(monkeypatch, tmp_path, reserve_mb):
+    from daecore.config import load_config
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_VRAM_RESERVE_MB', '999')
+    settings = tmp_path / 'daecore.toml'
+    settings.write_bytes(f'schema_version = 2\n[resources]\ngpu_reserve_mb = {reserve_mb}\n'.encode())
+    pin_gpu_reserve_mb(load_config().resources.gpu_reserve_mb)
     client = worker._WorkerClient(worker_main=_memory_after_ready, start_timeout_sec=5.0)
     monkeypatch.setattr(worker, '_CLIENT', client)
     try:
@@ -252,11 +261,24 @@ def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_re
         reading = proxy.device_memory()
         assert int(reading.adapter) == client._process.pid != os.getpid()
         assert reading.daecore_bytes == 5000
+        assert reading.reserve_bytes == reserve_mb << 20
+        assert reading.available_bytes == (2000 if reserve_mb == 0 else 0)
+        reading.admit(reading.available_bytes)
+        with pytest.raises(worker.AcceleratorError) as refused:
+            reading.admit(reading.available_bytes + 1)
+        assert refused.value.code == 'gpu_memory_insufficient'
         assert reading.sources == ('age=0',)
         assert proxy.device_memory().sources == ('age=0',), 'admission reads current worker usage'
         client._generation += 1
         assert proxy.device_memory() is None
         assert client._process.is_alive()
+        settings.write_bytes(b'schema_version = 2\n[resources]\ngpu_reserve_mb = 17\n')
+        assert load_config().resources.gpu_reserve_mb == 17
+        client._process.terminate()
+        client._process.join(timeout=5)
+        replacement, _ = client.request('session_memory', {'session_id': 's'}, timeout_sec=5.0, start=True)
+        assert replacement['reserve_bytes'] == reserve_mb << 20
+        assert replacement['available_bytes'] == (2000 if reserve_mb == 0 else 0)
     finally:
         client.shutdown()
 

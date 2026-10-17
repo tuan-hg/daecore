@@ -79,11 +79,13 @@ class ServeKeyMaterialTests:
 
         validate_master(correct_master, config)
 
-    @pytest.mark.parametrize('published', [False, True])
+    @pytest.mark.parametrize(('published', 'reserve_changed'), [(False, False), (True, False), (False, True)])
     def test_serve_keeps_diagnostic_plane_for_store_with_missing_key(
         self,
         monkeypatch,
         published,
+        reserve_changed,
+        capsys,
     ) -> None:
         import daecore.config as configuration
         import daecore.daemon.serve as daemon_serve
@@ -100,6 +102,7 @@ class ServeKeyMaterialTests:
             index_path=self._tmp / 'index.db',
             memory_root=self._tmp / 'memory',
             daemon=types.SimpleNamespace(keep_running=False),
+            resources=types.SimpleNamespace(gpu_reserve_mb=9),
         )
         args = types.SimpleNamespace(
             host='127.0.0.1',
@@ -126,6 +129,9 @@ class ServeKeyMaterialTests:
             return thread(*args, **kwargs)
 
         def run_service(**_kwargs):
+            from daecore.inference.memory_budget import gpu_reserve_mb
+
+            assert gpu_reserve_mb() == 9
             if published:
                 writer = next(
                     call.kwargs['target'] for call in thread.call_args_list
@@ -138,17 +144,27 @@ class ServeKeyMaterialTests:
             else:
                 assert os.environ[startup.SPAWN_OUTCOME_ENV] == str(attempt.path)
 
+        from daecore.inference.memory_budget import gpu_reserve_mb, pin_gpu_reserve_mb
+
+        if reserve_changed:
+            pin_gpu_reserve_mb(8)  # Recovery ran before this later configuration was resolved.
         lock_state.clear_locked()
         try:
             with mock.patch.object(
                 daemon_serve, '_check_singleton', return_value=None,
+            ), mock.patch(
+                'daecore.workspace.config_transaction.recover_config_transaction',
+                return_value=types.SimpleNamespace(status='none'),
+            ), mock.patch(
+                'daecore.workspace.reattach.recover_reattach',
+                return_value=types.SimpleNamespace(status='none'),
             ), mock.patch.object(
                 configuration, 'resolve_daemon_authority',
                 return_value=(config, None),
             ), mock.patch(
                 'daecore.config.write_runtime_config_stamp',
                 return_value=True,
-            ), mock.patch.object(
+            ) as stamp, mock.patch.object(
                 daemon_serve, '_ensure_daemon_store_filesystems', return_value=None,
             ), mock.patch.object(
                 key_material, 'bootstrap_master', side_effect=missing,
@@ -176,6 +192,13 @@ class ServeKeyMaterialTests:
                     allow_remote=args.allow_remote, startup_lease=lease,
                 )
 
+            if reserve_changed:
+                assert rc == 1
+                stamp.assert_not_called()
+                run_http.assert_not_called()
+                assert gpu_reserve_mb() == 8
+                assert 'resources.gpu_reserve_mb changed after startup' in capsys.readouterr().err
+                return
             assert rc is None
             assert attempt.outcome() == (None if published else 'failed')
             assert lock_state.snapshot().locked

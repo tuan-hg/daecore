@@ -146,7 +146,8 @@ def test_residency_env_vars_are_registered():
     spec = envconf.REGISTRY['DAECORE_RESIDENCY']
     assert spec.type_ is str and spec.default == 'auto'
     assert spec.owner is envconf.OwnerCategory.SEARCH
-    for name in ('DAECORE_VRAM_RESERVE_MB', 'DAECORE_RAM_RESERVE_MB'):
+    assert 'DAECORE_VRAM_RESERVE_MB' not in envconf.REGISTRY
+    for name in ('DAECORE_RAM_RESERVE_MB',):
         spec = envconf.REGISTRY[name]
         assert spec.type_ is int and spec.default == 0
         assert spec.owner is envconf.OwnerCategory.SEARCH

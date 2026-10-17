@@ -119,15 +119,21 @@ def test_startup_distinguishes_initial_build_from_unapplied_geometry(monkeypatch
     assert startup_refresh_required(config) is (previous in {'other-geometry', 'malformed'})
 
 
+@pytest.mark.parametrize('setting', [
+    '[daemon]\nkeep_running = true',
+    '[query_log]\nenabled = false',
+    '[updates]\ncheck = false',
+    '[resources]\ngpu_reserve_mb = 768',
+])
 def test_process_change_requires_restart_only_while_daemon_is_running(
-    monkeypatch, tmp_path,
+    monkeypatch, tmp_path, setting,
 ):
     install_home = _install(tmp_path, monkeypatch)
     _stamp_runtime_and_setup()
     write_authority(
         install_home,
         workspace_ids=('ws-a',),
-        top_level='[daemon]\nkeep_running = true',
+        top_level=setting,
     )
     current = load_config()
     _serve_generation(
@@ -141,6 +147,10 @@ def test_process_change_requires_restart_only_while_daemon_is_running(
     assert running.actions == ('daecore restart',)
     assert stopped.restart_required is False
     assert stopped.actions == ()
+    assert not running.setup_required and not running.corpus_pending
+    assert write_runtime_config_stamp(load_authority_document())
+    applied = inspect_config_application(daemon_running=True)
+    assert not applied.restart_required and applied.actions == ()
 
 
 def test_published_hard_change_still_requires_the_old_daemon_to_restart(

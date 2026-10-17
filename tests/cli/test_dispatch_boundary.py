@@ -146,7 +146,6 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
     from daecore.operations.lease import acquire_operation_admission_lease
 
     monkeypatch.setenv('DAECORE_NO_RUNTIME_REEXEC', '1')
-    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     crash_home.mkdir()
 
     def invoke(*args):

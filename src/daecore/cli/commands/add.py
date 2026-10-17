@@ -53,6 +53,7 @@ def _render_plan(plan, payload) -> None:
 
 def _apply_intake(plan, flow) -> tuple[int, str, dict]:
     from daecore.config import load_config
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
     from daecore.inference.residency import ResidencyEscalationRequired
     from daecore.retrieval.rebuild import rebuild_index
 
@@ -75,6 +76,7 @@ def _apply_intake(plan, flow) -> tuple[int, str, dict]:
     try:
         # The membership transaction changed the configuration signature.
         root_config = load_config()
+        pin_gpu_reserve_mb(root_config.resources.gpu_reserve_mb)
         with term.suspend_live_output(stream=sys.stderr):
             stats = rebuild_index(root_config, registry, workspace_id=entry.workspace_id,
                                   workspace_config_overrides={entry.workspace_id: plan.workspace_config},
@@ -104,11 +106,14 @@ def _apply_intake(plan, flow) -> tuple[int, str, dict]:
 
 
 def _apply_reattach(plan, flow) -> tuple[int, str, dict]:
+    from daecore.config import load_config
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
     from daecore.workspace.reattach import ReattachRefused, run_reattach
     from daecore.workspace.registry import load_registry
 
     flow.stage('apply', 'Moving workspace', detail=plan.new_root)
     try:
+        pin_gpu_reserve_mb(load_config().resources.gpu_reserve_mb)
         with term.suspend_live_output(stream=sys.stderr):
             stats = run_reattach(plan, build_corpus=intake.rebuild_registered_workspace)
     except ReattachRefused as exc:

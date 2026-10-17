@@ -256,8 +256,10 @@ def cmd_send(args) -> int:
 
 def cmd_receive(args) -> int:
     from daecore.approval import ApprovalStatus, approve_binary
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
 
     config = load_config()
+    pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
     receive_file = Path(args.receive_file)
     as_json = bool(getattr(args, 'json', False))
     try:

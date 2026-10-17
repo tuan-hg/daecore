@@ -13,7 +13,7 @@ In-place ``pipx upgrade`` would overwrite the running venv on disk;
 Python's lazy module loading means the running daemon would hit
 ``ModuleNotFoundError`` on any not-yet-imported module (drainer,
 cognitive layer, error paths) and crash instead of draining cleanly.
-Side-by-side is the only safe install pattern. ``DAECORE_UPDATE_CHECK=0``
+Side-by-side is the only safe install pattern. ``[updates] check = false``
 disables passive release checks and notices only; it never changes the
 behavior of an explicit update.
 """
@@ -230,11 +230,6 @@ def committed_revision(source_path: str | Path) -> str | None:
     return revision if proc.returncode == 0 and re.fullmatch(r'[0-9a-fA-F]{40,64}', revision) else None
 
 
-def passive_update_checks_enabled() -> bool:
-    from daecore import envconf
-    return bool(envconf.get('DAECORE_UPDATE_CHECK'))
-
-
 def version_is_newer(target: str, current: str) -> bool:
     target_key = _stable_release_key(target)
     current_key = _stable_release_key(current)
@@ -300,8 +295,6 @@ def refresh_release_notice(
     re-reads provenance under the lock and drops a stale result if an explicit
     update changed the active source while the probe was in flight.
     """
-    if not passive_update_checks_enabled():
-        return False
     observed_at = time.time() if now is None else float(now)
     try:
         prior = update_state.read_update_state()
@@ -384,8 +377,10 @@ def _release_notice_text(state: update_state.UpdateState, *, agent: bool) -> str
 
 
 def claim_human_release_notice(*, now: float | None = None) -> str | None:
-    """Claim and return at most one interactive release notice per day."""
-    if not passive_update_checks_enabled():
+    """Claim a cached notice using the settings accepted at command start."""
+    from daecore.config import load_authority, resolve_setting
+
+    if not resolve_setting(load_authority('ordinary').raw, 'updates.check'):
         return None
     observed_at = time.time() if now is None else float(now)
     try:
@@ -435,8 +430,6 @@ _NOTICE_REFRESH_LOCK = threading.Lock()
 
 def start_release_notice_refresh():
     """Start one fail-soft passive refresh thread and return immediately."""
-    if not passive_update_checks_enabled():
-        return None
 
     def _run() -> None:
         if not _NOTICE_REFRESH_LOCK.acquire(blocking=False):
@@ -911,7 +904,6 @@ __all__ = [
     'committed_revision',
     'default_runtime_root',
     'install_side_by_side',
-    'passive_update_checks_enabled',
     'poll_pypi_latest',
     'refresh_release_notice',
     'remove_runtime_tree',

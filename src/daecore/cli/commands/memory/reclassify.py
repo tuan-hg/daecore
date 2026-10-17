@@ -38,6 +38,9 @@ def cmd_reclassify(args) -> int:
     stream = sys.stderr if json_mode else sys.stdout
     try:
         config = load_config()
+        from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+        pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
         transition = owed_classifier_transition(config)
     except KeyboardInterrupt:
         message = 'classifier transition preflight was interrupted; nothing was changed'

@@ -17,10 +17,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from daecore import exit_codes
+from daecore.config import ResourcesConfig
 from daecore.inference.model.cache import CacheCollectionReport
 from tests.term.shape import closing_verdicts
 
 _CONFIG = SimpleNamespace(
+    resources=ResourcesConfig(),
     embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
     reranker_model='daecore/ettin-150m-memory-reranker-ft-v1',
     index_path=Path('index.db'),
@@ -80,6 +82,40 @@ def test_prepare_probes_every_role_on_every_invocation(capsys):
     assert captured.out.count('┌  Checking the local models') == 1
     assert sum(v.startswith('Complete —') for v in closing_verdicts(captured.out)) == 1
     assert captured.err == ''
+
+
+def test_standalone_preparation_pins_the_accepted_reserve_for_each_command(tmp_path, monkeypatch):
+    from daecore.cli.commands.models import cmd_models_prepare
+    from daecore.config import load_config
+    from daecore.inference.hardware import CUDA_PROVIDER
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb, reserve_bytes
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_VRAM_RESERVE_MB', '999')
+    settings = tmp_path / 'daecore.toml'
+    settings.write_bytes(b'schema_version = 2\n[resources]\ngpu_reserve_mb = 3\n')
+    observed = []
+
+    def prepare(_model):
+        observed.append(reserve_bytes(CUDA_PROVIDER))
+        settings.write_bytes(b'schema_version = 2\n[resources]\ngpu_reserve_mb = 7\n')
+        assert load_config().resources.gpu_reserve_mb == 7
+        assert reserve_bytes(CUDA_PROVIDER) == observed[-1]
+
+    with ExitStack() as stack:
+        embedder, _reranker, _classifier = _prepare_patches(stack)
+        stack.enter_context(patch('daecore.config.load_config', wraps=load_config))
+        embedder.side_effect = prepare
+        assert cmd_models_prepare(argparse.Namespace()) == exit_codes.OK
+        pin_gpu_reserve_mb(None)  # The next invocation represents a new CLI process.
+        assert cmd_models_prepare(argparse.Namespace()) == exit_codes.OK
+        pin_gpu_reserve_mb(None)  # The next invocation represents a new CLI process.
+        (tmp_path / 'daecore.toml.last-valid').write_bytes(settings.read_bytes())
+        settings.write_bytes(b'schema_version = 2\n[resources]\ngpu_reserve_mb = -1\n')
+        assert cmd_models_prepare(argparse.Namespace()) == exit_codes.OK
+        pin_gpu_reserve_mb(None)  # The next invocation represents a new CLI process.
+
+    assert observed == [3 << 20, 7 << 20, 7 << 20]
 
 
 def test_embedder_failure_fails_the_run_with_the_detail_and_retry(capsys):

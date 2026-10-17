@@ -5,7 +5,8 @@ retained schema.
 
 Default path: ``~/.daecore/queries.jsonl`` (auto-created on first write).
 Override: ``DAECORE_QUERY_LOG_PATH=/some/path.jsonl``.
-Disable:  ``DAECORE_QUERY_LOG=0`` (writes become no-ops).
+Disable recall writes: set ``[query_log] enabled = false`` in the settings
+file, then restart the daemon. Retained history is unchanged.
 
 Query telemetry carries raw query text, so it never rests in plaintext:
 every line in the active file and its rotation rolls is sealed under the
@@ -133,11 +134,6 @@ def log_path() -> Path:
     return home() / DEFAULT_LOG_FILENAME
 
 
-def is_enabled() -> bool:
-    """``DAECORE_QUERY_LOG=0`` → False, anything else → True (default on)."""
-    return bool(envconf.get('DAECORE_QUERY_LOG'))
-
-
 def append_recall(
     *,
     tool: str,
@@ -153,8 +149,8 @@ def append_recall(
     strict_role_inventory: dict[str, Any] | None = None,
     inspection_hint_reasons: list[str] | None = None,
 ) -> str | None:
-    """Append one entry. Return its id, or None if disabled or failed."""
-    if read_posture.active() or not is_enabled():
+    """Append one entry. Return its id, or None if read-only or failed."""
+    if read_posture.active():
         return None
     try:
         from daecore.operations.context import diagnostic_log_write
@@ -468,7 +464,6 @@ __all__ = [
     'DEFAULT_LOG_FILENAME',
     'QUERY_RESULT_SCHEMA_VERSION',
     'append_recall',
-    'is_enabled',
     'log_path',
     'read_entries',
     'reindex_log_path',

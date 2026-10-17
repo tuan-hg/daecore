@@ -370,6 +370,9 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                 _daemon_cfg, _daemon_authority_doc = (
                     configuration.resolve_daemon_authority()
                 )
+                from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+                pin_gpu_reserve_mb(_daemon_cfg.resources.gpu_reserve_mb)
                 pin_daemon_config(_daemon_cfg)
                 _daemon_config_pinned = True
                 # The daemon is a cross-workspace singleton; its lifetime

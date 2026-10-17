@@ -49,6 +49,9 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
     from daecore.storage.index import model_policy
 
     config = config_override if config_override is not None else load_config()
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+    pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
     embedder = config.embedder_model
     reranker = config.reranker_model
     # The same release-identity check `make_embedder` / `make_reranker`

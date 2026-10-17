@@ -378,7 +378,10 @@ def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
 
 
 def cmd_restore(args) -> int:
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
     config = load_config()
+    pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
     name = getattr(args, 'path', None)
     checkpoint = None if name is None else Path(name)
     as_json = bool(getattr(args, 'json', False))

@@ -14,7 +14,7 @@ from daecore.assurance.campaign import (
     path_identity,
     sqlite_wal_identity,
 )
-from daecore.assurance.providers import ProviderRegistry
+from daecore.assurance.providers import ObservationUnavailable, ProviderRegistry
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +132,13 @@ def _ledger_estimate(ledger: Any, catalog_digest: str) -> CampaignEstimate:
     )
 
 
+def _reserve_unknown(_status: Any) -> bool:
+    raise ObservationUnavailable(
+        'model_probe_unavailable',
+        details=('the settings could not be read, so the GPU reserve is unknown',),
+    )
+
+
 def build_assurance_provider_set(
     *,
     home: Path | str,
@@ -173,6 +180,10 @@ def build_assurance_provider_set(
         StorageIntegrityProvider,
     )
 
+    if config is not None:
+        from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+        pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
     resolved_home = Path(home)
     master_key = bytes(master.key) if master is not None else None
     providers = []
@@ -199,7 +210,13 @@ def build_assurance_provider_set(
         add_campaign(ModelInferenceProvider(config), "Checking model artifacts . . .")
     else:
         unavailable[ModelInferenceProvider.provider_id] = 'configuration_authority_unreadable'
-    add_campaign(AccelerationProvider(), "Checking acceleration providers . . .")
+    # Without settings the operator's GPU reserve is unknown: discovery still
+    # reports, but the execution probe would admit against a zero reserve.
+    add_campaign(
+        AccelerationProvider() if config is not None
+        else AccelerationProvider(runtime_verifier=_reserve_unknown),
+        "Checking acceleration providers . . .",
+    )
     add(StorageEncryptionProvider(resolved_home, master_supplier=(
             master_supplier if master_supplier is not None else lambda: master)),
         estimate=lambda _health: _path_estimate(

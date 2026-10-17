@@ -14,6 +14,18 @@ from daecore.sync.result import (
 )
 
 
+def _pin_accepted_gpu_reserve() -> None:
+    """Native import can classify on the GPU even when no corpus refresh runs.
+
+    A failure refuses the action: settings repaired while it runs must not let
+    a later import start model work without the operator's reserve.
+    """
+    from daecore.config import load_authority, resolve_setting
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+    pin_gpu_reserve_mb(resolve_setting(load_authority('ordinary').raw, 'resources.gpu_reserve_mb'))
+
+
 def cmd_sync(args) -> int:
     """Catch up sources or control automatic syncing."""
     json_mode = bool(getattr(args, 'json', False))
@@ -31,6 +43,8 @@ def cmd_sync(args) -> int:
         return _emit_result(result, json_mode=json_mode)
 
     try:
+        if action == 'connect' or (action is None and mode != 'off'):
+            _pin_accepted_gpu_reserve()
         if action == 'connect':
             return finish(_connect_result(args))
         if action == 'disconnect':

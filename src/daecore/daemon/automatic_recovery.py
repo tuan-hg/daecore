@@ -42,11 +42,12 @@ def _recovery_config(config_override: Any | None = None):
         )
         if special is not None:
             return special
-    if config_override is not None:
-        return config_override
-    from daecore.config import load_config
+    from daecore.config import load_daemon_config
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
 
-    return load_config()
+    config = config_override if config_override is not None else load_daemon_config()
+    pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
+    return config
 
 
 def attempt_automatic_maintenance_recovery(

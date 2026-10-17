@@ -42,9 +42,10 @@ def _render_flat(stream: io.StringIO) -> str:
 
 def _render_lifecycle(stream: io.StringIO) -> str:
     from daecore.cli.commands.models import cmd_models_prepare
+    from daecore.config import ResourcesConfig
     from daecore.inference.model_preparation import PreparePlan
 
-    config = SimpleNamespace(embedder_model="org/embed", reranker_model="org/rerank")
+    config = SimpleNamespace(embedder_model="org/embed", reranker_model="org/rerank", resources=ResourcesConfig())
     with (
         mock.patch.object(sys, "stdout", stream),
         mock.patch("daecore.storage.index.model_policy.check_model_allowed"),

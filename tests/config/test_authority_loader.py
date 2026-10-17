@@ -213,8 +213,63 @@ def _accept(home: Path, top_level: str) -> None:
 
 
 @pytest.mark.parametrize('broken', [
+    '[query_log]\nenabled = "false"',
+    '[updates]\ncheck = 0',
+    '[resources]\ngpu_reserve_mb = -1',
+])
+def test_invalid_process_settings_keep_every_accepted_choice(_isolate_config_env, broken):
+    home = _isolate_config_env
+    _accept(home, '[query_log]\nenabled = false\n[updates]\ncheck = false\n'
+                  '[resources]\ngpu_reserve_mb = 384')
+    accepted = (home / 'daecore.toml.last-valid').read_bytes()
+    write_authority(home, top_level=broken)
+    active = (home / 'daecore.toml').read_bytes()
+
+    config = load_config()
+
+    assert (config.query_log.enabled, config.updates.check, config.resources.gpu_reserve_mb) == (False, False, 384)
+    assert (home / 'daecore.toml.last-valid').read_bytes() == accepted
+    assert (home / 'daecore.toml').read_bytes() == active
+
+
+def test_ordinary_load_sees_new_settings_without_changing_the_pinned_daemon(_isolate_config_env, monkeypatch):
+    from daecore.config import load_daemon_config, pin_daemon_config, semantic_group_identities
+
+    home = _isolate_config_env
+    _accept(home, '')
+    boot = load_config()
+    before = semantic_group_identities(load_authority('ordinary'))
+    pin_daemon_config(boot)
+    write_authority(home, top_level='[query_log]\nenabled = false\n[updates]\ncheck = false\n'
+                                   '[resources]\ngpu_reserve_mb = 384')
+    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
+    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
+    monkeypatch.setenv('DAECORE_VRAM_RESERVE_MB', '999')
+
+    current = load_config()
+    after = semantic_group_identities(load_authority('ordinary'))
+
+    assert (current.query_log.enabled, current.updates.check, current.resources.gpu_reserve_mb) == (False, False, 384)
+    assert load_daemon_config() is boot
+    assert (boot.query_log.enabled, boot.updates.check, boot.resources.gpu_reserve_mb) == (True, True, 0)
+    assert current.registry_signature == boot.registry_signature
+    assert current.index_signature() == boot.index_signature()
+    assert after['process_stable'] != before['process_stable']
+    assert {k: v for k, v in before.items() if k != 'process_stable'} == {
+        k: v for k, v in after.items() if k != 'process_stable'
+    }
+    pin_daemon_config(current)
+    assert load_daemon_config() is current
+
+
+@pytest.mark.parametrize('broken', [
     'this is [not toml',
     '[daemon]\nkeep_running = "yes"',
+    '[query_log]\nenabled = "false"',
+    '[updates]\ncheck = 0',
+    '[resources]\ngpu_reserve_mb = -1',
+    '[resources]\ngpu_reserve_mb = true',
+    '[resources]\ngpu_reserve_mb = 1.5',
     '[daemon]\nkeep_runing = true',
     '[setup.codex]\napproval_mode = "sometimes"',
     '[posture]\ntrusted_principals = [" "]',

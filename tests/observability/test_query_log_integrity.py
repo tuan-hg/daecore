@@ -37,7 +37,6 @@ def _logged(tmp_path, monkeypatch, **fields) -> dict:
     from daecore.observability import query_log
 
     _pin_key()
-    monkeypatch.setenv('DAECORE_QUERY_LOG', '1')
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
     assert query_log.append_recall(**fields)
     (entry,), _total = query_log.read_entries()

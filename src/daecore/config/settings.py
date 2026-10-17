@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 SETTINGS_APPLIES = {
     'restart': 'next daemon start (`daecore restart`)',
+    'command': 'daemon: next start (`daecore restart`); commands run without it: when they start',
     'setup': 'next `daecore setup` or `daecore update`',
 }
 SETTINGS_INVALID_VALUE = (
@@ -55,6 +56,21 @@ SETTINGS_CATALOGUE = (
     Setting(
         'daemon.keep_running', bool, False, 'restart',
         'Keep the background service running after the last agent disconnects.',
+    ),
+    Setting(
+        'query_log.enabled', bool, True, 'restart',
+        'Write local sealed recall logs. Disabling stops future entries after '
+        'restart; retained history is unchanged.',
+    ),
+    Setting(
+        'updates.check', bool, True, 'command',
+        'Check for stable releases and show cached update notices. Explicit '
+        '`daecore update` still checks for updates.',
+    ),
+    Setting(
+        'resources.gpu_reserve_mb', int, 0, 'command',
+        'Extra GPU headroom in MiB beyond memory other programs are measured '
+        'to use and its recent peak. Zero adds no fixed reserve.', minimum=0,
     ),
     Setting(
         'posture.trusted_principals', list, [], 'restart',

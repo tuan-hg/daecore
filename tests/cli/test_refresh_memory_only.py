@@ -16,7 +16,7 @@ pytestmark = pytest.mark.usefixtures('isolated_daecore_home')
 
 
 def _config(tmp_path):
-    return SimpleNamespace(index_path=tmp_path / "index.db", sources=())
+    return SimpleNamespace(index_path=tmp_path / "index.db", sources=(), resources=configuration.ResourcesConfig())
 
 
 def test_refresh_all_rebuilds_an_existing_memory_only_index(

@@ -52,7 +52,7 @@ def _offline_decision() -> ResidencyDecision:
 
 
 def _config(tmp_path: Path):
-    return SimpleNamespace(index_path=tmp_path / "index.db", sources=())
+    return SimpleNamespace(index_path=tmp_path / "index.db", sources=(), resources=configuration.ResourcesConfig())
 
 
 def _registry_stub():
@@ -661,7 +661,7 @@ def test_dispatch_seam_leaves_ordinary_scoped_refresh_live_and_stashes_config(mo
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
     from daecore.retrieval import resource_posture as rp
 
-    config = object()
+    config = SimpleNamespace(resources=configuration.ResourcesConfig())
     monkeypatch.setattr(
         configuration,
         "load_config",
@@ -708,7 +708,7 @@ def test_dispatch_seam_rewrites_build_shaped_refresh_and_stashes_decision(monkey
     from daecore.retrieval import resource_posture as rp
 
     decision = _offline_decision()
-    config = object()
+    config = SimpleNamespace(resources=configuration.ResourcesConfig())
     monkeypatch.setattr(configuration, "load_config", lambda: config)
     monkeypatch.setattr(
         rp, "resolve_cli_residency",
@@ -733,7 +733,7 @@ def test_dispatch_seam_rewrites_implicit_hard_refresh(monkeypatch):
     )
     from daecore.retrieval import resource_posture as rp
 
-    config = object()
+    config = SimpleNamespace(resources=configuration.ResourcesConfig())
     decision = _offline_decision()
     monkeypatch.setattr(configuration, "load_config", lambda: config)
     monkeypatch.setattr(
@@ -773,7 +773,7 @@ def test_refresh_execution_reuses_dispatch_resolved_config(monkeypatch):
     # Admission and execution are one decision. Reloading authority in the
     # handler could execute different geometry under the residency posture
     # chosen for the earlier revision.
-    config = object()
+    config = SimpleNamespace(resources=configuration.ResourcesConfig())
     monkeypatch.setattr(
         configuration,
         "load_config",
@@ -872,7 +872,7 @@ def _live_refresh_seam(cfg, tmp_path, monkeypatch):
 def test_live_global_refresh_success_clears_the_daemon_residency_skip(tmp_path, monkeypatch):
     from daecore.retrieval import resource_posture as rp
 
-    cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db", sources=[])
+    cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db", sources=[], resources=configuration.ResourcesConfig())
     _live_refresh_seam(cfg, tmp_path, monkeypatch)
     rp.record_daemon_residency_skip(cfg, _offline_decision())
     assert rp.read_daemon_residency_skip(cfg) is not None
@@ -895,7 +895,7 @@ def test_live_global_refresh_failure_leaves_the_daemon_residency_skip(tmp_path, 
     # the offline path) returns before the clear, so the marker must persist.
     from daecore.retrieval import resource_posture as rp
 
-    cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db", sources=[])
+    cfg = SimpleNamespace(index_path=tmp_path / "home" / "index.db", sources=[], resources=configuration.ResourcesConfig())
     _live_refresh_seam(cfg, tmp_path, monkeypatch)
     rp.record_daemon_residency_skip(cfg, _offline_decision())
     assert rp.read_daemon_residency_skip(cfg) is not None
