@@ -535,15 +535,6 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _remove_product_receipts(root: Path) -> None:
-    """Retire receipts whose inode stamps must never cross run boundaries."""
-    if not root.is_dir():
-        return
-    for receipt in root.rglob("*.verified.json"):
-        with contextlib.suppress(OSError):
-            receipt.unlink()
-
-
 def _prune_model_blobs_locked(
     cache_root: Path,
     *,
@@ -595,13 +586,12 @@ def _transfer(source: Path, target: Path) -> tuple[int, int]:
 
 
 def seed_model_blobs(root: Path, models_home: Path) -> BlobTransfer:
-    """Materialize verified blob bytes, never product verification receipts."""
+    """Materialize verified blob bytes."""
     root = ensure_root(root)
     source_root = root / "model-blobs" / "sha256"
     target_root = Path(models_home) / "blobs" / "sha256"
     files = size = linked = copied = rejected = 0
     with _exclusive_lock(root):
-        _remove_product_receipts(source_root)
         _prune_model_blobs_locked(source_root)
         for digest, source in _iter_blobs(source_root):
             if _sha256_file(source) != digest:
@@ -615,10 +605,6 @@ def seed_model_blobs(root: Path, models_home: Path) -> BlobTransfer:
             size += blob_size
             linked += was_linked
             copied += 1 - was_linked
-            # Absence is load-bearing: the product must hash these bytes and
-            # mint a fresh stamp-bound receipt inside this disposable home.
-            with contextlib.suppress(OSError):
-                target.with_name(target.name + ".verified.json").unlink()
     return BlobTransfer(
         files=files, bytes=size, linked=linked, copied=copied, rejected=rejected,
     )
@@ -631,7 +617,6 @@ def publish_model_blobs(root: Path, models_home: Path) -> BlobTransfer:
     target_root = root / "model-blobs" / "sha256"
     files = size = linked = copied = rejected = 0
     with _exclusive_lock(root):
-        _remove_product_receipts(target_root)
         for digest, source in _iter_blobs(source_root):
             if _sha256_file(source) != digest:
                 rejected += 1

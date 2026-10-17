@@ -25,7 +25,6 @@ from daecore.work import replace_file
 _BLOB_LOCK_TIMEOUT = 60.0
 _BLOB_LOCK_POLL = 0.05
 _LINK_RESIDUE_RE = re.compile(r"^\.([0-9a-f]{64})\.link-[0-9a-f]{32}$")
-_RECEIPT_RE = re.compile(r"^([0-9a-f]{64})\.verified\.json$")
 
 _THREAD_LOCKS: dict[str, threading.Lock] = {}
 _THREAD_LOCKS_GUARD = threading.Lock()
@@ -50,11 +49,6 @@ def _digest(value: str) -> str:
 def blob_path(sha256: str) -> Path:
     digest = _digest(sha256)
     return blob_root() / digest[:2] / digest
-
-
-def blob_receipt_path(sha256: str) -> Path:
-    path = blob_path(sha256)
-    return path.with_name(path.name + ".verified.json")
 
 
 def blob_lock_path(sha256: str) -> Path:
@@ -178,10 +172,8 @@ def iter_blob_paths() -> Iterator[Path]:
 def iter_blob_residue_paths() -> Iterator[tuple[Path, str]]:
     """Yield pool-side crash residue with the digest whose stripe owns it.
 
-    An interrupted publication can leave a ``.link-*`` copy temporary. A
-    receipt whose payload disappeared in a prior interrupted
-    collection is residue too. Exact names keep unrelated operator files out
-    of the collector.
+    An interrupted publication can leave a ``.link-*`` copy temporary.
+    Exact names keep unrelated operator files out of the collector.
     """
 
     for prefix in _blob_prefixes():
@@ -191,21 +183,12 @@ def iter_blob_residue_paths() -> Iterator[tuple[Path, str]]:
             match = _LINK_RESIDUE_RE.fullmatch(path.name)
             if match is not None and match.group(1).startswith(prefix.name):
                 yield path, match.group(1)
-                continue
-            receipt = _RECEIPT_RE.fullmatch(path.name)
-            if (
-                receipt is not None
-                and receipt.group(1).startswith(prefix.name)
-                and not blob_path(receipt.group(1)).is_file()
-            ):
-                yield path, receipt.group(1)
 
 
 __all__ = [
     "blob_guard",
     "blob_lock_path",
     "blob_path",
-    "blob_receipt_path",
     "blob_root",
     "iter_blob_paths",
     "iter_blob_residue_paths",

@@ -694,9 +694,6 @@ def test_model_blob_cache_round_trips_only_content_addressed_files(tmp_path) -> 
     source = first_models / "blobs" / "sha256" / digest[:2] / digest
     source.parent.mkdir(parents=True)
     source.write_bytes(content)
-    source.with_name(source.name + ".verified.json").write_text(
-        '{"schema":"test"}', encoding="utf-8",
-    )
     (source.parent / "ignore.tmp").write_text("not a blob", encoding="utf-8")
 
     published = tooling.publish_model_blobs(root, first_models)
@@ -707,7 +704,6 @@ def test_model_blob_cache_round_trips_only_content_addressed_files(tmp_path) -> 
     assert published.files == seeded.files == 1
     assert published.bytes == seeded.bytes == len(content)
     assert target.read_bytes() == content
-    assert not target.with_name(target.name + ".verified.json").exists()
     assert not (
         root / "model-blobs" / "sha256" / digest[:2] / "ignore.tmp"
     ).exists()
@@ -720,9 +716,6 @@ def test_model_blob_cache_rejects_filename_only_content_claims(tmp_path) -> None
     source = models / "blobs" / "sha256" / "aa" / digest
     source.parent.mkdir(parents=True)
     source.write_bytes(b"not-the-named-digest")
-    source.with_name(source.name + ".verified.json").write_text(
-        '{"schema":"forged"}', encoding="utf-8",
-    )
 
     published = tooling.publish_model_blobs(root, models)
 

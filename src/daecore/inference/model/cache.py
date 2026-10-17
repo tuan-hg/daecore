@@ -994,8 +994,6 @@ def collect_model_cache(
     )
     from daecore.inference.model.blob_store import (
         blob_guard,
-        blob_path,
-        blob_receipt_path,
         iter_blob_paths,
         iter_blob_residue_paths,
     )
@@ -1166,22 +1164,9 @@ def collect_model_cache(
                         if not _old_enough(path, current_time, grace_seconds):
                             skipped += 1
                             continue
-                        if path.name == f"{digest}.verified.json":
-                            try:
-                                blob_path(digest).stat()
-                            except FileNotFoundError:
-                                pass
-                            except OSError:
-                                skipped += 1
-                                continue
-                            else:
-                                skipped += 1
-                                continue
                     try:
                         size = path.stat().st_size
                         path.unlink()
-                        if kind == "blob":
-                            blob_receipt_path(digest).unlink(missing_ok=True)
                         deleted_blobs += 1
                         blob_bytes += size
                         _append_audit(
