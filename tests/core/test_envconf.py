@@ -64,8 +64,8 @@ class GetTests(unittest.TestCase):
             self.assertEqual(envconf.get('DAECORE_HOME'), Path('/tmp/dae'))
 
     def test_float_coercion(self):
-        with mock.patch.dict(os.environ, {'DAECORE_MCP_TOOL_TIMEOUT_SEC': '0.7'}, clear=False):
-            self.assertAlmostEqual(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC'), 0.7)
+        with mock.patch.dict(os.environ, {'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC': '0.7'}, clear=False):
+            self.assertAlmostEqual(envconf.get('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'), 0.7)
 
     def test_empty_string_falls_through_to_default(self):
         with mock.patch.dict(os.environ, {'DAECORE_RERANK_MODE': ''}, clear=False):
@@ -101,12 +101,6 @@ class DaemonDefaultsTests(unittest.TestCase):
 
     def test_daemon_port_default_is_7424(self):
         self.assertEqual(envconf.REGISTRY['DAECORE_DAEMON_PORT'].default, 7424)
-
-    def test_mcp_tool_timeout_default_is_below_codex_client_timeout(self):
-        # 30s + the relay's 15s read buffer = 45s, still under the ~60s MCP client
-        # read timeout, so the daemon's own timeout error always arrives first.
-        self.assertEqual(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default, 30.0)
-        self.assertLess(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default, 60.0)
 
     def test_timeout_hard_exit_default_is_five_seconds(self):
         spec = envconf.REGISTRY['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC']

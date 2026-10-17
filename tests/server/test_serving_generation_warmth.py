@@ -3,6 +3,7 @@ import threading
 
 import pytest
 
+from daecore.relay_support import protocol
 from daecore.server import lifecycle, model_residency, tool_runtime
 from daecore.server.reads.recall import search_channels
 from daecore.server.scoping import CorpusWorkspaceSelection
@@ -60,7 +61,7 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
         gens.commit_generation(base, path)
 
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '3')
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 3.0)
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '30')
     monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
     monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))

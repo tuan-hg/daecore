@@ -103,9 +103,8 @@ def test_global_ignore_edit_touches_every_workspace() -> None:
 
 def test_explicit_defaults_are_a_semantic_noop() -> None:
     edited = BASE + '''
-[mcp]
-rate_limit_per_min = 60
-tool_timeout_sec = 30
+[daemon]
+keep_running = false
 '''
     change = classify_change(
         _doc(BASE), _doc(edited), _registry('ws-alpha', 'ws-beta')
@@ -115,7 +114,6 @@ tool_timeout_sec = 30
 
 @pytest.mark.parametrize(('table', 'key'), [
     ('daemon', 'keep_running = true'),
-    ('mcp', 'rate_limit_per_min = 10'),
     ('posture', 'trusted_principals = ["CodexSandboxUsers"]'),
 ])
 def test_process_stable_edit_stages_restart(table: str, key: str) -> None:
@@ -144,5 +142,5 @@ def test_new_stanza_counts_as_changed_workspace() -> None:
 
 def test_every_global_authority_table_has_a_response_class() -> None:
     assert GLOBAL_TABLE_NAMES == {
-        'setup', 'daemon', 'mcp', 'posture',
+        'setup', 'daemon', 'posture',
     }

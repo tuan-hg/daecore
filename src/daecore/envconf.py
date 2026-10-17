@@ -355,17 +355,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'Auto-trigger refresh when a read path detects a stale index',
         OwnerCategory.SERVER,
     ),
-    'DAECORE_MCP_RATE_LIMIT_PER_MIN': EnvVar(
-        'DAECORE_MCP_RATE_LIMIT_PER_MIN', int, 60,
-        'Per-client per-tool MCP call cap over a rolling minute',
-        OwnerCategory.SERVER,
-    ),
-    'DAECORE_MCP_TOOL_TIMEOUT_SEC': EnvVar(
-        'DAECORE_MCP_TOOL_TIMEOUT_SEC', float, 30.0,
-        'Native per-tool MCP execution timeout in seconds, from 0 (no deadline) to 999985; any other '
-        'value keeps the 30-second default and leaves one note in the daemon log',
-        OwnerCategory.SERVER,
-    ),
     'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC': EnvVar(
         'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', float, 5.0,
         'Grace period after a tool timeout before Daecore terminates a worker '

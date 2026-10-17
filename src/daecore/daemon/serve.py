@@ -592,18 +592,6 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                 # singleton-attach key both this daemon and the launcher compare.
                 _config_path = _effective_config_identity()
                 _runtime_python = _os.environ.get('__PYVENV_LAUNCHER__') or sys.executable
-                # Publish the daemon's EFFECTIVE per-tool timeout (env > config >
-                # default) so the native-free relay can size its HTTP read timeout a
-                # buffer ABOVE it. The relay imports zero daecore and cannot read the
-                # config itself; without this field it falls back to env/default and
-                # a config-only timeout bump would make a long-but-alive tool trip
-                # the relay's unreachable path. Resolved via the SAME function the
-                # tool runtime uses, so the two can never diverge.
-                try:
-                    from daecore.server.tool_runtime import resolve_tool_timeout_seconds
-                    _tool_timeout = resolve_tool_timeout_seconds()
-                except Exception:  # noqa: BLE001 — pidfile must stay best-effort
-                    _tool_timeout = None
                 from daecore.daemon.pidfile import running_record, write_pidfile
                 from daecore.relay_support.identity import process_start_token
                 pidfile_data = running_record(
@@ -611,7 +599,6 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                     host=host,
                     port=port,
                     started_at=_time.time(),
-                    tool_timeout_sec=_tool_timeout,
                     version=daecore.__version__,
                     runtime_fingerprint=runtime_fingerprint(),
                     python_executable=_runtime_python,

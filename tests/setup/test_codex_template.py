@@ -106,8 +106,11 @@ def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_pa
     assert parsed['args'] == [str(render_mod.relay_script_path())]
     assert parsed['env']['DAECORE_CLI'] == daecore_cli
     assert parsed['env']['DAECORE_DAEMON_PORT'] == '7424'
-    assert parsed['env']['DAECORE_MCP_RATE_LIMIT_PER_MIN'] == '180'
+    assert 'DAECORE_MCP_RATE_LIMIT_PER_MIN' not in parsed['env']
     assert set(parsed['tools']) == _approved_tools()
+    # Codex outwaits the relay (45 s) and Daecore's 30-second deadline, so it
+    # receives Daecore's own timeout reply (tests/relay/test_transport.py).
+    assert parsed['tool_timeout_sec'] == 60
 
 
 # === Tool `approval_mode` — Daecore-config-rendered, not hand-edited ===

@@ -19,7 +19,6 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
-import math
 import os
 import re
 import tomllib
@@ -40,14 +39,12 @@ STANZA_ALLOWED_TABLES = frozenset({'sources', 'ignore', 'discovery', 'archive'})
 
 # The authority schema is strictly typed: a quoted number or a wrong scalar
 # type is an error, never coerced into a different runtime value. Nested
-# mappings describe child tables; scalar leaves carry their exact TOML type.
-# Numeric fields accept TOML integers or floats where the runtime consumes a
-# real number, but never booleans (Python's ``bool`` is an ``int`` subclass).
-_NUMBER = (int, float)
+# mappings describe child tables; scalar leaves carry their exact TOML type,
+# so an integer setting refuses true and false (Python's ``bool`` is an
+# ``int`` subclass).
 _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
     'daemon': {'keep_running': bool},
     'posture': {'trusted_principals': list},
-    'mcp': {'rate_limit_per_min': int, 'tool_timeout_sec': _NUMBER},
     'setup': {
         'daemon': {'port': int},
         'codex': {'approval_mode': str},
@@ -214,29 +211,18 @@ def _validate_table(
             continue
 
         expected = child_schema
-        allowed = expected if isinstance(expected, tuple) else (expected,)
         value = raw[key]
-        if type(value) not in allowed:
-            label = (
-                'number' if expected == _NUMBER
-                else {
-                    str: 'string',
-                    int: 'integer',
-                    bool: 'boolean',
-                    list: 'list',
-                }.get(expected, 'supported scalar')
-            )
+        if type(value) is not expected:
+            label = {
+                str: 'string',
+                int: 'integer',
+                bool: 'boolean',
+                list: 'list',
+            }.get(expected, 'supported scalar')
             raise _fail(
                 source,
                 f'{child_where} must be a {label} (got {value!r})',
             )
-        if expected == _NUMBER:
-            try:
-                finite = math.isfinite(value)
-            except OverflowError:  # an integer too large for the float it becomes
-                finite = False
-            if not finite:
-                raise _fail(source, f'{child_where} must be a finite number')
         if expected is str and not value.strip():
             raise _fail(source, f'{child_where} must not be empty')
         if child_where == 'setup.daemon.port' and not 1 <= value <= 65535:

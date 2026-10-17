@@ -192,7 +192,7 @@ def test_settings_rows_name_the_ignored_keys_and_an_invalid_file_once(capsys):
 
 @pytest.mark.parametrize('inventory_error', [
     'C:/home/daecore.toml: daemon.keep_runing is not a known setting; did you mean daemon.keep_running?',
-    'mcp.rate_limit_per_min must be >= 1 (got 0)',
+    'posture.trusted_principals must not contain an empty name',
 ])
 def test_an_invalid_settings_file_gives_its_reason_once(capsys, inventory_error):
     # Memory totals need the settings, so they fail with the same reason,

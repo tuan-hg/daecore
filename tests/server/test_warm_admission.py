@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.shared.exceptions import MCPError
 
+from daecore.relay_support import protocol
 from daecore.server import content_access, lifecycle, model_residency, tool_runtime
 from daecore.server.tool_codes import MCP_TOOL_WARMING_ERROR_CODE
 from tests._helpers.serving_index import create_index
@@ -51,7 +52,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
             return [0.5] * len(passages)
 
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '3')
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 3.0)
     monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
     monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
     monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
@@ -85,7 +86,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
             assert entered.wait(5)
             if blocked_component == 'completion':
                 assert serving.is_warm()
-                monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '60')
+                monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 60.0)
                 clients.submit(recall).result(1)
                 import asyncio
 
@@ -117,7 +118,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
 def test_preparation_refusal_after_admission_keeps_its_structured_retry(monkeypatch):
     from daecore.inference.model.registry import ModelStagingInProgress
 
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '3')
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 3.0)
 
     def body():
         raise ModelStagingInProgress('model preparation is busy')

@@ -53,13 +53,12 @@ until it is installed or updated into the local Daecore runtime.
 command = 'C:/Python312/pythonw.exe'
 args = ["C:\\Users\\You\\.daecore\\relay\\mcp_relay.py"]
 startup_timeout_sec = 60
-tool_timeout_sec = 30
+tool_timeout_sec = 60
 
 # _daecore_owned: codex.mcp_servers.daecore.env@1
 [mcp_servers.daecore.env]
 DAECORE_CLI = 'C:/Users/You/.local/bin/daecore.exe'
 DAECORE_DAEMON_PORT = '7424'
-DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 ```
 
 `DAECORE_CLI` is the stable cold-start fallback. A managed installation

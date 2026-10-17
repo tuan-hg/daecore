@@ -340,7 +340,7 @@ def test_status_dispatch_creates_no_product_state(
 @pytest.mark.parametrize(('settings', 'error', 'ignored'), [
     ('[old_table]\nvalue = 1\n', None, ['old_table']),
     ('[daemon]\nkeep_runing = true\n', 'did you mean daemon.keep_running?', []),
-    (f'[mcp]\ntool_timeout_sec = {"9" * 400}\n', 'mcp.tool_timeout_sec must be a finite number', []),
+    ('[setup.daemon]\nport = 0\n', 'setup.daemon.port must be from 1 to 65535 (got 0)', []),
 ])
 def test_status_reports_the_settings_file_as_every_reader_sees_it(
     tmp_path, monkeypatch, capsys, settings, error, ignored,

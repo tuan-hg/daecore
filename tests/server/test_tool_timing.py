@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.relay_support import protocol
 from daecore.server import content_access, tool_requests, tool_runtime
 from daecore.server.packets import PendingToolResult, RememberPacket, envelope
 
@@ -14,7 +15,7 @@ def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, 
     clock = [100.0]
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
     monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', {'recall'})
-    monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 30)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda _name, _ctx, fn, **kw: fn())
     # This measures the request clock around a controlled handler; registered
     # mutation tests exercise the durable coordinator itself.

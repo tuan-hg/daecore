@@ -607,15 +607,17 @@ def _daecore_env_isolation(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _disarm_mcp_tool_watchdog(_daecore_env_isolation, monkeypatch):
-    """Zero the MCP tool deadline so no in-process test arms the watchdog.
+    """Give in-process tool calls an hour, so no test reaches the watchdog.
 
-    ``mcp_tool_guard`` resolves the deadline per call; at ``<= 0`` it runs the
-    tool body inline — no worker thread, no ``daecore-timeout-hard-exit-*``
-    watchdog whose ``os._exit(124)`` would kill the whole pytest session with
-    no report. Timeout-behavior tests set their own value via monkeypatch,
-    which applies after this fixture and wins.
+    The guard runs every tool body on a timed worker, and only an expired
+    deadline arms the ``daecore-timeout-hard-exit-*`` watchdog, whose
+    ``os._exit(124)`` would end the whole pytest session with no report.
+    Timeout-behavior tests set their own deadline via monkeypatch, which
+    applies after this fixture and wins.
     """
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
+    from daecore.relay_support import protocol
+
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 3600.0)
 
 
 _visited_test_files: set[str] = set()

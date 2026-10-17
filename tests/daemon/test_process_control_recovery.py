@@ -30,7 +30,7 @@ def _publish_recovery_pidfile(home: Path) -> Path:
     path = home / "daemon.pid"
     write_pidfile(path, running_record(tls_certificate=fixture_certificate(),
         pid=4321, host=HOST, port=PORT, started_at=1.0,
-        tool_timeout_sec=30.0, version="0.1.0", runtime_fingerprint="older-runtime",
+        version="0.1.0", runtime_fingerprint="older-runtime",
         python_executable=sys.executable, config=None, attach_token="test-attachment",
     ))
     return path

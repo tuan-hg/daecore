@@ -226,9 +226,15 @@ The authority accepts these top-level tables:
 |---|---|---|
 | `[daemon]` | `keep_running` | daemon restart |
 | `[posture]` | `trusted_principals` | daemon restart |
-| `[mcp]` | `rate_limit_per_min`, `tool_timeout_sec` | daemon restart |
 | `[setup.daemon]` | `port` | `daecore setup` |
 | `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
+
+Agent tool calls have two fixed limits that are not settings: each call ends
+after 30 seconds with a timeout error, and each agent session may call one tool
+at most 180 times a minute. Agents keep their own limits too: `daecore setup`
+gives Codex `tool_timeout_sec = 60`, so Daecore's own timeout reply reaches it
+first, while an agent that stops waiting sooner than 30 seconds ends the call
+before that reply arrives.
 
 `[posture] trusted_principals` lists the principals you have deliberately
 granted access to the Daecore home, its relay directory, or its pidfile: a

@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: one fixed tool deadline and rate limit (2026-10-16).** Every
+  agent tool call ends after 30 seconds, and each agent session may call a
+  tool at most 180 times a minute, whichever process started the daemon;
+  before, a daemon a command started allowed only 60. The `[mcp]` settings
+  table, `DAECORE_MCP_TOOL_TIMEOUT_SEC` and `DAECORE_MCP_RATE_LIMIT_PER_MIN`
+  are gone; a file that still has `[mcp]` keeps working, and `status` and
+  `doctor` list it as ignored. Setup no longer writes the rate limit into
+  agent configurations and gives Codex a 60-second limit of its own, so
+  Daecore's timeout reply reaches it first; `daecore setup` refreshes them.
+
 - **Changed: an invalid settings file keeps the last accepted settings
   (2026-10-16).** A bad value in `daecore.toml` no longer stops commands or
   a starting daemon, and never falls back to a default that could reverse a

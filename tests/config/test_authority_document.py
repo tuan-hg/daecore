@@ -190,10 +190,8 @@ def test_stanza_sources_use_shared_source_rules() -> None:
 @pytest.mark.parametrize(
     ('body', 'field'),
     [
-        ('[mcp]\nrate_limit_per_min = true\n', 'mcp.rate_limit_per_min'),
         ('[daemon]\nkeep_running = "yes"\n', 'daemon.keep_running'),
         ('[posture]\ntrusted_principals = "Everyone"\n', 'posture.trusted_principals'),
-        ('[mcp]\ntool_timeout_sec = "30"\n', 'mcp.tool_timeout_sec'),
         ('[setup.daemon]\nport = "7424"\n', 'setup.daemon.port'),
     ],
 )
@@ -273,25 +271,10 @@ def test_parser_options_must_be_finite_and_identity_serializable(
 
 def test_semantically_invalid_supported_table_is_rejected() -> None:
     doc = parse_authority_document(
-        b'schema_version = 2\n[mcp]\nrate_limit_per_min = 0\n',
+        b'schema_version = 2\n[posture]\ntrusted_principals = [" "]\n',
         source=Path('daecore.toml'),
     )
-    with pytest.raises(AuthorityConfigError, match="mcp.rate_limit_per_min"):
-        validate_authority_document(doc, _registry())
-
-
-@pytest.mark.parametrize(
-    ('body', 'field'),
-    [
-        ('[mcp]\nrate_limit_per_min = 0\n', 'mcp.rate_limit_per_min'),
-        ('[mcp]\ntool_timeout_sec = -1\n', 'mcp.tool_timeout_sec'),
-    ],
-)
-def test_global_numeric_ranges_are_validated(body: str, field: str) -> None:
-    doc = parse_authority_document(
-        f'schema_version = 2\n{body}'.encode(), source=None,
-    )
-    with pytest.raises(AuthorityConfigError, match=field.replace('.', r'\.')):
+    with pytest.raises(AuthorityConfigError, match="posture.trusted_principals"):
         validate_authority_document(doc, _registry())
 
 
@@ -310,14 +293,6 @@ def test_global_ignore_rejects_noncanonical_pattern_entries(pattern: str) -> Non
         f'[{json.dumps(pattern)}]\n'
     ).encode()
     with pytest.raises(AuthorityConfigError, match='patterns'):
-        parse_authority_document(payload, source=None)
-
-
-@pytest.mark.parametrize('value', ['nan', 'inf', '9' * 400])
-def test_non_finite_numeric_value_is_rejected(value: str) -> None:
-    # The 400-digit integer is valid TOML but has no float, as the runtime needs.
-    payload = f'schema_version = 2\n[mcp]\ntool_timeout_sec = {value}\n'.encode()
-    with pytest.raises(AuthorityConfigError, match='mcp.tool_timeout_sec must be a finite number'):
         parse_authority_document(payload, source=None)
 
 

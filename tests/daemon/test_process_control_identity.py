@@ -39,7 +39,6 @@ def _publish_pidfile(home: Path, **overrides) -> Path:
         "host": HOST,
         "port": PORT,
         "started_at": 1.0,
-        "tool_timeout_sec": 30.0,
         "version": "0.1.0",
         "runtime_fingerprint": "current",
         "python_executable": _expected_python(),

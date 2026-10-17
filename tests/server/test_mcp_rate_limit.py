@@ -16,9 +16,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from daecore.server import rate_limit as server_rate_limit
-from daecore.server.lifecycle import get_context
 from daecore.server.rate_limit import (
-    DEFAULT_CALLS_PER_MINUTE,
+    CALLS_PER_MINUTE,
     EVICTION_THRESHOLD,
     WINDOW_SEC,
     RateLimiter,
@@ -47,7 +46,7 @@ class CapEnforcementTests:
         assert d.retry_after_ms > 0
 
     def test_default_cap_constant(self):
-        assert DEFAULT_CALLS_PER_MINUTE == 60
+        assert CALLS_PER_MINUTE == 180
 
 
 class WindowResetTests:
@@ -132,7 +131,7 @@ class ServerWrapperTests:
     """The common tool guard owns the cap; no tool body carries enforcement."""
 
     def test_mcp_v2_client_info_gets_its_own_bucket(self, monkeypatch):
-        monkeypatch.setenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', '1')
+        monkeypatch.setattr(server_rate_limit, 'CALLS_PER_MINUTE', 1)
         info = SimpleNamespace(client_info=SimpleNamespace(name='Codex CLI'))
         session = SimpleNamespace(client_params=info, _connection=SimpleNamespace(
             protocol_version='2025-06-18', state={'daecore_episode': 'session-1'},
@@ -145,9 +144,12 @@ class ServerWrapperTests:
         assert refused.value.data['client_id'] == 'codex-cli:session-1'
 
     def test_the_guard_admits_the_first_call_then_refuses_and_logs(self, monkeypatch, tmp_path):
+        from daecore.server.lifecycle import close_serving
         from daecore.server.tool_runtime import run_mcp_tool
+
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', '1')
+        monkeypatch.setattr(server_rate_limit, 'CALLS_PER_MINUTE', 1)
+        close_serving()
         assert run_mcp_tool('health', None, lambda: 'ok') == 'ok'
 
         with pytest.raises(server_rate_limit.MCPError) as exc_info:
@@ -160,19 +162,17 @@ class ServerWrapperTests:
         events = (tmp_path / 'mcp_events.jsonl').read_text(encoding='utf-8')
         assert 'rate_limited' in events
 
-        from daecore.server.lifecycle import close_serving
-
         close_serving()
         assert run_mcp_tool('health', None, lambda: 'new serving lifetime') == 'new serving lifetime'
 
-    def test_wrapper_uses_config_limit_when_env_absent(self, monkeypatch):
-        monkeypatch.delenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', raising=False)
-        cfg = SimpleNamespace(mcp=SimpleNamespace(rate_limit_per_min=2))
+    def test_the_guard_enforces_the_fixed_cap(self):
+        limits = server_rate_limit.MCPRateLimiter()
 
-        get_context().tool_limits.check('recall', None, config=cfg)
-        get_context().tool_limits.check('recall', None, config=cfg)
-        with pytest.raises(server_rate_limit.MCPError):
-            get_context().tool_limits.check('recall', None, config=cfg)
+        for _ in range(CALLS_PER_MINUTE):
+            limits.check('recall', None)
+        with pytest.raises(server_rate_limit.MCPError) as refused:
+            limits.check('recall', None)
+        assert refused.value.data['limit_per_min'] == 180
 
 
 class BucketLifecycleTests:

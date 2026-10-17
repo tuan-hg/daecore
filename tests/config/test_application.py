@@ -127,7 +127,7 @@ def test_process_change_requires_restart_only_while_daemon_is_running(
     write_authority(
         install_home,
         workspace_ids=('ws-a',),
-        top_level='[mcp]\nrate_limit_per_min = 17',
+        top_level='[daemon]\nkeep_running = true',
     )
     current = load_config()
     _serve_generation(

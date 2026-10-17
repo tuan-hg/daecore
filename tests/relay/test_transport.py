@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -248,118 +247,24 @@ def test_daecore_serve_commands_ignore_pidfile_python(monkeypatch, tmp_path):
     assert relay._daecore_serve_commands() == []
 
 
-def test_resolve_tool_timeout_prefers_pidfile(monkeypatch, tmp_path):
-    """The daemon's effective tool timeout is read from the pidfile (its
-    authoritative published value), NOT from the relay's env -- so a config-only
-    timeout bump the relay never saw still sizes the read timeout correctly."""
+def test_run_relay_reads_past_the_fixed_tool_deadline(monkeypatch, tmp_path):
+    """End-to-end: run_relay gives a tool call 15 seconds past the daemon's fixed
+    30-second deadline, so a slow-but-alive tool still delivers the daemon's own
+    timeout reply, within Codex's 60-second limit."""
+    from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE
+
     relay = _load_relay()
-    home = tmp_path / "home"
-    home.mkdir()
-    # Daemon published 120s (e.g. operator raised mcp.tool_timeout_sec in
-    # config); the relay env carries the stale 25s default.
-    (home / "daemon.pid").write_text(
-        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.setenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", "25")
-    assert relay._resolve_tool_timeout() == 120.0
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
 
-
-@pytest.mark.parametrize("override", ["90", "0", "2e6", "-1", "nan"])
-def test_resolve_tool_timeout_falls_back_to_env(monkeypatch, tmp_path, override):
-    """Before any daemon writes a pidfile (cold start), the env is the fallback
-    -- it mirrors the daemon's own highest-precedence input, and like the daemon
-    keeps the default for an override outside 0 to the ceiling."""
-    relay = _load_relay()
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "empty"))
-    monkeypatch.setenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", override)
-    usable = 0 <= float(override) <= relay.MAX_TOOL_TIMEOUT_SEC
-    assert relay._resolve_tool_timeout() == (float(override) if usable else relay._DEFAULT_TOOL_TIMEOUT_SEC)
-
-
-def test_resolve_tool_timeout_default_when_unset(monkeypatch, tmp_path):
-    relay = _load_relay()
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "empty"))
-    monkeypatch.delenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", raising=False)
-    assert relay._resolve_tool_timeout() == relay._DEFAULT_TOOL_TIMEOUT_SEC
-
-
-@pytest.mark.parametrize("recorded", ["not-a-number", 10**400], ids=["text", "beyond-float-range"])
-def test_resolve_tool_timeout_ignores_corrupt_pidfile_field(monkeypatch, tmp_path, recorded):
-    """A pidfile value that is not a usable number falls through to env, never crashes."""
-    relay = _load_relay()
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / "daemon.pid").write_text(
-        json.dumps(
-            {"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": recorded}
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.setenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", "42")
-    assert relay._resolve_tool_timeout() == 42.0
-
-
-@pytest.mark.parametrize(
-    "recorded", [float("inf"), 10**100, 3e6], ids=["infinite", "beyond-socket-range", "beyond-windows-socket-range"],
-)
-def test_read_timeout_treats_an_unwaitable_tool_cap_as_no_cap(monkeypatch, tmp_path, recorded):
-    """A socket cannot wait this long; the read timeout used to overflow on every POST."""
-    relay = _load_relay()
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / "daemon.pid").write_text(
-        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": recorded}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("DAECORE_HOME", str(home))
-
-    assert relay._read_timeout_from_pidfile() == relay._DISABLED_TIMEOUT_READ_SEC
-
-
-def test_read_timeout_for_the_largest_honoured_cap_fits_a_socket(monkeypatch, tmp_path):
-    relay = _load_relay()
-    home = tmp_path / "home"
-    home.mkdir()
-    largest = relay.MAX_TOOL_TIMEOUT_SEC
-    (home / "daemon.pid").write_text(
-        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": largest}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("DAECORE_HOME", str(home))
-
-    timeout = relay._read_timeout_from_pidfile()
-
-    assert timeout == relay._MAX_WAIT_SEC
-    with socket.socket() as probe:
-        probe.settimeout(timeout)
-
-
-def test_run_relay_read_timeout_tracks_pidfile_tool_timeout(monkeypatch, tmp_path):
-    """End-to-end: run_relay sizes the HTTP read timeout to the daemon's
-    pidfile-published tool timeout + the buffer, so a slow-but-alive tool is
-    never tripped by the relay before the daemon's own timeout answers.
-
-    Regression for the config-only divergence: a daemon honoring 120s while the
-    relay env says 25s must still get a 135s read timeout, not 40s."""
-    relay = _load_relay()
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / "daemon.pid").write_text(
-        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.setenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", "25")
-
-    seen_timeouts: list[float] = []
+    posts: list[tuple[str | None, float]] = []
 
     def _capture(url, payload, *, timeout, explicit=None):
-        seen_timeouts.append(timeout)
+        posts.append((payload.get("method"), timeout))
         if payload.get("id") is None:
             return []
+        if payload.get("method") == "tools/call":
+            error = {"code": MCP_TOOL_TIMEOUT_ERROR_CODE, "message": "recall timed out"}
+            return [{"jsonrpc": "2.0", "id": payload["id"], "error": error}]
         return [{"jsonrpc": "2.0", "id": payload["id"], "result": {}}]
 
     in_stream = io.StringIO(
@@ -369,123 +274,15 @@ def test_run_relay_read_timeout_tracks_pidfile_tool_timeout(monkeypatch, tmp_pat
     saved = relay._post_jsonrpc
     relay._post_jsonrpc = _capture
     try:
-        # timeout left as None so run_relay resolves it from the pidfile.
         relay.run_relay(in_stream, out_stream, url="http://x/mcp", host="127.0.0.1", port=7424)
     finally:
         relay._post_jsonrpc = saved
 
-    assert seen_timeouts, "the relay never POSTed"
-    assert seen_timeouts[0] == pytest.approx(120.0 + relay._READ_TIMEOUT_BUFFER_SEC), (
-        "read timeout must be the daemon's effective tool timeout + buffer"
-    )
-
-
-def test_first_attach_reads_a_timeout_published_after_the_relay_started(monkeypatch, tmp_path):
-    """The pump can start before any daemon has published its timeout; the first
-    attach re-reads it, so a slow tool is not cut at the default's read limit."""
-    relay = _load_relay()
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.delenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", raising=False)
-    seen: list[tuple[str, float]] = []
-
-    def _capture(url, payload, *, timeout, explicit=None):
-        seen.append((payload.get("method"), timeout))
-        if payload.get("method") == "server/discover":
-            # The daemon publishes its value while starting, after the relay resolved one.
-            (home / "daemon.pid").write_text(json.dumps(
-                {"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0},
-            ), encoding="utf-8")
-        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {}}]
-
-    saved = relay._post_jsonrpc
-    relay._post_jsonrpc = _capture
-    try:
-        relay.run_relay(
-            io.StringIO(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}}) + "\n"),
-            io.StringIO(), url="http://x/mcp", host="127.0.0.1", port=7424,
-        )
-    finally:
-        relay._post_jsonrpc = saved
-
-    assert seen == [
-        ("server/discover", relay._DEFAULT_TOOL_TIMEOUT_SEC + relay._READ_TIMEOUT_BUFFER_SEC),
-        ("tools/call", 120.0 + relay._READ_TIMEOUT_BUFFER_SEC),
-    ]
-
-
-def test_read_timeout_refreshes_across_daemon_swap(monkeypatch, tmp_path):
-    """The relay survives ``daecore update``; if the swapped daemon enforces a
-    LARGER tool timeout (operator raised mcp.tool_timeout_sec in the same
-    update), the surviving relay must re-read the pidfile and size its read
-    timeout to the NEW value -- not keep its startup-cached one.
-
-    Without the reconnect-path re-read, a long-but-alive tool on the new daemon
-    would trip the relay at the old (smaller) timeout across exactly the swap
-    the relay is built to span."""
-    relay = _load_relay()
-    home = tmp_path / "home"
-    home.mkdir()
-    pid = home / "daemon.pid"
-    pid.write_text(
-        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 25.0}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.delenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", raising=False)
-
-    seen: list[tuple[str, float]] = []
-    fired_404 = {"done": False}
-
-    def _transport(url, payload, *, timeout, explicit=None):
-        method = payload.get("method")
-        seen.append((method, timeout))
-        # The first tools/list draws a bodyless 404 (the endpoint changed
-        # shape under a swap); at that instant the new daemon has rewritten
-        # the pidfile to 120s.
-        if method == "tools/list" and not fired_404["done"]:
-            fired_404["done"] = True
-            pid.write_text(
-                json.dumps(
-                    {"schema": 3, "pid": 2, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}
-                ),
-                encoding="utf-8",
-            )
-            raise relay._EndpointChanged()
-        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {"echo": method}}]
-
-    frames = [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
-    ]
-    stub_reachable_daemon(relay, monkeypatch)
-    in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
-    out_stream = io.StringIO()
-    saved = relay._post_jsonrpc
-    relay._post_jsonrpc = _transport
-    try:
-        # timeout=None so run_relay resolves (and later re-resolves) from pidfile.
-        relay.run_relay(in_stream, out_stream, url="http://x/mcp", host="127.0.0.1", port=7424)
-    finally:
-        relay._post_jsonrpc = saved
-
-    buffer = relay._READ_TIMEOUT_BUFFER_SEC
-    # The FIRST tools/list used the pre-swap timeout (25 + buffer). Recovery
-    # re-read the pidfile before re-attaching, so its in-band replay of that
-    # read and the host's next read both used the post-swap timeout.
-    list_timeouts = [t for (m, t) in seen if m == "tools/list"]
-    assert list_timeouts == [
-        pytest.approx(25.0 + buffer),
-        pytest.approx(120.0 + buffer),
-        pytest.approx(120.0 + buffer),
-    ]
-    out = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
-    by_id = {f.get("id"): f for f in out if "id" in f}
-    assert by_id[2]["result"] == {"echo": "tools/list"}
-    assert by_id[3]["result"] == {"echo": "tools/list"}
+    assert relay.TOOL_TIMEOUT_SEC == 30.0
+    assert ("tools/call", 45.0) in posts
+    replies = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
+    reply = next(message for message in replies if message.get("id") == 1)
+    assert reply["error"]["code"] == MCP_TOOL_TIMEOUT_ERROR_CODE
 
 
 def test_update_in_progress_active_live_pid_ignores_stale_mtime(monkeypatch, tmp_path):
@@ -632,13 +429,11 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
                 "port": 7424,
                 "started_at": 100.0,
                 "runtime_fingerprint": "old",
-                "tool_timeout_sec": 25.0,
             }
         ),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.delenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", raising=False)
 
     transport = _FakeTransport()
 
@@ -656,7 +451,6 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
                         "port": 7424,
                         "started_at": 200.0,
                         "runtime_fingerprint": "new",
-                        "tool_timeout_sec": 25.0,
                     }
                 ),
                 encoding="utf-8",
@@ -1019,85 +813,6 @@ def test_pump_unreachable_protocol_read_recovers_after_spawn():
     assert spawn_calls["n"] == 1
     list_reply = next(f for f in out if f.get("id") == 2)
     assert list_reply.get("result", {}).get("echo") == "tools/list"
-
-
-def test_recover_path_refreshes_read_timeout_after_respawn(monkeypatch, tmp_path):
-    """The OTHER refresh site: a DOWN daemon (idle self-shutdown, not a 404) is
-    respawned, and if the respawned daemon publishes a larger tool timeout the
-    in-band retry must use it -- the recover path re-reads the pidfile too.
-
-    Covers _recover_unreachable_daemon's _refresh_session_timeout wiring, which
-    the explicit-timeout recovery tests above deliberately skip."""
-    relay = _load_relay()
-    home = tmp_path / "home"
-    home.mkdir()
-    pid = home / "daemon.pid"
-    pid.write_text(
-        json.dumps({"schema": 3, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 25.0}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.delenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", raising=False)
-
-    transport = _UnreachableTransport()
-    transport._DaemonUnreachable = relay._DaemonUnreachable
-    transport._endpoint_changed = relay._EndpointChanged
-    transport.unreachable_for = "tools/list"
-    seen: list[tuple[str, float]] = []
-
-    saved_post = relay._post_jsonrpc
-
-    def _record(url, payload, *, timeout, explicit=None):
-        seen.append((payload.get("method"), timeout))
-        return transport(url, payload, timeout=timeout)
-
-    def _heal_on_spawn(host, port, timeout):
-        # The respawned daemon enforces a larger cap and republishes the pidfile.
-        transport.healed = True
-        pid.write_text(
-            json.dumps({"schema": 3, "pid": 2, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
-            encoding="utf-8",
-        )
-        return True
-
-    frames = [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-    ]
-    in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
-    out_stream = io.StringIO()
-    saved_spawn = relay.maybe_spawn_daemon
-    saved_update = relay._update_in_progress
-    saved_tcp = relay.tcp_alive
-    relay._post_jsonrpc = _record
-    relay.maybe_spawn_daemon = _heal_on_spawn
-    relay._update_in_progress = lambda: False
-    relay.tcp_alive = lambda *a, **kw: False  # daemon down -> spawn path
-    try:
-        # timeout=None so the recover path re-resolves from the pidfile.
-        relay.run_relay(
-            in_stream,
-            out_stream,
-            url="http://x/mcp",
-            host="127.0.0.1",
-            port=7424,
-            spawn_timeout=1.0,
-        )
-    finally:
-        relay._post_jsonrpc = saved_post
-        relay.maybe_spawn_daemon = saved_spawn
-        relay._update_in_progress = saved_update
-        relay.tcp_alive = saved_tcp
-
-    buffer = relay._READ_TIMEOUT_BUFFER_SEC
-    list_timeouts = [t for (m, t) in seen if m == "tools/list"]
-    # First tools/list (pre-respawn) at 25+buffer; the in-band retry after the
-    # respawn at the refreshed 120+buffer.
-    assert list_timeouts[0] == pytest.approx(25.0 + buffer)
-    assert list_timeouts[-1] == pytest.approx(120.0 + buffer)
-    out = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
-    assert next(f for f in out if f.get("id") == 2)["result"]["echo"] == "tools/list"
 
 
 def test_pump_unreachable_but_daemon_alive_skips_spawn():

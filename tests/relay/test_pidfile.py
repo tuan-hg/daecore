@@ -54,7 +54,6 @@ def test_attach_parse_surfaces_the_current_schema_fields_verbatim(relay):
     assert record["fields"]["attach_token"] == TOKEN
     assert record["fields"]["host"] == LOOPBACK
     assert record["fields"]["port"] == 7424
-    assert record["fields"]["tool_timeout_sec"] == 30.0
 
 
 def test_attach_parse_refuses_a_pre_schema_dict(relay):
@@ -158,7 +157,6 @@ def test_daemon_written_running_document_parses_as_current(relay, tmp_path):
         host=LOOPBACK,
         port=7424,
         started_at=time.time(),
-        tool_timeout_sec=45.0,
         version="0.0.0-test",
         runtime_fingerprint="fingerprint-under-test",
         python_executable=sys.executable,
@@ -186,7 +184,6 @@ def test_transitioned_draining_document_keeps_identity(relay, tmp_path):
             host=LOOPBACK,
             port=7424,
             started_at=time.time(),
-            tool_timeout_sec=None,
             version="0.0.0-test",
             runtime_fingerprint="fingerprint-under-test",
             python_executable=sys.executable,

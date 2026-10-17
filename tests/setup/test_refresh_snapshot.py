@@ -76,7 +76,7 @@ def test_source_less_resolution_uses_the_approved_authority_document(
     doc = parse_authority_document(
         (
             b'schema_version = 2\n'
-            b'[mcp]\nrate_limit_per_min = 17\n'
+            b'[daemon]\nkeep_running = true\n'
             b'[workspace."ws-approved"]\n'
         ),
         source=tmp_path / 'approved-authority.toml',
@@ -100,9 +100,9 @@ def test_source_less_resolution_uses_the_approved_authority_document(
         authority_doc=doc,
     )
 
-    assert seen['base'].mcp.rate_limit_per_min == 17
+    assert seen['base'].daemon.keep_running is True
     assert seen['base'].reranker_model == model_policy.DEFAULT_RERANKER_MODEL
-    assert resolved.mcp.rate_limit_per_min == 17
+    assert resolved.daemon.keep_running is True
     assert resolved.reranker_model == model_policy.DEFAULT_RERANKER_MODEL
 
 

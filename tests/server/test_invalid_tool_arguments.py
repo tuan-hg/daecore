@@ -22,8 +22,9 @@ from mcp.server.mcpserver import MCPServer
 from mcp.shared.exceptions import MCPError
 from mcp.types import Implementation
 
+from daecore.relay_support import protocol
 from daecore.relay_support.protocol import EPISODE_META_KEY
-from daecore.server import content_access, tool_requests, tool_runtime
+from daecore.server import content_access, tool_requests
 from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
 
 
@@ -56,7 +57,7 @@ def armed(monkeypatch):
         })},
     )
     monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', set())
-    monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 30)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
 
 
 def _invoke(ctx, call_next):

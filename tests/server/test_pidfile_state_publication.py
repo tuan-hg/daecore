@@ -22,7 +22,6 @@ def _record(pid: int) -> dict:
         host='127.0.0.1',
         port=7424,
         started_at=1.0,
-        tool_timeout_sec=30.0,
         version='0.0.0',
         runtime_fingerprint='fp',
         python_executable='py',

@@ -77,7 +77,7 @@ class GuardRateLimitEnforcementTests:
     ):
         events: list[tuple] = []
 
-        def _recorder(tool_name, ctx, *, config=None):
+        def _recorder(tool_name, ctx):
             events.append(('limit', tool_name, ctx))
 
         def _body():
@@ -94,20 +94,21 @@ class GuardRateLimitEnforcementTests:
         from daecore.server import rate_limit
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', '1')
+        monkeypatch.setattr(rate_limit, 'CALLS_PER_MINUTE', 1)
+        limits = rate_limit.MCPRateLimiter()
 
-        get_context().tool_limits.check('recall', None)
-        get_context().tool_limits.check('remember', None)
+        limits.check('recall', None)
+        limits.check('remember', None)
 
         with pytest.raises(rate_limit.MCPError):
-            get_context().tool_limits.check('recall', None)
+            limits.check('recall', None)
 
     def test_a_denied_call_never_reaches_the_tool_body(self, monkeypatch):
         from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
 
         ran: list[int] = []
 
-        def _denier(tool_name, _ctx, *, config=None):
+        def _denier(tool_name, _ctx):
             from daecore.server.tool_runtime import MCPError
 
             raise MCPError(

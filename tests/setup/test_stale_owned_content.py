@@ -151,7 +151,9 @@ def test_a_host_reordering_owned_blocks_is_not_an_edit():
     assert same.action is MergeAction.NOOP
     assert smaller.action is MergeAction.STALE_REFRESH
     assert 'recent_context' not in smaller.payload
-    assert engine.plan(reordered.replace("'180'", "'999'"), later, '0.3.0',
+    edited = reordered.replace('tool_timeout_sec = 60', 'tool_timeout_sec = 99')
+    assert edited != reordered
+    assert engine.plan(edited, later, '0.3.0',
                        template_hash=compute_content_hash(later)).action is MergeAction.CUSTOMIZED
 
 
@@ -244,8 +246,8 @@ def test_a_served_approval_right_after_an_owned_table_stays_the_hosts():
     template = _codex_template()
     approval = '[mcp_servers.daecore.tools.update_citations]\napproval_mode = "approve"\n'
     installed = _install(template)
-    assert installed.count('tool_timeout_sec = 30\n') == 1
-    existing = installed.replace('tool_timeout_sec = 30\n', 'tool_timeout_sec = 30\n' + approval)
+    assert installed.count('tool_timeout_sec = 60\n') == 1
+    existing = installed.replace('tool_timeout_sec = 60\n', 'tool_timeout_sec = 60\n' + approval)
     later = template.replace('startup_timeout_sec = 60', 'startup_timeout_sec = 90')
     engine = _engine()
 

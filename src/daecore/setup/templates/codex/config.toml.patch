@@ -16,13 +16,12 @@
 command = '{{mcp_command}}'
 args = {{mcp_json_args}}
 startup_timeout_sec = 60
-tool_timeout_sec = 30
+tool_timeout_sec = 60
 
 # _daecore_owned: codex.mcp_servers.daecore.env@1
 [mcp_servers.daecore.env]
 DAECORE_CLI = '{{daecore_command}}'
 DAECORE_DAEMON_PORT = '{{daemon_port}}'
-DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 
 # Tool approval mode is rendered from Daecore config, not hand-edited here:
 # a direct edit inside this owned block is discarded the next time

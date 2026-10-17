@@ -119,7 +119,7 @@ def test_claude_mcp_config_uses_the_installed_console_script(monkeypatch, tmp_pa
     assert value['args'] == []
     assert env['DAECORE_DAEMON_PORT'] == '7424'
     assert env['DAECORE_SPAWN_TIMEOUT'] == '60'
-    assert env['DAECORE_MCP_RATE_LIMIT_PER_MIN'] == '180'
+    assert 'DAECORE_MCP_RATE_LIMIT_PER_MIN' not in env
     assert 'DAECORE_CONFIG' not in env
     for retired in ('DAECORE_EMBED_MODEL', 'DAECORE_RERANKER',
                     'DAECORE_LORA_ONNX_DIR', 'DAECORE_LORA_RERANKER_DIR'):

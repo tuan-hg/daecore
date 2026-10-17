@@ -29,7 +29,6 @@ def _record(**overrides) -> dict:
         host='127.0.0.1',
         port=7424,
         started_at=1_700_000_000.0,
-        tool_timeout_sec=30.0,
         version='0.2.0',
         runtime_fingerprint='fp-1',
         python_executable='C:/py/python.exe',

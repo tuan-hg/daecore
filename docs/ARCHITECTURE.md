@@ -653,13 +653,11 @@ The admitted mutation transaction stamps new events before their atomic insertio
 
 Index rebuild is operator-owned through `daecore refresh`; the MCP surface cannot request one.
 
-Every MCP tool is wrapped by the server-side runtime guard. The default
-deadline is 30 seconds (`[mcp].tool_timeout_sec` or
-`DAECORE_MCP_TOOL_TIMEOUT_SEC`), with `0` reserved for explicit local
-debugging. The longest deadline is 999,985 seconds, which the relay can still
-outwait: the configuration refuses a larger, negative or non-numeric value,
-and such an environment override keeps the 30-second default with one note in
-the daemon log. The daemon publishes its deadline to the relay.
+Every MCP tool is wrapped by the server-side runtime guard with one fixed
+30-second deadline. The relay waits 15 seconds longer, so it never mistakes a
+slow call for an unreachable daemon, and Codex is set up to wait 60 seconds.
+Each agent session may call one tool at most 180 times a
+minute; neither limit is a setting.
 Timeout and saturated-worker events are written to
 `~/.daecore/mcp_events.jsonl`. Every MCP tool call, including one refused for
 an unknown argument name, an invalid value or a missing tool name, leaves

@@ -509,9 +509,8 @@ setting, so the daemon and your agents agree on the port.
 is not completing. Codex may show its own tool timeout; hosts without a
 client-side deadline can appear to hang indefinitely.
 
-**Fix:** Daecore enforces a native per-tool deadline through
-`DAECORE_MCP_TOOL_TIMEOUT_SEC` or `[mcp].tool_timeout_sec` (default 30s).
-When it fires, inspect:
+**Fix:** Daecore ends every tool call after 30 seconds with a timeout
+error. When it fires, inspect:
 
 ```bash
 daecore doctor

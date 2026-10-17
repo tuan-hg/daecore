@@ -15,8 +15,8 @@ Singleton check         ``pid``, ``host``, ``port``, ``python_executable``,
 (``serve``)             ``config``
 Launcher adoption       ``pid``, ``host``, ``port``, ``python_executable``,
                         ``config``, ``runtime_fingerprint``, ``version``
-Stable relay            ``host``, ``port``, ``tool_timeout_sec``,
-                        ``attach_token``, ``python_executable``, and the
+Stable relay            ``host``, ``port``, ``attach_token``,
+                        ``python_executable``, and the
                         generation tuple (``pid``, ``started_at``,
                         ``runtime_fingerprint``)
 Spawn settlement        ``pid``, ``process_start_token`` matched to the OS;
@@ -138,7 +138,6 @@ def running_record(
     host: str,
     port: int,
     started_at: float,
-    tool_timeout_sec: float | None,
     version: str,
     runtime_fingerprint: str,
     python_executable: str,
@@ -155,7 +154,6 @@ def running_record(
         'host': host,
         'port': port,
         'started_at': started_at,
-        'tool_timeout_sec': tool_timeout_sec,
         'version': version,
         'runtime_fingerprint': runtime_fingerprint,
         'python_executable': python_executable,

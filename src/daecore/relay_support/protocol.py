@@ -24,15 +24,9 @@ RELAY_PROTOCOL_VERSION = 1
 
 DEFAULT_DAEMON_HOST = "127.0.0.1"
 DEFAULT_DAEMON_PORT = 7424
-# The longest per-tool deadline the daemon enforces and the relay outwaits: the relay reads 15 seconds past
-# it, within the 1e6-second wait Daecore supports on every platform. Zero sets no deadline. Configuration
-# refuses any value outside 0 to this ceiling, and both sides keep the default for such an override.
-MAX_TOOL_TIMEOUT_SEC = 999_985.0
-
-
-def enforced_tool_timeout(seconds: float) -> float:
-    """The per-tool deadline a published value sets, or 0.0 for none or a value no daemon publishes."""
-    return seconds if 0 < seconds <= MAX_TOOL_TIMEOUT_SEC else 0.0
+# Every MCP tool call's deadline. The daemon enforces it and the relay waits past it, so a slow call that
+# is still running is never mistaken for an unreachable daemon.
+TOOL_TIMEOUT_SEC = 30.0
 
 
 # Optional update-window negotiation, independent of relay framing version.
@@ -435,8 +429,8 @@ def parse_pidfile_document(raw: str) -> dict | None:
     no supported daemon writes one. ``daecore.daemon.pidfile`` wraps this dict
     into its ``PidfileRead`` record; trust is decided per caller from its
     documented row, never here. The relay's own rows: ``host``/``port``/
-    ``tool_timeout_sec``/``python_executable`` plus the generation tuple from
-    ``fields``; ``attach_token`` only from a ``current`` document.
+    ``python_executable`` plus the generation tuple from ``fields``;
+    ``attach_token`` only from a ``current`` document.
     """
     text = raw.strip()
     if not text:

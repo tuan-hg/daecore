@@ -11,6 +11,7 @@ from daecore.relay_support.identity import credential_header, health_identifies_
 from daecore.relay_support.protocol import (
     ATTACH_ROUTE_ACQUIRE,
     ATTACH_ROUTE_RELEASE,
+    TOOL_TIMEOUT_SEC,
     UNAUTHENTICATED_KIND,
     http_url,
     parse_host_port,
@@ -21,8 +22,6 @@ from daecore.retrieval.contracts import (
     RetrievalResponse,
 )
 
-_DEFAULT_DEADLINE_SEC = 30.0
-_MAX_DEADLINE_SEC = 300.0
 _CONTROL_RESPONSE_BYTES = 65_536
 # Search returns up to ten whole 200 KiB memories, plus pending memory and
 # metadata. JSON escaping can expand each source byte to six response bytes.
@@ -57,18 +56,6 @@ class _Deadline:
                 code='deadline_exceeded',
             )
         return remaining
-
-
-def _deadline_seconds() -> float:
-    from daecore import envconf
-
-    try:
-        configured = float(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC'))
-    except (TypeError, ValueError):
-        configured = _DEFAULT_DEADLINE_SEC
-    if configured <= 0:
-        configured = _DEFAULT_DEADLINE_SEC
-    return min(_MAX_DEADLINE_SEC, max(1.0, configured))
 
 
 def _post_json(
@@ -224,7 +211,7 @@ def execute_daemon_retrieval(
 ) -> RetrievalResponse:
     """Demand-start, attach, execute, and release under one deadline."""
     deadline = _Deadline(
-        _deadline_seconds() if deadline_sec is None else float(deadline_sec)
+        TOOL_TIMEOUT_SEC if deadline_sec is None else float(deadline_sec)
     )
     try:
         _mcp_url, host, port, explicit_url = ensure_daemon_for_demand(

@@ -13,7 +13,6 @@ class LoadConfigTests(unittest.TestCase):
         # Snapshot mutated env vars so tests do not pollute each other.
         self._env_keys = (
             'DAECORE_CONFIG', 'DAECORE_INDEX', 'DAECORE_EMBED_MODEL', 'DAECORE_RERANKER',
-            'DAECORE_MCP_RATE_LIMIT_PER_MIN', 'DAECORE_MCP_TOOL_TIMEOUT_SEC',
         )
         self._saved = {k: os.environ.get(k) for k in self._env_keys}
         for k in self._env_keys:
@@ -124,36 +123,6 @@ class LoadConfigTests(unittest.TestCase):
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         self.assertIs(load_test_config(f).daemon.keep_running, True)
-
-    def test_mcp_section_parses(self):
-        f = self._write(
-            'schema_version = 1\n'
-            '[mcp]\n'
-            'rate_limit_per_min = 7\n'
-            'tool_timeout_sec = 12.5\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        cfg = load_test_config(f)
-        self.assertEqual(cfg.mcp.rate_limit_per_min, 7)
-        self.assertEqual(cfg.mcp.tool_timeout_sec, 12.5)
-
-    def test_mcp_rate_limit_per_min_must_be_positive(self):
-        f = self._write(
-            'schema_version = 1\n[mcp]\nrate_limit_per_min = 0\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        with self.assertRaises(config.ConfigError):
-            load_test_config(f)
-
-    def test_mcp_tool_timeout_sec_must_be_non_negative(self):
-        f = self._write(
-            'schema_version = 1\n'
-            '[mcp]\n'
-            'tool_timeout_sec = -1\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        with self.assertRaises(config.ConfigError):
-            load_test_config(f)
 
     def test_retired_memory_home_env_is_inert(self):
         # DAECORE_MEMORY_HOME retired with the selector sweep: memory lives

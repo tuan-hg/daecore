@@ -15,6 +15,7 @@ import time
 
 import pytest
 
+from daecore.relay_support import protocol
 from daecore.server import tool_codes, tool_runtime
 
 
@@ -38,7 +39,7 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
     monkeypatch, tmp_path,
 ):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '30')
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     release = threading.Event()
     results: list[str] = []
 

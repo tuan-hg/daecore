@@ -16,6 +16,7 @@ from mcp.shared.exceptions import MCPError
 
 from daecore import read_posture
 from daecore.operations.frozen_read import FrozenReadRefused
+from daecore.relay_support import protocol
 from daecore.server import content_access, tool_audit, tool_runtime
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
@@ -109,12 +110,13 @@ class ToolRequestMiddleware:
                     # Before the readiness wait and worker scheduling: a call that
                     # cannot validate should not first pay for a model load.
                     _refuse_unknown_arguments(tool_name, arguments, audit)
-                timeout_sec = tool_runtime.resolve_tool_timeout_seconds()
+                timeout_sec = protocol.TOOL_TIMEOUT_SEC
                 if frozen is None and tool_name in _CONTENT_READINESS_TOOLS:
                     await content_access.wait_content_path_ready_async(timeout_sec)
                 elif frozen is None and tool_name == 'remember':
-                    remaining = max(0.0, timeout_sec - (time.perf_counter() - started)) if timeout_sec > 0 else None
-                    await content_access.wait_similarity_ready_async(remaining)
+                    await content_access.wait_similarity_ready_async(
+                        max(0.0, timeout_sec - (time.perf_counter() - started)),
+                    )
                 with tool_runtime.request_deadline(started, timeout_sec):
                     result = await call_next(ctx)
                 return result

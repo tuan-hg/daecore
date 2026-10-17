@@ -13,6 +13,7 @@ import pytest
 from mcp import Client
 from mcp.shared.exceptions import MCPError
 
+from daecore.relay_support import protocol
 from daecore.relay_support.protocol import MCP_TOOL_MAINTENANCE_ERROR_CODE
 from daecore.server import (
     content_access,
@@ -78,7 +79,7 @@ def warming(monkeypatch):
     monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
     monkeypatch.setattr(OutboxDrainer, 'start', lambda _self: None)
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '30')
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '30')
     serving.readiness.begin()
     assert entered.wait(5)
@@ -185,7 +186,7 @@ def test_failed_query_warmup_keeps_the_existing_optional_notice(warming, mode):
             warming.finish.set()
 
 
-@pytest.mark.parametrize('remaining,expected', [(30.0, 10.0), (None, 10.0), (13.0, 3.0), (3.0, 0.0)])
+@pytest.mark.parametrize('remaining,expected', [(30.0, 10.0), (13.0, 3.0), (3.0, 0.0)])
 @pytest.mark.parametrize('mode', ['direct', 'async'])
 def test_optional_wait_is_bounded_and_reserves_the_write_budget(warming, monkeypatch, remaining, expected, mode):
     clock, waits = [0.0], []
@@ -288,7 +289,7 @@ def test_similarity_wait_and_body_share_the_original_deadline(warming, monkeypat
         budgets.append(timeout)
         return original_wait(futures, timeout=timeout)
 
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.1')
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 0.1)
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
     monkeypatch.setattr(tool_runtime, 'wait', observe_budget)
     monkeypatch.setattr(content_access, 'wait_similarity_ready', wait_ready)

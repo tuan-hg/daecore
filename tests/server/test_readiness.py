@@ -29,6 +29,7 @@ import pytest
 from mcp.shared.exceptions import MCPError
 
 from daecore.inference.profile import PROFILE_STATE_REPAIR
+from daecore.relay_support import protocol
 from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 from daecore.server import content_access, readiness, tool_requests, tool_runtime
 from daecore.server.lifecycle import get_context as serving_context
@@ -532,7 +533,7 @@ def test_async_readiness_wait_does_not_consume_the_sdk_thread_pool(monkeypatch):
         return health
 
     monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', {'recall'})
-    monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 30.0)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     monkeypatch.setattr(content_access, 'wait_content_path_ready_async', _wait)
 
     assert anyio.run(_scenario) == 'health'
@@ -561,7 +562,7 @@ def test_middleware_prewait_is_charged_once_and_skips_the_sync_wait(monkeypatch)
         return await middleware(ctx, _next)
 
     monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', {'recall'})
-    monkeypatch.setattr(tool_runtime, 'resolve_tool_timeout_seconds', lambda: 30.0)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     monkeypatch.setattr(content_access, 'wait_content_path_ready_async', _ready)
     monkeypatch.setattr(
         content_access,
@@ -780,22 +781,9 @@ class ReadinessGateTests:
         assert elapsed < 2.0
 
 
-def test_unlimited_tool_deadline_uses_a_finite_transport_safe_readiness_budget(monkeypatch, warm):
-    _require_models(monkeypatch)
-    warm.blocking = True
-    coordinator = serving_context().readiness
-    coordinator.begin()
-    assert warm.started.wait(5)
-    waits = []
-    monkeypatch.setattr(coordinator, 'wait', lambda timeout: (waits.append(timeout), coordinator.snapshot())[1])
-    content_access.wait_content_path_ready(0.0)
-    assert waits == [content_access._UNLIMITED_DEADLINE_WARM_WAIT_SEC]
-    assert waits[0] < 90.0
-
-
 def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.10')
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 0.1)
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '1')
     waits: list[float] = []
     budgets: list[float] = []
@@ -836,7 +824,7 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     # Admission consumes 1.03 seconds of the shared deadline. The body must
     # start within that deadline before this test can measure its late finish.
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1.08')
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 1.08)
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '1')
     release = threading.Event()
     body_started = threading.Event()
@@ -907,7 +895,6 @@ def test_breach_protected_model_free_read_does_not_wait_for_readiness(
     monkeypatch, tmp_path,
 ):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
     monkeypatch.setattr(
         content_access,
         'wait_content_path_ready',
@@ -937,7 +924,7 @@ def test_readiness_wait_precedes_worker_admission(monkeypatch):
 
     monkeypatch.setattr(tool_runtime, '_MAX_ACTIVE_TIMED_WORKERS', 4)
     monkeypatch.setattr(content_access, 'wait_content_path_ready', wait)
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '30')
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     with ThreadPoolExecutor(4) as callers:
         pending = [callers.submit(tool_runtime.run_mcp_tool, 'health', None, lambda: 'evidence',
                                   content_readiness=True) for _ in range(4)]

@@ -20,7 +20,6 @@ def current_pidfile_document(**overrides) -> str:
         host=LOOPBACK,
         port=7424,
         started_at=1_700_000_000.5,
-        tool_timeout_sec=30.0,
         version="0.0.0-test",
         runtime_fingerprint="fingerprint-under-test",
         python_executable=sys.executable,

@@ -185,15 +185,9 @@ RELAY_PROTOCOL_VERSION = 1
 
 DEFAULT_DAEMON_HOST = "127.0.0.1"
 DEFAULT_DAEMON_PORT = 7424
-# The longest per-tool deadline the daemon enforces and the relay outwaits: the relay reads 15 seconds past
-# it, within the 1e6-second wait Daecore supports on every platform. Zero sets no deadline. Configuration
-# refuses any value outside 0 to this ceiling, and both sides keep the default for such an override.
-MAX_TOOL_TIMEOUT_SEC = 999_985.0
-
-
-def enforced_tool_timeout(seconds: float) -> float:
-    """The per-tool deadline a published value sets, or 0.0 for none or a value no daemon publishes."""
-    return seconds if 0 < seconds <= MAX_TOOL_TIMEOUT_SEC else 0.0
+# Every MCP tool call's deadline. The daemon enforces it and the relay waits past it, so a slow call that
+# is still running is never mistaken for an unreachable daemon.
+TOOL_TIMEOUT_SEC = 30.0
 
 
 # Optional update-window negotiation, independent of relay framing version.
@@ -596,8 +590,8 @@ def parse_pidfile_document(raw: str) -> dict | None:
     no supported daemon writes one. ``daecore.daemon.pidfile`` wraps this dict
     into its ``PidfileRead`` record; trust is decided per caller from its
     documented row, never here. The relay's own rows: ``host``/``port``/
-    ``tool_timeout_sec``/``python_executable`` plus the generation tuple from
-    ``fields``; ``attach_token`` only from a ``current`` document.
+    ``python_executable`` plus the generation tuple from ``fields``;
+    ``attach_token`` only from a ``current`` document.
     """
     text = raw.strip()
     if not text:
@@ -4202,12 +4196,12 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
 # NOT honor cancellation: every daecore MCP tool runs synchronously on a worker
 # thread and a Python thread cannot be force-cancelled (see
 # ``server.tool_runtime`` -- the daemon's only recourse for a runaway tool is its
-# own ``DAECORE_MCP_TOOL_TIMEOUT_SEC`` deadline + hard-exit watchdog, NOT a
+# own fixed tool deadline + hard-exit watchdog, NOT a
 # ``notifications/cancelled`` frame; the daemon server path has zero cancellation
 # handling). Forwarding a cancel promptly would therefore buy nothing: the tool
 # runs to completion either way. The stall is also bounded -- the daemon answers
 # within its own tool timeout, which is exactly why the relay's read timeout sits
-# a buffer above that bound (see ``_resolve_tool_timeout``). Restoring full-duplex
+# a buffer above that bound (see ``_READ_TIMEOUT_SEC``). Restoring full-duplex
 # would inject shared-state concurrency (locking the stdout stream, the session,
 # and ``_RelayState.pending`` across threads) into the one module whose
 # load-bearing property is native-free simplicity, for no functional gain.
@@ -4747,77 +4741,9 @@ class _ConversationAttachment:
         self._release_current()
 
 
-# Native-free mirror of the envconf/config MCP tool-timeout default. The relay
-# cannot import Daecore; parity is pinned by the relay contract tests.
-_DEFAULT_TOOL_TIMEOUT_SEC = 30.0
-# Headroom added to the daemon's effective per-tool timeout to get the relay's
-# HTTP read timeout (see run_relay's docstring for the race this prevents).
-_READ_TIMEOUT_BUFFER_SEC = 15.0
-
-
-def _resolve_tool_timeout() -> float:
-    """Resolve the daemon's EFFECTIVE per-tool timeout, native-free.
-
-    The relay's HTTP read timeout must sit a buffer ABOVE whatever per-tool
-    deadline the daemon actually enforces, or a legitimately slow tool trips the
-    relay's ``_DaemonUnreachable`` (and a spurious respawn) against a daemon that
-    is alive and about to answer.
-
-    The daemon resolves its own timeout as ``env > config(mcp.tool_timeout_sec)
-    > default`` (``tool_runtime.resolve_tool_timeout_seconds``). The relay cannot
-    read the config -- it imports zero ``daecore`` -- so it must be TOLD the
-    daemon's effective value. The daemon publishes it into the pidfile at bind
-    time (``daemon_commands._write_pidfile_after_bind``); the relay reads it
-    there. Resolution order, chosen so the relay always MATCHES the daemon
-    rather than diverging from it:
-
-      1. pidfile ``tool_timeout_sec`` -- the daemon's own effective value,
-         authoritative. Resolved at startup AND re-read by the reconnect path
-         (_refresh_session_timeout), so a config edit picked up by a swapped
-         daemon stays in sync for the surviving relay -- not only across a fresh
-         relay start.
-      2. ``DAECORE_MCP_TOOL_TIMEOUT_SEC`` env -- a cold-start fallback for the
-         window before any daemon has written a pidfile (the env mirrors the
-         daemon's #1 precedence input, so it is a faithful estimate). Like the
-         daemon, it keeps the default for an override outside 0 to the ceiling.
-      3. the hardcoded default.
-
-    Zero disables the per-tool cap daemon-side; the relay then falls back to a
-    fixed generous read timeout (see _read_timeout_from_pidfile).
-    """
-    pidfile = _read_pidfile()
-    if pidfile is not None:
-        recorded = pidfile.get("tool_timeout_sec")
-        if recorded is not None:
-            try:
-                return float(recorded)
-            except (TypeError, ValueError, OverflowError):
-                pass
-    configured = _env_float("DAECORE_MCP_TOOL_TIMEOUT_SEC", _DEFAULT_TOOL_TIMEOUT_SEC)
-    return configured if 0 <= configured <= MAX_TOOL_TIMEOUT_SEC else _DEFAULT_TOOL_TIMEOUT_SEC
-
-
-_DISABLED_TIMEOUT_READ_SEC = 90.0
-
-
-def _read_timeout_from_pidfile() -> float:
-    """Compute the relay's HTTP read timeout from the daemon's effective per-tool
-    timeout (pidfile/env, via _resolve_tool_timeout) plus the buffer.
-
-    Re-readable on demand so the reconnect path can refresh it after a daemon
-    swap: the relay is built to OUTLIVE ``daecore update``, and a swap can change
-    mcp.tool_timeout_sec. Resolving once at startup would leave the surviving
-    relay racing a daemon that now enforces a LARGER cap. The reconnect path
-    therefore re-reads the now-current pidfile value here.
-
-    A value that sets no deadline (``protocol.enforced_tool_timeout``) leaves
-    the daemon without a per-tool cap; the relay then uses a fixed generous
-    read timeout rather than blocking unbounded on a single POST.
-    """
-    tool_timeout = enforced_tool_timeout(_resolve_tool_timeout())
-    if tool_timeout:
-        return tool_timeout + _READ_TIMEOUT_BUFFER_SEC
-    return _DISABLED_TIMEOUT_READ_SEC
+# The relay's HTTP read timeout: the daemon's tool deadline plus headroom, so
+# the daemon's own timeout error always arrives first (see run_relay).
+_READ_TIMEOUT_SEC = TOOL_TIMEOUT_SEC + 15.0
 
 
 # --------------------------------------------------------------------------- #
@@ -5644,23 +5570,6 @@ def _reattach(url: str, state: _RelayState, session: dict) -> dict | None:
     }
 
 
-def _refresh_session_timeout(session: dict) -> None:
-    """Re-resolve the relay read timeout from the (now-current) pidfile after a
-    daemon swap, unless the caller pinned an explicit timeout.
-
-    The relay survives ``daecore update``; a swapped daemon may enforce a
-    DIFFERENT effective tool timeout (e.g. the operator raised
-    mcp.tool_timeout_sec in the same update). Without this re-read the surviving
-    relay would keep its startup-cached timeout and race the new, slower daemon
-    across exactly the swap the relay is built to span. The first attach re-reads
-    too, because the pump can start before any daemon has published its value.
-    Tests pass an explicit timeout, which this leaves untouched.
-    """
-    if session.get("explicit_timeout"):
-        return
-    session["timeout"] = _read_timeout_from_pidfile()
-
-
 def _preflight_attach(
     url: str,
     frame: dict,
@@ -5679,8 +5588,6 @@ def _preflight_attach(
     if not session.get("attached"):
         _discover(url, state, session)
         session["daemon_generation"] = _daemon_generation_from_pidfile(url)
-        # The pump may have started before this daemon published its timeout.
-        _refresh_session_timeout(session)
         return True
     current = _daemon_generation_from_pidfile(url)
     recorded = session.get("daemon_generation")
@@ -5695,7 +5602,6 @@ def _preflight_attach(
         _discover(url, state, session)
         return True
     _reattach(url, state, session)
-    _refresh_session_timeout(session)
     _write_frame(out, _list_changed_notification())
     return True
 
@@ -5950,10 +5856,6 @@ def _recover_unreachable_daemon(
     # the POST was never sent; maybe-applied calls still fail back.
     if _is_notification(frame):
         return False
-    # A respawn / swap may have changed the daemon's effective tool timeout;
-    # re-read it so the in-band retry below uses the current value, not the
-    # startup-cached one.
-    _refresh_session_timeout(session)
     # Recovery is STRICTLY at-most-once for state-changing calls. A timeout/reset
     # may have reached and applied inside the daemon, so a non-idempotent tool
     # (recall ACTIVATE, supersede_memory / annotate_memory, forget) cannot be
@@ -6075,9 +5977,6 @@ def run_relay(
     """
     in_stream = in_stream if in_stream is not None else sys.stdin
     out_stream = out_stream if out_stream is not None else sys.stdout
-    # A caller-supplied timeout (tests) is pinned: the swap re-read below must not
-    # override it. A None timeout is relay-resolved and refreshable on reconnect.
-    _explicit_timeout = timeout is not None
     caller_url = url is not None
     resolved_explicit = False
     if url is None or host is None or port is None:
@@ -6100,29 +5999,13 @@ def run_relay(
         # relay's _DaemonUnreachable (and spurious respawn) against a daemon that
         # is alive and about to answer. The buffer lets the daemon's own error
         # always arrive first.
-        #
-        # The daemon's effective timeout is env > config > default daemon-side.
-        # The relay reads it from the pidfile the daemon publishes (so a config
-        # change the relay's env never saw still keeps the buffer intact); see
-        # _resolve_tool_timeout. Earlier this read env ONLY, so raising
-        # mcp.tool_timeout_sec in config without also exporting the env var made
-        # the daemon honor the larger cap while the relay's read timeout stayed
-        # at the env/default -- a long-but-alive tool then spuriously failed
-        # back. The pidfile source closes that divergence, and the reconnect path
-        # RE-READS it so a swap that changes the cap stays in sync for the
-        # surviving relay too.
-        timeout = _read_timeout_from_pidfile()
+        timeout = _READ_TIMEOUT_SEC
     if spawn_timeout is None:
         spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
     state = _RelayState()
-    # ``timeout`` lives in the mutable session dict so the reconnect path can
-    # refresh it after a daemon swap (the relay outlives ``daecore update``, and
-    # a swap can change the daemon's effective tool timeout). An explicit caller
-    # ``timeout`` (tests) pins it: _explicit_timeout suppresses the swap re-read.
     session: dict = {
         "timeout": timeout,
-        "explicit_timeout": _explicit_timeout,
         "daemon_generation": None,
         # Attachment state: the first frame discovers the daemon
         # (server/discover doubles as the probe and the capability cache);

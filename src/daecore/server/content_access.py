@@ -30,16 +30,10 @@ from daecore.server.work import ServingClosed
 _STAGING_RETRY_AFTER_SEC = 30
 # Execution reserve subtracted from the tool deadline to size the readiness
 # wait: enough of the budget must remain for the recall body itself. Cached
-# session opens measure in the low seconds on CPU/Vulkan/CUDA, so a default
+# session opens measure in the low seconds on CPU/Vulkan/CUDA, so the
 # 30 s deadline leaves a 20 s wait that covers an ordinary cached warm-up
 # without ever hiding a download (daemon model opens are read-only).
 _WARM_WAIT_RESERVE_SEC = 10.0
-# Even when the operator disables the tool-body deadline, the stable relay's
-# HTTP transport retains a finite 90-second read bound so one hung POST cannot
-# freeze the host forever. Settle readiness before that bound; otherwise the
-# relay can report an unconfirmed timeout while the daemon remains parked and
-# later executes the same call invisibly.
-_UNLIMITED_DEADLINE_WARM_WAIT_SEC = 60.0
 _SIMILARITY_WARM_WAIT_SEC = 10.0
 
 
@@ -54,8 +48,6 @@ def _pending_readiness(serving, tool_timeout_sec: float):
     snap = coordinator.snapshot()
     if snap.terminal or not coordinator.begun or serving.is_warm():
         return None
-    if tool_timeout_sec <= 0:
-        return coordinator, snap, _UNLIMITED_DEADLINE_WARM_WAIT_SEC
     return coordinator, snap, max(0.0, tool_timeout_sec - _WARM_WAIT_RESERVE_SEC)
 
 
@@ -102,15 +94,13 @@ async def wait_content_path_ready_async(tool_timeout_sec: float) -> None:
         return
 
 
-def _similarity_wait_budget(remaining_sec: float | None) -> float:
-    # Preserve time for the write itself; the hint is optional even when the
-    # operator gives the call a short deadline. None means no body deadline.
-    if remaining_sec is None:
-        return _SIMILARITY_WARM_WAIT_SEC
+def _similarity_wait_budget(remaining_sec: float) -> float:
+    # Preserve time for the write itself; the hint is optional, so a call with
+    # little of its deadline left skips the wait.
     return min(_SIMILARITY_WARM_WAIT_SEC, max(0.0, remaining_sec - _WARM_WAIT_RESERVE_SEC))
 
 
-def wait_similarity_ready(remaining_sec: float | None) -> None:
+def wait_similarity_ready(remaining_sec: float) -> None:
     """Park a direct remember before worker admission and mutation reservation."""
     serving = get_context()
     try:
@@ -126,7 +116,7 @@ def wait_similarity_ready(remaining_sec: float | None) -> None:
         return
 
 
-async def wait_similarity_ready_async(remaining_sec: float | None) -> None:
+async def wait_similarity_ready_async(remaining_sec: float) -> None:
     """Park MCP remember without consuming an SDK thread or timed-worker slot."""
     serving = get_context()
     try:

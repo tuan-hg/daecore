@@ -4,25 +4,26 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from types import SimpleNamespace
 
 import anyio
 import pytest
 from mcp.server.mcpserver import MCPServer
 from mcp.shared.exceptions import MCPError
 
-from daecore.server.lifecycle import get_context
+from daecore.relay_support import protocol
 
 
-def test_rate_limit_is_a_native_sdk_error_with_retry_details():
+def test_rate_limit_is_a_native_sdk_error_with_retry_details(monkeypatch):
+    from daecore.server import rate_limit
     from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
 
     app = MCPServer('rate-limit-contract')
-    config = SimpleNamespace(mcp=SimpleNamespace(rate_limit_per_min=1))
+    monkeypatch.setattr(rate_limit, 'CALLS_PER_MINUTE', 1)
+    limits = rate_limit.MCPRateLimiter()
 
     @app.tool()
     def probe() -> dict:
-        get_context().tool_limits.check('probe', None, config=config)
+        limits.check('probe', None)
         return {'ok': True}
 
     async def run():
@@ -42,7 +43,8 @@ def test_native_deadline_refusal_survives_sdk_dispatch_and_late_completion(monke
     from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE
     from daecore.server.tool_runtime import run_mcp_tool
 
-    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.05')
+    # Long enough for admission on a loaded machine; the body still outlives it.
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 0.5)
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '30')
     entered, release = threading.Event(), threading.Event()
     app = MCPServer('deadline-contract')
@@ -71,16 +73,18 @@ def test_native_deadline_refusal_survives_sdk_dispatch_and_late_completion(monke
 
 
 @pytest.mark.parametrize('protocol', ['2025-06-18', '2026-07-28'])
-def test_rate_limit_code_and_retry_details_reach_the_written_jsonrpc_frame(protocol):
+def test_rate_limit_code_and_retry_details_reach_the_written_jsonrpc_frame(monkeypatch, protocol):
+    from daecore.server import rate_limit
     from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
     from daecore.server.response_write import serve_stdio
 
     app = MCPServer('written-refusal')
-    config = SimpleNamespace(mcp=SimpleNamespace(rate_limit_per_min=1))
+    monkeypatch.setattr(rate_limit, 'CALLS_PER_MINUTE', 1)
+    limits = rate_limit.MCPRateLimiter()
 
     @app.tool()
     def probe() -> dict:
-        get_context().tool_limits.check('probe', None, config=config)
+        limits.check('probe', None)
         return {'ok': True}
 
     async def run():

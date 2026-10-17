@@ -69,7 +69,7 @@ def listener(*, port=0, redirect=None):
 def publish(home, port, certificate):
     write_pidfile(home / 'daemon.pid', running_record(
         pid=os.getpid(), host='127.0.0.1', port=port, started_at=1,
-        tool_timeout_sec=30, version='test', runtime_fingerprint='test',
+        version='test', runtime_fingerprint='test',
         python_executable='test', config='test', attach_token='secret',
         tls_certificate=certificate,
     ))

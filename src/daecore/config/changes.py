@@ -41,7 +41,6 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
     process_stable = {
         'daemon': asdict(cfg.daemon),
         'posture': asdict(cfg.posture),
-        'mcp': asdict(cfg.mcp),
     }
     return {
         'geometry': geometry_identity(

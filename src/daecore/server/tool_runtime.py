@@ -26,7 +26,6 @@ from mcp.shared.exceptions import MCPError
 
 from daecore import envconf, exception_text, read_posture
 from daecore.relay_support import protocol
-from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import content_access, tool_audit
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_codes import (
@@ -43,8 +42,9 @@ _MAX_ACTIVE_TIMED_WORKERS = 4
 
 _ACTIVE_LOCK = threading.Lock()
 _ACTIVE_TIMED_WORKERS = 0
-# Override text already reported as unusable; guarded by _ACTIVE_LOCK.
-_UNUSABLE_TIMEOUTS_NOTED: set[str] = set()
+# The longest post-timeout grace: within the 1e6-second wait Daecore supports
+# on every platform.
+_LONGEST_GRACE_SEC = 999_985.0
 
 _TOOL_REQUEST: ContextVar[tuple[float, float] | None] = ContextVar(
     'daecore_tool_request', default=None,
@@ -167,18 +167,8 @@ def mcp_tool_guard(
 
 
 def _enforce_public_tool_rate_limit(tool_name: str, ctx: Any | None) -> None:
-    """Protective back-pressure for every public tool, before any other gate.
-
-    Env > config > default precedence; the config is best-effort here because
-    the limiter must keep protecting the daemon even when the authority
-    cannot load.
-    """
-    config = None
-    try:
-        config = get_context().config()
-    except Exception:  # noqa: BLE001 — the cap still applies with the default
-        config = None
-    get_context().tool_limits.check(tool_name, ctx, config=config)
+    """Protective back-pressure for every public tool, before any other gate."""
+    get_context().tool_limits.check(tool_name, ctx)
 
 
 def run_mcp_tool(
@@ -202,7 +192,7 @@ def run_mcp_tool(
     if frozen is not None:
         frozen.admit(tool_name)
     prewait = _TOOL_REQUEST.get()
-    timeout_sec = prewait[1] if prewait is not None else resolve_tool_timeout_seconds()
+    timeout_sec = prewait[1] if prewait is not None else protocol.TOOL_TIMEOUT_SEC
     deadline_started = prewait[0] if prewait is not None else time.perf_counter()
     if frozen is None and content_readiness and prewait is None:
         # Recall-class only: park on the readiness completion event BEFORE
@@ -213,10 +203,9 @@ def run_mcp_tool(
         # relay give up while the daemon later completed the call.
         content_access.wait_content_path_ready(timeout_sec)
     elif frozen is None and tool_name == 'remember' and prewait is None:
-        remaining = (
-            max(0.0, timeout_sec - (time.perf_counter() - deadline_started)) if timeout_sec > 0 else None
+        content_access.wait_similarity_ready(
+            max(0.0, timeout_sec - (time.perf_counter() - deadline_started)),
         )
-        content_access.wait_similarity_ready(remaining)
 
     serving = get_context()
     execution_started_at: list[float] = []
@@ -224,7 +213,7 @@ def run_mcp_tool(
     def _run_body() -> _T:
         # Admission, lazy imports and worker scheduling precede execution.
         now = time.perf_counter()
-        if timeout_sec > 0 and now >= deadline_started + timeout_sec:
+        if now >= deadline_started + timeout_sec:
             raise _timeout_error(tool_name, client_id, timeout_sec, (now - deadline_started) * 1000)
         execution_started_at.append(time.perf_counter())
         return fn()
@@ -241,10 +230,10 @@ def run_mcp_tool(
             f'daecore.mcp.unknown.{tool_name}',
         )
         try:
-            admission_timeout = max(0.0, deadline_started + timeout_sec - time.perf_counter()) if timeout_sec > 0 else 0.0
+            admission_timeout = max(0.0, deadline_started + timeout_sec - time.perf_counter())
             with (serving.request(), operation_scope(operation_type, initiator=Initiator.MCP,
                                                     timeout_sec=admission_timeout),
-                  inference_request(deadline=deadline_started + timeout_sec if timeout_sec > 0 else None)):
+                  inference_request(deadline=deadline_started + timeout_sec)):
                 if call_audit is not None and read_posture.active():
                     call_audit.frozen = True
                 if tool_name == 'health':
@@ -265,19 +254,6 @@ def run_mcp_tool(
             raise _operation_refusal_error(exc) from exc
 
     client_id = tool_audit.client_id(ctx)
-    if timeout_sec <= 0:
-        try:
-            if frozen is not None:
-                return frozen.submit(tool_name, _run_body, finalize=finalize).result()
-            return _run_guarded()
-        except Exception as exc:
-            if isinstance(exc, MCPError):
-                raise
-            known_error = content_access.content_error(tool_name, client_id, exc)
-            if known_error is not None:
-                raise known_error from exc
-            raise
-
     elapsed_before_execution = time.perf_counter() - deadline_started
     if elapsed_before_execution >= timeout_sec:
         elapsed_ms = elapsed_before_execution * 1000
@@ -440,45 +416,6 @@ def _operation_refusal_error(exc) -> MCPError:
     )
 
 
-def resolve_tool_timeout_seconds() -> float:
-    """Resolve timeout with env > config > default precedence; 0.0 sets no deadline.
-
-    A deadline runs from 0 to ``protocol.MAX_TOOL_TIMEOUT_SEC``, the longest the relay can outwait. The
-    configuration loader refuses any other value. An override outside that range, or not a number,
-    keeps the default deadline with one note per value, never the absence of one. The daemon publishes
-    the result, so both sides hold the same deadline.
-    """
-    default = float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
-    configured = default
-    if 'DAECORE_MCP_TOOL_TIMEOUT_SEC' in os.environ:
-        try:
-            configured = float(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC'))
-        except Exception:  # noqa: BLE001 - malformed text is checked as not a number below
-            configured = math.nan
-        if not 0 <= configured <= protocol.MAX_TOOL_TIMEOUT_SEC:
-            raw = os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC']
-            with _ACTIVE_LOCK:
-                first = raw not in _UNUSABLE_TIMEOUTS_NOTED
-                _UNUSABLE_TIMEOUTS_NOTED.add(raw)
-            if first:
-                stderr_note(
-                    f'daecore: DAECORE_MCP_TOOL_TIMEOUT_SEC={raw!r} is not from 0 to '
-                    f'{protocol.MAX_TOOL_TIMEOUT_SEC:g} seconds; keeping the {default:g}-second deadline',
-                    bounded=True,
-                )
-            return default
-    else:
-        try:
-            config = get_context().config()
-            mcp_section = getattr(config, 'mcp', None)
-            cfg_timeout = getattr(mcp_section, 'tool_timeout_sec', None)
-            if cfg_timeout is not None:
-                configured = float(cfg_timeout)
-        except Exception:  # noqa: BLE001 - no readable served config: the default applies
-            pass
-    return configured if 0 <= configured <= protocol.MAX_TOOL_TIMEOUT_SEC else default
-
-
 def _resolve_timeout_hard_exit_seconds() -> float:
     """Resolve post-timeout daemon hard-exit grace.
 
@@ -492,7 +429,7 @@ def _resolve_timeout_hard_exit_seconds() -> float:
         if math.isnan(grace):
             raise ValueError('the hard-exit grace is not a number')
         # Bounded by the longest deadline the server holds, so one platform wait covers it.
-        return min(max(0.0, grace), protocol.MAX_TOOL_TIMEOUT_SEC)
+        return min(max(0.0, grace), _LONGEST_GRACE_SEC)
     except ValueError:
         return float(
             envconf.REGISTRY['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'].default
@@ -675,6 +612,5 @@ def _active_worker_count() -> int:
 __all__ = [
     'mcp_tool_guard',
     'request_deadline',
-    'resolve_tool_timeout_seconds',
     'run_mcp_tool',
 ]

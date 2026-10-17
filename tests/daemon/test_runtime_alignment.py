@@ -119,7 +119,7 @@ def test_daemon_identity_never_treats_refused_selection_as_unknown(admitted_home
     fingerprint = identity.runtime_fingerprint_for_install(target)
     write_pidfile(home / 'daemon.pid', running_record(tls_certificate=fixture_certificate(),
         pid=4321, host='127.0.0.1', port=12345, started_at=1.0,
-        tool_timeout_sec=30.0, version='1.0.0', runtime_fingerprint=fingerprint,
+        version='1.0.0', runtime_fingerprint=fingerprint,
         python_executable=str(python), config=str(config), attach_token='test-attachment',
     ))
     monkeypatch.setattr(relay_identity, 'tcp_alive', lambda *_a: True)

@@ -56,7 +56,7 @@ def test_pidfile_publication_retains_declared_reader_through_transition(tmp_path
     certificate, _key = generate_identity()
     path = tmp_path / 'daemon.pid'
     record = running_record(pid=os.getpid(), host='127.0.0.1', port=17424, started_at=1,
-                            tool_timeout_sec=30, version='test', runtime_fingerprint='test',
+                            version='test', runtime_fingerprint='test',
                             python_executable='test', config='test', attach_token='private',
                             tls_certificate=certificate)
     write_pidfile(path, record, readers=readers)

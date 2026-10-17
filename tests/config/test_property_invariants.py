@@ -102,7 +102,7 @@ class IndexSignatureTests:
         other = 'schema_version=1\n[[sources]]\nname="a"\npath="y"\n'
         assert self._load(base).index_signature() != self._load(other).index_signature()
 
-    def test_request_timeout_does_not_affect_index_signature(self) -> None:
-        base = 'schema_version=1\n[mcp]\ntool_timeout_sec=30\n[[sources]]\nname="a"\npath="x"\n'
-        other = 'schema_version=1\n[mcp]\ntool_timeout_sec=60\n[[sources]]\nname="a"\npath="x"\n'
+    def test_daemon_settings_do_not_affect_index_signature(self) -> None:
+        base = 'schema_version=1\n[daemon]\nkeep_running=false\n[[sources]]\nname="a"\npath="x"\n'
+        other = 'schema_version=1\n[daemon]\nkeep_running=true\n[[sources]]\nname="a"\npath="x"\n'
         assert self._load(base).index_signature() == self._load(other).index_signature()

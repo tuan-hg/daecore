@@ -47,11 +47,11 @@ def _registry_file(home: Path, *ids_and_roots: tuple[str, str]) -> None:
 
 def test_bare_load_reads_the_authority_file(_isolate_config_env) -> None:
     home = _isolate_config_env
-    write_authority(home, top_level='[mcp]\nrate_limit_per_min = 17')
+    write_authority(home, top_level='[daemon]\nkeep_running = true')
     cfg = load_config()
     assert cfg.config_path == home / 'daecore.toml'
     assert cfg.sources == ()
-    assert cfg.mcp.rate_limit_per_min == 17
+    assert cfg.daemon.keep_running is True
     assert cfg.is_global is True
 
 

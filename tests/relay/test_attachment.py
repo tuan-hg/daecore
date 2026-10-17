@@ -124,7 +124,6 @@ def test_conversation_attachment_acquires_renews_and_releases(
                 host="127.0.0.1",
                 port=port,
                 started_at=time.time(),
-                tool_timeout_sec=30.0,
                 version="test",
                 runtime_fingerprint="test",
                 python_executable=sys.executable,

@@ -102,31 +102,11 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
             ),
             'bad_source_name': 'schema_version=1\n[[sources]]\nname="Bad-Name"\npath="x"\n',
             'source_missing_path': 'schema_version=1\n[[sources]]\nname="a"\n',
-            'mcp_rate_limit_zero': (
-                'schema_version=1\n[mcp]\nrate_limit_per_min=0\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
-            'mcp_timeout_negative': (
-                'schema_version=1\n[mcp]\ntool_timeout_sec=-1\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
-            'mcp_timeout_above_the_ceiling': (
-                'schema_version=1\n[mcp]\ntool_timeout_sec=1e9\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
-            'mcp_timeout_not_a_number': (
-                'schema_version=1\n[mcp]\ntool_timeout_sec=nan\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
         }
         for label, toml_text in cases.items():
             with self.subTest(case=label):
                 with self.assertRaises(ConfigError):
                     self._load(toml_text)
-
-    def test_a_tool_timeout_outside_the_range_names_it(self) -> None:
-        with self.assertRaisesRegex(ConfigError, r'from 0 \(no deadline\) to 999985 seconds \(got 1000000000'):
-            self._load('schema_version=1\n[mcp]\ntool_timeout_sec=1e9\n[[sources]]\nname="a"\npath="x"\n')
 
 
 if __name__ == '__main__':  # pragma: no cover

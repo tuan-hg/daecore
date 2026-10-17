@@ -141,16 +141,6 @@ class DaemonConfig:
 
 
 @dataclass(frozen=True)
-class McpConfig:
-    """`[mcp]` table — MCP server behavior."""
-    rate_limit_per_min: int = 60
-    # 30s headroom over a cold/contended daemon: the first tool after an idle gap
-    # can queue behind a warmup or a stacked retrieval, and a too-tight cap turns
-    # that into a spurious relay timeout (read as "unreachable").
-    tool_timeout_sec: float = 30.0
-
-
-@dataclass(frozen=True)
 class MemoryConfig:
     """Optional suggestions of similar owned memories after a distinct write.
 
@@ -276,7 +266,6 @@ class Config:
     live_reindex: LiveReindexConfig = field(default_factory=LiveReindexConfig)
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     posture: PostureConfig = field(default_factory=PostureConfig)
-    mcp: McpConfig = field(default_factory=McpConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     # Generated memory is installation-global: the store lives under the home
     # that holds this root, and `MemoryStore` refuses a config without one.

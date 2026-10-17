@@ -28,7 +28,6 @@ _TABLES = {
     'ignore': 'schema_version = 2\n[ignore]\n{line}\n',
     'daemon': 'schema_version = 2\n[daemon]\n{line}\n',
     'posture': 'schema_version = 2\n[posture]\n{line}\n',
-    'mcp': 'schema_version = 2\n[mcp]\n{line}\n',
     'setup': 'schema_version = 2\n[setup]\n{line}\n',
     'setup.daemon': 'schema_version = 2\n[setup.daemon]\n{line}\n',
     'setup.codex': 'schema_version = 2\n[setup.codex]\n{line}\n',
@@ -47,11 +46,10 @@ _TABLES = {
 
 # Every key each table accepts in this release.
 CURRENT = {
-    '': ('schema_version', 'workspace', 'ignore', 'daemon', 'posture', 'mcp', 'setup'),
+    '': ('schema_version', 'workspace', 'ignore', 'daemon', 'posture', 'setup'),
     'ignore': ('patterns',),
     'daemon': ('keep_running',),
     'posture': ('trusted_principals',),
-    'mcp': ('rate_limit_per_min', 'tool_timeout_sec'),
     'setup': ('daemon', 'codex'),
     'setup.daemon': ('port',),
     'setup.codex': ('approval_mode',),
@@ -73,7 +71,7 @@ CURRENT = {
 RETIRED = {
     '': ('fusion', 'recall', 'embedder', 'reranker', 'induce', 'graph', 'overrides',
          'roots', 'security', 'scope', 'update', 'sources', 'salience', 'retrieval',
-         'index', 'live_reindex', 'memory', 'maintenance'),
+         'index', 'live_reindex', 'memory', 'maintenance', 'mcp'),
     'daemon': ('idle_timeout_sec',),
     'setup.daemon': ('bind_host',),
     'workspace."ws-a".sources[0]': ('purpose', 'examples', 'embedding_eligible', 'parser',
@@ -111,9 +109,6 @@ patterns = []
 keep_running = false
 [posture]
 trusted_principals = []
-[mcp]
-rate_limit_per_min = 60
-tool_timeout_sec = 30
 [setup.daemon]
 port = 7424
 [setup.codex]
@@ -171,10 +166,10 @@ def test_the_parsers_read_exactly_the_parser_options_a_source_accepts() -> None:
     assert read == PARSER_OPTION_KEYS
 
 
-def test_mcp_is_the_one_key_too_short_for_the_near_miss_rule() -> None:
-    # A slip in a three-letter key, such as [mpc], is only reported, never
-    # refused; [mcp] leaves the settings file with the rate-limit work.
-    assert [key for keys in CURRENT.values() for key in keys if len(key) < 4] == ['mcp']
+def test_every_key_is_long_enough_for_the_near_miss_rule() -> None:
+    # The rule catches one-character slips only in keys of four or more
+    # characters; a shorter key's misspelling would only be reported.
+    assert [key for keys in CURRENT.values() for key in keys if len(key) < 4] == []
 
 
 @pytest.mark.parametrize(('table', 'key'), [

@@ -38,7 +38,6 @@ from daecore.config.schema import (
     ConfigError,
     DaemonConfig,
     DiscoveryConfig,
-    McpConfig,
     PostureConfig,
     build_setup_config,
     validate_current_config_data,
@@ -505,35 +504,6 @@ def _build_config(
         keep_running=bool(raw_keep_running) if raw_keep_running is not None else False,
     )
 
-    mcp_section = data.get("mcp") or {}
-    _default_mcp = McpConfig()
-    rate_limit_per_min = int(
-        mcp_section.get(
-            "rate_limit_per_min", _default_mcp.rate_limit_per_min,
-        )
-    )
-    tool_timeout_sec = float(
-        mcp_section.get(
-            "tool_timeout_sec", _default_mcp.tool_timeout_sec,
-        )
-    )
-    if rate_limit_per_min < 1:
-        raise ConfigError(
-            f"mcp.rate_limit_per_min must be >= 1 (got {rate_limit_per_min})"
-        )
-    from daecore.relay_support.protocol import MAX_TOOL_TIMEOUT_SEC
-
-    # Not a number fails the range too; a larger value never means no deadline.
-    if not 0 <= tool_timeout_sec <= MAX_TOOL_TIMEOUT_SEC:
-        raise ConfigError(
-            f"mcp.tool_timeout_sec must be from 0 (no deadline) to {MAX_TOOL_TIMEOUT_SEC:g} seconds "
-            f"(got {tool_timeout_sec})"
-        )
-    mcp_cfg = McpConfig(
-        rate_limit_per_min=rate_limit_per_min,
-        tool_timeout_sec=tool_timeout_sec,
-    )
-
     discovery_cfg = _parse_discovery(data.get("discovery") or {})
     posture_cfg = _parse_posture(data.get("posture") or {})
 
@@ -547,7 +517,6 @@ def _build_config(
         discovery=discovery_cfg,
         daemon=daemon_cfg,
         posture=posture_cfg,
-        mcp=mcp_cfg,
         memory_root=memory_root,
         is_global=is_global,
         registry_signature=signature,

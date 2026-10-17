@@ -15,8 +15,7 @@
         "env": {
           "DAECORE_CLI": "{{daecore_command}}",
           "DAECORE_DAEMON_PORT": "{{daemon_port}}",
-          "DAECORE_SPAWN_TIMEOUT": "60",
-          "DAECORE_MCP_RATE_LIMIT_PER_MIN": "180"
+          "DAECORE_SPAWN_TIMEOUT": "60"
         },
         "tools": ["*"]
       }

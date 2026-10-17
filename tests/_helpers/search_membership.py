@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 
 def membership_connection(corpus=(), memory=(), sealed=()):
-    conn = sqlite3.connect(':memory:')
+    # Tool bodies run on the daemon's timed worker threads.
+    conn = sqlite3.connect(':memory:', check_same_thread=False)
     conn.execute(
         'CREATE TABLE chunks(id TEXT, memory_id TEXT, corpus_state TEXT, '
         'invalid_at TEXT, workspace_id TEXT)',

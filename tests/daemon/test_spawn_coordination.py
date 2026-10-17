@@ -69,7 +69,7 @@ with contextlib.ExitStack() as held:
     server.timeout = .1
     write_pidfile(home / 'daemon.pid', running_record(
         pid=os.getpid(), host='127.0.0.1', port=port, started_at=time.time(),
-        tool_timeout_sec=30, version='test', runtime_fingerprint=fingerprint,
+        version='test', runtime_fingerprint=fingerprint,
         python_executable=sys.executable, config=str(authority_config_path()),
         attach_token='isolated-peer-secret',
         tls_certificate=certificate,
