@@ -26,6 +26,36 @@ def intent(project, commands, **changes):
     )
 
 
+def test_a_guided_install_lets_the_wizard_choose_new_native_memory(install_project, install_commands, monkeypatch):
+    from types import SimpleNamespace
+
+    from daecore.memory import consent, native_import
+
+    found = [
+        SimpleNamespace(consent_key='first', kind='codex', files=('a',), path='one', prefix_counts={}, readable=True),
+        SimpleNamespace(consent_key='second', kind='codex', files=('b',), path='two', prefix_counts={}, readable=True),
+    ]
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda **_kwargs: found)
+    monkeypatch.setattr(native_import, 'select_consented_native_memory_sources', lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(consent, 'consent_state', lambda: {})
+    offered = []
+
+    def memory(sources):
+        offered.append(list(sources))
+        return [sources[1]]
+
+    wizard = SimpleNamespace(system=lambda *_args: None, hosts=lambda signals: signals, memory=memory)
+    with term.lifecycle("install test", stream=io.StringIO()) as flow:
+        plan = install.prepare_install(
+            intent(install_project, install_commands["commands"], yes=False), flow=flow, wizard=wizard,
+        )
+        try:
+            assert offered == [found]
+            assert plan.native_memory.newly_selected == (found[1],)
+        finally:
+            plan.close()
+
+
 def apply(project, commands, **changes):
     with term.lifecycle("install test", stream=io.StringIO()) as flow:
         plan = install.prepare_install(intent(project, commands, **changes), flow=flow)
