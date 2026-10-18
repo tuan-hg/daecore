@@ -105,7 +105,7 @@ def orphaned_plaintext_index_sidecars(
 def plain_sqlite_can_read(path: str | Path) -> bool:
     """Adversarial proof that an artifact is readable without the index key."""
     resolved = Path(path).resolve(strict=False)
-    uri = f'file:{resolved.as_posix()}?mode=ro&immutable=1'
+    uri = resolved.as_uri() + '?mode=ro&immutable=1'
     conn = sqlite3.connect(uri, uri=True)
     try:
         try:

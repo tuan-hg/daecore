@@ -45,6 +45,26 @@ def test_index_key_is_deterministic_and_domain_separated() -> None:
     assert derive_index_key(master) != derive_project_key(master, 'index')
 
 
+@pytest.mark.parametrize('directory', ['home#1', 'home%231', 'home space'])
+@pytest.mark.parametrize('encrypted', [True, False])
+def test_plaintext_probe_uses_the_exact_path_without_creating_files(tmp_path, directory, encrypted):
+    from daecore.storage.database import open_encrypted_db
+    from daecore.storage.index.key import plain_sqlite_can_read
+
+    path = tmp_path / directory / 'index.db'
+    path.parent.mkdir()
+    conn = open_encrypted_db(path, b'p' * 32) if encrypted else sqlite3.connect(path)
+    conn.execute('CREATE TABLE proof(value TEXT)')
+    conn.commit()
+    conn.close()
+    before = {p.relative_to(tmp_path) for p in tmp_path.rglob('*')}
+    assert plain_sqlite_can_read(path) is not encrypted
+    assert {p.relative_to(tmp_path) for p in tmp_path.rglob('*')} == before
+    with pytest.raises(sqlite3.OperationalError):
+        plain_sqlite_can_read(path.with_name('missing.db'))
+    assert {p.relative_to(tmp_path) for p in tmp_path.rglob('*')} == before
+
+
 def test_new_index_is_sqlcipher(tmp_path, monkeypatch) -> None:
     from daecore.storage.index import connections
 
