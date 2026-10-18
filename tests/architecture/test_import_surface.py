@@ -25,7 +25,7 @@ import sys
 
 from tests.architecture import _census
 
-# Optional top-level extras absent from CI's [dev,lora] install.
+# Optional top-level extras absent from CI's [dev] install.
 KNOWN_OPTIONAL_TOPLEVEL = frozenset({'scipy'})
 # Auto section: derivable full-path literals (kept exactly equal to the live
 # harvest so drift is loud).

@@ -203,14 +203,6 @@ class TestClassifierRelease:
         assert clf._session is None
         assert clf._tok is None
 
-    def test_release_nulls_a_torch_model(self, tmp_path):
-        clf = self._clf(tmp_path)
-        clf._model = object()
-        clf._tokenizer = object()
-        clf.release()
-        assert clf._model is None
-        assert clf._tokenizer is None
-
     def test_release_is_idempotent(self, tmp_path):
         clf = self._clf(tmp_path)
         clf.release()

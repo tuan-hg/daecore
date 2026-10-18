@@ -16,8 +16,7 @@ from daecore.inference.roles import classifier_artifacts
 
 
 def _fake_onnx_bundle(d: Path) -> None:
-    """Lay down the file-shape `detect_backend` reads as 'onnx' so resolution
-    does not depend on torch/transformers being importable."""
+    """Provide the files needed by ONNX availability checks."""
     d.mkdir(parents=True, exist_ok=True)
     (d / 'model.onnx').write_bytes(b'x')
     (d / 'tokenizer.json').write_text('{}', encoding='utf-8')

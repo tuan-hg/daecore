@@ -24,15 +24,9 @@ New artifacts bind their architecture and output order in
 only when their config names an entailment class, so a direct or otherwise
 unsupported head cannot be silently served through the pairwise path.
 
-Two engines serve these contracts. The PREFERRED engine is ONNX: a model
-directory containing `model.onnx` + `tokenizer.json` (produced by the
-classifier candidate qualification workflow) runs on onnxruntime +
-tokenizers — both
-already installed with the base package — so users need no extra
-dependencies and inherit GPU acceleration through the same provider
-selection as the embedder. The torch/transformers engine remains for
-unexported checkpoints and for export-parity verification; it is a
-development path, never a user requirement.
+ONNX Runtime serves all three architectures from model.onnx and tokenizer.json,
+using the same provider selection as the embedder. Torch remains in the
+separate training and export tools.
 
 Every stamp stores ALL facet posteriors plus the classifier/τ versions, so
 re-thresholding is a metadata operation — never a re-classify. The write path
@@ -71,7 +65,6 @@ from daecore.inference.batch_geometry import (
     plan_batches,
 )
 from daecore.inference.execution import (
-    MODEL_SCHEDULER,
     AcceleratorError,
     inference_batch,
     record_failure,
@@ -232,14 +225,11 @@ class FacetClassifier:
         *,
         tau: dict[str, float] | None = None,
         tau_version: str | None = None,
-        backend: str | None = None,
         providers: list[str] | None = None,
         version_tag: str | None = None,
         role: ModelRole = ModelRole.BULK_CLASSIFICATION,
         realizations: tuple[artifacts.ClassifierRealization, ...] = (),
     ) -> None:
-        if backend not in (None, 'onnx', 'torch'):
-            raise ValueError(f'unknown backend {backend!r}')
         self.model_dir = Path(model_dir)
         # Stable stamp prefix for explicit evaluation artifacts whose
         # directory name is not their model identity. Production always
@@ -307,17 +297,6 @@ class FacetClassifier:
             )
             self.contract_tau = dict(artifacts.TAU_CONTRACT)
             self.contract_tau_version = artifacts.TAU_VERSION_CONTRACT
-        if (
-            self._architecture == artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS
-            and backend == 'torch'
-        ):
-            raise ValueError(
-                'GLiClass production serving requires the hash-bound ONNX '
-                'artifact'
-            )
-        # An explicit backend pins the engine (parity harnesses compare both
-        # over one bundle); None auto-detects at first load.
-        self._backend: str | None = backend
         # Explicit ONNX execution providers, or None for the active profile's
         # placement of `role` (the write role follows its own placement: CUDA
         # under the CUDA profile, CPU under Vulkan whose worker serialises
@@ -333,8 +312,6 @@ class FacetClassifier:
         # An evaluation instance over another directory passes none and is
         # served on its explicit providers with the legacy fixed batch.
         self._realizations = tuple(realizations)
-        self._model = None
-        self._tokenizer = None
         self._session = None
         self._tok = None
         # Unpadded twin of `_tok` for measuring token lengths ahead of batch
@@ -386,41 +363,14 @@ class FacetClassifier:
         return self._version
 
     def _load(self) -> None:
-        # Under the transition lock: two threads on a lockless path could
-        # otherwise each build an inference session on the same instance.
+        # Two callers must not construct separate sessions on this instance.
         with self._tier_lock:
-            if self._model is not None or self._session is not None:
-                return
-            if self._backend is None:
-                self._backend = artifacts.detect_backend(self.model_dir)
-            if (
-                self._architecture == artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS
-                and self._backend != 'onnx'
-            ):
-                raise ValueError(
-                    'GLiClass production serving requires model.onnx and '
-                    'tokenizer.json'
-                )
-            if self._backend == 'onnx':
+            if self._session is None:
                 self._load_onnx()
-            else:
-                self._load_torch()
 
     def release(self) -> None:
-        """Drop any loaded inference session/model so its accelerator memory is
-        freed before another model loads. Used by sequential build residency,
-        where the embedder and this classifier must not be resident at once.
-        Idempotent — a later classify lazily reloads (`_load`)."""
+        """Release residency; the next classification lazily reloads it."""
         with self._tier_lock:
-            memory = getattr(self, '_torch_memory', None)
-            if memory is not None:
-                with MODEL_SCHEDULER.hold(provider=memory.provider, operation='evaluation model release'):
-                    self._model = None
-                    memory.released()
-                self._torch_memory = None
-            else:
-                self._model = None
-            self._tokenizer = None
             self._tok = None
             self._length_tok = None
             self._lead_provider = None
@@ -581,42 +531,6 @@ class FacetClassifier:
         self._session_key = session_key
         self._session_generation += 1
 
-    def _load_torch(self) -> None:
-        import torch
-        from transformers import AutoModelForSequenceClassification, AutoTokenizer
-
-        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        self._tokenizer = AutoTokenizer.from_pretrained(str(self.model_dir))
-        from daecore.inference.memory_budget import ModelMemory
-
-        self._torch_memory = ModelMemory('CUDAExecutionProvider' if str(device).startswith('cuda') else CPU_PROVIDER,
-                                         self.model_dir)
-        with MODEL_SCHEDULER.hold(provider=str(device), operation='evaluation classifier construction'):
-            with self._torch_memory.construction():
-                self._model = (
-                    AutoModelForSequenceClassification.from_pretrained(str(self.model_dir))
-                    .to(device)
-                    .eval()
-                )
-        self._device = device
-        config = self._model.config.to_dict()
-        if self._architecture is None:
-            self._architecture = artifacts.legacy_architecture_from_config(config)
-        if self._architecture == artifacts.ARCHITECTURE_NLI_PAIR:
-            self._entail_idx = artifacts.resolve_entailment_index(
-                self._model.config.label2id
-            )
-        elif self._architecture == artifacts.ARCHITECTURE_DIRECT_MULTILABEL:
-            artifacts.validate_direct_label_mapping(config)
-        elif self._architecture == artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS:
-            raise ValueError(
-                'GLiClass production serving is ONNX-only'
-            )
-        else:  # pragma: no cover - constructor/metadata validation owns this
-            raise ValueError(
-                f'unsupported classifier architecture {self._architecture!r}'
-            )
-
     def _entail_probs_onnx(self, premises: list[str], hypothesis: str) -> list[float]:
         import numpy as np
 
@@ -630,29 +544,6 @@ class FacetClassifier:
         exp = np.exp(shifted)
         probs = exp / exp.sum(axis=-1, keepdims=True)
         return [float(p) for p in probs[:, self._entail_idx]]
-
-    def _entail_probs_torch(self, premises: list[str], hypothesis: str) -> list[float]:
-        import torch
-
-        try:
-            with MODEL_SCHEDULER.hold(provider=str(self._device), operation='evaluation classification'), torch.no_grad():
-                enc = self._tokenizer(
-                    premises,
-                    [hypothesis] * len(premises),
-                    truncation='only_first',
-                    max_length=artifacts.MAX_LEN,
-                    padding=True,
-                    return_tensors='pt',
-                ).to(self._device)
-                with self._torch_memory.batch(None, enc):
-                    probs = torch.softmax(
-                        self._model(**enc).logits.float(), -1
-                    )[:, self._entail_idx].cpu().numpy()
-        except AcceleratorError as exc:
-            if exc.code != 'gpu_capacity_unknown' or len(premises) <= 1:
-                raise
-            return [value for text in premises for value in self._entail_probs_torch([text], hypothesis)]
-        return [float(p) for p in probs]
 
     def _direct_probs_onnx(self, texts: list[str]) -> list[list[float]]:
         import numpy as np
@@ -700,29 +591,6 @@ class FacetClassifier:
             ]
             for row in raw_probabilities
         ]
-
-    def _direct_probs_torch(self, texts: list[str]) -> list[list[float]]:
-        import torch
-
-        try:
-            with MODEL_SCHEDULER.hold(provider=str(self._device), operation='evaluation classification'), torch.no_grad():
-                enc = self._tokenizer(
-                    texts,
-                    truncation=True,
-                    max_length=artifacts.MAX_LEN,
-                    padding=True,
-                    return_tensors='pt',
-                ).to(self._device)
-                with self._torch_memory.batch(None, enc):
-                    logits = self._model(**enc).logits.float().cpu().numpy()
-        except AcceleratorError as exc:
-            if exc.code != 'gpu_capacity_unknown' or len(texts) <= 1:
-                raise
-            return [value for text in texts for value in self._direct_probs_torch([text])]
-        return _direct_posteriors_from_logits(
-            logits,
-            batch_size=len(texts),
-        )
 
     def classify(self, text: str) -> FacetStamps:
         return self.classify_batch([text])[0]
@@ -1140,7 +1008,7 @@ class FacetClassifier:
         counts one pass per text batch.
         """
         with self._admission():
-            already_loaded = self._session is not None or self._model is not None
+            already_loaded = self._session is not None
             self._load()
             if already_loaded and self._architecture in {
                 artifacts.ARCHITECTURE_DIRECT_MULTILABEL, artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS,
@@ -1155,10 +1023,7 @@ class FacetClassifier:
             if self._architecture == artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS:
                 direct_probs = self._gliclass_probs_onnx
             else:
-                direct_probs = (
-                    self._direct_probs_onnx if self._backend == 'onnx'
-                    else self._direct_probs_torch
-                )
+                direct_probs = self._direct_probs_onnx
             normalized = [(text or '') for text in texts]
             posteriors: list[dict[str, float]] = [{} for _ in texts]
             self._classify_planned(
@@ -1179,10 +1044,7 @@ class FacetClassifier:
                 f'unsupported classifier architecture {self._architecture!r}'
             )
 
-        entail_probs = (
-            self._entail_probs_onnx if self._backend == 'onnx'
-            else self._entail_probs_torch
-        )
+        entail_probs = self._entail_probs_onnx
 
         premises = [(t or '')[:PREMISE_CHARS] for t in texts]
         posteriors: list[dict[str, float]] = [{} for _ in texts]
@@ -1235,7 +1097,7 @@ def available() -> bool:
         import tokenizers  # noqa: F401
     except ImportError:
         return False
-    return artifacts.detect_backend(model_dir) == 'onnx'
+    return all((model_dir / name).is_file() for name in ('model.onnx', 'tokenizer.json'))
 
 
 _resident_classifiers: dict[ModelRole, tuple[object, FacetClassifier]] = {}

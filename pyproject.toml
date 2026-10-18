@@ -137,20 +137,6 @@ dependencies = [
 # and belongs in the [eval] extras.
 
 [project.optional-dependencies]
-# Query-time deps for loading a custom-trained embedder/reranker configured in
-# ~/.daecore/daecore.toml.
-#
-# `transformers` was here for `AutoTokenizer.from_pretrained(bundle)`,
-# but the runtime path now uses `tokenizers.Tokenizer.from_file(...)`
-# directly — saves 4454 files / 102 MB of install cost AND eliminates
-# the 21 min cold-start spike on cloud-synced venvs (transformers
-# import was the entire hang, not the model load itself).
-# `tokenizers` is now also a direct base dependency because the default
-# reranker uses it.  Keep the historical [lora] extra as a compatible,
-# explicit marker for custom ONNX bundle installs.
-lora = [
-    "tokenizers>=0.20,<1",
-]
 # Repository evaluation (run_eval.py and eval/lib/stats.py).
 eval = [
     "scipy>=1.11",

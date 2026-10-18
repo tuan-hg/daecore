@@ -119,7 +119,6 @@ def test_azure_stub_provider_is_not_counted_as_acceleration():
     )
 
     assert status.accelerated_providers == ()
-    assert status.cpu_only_runtime is True
     plan = choose_runtime_install(status)
     assert plan is not None and plan.provider == "CUDAExecutionProvider"
 
@@ -134,7 +133,6 @@ def test_real_accelerator_still_counts():
         platform="win32",
     )
     assert status.accelerated_providers == ("WebGpuExecutionProvider",)
-    assert status.cpu_only_runtime is False
 
 
 def test_vulkan_plan_names_the_managed_recovery_command():

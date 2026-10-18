@@ -57,19 +57,6 @@ class StampThresholdingTests:
         assert s.content_types == ('observation',)
 
 
-class BackendSelectionTests:
-    """ONNX is the preferred engine; torch is the fallback for unexported
-    checkpoints. Detection is file-shape only."""
-
-    def test_explicit_backend_pins_engine(self):
-        clf = FacetClassifier('C:/nonexistent', backend='torch')
-        assert clf._backend == 'torch'
-
-    def test_unknown_backend_rejected(self):
-        with pytest.raises(ValueError):
-            FacetClassifier('C:/nonexistent', backend='tensorflow')
-
-
 class OnnxConstructionBoundaryTests:
     def test_vulkan_classifier_uses_the_isolated_session_constructor(self):
         captured = {}
@@ -176,14 +163,14 @@ class ConstructorArtifactContractTests:
                 json.dumps(metadata), encoding='utf-8',
             )
             with pytest.raises(ValueError, match='contract threshold table differs'):
-                FacetClassifier(d, backend='onnx')
+                FacetClassifier(d)
             metadata['threshold_tables']['contract']['values'] = (
                 CLASSIFIER_BUNDLE.contract_tau
             )
             (d / 'classifier-metadata.json').write_text(
                 json.dumps(metadata), encoding='utf-8',
             )
-            classifier = FacetClassifier(d, backend='onnx')
+            classifier = FacetClassifier(d)
             assert classifier.contract_tau == CLASSIFIER_BUNDLE.contract_tau
             assert classifier.contract_tau_version == CLASSIFIER_BUNDLE.contract_tau_version
 
@@ -191,7 +178,7 @@ class ConstructorArtifactContractTests:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             write_gliclass_artifact(d)
-            classifier = FacetClassifier(d, backend='onnx')
+            classifier = FacetClassifier(d)
             assert classifier.version == 'gliclass-768-test-v1'
 
 
@@ -226,8 +213,8 @@ class ClassifyBatchOrderTests:
         (d / 'model.onnx').write_bytes(b'engine')
         (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
         write_artifact_metadata(d, architecture='nli-pair')
-        # backend pinned: _load (stubbed below) is what normally resolves it.
-        clf = FacetClassifier(d, backend='onnx')
+        # Keep batch-order checks independent of model loading.
+        clf = FacetClassifier(d)
         clf._load = lambda: None  # no model: probs are faked per test
         return clf
 
@@ -309,7 +296,7 @@ class DirectMultilabelServingTests:
         (d / 'model.onnx').write_bytes(b'engine')
         (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
         write_artifact_metadata(d, architecture='direct-multilabel')
-        clf = FacetClassifier(d, backend='onnx')
+        clf = FacetClassifier(d)
         clf._load = lambda: None
         clf._tok = self._Tokenizer()
         clf._session = self._Session(output)
@@ -392,7 +379,7 @@ class GLiClassServingTests:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             write_gliclass_artifact(d)
-            classifier = FacetClassifier(d, backend='onnx')
+            classifier = FacetClassifier(d)
             classifier._load = lambda: None
             classifier._tok = self._Tokenizer()
             classifier._session = self._Session()
@@ -415,7 +402,7 @@ class GLiClassServingTests:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             write_gliclass_artifact(d, temperatures=temperatures)
-            classifier = FacetClassifier(d, backend='onnx')
+            classifier = FacetClassifier(d)
             classifier._load = lambda: None
             classifier._tok = self._Tokenizer()
             classifier._session = self._Session()
@@ -444,7 +431,7 @@ class LegacyNliPreservationTests:
                 }),
                 encoding='utf-8',
             )
-            clf = FacetClassifier(d, backend='onnx')
+            clf = FacetClassifier(d)
             clf._load = lambda: None
             calls = []
 

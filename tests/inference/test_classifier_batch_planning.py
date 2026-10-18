@@ -450,7 +450,7 @@ def test_a_batch_that_ran_like_paged_overflow_shrinks_the_remaining_queue(monkey
     assert sum(len(batch) for batch in calls) == len(texts)
 
 
-def test_the_bundle_derives_qualified_providers_from_its_realizations():
+def test_bundle_realizations_supply_provider_geometry():
     spec = classifier_artifacts.ClassifierBundleSpec(
         bundle_id='daecore/classifier', hf_repo='x/y', revision='r', onnx_file='model.onnx',
         realizations=(
@@ -458,10 +458,10 @@ def test_the_bundle_derives_qualified_providers_from_its_realizations():
             ClassifierRealization('CUDAExecutionProvider', 'k-cuda', GEOMETRY),
         ),
     )
-    assert spec.qualified_providers == ('CPUExecutionProvider', 'CUDAExecutionProvider')
+    assert tuple(entry.provider for entry in spec.realizations) == ('CPUExecutionProvider', 'CUDAExecutionProvider')
     assert spec.realization_for('CUDAExecutionProvider').geometry is GEOMETRY
     assert spec.realization_for('WebGpuExecutionProvider') is None
-    assert classifier_artifacts.CLASSIFIER_BUNDLE.qualified_providers == (
+    assert tuple(entry.provider for entry in classifier_artifacts.CLASSIFIER_BUNDLE.realizations) == (
         'CPUExecutionProvider', 'CUDAExecutionProvider', 'WebGpuExecutionProvider',
     )
     assert classifier_artifacts.CLASSIFIER_BUNDLE.realization_for('CPUExecutionProvider').geometry is None

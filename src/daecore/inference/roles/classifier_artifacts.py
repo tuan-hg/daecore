@@ -611,15 +611,6 @@ def validate_onnx_session_geometry(session) -> None:
         )
 
 
-def detect_backend(model_dir: Path) -> str:
-    """'onnx' when the exported bundle is present (the preferred engine),
-    else 'torch'. Detection is file-shape only — cheap enough for
-    availability checks that must not import an ML stack."""
-    if (model_dir / 'model.onnx').exists() and (model_dir / 'tokenizer.json').exists():
-        return 'onnx'
-    return 'torch'
-
-
 # === Bundle delivery (shared managed-artifact layer) ===
 #
 # The fine-tuned classifier ships from a public Hugging Face repo and is
@@ -678,10 +669,6 @@ class ClassifierBundleSpec:
     # table: a staged metadata file that declares this bundle's identity but
     # carries a different contract table is refused at load.
     contract_thresholds: tuple[tuple[str, float], ...] = ()
-
-    @property
-    def qualified_providers(self) -> tuple[str, ...]:
-        return tuple(entry.provider for entry in self.realizations)
 
     @property
     def contract_tau(self) -> dict[str, float]:
@@ -859,7 +846,6 @@ __all__ = [
     'TAU_VERSION_CONTRACT',
     'TAU_VERSION_RECALL_LEANING',
     'classifier_bundle_ready',
-    'detect_backend',
     'filter_classifier_providers',
     'legacy_architecture_from_config',
     'resolve_artifact_contract',

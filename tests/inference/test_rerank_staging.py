@@ -18,6 +18,7 @@ import pytest
 
 from daecore.filesystem_walk import logical_path
 from daecore.inference.model import assets as ma
+from daecore.inference.model.assets import bundle_ready
 from daecore.inference.roles import lora_reranker as L
 from daecore.inference.sequence_budget import (
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
@@ -57,7 +58,7 @@ class RerankStagingTests:
         # An unregistered fixture retains the conservative total-pair floor.
         assert self.spec.max_seq_len == 512
         assert (self.dest / ma.BUNDLE_SENTINEL).is_file()
-        assert L.rerank_bundle_ready(self.spec)
+        assert bundle_ready(self.spec.managed_bundle())
 
     def test_idempotent_no_redownload(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._ok_dl):
@@ -85,7 +86,7 @@ class RerankStagingTests:
                 L._stage_rerank_bundle(self.spec)
         # A partial bundle must NOT be trusted: no sentinel -> not ready.
         assert not (self.dest / ma.BUNDLE_SENTINEL).is_file()
-        assert not L.rerank_bundle_ready(self.spec)
+        assert not bundle_ready(self.spec.managed_bundle())
 
     def test_content_tokenizer_drift_is_not_marked_ready(self):
         spec = dataclasses.replace(
@@ -129,8 +130,8 @@ class RerankStagingTests:
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._ok_dl):
             L._stage_rerank_bundle(int8)
             L._stage_rerank_bundle(fp16)
-        assert L.rerank_bundle_ready(int8)
-        assert L.rerank_bundle_ready(fp16)
+        assert bundle_ready(int8.managed_bundle())
+        assert bundle_ready(fp16.managed_bundle())
         assert (int8.managed_bundle().dir() / "model_int8.onnx").is_file()
         assert (fp16.managed_bundle().dir() / "model_fp16.onnx").is_file()
 
@@ -175,7 +176,7 @@ class SingleCopyStagingTests:
     def test_exactly_one_persistent_copy_survives(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._staged_dl):
             L._stage_rerank_bundle(self.spec)
-        assert L.rerank_bundle_ready(self.spec)
+        assert bundle_ready(self.spec.managed_bundle())
         assert not ma.bundle_staging_dir(self.dest).exists(), "the staging directory is duplication once the bundle is verified"
         # The staging dir is a SIBLING, so nothing that reads the bundle dir
         # can be perturbed by a stage that was interrupted. (The readiness

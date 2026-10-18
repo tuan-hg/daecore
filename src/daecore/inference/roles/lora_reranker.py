@@ -43,7 +43,6 @@ from daecore.inference.model.assets import (
     _quiet_hub_noise,
     artifact_path,
     artifact_verified,
-    bundle_ready,
     bundle_staging_dir,
     model_stage_lock,
     quiet_hub_progress,
@@ -797,14 +796,6 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
         # owns enough evidence to delete it; the full bundle stage cleans the
         # sibling after successful publication.
         return verified
-
-
-def rerank_bundle_ready(spec: RerankBundleSpec) -> bool:
-    """True when the shared model bundle verifies on disk."""
-    try:
-        return bundle_ready(spec.managed_bundle())
-    except ValueError:
-        return False
 
 
 def _verify_reranker_tokenizer_identity(spec: RerankBundleSpec, dest: Path) -> None:

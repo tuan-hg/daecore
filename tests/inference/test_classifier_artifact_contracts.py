@@ -13,7 +13,6 @@ from daecore.inference.roles.classifier_artifacts import (
     TAU_RECALL_LEANING,
     TAU_VERSION_CONTRACT,
     TAU_VERSION_RECALL_LEANING,
-    detect_backend,
     resolve_artifact_contract,
     resolve_entailment_index,
     validate_onnx_session_geometry,
@@ -42,25 +41,6 @@ class EntailmentIndexResolutionTests:
             resolve_entailment_index({})
         with pytest.raises(ValueError):
             resolve_entailment_index(None)
-
-
-class BackendSelectionTests:
-    def test_onnx_bundle_detected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            d = Path(tmp)
-            (d / 'model.onnx').write_bytes(b'x')
-            (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
-            assert detect_backend(d) == 'onnx'
-
-    def test_onnx_without_tokenizer_falls_back_to_torch(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            d = Path(tmp)
-            (d / 'model.onnx').write_bytes(b'x')
-            assert detect_backend(d) == 'torch'
-
-    def test_plain_checkpoint_uses_torch(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            assert detect_backend(Path(tmp)) == 'torch'
 
 
 class ThresholdContractTests:

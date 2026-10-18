@@ -70,11 +70,6 @@ class AcceleratorStatus:
         # `choose_runtime_install` skip the real CUDA or Vulkan install.
         return tuple(p for p in self.providers if p in _ACCEL_PROVIDER_LABELS)
 
-    @property
-    def cpu_only_runtime(self) -> bool:
-        return not self.import_error and not self.accelerated_providers
-
-
 @dataclass(frozen=True)
 class RuntimeInstallPlan:
     """One fixed ONNX runtime provider contract."""

@@ -269,8 +269,7 @@ def test_unreadable_ledger_admission_skips_acceleration_without_overwriting_evid
 def test_cold_classify_does_not_restore_the_provider_that_just_failed_construction(monkeypatch, circuits):
     rebuilds = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds, failing_builds={CUDA})
-    classifier._session = classifier._model = None
-    classifier._backend = 'onnx'
+    classifier._session = None
     classifier._architecture = classifier_artifacts.ARCHITECTURE_DIRECT_MULTILABEL
     classifier._fixed_rows = 1
     classifier._version = 'test-classifier'

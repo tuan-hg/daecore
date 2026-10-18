@@ -9,6 +9,7 @@ from unittest import mock
 import pytest
 
 from daecore.inference.model import assets as ma
+from daecore.inference.model.assets import bundle_ready
 from daecore.inference.roles import lora_reranker as reranker
 from tests._helpers.rerank_staging import (
     _COMPANIONS,
@@ -49,7 +50,7 @@ def test_ready_bundle_rechecks_the_exact_registered_bytes(
     spec = _fixture_spec()
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download)
     destination = reranker._stage_rerank_bundle(spec)
-    assert reranker.rerank_bundle_ready(spec) is True
+    assert bundle_ready(spec.managed_bundle()) is True
 
     # A same-length rewrite of the graph must fail exact verification — the
     # sentinel alone can never carry readiness.
@@ -57,7 +58,7 @@ def test_ready_bundle_rechecks_the_exact_registered_bytes(
     original = graph.read_bytes()
     graph.write_bytes(b"X" * len(original))
     ma._VERIFIED_MEMO.clear()
-    assert reranker.rerank_bundle_ready(spec) is False
+    assert bundle_ready(spec.managed_bundle()) is False
 
 
 def test_verified_bundle_fast_path_does_not_rehash_unchanged_bytes(
@@ -72,10 +73,10 @@ def test_verified_bundle_fast_path_does_not_rehash_unchanged_bytes(
     hashes = mock.Mock(side_effect=real_sha256)
     monkeypatch.setattr(ma, "sha256_file", hashes)
 
-    assert reranker.rerank_bundle_ready(spec) is True
+    assert bundle_ready(spec.managed_bundle()) is True
     first = hashes.call_count
     assert first == 0, 'publication already sealed the unchanged stat identity'
-    assert reranker.rerank_bundle_ready(spec) is True
+    assert bundle_ready(spec.managed_bundle()) is True
     assert hashes.call_count == first, (
         "an unchanged verified bundle must revalidate through the stat memo, "
         "not by rehashing every artifact per probe"
@@ -98,7 +99,7 @@ def test_alien_sentinel_is_never_trusted(model_home, monkeypatch) -> None:
     download = mock.Mock()
     monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
 
-    assert reranker.rerank_bundle_ready(spec) is False
+    assert bundle_ready(spec.managed_bundle()) is False
     monkeypatch.setenv("DAECORE_MODELS_READ_ONLY", "1")
     with pytest.raises(RuntimeError, match="read-only model home"):
         reranker._stage_rerank_bundle(spec)
