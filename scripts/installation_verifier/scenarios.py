@@ -822,6 +822,23 @@ def _seed_update_baseline(
     release lifecycle does.
     """
     runner.workspace_seed(drive.box.workspace)
+    # Reconstruct an initialized predecessor before a profile transaction can
+    # seal a checkpoint. Resolving the test-only fallback first, then letting
+    # setup provision a real key, leaves those early checkpoints unverifiable.
+    custody = drive.probe_python(
+        "from daecore.operations.contract import Initiator\n"
+        "from daecore.operations.registry import INTERNAL_OPERATION_TYPES\n"
+        "from daecore.operations.runtime import operation_scope\n"
+        "from daecore.security.key_material import bootstrap_master, resolve_master\n"
+        "with operation_scope(INTERNAL_OPERATION_TYPES['key-material-provision'], initiator=Initiator.INTERNAL):\n"
+        "    master = bootstrap_master()\n"
+        "assert resolve_master().key == master.key\n"
+        "print(master.provider.value)\n",
+        python=drive.box.venv_python,
+    )
+    drive.step('baseline_key_custody', custody, proof='the predecessor initialized and resolved its key before checkpoints')
+    if not custody.ok:
+        return None
     # The pipx install already took the pinned dependency bytes. Setup rebuilds
     # the installed wheels and reinstalls them by path, checking every file
     # against the installed one, so the pin adds nothing here and would name a

@@ -1040,6 +1040,12 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
             venv_python=tmp_path / 'pipx' / 'Scripts' / 'python.exe',
         )
 
+        def probe_python(self, script, **kwargs):
+            assert 'bootstrap_master' in script
+            assert kwargs['python'] == self.box.venv_python
+            calls.append(('key_custody',))
+            return runner.Outcome(command=('python',), returncode=0, stdout='', stderr='', duration_ms=1.0)
+
         def run(self, *args, **kwargs):
             calls.append(args)
             if not kwargs.get('pin_dependencies', True):
@@ -1102,19 +1108,20 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
         accelerator=accelerator,
     ) == managed
     # The predecessor's setup takes an accelerator or hosts, not both.
-    assert calls[0] == ('setup', '--accelerator', 'cpu')
-    assert calls[1] == ('setup', '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor')
+    assert calls[0] == ('key_custody',)
+    assert calls[1] == ('setup', '--accelerator', 'cpu')
+    assert calls[2] == ('setup', '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor')
     # Only the profile change reinstalls installed bytes by path; every
     # update still resolves the dependency through the pin.
-    assert unpinned == [calls[0]]
+    assert unpinned == [calls[1]]
     # Every baseline, not only an accelerated one, updates itself into a
     # managed runtime before any state exists.
-    assert calls[2] == ('update', '--source', str(tmp_path / 'source'), *provider)
-    assert calls[3] == ('add', str(tmp_path), '--yes')
-    assert calls[4] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
-    assert calls[5] == ('refresh',)
-    assert calls[6] == ('status', '--json')
-    assert calls[7] == ('search', 'promotaris', '--type', 'memory', '--json')
+    assert calls[3] == ('update', '--source', str(tmp_path / 'source'), *provider)
+    assert calls[4] == ('add', str(tmp_path), '--yes')
+    assert calls[5] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
+    assert calls[6] == ('refresh',)
+    assert calls[7] == ('status', '--json')
+    assert calls[8] == ('search', 'promotaris', '--type', 'memory', '--json')
     assert calls[-3:] == [
         ('restart',),
         ('port_probe',),
@@ -1143,7 +1150,7 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
 
 @pytest.mark.parametrize('defect', [
     'update_failed', 'no_selection', 'other_payload', 'other_core', 'no_files', 'no_expected_payload',
-    'seed_daemon', 'profile_failed',
+    'seed_daemon', 'profile_failed', 'key_failed',
 ])
 def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_path, monkeypatch, defect):
     """A rollback restores ``runtime/current``, so the predecessor must be selected there."""
@@ -1169,6 +1176,11 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
             root=tmp_path, workspace=tmp_path, port=61234,
             venv_python=tmp_path / 'pipx' / 'Scripts' / 'python.exe',
         )
+
+        def probe_python(self, _script, **_kwargs):
+            calls.append(('key_custody',))
+            return runner.Outcome(command=('python',), returncode=1 if defect == 'key_failed' else 0,
+                                  stdout='', stderr='', duration_ms=1.0)
 
         def run(self, *args, **_kwargs):
             calls.append(args)
@@ -1208,16 +1220,19 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
     ) is None
     name, fields = rows[-1]
     assert fields['status'] == STATUS_FAILED
-    if defect == 'seed_daemon':
+    if defect == 'key_failed':
+        assert name == 'baseline_key_custody'
+        assert calls == [('key_custody',)]
+    elif defect == 'seed_daemon':
         assert name == 'baseline_daemon_running_for_update'
     elif defect == 'profile_failed':
         # Nothing else runs in a predecessor that could not prepare its runtime.
         assert name == 'baseline_cpu_profile'
-        assert calls == [('setup', '--accelerator', 'cpu')]
+        assert calls == [('key_custody',), ('setup', '--accelerator', 'cpu')]
     else:
         # Nothing is seeded into a predecessor that is not the managed baseline.
         assert name == 'baseline_managed_runtime'
-        assert [call[0] for call in calls] == ['setup', 'setup', 'update']
+        assert [call[0] for call in calls] == ['key_custody', 'setup', 'setup', 'update']
 
 
 @pytest.mark.parametrize(
