@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import re
 import tomllib
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,9 @@ PUBLISH_WORKFLOW = WORKFLOWS / 'publish.yml'
 CORE_PUBLISH_WORKFLOW = WORKFLOWS / 'core-publish.yml'
 CORE_BUILD_WORKFLOW = WORKFLOWS / 'core-build.yml'
 DEPENDABOT = REPO / '.github' / 'dependabot.yml'
+PYTEST_CLASS_PATTERNS = tomllib.loads((REPO / 'pyproject.toml').read_text(encoding='utf-8'))[
+    'tool'
+]['pytest']['ini_options']['python_classes']
 
 SUPPORTED_PYTHONS = {'3.12', '3.13', '3.14'}
 ALL_PLATFORMS = ['ubuntu-latest', 'windows-latest', 'macos-latest', 'macos-15-intel']
@@ -333,8 +337,10 @@ CI_MARKED_MODULES = frozenset({
     'test_reader_admission.py',
     'test_readme_demo.py',
     'test_repeatable_install_recipe.py',
+    'test_runtime_custody.py',
     'test_search_atoms.py',
     'test_semconv.py',
+    'test_setup_render_relay_stability.py',
     'test_shared_generations.py',
     'test_sqlite_identity.py',
     'test_update_convergence.py',
@@ -342,6 +348,8 @@ CI_MARKED_MODULES = frozenset({
 
 
 def _is_ci_mark(node: ast.AST) -> bool:
+    if isinstance(node, ast.Call):
+        node = node.func
     return isinstance(node, ast.Attribute) and ast.unparse(node) == 'pytest.mark.ci'
 
 
@@ -361,7 +369,8 @@ def _applies_ci_mark(tree: ast.Module) -> bool:
             marks = value.elts if isinstance(value, ast.List | ast.Tuple) else [value]
             if any(_is_ci_mark(mark) for mark in marks):
                 return True
-    classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name.startswith('Test')]
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)
+               and any(fnmatchcase(node.name, pattern) for pattern in PYTEST_CLASS_PATTERNS)]
     tests = [
         node for scope in (tree.body, *(cls.body for cls in classes)) for node in scope
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith('test')
@@ -376,9 +385,15 @@ def _applies_ci_mark(tree: ast.Module) -> bool:
     ('import pytest\n@pytest.mark.ci\ndef test_one():\n    pass\n', True),
     ('import pytest\nclass TestGroup:\n    @pytest.mark.ci\n    def test_one(self):\n        pass\n', True),
     ('import pytest\n@pytest.mark.ci\nclass TestGroup:\n    def test_one(self):\n        pass\n', True),
+    ('import pytest\nclass GroupTests:\n    @pytest.mark.ci\n    def test_one(self):\n        pass\n', True),
+    ('import pytest\n@pytest.mark.ci\nclass GroupTests:\n    def test_one(self):\n        pass\n', True),
+    ('import pytest\npytestmark = pytest.mark.ci()\n', True),
+    ('import pytest\n@pytest.mark.ci()\ndef test_one():\n    pass\n', True),
     ('import pytest\nmarks = pytest.mark.ci\n', False),
     ('import pytest\n@pytest.mark.ci\ndef helper():\n    pass\n', False),
-], ids=['pytestmark', 'pytestmark-list', 'annotated', 'test', 'test-method', 'test-class', 'other-name', 'helper'])
+    ('import pytest\n@pytest.mark.ci\nclass Helper:\n    def test_one(self):\n        pass\n', False),
+], ids=['pytestmark', 'pytestmark-list', 'annotated', 'test', 'test-method', 'test-class',
+        'suffix-method', 'suffix-class', 'pytestmark-call', 'decorator-call', 'other-name', 'helper', 'helper-class'])
 def test_a_ci_mark_counts_only_where_pytest_applies_it(source, applied) -> None:
     assert _applies_ci_mark(ast.parse(source)) is applied
 
