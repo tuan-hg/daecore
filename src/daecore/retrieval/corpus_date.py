@@ -288,7 +288,8 @@ def _git_inspection(root: Path, head: str, resources: ExitStack):
              *arguments],
             env=environment, check=True, **dict(raw_options, timeout=timeout, **no_window_kwargs()),
         )
-        result.stdout = result.stdout.decode('utf-8', errors='replace')
+        # Keep undecodable filename bytes distinct from valid Unicode paths.
+        result.stdout = result.stdout.decode('utf-8', errors='surrogateescape')
         return result
 
     return inspect

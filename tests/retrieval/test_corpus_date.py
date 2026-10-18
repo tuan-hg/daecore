@@ -176,6 +176,19 @@ def test_git_pipe_decoding_keeps_cr_crlf_and_lf_paths_distinct(monkeypatch, tmp_
         ]
 
 
+def test_non_utf8_git_path_cannot_alias_a_valid_unicode_filename(monkeypatch, tmp_path):
+    name = 'note\ufffd.md'
+    walk = ('\0\x012026-10-02T00:00:00+00:00 \0\nnote\udcff.md\0'
+            '\0\x012026-10-01T00:00:00+00:00 \0\n' + name + '\0')
+    fake, run = _fake_git(walk, tracked=[name, 'note\udcff.md']), subprocess.run
+
+    def piped(command, **kwargs):
+        response = fake(command, **dict(kwargs, text=True))
+        payload = response.stdout.encode('utf-8', errors='surrogateescape')
+        return run([sys.executable, '-c', f'import sys; sys.stdout.buffer.write({payload!r})'], **kwargs)
+
+    monkeypatch.setattr(cd.subprocess, 'run', piped)
+    assert _date(name, '', {}, repo_root=tmp_path) == '2026-10-01T00:00:00Z'
 
 
 class TestFrontmatterTier:
