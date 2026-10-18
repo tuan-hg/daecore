@@ -27,11 +27,9 @@ def open_db(
 ) -> sqlite3.Connection:
     """Open an encrypted index writer. Caller owns lifecycle.
 
-    `check_same_thread=False`: the MCP server holds a singleton searcher
-    whose connection is reused across asyncio worker threads. Writes are
-    serialized through `_rebuild_lock` upstream; reads are concurrent
-    under the GIL. Default `True` raises ProgrammingError on cross-thread
-    access — surfaced to clients as "thread-isolation error".
+    The encrypted opener configures WAL and NORMAL durability. Connections
+    can move between threads; callers serialize writer access. Retrieval
+    acquires separate read connections for concurrent snapshots.
 
     ``encryption_key`` is an explicit 32-byte test/recovery override. When
     omitted, the installation-global index key is resolved. Plaintext index
@@ -73,14 +71,6 @@ def open_db(
             raise RuntimeError('search-index foreign-key enforcement is unavailable')
         _check_vector_storage(conn)
         conn.bind_payloads(resolved_path, encryption_key)
-        # WAL mode persists at the database level; idempotent on re-open.
-        # synchronous=NORMAL and wal_autocheckpoint are connection-scoped; safe to
-        # set every open. Together these cut fsync stalls without sacrificing
-        # crash-consistency: WAL+NORMAL guarantees durability after the next
-        # checkpoint even if the process is killed mid-write.
-        conn.execute('PRAGMA journal_mode=WAL')
-        conn.execute('PRAGMA synchronous=NORMAL')
-        conn.execute('PRAGMA wal_autocheckpoint=1000')
         # Writers retry briefly instead of failing with an immediate SQLITE_BUSY
         # when another writer (full rebuild vs the drainer's projection conn)
         # holds the write lock — freshness is not silently dropped under
