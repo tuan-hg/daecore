@@ -263,6 +263,11 @@ def test_verification_jobs_are_independent_of_each_other(test_workflow) -> None:
     assert coupled == allowed, coupled
     assert test_workflow['jobs']['contracts']['if'] == '${{ !cancelled() }}'
     assert test_workflow['jobs']['wheel']['if'] == "${{ !cancelled() && needs.package.result == 'success' }}"
+    steps = test_workflow['jobs']['contracts']['steps']
+    install = steps[_index(steps, run=".[dev]'")]
+    smoke = steps[_index(steps, run='-m smoke')]
+    assert install['id'] == 'dependencies'
+    assert smoke['if'] == "${{ !cancelled() && steps.dependencies.outcome == 'success' }}"
 
 
 def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:

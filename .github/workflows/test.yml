@@ -142,6 +142,7 @@ jobs:
           key: uv-${{ runner.os }}-py312-${{ hashFiles('pyproject.toml') }}
           restore-keys: uv-${{ runner.os }}-py312-
       - name: Install the compiled core and the collection dependencies
+        id: dependencies
         # Marker filtering happens after collection, so this job imports every
         # test module it collects. The research extras are deliberately absent:
         # the evaluation conftest leaves the modules that need them
@@ -159,6 +160,7 @@ jobs:
         # and need neither model files nor a real user's keystore.
         run: python -m pytest tests -m ci -q
       - name: Operational smoke gate
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: python -m pytest tests/ -m smoke -q
 
   package:
