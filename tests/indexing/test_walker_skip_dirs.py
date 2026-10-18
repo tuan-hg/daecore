@@ -18,7 +18,7 @@ import pytest
 from daecore.admission.discovery import (
     DEFAULT_NOISE_IGNORE_PATTERNS,
     INTRINSIC_SKIP_DIRS,
-    discover_candidates,
+    discover_candidates_with_report,
 )
 
 
@@ -74,7 +74,7 @@ def test_a_repo_copy_inside_a_sandbox_never_reaches_admission(tmp_path):
     sandbox.mkdir(parents=True)
     (sandbox / 'audit.md').write_text(body, encoding='utf-8')
 
-    candidates, _ = discover_candidates(tmp_path)
+    candidates, _, _report = discover_candidates_with_report(tmp_path)
     paths = [c.rel_path.replace('\\', '/') for c in candidates]
 
     assert any(p.endswith('docs/audit.md') for p in paths)
@@ -96,7 +96,7 @@ def test_local_history_copies_do_not_multiply_a_document(tmp_path):
             '# Lessons\n\nReal content.\n' * 5, encoding='utf-8',
         )
 
-    candidates, _ = discover_candidates(tmp_path)
+    candidates, _, _report = discover_candidates_with_report(tmp_path)
     paths = [c.rel_path.replace('\\', '/') for c in candidates]
 
     assert sum('lessons' in p for p in paths) == 1, paths

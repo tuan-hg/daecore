@@ -15,7 +15,6 @@ from daecore.admission.discovery import (
     DEFAULT_NOISE_IGNORE_PATTERNS,
     INTRINSIC_SKIP_DIRS,
     LARGE_CHANGELOG_BYTES,
-    discover_candidates,
     discover_candidates_with_report,
 )
 
@@ -33,7 +32,7 @@ def test_finds_md_files_under_docs(tmp_path):
         "docs/b.md": "# B",
         "docs/sub/c.md": "# C",
     })
-    cands, _ = discover_candidates(tmp_path)
+    cands, _, _report = discover_candidates_with_report(tmp_path)
     assert {c.rel_path for c in cands} == {"docs/a.md", "docs/b.md", "docs/sub/c.md"}
 
 
@@ -42,7 +41,7 @@ def test_skips_node_modules(tmp_path):
         "docs/x.md": "# x",
         "node_modules/lodash/README.md": "# lodash",
     })
-    cands, excluded = discover_candidates(tmp_path)
+    cands, excluded, _report = discover_candidates_with_report(tmp_path)
     paths = {c.rel_path for c in cands}
     assert "docs/x.md" in paths
     assert "node_modules/lodash/README.md" not in paths
@@ -57,7 +56,7 @@ def test_skips_dot_git(tmp_path):
         "docs/y.md": "# y",
         ".git/HOOKS.md": "should not appear",
     })
-    cands, _ = discover_candidates(tmp_path)
+    cands, _, _report = discover_candidates_with_report(tmp_path)
     assert ".git/HOOKS.md" not in {c.rel_path for c in cands}
     assert ".git" in INTRINSIC_SKIP_DIRS
 
@@ -140,7 +139,7 @@ def test_generic_content_directory_names_are_not_globally_pruned(tmp_path):
         },
     )
 
-    paths = {candidate.rel_path for candidate in discover_candidates(tmp_path)[0]}
+    paths = {candidate.rel_path for candidate in discover_candidates_with_report(tmp_path)[0]}
 
     assert paths == {
         f"docs/{name}/knowledge.md"
@@ -155,7 +154,7 @@ def test_excludes_oversize_changelog(tmp_path):
         "CHANGELOG.md": "x" * (LARGE_CHANGELOG_BYTES + 1),
         "docs/notes.md": "# notes",
     })
-    cands, excluded = discover_candidates(tmp_path)
+    cands, excluded, _report = discover_candidates_with_report(tmp_path)
     assert "CHANGELOG.md" not in {c.rel_path for c in cands}
     assert any("CHANGELOG" in e.reason for e in excluded)
 
@@ -165,7 +164,7 @@ def test_excludes_empty_files(tmp_path):
         "docs/empty.md": "",
         "docs/full.md": "# content",
     })
-    cands, _ = discover_candidates(tmp_path)
+    cands, _, _report = discover_candidates_with_report(tmp_path)
     assert {c.rel_path for c in cands} == {"docs/full.md"}
 
 
@@ -174,7 +173,7 @@ def test_keeps_root_level_md(tmp_path):
         "README.md": "# r",
         "CONTRIBUTING.md": "# c",
     })
-    paths = {c.rel_path for c in discover_candidates(tmp_path)[0]}
+    paths = {c.rel_path for c in discover_candidates_with_report(tmp_path)[0]}
     assert "README.md" in paths
     assert "CONTRIBUTING.md" in paths
 
@@ -192,7 +191,7 @@ def test_discovers_convention_safe_extensions_only(tmp_path):
         "docs/f.ndjson": '{"q": "declared-only stream"}\n',
         "docs/g.py": "print('not indexable')",
     })
-    paths = {c.rel_path for c in discover_candidates(tmp_path)[0]}
+    paths = {c.rel_path for c in discover_candidates_with_report(tmp_path)[0]}
     assert {"docs/a.md", "docs/b.txt"} == paths
     assert {
         "docs/c.jsonl",

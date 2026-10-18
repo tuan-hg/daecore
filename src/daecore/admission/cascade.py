@@ -998,7 +998,7 @@ def classify_workspace(
     if ignore_rules is None:
         from daecore.admission.discovery import _fallback_ignore_rules
 
-        ignore_rules = _fallback_ignore_rules(root)
+        ignore_rules = _fallback_ignore_rules()
     ignore_rules = list(ignore_rules)
     if _single_path is None:
         candidates, walker_excluded, traversal = discover_candidates_with_report(

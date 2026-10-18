@@ -50,7 +50,7 @@ DEFAULT_NOISE_IGNORE_PATTERNS: tuple[str, ...] = (
 )
 
 
-def _fallback_ignore_rules(repo_root: Path) -> list[tuple[bool, str]]:
+def _fallback_ignore_rules() -> list[tuple[bool, str]]:
     """Composed rules when no resolved policy was passed in.
 
     Workspace resolution passes the composed authority policy explicitly;
@@ -58,7 +58,6 @@ def _fallback_ignore_rules(repo_root: Path) -> list[tuple[bool, str]]:
     defaults. Repository-local ignore files are inert — the configuration
     authority is the only policy source.
     """
-    del repo_root
     from daecore.ignore_policy import compile_pattern_layers
 
     return compile_pattern_layers(DEFAULT_NOISE_IGNORE_PATTERNS)
@@ -563,23 +562,6 @@ def capture_discovery_inventory(
     )
 
 
-def discover_candidates(
-    repo_root: Path,
-    *,
-    extra_skip_dirs: Iterable[str] = (),
-) -> tuple[list[Candidate], list[ExcludedPath]]:
-    """Walk `repo_root` and return (candidates, excluded).
-
-    `extra_skip_dirs` extends the default skip-dir set; useful for
-    repo-local conventions (e.g. a `_archive/` folder).
-    """
-    candidates, excluded, _report = discover_candidates_with_report(
-        repo_root,
-        extra_skip_dirs=extra_skip_dirs,
-    )
-    return candidates, excluded
-
-
 def consider_discovery_file(
     repo_root: Path,
     path: Path,
@@ -623,7 +605,7 @@ def consider_discovery_file(
     rules = (
         list(ignore_rules)
         if ignore_rules is not None
-        else _fallback_ignore_rules(root)
+        else _fallback_ignore_rules()
     )
     neg_prefixes = negation_descend_prefixes(rules)
     for depth in range(1, len(parts)):
@@ -687,7 +669,7 @@ def discover_candidates_with_report(
     rules = (
         list(ignore_rules)
         if ignore_rules is not None
-        else _fallback_ignore_rules(repo_root)
+        else _fallback_ignore_rules()
     )
     neg_prefixes = negation_descend_prefixes(rules)
 
