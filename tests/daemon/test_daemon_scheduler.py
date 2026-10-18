@@ -31,6 +31,7 @@ from daecore.operations.registry import (
     BACKGROUND_ENTRYPOINT_OPERATION_TYPES,
 )
 from daecore.operations.runtime import operation_scope
+from tests._helpers.scheduler import recorded_task
 
 pytestmark = pytest.mark.usefixtures('daemon_scheduler_authority')
 
@@ -108,43 +109,29 @@ def test_an_unsaved_task_outcome_does_not_skip_other_reserved_callbacks(tmp_path
 
 
 class TimestampPersistenceTests:
-    def test_mark_run_persists_across_restart(self, tmp_path):
+    def test_replay_persists_across_restart(self, tmp_path):
         """A fresh Scheduler reads the prior instance's last_run from disk."""
         state = tmp_path / 'scheduler_state.json'
         s1 = Scheduler(state)
-        s1.mark_run('release_notice_refresh', ts=1000.0)
+        s1.register('release_notice_refresh', 3600, lambda: None)
+        assert s1.replay_overdue(now=1000.0) == ['release_notice_refresh']
 
         # Simulate daemon restart — drop the instance, build a new one.
         s2 = Scheduler(state)
-        assert s2.last_run('release_notice_refresh') == 1000.0
+        s2.register('release_notice_refresh', 3600, lambda: pytest.fail('recent task ran'))
+        assert not s2.has_overdue(now=1001.0)
+        assert s2.replay_overdue(now=1001.0) == []
+        assert recorded_task(state, 'release_notice_refresh') == 1000.0
 
     def test_state_file_format_is_versioned(self, tmp_path):
         state = tmp_path / 'scheduler_state.json'
         s = Scheduler(state)
-        s.mark_run('decay_sweep', ts=42.0)
+        s.register('decay_sweep', 3600, lambda: None)
+        s.replay_overdue(now=42.0)
 
         body = json.loads(state.read_text(encoding='utf-8'))
         assert body['version'] == SCHEDULER_STATE_VERSION
         assert body['tasks'] == {'decay_sweep': 42.0}
-
-    def test_last_run_reads_state_under_scheduler_lock(self, tmp_path):
-        """last_run shares the same lock discipline as mark_run."""
-        state = tmp_path / 'scheduler_state.json'
-        s = Scheduler(state)
-        s.mark_run('release_notice_refresh', ts=1000.0)
-
-        original = s._read_state_locked
-        observed_lock = []
-
-        def wrapped_read_state():
-            observed_lock.append(s._lock.locked())
-            return original()
-
-        s._read_state_locked = wrapped_read_state
-
-        assert s.last_run('release_notice_refresh') == 1000.0
-        assert observed_lock == [True]
-
 
 class BootstrapReplayTests:
     def test_replay_fires_overdue_task(self, tmp_path):
@@ -163,7 +150,8 @@ class BootstrapReplayTests:
         s = Scheduler(state)
         fired: list[str] = []
         s.register('decay_sweep', interval_sec=3600.0, callback=lambda: fired.append('hit'))
-        s.mark_run('decay_sweep', ts=900.0)
+        assert s.replay_overdue(now=900.0) == ['decay_sweep']
+        fired.clear()
         # Only 100 s elapsed against a 3600 s interval.
         result = s.replay_overdue(now=1000.0)
         assert result == []
@@ -173,7 +161,8 @@ class BootstrapReplayTests:
         """Simulates: daemon ran task, idle-shut for >interval, fresh daemon respawns."""
         state = tmp_path / 'scheduler_state.json'
         s1 = Scheduler(state)
-        s1.mark_run('release_notice_refresh', ts=0.0)
+        s1.register('release_notice_refresh', 3600, lambda: None)
+        s1.replay_overdue(now=0.0)
         # Daemon spins down, a later demand starts a new daemon, and
         # an additional minute past the 1 h poll interval.
         s2 = Scheduler(state)
@@ -241,58 +230,22 @@ class ConcurrentBootstrapTests:
         assert results == {'first': ['release_notice_refresh'], 'second': []}
         assert fired == ['hit']
 
-    def test_last_run_is_safe_during_concurrent_mark_run(self, tmp_path):
-        """Concurrent readers must not observe torn state or propagate I/O errors."""
-        state = tmp_path / 'scheduler_state.json'
-        s = Scheduler(state)
-        errors: list[BaseException] = []
-
-        def writer():
-            try:
-                def write_all():
-                    for idx in range(100):
-                        s.mark_run('release_notice_refresh', ts=float(idx))
-
-                _under_scheduler_authority(write_all)
-            except BaseException as exc:  # noqa: BLE001 - the thread hands its failure to the test  # pragma: no cover
-                errors.append(exc)
-
-        def reader():
-            try:
-                for _ in range(100):
-                    ts = s.last_run('release_notice_refresh')
-                    assert ts is None or isinstance(ts, float)
-            except BaseException as exc:  # noqa: BLE001 - the thread hands its failure to the test  # pragma: no cover
-                errors.append(exc)
-
-        threads = [
-            threading.Thread(target=writer),
-            threading.Thread(target=reader),
-            threading.Thread(target=reader),
-        ]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-
-        assert errors == []
-        assert s.last_run('release_notice_refresh') == 99.0
-
-
 class StateFileCorruptionTests:
     def test_missing_state_file_treated_as_empty(self, tmp_path):
         state = tmp_path / 'absent.json'
         s = Scheduler(state)
-        assert s.last_run('any_task') is None
+        s.register('any_task', 3600, lambda: None)
+        assert s.has_overdue(now=99.0)
 
     def test_corrupt_state_file_treated_as_empty(self, tmp_path):
         state = tmp_path / 'corrupt.json'
         state.write_text('{this is not valid json}', encoding='utf-8')
         s = Scheduler(state)
-        # Reads return empty, but a subsequent mark_run can heal it.
-        assert s.last_run('any_task') is None
-        s.mark_run('any_task', ts=99.0)
-        assert s.last_run('any_task') == 99.0
+        # Replay replaces unreadable state with a successful recorded attempt.
+        s.register('any_task', 3600, lambda: None)
+        assert s.has_overdue(now=99.0)
+        assert s.replay_overdue(now=99.0) == ['any_task']
+        assert recorded_task(state, 'any_task') == 99.0
 
     def test_wrong_version_treated_as_empty(self, tmp_path):
         state = tmp_path / 'wrong_version.json'
@@ -302,7 +255,10 @@ class StateFileCorruptionTests:
         )
         s = Scheduler(state)
         # Pre-existing data under an unsupported schema is ignored.
-        assert s.last_run('stale') is None
+        s.register('stale', 3600, lambda: None)
+        assert s.has_overdue(now=6.0)
+        assert s.replay_overdue(now=6.0) == ['stale']
+        assert recorded_task(state, 'stale') == 6.0
 
 
 class CallbackErrorTests:
@@ -320,7 +276,7 @@ class CallbackErrorTests:
         # last_run is set to now - interval + RETRY_SEC so the next replay fires
         # after RETRY_SEC, not after a full interval.
         expected = 1000.0 - 3600.0 + Scheduler.RETRY_SEC
-        assert s.last_run('release_notice_refresh') == expected
+        assert recorded_task(state, 'release_notice_refresh') == expected
 
     def test_failed_callback_schedules_near_term_retry(self, tmp_path):
         """Retry-timing math: last_run = now - interval + RETRY_SEC."""
@@ -335,7 +291,7 @@ class CallbackErrorTests:
         s.replay_overdue(now=1000.0)
         # After failure, next retry should fire in RETRY_SEC seconds, not 86400.
         expected = 1000.0 - 86400.0 + Scheduler.RETRY_SEC
-        assert s.last_run('bad-task') == expected
+        assert recorded_task(state, 'bad-task') == expected
 
     def test_successful_callback_does_not_apply_retry_offset(self, tmp_path):
         """Successful callback keeps last_run = now; retry offset only applies on failure."""
@@ -346,7 +302,7 @@ class CallbackErrorTests:
         s.replay_overdue(now=5000.0)
         assert fired == ['hit']
         # On success, last_run must equal now exactly — no retry offset applied.
-        assert s.last_run('good-task') == 5000.0
+        assert recorded_task(state, 'good-task') == 5000.0
 
 
 class DaemonCommandSchedulerWiringTests:
@@ -357,7 +313,7 @@ class DaemonCommandSchedulerWiringTests:
 
         scheduler = Scheduler(tmp_path / 'state.json')
         scheduler.register('task', 3600.0, lambda: None)
-        scheduler.mark_run('task')
+        scheduler.replay_overdue()
 
         def unexpected_scope(_name):
             raise AssertionError('idle scheduler poll is not an execution')
@@ -424,7 +380,7 @@ class DaemonCommandSchedulerWiringTests:
 
         assert scheduler is not None
         assert calls == [BACKGROUND_ENTRYPOINT_OPERATION_TYPES['release-notice']]
-        assert scheduler.last_run('release_notice_refresh') is not None
+        assert recorded_task(tmp_path / 'scheduler_state.json', 'release_notice_refresh') is not None
 
     def test_artifact_prune_runs_under_its_registered_operation(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

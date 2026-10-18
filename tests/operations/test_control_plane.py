@@ -992,8 +992,12 @@ def test_scheduler_state_write_requires_control_plane_authority(
     from daecore.daemon.scheduler import Scheduler
 
     scheduler = Scheduler(tmp_path / "scheduler.json")
+    fired = []
+    scheduler.register("task", 3600, lambda: fired.append("task"))
     with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        scheduler.mark_run("task", ts=1.0)
+        scheduler.replay_overdue(now=1.0)
+    assert fired == []
+    assert not (tmp_path / "scheduler.json").exists()
 
 
 def test_lifecycle_sentinel_mutation_requires_control_plane_authority(

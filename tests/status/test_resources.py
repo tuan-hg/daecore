@@ -10,6 +10,7 @@ import pytest
 
 from daecore.config import UpdatesConfig
 from daecore.status import resources
+from tests._helpers.scheduler import recorded_task
 
 
 def test_disk_counts_hardlinks_and_overlapping_roots_once(tmp_path):
@@ -179,7 +180,7 @@ def test_resource_work_starts_off_the_readiness_thread_and_retries_failure(tmp_p
 
     monkeypatch.setattr(threading, 'Thread', thread)
     monkeypatch.setattr(resources, 'refresh_resources', measure)
-    scheduler = start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False)), stop_event=stop)
+    start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False)), stop_event=stop)
     try:
         assert entered.wait(5)
         assert observations == [(threads[0].ident, BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'])]
@@ -190,7 +191,7 @@ def test_resource_work_starts_off_the_readiness_thread_and_retries_failure(tmp_p
         threads[0].join(5)
     assert not threads[0].is_alive()
     # The existing scheduler shortens a failed hourly observation to five minutes.
-    assert 290 < scheduler.last_run('resource_observation') + resources.REFRESH_SECONDS - time.time() <= 300
+    assert 290 < recorded_task(tmp_path / 'scheduler_state.json', 'resource_observation') + resources.REFRESH_SECONDS - time.time() <= 300
 
 
 def test_scheduler_retries_failed_state_publication_without_restart(tmp_path, monkeypatch):
@@ -223,7 +224,7 @@ def test_scheduler_retries_failed_state_publication_without_restart(tmp_path, mo
     monkeypatch.setattr(_atomic_file, 'atomic_write_bytes', publish)
     monkeypatch.setattr(threading, 'Thread', thread)
     monkeypatch.setattr(resources, 'refresh_resources', lambda _: observed.set())
-    scheduler = start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False)), stop_event=stop, wake_sec=1)
+    start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False)), stop_event=stop, wake_sec=1)
     try:
         assert observed.wait(5)
     finally:
@@ -231,4 +232,4 @@ def test_scheduler_retries_failed_state_publication_without_restart(tmp_path, mo
         threads[0].join(5)
     assert not threads[0].is_alive()
     assert len(writes) >= 2
-    assert scheduler.last_run('resource_observation') is not None
+    assert recorded_task(tmp_path / 'scheduler_state.json', 'resource_observation') is not None

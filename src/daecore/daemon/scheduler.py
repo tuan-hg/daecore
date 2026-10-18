@@ -143,21 +143,6 @@ class Scheduler:
         with self._lock:
             self._registered[task_name] = (interval_sec, callback)
 
-    def last_run(self, task_name: str) -> float | None:
-        """Return the persisted last_run timestamp, or None if never recorded."""
-        with self._lock:
-            state = self._read_state_locked()
-            ts = state.get('tasks', {}).get(task_name)
-            return float(ts) if ts is not None else None
-
-    def mark_run(self, task_name: str, ts: float | None = None) -> None:
-        """Record that `task_name` ran at `ts` (defaults to wall-clock now)."""
-        ts = ts if ts is not None else time.time()
-        with self._lock:
-            state = self._read_state_locked()
-            state.setdefault('tasks', {})[task_name] = ts
-            self._write_state(state)
-
     def has_overdue(self, now: float | None = None) -> bool:
         """Return whether at least one registered task is due.
 

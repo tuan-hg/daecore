@@ -43,12 +43,6 @@ def start_scheduler(
     periodically rewrites lifecycle state and no sweep can hide or delete a
     memory.
 
-    The maintenance tasks resolve their ``MemoryStore`` lazily at each fire
-    rather than constructing one at registration time, mirroring the pattern
-    used by the rest of the daemon (no store singleton in ``cmd_serve``).
-    Each maintenance callback is also wrapped fail-soft: any exception is
-    logged and re-raised so the scheduler's own retry logic sets a near-term
-    retry_ts rather than scheduling a full-interval wait.
     """
     import logging as _logging
     import threading as _threading

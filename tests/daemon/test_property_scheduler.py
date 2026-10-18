@@ -70,7 +70,7 @@ class SchedulerIntervalInvariantTests(unittest.TestCase):
             # instead would inject float-cancellation noise at the boundary
             # and make the >= comparison disagree with this assertion.
             sched.register('task', interval, lambda: None)
-            sched.mark_run('task', ts=0.0)
+            self.assertEqual(sched.replay_overdue(now=0.0), ['task'])
             fired = sched.replay_overdue(now=elapsed)
             # The boundary is inclusive (>=) in production.
             self.assertEqual('task' in fired, elapsed >= interval)
@@ -82,7 +82,7 @@ class SchedulerIntervalInvariantTests(unittest.TestCase):
     def test_never_run_task_always_fires(self, interval: float) -> None:
         sched, d = self._scheduler()
         try:
-            # No mark_run: a task that has never fired in any prior daemon
+            # No prior replay: a task that has never fired in any prior daemon
             # lifecycle is guaranteed-overdue regardless of interval.
             sched.register('task', interval, lambda: None)
             self.assertIn('task', sched.replay_overdue(now=_BASE))
@@ -96,7 +96,7 @@ class SchedulerIntervalInvariantTests(unittest.TestCase):
         sched, d = self._scheduler()
         try:
             sched.register('task', 5.0, lambda: None)
-            sched.mark_run('task', ts=0.0)
+            self.assertEqual(sched.replay_overdue(now=0.0), ['task'])
             self.assertIn('task', sched.replay_overdue(now=5.0))
         finally:
             shutil.rmtree(d, ignore_errors=True)

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import daecore.daemon.services as daemon_services
 from daecore.config import UpdatesConfig
+from tests._helpers.scheduler import recorded_task
 
 
 def _stop_scheduler(monkeypatch, tmp_path):
@@ -27,7 +28,7 @@ def test_default_cleanup_registers_and_records_state(monkeypatch, tmp_path) -> N
     scheduler = _stop_scheduler(monkeypatch, tmp_path)
 
     assert scheduler is not None
-    assert scheduler.last_run('artifact_prune') is not None
+    assert recorded_task(tmp_path / 'scheduler_state.json', 'artifact_prune') is not None
     assert (tmp_path / 'scheduler_state.json').is_file()
 
 
@@ -37,7 +38,7 @@ def test_emergency_stop_disables_automatic_artifact_cleanup(monkeypatch, tmp_pat
     scheduler = _stop_scheduler(monkeypatch, tmp_path)
 
     assert set(scheduler._registered) == {'resource_observation'}
-    assert scheduler.last_run('artifact_prune') is None
+    assert recorded_task(tmp_path / 'scheduler_state.json', 'artifact_prune') is None
 
 
 def test_release_refresh_starts_without_artifact_cleanup(monkeypatch, tmp_path) -> None:
@@ -60,4 +61,4 @@ def test_release_refresh_starts_without_artifact_cleanup(monkeypatch, tmp_path) 
 
     assert scheduler is not None
     assert calls == [True]
-    assert scheduler.last_run('release_notice_refresh') is not None
+    assert recorded_task(tmp_path / 'scheduler_state.json', 'release_notice_refresh') is not None
