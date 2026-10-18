@@ -216,10 +216,14 @@ def snapshot_index_copy(
             if destination.execute('PRAGMA journal_mode=DELETE').fetchone()[0] != 'delete':
                 raise RuntimeError('encrypted index snapshot did not settle its journal')
     finally:
-        if conn.in_transaction:
-            conn.rollback()
-        ownership.close()
-        conn.close()
+        try:
+            if conn.in_transaction:
+                conn.rollback()
+        finally:
+            try:
+                ownership.close()
+            finally:
+                conn.close()
     if is_plaintext_sqlite(target):
         target.unlink(missing_ok=True)
         raise RuntimeError('encrypted index snapshot unexpectedly has a plaintext header')
