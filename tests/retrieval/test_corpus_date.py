@@ -539,6 +539,7 @@ _real_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not i
 
 
 @_real_git
+@pytest.mark.ci
 def test_real_git_preserves_exact_special_filenames(tmp_path):
     names = ['café.md', ' spaces .md']
     if os.name != 'nt':

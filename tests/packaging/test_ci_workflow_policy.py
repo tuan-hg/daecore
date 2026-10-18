@@ -319,6 +319,7 @@ CI_MARKED_MODULES = frozenset({
     'test_backup_encrypted_cleanup.py',
     'test_check_doc_links.py',
     'test_contracts_catalog.py',
+    'test_corpus_date.py',
     'test_deferred_classification.py',
     'test_dense_codes.py',
     'test_diagnostics.py',
@@ -415,12 +416,16 @@ def test_the_contract_modules_keep_their_ci_mark() -> None:
     assert marked == CI_MARKED_MODULES
 
 
-def test_the_event_convention_contract_runs_in_the_contracts_job() -> None:
-    tree = ast.parse((REPO / 'tests' / 'observability' / 'test_semconv.py').read_text(encoding='utf-8'))
+@pytest.mark.parametrize(('module', 'test_name'), [
+    ('observability/test_semconv.py', 'test_current_event_writers_pass_whole_home_verification'),
+    ('retrieval/test_corpus_date.py', 'test_real_git_preserves_exact_special_filenames'),
+])
+def test_named_event_and_platform_contracts_run_in_ci(module, test_name) -> None:
+    tree = ast.parse((REPO / 'tests' / module).read_text(encoding='utf-8'))
     contract = next(
         node for node in tree.body
         if isinstance(node, ast.FunctionDef)
-        and node.name == 'test_current_event_writers_pass_whole_home_verification'
+        and node.name == test_name
     )
     assert 'pytest.mark.ci' in {ast.unparse(decorator) for decorator in contract.decorator_list}
 
