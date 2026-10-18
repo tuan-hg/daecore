@@ -331,6 +331,7 @@ CI_MARKED_MODULES = frozenset({
     'test_projection_transactions.py',
     'test_public_voice_contract.py',
     'test_reader_admission.py',
+    'test_readme_demo.py',
     'test_repeatable_install_recipe.py',
     'test_search_atoms.py',
     'test_semconv.py',
