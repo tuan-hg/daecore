@@ -216,7 +216,7 @@ def _git_repo_dates(root: Path, head: str, inspect) -> dict[str, str] | None:
 def _git_commit_date_single(source_path: str, head: str, inspect) -> str | None:
     """Per-file `git log -1`, used when the batch walk failed or met a merge."""
     try:
-        result = inspect(['log', '-1', '--format=%cI', head, '--', source_path],
+        result = inspect(['log', '-1', '--format=%cI', head, '--', f':(literal){source_path}'],
                               timeout=_GIT_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - dating is best-effort; any git failure reads undated
         return None

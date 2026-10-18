@@ -574,6 +574,24 @@ def test_git_inspection_is_shared_for_one_ingest_and_released_on_exit(tmp_path, 
     assert all(not path.exists() for path in controls)
 
 
+@_real_git
+def test_merge_history_fallback_treats_the_filename_literally(tmp_path):
+    _git(tmp_path, 'init', '-q', '-b', 'main')
+    for name in ('note[1].md', 'note1.md'):
+        (tmp_path / name).write_text('original\n', encoding='utf-8')
+    _git(tmp_path, 'add', '.')
+    _git(tmp_path, 'commit', '-q', '-m', 'original', date='2026-10-01T00:00:00+00:00')
+    (tmp_path / 'note1.md').write_text('changed\n', encoding='utf-8')
+    _git(tmp_path, 'commit', '-q', '-am', 'changed', date='2026-10-02T00:00:00+00:00')
+    _git(tmp_path, 'checkout', '-q', '-b', 'side')
+    (tmp_path / 'side.md').write_text('side\n', encoding='utf-8')
+    _git(tmp_path, 'add', '.')
+    _git(tmp_path, 'commit', '-q', '-m', 'side', date='2026-10-03T00:00:00+00:00')
+    _git(tmp_path, 'checkout', '-q', 'main')
+    _git(tmp_path, 'merge', '-q', '--no-ff', '--no-edit', 'side', date='2026-10-04T00:00:00+00:00')
+    with closing(cd.GitState()) as state:
+        assert _date('note1.md', '', {}, repo_root=tmp_path, git_state=state) == '2026-10-02T00:00:00Z'
+        assert _date('note[1].md', '', {}, repo_root=tmp_path, git_state=state) == '2026-10-01T00:00:00Z'
 
 
 @_real_git
