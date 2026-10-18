@@ -134,21 +134,24 @@ def _meta_change_identity(conn: Any) -> tuple[str, int]:
         queries.append((table, f"SELECT * FROM {quoted}", ()))
 
     placeholders = ",".join("?" for _ in _GOVERNED_EXCLUDED_EVENT_TYPES)
+    predicate = f"WHERE event_type NOT IN ({placeholders})"
+    ledger_count = conn.execute(
+        f"SELECT COUNT(*) FROM assurance_ledger {predicate}", _GOVERNED_EXCLUDED_EVENT_TYPES,
+    ).fetchone()[0]
+    governed_count += ledger_count
     ledger_rows = conn.execute(
         "SELECT schema_version,event_id,event_type,timestamp,correlation_id,"
         "scope_ref,payload FROM assurance_ledger "
-        f"WHERE event_type NOT IN ({placeholders}) ORDER BY sequence",
+        f"{predicate} ORDER BY sequence",
         _GOVERNED_EXCLUDED_EVENT_TYPES,
-    ).fetchall()
-    governed_count += len(ledger_rows)
-    logical_rows = tuple((ordinal, *tuple(row)) for ordinal, row in enumerate(ledger_rows, 1))
+    )
     digest = hashlib.sha256()
     base_digest = _rowset_digest(conn, tuple(queries))
     digest.update(base_digest.encode("ascii"))
-    digest.update(len(logical_rows).to_bytes(8, "big"))
-    for row in logical_rows:
+    digest.update(ledger_count.to_bytes(8, "big"))
+    for ordinal, row in enumerate(ledger_rows, 1):
         row_digest = hashlib.sha256()
-        for value in row:
+        for value in (ordinal, *row):
             row_digest.update(_framed(_value_bytes(value)))
         digest.update(row_digest.digest())
     schema = conn.execute(
@@ -189,6 +192,7 @@ def inspect_meta(path: Path, master_key: bytes) -> _MetaIdentity:
         # One pass proves the chain, the heartbeat journal and the projection
         # replay; the separate integrity check would only repeat the first two.
         head, projection_digest, _events = ledger.verify_projection_consistency_boundary()
+        del _events
         semantic_digest = semantic_database_digest(conn)
         change_digest, governed_count = _meta_change_identity(conn)
         row = conn.execute(
