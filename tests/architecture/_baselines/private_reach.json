@@ -73,11 +73,6 @@
   "_update_receipt",
   "_venv_root"
  ],
- "daecore.cli.data": [
-  "_cross_process_publish_guard",
-  "_fsync_parent_directory",
-  "_remove_temp_file"
- ],
  "daecore.cli.dispatch": [
   "_dispatch",
   "_maybe_capture_drift",

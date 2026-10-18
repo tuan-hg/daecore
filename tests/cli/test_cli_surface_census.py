@@ -34,6 +34,7 @@ from daecore.cli.parser.visibility import (
     VisibilityClass,
     classification_for,
 )
+from tests._helpers.cli_surface import json_capable
 
 _SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
 
@@ -92,7 +93,8 @@ def test_every_hidden_route_declares_how_its_spelling_is_discovered(routes):
     )
     for spelling, disclosure in _RECOVERY_DISCLOSURE.items():
         if disclosure.kind is DiscoveryKind.DEVELOPER_HELP:
-            assert not hidden[spelling].hides_behind_internal, (
+            route = hidden[spelling]
+            assert VisibilityClass.INTERNAL not in (*route.ancestry, route.visibility), (
                 f'{spelling} is internal, so developer help never lists it'
             )
             assert disclosure.owner is None and disclosure.evidence is None
@@ -204,7 +206,7 @@ def test_subcommand_choices_do_not_make_a_route_json_capable():
         visibility=VisibilityClass.OPERATOR, ancestry=(),
         handler=None, parser=parser,
     )
-    assert route.json_capable is False
+    assert json_capable(route) is False
 
 
 def test_nested_group_help_renders_no_argparse_brace_wall(routes):

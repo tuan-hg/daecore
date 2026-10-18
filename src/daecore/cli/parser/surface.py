@@ -84,26 +84,6 @@ class CommandRoute:
             for cls in (*self.ancestry, self.visibility)
         )
 
-    @property
-    def hides_behind_internal(self) -> bool:
-        """True when the route or a parent is never listed by any help mode."""
-        return any(
-            cls is VisibilityClass.INTERNAL
-            for cls in (*self.ancestry, self.visibility)
-        )
-
-    @property
-    def json_capable(self) -> bool:
-        for action in self.parser._actions:  # noqa: SLF001 - argparse has no tree API
-            if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001
-                continue
-            if '--json' in action.option_strings:
-                return True
-            if action.choices is not None and 'json' in action.choices:
-                return True
-        return False
-
-
 def _subparser_actions(
     parser: argparse.ArgumentParser,
 ) -> list[argparse._SubParsersAction]:

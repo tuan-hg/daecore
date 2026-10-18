@@ -12,6 +12,7 @@ import ast
 from pathlib import Path
 
 from daecore.cli import machine
+from tests._helpers.cli_surface import json_capable
 
 _SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
 _INTERNAL_MACHINE_ONLY = {'serve', '_drift-plan'}
@@ -37,7 +38,7 @@ def test_machine_manifest_exactly_matches_live_json_capable_routes(routes):
     live = {r.spelling for r in routes if r.invocable}
     stale = _INTERNAL_MACHINE_ONLY - live
     assert not stale, f'exemptions for routes that no longer parse: {sorted(stale)}'
-    capable = {r.spelling for r in routes if r.invocable and r.json_capable}
+    capable = {r.spelling for r in routes if r.invocable and json_capable(r)}
     assert set().union(*classes) == capable - _INTERNAL_MACHINE_ONLY
 
 
