@@ -370,8 +370,9 @@ class SemanticSearcher:
     # ------------------------------------------------------------------
 
     def _load(self):
-        self._closed = False
+        self._closed = True
         self._drift = None
+        self.index_config_hash = None
         # Resolve a logical index path to its installed generation before the
         # existence gate: the bare path may not exist under a pointer layout,
         # and bailing here would leave conn=None silently for a valid index.
@@ -380,44 +381,42 @@ class SemanticSearcher:
         self.resolved_db_path = str(p)
         if not p.exists():
             self.conn = None
-            self.index_config_hash = None
+            self._closed = False
             return
         # Open the path resolved above, not the logical base again. A pointer
         # flip between those two operations must not relabel one searcher's
         # connection as a different generation.
-        self.conn = connections.open_db_readonly(p, allow_wal=True)
-        from daecore.storage.database import READ_PAGE_CACHE_KIB
-
-        self.conn.execute(f'PRAGMA cache_size=-{READ_PAGE_CACHE_KIB}')
-        # Read-only drift classification; it never mutates the index. A missing
-        # chunks table or any non-current version or layout refuses
-        # construction; only current-layout lane faults (a missing vector or
-        # keyword lane, an embedder dimension or model mismatch) degrade to the
-        # lane that still serves. The dim + model come from the configured
-        # embedder so the check matches the table.
-        report = profiles.check_version_drift(
-            self.conn,
-            embed_dim=model_policy.infer_embed_dim(self._effective_embedder_model()),
-            embedder_model=self._effective_embedder_model(),
-            compatibility=embedding_compatibility_evidence(),
-        )
-        if report.refuse:
-            self.conn.close()
-            self.conn = None
-            raise errors.SchemaMismatchError(report.message)
         try:
-            self.index_config_hash = metadata.get_meta(self.conn, 'config_hash')
-        except DB_ERRORS:
-            # Ranking can still serve from a structurally valid index. The
-            # response leaves this optional observation empty rather than
-            # borrowing a hash from whichever generation is current later.
+            self.conn = connections.open_db_readonly(p, allow_wal=True)
+            from daecore.storage.database import READ_PAGE_CACHE_KIB
+
+            self.conn.execute(f'PRAGMA cache_size=-{READ_PAGE_CACHE_KIB}')
+            # Only current-layout lane faults may degrade to a usable lane;
+            # a missing table or non-current layout refuses the generation.
+            report = profiles.check_version_drift(
+                self.conn,
+                embed_dim=model_policy.infer_embed_dim(self._effective_embedder_model()),
+                embedder_model=self._effective_embedder_model(),
+                compatibility=embedding_compatibility_evidence(),
+            )
+            if report.refuse:
+                raise errors.SchemaMismatchError(report.message)
+            try:
+                self.index_config_hash = metadata.get_meta(self.conn, 'config_hash')
+            except DB_ERRORS:
+                # Ranking can serve without this optional observation; never
+                # borrow a hash from whichever generation is current later.
+                pass
+            if self.conn.payloads is not None:
+                self.conn.payloads.pause()
+            if report.degraded and self._announce_drift:
+                stderr_note(f"daecore: index degraded — {report.message}")
+        except BaseException:
             self.index_config_hash = None
+            self._close_readers()
+            raise
         self._drift = report
-        if self.conn.payloads is not None:
-            self.conn.payloads.pause()
-        if report.degraded and self._announce_drift:
-            # Loud like the reranker fallback — a degrade must never be silent.
-            stderr_note(f"daecore: index degraded — {report.message}")
+        self._closed = False
 
     def reload(self):
         """Re-open after an out-of-process reindex."""
