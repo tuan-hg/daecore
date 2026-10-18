@@ -156,36 +156,14 @@ def _utcnow_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _emit_drift_event(source: str, drifted_rules, seed) -> None:
-    """Record a detected drift to daemon_events.jsonl — best-effort."""
+def _emit_drift_event(kind: str, level: str, source: str, drifted_rules, seed) -> None:
+    """Record drift evidence without making detection depend on telemetry."""
     try:
         from daecore.observability.event_log import append_daemon_event
 
         append_daemon_event(
-            'reconcile.drift_detected',
-            'info',
-            source=source,
-            drifted_rules=list(drifted_rules),
-            seed_newer_version=(seed.seed_version if seed is not None else None),
-        )
-    except Exception:  # noqa: BLE001 — detection must survive a log-write hiccup
-        pass
-
-
-def _emit_snapshot_write_failed(source: str, drifted_rules, seed) -> None:
-    """Record that a drift-bearing snapshot could not be persisted — best-effort.
-
-    Fires ONLY when a pass detected real drift (or a seed) AND the snapshot
-    write failed: a zero-drift snapshot that fails to persist loses nothing, so
-    it stays silent. This names the actual harm — detected drift whose on-disk
-    record every downstream consumer reads was lost.
-    """
-    try:
-        from daecore.observability.event_log import append_daemon_event
-
-        append_daemon_event(
-            'reconcile.snapshot_write_failed',
-            'error',
+            kind,
+            level,
             source=source,
             drifted_rules=list(drifted_rules),
             seed_newer_version=(seed.seed_version if seed is not None else None),
@@ -210,7 +188,7 @@ def capture(
     on every command). With the store axis off, only index-subject rules are
     assessed; the classifier rule is left to the daemon.
 
-    Returns the snapshot that was written, or ``None`` when nothing is
+    Returns the produced snapshot even if persistence failed, or ``None`` when nothing is
     installed to have drifted (no eligible rule and no seed drift) — in which
     case nothing is written, so a fresh home keeps zero entries.
 
@@ -271,7 +249,7 @@ def capture(
     )
     persisted = write_snapshot(snapshot, path)
     if snapshot.drifted_rules or seed is not None:
-        _emit_drift_event(source, snapshot.drifted_rules, seed)
+        _emit_drift_event('reconcile.drift_detected', 'info', source, snapshot.drifted_rules, seed)
         if not persisted:
             # The snapshot carried real drift but could not be persisted (a
             # temp-file os.replace over a reader-held file can fail on Windows).
@@ -280,7 +258,7 @@ def capture(
             # MISSING snapshot as unknown (not clean) and re-plans live, so the
             # drift is still reported; this event keeps the failed persist from
             # reading as a silently-successful detection.
-            _emit_snapshot_write_failed(source, snapshot.drifted_rules, seed)
+            _emit_drift_event('reconcile.snapshot_write_failed', 'error', source, snapshot.drifted_rules, seed)
     return snapshot
 
 
@@ -290,11 +268,12 @@ _CLI_DRIFT_MIN_INTERVAL_SEC = 600.0
 def _is_fresh(captured_at: str, interval_sec: float) -> bool:
     try:
         ts = datetime.fromisoformat(captured_at)
-    except ValueError:
+    except (TypeError, ValueError):
         return False
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=UTC)
-    return (datetime.now(UTC) - ts).total_seconds() < interval_sec
+    age = (datetime.now(UTC) - ts).total_seconds()
+    return 0 <= age < interval_sec
 
 
 def capture_cli_preamble(
