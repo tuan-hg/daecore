@@ -16,10 +16,6 @@ class CatalogValidationError(ValueError):
     """A declaration set is internally inconsistent."""
 
 
-class CatalogCoverageError(CatalogValidationError):
-    """The catalog and a live runtime census do not reconcile."""
-
-
 class ExclusionReason(str, Enum):
     IMPLEMENTATION_DETAIL = "implementation_detail"
 
@@ -46,12 +42,6 @@ class CatalogExclusion:
             raise ValueError("catalog exclusion requires a reference and owner")
         if self.reason is ExclusionReason.IMPLEMENTATION_DETAIL and not self.covered_by_capability_id:
             raise ValueError("implementation-detail exclusion requires a parent capability")
-
-
-@dataclass(frozen=True, slots=True)
-class CensusComparison:
-    missing: tuple[str, ...]
-    dangling: tuple[str, ...]
 
 
 def _jsonable(value):
@@ -239,42 +229,10 @@ class AssuranceCatalog:
             digest=digest,
         )
 
-    def _declared_refs(self) -> set[str]:
-        refs = {item.ref for item in self.surface_ownership}
-        refs.update(item.ref for item in self.exclusions)
-        for capability in self.capabilities.values():
-            refs.update(capability.entrypoint_refs)
-            refs.update(capability.persisted_authority_refs)
-        refs.update(f"provider:{item}" for item in self.provider_ids)
-        refs.update(f"recipe:{item}" for item in self.recipe_ids)
-        return refs
-
-    def compare_census(self, census) -> CensusComparison:
-        actual = {item.ref for item in census.items}
-        declared = self._declared_refs()
-        return CensusComparison(
-            missing=tuple(sorted(actual - declared)),
-            dangling=tuple(sorted(declared - actual)),
-        )
-
-    def require_census(self, census) -> CensusComparison:
-        report = self.compare_census(census)
-        if report.missing or report.dangling:
-            bits = []
-            if report.missing:
-                bits.append(f"missing: {', '.join(report.missing)}")
-            if report.dangling:
-                bits.append(f"dangling: {', '.join(report.dangling)}")
-            raise CatalogCoverageError("catalog census mismatch (" + "; ".join(bits) + ")")
-        return report
-
-
 __all__ = [
     "AssuranceCatalog",
-    "CatalogCoverageError",
     "CatalogExclusion",
     "CatalogValidationError",
-    "CensusComparison",
     "ExclusionReason",
     "SurfaceOwnership",
 ]

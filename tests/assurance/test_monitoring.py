@@ -301,7 +301,7 @@ def test_non_green_observation_routes_only_after_finding_is_durable(tmp_path) ->
         store.close()
 
 
-def test_repair_routing_can_be_deferred_until_a_result_batch_is_sealed(tmp_path) -> None:
+def test_sealing_evidence_does_not_admit_repairs_but_monitoring_does(tmp_path) -> None:
     from daecore.assurance.monitoring import AssuranceMonitor
     catalog = _catalog()
     store = _open(tmp_path)
@@ -319,10 +319,15 @@ def test_repair_routing_can_be_deferred_until_a_result_batch_is_sealed(tmp_path)
             store.assurance_ledger(),
             repair_engine=RecordingRepairEngine(),
         )
-        snapshot = monitor.run_health("test.health.fast", admit_repairs=False)
+        from daecore.assurance.providers import ObservationVerdict, ProviderResult
+
+        monitor.seal_observation(
+            "test.health.fast", ProviderResult(ObservationVerdict.FAIL, "e" * 64, reason_code="probe_failed"),
+            provider_version="fixture-1",
+        )
         assert calls == []
 
-        monitor.admit_automatic_repairs(snapshot)
+        monitor.run_health("test.health.fast")
         assert calls == ["test.health.fast"]
     finally:
         store.close()

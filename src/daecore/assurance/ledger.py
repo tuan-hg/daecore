@@ -1355,18 +1355,6 @@ class AssuranceLedger:
             (work_id,),
         )
 
-    def active_repairs(self, *, limit: int = 256) -> tuple[dict[str, Any], ...]:
-        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
-            raise ValueError("active repair limit must be a positive integer")
-        terminal = ("verified", "blocked", "failed")
-        with self._lock:
-            rows = self._connection().execute(
-                "SELECT * FROM assurance_repairs WHERE state NOT IN (?, ?, ?) "
-                "ORDER BY last_event_sequence, work_id LIMIT ?",
-                (*terminal, limit),
-            ).fetchall()
-        return tuple(_row_dict(row) for row in rows)
-
     def has_active_breach(self, scope_ref: str = "global") -> bool:
         validate_scope_ref(scope_ref)
         with self._lock:

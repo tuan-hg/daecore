@@ -408,8 +408,6 @@ class AssuranceMonitor:
     def run_health(
         self,
         health_id: str,
-        *,
-        admit_repairs: bool = True,
     ) -> HealthSnapshot:
         health = self._health(health_id)
         started_at = self._now()
@@ -481,16 +479,13 @@ class AssuranceMonitor:
             raise
         finding = self._reconcile_finding(health, snapshot)
         self._reconcile_provider_state(health, result)
-        if admit_repairs:
-            self._route_automatic_repairs(snapshot, finding)
+        self._route_automatic_repairs(snapshot, finding)
         self._clear_trigger(health)
         return snapshot
 
     def reconcile_freshness(
         self,
         health_id: str,
-        *,
-        admit_repairs: bool = True,
     ) -> HealthSnapshot:
         health = self._health(health_id)
         now = self._now()
@@ -503,8 +498,7 @@ class AssuranceMonitor:
             current.reason_code,
         ) == (target.verdict, target.evidence_digest, target.reason_code):
             finding = self._reconcile_finding(health, current)
-            if admit_repairs:
-                self._route_automatic_repairs(current, finding)
+            self._route_automatic_repairs(current, finding)
             return current
         result = ProviderResult(
             target.verdict,
@@ -521,16 +515,8 @@ class AssuranceMonitor:
             transition=True,
         )
         finding = self._reconcile_finding(health, persisted)
-        if admit_repairs:
-            self._route_automatic_repairs(persisted, finding)
+        self._route_automatic_repairs(persisted, finding)
         return persisted
-
-    def admit_automatic_repairs(self, snapshot: HealthSnapshot) -> None:
-        """Apply automatic policy only after the caller's evidence batch seals."""
-        health = self._health(snapshot.health_id)
-        issue_key = f"{health.finding_policy.issue_namespace}:{snapshot.scope_ref}"
-        finding = self._active_finding(issue_key, snapshot.scope_ref)
-        self._route_automatic_repairs(snapshot, finding)
 
     def seal_observation(
         self,
@@ -542,8 +528,8 @@ class AssuranceMonitor:
         """Persist already-computed evidence without executing its provider.
 
         Doctor uses this boundary only after its subject and ledger watermarks
-        have remained stable. Repair admission is deliberately separate so a
-        complete evidence batch and its terminal receipt can seal first.
+        have remained stable. It seals evidence without admitting automatic repairs;
+        the monitor owns routine repair admission.
         """
         health = self._health(health_id)
         if not isinstance(result, ProviderResult):

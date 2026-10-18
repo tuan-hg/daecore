@@ -7,6 +7,17 @@ import pytest
 pytestmark = pytest.mark.ci
 
 
+def _catalog_refs(catalog):
+    refs = {item.ref for item in catalog.surface_ownership}
+    refs.update(item.ref for item in catalog.exclusions)
+    for capability in catalog.capabilities.values():
+        refs.update(capability.entrypoint_refs)
+        refs.update(capability.persisted_authority_refs)
+    refs.update(f"provider:{item}" for item in catalog.provider_ids)
+    refs.update(f"recipe:{item}" for item in catalog.recipe_ids)
+    return refs
+
+
 def _contracts():
     assert importlib.util.find_spec("daecore.assurance") is not None
     from daecore.assurance.contracts import (
@@ -194,10 +205,11 @@ def test_builtin_catalog_covers_the_live_runtime_census() -> None:
     from daecore.assurance_runtime.census import collect_runtime_census
 
     catalog = build_builtin_catalog()
-    report = catalog.compare_census(collect_runtime_census())
+    actual = {item.ref for item in collect_runtime_census().items}
+    declared = _catalog_refs(catalog)
 
-    assert report.missing == ()
-    assert report.dangling == ()
+    assert actual - declared == set()
+    assert declared - actual == set()
     assert tuple(catalog.public_areas) == tuple(_contracts()["AssuranceArea"])
 
 
@@ -211,14 +223,14 @@ def test_the_census_declares_the_tables_each_store_schema_expects() -> None:
 
 
 def test_census_rejects_a_new_unregistered_surface() -> None:
-    from daecore.assurance.catalog import CatalogCoverageError
-    from daecore.assurance.census import CensusItem, CensusKind
+    from daecore.assurance.census import CensusItem, CensusKind, RuntimeCensus
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.assurance_runtime.census import collect_runtime_census
 
-    census = collect_runtime_census().with_item(
-        CensusItem(CensusKind.CLI, "cli:future-command")
-    )
+    census = RuntimeCensus((*collect_runtime_census().items,
+                           CensusItem(CensusKind.CLI, "cli:future-command")))
 
-    with pytest.raises(CatalogCoverageError, match="cli:future-command"):
-        build_builtin_catalog().require_census(census)
+    actual = {item.ref for item in census.items}
+    declared = _catalog_refs(build_builtin_catalog())
+    assert actual - declared == {"cli:future-command"}
+    assert declared - actual == set()

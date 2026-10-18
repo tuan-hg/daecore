@@ -52,10 +52,6 @@ class RuntimeCensus:
         if len(self.items) != len({item.ref for item in self.items}):
             raise ValueError("runtime census contains duplicate references")
 
-    def with_item(self, item: CensusItem) -> RuntimeCensus:
-        return RuntimeCensus(tuple(sorted((*self.items, item), key=lambda value: value.ref)))
-
-
 __all__ = [
     "META_TABLES",
     "STORE_TABLES",
