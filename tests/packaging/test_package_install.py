@@ -14,6 +14,18 @@ from daecore import package_install
 from daecore.inference import accelerator
 
 
+def _policy_wheel(directory):
+    name = 'daecore-policy-proof-' + hashlib.sha256(str(directory).encode()).hexdigest()[:8]
+    stem = name.replace('-', '_') + '-0.0.0'
+    directory.mkdir()
+    wheel = directory / f'{stem}-py3-none-any.whl'
+    with zipfile.ZipFile(wheel, 'w') as writer:
+        writer.writestr(f'{stem}.dist-info/METADATA', f'Metadata-Version: 2.1\nName: {name}\nVersion: 0.0.0\n')
+        writer.writestr(f'{stem}.dist-info/WHEEL', 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
+        writer.writestr(f'{stem}.dist-info/RECORD', '')
+    return name, wheel
+
+
 @pytest.mark.parametrize('location', ['path', 'target', 'current', 'both', 'missing'])
 def test_installer_resolution(tmp_path, monkeypatch, location):
     """A runtime's bundled uv outranks whatever uv is on PATH."""
@@ -89,6 +101,7 @@ def test_real_uv_ignores_workspace_configuration_and_keeps_explicit_policy(tmp_p
     uv = package_install.uv_executable(sys.executable)
     if uv is None:
         pytest.skip('prepared runtime has no uv')
+    _name, wheel = _policy_wheel(tmp_path / 'wheels')
     workspace = tmp_path / 'workspace'
     workspace.mkdir()
     (workspace / 'uv.toml').write_text('malformed = [')
@@ -108,9 +121,9 @@ def test_real_uv_ignores_workspace_configuration_and_keeps_explicit_policy(tmp_p
     monkeypatch.setattr(package_install.subprocess, 'run', dry_run)
     if explicit:
         with pytest.raises(RuntimeError, match='Failed to parse'):
-            package_install.install_packages(sys.executable, ('pip',))
+            package_install.install_packages(sys.executable, (str(wheel),))
     else:
-        package_install.install_packages(sys.executable, ('pip',))
+        package_install.install_packages(sys.executable, (str(wheel),))
 
 
 @pytest.mark.parametrize('level', ['user', 'system', 'environment'])
@@ -135,14 +148,8 @@ def test_real_uv_keeps_operator_configuration_while_isolating_the_workspace(tmp_
     else:
         monkeypatch.setenv('XDG_CONFIG_HOME', str(user))
         monkeypatch.setenv('XDG_CONFIG_DIRS', str(system))
-    name = 'daecore-policy-proof-' + hashlib.sha256(str(tmp_path).encode()).hexdigest()[:8]
-    stem = name.replace('-', '_') + '-0.0.0'
-    wheels = tmp_path / 'wheels'
-    wheels.mkdir()
-    with zipfile.ZipFile(wheels / f'{stem}-py3-none-any.whl', 'w') as writer:
-        writer.writestr(f'{stem}.dist-info/METADATA', f'Metadata-Version: 2.1\nName: {name}\nVersion: 0.0.0\n')
-        writer.writestr(f'{stem}.dist-info/WHEEL', 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
-        writer.writestr(f'{stem}.dist-info/RECORD', '')
+    name, wheel = _policy_wheel(tmp_path / 'wheels')
+    wheels = wheel.parent
     real_run = subprocess.run
 
     def dry_run(command, **kwargs):
