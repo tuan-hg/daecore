@@ -449,7 +449,7 @@ def complete_interrupted_publication(config: Config, registry):
                 resolved_workspace_configs=resolved_workspace_configs,
                 # No observer covers a recovery window: hints are evidence, and
                 # the complete inventory capture is the authority either way.
-                session=HintCaptureSession(resolved_workspace_configs.values()),
+                session=HintCaptureSession(),
                 # The override means the same thing on a recovery pass as on a
                 # build: without it, a completion that would empty the served
                 # generation is withheld rather than applied.

@@ -94,7 +94,7 @@ class _NullSession:
     def __init__(self) -> None:
         self.drains = 0
 
-    def drain_into(self, conn) -> int:  # noqa: ARG002 - signature parity
+    def drain_count(self) -> int:
         self.drains += 1
         return 0
 
@@ -110,20 +110,10 @@ class _HintingSession:
         self.alive = alive
         self.drains = 0
 
-    def drain_into(self, conn) -> int:
-        from daecore.retrieval.build.state import append_event_hint
-
+    def drain_count(self) -> int:
         self.drains += 1
         drained = self._hints
         self._hints = []
-        for kind, workspace_id, normalized_path in drained:
-            append_event_hint(
-                conn,
-                kind=kind,
-                workspace_id=workspace_id,
-                normalized_path=normalized_path,
-                observed_at=1.0,
-            )
         return len(drained)
 
     def close(self) -> None:
@@ -684,12 +674,10 @@ def test_hints_are_recorded_but_never_suppress_the_complete_capture(
         assert apply_delta.calls[0][1].endswith("a.md"), (
             "the complete capture -- not the hint log -- decides what is applied"
         )
-        # The hint is still durably recorded as replay/liveness evidence.
+        # Counts and watcher health remain diagnostic evidence.
         assert outcome.hints_observed == 1
         assert outcome.hint_coverage is True
-        from daecore.retrieval.build.state import read_event_hints
-
-        assert [h.normalized_path for h in read_event_hints(conn)] == ["docs/b.md"]
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='build_event_hints'").fetchone() is None
     finally:
         conn.close()
 

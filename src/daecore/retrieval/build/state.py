@@ -81,17 +81,6 @@ class BuildStage:
 
 
 @dataclass(frozen=True)
-class EventHint:
-    """One observed file-system event replay hint (not a correctness authority)."""
-
-    seq: int
-    observed_at: float
-    kind: str
-    workspace_id: str | None
-    normalized_path: str | None
-
-
-@dataclass(frozen=True)
 class PublicationState:
     """Publication-lifecycle bookkeeping that outlives the checkpoint tables.
 
@@ -109,11 +98,6 @@ class PublicationState:
     completed_at: float | None
 
 
-# File-system event kinds accepted as replay hints. Enumerated so a bad writer
-# fails fast rather than poisoning the reconcile replay with an unknown kind.
-_EVENT_HINT_KINDS = frozenset(
-    {"created", "modified", "deleted", "moved", "overflow", "watch_error"}
-)
 
 
 # build_publication is created LAZILY (deliberately NOT in _SCHEMA) and SURVIVES
@@ -239,25 +223,6 @@ CREATE TABLE IF NOT EXISTS build_desired_documents (
 """
 
 
-# Append-only file-system event hints observed while this candidate was built.
-# These are REPLAY HINTS and liveness evidence ONLY -- never the publication
-# correctness authority (a complete normalized source inventory is; see
-# retrieval/build/inventory.py). Working state: DROPPED by finalize_build_state.
-# ``seq`` is AUTOINCREMENT so it stays strictly monotonic even across a
-# clear_event_hints(), letting a reconcile cursor resume without re-reading a
-# cleared hint. workspace_id/normalized_path are NULL for path-less kinds
-# (overflow, watch_error).
-_BUILD_EVENT_HINTS_SCHEMA = """
-CREATE TABLE IF NOT EXISTS build_event_hints (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    observed_at REAL NOT NULL,
-    kind TEXT NOT NULL,
-    workspace_id TEXT,
-    normalized_path TEXT
-);
-"""
-
-_SCHEMA += _BUILD_EVENT_HINTS_SCHEMA
 
 
 def _insert_sources(conn: sqlite3.Connection, revision: SourceRevision) -> None:
@@ -518,93 +483,6 @@ def _has_table(conn: sqlite3.Connection, name: str) -> bool:
         ).fetchone()
         is not None
     )
-
-
-def append_event_hint(
-    conn: sqlite3.Connection,
-    *,
-    kind: str,
-    workspace_id: str | None = None,
-    normalized_path: str | None = None,
-    observed_at: float | None = None,
-) -> None:
-    """Append one replay hint. Caller owns the transaction (no commit).
-
-    Hints are advisory: they mark WHERE to look and prove the watcher was live,
-    but the complete normalized source inventory -- not this log -- is the
-    publication correctness authority.
-
-    The table is created on demand, matching the tolerance the readers already
-    have: the capture session outlives the pointer flip, so a drain also lands
-    against a FINALIZED generation whose working tables were already dropped.
-    Hints appended there are inert evidence of the completion window.
-    """
-    if kind not in _EVENT_HINT_KINDS:
-        raise ValueError(
-            f"unknown event hint kind {kind!r}; expected one of "
-            f"{sorted(_EVENT_HINT_KINDS)}"
-        )
-    # A single execute(), never executescript() -- the latter would implicitly
-    # COMMIT the caller's open transaction.
-    conn.execute(_BUILD_EVENT_HINTS_SCHEMA)
-    conn.execute(
-        "INSERT INTO build_event_hints(observed_at, kind, workspace_id, normalized_path) "
-        "VALUES (?, ?, ?, ?)",
-        (
-            float(observed_at) if observed_at is not None else time.time(),
-            kind,
-            workspace_id,
-            normalized_path,
-        ),
-    )
-
-
-def read_event_hints(
-    conn: sqlite3.Connection,
-    *,
-    after_seq: int = 0,
-) -> tuple[EventHint, ...]:
-    """Return replay hints with ``seq`` > ``after_seq`` in append order.
-
-    Tolerant: an absent table (old candidate, or hints dropped at finalize)
-    reads as no hints rather than raising.
-    """
-    if not _has_table(conn, "build_event_hints"):
-        return ()
-    rows = conn.execute(
-        "SELECT seq, observed_at, kind, workspace_id, normalized_path "
-        "FROM build_event_hints WHERE seq > ? ORDER BY seq",
-        (int(after_seq),),
-    ).fetchall()
-    return tuple(
-        EventHint(
-            seq=int(row[0]),
-            observed_at=float(row[1]),
-            kind=str(row[2]),
-            workspace_id=None if row[3] is None else str(row[3]),
-            normalized_path=None if row[4] is None else str(row[4]),
-        )
-        for row in rows
-    )
-
-
-def clear_event_hints(conn: sqlite3.Connection) -> None:
-    """Delete every replay hint. Caller owns the transaction (no commit).
-
-    ``seq`` keeps climbing after a clear (AUTOINCREMENT is not reset by a bare
-    delete), so a reconcile cursor never re-observes a cleared hint. Tolerant of
-    an absent table.
-    """
-    if not _has_table(conn, "build_event_hints"):
-        return
-    conn.execute("DELETE FROM build_event_hints")
-
-
-def count_event_hints(conn: sqlite3.Connection) -> int:
-    """Return the number of stored replay hints (0 when the table is absent)."""
-    if not _has_table(conn, "build_event_hints"):
-        return 0
-    return int(conn.execute("SELECT COUNT(*) FROM build_event_hints").fetchone()[0])
 
 
 def _ensure_publication_table(conn: sqlite3.Connection) -> None:
@@ -1099,8 +977,7 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (FINALIZED_BUILD_RECEIPT_META, receipt.canonical_json),
     )
-    # build_event_hints is working state and drops with the other private
-    # tables. build_publication is intentionally ABSENT from this list: it must
+    # build_publication is intentionally ABSENT from this list: it must
     # survive publication so a crash-after-flip is detectable from the pointed
     # generation's incomplete publication state.
     for table in (
@@ -1109,10 +986,12 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
         "build_desired_documents",
         "build_sources",
         "build_stages",
-        "build_event_hints",
         "build_manifest",
     ):
         conn.execute(f"DROP TABLE {table}")
+    # Version-5 candidates remain resumable across this removal. Retire this
+    # cleanup when the next build-state version refuses those candidates.
+    conn.execute('DROP TABLE IF EXISTS build_event_hints')
 
 
 def reseal_stages_from_corpus(
@@ -1231,25 +1110,20 @@ __all__ = [
     "BuildManifest",
     "BuildStateIntegrityError",
     "BuildStage",
-    "EventHint",
     "FINALIZED_BUILD_RECEIPT_META",
     "FinalizedBuildReceipt",
     "PUBLICATION_COMPLETION_META",
     "PUBLICATION_EVIDENCE_META",
     "PublicationState",
     "WalCheckpointCadence",
-    "append_event_hint",
-    "clear_event_hints",
     "clear_finalized_build_receipt",
     "complete_stage",
     "corpus_membership",
-    "count_event_hints",
     "finalize_build_state",
     "initialize_build_state",
     "read_build_manifest",
     "read_completed_stages",
     "read_earned_publication_state",
-    "read_event_hints",
     "read_finalized_build_receipt",
     "read_publication_evidence",
     "read_publication_inventory_json",

@@ -2,7 +2,7 @@
 
 A *complete normalized source inventory* -- every eligible source file with its
 current content hash -- is the authority for publication correctness. File-system
-events are only replay hints and liveness evidence; this module produces the
+event counts are only diagnostic evidence; this module produces the
 authoritative picture by re-walking and re-hashing the CURRENT on-disk state.
 
 The capture is byte-for-byte comparable to the ``build_sources`` rows sealed at

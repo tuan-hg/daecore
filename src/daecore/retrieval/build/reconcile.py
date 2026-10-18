@@ -9,8 +9,8 @@ index that is knowably behind disk; this module instead brings the candidate to
 the CURRENT bytes, or refuses to publish.
 
 The authority is a complete normalized inventory re-hashed from disk. File
-events are never consulted to decide what to read: they are drained into the
-candidate as durable replay hints and liveness evidence only. That is why a
+events are never consulted to decide what to read: only their counts and
+watcher-health evidence are retained. That is why a
 missing watcher, a dead observer, or a lost event cannot cause a silent stale
 publication -- the comparison is the proof, and it always runs in full.
 
@@ -419,7 +419,7 @@ def _run_reconcile_rounds(
     for round_number in range(1, max_rounds + 1):
         if settle_seconds > 0 and round_number > 1:
             time.sleep(settle_seconds)
-        hints += session.drain_into(conn)
+        hints += session.drain_count()
         conn.commit()
 
         try:
@@ -434,7 +434,7 @@ def _run_reconcile_rounds(
 
         if diff.is_empty:
             on_quiescent(current, mutation_window_open)
-            hints += session.drain_into(conn)
+            hints += session.drain_count()
             conn.commit()
             return _outcome("quiescent", round_number, current=current)
 
@@ -453,7 +453,7 @@ def _run_reconcile_rounds(
         deleted += applied.deleted
         last_diff = (len(diff.created), len(diff.changed), len(diff.deleted))
         if applied.failure is not None:
-            hints += session.drain_into(conn)
+            hints += session.drain_count()
             conn.commit()
             return _outcome(
                 "apply-failed", round_number, current=current,
@@ -462,7 +462,7 @@ def _run_reconcile_rounds(
         if applied.settled:
             previous = current
 
-    hints += session.drain_into(conn)
+    hints += session.drain_count()
     conn.commit()
     return _outcome("exhausted", max_rounds)
 
