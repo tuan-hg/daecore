@@ -16,7 +16,7 @@ from daecore.memory.as_of import resolve_selected_as_of
 from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY, memory_id
 from daecore.memory.records.schema import (
     MemoryRecord,
-    origin_workspaces,
+    workspace_origins,
 )
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
@@ -88,25 +88,17 @@ def _store(tmp_path, records):
     return store
 
 
-def test_origin_workspaces_includes_primary_and_corroborations():
+def test_workspace_origins_includes_primary_and_corroborations():
     record = _record(
         'shared insight',
         workspace_id='ws-a', corroborations=['ws-a', 'ws-b'],
     )
-    assert origin_workspaces(record) == frozenset({'ws-a', 'ws-b'})
+    assert workspace_origins(record.workspace_id, record.metadata['corroboration_origins']) == frozenset({'ws-a', 'ws-b'})
 
 
-def test_origin_workspaces_of_unattributed_record_is_the_none_singleton():
+def test_workspace_origins_of_unattributed_record_is_the_none_singleton():
     # The None member is exactly what a relaxed-mode admit-set matches.
-    assert origin_workspaces(_record('solo')) == frozenset({None})
-
-
-def test_origin_workspaces_duck_types_over_lightweight_rows():
-    # The read surfaces call this over store rows, overlay entries, and test
-    # doubles — anything carrying workspace_id + metadata. A row whose
-    # metadata is None (not a dict) must not raise.
-    row = SimpleNamespace(workspace_id='ws-a', metadata=None)
-    assert origin_workspaces(row) == frozenset({'ws-a'})
+    assert workspace_origins(None, None) == frozenset({None})
 
 
 def test_prepare_memory_context_is_global_across_attributions(tmp_path):

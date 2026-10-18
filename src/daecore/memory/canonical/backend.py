@@ -840,32 +840,6 @@ class SqlcipherBackend:
         with self.metadata_snapshot(timeout_seconds=timeout_seconds) as connection:
             return inventory.counts(connection, consent=consent, now=now)
 
-    def read_records_exact(self) -> dict[str, MemoryRecord]:
-        """Return every stored record or refuse an incomplete read.
-
-        Ordinary serving may quarantine one malformed row and continue with
-        the healthy corpus. Export and other custody boundaries cannot make
-        that trade: silently omitting a held or newly malformed row would
-        produce a success-shaped incomplete artifact.
-        """
-
-        conn = self._connection()
-        stored_count = int(
-            conn.execute('SELECT COUNT(*) FROM records').fetchone()[0]
-        )
-        records = self.read_records()
-        if len(records) != stored_count:
-            held_count = int(
-                conn.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0]
-            )
-            raise MemoryStoreIntegrityError(
-                'complete memory read refused: '
-                f'{stored_count} stored record(s), {len(records)} readable, '
-                f'{held_count} held; run `daecore doctor --verbose`'
-            )
-        return records
-
-
     def read_native_mirror_record_ids(
         self,
         consent_key: str | None = None,
@@ -1610,14 +1584,6 @@ class SqlcipherBackend:
         return out
 
 
-    def read_stamp_ledger(self) -> list[dict[str, Any]]:
-        return [
-            json.loads(row['payload'])
-            for row in self._connection().execute(
-                'SELECT payload FROM stamp_ledger ORDER BY seq ASC'
-            ).fetchall()
-        ]
-
     # ------------------------------------------------------------------
     # Public API — events
     # ------------------------------------------------------------------
@@ -1780,46 +1746,6 @@ class SqlcipherBackend:
             return [MemoryEvent.from_dict(json.loads(row['payload'])) for row in rows]
         except (TypeError, ValueError, KeyError) as exc:
             raise MemoryStoreIntegrityError('retained annotation history is unreadable') from exc
-
-    def _recent_events(self, *, max_bytes: int | None = None) -> list[MemoryEvent]:
-        """Return recent events for the engine's intake-pressure check.
-
-        The intake-pressure heuristic walks newest-first and accumulates
-        ``LENGTH(payload)`` bytes, including the row that crosses the budget.
-        With no byte budget it uses the established bounded row cap.
-        """
-        conn = self._connection()
-        if max_bytes is None:
-            # No byte budget: use the established bounded row cap.
-            rows = conn.execute(
-                'SELECT payload FROM events ORDER BY rowid DESC LIMIT 5000'
-            ).fetchall()
-        else:
-            # Walk newest-first; accumulate payload byte sizes; stop once
-            # the byte budget is exhausted.  Include the row that first
-            # crosses the threshold so boundary behavior stays conservative.
-            rows = conn.execute(
-                'SELECT payload, LENGTH(payload) AS payload_len '
-                'FROM events ORDER BY rowid DESC'
-            ).fetchall()
-            selected: list = []
-            accumulated = 0
-            for row in rows:
-                selected.append(row)
-                accumulated += row['payload_len']
-                if accumulated >= max_bytes:
-                    break
-            rows = selected
-
-        out: list[MemoryEvent] = []
-        for row in rows:
-            try:
-                out.append(MemoryEvent.from_dict(json.loads(row['payload'])))
-            except (json.JSONDecodeError, ValueError):
-                continue
-        # Restore append order after the newest-first bounded scan.
-        out.reverse()
-        return out
 
     # ------------------------------------------------------------------
     # Continuity transfer: one coherent read-only snapshot, one empty-store publication.

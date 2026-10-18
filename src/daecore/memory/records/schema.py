@@ -88,31 +88,6 @@ def _require_content_types(data: dict[str, Any]) -> list[str]:
     return validate_content_types(data['content_types'])
 
 
-def origin_workspaces(record) -> frozenset:
-    """Every workspace ``record``'s content is attributed to.
-
-    The primary ``workspace_id`` plus any additional origins the reinforce
-    path recorded in ``metadata['corroboration_origins']`` (the content-only
-    ``memory_id`` folds the same insight written from several workspaces onto
-    ONE record). For an unattributed record this is ``frozenset({None})`` —
-    the ``None`` member is exactly what a relaxed-mode admit-set matches.
-
-    THE single definition of workspace attribution/corroboration. Conflict
-    analysis and workspace-targeted operator commands consult this set rather
-    than the primary ``workspace_id`` alone. It is not a recall-membership or
-    ranking primitive: store-owned memory is installation-global.
-
-    A free function, not a ``MemoryRecord`` method, because the read surfaces
-    that call it are duck-typed over anything carrying ``workspace_id`` +
-    ``metadata`` (store rows, overlay entries, test doubles); requiring a
-    concrete record type here would buy nothing and break those callers.
-    """
-    origins = (getattr(record, 'metadata', None) or {}).get(
-        'corroboration_origins'
-    ) or []
-    return workspace_origins(record.workspace_id, origins)
-
-
 def workspace_origins(workspace_id, corroboration_origins) -> frozenset:
     """The same origin set for records and metadata-only read projections."""
     return frozenset({workspace_id, *(o for o in corroboration_origins or () if isinstance(o, str))})

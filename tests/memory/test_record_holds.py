@@ -72,7 +72,7 @@ def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path, fault) -> No
         assert backend.read_records() == {}
         assert backend.links_revision(scopes) > links_before
         with pytest.raises(MemoryStoreIntegrityError, match="complete memory read"):
-            backend.read_records_exact()
+            list(backend.iter_transfer_snapshot())
 
         hold = conn.execute(
             "SELECT payload_sha256, reason_code FROM record_holds WHERE record_id=?",

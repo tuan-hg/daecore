@@ -21,6 +21,7 @@ from daecore.memory.store import MemoryStore
 from tests._helpers.classification import FakeClassifier, complete_pending_classification
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
+from tests._helpers.stamp_ledger import read_stamps
 
 NOW = datetime(2026, 9, 17, tzinfo=UTC)
 KEY = b'C' * 32
@@ -133,7 +134,7 @@ def test_completion_stamps_only_classifier_fields_and_derives_one_publication(st
     assert after.dormant_at == record.dormant_at and after.tier_mode == record.tier_mode
     (classified,) = _events(store, record.id, MemoryEventType.CLASSIFIED)
     assert classified.metadata == {'classifier_version': 'clf-test', 'tau_version': 'tau-test'}
-    assert [entry['record_id'] for entry in store.backend.read_stamp_ledger()] == [evidence.id, record.id]
+    assert [entry['record_id'] for entry in read_stamps(store.backend)] == [evidence.id, record.id]
     assert sorted(_ops(store)) == sorted([(evidence.id, 'upsert'), (record.id, 'upsert')])
     assert not store.backend.has_pending_classification(record.id)
 
@@ -614,14 +615,14 @@ def test_failed_completion_rolls_back_every_effect_and_resumes_after_reopen(stor
         assert fault.matches == 1
     assert (store.get(record.id).to_dict(), store.backend.record_revision(), len(store.list_events())) == before
     assert store.backend.pending_projection() == [stage]
-    assert store.backend.read_stamp_ledger() == []
+    assert read_stamps(store.backend) == []
     store.close()
     with closing(MemoryStore(store_config(tmp_path), encryption_key=KEY)) as reopened:
         assert reopened.backend.pending_projection() == [stage]
         assert classify_obligation(reopened, stage, classifier=FakeClassifier()) == 'stamped'
         assert classify_obligation(reopened, stage, classifier=FakeClassifier()) == 'stale'
         assert len(_events(reopened, record.id, MemoryEventType.CLASSIFIED)) == 1
-        assert len(reopened.backend.read_stamp_ledger()) == 1
+        assert len(read_stamps(reopened.backend)) == 1
         assert _ops(reopened) == [(record.id, 'upsert')]
 
 

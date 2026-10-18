@@ -26,6 +26,7 @@ from daecore.memory.records.schema import (
     MemoryRecord,
 )
 from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.stamp_ledger import read_stamps
 
 
 def _record(content: str = 'durable body') -> MemoryRecord:
@@ -256,7 +257,7 @@ def test_commit_remember_is_one_record_event_outbox_transaction(tmp_path) -> Non
     assert [(item.record_id, item.op) for item in pending] == [
         (record.id, 'upsert'),
     ]
-    assert backend.read_stamp_ledger() == [stamp]
+    assert read_stamps(backend) == [stamp]
     assert backend._connection().execute('PRAGMA synchronous').fetchone()[0] == 2
 
 

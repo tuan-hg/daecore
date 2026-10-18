@@ -542,43 +542,6 @@ class SqlcipherBackendTests:
                 reopened.close()
 
 
-    def test_recent_events_honors_max_bytes(self) -> None:
-        """_recent_events stops accumulating once max_bytes is crossed.
-
-        Write 5 events with controlled payload sizes.  Measure the actual
-        LENGTH(payload) of a single row from the DB (avoids hard-coding a
-        byte count that drifts with schema changes), then set max_bytes to
-        fit exactly 2 events plus a 1-byte margin.  Assert that exactly 2
-        events are returned — the row-count limit is not crossed and the
-        byte budget is respected.
-        """
-        backend = self._backend()
-        try:
-            events = [_make_event(_record_id(0), i) for i in range(5)]
-            backend.commit_correction([], events, enqueue_projection=False)
-
-            # Measure the ACTUAL newest-first payload sizes rather than
-            # assuming every row is the same width: the walk is newest-first,
-            # and a fixture whose rows differ by even one byte would make a
-            # single-row estimate select a different count than the budget
-            # actually admits.
-            conn = backend._connection()
-            sizes = [
-                int(row['pl'])
-                for row in conn.execute(
-                    'SELECT LENGTH(payload) AS pl FROM events ORDER BY rowid DESC'
-                )
-            ]
-
-            # Budget stops on the row that first crosses it, so a budget one
-            # byte under the first two rows' total admits exactly those two.
-            max_bytes = sizes[0] + sizes[1] - 1
-
-            result = backend._recent_events(max_bytes=max_bytes)
-            assert len(result) == 2, f'expected 2 events within {max_bytes}-byte budget ' f'(newest-first payload sizes={sizes}); got {len(result)}'
-        finally:
-            backend.close()
-
     def test_transfer_emptiness_includes_every_memory_bound_residue(self) -> None:
         backend = self._backend()
         try:

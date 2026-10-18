@@ -46,21 +46,6 @@ INSPECTION_HINT = 'inspect(id) returns a shortened passage whole, with its metad
 class CompositionBudgetExceeded(ValueError):
     """The selected evidence cannot be framed within the packet budget."""
 
-def _memory_filter_reason(
-    hit: MemorySearchHit,
-    *,
-    include_dormant: bool,
-    consent: dict | None = None,
-    now=None,
-) -> str | None:
-    return memory_context_filter_reason(
-        hit.record,
-        include_dormant=include_dormant,
-        consent=consent,
-        now=now,
-    )
-
-
 def _hit_score_kind(hit: MemorySearchHit) -> str:
     """Score identity of one hit. Hybrid-path hits carry a ``hybrid=`` reason;
     the pending-write sidecar uses the lexical overlap scorer — a different quantity that
@@ -209,8 +194,8 @@ def prepare_memory_context(
     items: list[dict[str, Any]] = []
     pending: list[dict[str, Any]] = []
     for hit in raw_hits:
-        reason = _memory_filter_reason(hit, include_dormant=True,
-                                       consent=consent_for(hit.record), now=at)
+        reason = memory_context_filter_reason(hit.record, include_dormant=True,
+                                              consent=consent_for(hit.record), now=at)
         if reason:
             filtered_reasons[reason] += 1
             dropped.append({'memory_id': hit.record.id, 'drop_reason': reason})
