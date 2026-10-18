@@ -159,17 +159,6 @@ class Registry:
                 return False
         return True
 
-    def by_root(self, root_path: str) -> WorkspaceEntry | None:
-        """The workspace registered at exactly this root, or None.
-
-        Exact location, resolved on both sides, so a symlinked or short-form
-        spelling of an already-registered root is recognized as that root
-        rather than absorbed a second time.
-        """
-        from daecore.workspace.scope import workspace_at_root
-
-        return workspace_at_root(self, root_path)
-
     def workspace_for_path(self, abs_path: str | Path) -> WorkspaceEntry | None:
         """The registered workspace that CONTAINS `abs_path`, deepest root wins.
 

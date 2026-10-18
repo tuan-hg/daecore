@@ -16,6 +16,7 @@ from daecore.cli.commands.add import cmd_add
 from daecore.retrieval.build import workspace_build
 from daecore.storage.index.generations import index_exists
 from daecore.workspace.registry import load_registry
+from daecore.workspace.scope import workspace_at_root
 from tests._helpers.model_stubs import model_free_release_stack
 from tests.term.shape import closing_verdicts
 
@@ -161,7 +162,7 @@ def test_add_recreated_root_adopts_it_through_catchup(tmp_path):
     root = tmp_path / 'repo'
     _make_workspace(root, doc_name='old.md', body='# Old\n\nThe old checkout describes the retired deployment process.\n')
     assert _add(root) == 0
-    original = load_registry().by_root(str(root))
+    original = workspace_at_root(load_registry(), str(root))
     (root / 'docs' / 'old.md').unlink()
     (root / 'docs').rmdir()
     root.rmdir()
@@ -807,7 +808,7 @@ def test_a_failed_rebuild_after_a_root_move_reports_the_move_and_a_retry_stays_i
     _make_workspace(old_root, doc_name='guide.md', body='# Guide\n\nUse this guide to configure the workspace.\n')
     assert _add(old_root) == exit_codes.OK
     capsys.readouterr()
-    entry = load_registry().by_root(str(old_root))
+    entry = workspace_at_root(load_registry(), str(old_root))
     new_root = tmp_path / 'moved'
     old_root.rename(new_root)
 

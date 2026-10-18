@@ -17,6 +17,7 @@ from daecore.workspace.registry import (
     registry_exists,
     registry_path,
 )
+from daecore.workspace.scope import workspace_at_root
 
 
 @pytest.fixture(autouse=True)
@@ -244,7 +245,7 @@ class TestHelpers:
         assert reg.get("ws-aaa").root_path == "C:/projects/repo-a"
         assert reg.get("missing") is None
         # by_root is path-normalized (case + slash insensitive).
-        assert reg.by_root("c:/projects/repo-a/").workspace_id == "ws-aaa"
+        assert workspace_at_root(reg, "c:/projects/repo-a/").workspace_id == "ws-aaa"
 
     def test_roots_returns_paths(self):
         reg = Registry(workspaces=(_entry(root=_REPO_A),))
