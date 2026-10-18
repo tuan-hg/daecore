@@ -4,6 +4,8 @@ For installation and your first query, start with [quickstart](quickstart.md).
 The [CLI reference](reference/cli.md) lists command options, and the
 [MCP reference](reference/mcp-tools.md) describes the tools your agent can use.
 
+**On this page:** [Search and save](#search-and-save) · [Documents](#workspace-documents) · [Sync](#synchronization) · [Updates](#updating-and-customized-host-files)
+
 ## Search and save
 
 Save a fact or decision you want available in later sessions, including its reason:

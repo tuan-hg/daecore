@@ -15,6 +15,8 @@ With the daemon stopped, rename the old registry to `workspaces.toml`; if both
 exist, preserve them and resolve the duplicate first. The rename does not
 rebuild indexes.
 
+**On this page:** [Edit settings](#editing-the-file) · [Installation](#installation-wide-tables) · [Sources](#workspace-sources-and-discovery) · [Ignore rules](#ignore-policy)
+
 ## Editing the file
 
 Let setup create the starting file, and keep its `schema_version` line unchanged.

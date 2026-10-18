@@ -6,6 +6,8 @@ fixed ladder of test types. The goal is a compact portfolio in which each
 important contract has a clear owner, failures identify that owner, and
 retired behavior does not leave test-only architecture behind.
 
+**On this page:** [Test contracts](#test-the-contract-not-the-arrangement) · [Validation](#validation-cadence) · [Installed checks](#installed-candidate-profiles) · [Review](#review-checklist)
+
 ## One behavioral home
 
 Put a test beside the subsystem that owns the behavior:
@@ -161,92 +163,133 @@ daemon startup, or persisted state. For a consequential installed boundary,
 first build one custody bundle with `python scripts/build_release.py`, then run
 the matching profile through `scripts/verify_installation.py`:
 
-- `--profile quick` is the normal development gate. It installs the exact
-  wheel into a disposable pipx home, converges an isolated Codex host, proves
-  the first MCP recall call succeeds once without a verifier retry, writes and
-  reads back synthetic memory, seals a bounded Doctor campaign, and proves
-  shutdown. It deliberately skips model download and corpus construction. A
-  quick receipt proves a fresh install only; it never authorizes promotion over
-  an existing installation.
-- `--profile update --baseline-manifest PATH --installed-runtime DIR` is
-  required when an update, setup, schema, storage, migration, or activation
-  change depends on prior installed state. The baseline is explicit; the
-  verifier never guesses a tag or treats your installation as its
-  predecessor. `--installed-runtime` names the installed runtime the rebuilt
-  baseline must reproduce file by file (package, compiled core, and launcher
-  stub); it is only read, and the profile refuses to start without it. A
-  supported baseline must expose local-source update and the
-  candidate-owned update protocol; older baselines are refused before state is
-  seeded. A release that changes models must first establish this compatible
-  updater baseline. Right after install, the predecessor updates itself from
-  its own sealed source archive, so it runs as a managed runtime that
-  `runtime/current` selects, as installed runtimes do.
-  The sandbox predecessor completes workspace and index setup through its
-  public `setup` (the CPU profile first, then the Codex host) and `add`
-  commands. It must already use pinned daemon connections; an older predecessor stops before the update. It proves a readable
-  served index before update, so the gate never manufactures an invalid
-  baseline and blames the candidate for refusing it. When intake is honestly
-  deferred by the hardware-residency gate, the verifier first proves a public
-  memory write, follows the printed public `refresh` repair, requires a
-  positive served chunk count, and only then proves memory readback.
-  Before promotion, the profile forces a rollback at four boundaries before the
-  update's decision (checkpoint sealed, index synchronized, runtime selected,
-  data verified): the candidate is killed there, and the configuration gains
-  a comment so the candidate cannot certify itself. Recovery starts from a
-  request through the command the host is configured with (the stable relay);
-  when the server it starts cannot recover the update and the relay prints
-  `daecore restart`, the verifier runs that remedy, and the receipt records
-  which path decided and which recovered. While the change stands, recovery
-  must decide rollback, yet no result may be written, no request served, and
-  the restart must fail. Once the exact bytes return, recovery must restore
-  the predecessor with a result bound to that request and select the same
-  managed runtime again, which must serve a host request and hold unchanged
-  state. After the first rollback, the candidate's code must fail to take the
-  locks the running predecessor holds.
-  The sandbox keeps only its own predecessor daemon resident, then promotion
-  uses the ordinary public update path. The first post-update MCP call, through
-  the host's relay command, must reattach, wait through candidate warm-up, and
-  leave public status fully ready without a separate restart. It also proves an
-  identical no-op update. The
-  candidate checkout must match its custody bundle; update and repeat then use
-  one sandbox extraction of that sealed source archive, so later checkout edits
-  cannot change the tested payload.
-  Before/after probes compare saved memory field by field, event history
-  in order, and corpus source atoms, require complete classifier stamps and
-  exact memory index entries, reject pending work, and execute both classifier
-  roles on their recorded providers. After a rollback, stored rows must also
-  match byte for byte, and the index pointer, update provenance, and
-  profile selection must equal their state before the update. Unchanged
-  embedding identity requires unchanged vectors. Changed embedding identity may
-  replace vectors but cannot excuse lost saved content. Every corpus chunk
-  and passage must have a present, correctly sized, finite vector; overflow
-  parents intentionally have none. Saved memory requires complete facet
-  evidence as well as current version labels.
-  `--accelerator cpu|cuda|vulkan` states the expected candidate mode (default
-  CPU), which the predecessor runs too.
-  A pass does not establish untested hardware. `--update-crash-at` can
-  interrupt checkpoint, index synchronization, runtime selection, data verification,
-  selected-identity publication or reopening. Each fresh sandbox must then
-  recover through ordinary update and pass the same pipeline and no-op checks.
-  Source crash tests exercise every boundary; installed receipts identify the
-  exact boundaries actually run. The receipt also binds the verifier source.
-  If the cut requires a migration you run that
-  intentionally lives outside the product, rehearse that exact predecessor,
-  migration, update, and readback in an isolated home as a separate recorded
-  gate. The update profile does not turn an external migration into product
-  code or silently assume it happened.
-- `--profile release` retains the full cold lifecycle and measurement contract.
-  It bypasses the reusable model cache, refuses the weak encryption fallback,
-  and on Windows requires a read-back of the sandbox's DPAPI-sealed key. Your
-  OS keychain is disabled for every profile. Release is not a
-  routine local gate.
+#### Fresh installation
+
+`--profile quick` is the normal development gate. It installs the exact
+wheel into a disposable pipx home, converges an isolated Codex host, proves
+the first MCP recall call succeeds once without a verifier retry, writes and
+reads back synthetic memory, seals a bounded Doctor campaign, and proves
+shutdown. It deliberately skips model download and corpus construction. A
+quick receipt proves a fresh install only; it never authorizes promotion over
+an existing installation.
+#### Update from an existing installation
+
+`--profile update --baseline-manifest PATH --installed-runtime DIR` is
+required when an update, setup, schema, storage, migration, or activation
+change depends on prior installed state. The baseline is explicit; the
+verifier never guesses a tag or treats your installation as its
+predecessor. `--installed-runtime` names the installed runtime the rebuilt
+baseline must reproduce file by file (package, compiled core, and launcher
+stub); it is only read, and the profile refuses to start without it.
+
+A
+supported baseline must expose local-source update and the
+candidate-owned update protocol; older baselines are refused before state is
+seeded. A release that changes models must first establish this compatible
+updater baseline. Right after install, the predecessor updates itself from
+its own sealed source archive, so it runs as a managed runtime that
+`runtime/current` selects, as installed runtimes do.
+
+**Prepare a valid predecessor.**
+
+The sandbox predecessor completes workspace and index setup through its
+public `setup` (the CPU profile first, then the Codex host) and `add`
+commands. It must already use pinned daemon connections; an older predecessor stops before the update. It proves a readable
+served index before update, so the gate never manufactures an invalid
+baseline and blames the candidate for refusing it.
+
+When intake is honestly
+deferred by the hardware-residency gate, the verifier first proves a public
+memory write, follows the printed public `refresh` repair, requires a
+positive served chunk count, and only then proves memory readback.
+
+**Prove rollback before the update decision.**
+
+Before promotion, the profile forces a rollback at four boundaries before the
+update's decision (checkpoint sealed, index synchronized, runtime selected,
+data verified): the candidate is killed there, and the configuration gains
+a comment so the candidate cannot certify itself.
+
+Recovery starts from a
+request through the command the host is configured with (the stable relay);
+when the server it starts cannot recover the update and the relay prints
+`daecore restart`, the verifier runs that remedy, and the receipt records
+which path decided and which recovered.
+
+While the change stands, recovery
+must decide rollback, yet no result may be written, no request served, and
+the restart must fail. Once the exact bytes return, recovery must restore
+the predecessor with a result bound to that request and select the same
+managed runtime again, which must serve a host request and hold unchanged
+state.
+
+After the first rollback, the candidate's code must fail to take the
+locks the running predecessor holds.
+
+**Run the update and repeat it.**
+
+The sandbox keeps only its own predecessor daemon resident, then promotion
+uses the ordinary public update path. The first post-update MCP call, through
+the host's relay command, must reattach, wait through candidate warm-up, and
+leave public status fully ready without a separate restart. It also proves an
+identical no-op update. The
+candidate checkout must match its custody bundle; update and repeat then use
+one sandbox extraction of that sealed source archive, so later checkout edits
+cannot change the tested payload.
+
+**Compare preserved state.**
+
+Before/after probes compare saved memory field by field, event history
+in order, and corpus source atoms, require complete classifier stamps and
+exact memory index entries, reject pending work, and execute both classifier
+roles on their recorded providers.
+
+After a rollback, stored rows must also
+match byte for byte, and the index pointer, update provenance, and
+profile selection must equal their state before the update.
+
+Unchanged
+embedding identity requires unchanged vectors. Changed embedding identity may
+replace vectors but cannot excuse lost saved content. Every corpus chunk
+and passage must have a present, correctly sized, finite vector; overflow
+parents intentionally have none. Saved memory requires complete facet
+evidence as well as current version labels.
+
+**Record hardware and interruption coverage.**
+
+`--accelerator cpu|cuda|vulkan` states the expected candidate mode (default
+CPU), which the predecessor runs too.
+A pass does not establish untested hardware. `--update-crash-at` can
+interrupt checkpoint, index synchronization, runtime selection, data verification,
+selected-identity publication or reopening. Each fresh sandbox must then
+recover through ordinary update and pass the same pipeline and no-op checks.
+Source crash tests exercise every boundary; installed receipts identify the
+exact boundaries actually run. The receipt also binds the verifier source.
+
+**Rehearse any external migration separately.**
+
+If the update requires a migration that intentionally lives outside the product, rehearse that exact predecessor,
+migration, update, and readback in an isolated home as a separate recorded
+gate. The update profile does not turn an external migration into product
+code or silently assume it happened.
+#### Full release lifecycle
+
+`--profile release` retains the full cold lifecycle and measurement contract.
+It bypasses the reusable model cache, refuses the weak encryption fallback,
+and on Windows requires a read-back of the sandbox's DPAPI-sealed key. Your
+OS keychain is disabled for every profile. Release is not a
+routine local gate.
+
+#### Isolation and cleanup
 
 The verifier automatically provisions a pinned pipx interpreter under its own
 sentinel-marked, user-scoped tooling root. Package download caches remain inside
 each disposable run. Update may reuse content-addressed model bytes from a
 bounded cache, but the verifier hashes each blob on admission and reuse,
 never transfers Daecore's stamp-bound verification sidecars, and therefore makes
-the candidate perform its ordinary full verification. Every product home,
+the candidate perform its ordinary full verification.
+
+Every product home,
 store, port, host file, and model-serving path remains per-run. Teardown happens
 before the receipt seals so its result contributes to the verdict. Every profile
 uses an isolated home and leaves your installation unchanged. The update profile

@@ -8,6 +8,8 @@ imported source disappears. This page follows those transitions. The
 [MCP reference](../reference/mcp-tools.md) describes the tools and their exact
 arguments.
 
+**On this page:** [Save](#save-a-settled-finding) · [Corrections](#correct-the-claim-that-is-already-saved) · [Lifecycle](#understand-lifecycle-without-treating-it-as-a-score)
+
 ## Save a settled finding
 
 Consider this hypothetical decision: **“Keep the last successful site build
@@ -28,7 +30,9 @@ workspace does not restrict its later use to that workspace.
 
 Exact content determines an owned memory's identity. Newline encoding and a
 leading byte-order mark are normalized for that identity, while case,
-indentation and other spacing remain significant. A new save action with the
+indentation and other spacing remain significant.
+
+A new save action with the
 same current content reuses the record and records a reaffirmation. With the
 same agent and workspace, an identical tool call within the retry window instead
 replays its earlier committed result, without writing or refreshing lifecycle

@@ -22,7 +22,7 @@ erased records; that does not delete every file that may still contain the words
 See [privacy and retained copies](privacy-and-security.md#erasure-and-retained-copies)
 and [checkpoint recovery](troubleshooting.md#restoring-from-a-checkpoint).
 
-Preview first:
+## 1. Preview the selection
 
 ```text
 daecore forget MEM_REF --dry-run
@@ -31,6 +31,8 @@ daecore forget --filter '{"created_by":{"client":"cursor"}}' --dry-run
 daecore forget --filter '@filters.json' --dry-run --json
 daecore forget --all --dry-run
 ```
+
+### Choosing a selector
 
 Choose exactly one selector. A filter uses the applicable `fetch_stats` JSON fields:
 `origin_workspace`, `recorded_from`, `recorded_to`, `created_by`, `contributed_by`,
@@ -46,16 +48,22 @@ After workspace removal, use its full stable origin ID from retained memory meta
 No stale workspace registration is kept. The preview discloses memories attributed
 to more than one workspace because erasure removes them everywhere.
 
+### Reading the preview
+
 The preview separates direct matches, additional older revisions and the total.
 It reports held records and any unknown attribution. A filter that cannot determine
 membership refuses a complete plan; an exact reference or `--all` can still select
 unreadable owned identities. Unfinished scans and unavailable state are errors,
 never smaller successful plans.
 
+## 2. Schedule erasure
+
 Run the same command without `--dry-run` to review its current impact and type the
 confirmation phrase. Explicitly authorized unattended use requires `--yes`; JSON
 never implies approval. Scheduling seals exact IDs and incarnations. It does not
 add new filter matches or newer replacements during the wait.
+
+## 3. Check or cancel a pending request
 
 ```text
 daecore forget status

@@ -1,4 +1,4 @@
-# Reproduce the README example
+# Reproduce the memory example
 
 The example uses invented Cedar project content and real Daecore MCP and CLI
 responses. Claude Code and Codex are scripted client roles; no hosted model
@@ -26,7 +26,7 @@ The capture directory contains:
 - `capture.json`: complete tool and CLI responses, including notices and temporary
   sample paths. These paths can contain the local account name; review this file
   before sharing it.
-- `transcript.txt`: the abridged example used in the README.
+- `transcript.txt`: the abridged [sample transcript](transcript.txt).
 - `daemon.log`: diagnostic output from the sample service.
 
 The transcript selects response fields, removes document heading lines from

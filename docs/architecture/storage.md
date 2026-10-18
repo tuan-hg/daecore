@@ -8,6 +8,8 @@ then traces a checkpoint restore through verification, replacement and failure.
 For commands and approval prompts, use [checkpoint troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint)
 and the [approval reference](../reference/approvals.md).
 
+**On this page:** [Data and keys](#which-files-own-the-data) · [Checkpoints](#what-a-checkpoint-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Transfer](#transfer-is-a-different-operation)
+
 ## Which files own the data
 
 The [memory location owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/memory/canonical/location.py)
@@ -216,7 +218,9 @@ is the place to follow the executable procedure.
 A failure during replacement or its guarded verification triggers rollback of
 the saved state and index together. If rollback also fails, the recovery
 snapshot remains and the error names the required recovery action. The maintenance barrier stays closed
-when a safe result cannot be established. A client disconnect, interrupted
+when a safe result cannot be established.
+
+A client disconnect, interrupted
 process or visible replacement file is not proof that restore finished; durable
 operation evidence determines what the next attempt may do. Reopening can also
 fail after the replacement was verified, so an error does not always mean the
