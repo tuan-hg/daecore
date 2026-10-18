@@ -14,9 +14,9 @@ from packaging.requirements import Requirement
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_mcp_v2_is_the_supported_runtime_line() -> None:
-    """The server uses MCP v2's MCPServer API, so a fresh resolver must not
-    select the incompatible v1 FastMCP package line.
+def test_mcp_qualifies_one_exact_runtime_release() -> None:
+    """SDK transport seams qualify one exact release; a fresh resolver must not
+    select another release or the incompatible v1 FastMCP package line.
     """
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
@@ -25,7 +25,7 @@ def test_mcp_v2_is_the_supported_runtime_line() -> None:
         for raw in data['project']['dependencies']
     ]
     mcp = next(dep for dep in dependencies if dep.name == 'mcp')
-    assert mcp.specifier.contains('2.0.0')
+    assert str(mcp.specifier) == '==2.2.0'
     assert not mcp.specifier.contains('1.29.0')
 
 

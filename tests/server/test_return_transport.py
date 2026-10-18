@@ -150,7 +150,7 @@ serving.memory_store = lambda: store
 serving.config = lambda: SimpleNamespace(index_path=home/'index.db')
 registry = install_registry(AttachmentRegistry())
 registry.install_attach_token('test-token')
-body = 'the exact visible evidence'
+body = 'the exact visible evidence: café\u2028next line'
 bundle = {'query':'which gate?', 'items':[{'memory_id':record.id, 'kind':'owned_memory',
     'revision_identity':record.correction_revision_identity, 'incarnation_id':record.incarnation_id}]}
 bundle['items'][0].update(channel='generated_memory', excerpt=body, excerpt_exact=True,
