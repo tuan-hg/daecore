@@ -173,7 +173,7 @@ class StatsView(TypedDict, total=False):
     facets: dict[str, Any]
     links: dict[str, Any]
     snapshot: dict[str, Any]
-    more: dict[str, int]
+    more: list[str]
 
 
 @lru_cache(maxsize=4)
@@ -400,7 +400,9 @@ def stats_view(packet: dict, *, include: frozenset[str], scope_workspace_id: str
     # are opaque; a field called "note" inside a grouping key is still data.
     sections = {key: {field: value for field, value in packet[key].items() if field not in {'unit', 'note'}}
                 for key in _STATS_SECTIONS if key in packet}
-    _sections(view, sections, include)
+    view.update({key: value for key, value in sections.items() if key in include})
+    if available := [key for key in _STATS_SECTIONS if key not in include]:
+        view['more'] = available
     return _result(packet, view, StatsView)
 
 

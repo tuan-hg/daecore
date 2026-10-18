@@ -73,14 +73,14 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
         scored = read_browse(filters(scored=True), **args)
         assert {item['id'] for item in scored['items']} == qualified_ids
         assert {item['id'] for item in read_browse(filters(facet='decision'), **args)['items']} == {ids['one']}
-        report = fetch_stats(filters(), **args)
+        report = fetch_stats(filters(), **args, include=frozenset(['facets']))
         assert report['complete'] and report['totals']['records'] == len(cases)
         assert report['facets']['unscored'] == len(cases) - len(qualified_ids)
-        unscored = fetch_stats(filters(scored=False), **args)
+        unscored = fetch_stats(filters(scored=False), **args, include=frozenset(['facets']))
         assert unscored['complete']
         assert unscored['totals']['records'] == unscored['facets']['unscored'] == report['facets']['unscored']
         assert unscored['facets']['strict'] == {}
-        assert fetch_stats(filters(scored=True), **args)['facets']['unscored'] == 0
+        assert fetch_stats(filters(scored=True), **args, include=frozenset(['facets']))['facets']['unscored'] == 0
         if lane == 'corp_':
             assert {item['id'] for item in read_browse(filters(scored=False), **args)['items']} == set(ids.values()) - qualified_ids
     finally:

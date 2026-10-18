@@ -507,14 +507,13 @@ _MEMORY_COLUMNS = (
     "json_extract(rec.payload, '$.metadata._daecore_source_kind') AS source_provider, "
     "json_extract(rec.payload, '$.classifier_version') AS classifier_version, "
     "json_extract(rec.payload, '$.tau_version') AS tau_version, "
-    "json_extract(rec.payload, '$.facet_posteriors') AS facet_posteriors, "
-    "(SELECT COUNT(*) FROM json_each(rec.payload, '$.citations')) AS citation_count"
+    "json_extract(rec.payload, '$.facet_posteriors') AS facet_posteriors"
 )
 
 
 def _memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order: str,
                  after: tuple[str, str] | None, limit: int | None, include_payload: bool = False,
-                 include_body: bool = False, link_read=None):
+                 include_body: bool = False, include_citations: bool = True, link_read=None):
     if filters.links is not None and link_read is None:
         raise ValueError('a links filter requires the paired index and canonical snapshot')
     conn, scopes, roots = link_read if link_read is not None else (reader._connection(), (), {})
@@ -547,11 +546,12 @@ def _memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, orde
     # Text hits arrive unordered, so the page is chosen by its keys alone and
     # only its rows read their JSON columns. Bounding both orderings keeps each
     # sort to the page's rows.
+    citations = ", (SELECT COUNT(*) FROM json_each(rec.payload, '$.citations')) AS citation_count" if include_citations else ''
     sql = (
         f'WITH page AS MATERIALIZED (SELECT r.id, {_RECORDED_KEY} AS recorded_key FROM {relation} '
         f'WHERE {predicate} ORDER BY recorded_key {direction}, r.id {direction}{bound}) '
         f'SELECT {"rec.payload, " if include_payload else ""}{_STORED_BODY if include_body else ""}'
-        f'{_MEMORY_COLUMNS} '
+        f'{_MEMORY_COLUMNS}{citations} '
         f'FROM page CROSS JOIN {database}.record_queries r ON r.id = page.id '
         f'CROSS JOIN {database}.records rec ON rec.id = page.id '
         f'ORDER BY page.recorded_key {direction}, page.id {direction}{bound}'
@@ -785,7 +785,7 @@ def _now_text() -> str:
 
 
 def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, budget_deadline: float,
-                  link_read=None, limits=None, clock=time.monotonic):
+                  include: frozenset[str], dimensions: tuple[str, ...], link_read=None, limits=None, clock=time.monotonic):
     """Compact per-record facts for the memory population, or an incomplete marker.
 
     ``facets`` holds the stored labels; ``strict_facets`` the contract cut
@@ -797,13 +797,16 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
     from daecore.retrieval.presentation import strong_facets
 
     facts: list[dict[str, Any]] = []
+    needs_loose = 'facets' in include or 'classification' in include or 'facet' in dimensions
+    needs_strict = 'facets' in include or 'strict_facet' in dimensions
     # One row past the cap is what proves the population exceeds it, so the
     # query stops there instead of materializing a whole further batch.
     complete = True
     reason = None
     with closing(_memory_rows(reader, filters, consent=consent, now_text=now_text, order='recorded_asc',
                               after=None, limit=None if filters.query else limits.memory_records + 1,
-                              include_body=filters.query is not None, link_read=link_read)) as cursor, (
+                              include_body=filters.query is not None, include_citations='citations' in include,
+                              link_read=link_read)) as cursor, (
             TextMatcher() if filters.query else nullcontext()
     ) as matcher:
         # Metadata eligibility is shared with paging. A text predicate also
@@ -830,23 +833,24 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                 except ValueError:
                     # A stored tier mode this version cannot read; a full read quarantines the record.
                     return facts, False, 'a memory record could not be read'
-                facets = json.loads(row['content_types']) if row['content_types'] else []
-                posteriors = json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None
+                facets = json.loads(row['content_types']) if needs_loose and row['content_types'] else []
+                posteriors = (json.loads(row['facet_posteriors'])
+                              if (needs_strict or 'classification' in include) and row['facet_posteriors'] else None)
                 facts.append({
                     'id': record_id, 'type': 'owned' if owned else 'imported', 'current': current,
                     'facets': facets,
                     'strict_facets': strong_facets({
                         'facet_posteriors': posteriors, 'classifier_version': row['classifier_version'],
                         'tau_version': row['tau_version'],
-                    }),
+                    }) if needs_strict else None,
                     'lifecycle': lifecycle, 'tier': tier, 'source_provider': row['source_provider'],
                     'workspace_ids': workspace_origins(row['workspace_id'],
                                                       json.loads(row['corroboration_origins'] or '[]')),
                     # The same predicate browse items and inspect derive from.
                     'stamped': has_complete_facet_stamp(
                         facets, posteriors, row['classifier_version'], row['tau_version'],
-                    ),
-                    'cited': int(row['citation_count'] or 0) > 0,
+                    ) if 'classification' in include else None,
+                    'cited': int(row['citation_count'] or 0) > 0 if 'citations' in include else None,
                 })
                 if len(facts) > limits.memory_records:
                     return facts, False, f'the population exceeds {limits.memory_records} records'
@@ -893,7 +897,7 @@ def _contributions(reader, record_ids: set[str], *, budget_deadline: float, incl
 
 
 def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, ...], *,
-                  confirmed_ids=None, max_groups=100) -> dict[str, Any]:
+                  include: frozenset[str], confirmed_ids=None, max_groups=100) -> dict[str, Any]:
     conn = searcher.conn
     clauses, params = _corpus_predicate(filters, selection)
     if confirmed_ids is not None:
@@ -901,6 +905,9 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
         params.append(json.dumps(confirmed_ids))
     where = ' AND '.join(clauses)
     total = int(conn.execute(f'SELECT COUNT(*) FROM search_occurrences c WHERE {where}', tuple(params)).fetchone()[0])
+    groups = _corpus_group_counts(conn, where, params, dimensions, max_groups=max_groups) if dimensions else []
+    if 'facets' not in include:
+        return {'total': total, 'groups': groups}
     by_facet = {
         str(row[0]): int(row[1]) for row in conn.execute(
             f'SELECT ct.value, COUNT(DISTINCT c.id) FROM search_occurrences c, json_each(c.content_types) ct '
@@ -932,7 +939,7 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
     if unscored:
         by_strict_facet[None] = unscored
     return {'total': total, 'by_facet': by_facet, 'by_strict_facet': by_strict_facet,
-            'groups': _corpus_group_counts(conn, where, params, dimensions, max_groups=max_groups) if dimensions else []}
+            'groups': groups}
 
 
 def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[str, Any]], *,
@@ -1211,10 +1218,10 @@ class _StatsRead(TypedDict):
 class CompleteStatsRead(_StatsRead):
     complete: Literal[True]
     totals: dict
-    attribution: dict
-    classification: dict
-    citations: dict
-    facets: dict
+    attribution: NotRequired[dict]
+    classification: NotRequired[dict]
+    citations: NotRequired[dict]
+    facets: NotRequired[dict]
     links: NotRequired[dict]
     groups: NotRequired[dict]
 
@@ -1277,13 +1284,15 @@ def _sql_budget(leased, deadline: float, *, clock=time.monotonic):
 
 
 def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy_snapshot,
-                group_by: tuple[str, ...] = (), limits: StatsLimits = DEFAULT_STATS_LIMITS,
+                group_by: tuple[str, ...] | None = (), include: frozenset[str] = frozenset(),
+                limits: StatsLimits = DEFAULT_STATS_LIMITS,
                 clock: Callable[[], float] = time.monotonic) -> CompleteStatsRead | IncompleteStatsRead:
     """Exact counts over the eligible population, plus optional breakdowns."""
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.database import ReadPoolUnavailable
 
+    group_by = group_by or ()
     started = clock()
     try:
         with ExitStack() as stack:
@@ -1316,9 +1325,13 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
                         facts, complete, reason = _record_facts(
                             snapshot.reader, filters, consent=snapshot.policy['consent'], now_text=_now_text(),
                             budget_deadline=started + limits.seconds,
+                            include=include, dimensions=group_by,
                             link_read=snapshot.link_read(filters, selection), limits=limits, clock=clock,
                         )
-                    if snapshot.reader is not None and facts and complete:
+                    needs_contributions = 'attribution' in include or any(
+                        dimension.startswith(('creator_', 'contributor_')) for dimension in group_by
+                    )
+                    if snapshot.reader is not None and facts and complete and needs_contributions:
                         contributions, complete, reason = _contributions(
                             snapshot.reader, {fact['id'] for fact in facts},
                             budget_deadline=started + limits.seconds,
@@ -1329,7 +1342,7 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
                             confirmed_ids = _confirmed_corpus(snapshot.searcher, selection, filters,
                                                               deadline=deadline, clock=clock)
                         corpus = _corpus_facts(snapshot.searcher, selection, filters, group_by,
-                                               confirmed_ids=confirmed_ids, max_groups=limits.groups)
+                                               include=include, confirmed_ids=confirmed_ids, max_groups=limits.groups)
             except _StatsBudgetExceeded:
                 complete, reason = False, 'the aggregate exceeded its time budget'
             spent = clock() - started
@@ -1337,7 +1350,7 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
             # in the time the counts above left. Running out of it omits only
             # the optional links report; every other count stays exact.
             links = None
-            if complete:
+            if complete and 'links' in include:
                 links, missing = _link_counts(searcher, snapshot, filters, selection, facts, deadline=deadline,
                                               confirmed_ids=confirmed_ids, clock=clock)
                 if missing is not None:
@@ -1359,32 +1372,38 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
         aggregated = clock()
         owned = [fact for fact in facts if fact['type'] == 'owned']
         imported = [fact for fact in facts if fact['type'] == 'imported']
-        creators = {fact['id']: next((item for item in contributions.get(fact['id'], []) if item['creator']), None)
-                    for fact in facts}
-        known_model = sum(1 for fact in facts if creators[fact['id']] and creators[fact['id']]['model'] is not None)
-        known_client = sum(1 for fact in facts if creators[fact['id']] and creators[fact['id']]['client'] is not None)
         corpus_total = corpus['total'] if corpus else 0
-        owned_current = [fact for fact in owned if fact['current']]
         measures = {
             'totals': {'records': len(facts) + corpus_total, 'owned': len(owned), 'imported': len(imported),
                        'corpus': corpus_total},
-            'attribution': {
+        }
+        if 'attribution' in include:
+            creators = {fact['id']: next((item for item in contributions.get(fact['id'], []) if item['creator']), None)
+                        for fact in facts}
+            known_model = sum(1 for fact in facts if creators[fact['id']] and creators[fact['id']]['model'] is not None)
+            known_client = sum(1 for fact in facts if creators[fact['id']] and creators[fact['id']]['client'] is not None)
+            measures['attribution'] = {
                 'creator_model': {'known': known_model, 'unknown': len(facts) - known_model, 'inapplicable': corpus_total},
                 'creator_client': {'known': known_client, 'unknown': len(facts) - known_client, 'inapplicable': corpus_total},
                 'note': ('the generic host-agent producer fallback counts as unknown client unless a retained '
                          'event names the actual client'),
-            },
-            # Both coverage blocks name their own denominator: this one counts
-            # every owned revision the population holds, retired ones included,
-            # while citations count only current bodies.
-            'classification': {'complete': sum(1 for fact in owned if fact['stamped']),
-                               'incomplete': sum(1 for fact in owned if not fact['stamped']),
-                               'population': len(owned),
-                               'unit': 'owned records of any state carrying a complete stamp from any classifier'},
-            'citations': {'cited': sum(1 for fact in owned_current if fact['cited']), 'population': len(owned_current),
-                          'unit': 'owned current records with at least one citation'},
-            'facets': _facet_report(facts, corpus),
-        }
+            }
+        if 'classification' in include:
+            # Classification covers every owned revision; citations cover only current bodies.
+            measures['classification'] = {
+                'complete': sum(1 for fact in owned if fact['stamped']),
+                'incomplete': sum(1 for fact in owned if not fact['stamped']),
+                'population': len(owned),
+                'unit': 'owned records of any state carrying a complete stamp from any classifier',
+            }
+        if 'citations' in include:
+            owned_current = [fact for fact in owned if fact['current']]
+            measures['citations'] = {
+                'cited': sum(1 for fact in owned_current if fact['cited']), 'population': len(owned_current),
+                'unit': 'owned current records with at least one citation',
+            }
+        if 'facets' in include:
+            measures['facets'] = _facet_report(facts, corpus)
         if links is not None:
             measures['links'] = links
         if group_by:

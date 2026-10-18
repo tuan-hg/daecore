@@ -1,4 +1,6 @@
 """Aggregates count the same confirmed bodies as complete exact-search walks."""
+from contextlib import contextmanager
+
 import pytest
 
 from daecore.memory.filtering import compile_filters
@@ -12,6 +14,99 @@ from tests.server.test_exact_search import add_passage
 pytest_plugins = ('tests.server.test_exact_search',)
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def _observe_memory_queries(monkeypatch, backend, callback):
+    acquire = backend.query_snapshot
+
+    @contextmanager
+    def observed(*args, **kwargs):
+        with acquire(*args, **kwargs) as reader:
+            conn = reader._connection()
+            conn.set_trace_callback(callback)
+            try:
+                yield reader
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(backend, 'query_snapshot', observed)
+
+
+@pytest.mark.parametrize('group_by', [None, ()])
+def test_default_counts_skip_optional_reports_and_facet_parsing(exact_population, monkeypatch, group_by):
+    from daecore.memory.records import coordinates
+    from daecore.retrieval import presentation
+
+    searcher, backend, deps = exact_population
+    commit_test_records(backend, [make_record('one memory')])
+    add_passage(searcher, 'a.md', 'one passage', '2026-10-17')
+    statements = []
+    acquire = searcher.read_snapshot
+
+    @contextmanager
+    def observed(**kwargs):
+        with acquire(**kwargs) as revision:
+            searcher.conn.set_trace_callback(statements.append)
+            try:
+                yield revision
+            finally:
+                searcher.conn.set_trace_callback(None)
+
+    def unused(*args, **kwargs):
+        pytest.fail('an unrequested report was computed')
+
+    monkeypatch.setattr(searcher, 'read_snapshot', observed)
+    _observe_memory_queries(monkeypatch, backend, statements.append)
+    monkeypatch.setattr(coordinates, 'has_complete_facet_stamp', unused)
+    monkeypatch.setattr(presentation, 'strong_facets', unused)
+    result = fetch_stats(compile_filters(None, resolve_workspace=lambda value: value), **deps, group_by=group_by)
+    assert result['complete'] and result['totals']['records'] == 2
+    assert not {'attribution', 'classification', 'citations', 'facets', 'links'} & result.keys()
+    assert not any('COUNT(DISTINCT c.id)' in sql or 'SUM(CASE WHEN' in sql for sql in statements)
+    assert not any('SELECT record_id, event_type' in sql or "json_each(rec.payload, '$.citations')" in sql
+                   for sql in statements)
+
+
+def test_requested_citation_counts_enumerate_stored_citations(exact_population, monkeypatch):
+    _, backend, deps = exact_population
+    commit_test_records(backend, [make_record('uncited memory')])
+    statements = []
+    _observe_memory_queries(monkeypatch, backend, statements.append)
+    result = fetch_stats(compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value),
+                         **deps, include=frozenset({'citations'}))
+    assert result['complete'] and result['citations'] == {
+        'cited': 0, 'population': 1, 'unit': 'owned current records with at least one citation',
+    }
+    assert any("json_each(rec.payload, '$.citations')" in sql for sql in statements)
+
+
+def test_requested_report_failure_is_not_hidden_by_default_counts(exact_population, monkeypatch):
+    _, backend, deps = exact_population
+    commit_test_records(backend, [make_record('one memory')])
+    filters = compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value)
+    now = [0.0]
+
+    def expire_attribution(sql):
+        if 'SELECT record_id, event_type' in sql:
+            now[0] = 100.0
+
+    _observe_memory_queries(monkeypatch, backend, expire_attribution)
+    assert fetch_stats(filters, **deps, clock=lambda: now[0])['complete']
+    requested = fetch_stats(filters, **deps, include=frozenset({'attribution'}), clock=lambda: now[0])
+    assert not requested['complete'] and requested['reason'] == 'the aggregate exceeded its time budget'
+    assert 'totals' not in requested
+
+
+def test_creator_grouping_still_reads_attribution_without_a_report(exact_population, monkeypatch):
+    _, backend, deps = exact_population
+    commit_test_records(backend, [make_record('one memory')])
+    statements = []
+    _observe_memory_queries(monkeypatch, backend, statements.append)
+    result = fetch_stats(compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value),
+                         **deps, group_by=('creator_model',))
+    assert result['complete'] and result['groups']['buckets']
+    assert sum('SELECT record_id, event_type' in sql for sql in statements) == 1
+    assert 'attribution' not in result
 
 
 @pytest.mark.parametrize('primary', ['original-workspace', None])
@@ -46,7 +141,7 @@ def test_every_report_counts_confirmed_occurrences(exact_population, mode):
     add_passage(searcher, 'framed.md', frame + 'different body', '2026-09-02', header_length=len(frame))
     filters = compile_filters({'contains': 'as_of', 'match': mode}, resolve_workspace=lambda value: value)
     page = read_exact_page(browse_request(filters), **deps)
-    report = fetch_stats(filters, **deps, group_by=('record_type',))
+    report = fetch_stats(filters, **deps, group_by=('record_type',), include=frozenset(['attribution', 'facets']))
     assert report['complete']
     assert report['totals'] == {'records': 2, 'owned': 1, 'imported': 0, 'corpus': 1}
     assert sum(bucket['records'] for bucket in report['groups']['buckets']) == len(page.matches) == 2
@@ -140,7 +235,7 @@ def test_link_files_are_selected_from_confirmed_passages(exact_population, monke
         return real(*args, **kwargs)
 
     monkeypatch.setattr(browse_links, 'written_link_counts', observed)
-    result = fetch_stats(compile_filters({'contains': 'as_of'}, resolve_workspace=lambda value: value), **deps)
+    result = fetch_stats(compile_filters({'contains': 'as_of'}, resolve_workspace=lambda value: value), **deps, include=frozenset(['links']))
     assert result['complete'] and calls == [[('a', 'match.md')]]
 
 

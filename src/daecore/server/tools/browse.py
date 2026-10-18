@@ -235,7 +235,7 @@ def fetch_stats(
         'contract labels and unscored records; one record can carry several); links (body and note citations '
         'by indexed status, including pending and probable moves, and written links in owned bodies, active '
         'notes and selected source files by what they resolve to for this reader); snapshot (the memory and '
-        'index revisions read). Each report\'s `population` field is its denominator; `more` counts its fields. '
+        'index revisions read). Each report\'s `population` field is its denominator; `more` names omitted reports. '
         'Unknown names and duplicates are invalid_request.'
     ))] = None,
     ctx: Context | None = None,
@@ -252,7 +252,8 @@ def fetch_stats(
     installation-global; source passages come from the selected workspaces. Counts
     are exact for the population and read snapshot: an aggregate that could not
     finish reports `complete: false` with its `reason`, never an estimate. `more`
-    names the further reports `include` returns. Unknown counts and null grouping
+    lists available report names; each report is computed when `include` requests it.
+    Unknown counts and null grouping
     buckets stay distinct from zero; `inapplicable` means that kind of record cannot
     carry the grouped value. Overlapping labels or contributions need not sum to
     the totals.
@@ -281,10 +282,10 @@ def fetch_stats(
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
         compiled = compile_filters(filters, resolve_workspace=resolve_workspace)
         dimensions = compile_group_by(group_by)
-        store, searcher = _lanes(compiled, links=True)
+        store, searcher = _lanes(compiled, links=compiled.links is not None or 'links' in sections)
         result = _fetch_stats(
             compiled, searcher=searcher, memory_backend=store.backend if store else None,
-            selection=selection, policy_snapshot=policy_snapshot, group_by=dimensions,
+            selection=selection, policy_snapshot=policy_snapshot, group_by=dimensions, include=sections,
         )
     except (PageError, FilterError) as exc:
         return failed(exc.code, str(exc))

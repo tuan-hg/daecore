@@ -329,7 +329,8 @@ def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
     assert full['groups'] == source['groups']
     assert full['attribution']['creator_model'] == {'known': 0, 'unknown': None}
     assert full['snapshot']['index_revision'] is None
-    assert all(size == len(full[name]) for name, size in hidden['more'].items())
+    assert hidden['more'] == list(include_sections('fetch_stats'))
+    assert 'more' not in full
     assert packet == before
     packet.update(complete=False, reason='The count could not finish.')
     result = stats_view(packet, include=frozenset(), scope_workspace_id=None)

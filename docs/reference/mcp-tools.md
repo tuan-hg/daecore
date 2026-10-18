@@ -398,7 +398,8 @@ The default returns `totals` by record type and any requested `groups`, and
 installation-global; source passages come from the selected workspaces. Counts
 are exact for the population and read snapshot: an aggregate that could not
 finish reports `complete: false` with its `reason`, never an estimate. `more`
-names the further reports `include` returns. Unknown counts and null grouping
+lists available report names; each report is computed when `include` requests it.
+Unknown counts and null grouping
 buckets stay distinct from zero; `inapplicable` means that kind of record cannot
 carry the grouped value. Overlapping labels or contributions need not sum to
 the totals.
@@ -458,7 +459,7 @@ Read-only: no lifecycle credit.
         }
       ],
       "default": null,
-      "description": "Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic host-agent fallback is unknown unless a retained event names the client); classification (owned revisions in any selected state carrying a complete stamp from any classifier); citations (current owned bodies with at least one citation); facets (loose stored labels, strict current-classifier contract labels and unscored records; one record can carry several); links (body and note citations by indexed status, including pending and probable moves, and written links in owned bodies, active notes and selected source files by what they resolve to for this reader); snapshot (the memory and index revisions read). Each report's `population` field is its denominator; `more` counts its fields. Unknown names and duplicates are invalid_request.",
+      "description": "Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic host-agent fallback is unknown unless a retained event names the client); classification (owned revisions in any selected state carrying a complete stamp from any classifier); citations (current owned bodies with at least one citation); facets (loose stored labels, strict current-classifier contract labels and unscored records; one record can carry several); links (body and note citations by indexed status, including pending and probable moves, and written links in owned bodies, active notes and selected source files by what they resolve to for this reader); snapshot (the memory and index revisions read). Each report's `population` field is its denominator; `more` names omitted reports. Unknown names and duplicates are invalid_request.",
       "title": "Include"
     },
     "workspaces": {

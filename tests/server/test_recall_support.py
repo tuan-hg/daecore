@@ -345,7 +345,7 @@ def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(serv
         return {
             'recall': [(item['id'], item.get('support')) for item in _recall(recall)['items']],
             'browse': [item['id'] for item in call('browse', filters={'links': {'type': 'cites', 'moved': True}})['items']],
-            'counts': call('fetch_stats', filters={'id_prefix': ['mem_']})['links']['citations'],
+            'counts': call('fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'])['links']['citations'],
             'inspect': call('inspect', id=memory, links=True)['inspection']['links']['items'],
             'walk': {key: walk.get(key) for key in ('items', 'skipped', 'status')},
         }

@@ -169,7 +169,7 @@ def test_link_filters_share_phrase_attribution_order_and_count_semantics(served)
     page = _call(served.browse, filters=filters, workspaces='all', order='recorded_asc')
     assert page['ok'], page
     assert [item['id'] for item in page['items']] == [shown(first), shown(second)]
-    counted = _call(served.stats, filters=filters, workspaces='all')
+    counted = _call(served.stats, filters=filters, workspaces='all', include=['links'])
     assert counted['ok'] and counted['complete'], counted
     assert counted['totals']['records'] == 2
 
@@ -184,7 +184,8 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     from daecore.operations.runtime import operation_scope
 
     memory = _remember(served, 'A note whose support changes during the read.')
-    baseline = _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all')
+    reports = ['links', 'citations', 'facets', 'attribution']
+    baseline = _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=reports)
     attach = SqlcipherBackend.attach_query_snapshot
     changed = False
 
@@ -206,7 +207,7 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     filters = {'id_prefix': ['mem_']}
     if surface != 'stats':
         filters['links'] = {'type': 'cites'}
-    packet = _call(tool, filters=filters, workspaces='all')
+    packet = _call(tool, filters=filters, workspaces='all', include=reports if surface != 'browse' else None)
     assert changed
     if surface == 'stats':
         assert packet['ok'] and packet['complete'] is True and 'links' not in packet
@@ -300,7 +301,7 @@ def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served)
                     content='The note no longer links anywhere.')
     assert _listed(served, {'type': 'cites', 'status': 'current'}) == set()
     assert _listed(served, {'type': 'links_to'}) == set()
-    assert _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all')['links']['written']['resolved'] == 0
+    assert _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=['links'])['links']['written']['resolved'] == 0
 
 
 def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(served):
@@ -321,7 +322,7 @@ def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(serve
     )
     assert served.store.get(cited).citations[0]['edge_id'] == before
     assert _listed(served, {'type': 'cites', 'status': 'modified'}) == set()
-    counts = _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all')['links']['citations']
+    counts = _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=['citations', 'links'])['links']['citations']
     assert counts['modified'] == 0 and counts['pending'] == 1
 
 
@@ -343,7 +344,7 @@ def test_combinations_without_a_meaning_are_refused(served, links):
 
 
 def test_stats_count_citations_by_status_and_written_links_by_resolution(served, graph):
-    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['citations', 'links'])
     assert packet['ok'] and packet['complete'], packet
     links = packet['links']
     assert links['citations'] == {
@@ -351,9 +352,9 @@ def test_stats_count_citations_by_status_and_written_links_by_resolution(served,
         'by_owner': {'body': 6, 'note': 1},
     }
     assert links['written'] == {'resolved': 1, 'not available here': 0, 'ambiguous': 0, 'web address': 1}
-    narrowed = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces=['test'])['links']
+    narrowed = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces=['test'], include=['citations', 'links'])['links']
     assert narrowed['citations']['unresolved'] == 1 and narrowed['citations']['current'] == 4
-    everything = _call(served.stats, workspaces=['test'])['links']
+    everything = _call(served.stats, workspaces=['test'], include=['citations', 'links'])['links']
     # The guide's link to the notes, which are gone, beside the memories' links.
     assert everything['written'] == {'resolved': 1, 'not available here': 1, 'ambiguous': 0, 'web address': 1}
 
@@ -368,7 +369,7 @@ def test_a_link_into_an_archived_file_resolves_only_when_archived_documents_are_
         conn.commit()
 
     def written(**filters):
-        packet = _call(served.stats, filters=filters or None, workspaces=['test'])
+        packet = _call(served.stats, filters=filters or None, workspaces=['test'], include=['links'])
         assert packet['ok'], packet
         return packet['links']['written']
 
@@ -392,7 +393,7 @@ def test_stats_include_local_annotation_links_on_consented_imported_memories(ser
     annotate_record(served.store, record.id, content='Read [the guide](docs/guide.md).')
     _project(served, record.id, consent=consent)
     assert _listed(served, {'type': 'links_to'}) == {record.id}
-    packet = _call(served.stats, filters={'id_prefix': ['imp_']}, workspaces='all')
+    packet = _call(served.stats, filters={'id_prefix': ['imp_']}, workspaces='all', include=['links'])
     assert packet['ok'] and packet['complete']
     assert packet['links']['written']['resolved'] == 1
 
@@ -405,7 +406,7 @@ def test_hidden_evidence_changes_neither_the_filter_nor_the_counts(served, graph
                                 ('stale', {'type': 'cites', 'status': 'stale'}),
                                 ('none', {'absent': True}))
         }
-        stats = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+        stats = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['links'])
         return pages, stats['links'], stats['totals']
 
     before = seen()
@@ -446,13 +447,13 @@ def test_hidden_evidence_changes_neither_the_filter_nor_the_counts(served, graph
 def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, graph, monkeypatch):
     from daecore.server.reads import browse_links
 
-    exact = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    exact = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['citations', 'links'])
 
     def late(*_args, **_kwargs):
         raise browse_links.LinkCountDeadline
 
     monkeypatch.setattr(browse_links, 'written_link_counts', late)
-    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['citations', 'links'])
     assert packet['ok'] and packet['complete'] is True and 'links' not in packet
     assert [notice['code'] for notice in packet['notices']] == ['links_incomplete']
     assert (packet['totals'], packet['citations']) == (exact['totals'], exact['citations'])
@@ -491,7 +492,7 @@ def test_a_busy_index_leaves_memory_counts_exact(served, graph, monkeypatch):
 
     from daecore.storage.database import ReadPoolUnavailable
 
-    exact = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    exact = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['links'])
 
     @contextmanager
     def busy(**_kwargs):
@@ -499,7 +500,7 @@ def test_a_busy_index_leaves_memory_counts_exact(served, graph, monkeypatch):
         yield
 
     monkeypatch.setattr(serving_context().searcher(allow_build=False), 'read_snapshot', busy)
-    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['links'])
     assert packet['ok'] and packet['complete'] is True and 'links' not in packet
     assert [notice['code'] for notice in packet['notices']] == ['links_unavailable']
     assert packet['totals'] == exact['totals']
@@ -517,7 +518,7 @@ def test_optional_link_counts_do_not_hide_a_population_change(served, graph, mon
         return attach(reader, conn, **kwargs)
 
     monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', changed)
-    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['links'])
     assert attempted == [True]
     assert not packet['ok'] and packet['code'] == 'snapshot_changed'
     assert 'totals' not in packet
