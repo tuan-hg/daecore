@@ -85,22 +85,12 @@ from typing import Any
 
 from daecore import envconf, exception_text, read_posture
 from daecore.observability.rotate import append_with_rotation as _rotate_append
-from daecore.observability.rotate import (
-    read_rotated_lines,
-    rotated_log_paths,
-)
 from daecore.observability.semconv import validate_event_record
 from daecore.observability.telemetry_seal import (
-    TelemetrySealError,
     archive_sealed_segment,
-    archive_segment_paths,
-    is_sealed_line,
-    open_line,
-    read_archive_segment_lines,
     seal_line,
     telemetry_key,
 )
-from daecore.path_lock import serialized_path
 from daecore.relay_support.diagnostics import stderr_note
 
 # Version 2 means ``chunk_count`` is delivery-only, all delivered channels are
@@ -292,179 +282,10 @@ def _chunk_summary(result: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _open_entry(line: str, key: bytes | None) -> dict[str, Any] | None:
-    """Open one sealed log line into its entry dict; None when unreadable."""
-    if not is_sealed_line(line):
-        return None
-    plaintext = open_line(line, key)
-    if plaintext is None:
-        return None
-    try:
-        entry = json.loads(plaintext)
-    except json.JSONDecodeError:
-        return None
-    return entry if isinstance(entry, dict) else None
-
-
-def _iter_archive_lines(path: Path):
-    """Yield physical identity plus sealed lines from retained segments."""
-    for segment in archive_segment_paths(path):
-        for line_number, line in enumerate(
-            read_archive_segment_lines(segment),
-            start=1,
-        ):
-            yield segment, line_number, line
-
-
-def read_entries(
-    *,
-    since: datetime | None = None,
-    until: datetime | None = None,
-    source: str | None = None,
-    limit: int | None = None,
-    offset: int = 0,
-    include_archive: bool = False,
-) -> tuple[list[dict[str, Any]], int]:
-    """Read entries with optional time/source filtering.
-
-    Returns ``(entries, total_matching)``. ``total_matching`` counts ALL
-    entries that pass the filter, not just the paginated slice.
-
-    Reads one coherent bounded active-plus-roll snapshot — the live
-    window. ``include_archive=True`` additionally decrypts graduated
-    archive segments so history older than the ring is visible.
-    """
-    path = log_path()
-    key = telemetry_key()
-    matched: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    total = 0
-
-    def _consume(
-        raw_line: str,
-        *,
-        archive_segment: Path | None = None,
-        line_number: int | None = None,
-    ) -> None:
-        nonlocal total
-        line = raw_line.strip()
-        if not line:
-            return
-        if is_sealed_line(line):
-            entry = _open_entry(line, key)
-        else:
-            entry = None
-        if entry is None:
-            if archive_segment is not None:
-                location = archive_segment.name
-                if line_number is not None:
-                    location += f' line {line_number}'
-                raise TelemetrySealError(
-                    f'archive segment {location} could not be opened'
-                )
-            return
-        if not _entry_matches(entry, since=since, until=until, source=source):
-            return
-        entry_id = entry.get('id')
-        if isinstance(entry_id, str):
-            if entry_id in seen_ids:
-                return
-            seen_ids.add(entry_id)
-        total += 1
-        matched.append(entry)
-
-    if include_archive:
-        # Rotation and archival use this same lock. Holding it across both
-        # collections prevents a roll from moving between the archive pass
-        # and the ring pass, which would otherwise omit or duplicate history.
-        if archive_segment_paths(path) or rotated_log_paths(path):
-            try:
-                with serialized_path(path):
-                    for segment, line_number, line in _iter_archive_lines(path):
-                        _consume(
-                            line,
-                            archive_segment=segment,
-                            line_number=line_number,
-                        )
-                    for _segment, _line_number, line in read_rotated_lines(path):
-                        _consume(line)
-            except TelemetrySealError:
-                raise
-            except (OSError, UnicodeError) as exc:
-                raise TelemetrySealError(
-                    f'telemetry history could not be read ({exception_text.reason(exc)})'
-                ) from exc
-    elif rotated_log_paths(path):
-        try:
-            rows = read_rotated_lines(path)
-        except OSError:
-            rows = []
-        for _segment, _line_number, line in rows:
-            _consume(line)
-
-    # Newest-first ordering gives reports a stable recency-first view.
-    matched.sort(key=lambda entry: str(entry.get('ts') or ''), reverse=True)
-    end = offset + limit if limit is not None else len(matched)
-    return matched[offset:end], total
-
-
-def _entry_matches(
-    entry: dict[str, Any],
-    *,
-    since: datetime | None,
-    until: datetime | None,
-    source: str | None,
-) -> bool:
-    if source is not None:
-        chunks = entry.get('chunks')
-        if not isinstance(chunks, list) or not any(
-            isinstance(chunk, dict)
-            and chunk.get('shown') != 'computed_only'
-            and chunk.get('source') == source
-            for chunk in chunks
-        ):
-            return False
-    if since is None and until is None:
-        return True
-    ts_str = entry.get('ts')
-    if not isinstance(ts_str, str):
-        return True  # malformed, but don't filter out
-    try:
-        ts = datetime.fromisoformat(ts_str.replace('Z', '+00:00'))
-    except ValueError:
-        return True
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=UTC)
-    else:
-        ts = ts.astimezone(UTC)
-    normalized_since = _as_utc(since)
-    normalized_until = _as_utc(until)
-    if normalized_since is not None and ts < normalized_since:
-        return False
-    if normalized_until is not None and ts > normalized_until:
-        return False
-    return True
-
-
-def _as_utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
-
-
-
-
-
-
-
-
 __all__ = [
     'DEFAULT_LOG_FILENAME',
     'QUERY_RESULT_SCHEMA_VERSION',
     'append_recall',
     'log_path',
-    'read_entries',
     'reindex_log_path',
 ]

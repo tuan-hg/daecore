@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
+from tests._helpers.query_log import read_query_entries
+
 TEST_KEY = b'k' * 32
 
 
@@ -39,7 +41,7 @@ def _logged(tmp_path, monkeypatch, **fields) -> dict:
     _pin_key()
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
     assert query_log.append_recall(**fields)
-    (entry,), _total = query_log.read_entries()
+    (entry,), _total = read_query_entries()
     return entry
 
 
@@ -79,7 +81,6 @@ def test_chunk_count_excludes_computed_only_candidates(tmp_path, monkeypatch) ->
 
 
 def test_read_entries_includes_rotated_history(tmp_path, monkeypatch) -> None:
-    from daecore.observability import query_log
 
     _pin_key()
     path = tmp_path / 'queries.jsonl'
@@ -97,101 +98,16 @@ def test_read_entries_includes_rotated_history(tmp_path, monkeypatch) -> None:
     path.with_suffix('.jsonl.1').write_text(_sealed(older), encoding='utf-8')
     path.write_text(_sealed(newer), encoding='utf-8')
 
-    entries, total = query_log.read_entries()
+    entries, total = read_query_entries()
 
     assert total == 2
     assert [entry['id'] for entry in entries] == ['q-new', 'q-old']
-
-
-def test_ring_readers_never_accept_plaintext_lines(tmp_path, monkeypatch) -> None:
-    """Sealed-only reading: plaintext in the ring is unreadable, not legacy."""
-    from daecore.observability import query_log
-
-    _pin_key()
-    path = tmp_path / 'queries.jsonl'
-    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
-    sealed_entry = {
-        'id': 'q-sealed',
-        'ts': '2026-07-28T00:00:00.000Z',
-        'tool': 'recall_memory',
-        'query': 'sealed',
-        'chunk_count': 0,
-        'duration_ms': 1,
-        'chunks': [],
-    }
-    plaintext_entry = {**sealed_entry, 'id': 'q-plaintext', 'query': 'plaintext'}
-    path.write_text(
-        json.dumps(plaintext_entry) + '\n' + _sealed(sealed_entry),
-        encoding='utf-8',
-    )
-
-    entries, total = query_log.read_entries()
-
-    assert total == 1
-    assert [entry['id'] for entry in entries] == ['q-sealed']
-
-
-def test_query_reader_skips_non_object_json(tmp_path, monkeypatch) -> None:
-    from daecore.observability import query_log
-
-    _pin_key()
-    query_path = tmp_path / 'queries.jsonl'
-    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(query_path))
-    valid_query = {
-        'id': 'q-valid',
-        'ts': '2026-07-28T00:00:00.000Z',
-        'tool': 'recall_memory',
-        'query': 'valid',
-        'chunk_count': 0,
-        'duration_ms': 1,
-        'chunks': [],
-    }
-    undated_query = {
-        **valid_query,
-        'id': 'q-undated',
-        'ts': None,
-    }
-    query_path.write_text(
-        _sealed([], undated_query, valid_query),
-        encoding='utf-8',
-    )
-
-    assert query_log.read_entries() == ([valid_query, undated_query], 2)
-
-
-def test_source_filter_uses_delivered_rows_only(tmp_path, monkeypatch) -> None:
-    from daecore.observability import query_log
-
-    _pin_key()
-    path = tmp_path / 'queries.jsonl'
-    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
-    entry = {
-        'id': 'q-1',
-        'ts': '2026-07-28T00:00:00.000Z',
-        'tool': 'recall_risks',
-        'query': 'deployment failure',
-        'chunk_count': 1,
-        'duration_ms': 1,
-        'chunks': [
-            {'chunk_id': 'shown', 'source': 'docs', 'shown': 'delivered'},
-            {
-                'chunk_id': 'cut',
-                'source': 'generated_memory',
-                'shown': 'computed_only',
-            },
-        ],
-    }
-    path.write_text(_sealed(entry), encoding='utf-8')
-
-    assert query_log.read_entries(source='docs')[1] == 1
-    assert query_log.read_entries(source='generated_memory') == ([], 0)
 
 
 def test_archive_holds_graduated_history_without_a_reset_path(
     tmp_path, monkeypatch,
 ) -> None:
     """Rotation graduates history and the read surface preserves both tiers."""
-    from daecore.observability import query_log
     from daecore.observability.telemetry_seal import (
         archive_sealed_segment,
         archive_segment_paths,
@@ -221,33 +137,10 @@ def test_archive_holds_graduated_history_without_a_reset_path(
     archive_sealed_segment(graduating_roll, base_path=path)
     path.write_text(_sealed(recent), encoding='utf-8')
 
-    assert query_log.read_entries() == ([recent], 1)
-    entries, total = query_log.read_entries(include_archive=True)
-    assert total == 2
-    assert [entry['id'] for entry in entries] == ['q-recent', 'q-old']
+    assert read_query_entries() == ([recent], 1)
+    from daecore.observability.semconv import verify_event_logs
 
-    assert query_log.read_entries(include_archive=True) == (entries, 2)
+    for _ in range(2):
+        report = verify_event_logs(tmp_path, include_query_archive=True)
+        assert report.ok and report.records_checked == 2 and report.files_checked == 2
     assert len(archive_segment_paths(path)) == 1
-
-
-def test_read_entries_treats_legacy_naive_timestamps_as_utc(
-    tmp_path, monkeypatch,
-) -> None:
-    from daecore.observability import query_log
-
-    _pin_key()
-    path = tmp_path / 'queries.jsonl'
-    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
-    recent_naive = {
-        'id': 'q-naive',
-        'ts': datetime.now(UTC).replace(tzinfo=None).isoformat(),
-        'tool': 'recall_memory',
-        'query': 'legacy naive timestamp',
-        'chunk_count': 0,
-        'duration_ms': 1,
-        'chunks': [],
-    }
-    path.write_text(_sealed(recent_naive), encoding='utf-8')
-
-    since = datetime.now(UTC) - timedelta(days=30)
-    assert query_log.read_entries(since=since)[1] == 1

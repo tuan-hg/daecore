@@ -5,7 +5,7 @@ import pytest
 
 from daecore.observability import query_log
 from daecore.observability.telemetry_seal import configure_telemetry_key
-from tests._helpers.query_log import channel_status
+from tests._helpers.query_log import channel_status, read_query_entries
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def _chunk_summary(tmp_path, monkeypatch):
             tool='recall_memory', query='q', results=[result], duration_ms=1,
             channel_status=channel_status(corpus=1),
         )
-        entries, _total = query_log.read_entries()
+        entries, _total = read_query_entries()
         return entries[0]['chunks'][0]
 
     return summarize

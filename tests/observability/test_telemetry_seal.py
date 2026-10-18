@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from tests._helpers.query_log import channel_status
+from tests._helpers.query_log import channel_status, read_query_entries
 
 TEST_KEY = b'k' * 32
 OTHER_KEY = b'x' * 32
@@ -99,7 +99,7 @@ def test_append_recall_writes_only_sealed_lines(tmp_path, monkeypatch) -> None:
     raw = path.read_text(encoding='utf-8')
     assert 'content never rests plaintext' not in raw
     assert all(is_sealed_line(line) for line in raw.splitlines() if line.strip())
-    entries, total = query_log.read_entries()
+    entries, total = read_query_entries()
     assert total == 1
     assert entries[0]['query'] == 'content never rests plaintext'
 
@@ -269,9 +269,7 @@ def test_archive_publish_failure_keeps_the_source_for_retry(
 def test_include_archive_refuses_partial_results_when_a_segment_is_unreadable(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.observability import query_log
     from daecore.observability.telemetry_seal import (
-        TelemetrySealError,
         archive_sealed_segment,
         seal_line,
     )
@@ -291,14 +289,17 @@ def test_include_archive_refuses_partial_results_when_a_segment_is_unreadable(
     # detect that a complete retained record disappeared.
     segment.write_text(first + '\n', encoding='utf-8')
 
-    with pytest.raises(TelemetrySealError):
-        query_log.read_entries(include_archive=True)
+    from daecore.observability.semconv import verify_event_logs
+
+    report = verify_event_logs(tmp_path, include_query_archive=True)
+    assert not report.ok and report.records_checked == 0
+    assert [(issue.code, issue.file) for issue in report.issues] == [('unreadable_archive_segment', segment.name)]
 
 
-def test_include_archive_reads_one_snapshot_while_rotation_waits(
+def test_archive_verification_keeps_one_snapshot_without_blocking_rotation(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.observability import query_log
+    from daecore.observability import semconv, telemetry_seal
     from daecore.observability.telemetry_seal import (
         archive_sealed_segment,
         seal_line,
@@ -310,7 +311,7 @@ def test_include_archive_reads_one_snapshot_while_rotation_waits(
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
     archived = _entry('q-archived')
     archived['ts'] = '2026-07-27T00:00:00.000Z'
-    live = {**archived, 'id': 'q-live', 'ts': '2026-07-28T00:00:00.000Z'}
+    live = {**archived, 'id': 'q-live', 'ts': '2026-07-28T00:00:00.000Z', 'chunk_count': 'invalid'}
     roll = tmp_path / 'graduating-roll.jsonl'
     roll.write_text(
         seal_line(json.dumps(archived), TEST_KEY) + '\n',
@@ -321,18 +322,20 @@ def test_include_archive_reads_one_snapshot_while_rotation_waits(
         seal_line(json.dumps(live), TEST_KEY) + '\n',
         encoding='utf-8',
     )
+    baseline = semconv.verify_event_logs(tmp_path, include_query_archive=True)
+    assert not baseline.ok and len(baseline.issues) == 1
 
     reader_entered_archive = threading.Event()
     release_reader = threading.Event()
     writer_acquired_lock = threading.Event()
-    real_read_segment = query_log.read_archive_segment_lines
+    real_read_segment = telemetry_seal.read_archive_segment_lines
 
     def _blocked_read(segment):
         reader_entered_archive.set()
         assert release_reader.wait(2)
         return real_read_segment(segment)
 
-    monkeypatch.setattr(query_log, 'read_archive_segment_lines', _blocked_read)
+    monkeypatch.setattr(telemetry_seal, 'read_archive_segment_lines', _blocked_read)
 
     def _graduate_live() -> None:
         with serialized_path(path):
@@ -340,13 +343,46 @@ def test_include_archive_reads_one_snapshot_while_rotation_waits(
             archive_sealed_segment(path, base_path=path)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        read_future = pool.submit(query_log.read_entries, include_archive=True)
+        read_future = pool.submit(semconv.verify_event_logs, tmp_path, include_query_archive=True)
         assert reader_entered_archive.wait(2)
         write_future = pool.submit(_graduate_live)
-        assert not writer_acquired_lock.wait(0.2)
-        release_reader.set()
-        entries, total = read_future.result(timeout=2)
+        assert writer_acquired_lock.wait(2)
         write_future.result(timeout=2)
+        release_reader.set()
+        report = read_future.result(timeout=2)
 
-    assert total == 2
-    assert [entry['id'] for entry in entries] == ['q-live', 'q-archived']
+    assert report.records_checked == 2 and report.files_checked == 2
+    # Omitting the captured live row or reading its new archive twice changes this verdict.
+    assert report.issues == baseline.issues
+
+
+def test_archive_verification_releases_each_segment_before_reading_the_next(tmp_path, monkeypatch):
+    import weakref
+
+    from daecore.observability import telemetry_seal
+    from daecore.observability.semconv import verify_event_logs
+
+    _pin_key()
+    base = tmp_path / 'queries.jsonl'
+    for segment in range(5):
+        roll = tmp_path / 'graduate.jsonl'
+        roll.write_text(''.join(telemetry_seal.seal_line(json.dumps(_entry(f'q-{segment}-{row}')), TEST_KEY) + '\n'
+                                for row in range(3)), encoding='utf-8')
+        telemetry_seal.archive_sealed_segment(roll, base_path=base)
+    read = telemetry_seal.read_archive_segment_lines
+    retained = []
+
+    class Line(str):
+        pass
+
+    def observed(path):
+        # The consumer can still hold its last loop value, but not a prior segment.
+        assert sum(reference() is not None for reference in retained) <= 1
+        lines = [Line(line) for line in read(path)]
+        retained.extend(weakref.ref(line) for line in lines)
+        return lines
+
+    monkeypatch.setattr(telemetry_seal, 'read_archive_segment_lines', observed)
+    report = verify_event_logs(tmp_path, include_query_archive=True)
+    assert report.ok and report.records_checked == 15 and report.files_checked == 5
+    assert all(reference() is None for reference in retained)

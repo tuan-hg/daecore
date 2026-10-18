@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -793,6 +794,21 @@ def _validate_event_record(
     return issues
 
 
+def _archive_verification_lines(segments, log_name, issues):
+    """Verify one immutable archive segment at a time, outside the writer lock."""
+    from daecore.observability.telemetry_seal import TelemetrySealError, read_archive_segment_lines
+
+    for segment in segments:
+        try:
+            lines = read_archive_segment_lines(segment)
+        except TelemetrySealError as exc:
+            issues.append(_issue(log_name, 'unreadable_archive_segment', str(exc), segment.name, None))
+            continue
+        for line_number, line in enumerate(lines, 1):
+            yield segment, line_number, line
+        del lines
+
+
 def verify_event_logs(
     home: Path | str,
     *,
@@ -818,56 +834,30 @@ def verify_event_logs(
             archive_segments = archive_segment_paths(path)
         if not segments and not archive_segments:
             continue
-        lines: list[tuple[Path, int, str]] = []
+        lines = []
+        archive_issues: list[EventValidationIssue] = []
+        ring_issues: list[EventValidationIssue] = []
         if scan_query_archive:
-            from daecore.observability.telemetry_seal import (
-                TelemetrySealError,
-                archive_segment_paths,
-                read_archive_segment_lines,
-            )
-
+            # Published archives are immutable. Capture their identities and
+            # the bounded live ring under the rotation lock, then let writers
+            # proceed while authentication and semantic checks read that view.
             with serialized_path(path):
                 archive_segments = archive_segment_paths(path)
                 segments = rotated_log_paths(path)
                 files_checked += len(archive_segments) + len(segments)
-                for archive_segment in archive_segments:
-                    try:
-                        archived_lines = read_archive_segment_lines(archive_segment)
-                    except TelemetrySealError as exc:
-                        issues.append(_issue(
-                            log_name,
-                            'unreadable_archive_segment',
-                            str(exc),
-                            archive_segment.name,
-                            None,
-                        ))
-                        continue
-                    lines.extend(
-                        (archive_segment, line_number, line)
-                        for line_number, line in enumerate(archived_lines, start=1)
-                    )
                 try:
-                    lines.extend(read_rotated_lines(path))
+                    lines = read_rotated_lines(path)
                 except OSError as exc:
-                    issues.append(_issue(
-                        log_name,
-                        'read_error',
-                        f'could not read {schema.filename}: {exc}',
-                        schema.filename,
-                        None,
-                    ))
+                    ring_issues.append(_issue(log_name, 'read_error',
+                                               f'could not read {schema.filename}: {exc}', schema.filename, None))
+            lines = chain(_archive_verification_lines(archive_segments, log_name, archive_issues), lines)
         else:
             files_checked += len(segments)
             try:
                 lines = read_rotated_lines(path)
             except OSError as exc:
-                issues.append(_issue(
-                    log_name,
-                    'read_error',
-                    f'could not read {schema.filename}: {exc}',
-                    schema.filename,
-                    None,
-                ))
+                issues.append(_issue(log_name, 'read_error',
+                                     f'could not read {schema.filename}: {exc}', schema.filename, None))
                 continue
         sealed_key: bytes | None = None
         if schema.sealed:
@@ -878,6 +868,11 @@ def verify_event_logs(
 
             sealed_key = telemetry_key()
             if sealed_key is None:
+                # Archive hashes still carry evidence when decryption is unavailable.
+                for _line in lines:
+                    pass
+                issues.extend(archive_issues)
+                issues.extend(ring_issues)
                 issues.append(_issue(
                     log_name,
                     'telemetry_key_unavailable',
@@ -887,6 +882,7 @@ def verify_event_logs(
                     None,
                 ))
                 continue
+        record_issues: list[EventValidationIssue] = []
         for segment, line_number, raw_line in lines:
             line_text = raw_line.strip()
             if not line_text:
@@ -895,7 +891,7 @@ def verify_event_logs(
             if schema.sealed:
                 opened = open_line(line_text, sealed_key)
                 if opened is None:
-                    issues.append(_issue(
+                    record_issues.append(_issue(
                         log_name,
                         'unreadable_sealed_line',
                         'sealed telemetry line could not be opened',
@@ -907,7 +903,7 @@ def verify_event_logs(
             try:
                 row = json.loads(line_text)
             except json.JSONDecodeError as exc:
-                issues.append(_issue(
+                record_issues.append(_issue(
                     log_name,
                     'invalid_json',
                     f'invalid JSON: {exc}',
@@ -916,7 +912,7 @@ def verify_event_logs(
                 ))
                 continue
             if not isinstance(row, dict):
-                issues.append(_issue(
+                record_issues.append(_issue(
                     log_name,
                     'invalid_record_type',
                     'event record must be a JSON object',
@@ -924,12 +920,15 @@ def verify_event_logs(
                     line_number,
                 ))
                 continue
-            issues.extend(_validate_event_record(
+            record_issues.extend(_validate_event_record(
                 log_name,
                 row,
                 file=segment.name,
                 line=line_number,
             ))
+        issues.extend(archive_issues)
+        issues.extend(ring_issues)
+        issues.extend(record_issues)
     return EventVerificationReport(
         home=str(root),
         files_checked=files_checked,

@@ -28,6 +28,7 @@ from daecore.retrieval.selection import ChunkSelection
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection  # noqa: E402
 from tests._helpers.evidence_ids import shown
+from tests._helpers.query_log import read_query_entries
 from tests._helpers.replies import internal_packet, shown_packet
 from tests._helpers.search_membership import membership_connection, memory_store_stub
 from tests._server_test_helpers import configured_server
@@ -360,7 +361,6 @@ def test_separate_passages_keep_valid_query_log_counts(
     fused_recall, monkeypatch, tmp_path,
 ):
     """A parent never absorbs another selected passage or its delivery row."""
-    from daecore.observability import query_log
     from daecore.observability.telemetry_seal import configure_telemetry_key
 
     srv, _reranker = fused_recall()
@@ -395,7 +395,7 @@ def test_separate_passages_keep_valid_query_log_counts(
     configure_telemetry_key(b'k' * 32)
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
     assert write_query_entry(**captured)
-    (entry,), _total = query_log.read_entries()
+    (entry,), _total = read_query_entries()
     # The absorbed fragments are accounted for without being counted as
     # results the caller received.
     assert entry['chunk_count'] == sum(
@@ -428,7 +428,7 @@ def test_recall_logging_uses_its_serving_settings_and_keeps_history(fused_recall
         f'[query_log]\nenabled = {str(not enabled).lower()}\n'.encode()))
     server_tools_recall.recall('render another page')
 
-    entries, total = query_log.read_entries()
+    entries, total = read_query_entries()
     assert total == 1 + 2 * enabled
     assert {entry['query'] for entry in entries} == (
         {'earlier query', 'render a page', 'render another page'} if enabled else {'earlier query'}

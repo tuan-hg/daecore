@@ -20,15 +20,15 @@ def _clear_process_lock_state():
 
 
 def test_locked_common_boot_runs_no_content_or_maintenance_hook(monkeypatch):
-    from daecore.observability import query_log
+    from daecore.observability import semconv
 
     monkeypatch.setattr(
         transport.threading, 'Thread',
         lambda **_kwargs: pytest.fail('locked mode must not start warmup'),
     )
     monkeypatch.setattr(
-        query_log, 'read_entries',
-        lambda **_kwargs: pytest.fail('locked mode must not inspect query telemetry'),
+        semconv, 'verify_event_logs',
+        lambda *_args, **_kwargs: pytest.fail('locked mode must not inspect query telemetry'),
     )
     lock_state.set_locked('test key unavailable')
 

@@ -62,7 +62,8 @@ def test_archival_refuses_linked_sources_and_duplicate_targets(tmp_path, linked)
 def test_archive_inclusive_query_read_refuses_linked_ring_segment(tmp_path, monkeypatch, suffix):
     import json
 
-    from daecore.observability import query_log
+    from daecore.observability import telemetry_seal
+    from daecore.observability.semconv import verify_event_logs
 
     log, protected = tmp_path / 'queries.jsonl', tmp_path / 'protected'
     key = b'k' * 32
@@ -71,9 +72,11 @@ def test_archive_inclusive_query_read_refuses_linked_ring_segment(tmp_path, monk
     protected.write_bytes(content)
     os.link(protected, tmp_path / (log.name + suffix))
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(log))
-    monkeypatch.setattr(query_log, 'telemetry_key', lambda: key)
-    with pytest.raises(TelemetrySealError, match='regular file'):
-        query_log.read_entries(include_archive=True)
+    monkeypatch.setattr(telemetry_seal, 'telemetry_key', lambda: key)
+    report = verify_event_logs(tmp_path, include_query_archive=True)
+    assert not report.ok and report.records_checked == 0
+    assert [issue.code for issue in report.issues] == ['read_error']
+    assert 'regular file' in report.issues[0].message
     assert protected.read_bytes() == content
 
 
