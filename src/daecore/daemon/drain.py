@@ -7,11 +7,12 @@ rejects new requests once draining has begun, and the wait loop that
 either completes naturally (every in-flight request finished) or fires
 the force-close timeout (default 30 seconds).
 
-Replacement state transitions are one-way and reset only by process restart:
+Each drain has its own completion signal. Failed maintenance may reopen admission:
 
     ACTIVE  → DRAINING   `/admin/replace` accepted, drain started
     DRAINING → DRAINED   in-flight count reached zero before the deadline
     DRAINING → FORCED    deadline fired with in-flight requests still open
+    DRAINED/FORCED → ACTIVE   failed maintenance reopened admission
 
 `ACTIVE` is the only state in which the request-gate middleware allows
 new traffic.  Once `DRAINING` (or later) the gate returns 503, so the
@@ -124,6 +125,7 @@ class DrainController:
         with self._lock:
             if self._state != DrainState.ACTIVE:
                 return False
+            self._drained_event = threading.Event()
             self._state = DrainState.DRAINING
             self._drain_started_at = time.monotonic()
         return True
@@ -161,6 +163,7 @@ class DrainController:
             if self._state in (DrainState.DRAINED, DrainState.FORCED):
                 return self._state
             started_at = self._drain_started_at
+            drained_event = self._drained_event
         assert started_at is not None  # invariant: set on DRAINING entry
 
         budget = timeout_sec if timeout_sec is not None else self._force_close_timeout_sec
@@ -169,24 +172,24 @@ class DrainController:
         while True:
             # An exhausted wait budget does not make completed work active.
             if self.active_request_count <= 0:
-                return self._finish(DrainState.DRAINED)
+                return self._finish(DrainState.DRAINED, drained_event)
             if cancel_event is not None and cancel_event.is_set():
-                return self._finish(DrainState.FORCED)
+                return self._finish(DrainState.FORCED, drained_event)
             remaining = deadline - time.monotonic()
             if not remaining > 0:
-                return self._finish(DrainState.FORCED)
-            if self._drained_event.wait(timeout=min(self._poll_interval_sec, remaining)):
+                return self._finish(DrainState.FORCED, drained_event)
+            if drained_event.wait(timeout=min(self._poll_interval_sec, remaining)):
                 # Another caller closed the drain window.
                 return self.state
 
-    def _finish(self, terminal: DrainState) -> DrainState:
-        """Internal helper: flip DRAINING → terminal once, idempotent."""
+    def _finish(self, terminal: DrainState, drained_event: threading.Event) -> DrainState:
+        """Complete only the drain this waiter observed, publishing under its lock."""
         with self._lock:
-            if self._state in (DrainState.DRAINED, DrainState.FORCED):
+            if self._drained_event is not drained_event or self._state is not DrainState.DRAINING:
                 return self._state
             self._state = terminal
             self._drain_ended_at = time.monotonic()
-        self._drained_event.set()
+            drained_event.set()
         return terminal
 
     def reopen_after_failed_maintenance(self) -> bool:
@@ -204,7 +207,6 @@ class DrainController:
             self._state = DrainState.ACTIVE
             self._drain_started_at = None
             self._drain_ended_at = None
-            self._drained_event.clear()
         return True
 
 
@@ -229,8 +231,7 @@ def get_controller() -> DrainController:
 def reset_controller_for_tests() -> None:
     """Drop the singleton so the next `get_controller()` returns a fresh one.
 
-    The drain state is one-way per process by design; tests that exercise
-    multiple state transitions need this escape hatch.
+    Independent test cases must not share drain state or request counts.
     """
     global _global_controller
     with _global_controller_lock:

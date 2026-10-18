@@ -1,6 +1,6 @@
 """Graceful drain protocol regression coverage.
 
-State machine: ACTIVE -> DRAINING -> {DRAINED | FORCED}, one-way per process.
+State machine: ACTIVE -> DRAINING -> {DRAINED | FORCED}; failed maintenance can reopen it.
 Gate semantics: only ACTIVE accepts new traffic; everything else returns 503.
 Replace endpoint: triggers drain, blocks until terminal, returns final state.
 Downgrade refusal: target version older than current is rejected at the
@@ -26,6 +26,91 @@ from daecore.daemon.drain import (
 from daecore.server import health as server_health
 from daecore.server import maintenance as server_maintenance
 from daecore.server.http import builder as server_http
+
+
+@pytest.mark.parametrize('new_drain', [False, True])
+def test_a_delayed_waiter_cannot_close_reopened_admission(new_drain):
+    observed, resume = threading.Event(), threading.Event()
+
+    class Controller(DrainController):
+        @property
+        def active_request_count(self):
+            count = super().active_request_count
+            if threading.current_thread().name == 'old-drain-waiter':
+                observed.set()
+                assert resume.wait(5)
+            return count
+
+    controller = Controller()
+    assert controller.request_drain()
+    old = threading.Thread(target=controller.wait_for_drain, name='old-drain-waiter')
+    old.start()
+    try:
+        assert observed.wait(5)
+        assert controller.wait_for_drain() is DrainState.DRAINED
+        assert controller.reopen_after_failed_maintenance()
+        if new_drain:
+            assert controller.try_admit_request()
+            assert controller.request_drain()
+        resume.set()
+        old.join(5)
+        assert not old.is_alive()
+        assert controller.state is (DrainState.DRAINING if new_drain else DrainState.ACTIVE)
+        if new_drain:
+            assert controller.active_request_count == 1
+            controller.finish_request()
+            assert controller.wait_for_drain() is DrainState.DRAINED
+    finally:
+        resume.set()
+        old.join(5)
+
+
+def test_drain_completion_is_published_before_admission_can_reopen(monkeypatch):
+    from types import SimpleNamespace
+
+    from daecore.daemon import drain
+
+    publishing, publish = threading.Event(), threading.Event()
+    reopen_attempted = threading.Event()
+    acquired = []
+    lock = threading.Lock()
+
+    class ObservedLock:
+        def __enter__(self):
+            ready = lock.acquire(blocking=False)
+            if threading.current_thread().name == 'reopener':
+                acquired.append(ready)
+                reopen_attempted.set()
+            if not ready:
+                lock.acquire()
+
+        def __exit__(self, *_):
+            lock.release()
+
+    class CompletionEvent(threading.Event):
+        def set(self):
+            publishing.set()
+            assert publish.wait(5)
+            super().set()
+
+    monkeypatch.setattr(drain, 'threading', SimpleNamespace(Lock=ObservedLock, Event=CompletionEvent))
+    controller = DrainController()
+    controller.request_drain()
+    finisher = threading.Thread(target=controller.wait_for_drain)
+    reopener = threading.Thread(target=controller.reopen_after_failed_maintenance, name='reopener')
+    finisher.start()
+    try:
+        assert publishing.wait(5)
+        reopener.start()
+        assert reopen_attempted.wait(5)
+        assert acquired == [False], 'admission reopened before drain completion was published'
+    finally:
+        publish.set()
+        finisher.join(5)
+        if reopener.ident is not None:
+            reopener.join(5)
+    assert not finisher.is_alive() and not reopener.is_alive()
+    assert controller.state is DrainState.ACTIVE
 
 
 class DrainStateMachineTests:
