@@ -8,8 +8,11 @@ into the ingest path.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import pytest
@@ -100,21 +103,79 @@ def _fake_git(walk_stdout: str, tracked=None):
         tracked = [line for line in walk_stdout.splitlines() if line and not line.startswith("\x01")]
 
     def fake_run(cmd, **kwargs):
+        def completed(command, code, *, stdout, stderr=''):
+            output = stdout if kwargs.get('text') else stdout.encode()
+            return subprocess.CompletedProcess(command, code, stdout=output, stderr=stderr)
+
         if '--git-path' in cmd:
-            return subprocess.CompletedProcess(cmd, 0, stdout=f"{kwargs['cwd']}/.git/objects\n{kwargs['cwd']}/.git/index\n", stderr='')
+            return completed(cmd, 0, stdout=f"{kwargs['cwd']}/.git/objects\n{kwargs['cwd']}/.git/index\n", stderr='')
         if 'config' in cmd:
-            return subprocess.CompletedProcess(cmd, 1, stdout='', stderr='')
+            return completed(cmd, 1, stdout='', stderr='')
         if "rev-parse" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, stdout=f"true\n{kwargs['cwd']}\nabc123\n", stderr="")
+            return completed(cmd, 0, stdout=f"true\n{kwargs['cwd']}\nabc123\n", stderr="")
         if "status" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            return completed(cmd, 0, stdout="", stderr="")
         if "ls-tree" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, stdout="".join(f"{path}\x00" for path in tracked),
+            return completed(cmd, 0, stdout="".join(f"{path}\x00" for path in tracked),
                                                stderr="")
         if "--name-only" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, stdout=walk_stdout, stderr="")
-        return subprocess.CompletedProcess(cmd, 0, stdout="\n", stderr="")
+            output = walk_stdout
+            if '-z' in cmd and '\0' not in output:
+                fields = []
+                first = False
+                for line in output.splitlines():
+                    if line.startswith('\x01'):
+                        fields.append('\0' + line + '\0')
+                        first = True
+                    elif line:
+                        fields.append(('\n' if first else '') + line + '\0')
+                        first = False
+                output = ''.join(fields)
+            return completed(cmd, 0, stdout=output, stderr="")
+        return completed(cmd, 0, stdout="\n", stderr="")
     return fake_run
+
+
+@pytest.mark.parametrize('name', ['notes\tname.md', '"quoted".md', 'line\nname.md', '\nleading.md',
+                                 '\x01header-looking.md', 'café.md'])
+def test_git_path_framing_preserves_special_characters(monkeypatch, tmp_path, name):
+    import json
+
+    def run(command, **kwargs):
+        # Model Git's actual quoted spelling on the old line protocol, and
+        # exact path bytes on the NUL protocol. A history entry is not a path.
+        walk = ('\0\x012026-10-01T00:00:00+00:00 \0\n' + name + '\0'
+                if '-z' in command else '\x012026-10-01T00:00:00+00:00\n'
+                + (json.dumps(name, ensure_ascii=False) if name != 'café.md' else name) + '\n')
+        return _fake_git(walk, tracked=[name])(command, **kwargs)
+
+    monkeypatch.setattr(cd.subprocess, 'run', run)
+    assert cd.resolve_corpus_date(name, '', {}, repo_root=tmp_path) == (
+        '2026-10-01T00:00:00Z', cd.LAST_COMMITTED,
+    )
+
+
+def test_git_pipe_decoding_keeps_cr_crlf_and_lf_paths_distinct(monkeypatch, tmp_path):
+    names = ['line\rname.md', 'line\r\nname.md', 'line\nname.md']
+    walk = ''.join(f'\0\x012026-10-0{i + 1}T00:00:00+00:00 \0\n{name}\0'
+                   for i, name in enumerate(names))
+    fake, run = _fake_git(walk, tracked=names), subprocess.run
+
+    def piped(command, **kwargs):
+        response = fake(command, **kwargs)
+        payload = response.stdout.encode() if isinstance(response.stdout, str) else response.stdout
+        script = f'import sys; sys.stdout.buffer.write({payload!r})'
+        # Use an actual byte pipe so universal-newline decoding cannot hide
+        # behind the CompletedProcess strings returned by the Git test double.
+        return run([sys.executable, '-c', script], **kwargs)
+
+    monkeypatch.setattr(cd.subprocess, 'run', piped)
+    with closing(cd.GitState()) as state:
+        assert [_date(name, '', {}, repo_root=tmp_path, git_state=state) for name in names] == [
+            f'2026-10-0{i + 1}T00:00:00Z' for i in range(len(names))
+        ]
+
+
 
 
 class TestFrontmatterTier:
@@ -198,7 +259,7 @@ class TestTimestamps:
             if "log" in cmd and "--name-only" in cmd:
                 raise subprocess.TimeoutExpired(cmd, 1)
             if "log" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, stdout="2026-09-22T23:30:00-07:00\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout=b"2026-09-22T23:30:00-07:00\n", stderr="")
             return clean(cmd, **kwargs)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
@@ -356,7 +417,7 @@ class TestBasis:
     def test_a_file_with_an_uncommitted_change_takes_no_commit_date(self, monkeypatch):
         def fake_run(cmd, **kwargs):
             if "status" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, stdout=" M docs/x.md\x00", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout=b" M docs/x.md\x00", stderr="")
             return _fake_git("\x012000-01-01T00:00:00+00:00\ndocs/x.md\ndocs/y.md\n")(cmd, **kwargs)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
@@ -372,13 +433,13 @@ class TestBasis:
         def fake_run(cmd, **kwargs):
             if "status" in cmd:
                 stdout = "R  new.md\x00old.md\x00 R moved.md\x00R.md\x00 M docs/x.md\x00"
-                return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout=stdout.encode(), stderr="")
             return clean(cmd, **kwargs)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        state = cd.GitState()
-        assert {path: _date(path, "", {}, repo_root="/repo", git_state=state) for path in paths} == {
-            **dict.fromkeys(paths[:-1]), "docs/y.md": "2000-01-01T00:00:00Z"}
+        with closing(cd.GitState()) as state:
+            assert {path: _date(path, "", {}, repo_root="/repo", git_state=state) for path in paths} == {
+                **dict.fromkeys(paths[:-1]), "docs/y.md": "2000-01-01T00:00:00Z"}
 
     def test_an_unreadable_working_tree_never_vouches_for_a_commit_date(self, monkeypatch):
         def fake_run(cmd, **kwargs):
@@ -395,14 +456,14 @@ class TestBasis:
         def fake_run(cmd, **kwargs):
             if "status" in cmd:
                 statuses.append(kwargs.get("cwd"))
-                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr="")
             return _fake_git("\x012000-01-01T00:00:00+00:00\ndocs/x.md\ndocs/y.md\n")(cmd, **kwargs)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
-        state = cd.GitState()
-        for path in ("docs/x.md", "docs/y.md"):
-            cd.resolve_corpus_date(path, "plain", {}, repo_root="/repo", git_state=state)
-        assert len(statuses) == 1
+        with closing(cd.GitState()) as state:
+            for path in ("docs/x.md", "docs/y.md"):
+                cd.resolve_corpus_date(path, "plain", {}, repo_root="/repo", git_state=state)
+            assert len(statuses) == 1
 
     def test_a_nested_repository_dates_its_own_files(self, tmp_path, monkeypatch):
         nested = tmp_path / "docs" / "design"
@@ -420,6 +481,36 @@ class TestBasis:
         assert all(cwd == str(nested) for _cmd, cwd in calls)
 
 
+def test_date_maps_are_bounded_across_heads_but_owned_by_each_ingest(monkeypatch, tmp_path):
+    current = ['head-0']
+    walks = []
+
+    def run(cmd, **kwargs):
+        head = current[0]
+        day = int(head.split('-')[1]) + 1
+        if 'log' in cmd and '--name-only' in cmd:
+            walks.append(head)
+        result = _fake_git(f'\x012026-10-{day:02d}T00:00:00+00:00\na.md\nb.md\n')(cmd, **kwargs)
+        if 'rev-parse' in cmd and '--git-path' not in cmd:
+            result.stdout = result.stdout.replace('abc123', head)
+        return result
+
+    monkeypatch.setattr(cd.subprocess, 'run', run)
+    with closing(cd.GitState()) as older:
+        assert cd.resolve_corpus_date('a.md', '', {}, repo_root=tmp_path, git_state=older)[0] == '2026-10-01T00:00:00Z'
+        for i in range(1, 20):
+            current[0] = f'head-{i}'
+            with closing(cd.GitState()) as state:
+                expected = f'2026-10-{i + 1:02d}T00:00:00Z'
+                for path in ('a.md', 'b.md'):
+                    assert cd.resolve_corpus_date(path, '', {}, repo_root=tmp_path, git_state=state)[0] == expected
+                assert len(cd._REPO_DATES_CACHE) == 1
+        assert cd.resolve_corpus_date('b.md', '', {}, repo_root=tmp_path, git_state=older)[0] == '2026-10-01T00:00:00Z'
+        # A new ingest at the same HEAD shares the retained map without another walk.
+        assert cd.resolve_corpus_date('a.md', '', {}, repo_root=tmp_path)[0] == expected
+        assert walks == [f'head-{i}' for i in range(20)]
+
+
 def _git(cwd, *args, date=None):
     import os
 
@@ -432,6 +523,57 @@ def _git(cwd, *args, date=None):
 
 
 _real_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+
+@_real_git
+def test_real_git_preserves_exact_special_filenames(tmp_path):
+    names = ['café.md', ' spaces .md']
+    if os.name != 'nt':
+        names += ['tab\tname.md', '"quoted".md', 'line\nname.md', 'line\rname.md', 'line\r\nname.md', '\nleading.md',
+                  '\x01header-looking.md', 'literal\\slash.md']
+    _git(tmp_path, 'init', '-q')
+    for name in names:
+        (tmp_path / name).write_text('undated content\n', encoding='utf-8')
+    _git(tmp_path, 'add', '.')
+    _git(tmp_path, 'commit', '-q', '-m', 'names', date='2026-10-01T00:00:00+00:00')
+    with closing(cd.GitState()) as state:
+        assert [_date(name, '', {}, repo_root=tmp_path, git_state=state) for name in names] == [
+            '2026-10-01T00:00:00Z',
+        ] * len(names)
+
+
+@pytest.mark.parametrize('failure', ['none', 'status', 'history', 'caller'])
+def test_git_inspection_is_shared_for_one_ingest_and_released_on_exit(tmp_path, monkeypatch, failure):
+    commands, controls = [], set()
+    fake = _fake_git('\x012026-10-01T00:00:00+00:00 a b\n', tracked=['a.md', 'b.md'])
+
+    def run(command, **kwargs):
+        commands.append(command)
+        for argument in command:
+            if argument.startswith('--git-dir='):
+                control = Path(argument.partition('=')[2])
+                controls.add(control)
+                assert control.is_dir()
+        if (failure == 'status' and 'status' in command) or (failure == 'history' and 'log' in command):
+            raise subprocess.TimeoutExpired(command, 1)
+        if 'log' in command and '-1' in command:
+            return subprocess.CompletedProcess(command, 0, stdout=b'2026-10-01T00:00:00+00:00\n')
+        return fake(command, **kwargs)
+
+    monkeypatch.setattr(cd.subprocess, 'run', run)
+    with pytest.raises(RuntimeError, match='caller') if failure == 'caller' else nullcontext():
+        with closing(cd.GitState()) as state:
+            for name in ('a.md', 'b.md'):
+                result = _date(name, '', {}, repo_root=tmp_path, git_state=state)
+                assert result == (None if failure in ('status', 'history') else '2026-10-01T00:00:00Z')
+            assert len(controls) == 1
+            assert sum('config' in command for command in commands) == 1
+            assert sum('--git-path' in command for command in commands) == 1
+            if failure == 'caller':
+                raise RuntimeError('caller failed')
+    assert all(not path.exists() for path in controls)
+
+
 
 
 @_real_git

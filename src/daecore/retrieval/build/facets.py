@@ -26,7 +26,7 @@ import json
 import sqlite3
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 
 from daecore.config import Config
@@ -614,8 +614,7 @@ def prepare_missing_facets(
         return result
     now_epoch = int(time.time())
     # One working-tree read per repository for the whole sweep.
-    git_state = GitState()
-    with closing(_iter_unprocessed_batches(conn)) as batches:
+    with closing(GitState()) as git_state, closing(_iter_unprocessed_batches(conn)) as batches:
         for rows in batches:
             reused, deterministic, model_sections = _process_batch(
                 conn,
@@ -666,8 +665,7 @@ def classify_missing_facets(
     if read_stage(conn, "facets") is not None:
         return classified
     now_epoch = int(time.time())
-    git_state = GitState()
-    with closing(_iter_unprocessed_batches(conn)) as batches:
+    with closing(GitState()) as git_state, closing(_iter_unprocessed_batches(conn)) as batches:
         for rows in batches:
             _reused, _deterministic, model = _process_batch(
                 conn,
@@ -783,36 +781,36 @@ def _plan_facets(
 
     fm_cache: dict = {}
     date_cache: dict = {}
-    git_state = git_state if git_state is not None else GitState()
     det = []
     # (date, basis) per section: where each document's date came from.
     corpus_dates: list[tuple[str | None, str | None]] = []
-    for group in groups:
-        first = group[0]
-        sp = first.get('source_path')
-        doc_fm, doc_head = build_ingest.doc_frontmatter(config, sp, fm_cache)
-        resolved = _fc.resolve_deterministic_facets(doc_fm)
-        if resolved.content_type is None:
-            # An operator's source named for a facet (`decisions`) declares it
-            # for the file's sections when the file itself declares nothing.
-            facet_ct = _FACET_SOURCE_CONTENT_TYPE.get(first.get('source'))
-            if facet_ct is not None:
-                resolved = _fc.DeterministicFacets(content_type=facet_ct, source='source_name')
-        det.append(resolved)
-        # Resolve from the file HEAD (not the parsed section body) so the
-        # frontmatter + in-body marker tiers see real markers; the git tier is
-        # fail-soft. Cached per source_path because a document spans many
-        # sections: without the cache an undated multi-section doc would shell
-        # out to git (rev-parse + log) once per section instead of once.
-        # Stamped onto every chunk of the group below.
-        if sp in date_cache:
-            corpus_dates.append(date_cache[sp])
-        else:
-            dated = resolve_corpus_date(
-                sp, doc_head, doc_fm, repo_root=config.repo_root, git_state=git_state,
-            )
-            date_cache[sp] = dated
-            corpus_dates.append(dated)
+    with closing(GitState()) if git_state is None else nullcontext(git_state) as dates:
+        for group in groups:
+            first = group[0]
+            sp = first.get('source_path')
+            doc_fm, doc_head = build_ingest.doc_frontmatter(config, sp, fm_cache)
+            resolved = _fc.resolve_deterministic_facets(doc_fm)
+            if resolved.content_type is None:
+                # An operator's source named for a facet (`decisions`) declares it
+                # for the file's sections when the file itself declares nothing.
+                facet_ct = _FACET_SOURCE_CONTENT_TYPE.get(first.get('source'))
+                if facet_ct is not None:
+                    resolved = _fc.DeterministicFacets(content_type=facet_ct, source='source_name')
+            det.append(resolved)
+            # Resolve from the file HEAD (not the parsed section body) so the
+            # frontmatter + in-body marker tiers see real markers; the git tier is
+            # fail-soft. Cached per source_path because a document spans many
+            # sections: without the cache an undated multi-section doc would shell
+            # out to git (rev-parse + log) once per section instead of once.
+            # Stamped onto every chunk of the group below.
+            if sp in date_cache:
+                corpus_dates.append(date_cache[sp])
+            else:
+                dated = resolve_corpus_date(
+                    sp, doc_head, doc_fm, repo_root=config.repo_root, git_state=dates,
+                )
+                date_cache[sp] = dated
+                corpus_dates.append(dated)
 
     # Batch the classifier over every section that needs it — one model pass
     # per facet for the whole file/corpus instead of one per section. A

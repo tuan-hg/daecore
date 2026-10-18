@@ -1,5 +1,6 @@
 """Automatic executable lookup never grants the workspace execution authority."""
 import os
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -53,7 +54,8 @@ def test_git_consumers_never_launch_a_workspace_program(tmp_path, monkeypatch):
 
     monkeypatch.setattr('subprocess.run', run)
     assert describe_root(tmp_path).git_remote is None
-    assert GitState().repository(tmp_path) is None
+    with closing(GitState()) as state:
+        assert state.repository(tmp_path) is None
     assert committed_revision(tmp_path) is None
     assert calls == []
 
@@ -65,6 +67,7 @@ def test_git_consumers_never_launch_a_workspace_program(tmp_path, monkeypatch):
     monkeypatch.setenv('PATH', str(trusted))
     assert committed_revision(tmp_path) == 'a' * 40
     describe_root(tmp_path)
-    GitState().repository(tmp_path)
+    with closing(GitState()) as state:
+        state.repository(tmp_path)
     assert len(calls) >= 3
     assert all(Path(command[0]) == executable for command in calls)

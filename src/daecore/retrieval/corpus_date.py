@@ -31,9 +31,13 @@ import os
 import re
 import subprocess
 import tempfile
+from collections.abc import Callable
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import executable_path, no_window_kwargs
 from daecore.time_utils import leading_instant, utc_instant
@@ -67,9 +71,9 @@ _GIT_TIMEOUT_SECONDS = 5.0
 # costs nothing but that lookup.
 _GIT_BATCH_TIMEOUT_SECONDS = 30.0
 
-# (repo top level str, head sha) -> {posix relpath: ISO date}, or None when the
-# walk failed or met a merge.
-_REPO_DATES_CACHE: dict[tuple[str, str], dict[str, str] | None] = {}
+# Keep one history map per repository between ingests. Each ingest retains
+# its own map, so overlapping reads of different HEADs never evict each other.
+_REPO_DATES_CACHE: dict[str, tuple[str, dict[str, str] | None]] = {}
 
 # repo top level str -> (head sha, the paths at that head). Only each
 # repository's latest HEAD is kept: an ingest always reads the current one.
@@ -145,13 +149,13 @@ def _git_probe(start: Path) -> tuple[Path, str] | None:
     return Path(lines[1]), lines[2]
 
 
-def _tracked_paths(top: Path, head: str) -> frozenset[str] | None:
+def _tracked_paths(top: Path, head: str, inspect) -> frozenset[str] | None:
     """The paths at ``head``: a file absent from it has no commit to describe it."""
     cached = _TRACKED_CACHE.get(str(top))
     if cached is not None and cached[0] == head:
         return cached[1]
     try:
-        listing = _inspect_git(top, head, ['ls-tree', '-r', '-z', '--name-only', head],
+        listing = inspect(['ls-tree', '-r', '-z', '--name-only', head],
                                timeout=_GIT_BATCH_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - an unread tree never vouches for a commit date
         return None
@@ -160,45 +164,59 @@ def _tracked_paths(top: Path, head: str) -> frozenset[str] | None:
     return tracked
 
 
-def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
+def _git_repo_dates(root: Path, head: str, inspect) -> dict[str, str] | None:
     """One full-history `git log --name-only` walk -> {posix relpath: UTC instant}.
 
     Newest-first, so the first commit listing a path is its last-touch date
-    (`setdefault`). `core.quotepath=false` keeps non-ASCII names raw so keys
-    match the POSIX repo-relative form stored in `chunks.source_path`.
+    (`setdefault`). NUL framing preserves exact filenames, including characters
+    Git would quote even with core.quotePath=false.
     Returns None (cached) when the walk fails or meets a merge, whose entry
     names no paths, so content a merge resolved would take an older parent's
     date; callers then degrade to the per-file lookup, which dates a file by
     the last commit that changed it.
     """
-    key = (str(root), head)
-    if key in _REPO_DATES_CACHE:
-        return _REPO_DATES_CACHE[key]
+    key = str(root)
+    cached = _REPO_DATES_CACHE.get(key)
+    if cached is not None and cached[0] == head:
+        return cached[1]
     try:
-        walk = _inspect_git(root, head, ['log', '--format=%x01%cI %P', '--name-only', head],
+        walk = inspect(['log', '-z', '--format=%x00%x01%cI %P', '--name-only', head],
                             timeout=_GIT_BATCH_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - dating is best-effort; a failed walk takes the per-file lookup
-        _REPO_DATES_CACHE[key] = None
+        _REPO_DATES_CACHE[key] = (head, None)
         return None
     dates: dict[str, str] = {}
     current: str | None = None
-    for line in walk.stdout.splitlines():
-        if line.startswith("\x01"):
-            instant, _, parents = line[1:].partition(" ")
+    header = first_path = False
+    for field in walk.stdout.split('\0'):
+        if not field:
+            header = True
+            continue
+        if header:
+            if not field.startswith('\x01'):
+                _REPO_DATES_CACHE[key] = (head, None)
+                return None
+            instant, _, parents = field[1:].partition(" ")
             if len(parents.split()) > 1:
-                _REPO_DATES_CACHE[key] = None
+                _REPO_DATES_CACHE[key] = (head, None)
                 return None
             current = utc_instant(instant)
-        elif line and current:
-            dates.setdefault(line, current)
-    _REPO_DATES_CACHE[key] = dates
+            header, first_path = False, True
+        elif current:
+            # Git inserts one newline before a commit's first path. A newline
+            # belonging to the filename itself must survive it.
+            path = field.removeprefix('\n') if first_path else field
+            first_path = False
+            if path:
+                dates.setdefault(path, current)
+    _REPO_DATES_CACHE[key] = (head, dates)
     return dates
 
 
-def _git_commit_date_single(source_path: str, root: Path, head: str) -> str | None:
+def _git_commit_date_single(source_path: str, head: str, inspect) -> str | None:
     """Per-file `git log -1`, used when the batch walk failed or met a merge."""
     try:
-        result = _inspect_git(root, head, ['log', '-1', '--format=%cI', head, '--', source_path],
+        result = inspect(['log', '-1', '--format=%cI', head, '--', source_path],
                               timeout=_GIT_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - dating is best-effort; any git failure reads undated
         return None
@@ -221,11 +239,12 @@ def _repository_start(path: Path, boundary: Path) -> Path:
     return boundary
 
 
-def _inspect_git(root: Path, head: str, arguments: list[str], *, timeout: float):
+def _git_inspection(root: Path, head: str, resources: ExitStack):
     """Read Git objects and status without source-controlled executable settings.
 
     Retain only built-in checkout conversions. The private control directory
     disables helpers and lazy fetch for every history and working-tree read.
+    Its owner keeps it for one ingest and removes it when that ingest closes.
     """
     options = dict(cwd=str(root), capture_output=True, text=True, encoding='utf-8',
                    errors='replace', timeout=_GIT_TIMEOUT_SECONDS, **no_window_kwargs())
@@ -253,27 +272,32 @@ def _inspect_git(root: Path, head: str, arguments: list[str], *, timeout: float)
     environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                        GIT_CONFIG_SYSTEM=os.devnull, GIT_INDEX_FILE=paths[1],
                        GIT_OBJECT_DIRECTORY=paths[0], GIT_NO_LAZY_FETCH='1')
-    with tempfile.TemporaryDirectory(prefix='daecore-git-read-') as temporary:
-        control = Path(temporary)
-        (control / 'objects').mkdir()
-        (control / 'refs').mkdir()
-        (control / 'HEAD').write_text(head + '\n', encoding='ascii')
-        (control / 'config').write_text('\n'.join(config) + '\n', encoding='ascii')
-        return subprocess.run(
+    temporary = resources.enter_context(tempfile.TemporaryDirectory(prefix='daecore-git-read-'))
+    control = Path(temporary)
+    (control / 'objects').mkdir()
+    (control / 'refs').mkdir()
+    (control / 'HEAD').write_text(head + '\n', encoding='ascii')
+    (control / 'config').write_text('\n'.join(config) + '\n', encoding='ascii')
+    # Decode NUL-framed output ourselves: text mode normalizes CR/CRLF, which
+    # would change valid POSIX filenames and can collapse distinct paths.
+    raw_options = {key: value for key, value in options.items() if key not in {'text', 'encoding', 'errors'}}
+
+    def inspect(arguments: list[str], *, timeout: float):
+        result = subprocess.run(
             [executable_path('git'), '--no-optional-locks', f'--git-dir={control}', f'--work-tree={root}',
              *arguments],
-            env=environment, check=True, **dict(options, timeout=timeout),
+            env=environment, check=True, **dict(raw_options, timeout=timeout, **no_window_kwargs()),
         )
+        result.stdout = result.stdout.decode('utf-8', errors='replace')
+        return result
+
+    return inspect
 
 
-def _uncommitted_paths(root: Path) -> frozenset[str] | None:
+def _uncommitted_paths(inspect) -> frozenset[str] | None:
     """Tracked paths whose working copy differs from HEAD, or None when unknown."""
     try:
-        probe = _git_probe(root)
-        if probe is None:
-            return None
-        top, head = probe
-        status = _inspect_git(top, head, [
+        status = inspect([
             'status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=all',
         ], timeout=_GIT_BATCH_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - an unknown state never vouches for a commit date
@@ -303,18 +327,31 @@ class _Repository:
     head: str
     tracked: frozenset[str]
     uncommitted: frozenset[str]
+    inspect: Callable[..., subprocess.CompletedProcess[str]]
+
+    @cached_property
+    def dates(self) -> dict[str, str] | None:
+        return _git_repo_dates(self.top, self.head, self.inspect)
 
 
-def _read_repository(start: Path) -> _Repository | None:
-    # The working tree is read before HEAD: a commit landing in between leaves
-    # the files it touched uncommitted, never vouched for by an older HEAD.
-    uncommitted = _uncommitted_paths(start)
-    probe = _git_probe(start) if uncommitted is not None else None
+def _read_repository(start: Path, resources: ExitStack) -> _Repository | None:
+    probe = _git_probe(start)
     if probe is None:
         return None
     top, head = probe
-    tracked = _tracked_paths(top, head)
-    return _Repository(top, head, tracked, uncommitted) if tracked is not None else None
+    try:
+        inspect = _git_inspection(top, head, resources)
+    except Exception:  # noqa: BLE001 - an unreadable repository never vouches for a commit date
+        return None
+    # The working tree is read before HEAD: a commit landing in between leaves
+    # the files it touched uncommitted, never vouched for by an older HEAD.
+    uncommitted = _uncommitted_paths(inspect)
+    probe = _git_probe(start) if uncommitted is not None else None
+    if probe is None or probe[0] != top:
+        return None
+    _, head = probe
+    tracked = _tracked_paths(top, head, inspect)
+    return _Repository(top, head, tracked, uncommitted, inspect) if tracked is not None else None
 
 
 class GitState:
@@ -322,15 +359,26 @@ class GitState:
 
     Each repository is read once per ingest, fresh: a commit date describes a
     file only while the file still matches that commit, so no read is reused
-    across ingests.
+    across ingests. Close the state at the ingest boundary to release its
+    sanitized Git control directories.
     """
 
     def __init__(self) -> None:
         self._repositories: dict[Path, _Repository | None] = {}
+        self._resources = ExitStack()
+
+    def close(self) -> None:
+        try:
+            self._resources.close()
+        except OSError as exc:
+            # Optional dating must not break an ingest on a cleanup failure.
+            stderr_note(f'daecore: Git inspection cleanup failed: {exc}')
+        finally:
+            self._repositories.clear()
 
     def repository(self, start: Path) -> _Repository | None:
         if start not in self._repositories:
-            self._repositories[start] = _read_repository(start)
+            self._repositories[start] = _read_repository(start, self._resources)
         return self._repositories[start]
 
 
@@ -352,20 +400,21 @@ def _git_commit_date(
     if not source_path or repo_root is None:
         return None
     boundary = Path(repo_root)
-    path = boundary / str(source_path).replace("\\", "/")
-    repository = (git_state or GitState()).repository(_repository_start(path, boundary))
-    if repository is None:
-        return None
-    try:
-        relative = path.relative_to(repository.top).as_posix()
-    except ValueError:
-        return None  # Reached through a link outside the repository's own tree.
-    if relative not in repository.tracked or relative in repository.uncommitted:
-        return None
-    dates = _git_repo_dates(repository.top, repository.head)
-    if dates is None:
-        return _git_commit_date_single(relative, repository.top, repository.head)
-    return dates.get(relative)
+    path = boundary / str(source_path)
+    with closing(GitState()) if git_state is None else nullcontext(git_state) as state:
+        repository = state.repository(_repository_start(path, boundary))
+        if repository is None:
+            return None
+        try:
+            relative = path.relative_to(repository.top).as_posix()
+        except ValueError:
+            return None  # Reached through a link outside the repository's own tree.
+        if relative not in repository.tracked or relative in repository.uncommitted:
+            return None
+        dates = repository.dates
+        if dates is None:
+            return _git_commit_date_single(relative, repository.head, repository.inspect)
+        return dates.get(relative)
 
 
 def resolve_corpus_date(
