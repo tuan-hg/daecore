@@ -1,4 +1,7 @@
-# Daecore
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/brand/logo-dark.png">
+  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/brand/logo-light.png" alt="Daecore" width="380">
+</picture>
 
 **One local-first memory shared across your AI agents.**
 
@@ -15,6 +18,40 @@ Daecore keeps decisions, constraints and lessons available across your AI agents
 Agents search saved memories, imported notes and workspace documents together,
 with a source for each result. When an agent corrects a saved memory, Daecore
 preserves the earlier version and the reason.
+
+## Example
+
+<!-- readme-demo:start -->
+```text
+Claude Code · remember
+  "Cedar preview builds publish directly to the live folder."
+  created: mem_fbff8bf303dd92b9
+
+Codex · supersede_memory(mem_fbff8bf303dd92b9)
+  "Cedar preview builds run in a temporary directory."
+  reason: A failed build must not replace the working site.
+  replacement: mem_c0a5dd14e8844ced
+
+Claude Code · recall("Where do Cedar preview builds run?")
+  "Cedar preview builds run in a temporary directory."
+  corrected: true
+
+$ daecore search "Where do Cedar preview builds run?" --all --json
+  owned_memory: Cedar preview builds run in a temporary directory.
+  imported_memory: Check Cedar preview builds with a smoke test before publishing.
+  corpus: Publish Cedar preview output only after the build checks pass.
+  selection: ranking_degraded; reranker: unavailable
+
+$ daecore search --inspect mem_c0a5dd14e8844ced --include-bodies --json
+  previous: Cedar preview builds publish directly to the live folder.
+  current:  Cedar preview builds run in a temporary directory.
+  reason:   A failed build must not replace the working site.
+```
+<!-- readme-demo:end -->
+
+Real output from a sample installation, with shortened tool calls and selected
+response fields. The named agents are scripted roles; this CPU sample runs
+without reranking. [Reproduce the example](https://github.com/tuan-hg/daecore/blob/main/assets/demo/README.md).
 
 ## Get started
 
@@ -106,6 +143,13 @@ explain the host differences, including Cursor's instruction hook and Copilot's
 CLI and VS Code support.
 
 ## How it fits together
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/brand/scope-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/brand/scope-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/brand/scope-dark.png">
+  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/brand/scope-light.png" alt="Claude Code, Codex, Cursor and other compatible MCP agents share Daecore memory. The agent's workspace selection scopes document results, while saved and imported memories remain shared." width="880">
+</picture>
 
 Connected agents use MCP to ask Daecore for evidence and maintain shared memory.
 Daecore runs retrieval and its models locally, searching saved and imported
