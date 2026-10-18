@@ -59,10 +59,7 @@ class TextPositions:
 
     def __init__(self, text: str) -> None:
         self.text = text
-        char_starts = [0]
-        for line in text.split('\n')[:-1]:
-            char_starts.append(char_starts[-1] + len(line) + 1)
-        self._char_starts = char_starts
+        self._char_starts = [0, *(match.end() for match in re.finditer('\n', text))]
         self.char_length = len(text)
         self._ascii = text.isascii()
         self._byte_blocks = [0]

@@ -60,3 +60,26 @@ def test_empty_positions_include_the_end():
     assert positions.line_count == 1
     assert positions.char_to_byte(0) == positions.line_char(1) == positions.byte_length == 0
     assert positions.byte_to_char(0) == 0
+
+
+@pytest.mark.parametrize('text', ['', '\n', '\n\n', 'tail\n', 'é🙂\n\ry\n', '\u2028\f\n'])
+def test_line_starts_count_only_lf_and_keep_empty_final_lines(text):
+    positions = TextPositions(text)
+    expected = [0] + [i + 1 for i, character in enumerate(text) if character == '\n']
+    assert positions.line_count == len(expected)
+    assert [positions.line_char(i) for i in range(positions.line_count)] == expected
+    assert positions.line_char(positions.line_count) == len(text)
+
+
+def test_line_index_does_not_allocate_another_copy_of_the_document():
+    import tracemalloc
+
+    text = ('a' * 256 + '\n') * 20_000
+    tracemalloc.start()
+    try:
+        positions = TextPositions(text)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert positions.line_count == 20_001
+    assert peak < len(text)
