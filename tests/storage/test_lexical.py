@@ -511,11 +511,13 @@ def test_generation_copy_shares_pages_with_independent_rollback_protection(catal
     from daecore.storage.index.connections import snapshot_index_copy
 
     conn, path, key = catalog
+    from daecore.storage.index.document_state import init_document_schema
     from daecore.storage.index.schema import chunks_ddl
     from tests._helpers.chunks import VECTOR_REFERENCE_DDL
 
     conn.execute(chunks_ddl('chunk_parents'))
     conn.execute(VECTOR_REFERENCE_DDL)
+    init_document_schema(conn)
     for atom in range(1, 81):
         _put(conn, atom, f'common evidence distinct{atom}')
     conn.commit()

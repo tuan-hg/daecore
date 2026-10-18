@@ -1,4 +1,4 @@
-"""Rollback and reclamation preserve descriptors across digest storage changes."""
+"""Rollback and reclamation preserve current descriptors and refuse unknown layouts."""
 import sqlite3
 from contextlib import closing
 
@@ -22,10 +22,7 @@ def test_recovery_refuses_ambiguous_digest_storage():
 
 
 @pytest.mark.usefixtures('artifact_prune_authority')
-@pytest.mark.parametrize('stored_hex', [True, False])
-def test_snapshot_and_reclamation_read_the_descriptors_own_digest_layout(tmp_path, monkeypatch, stored_hex):
-    """A predecessor's physical TEXT columns and the current BLOB/hex-view
-    layout both remain readable for recovery, without serving an old index."""
+def test_snapshot_and_reclamation_preserve_every_current_reference(tmp_path, monkeypatch):
     source, snapshot = tmp_path / 'source.db', tmp_path / 'rollback.db'
     monkeypatch.setattr(index_key, 'key_for_open', lambda **_: KEY)
     tables = ('search_atoms', 'chunk_parents', 'lexical_pending', 'vec_chunks', 'lexical_pages')
@@ -38,18 +35,19 @@ def test_snapshot_and_reclamation_read_the_descriptors_own_digest_layout(tmp_pat
             owner.flush()
             catalog_path = owner.catalog.path
             for position, (table, name, key) in enumerate(zip(tables, names, keys, strict=True)):
-                hexadecimal = position == 2 or position < 2 and stored_hex
+                hexadecimal = position == 2
                 stored = name if hexadecimal or position >= 2 else name + '_bytes'
                 ddl = f'{stored} {"TEXT" if hexadecimal else "BLOB"} PRIMARY KEY'
                 if stored != name:
                     ddl += f', {name} TEXT GENERATED ALWAYS AS (lower(hex({stored}))) VIRTUAL'
                 conn.execute(f'CREATE TABLE {table} ({ddl})')
                 conn.execute(f'INSERT INTO {table} ({stored}) VALUES (?)', (key.hex() if hexadecimal else key,))
+            conn.execute('CREATE TABLE documents(text_sha256_bytes BLOB)')
+            conn.execute('INSERT INTO documents VALUES(NULL)')
             conn.execute('CREATE TABLE payload_withdrawals (reference TEXT PRIMARY KEY)')
             conn.commit()
             assert {key for batch in reference_batches(conn) for key in batch} == set(keys)
-            digest_column = 'text_sha256' if stored_hex else 'text_sha256_bytes'
-            conn.execute(f'INSERT INTO search_atoms ({digest_column}) VALUES (NULL)')
+            conn.execute('INSERT INTO search_atoms (text_sha256_bytes) VALUES (NULL)')
             with pytest.raises(errors.SchemaMismatchError, match='invalid shared-payload reference'):
                 list(reference_batches(conn))
             conn.rollback()
@@ -71,3 +69,15 @@ def test_snapshot_and_reclamation_read_the_descriptors_own_digest_layout(tmp_pat
     with closing(connections.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
         assert {key for batch in reference_batches(copied) for key in batch} == set(keys)
         assert copied.payloads.read(keys) == bodies
+
+
+@pytest.mark.parametrize('layout', ['hex', 'missing_documents'])
+def test_recovery_refuses_retired_descriptor_layouts(layout):
+    with closing(sqlite3.connect(':memory:')) as conn:
+        stored = 'text_sha256 TEXT' if layout == 'hex' else 'text_sha256_bytes BLOB'
+        conn.execute(f'CREATE TABLE search_atoms ({stored})')
+        conn.execute('CREATE TABLE chunk_parents(content_ref_bytes BLOB)')
+        with pytest.raises(errors.SchemaMismatchError, match='current'):
+            list(reference_batches(conn))
+        with pytest.raises(errors.SchemaMismatchError, match='current'):
+            unreferenced_payloads(conn, [b'x' * 32])

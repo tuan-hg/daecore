@@ -88,26 +88,13 @@ def retention_schema_faults(conn) -> list[str]:
     return faults
 
 
-def _digest_storage(conn, table: str, name: str) -> tuple[str, bool]:
-    """Stored digest column and encoding of a retained descriptor.
-
-    Rollback snapshots and reclamation also read predecessor descriptors;
-    serving still admits only the current schema. Inspect physical columns
-    once per bounded operation, keeping inverse lookups on their indexes.
-    """
-    columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
-    if name + '_bytes' in columns and name not in columns:
-        return name + '_bytes', False
-    if name in columns and name + '_bytes' not in columns:
-        return name, True
-    raise SchemaMismatchError(f'Index has no unambiguous stored {table}.{name} payload reference.')
-
-
-def _holds_documents(conn) -> bool:
-    """Retained predecessor descriptors from before document text have no such table."""
-    return conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='documents'"
-    ).fetchone() is not None
+def _require_current_references(conn) -> None:
+    """Recovery and reclamation must not guess an unsupported reference layout."""
+    for table, name in (('search_atoms', 'text_sha256'), ('chunk_parents', 'content_ref'),
+                        ('documents', 'text_sha256')):
+        columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
+        if name + '_bytes' not in columns or name in columns:
+            raise SchemaMismatchError(f'Index has no unambiguous current {table}.{name} payload reference.')
 
 
 def unreferenced_payloads(conn, keys: list[bytes]) -> set[bytes]:
@@ -116,22 +103,15 @@ def unreferenced_payloads(conn, keys: list[bytes]) -> set[bytes]:
         return set()
     if len(keys) > BATCH_ROWS:
         raise ValueError('payload inspection requires a bounded batch')
-    text, text_hex = _digest_storage(conn, 'search_atoms', 'text_sha256')
-    parent, parent_hex = _digest_storage(conn, 'chunk_parents', 'content_ref')
-    text_reference = 'lower(hex(r.reference))' if text_hex else 'r.reference'
-    parent_reference = 'lower(hex(r.reference))' if parent_hex else 'r.reference'
-    documents = (
-        'AND NOT EXISTS (SELECT 1 FROM documents WHERE text_sha256_bytes=r.reference) '
-        if _holds_documents(conn) else ''
-    )
+    _require_current_references(conn)
     values = ','.join('(?)' for _ in keys)
     rows = conn.execute(
         f'WITH requested(reference) AS (VALUES {values}) SELECT reference FROM requested r '
-        f'WHERE NOT EXISTS (SELECT 1 FROM search_atoms WHERE {text}={text_reference}) '
-        f'AND NOT EXISTS (SELECT 1 FROM chunk_parents WHERE {parent}={parent_reference}) '
+        'WHERE NOT EXISTS (SELECT 1 FROM search_atoms WHERE text_sha256_bytes=r.reference) '
+        'AND NOT EXISTS (SELECT 1 FROM chunk_parents WHERE content_ref_bytes=r.reference) '
         'AND NOT EXISTS (SELECT 1 FROM vec_chunks WHERE embedding_ref=r.reference) '
         'AND NOT EXISTS (SELECT 1 FROM lexical_pages WHERE reference=r.reference) '
-        f'{documents}'
+        'AND NOT EXISTS (SELECT 1 FROM documents WHERE text_sha256_bytes=r.reference) '
         'AND NOT EXISTS (SELECT 1 FROM lexical_pending WHERE text_sha256=lower(hex(r.reference)))', keys,
     )
     return {row[0] for row in rows}
@@ -384,15 +364,15 @@ def reference_batches(conn):
     the catalog's indexed insertion deduplicates them without a corpus-sized
     Python set or SQL temporary sort.
     """
-    tables = [
-        ('search_atoms', *_digest_storage(conn, 'search_atoms', 'text_sha256')),
-        ('chunk_parents', *_digest_storage(conn, 'chunk_parents', 'content_ref')),
+    _require_current_references(conn)
+    tables = (
+        ('search_atoms', 'text_sha256_bytes', False),
+        ('chunk_parents', 'content_ref_bytes', False),
         ('lexical_pending', 'text_sha256', True),
         ('vec_chunks', 'embedding_ref', False),
         ('lexical_pages', 'reference', False),
-    ]
-    if _holds_documents(conn):
-        tables.append(('documents', 'text_sha256_bytes', False))
+        ('documents', 'text_sha256_bytes', False),
+    )
     for table, column, hexadecimal in tables:
         # Only record documents have an optional text reference. A missing
         # reference elsewhere is damaged metadata, not an empty membership.
@@ -454,16 +434,15 @@ def verify_payloads(conn) -> None:
             values = owner.read(row[0] for row in rows)
             if any(len(value) != row[1] for value, row in zip(values, rows, strict=True)):
                 raise SchemaMismatchError('Index keyword page length differs from its shared payload.')
-        if _holds_documents(conn):
-            cursor = conn.execute(
-                'SELECT text_sha256_bytes,text_length FROM documents WHERE text_sha256_bytes IS NOT NULL'
-            )
-            while rows := cursor.fetchmany(BATCH_ROWS):
-                values = owner.read(bytes(row[0]) for row in rows)
-                for value, row in zip(values, rows, strict=True):
-                    if len(value) != row[1]:
-                        raise SchemaMismatchError('Index document text length differs from its shared payload.')
-                    value.decode('utf-8')
+        cursor = conn.execute(
+            'SELECT text_sha256_bytes,text_length FROM documents WHERE text_sha256_bytes IS NOT NULL'
+        )
+        while rows := cursor.fetchmany(BATCH_ROWS):
+            values = owner.read(bytes(row[0]) for row in rows)
+            for value, row in zip(values, rows, strict=True):
+                if len(value) != row[1]:
+                    raise SchemaMismatchError('Index document text length differs from its shared payload.')
+                value.decode('utf-8')
     except (TypeError, ValueError) as exc:
         raise SchemaMismatchError('Index contains an invalid shared retrieval payload.') from exc
     finally:
