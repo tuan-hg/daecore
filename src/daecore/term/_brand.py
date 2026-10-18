@@ -14,7 +14,7 @@ import sys
 from .capabilities import glyph
 from .rendering import panel
 
-TAGLINE = 'one local-first memory for your AI agents'
+TAGLINE = 'one local-first memory shared across your AI agents'
 
 
 def brand_panel(rows, *, tagline: bool = False, stream=None) -> bool:

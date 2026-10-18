@@ -11,7 +11,7 @@ name = "daecore"
 # Hatchling's regex-based [tool.hatch.version] reads it at build time, and
 # __init__.py re-exports it at runtime as `daecore.__version__`.
 dynamic = ["version"]
-description = "One local-first memory for your AI agents"
+description = "One local-first memory shared across your AI agents"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 license = "Apache-2.0"

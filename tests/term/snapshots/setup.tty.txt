@@ -1,7 +1,7 @@
 ┌  Setting up C:\Users\person\.daecore
 │
 │    D A E C ◈ R E
-│    one local-first memory for your AI agents
+│    one local-first memory shared across your AI agents
 │    Version  0.2.0
 └  ✓ Ready on this device                                                  <t>
 

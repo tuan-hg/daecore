@@ -15,16 +15,20 @@ pytestmark = pytest.mark.ci
 
 
 @pytest.mark.parametrize(('relative', 'install'), [
-    ('README.md', 'pip install daecore'),
+    ('README.md', 'pipx install daecore'),
     ('docs/quickstart.md', 'pipx install daecore'),
 ])
 def test_first_use_recipe_is_package_then_setup(relative, install):
     text = (ROOT / relative).read_text(encoding='utf-8')
     assert f'{install}\ndaecore setup\n' in text
-    assert 'daecore setup --host detected --yes' in text
     assert 'daecore update --accelerator' not in text
     assert 'daecore setup --accelerator' not in text
     assert 'pipx upgrade --install' not in text
+
+
+def test_quickstart_retains_unattended_setup_and_update_guidance():
+    text = (ROOT / 'docs/quickstart.md').read_text(encoding='utf-8')
+    assert 'daecore setup --host detected --yes' in text
     assert 'daecore update' in text
 
 
@@ -45,6 +49,7 @@ def test_guides_state_processing_and_sharing_boundaries(relative):
 
 
 @pytest.mark.parametrize('relative', [
+    'README.md',
     'docs/quickstart.md', 'docs/usage.md', 'docs/reference/approvals.md',
     'docs/integrations/README.md', 'docs/integrations/claude-code.md',
     'docs/integrations/codex.md', 'docs/integrations/copilot.md', 'docs/integrations/cursor.md',

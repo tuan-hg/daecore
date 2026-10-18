@@ -251,11 +251,9 @@ def test_distributions_leave_out_the_evaluation_package(tmp_path: Path) -> None:
 def test_readme_documents_canonical_install_and_language_limit() -> None:
     text = (ROOT / 'README.md').read_text(encoding='utf-8')
 
-    assert 'pip install daecore\ndaecore setup' in text
-    assert 'pipx install daecore' in text
-    assert 'daecore update' in text
+    assert 'pipx install daecore\ndaecore setup' in text
     assert 'daecore install' not in text
-    assert 'other languages have not been qualified' in text
     assert 'English-focused' in text
-    assert 'daecore/embeddinggemma-300m-memory-ft-v2' in text
-    assert 'daecore/ettin-150m-memory-reranker-ft-v1' in text
+    assert 'docs/limitations.md' in text
+    assert 'eval/retrieval/cards/embeddinggemma-300m-memory-retriever-v2.md' in text
+    assert 'eval/retrieval/cards/ettin-150m-memory-reranker-v1.md' in text

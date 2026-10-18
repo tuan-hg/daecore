@@ -4,6 +4,10 @@ Write for someone using or changing Daecore. Address the reader as **you**.
 Explain what happens, when a change takes effect, and what to do after a refusal.
 Use ordinary words and short, concrete examples.
 
+Keep the actor clear: agents recall evidence and maintain memory; the reader
+connects agents, chooses sources and manages the installation. Describe manual
+CLI lookup as a separate option rather than making it the main product story.
+
 ## Describe behavior
 
 Keep implementation vocabulary in code references when it helps a developer
