@@ -103,53 +103,9 @@ def attach_evidence(
     return output
 
 
-def _format_coordinates(coordinates: dict[str, Any]) -> str:
-    if not coordinates:
-        return ''
-    parts: list[str] = []
-    content_types = coordinates.get('content_types')
-    if content_types:
-        parts.append(
-            f"content_types={','.join(str(value) for value in content_types)}"
-        )
-    posteriors = coordinates.get('facet_posteriors')
-    if posteriors:
-        parts.append(
-            f"facet={','.join(f'{key}:{value}' for key, value in posteriors.items())}"
-        )
-    origin = coordinates.get('origin')
-    if origin:
-        subtype = coordinates.get('origin_subtype')
-        parts.append(f"origin={origin}{'.' + str(subtype) if subtype else ''}")
-    for name in ('attention', 'corpus_state'):
-        value = coordinates.get(name)
-        if value:
-            parts.append(f'{name}={value}')
-    return (' ' + ' '.join(parts)) if parts else ''
-
-
-def format_evidence_line(result: dict[str, Any]) -> str:
-    """Render one compact evidence line for an MCP response."""
-    evidence = result.get('evidence') or {}
-    if not evidence:
-        return ''
-    score = evidence.get('scores', {}).get('similarity')
-    score_part = f' score={score}' if score is not None else ''
-    chunk = evidence.get('chunk_id') or '?'
-    source = evidence.get('source_path') or '?'
-    digest = (evidence.get('content_hash') or '')[:12] or '?'
-    pipeline = evidence.get('retrieval_pipeline') or '?'
-    coordinates = _format_coordinates(evidence.get('coordinates') or {})
-    return (
-        f'evidence: chunk_id={chunk} source_path={source} '
-        f'hash={digest} pipeline={pipeline}{score_part}{coordinates}'
-    )
-
-
 __all__ = [
     'EVIDENCE_SCHEMA_VERSION',
     'attach_evidence',
     'content_hash',
     'evidence_for_result',
-    'format_evidence_line',
 ]

@@ -7,7 +7,6 @@ from daecore.retrieval.evidence import (
     attach_evidence,
     content_hash,
     evidence_for_result,
-    format_evidence_line,
 )
 
 
@@ -100,18 +99,3 @@ def test_coordinates_surface_attribution_and_only_finite_top_posteriors() -> Non
         'trap': 0.4,
         'mechanism': 0.1,
     }
-
-
-def test_evidence_line_contains_compact_provenance() -> None:
-    [row] = attach_evidence(
-        [_result(content_types=['decision'], origin='declared', corpus_state='live')],
-        object(),
-        pipeline='hybrid',
-    )
-    line = format_evidence_line(row)
-    assert 'chunk_id=c1' in line
-    assert 'pipeline=hybrid' in line
-    assert 'content_types=decision' in line
-    assert 'origin=declared' in line
-    assert 'corpus_state=live' in line
-    assert format_evidence_line({'chunk_id': 'x'}) == ''
