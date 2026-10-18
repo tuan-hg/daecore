@@ -137,7 +137,7 @@ def open_db_readonly(
             conn.execute('PRAGMA busy_timeout=5000')
         if not metadata_only:
             conn.bind_payloads(resolved, encryption_key, readonly=True)
-    except Exception:
+    except BaseException:
         conn.close()
         raise
     return conn

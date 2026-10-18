@@ -121,3 +121,36 @@ def test_open_db_readonly_never_creates_a_missing_parent(tmp_path, monkeypatch):
         connections.open_db_readonly(missing)
 
     assert not missing.parent.exists()
+
+
+@pytest.mark.parametrize('interruption', [KeyboardInterrupt, SystemExit])
+def test_readonly_setup_interruption_closes_the_open_connection(tmp_path, monkeypatch, interruption):
+    from daecore.storage.index import connections, lexical
+
+    path = tmp_path / 'index.db'
+    key = b'i' * 32
+    connections.open_db(path, encryption_key=key).close()
+    factory = lexical.connection_factory
+    opened = []
+    failure = interruption('read setup interrupted')
+
+    def interrupting_factory(connection, cursor):
+        class InterruptedConnection(factory(connection, cursor)):
+            def execute(self, sql, *args, **kwargs):
+                if sql == 'PRAGMA busy_timeout=5000':
+                    opened.append(self)
+                    raise failure
+                return super().execute(sql, *args, **kwargs)
+        return InterruptedConnection
+
+    monkeypatch.setattr(lexical, 'connection_factory', interrupting_factory)
+    try:
+        with pytest.raises(interruption) as caught:
+            connections.open_db_readonly(path, encryption_key=key)
+        assert caught.value is failure
+        assert len(opened) == 1
+        with pytest.raises(sqlcipher.ProgrammingError, match='closed'):
+            opened[0].execute('SELECT 1')
+    finally:
+        for conn in opened:
+            conn.close()
