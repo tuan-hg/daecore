@@ -144,6 +144,76 @@ def arguments(world, tool):
     }[tool]
 
 
+@pytest.mark.parametrize('late_stage', ['serialization', 'final_proof', 'health'])
+def test_completed_frozen_reads_include_the_final_worker_steps_in_the_deadline(frozen_world, monkeypatch, late_stage):
+    import os
+    import time
+
+    from daecore.relay_support import protocol
+    from daecore.server import tool_audit, tool_runtime
+    from daecore.server.packets import PendingToolResult
+    from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE
+
+    world = frozen_world
+    offset = [0.0]
+    late = [True]
+    exits, timeouts = [], []
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
+    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0]))
+    monkeypatch.setattr(os, '_exit', exits.append)
+    monkeypatch.setattr(tool_audit, 'emit_timeout', lambda *args, **kwargs: timeouts.append(args))
+    submit = world.view.submit
+
+    def completed(*args, **kwargs):
+        future = submit(*args, **kwargs)
+        try:
+            future.result(timeout=5)
+        except tool_runtime.ToolDeadlineExceeded:
+            pass
+        return future
+
+    monkeypatch.setattr(world.view, 'submit', completed)
+    if late_stage == 'serialization':
+        serialize = PendingToolResult.serialize
+
+        def delayed(self, started):
+            result = serialize(self, started)
+            if late[0]:
+                offset[0] += 60
+            return result
+
+        monkeypatch.setattr(PendingToolResult, 'serialize', delayed)
+    elif late_stage == 'final_proof':
+        check = world.view.check
+        checks = []
+
+        def delayed(tool):
+            check(tool)
+            checks.append(tool)
+            if late[0] and len(checks) == 2:
+                offset[0] += 60
+
+        monkeypatch.setattr(world.view, 'check', delayed)
+    else:
+        copy = frozen_reads.deepcopy
+
+        def delayed(value):
+            result = copy(value)
+            if late[0]:
+                offset[0] += 60
+            return result
+
+        monkeypatch.setattr(frozen_reads, 'deepcopy', delayed)
+    tool = 'health' if late_stage == 'health' else 'recall'
+    with pytest.raises(MCPError) as caught:
+        world.view.call(tool, **arguments(world, tool))
+    assert caught.value.code == MCP_TOOL_TIMEOUT_ERROR_CODE
+    assert len(timeouts) == 1 and exits == []
+    assert tool_runtime._active_worker_count() == 0
+    late[0] = False
+    assert internal_packet(world.view.call('health'))['ok']
+
+
 def test_interrupted_forget_watcher_bootstrap_preserves_the_error_and_releases_the_view(frozen_world, monkeypatch):
     import threading
 

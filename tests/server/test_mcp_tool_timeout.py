@@ -15,6 +15,7 @@ from mcp.shared.exceptions import MCPError
 from daecore.relay_support import protocol
 from daecore.server import tool_audit, tool_runtime
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.server.packets import PendingToolResult, RememberPacket, envelope
 from daecore.server.tool_codes import (
     MCP_TOOL_ACCELERATOR_ERROR_CODE,
     MCP_TOOL_CONFIG_ERROR_CODE,
@@ -171,6 +172,76 @@ def test_guard_returns_success_before_deadline(monkeypatch, tmp_path):
 
     assert wrapped() == 'ok'
     assert _events(tmp_path) == []
+
+
+@pytest.mark.parametrize('finished_late', [False, True])
+def test_completed_read_uses_worker_completion_time_and_never_serializes_late(monkeypatch, tmp_path, finished_late):
+    from concurrent.futures import ThreadPoolExecutor
+
+    clock = [100.0]
+    serialized = []
+    exits = []
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
+    monkeypatch.setattr(os, '_exit', exits.append)
+
+    class CompletedExecutor(ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            future = super().submit(fn, *args, **kwargs)
+            # The waiter always sees a completed future, even after the worker
+            # itself reports the deadline. A delayed waiter alone is harmless.
+            try:
+                future.result(timeout=5)
+            except tool_runtime.ToolDeadlineExceeded:
+                pass
+            clock[0] += 60
+            return future
+
+    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', CompletedExecutor)
+
+    @tool_runtime.mcp_tool_guard('recall')
+    def read() -> RememberPacket:
+        if finished_late:
+            clock[0] += 60
+        return PendingToolResult(envelope('recall', outcome='served', duration_ms=0),
+                                 on_serialized=serialized.append)
+
+    if finished_late:
+        with pytest.raises(MCPError) as caught:
+            read()
+        assert caught.value.code == MCP_TOOL_TIMEOUT_ERROR_CODE
+        assert serialized == []
+    else:
+        assert not read().is_error
+        assert len(serialized) == 1
+    assert len([event for event in _events(tmp_path) if event['kind'] == 'mcp_tool_timed_out']) == int(finished_late)
+    assert tool_runtime._active_worker_count() == 0
+    assert exits == []
+    assert tool_runtime.run_mcp_tool('health', None, lambda: 'healthy') == 'healthy'
+
+
+def test_completed_mutation_keeps_its_committed_outcome_after_deadline(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    clock = [100.0]
+    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
+
+    class CompletedExecutor(ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            future = super().submit(fn, *args, **kwargs)
+            future.result(timeout=5)
+            return future
+
+    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', CompletedExecutor)
+
+    def committed():
+        clock[0] += 60
+        return 'committed with retry identity'
+
+    assert tool_runtime.run_mcp_tool('annotate_memory', None, committed) == 'committed with retry identity'
+    assert tool_runtime._active_worker_count() == 0
 
 
 def _stalled_gpu_worker(connection):

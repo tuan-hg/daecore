@@ -217,7 +217,7 @@ def run_mcp_tool(
         # Admission, lazy imports and worker scheduling precede execution.
         now = time.perf_counter()
         if now >= deadline_started + timeout_sec:
-            raise _timeout_error(tool_name, client_id, timeout_sec, (now - deadline_started) * 1000)
+            raise call.deadline_error()
         execution_started_at.append(time.perf_counter())
         return fn()
 
@@ -314,6 +314,14 @@ class _TimedExecution:
                              elapsed_ms=error.elapsed_ms, hard_exit_after_sec=grace,
                              active_timed_workers=_active_worker_count())
 
+    def check_complete(self) -> None:
+        # Called after the worker's final steps (including proof and serialization
+        # for frozen reads).
+        # A delayed waiter alone cannot invalidate timely work. Completed writes
+        # retain their durable outcome and retry identity.
+        if self.name not in write_audit_tools() and self.remaining() <= 0:
+            raise self.deadline_error()
+
     def start(self, fn: Callable[[], _T], *, frozen=None, finalize=None) -> None:
         if self.remaining() <= 0:
             error = self.deadline_error()
@@ -325,13 +333,19 @@ class _TimedExecution:
         try:
             if frozen is not None:
                 # Keep the snapshot's actual future: no second worker may hide queued cancellation.
-                self.future = frozen.submit(self.name, fn, finalize=finalize, deadline=self.deadline)
+                self.future = frozen.submit(self.name, fn, finalize=finalize, deadline=self.deadline,
+                                             check_complete=self.check_complete)
             else:
                 transport = 'http' if self.name.startswith('/') else 'mcp'
                 self.executor = ThreadPoolExecutor(
                     max_workers=1, thread_name_prefix=f'daecore-{transport}-{_safe_thread_name(self.name)}',
                 )
-                self.future = self.executor.submit(fn)
+                def execute():
+                    result = fn()
+                    self.check_complete()
+                    return result
+
+                self.future = self.executor.submit(execute)
         except BaseException:
             self.shutdown()
             _release_worker_slot()
@@ -363,7 +377,9 @@ class _TimedExecution:
             # Only future completion distinguishes a deadline from a worker's TimeoutError.
             finished = self.future in wait((self.future,), timeout=max(0.001, self.remaining())).done
             result = self.future.result() if finished else None
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, ToolDeadlineExceeded):
+                self.observe_timeout(exc, None)
             self.failed_wait()
             raise
         if not finished:
@@ -416,10 +432,6 @@ async def run_http_tool(path: str, fn: Callable[[], _T]) -> _T:
                         and call.remaining() <= 0):
                     raise call.deadline_error() from exc
                 raise
-        # A body that finished after the deadline, before its waiter looked, still timed out:
-        # it must not answer late with success or earn return credit.
-        if call.remaining() <= 0:
-            raise call.deadline_error()
         return result
 
     call.start(guarded)

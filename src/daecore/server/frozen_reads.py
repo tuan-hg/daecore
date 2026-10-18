@@ -241,7 +241,7 @@ class FrozenReads:
             self._revoke()
             raise
 
-    def submit(self, tool, operation, *, finalize=None, deadline=None):
+    def submit(self, tool, operation, *, finalize=None, deadline=None, check_complete=None):
         """Return the actual snapshot-worker future to the request's deadline owner."""
         self.admit(tool)
 
@@ -252,6 +252,8 @@ class FrozenReads:
                 if finalize is not None:
                     result = finalize(result)
                 self.check(tool)
+                if check_complete is not None:
+                    check_complete()
                 return result
 
         return self._submit(tool, execute)
