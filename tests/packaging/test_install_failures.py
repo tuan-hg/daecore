@@ -58,6 +58,7 @@ def test_quiet_failure_without_output_creates_no_empty_log(tmp_path, monkeypatch
 
 def test_installer_timeout_preserves_its_output_without_retry(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(package_install, 'uv_executable', lambda _: '/available/uv')
     original = subprocess.run
     calls = []
 
