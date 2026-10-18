@@ -129,6 +129,13 @@ def _queue(*, limit=4):
     return queue, clock, applied, recovered, overflows
 
 
+def _overflow_scope(queue, scope, payload):
+    """Overflow the four-slot queues below through their live admission path."""
+    for index in range(5):
+        assert queue.enqueue(f'{scope}/{index}.md', scope=scope, payload=payload)
+    assert scope in queue.snapshot().dirty_scopes
+
+
 def test_same_path_coalesces_and_quiet_window_slides_without_moving_max_wait():
     queue, clock, applied, _recovered, _overflows = _queue()
     queue.enqueue("a.md", scope="ws-a", payload="A")
@@ -829,24 +836,6 @@ def test_deferred_scope_recovery_keeps_the_dirty_scope_unblocked():
     assert exhausted == []
 
 
-def test_request_scope_recovery_marks_dirty_and_absorbs_path_hints():
-    queue, clock, applied, recovered, _overflows = _queue()
-    queue.enqueue("a.md", scope="ws-a", payload="A")
-    queue.enqueue("b.md", scope="ws-b", payload="B")
-
-    assert queue.request_scope_recovery("ws-a", payload="CFG-A") is True
-
-    snapshot = queue.snapshot()
-    assert "ws-a" in snapshot.dirty_scopes
-    # ws-a path hints are absorbed by the authoritative pass; ws-b keeps its
-    # ordinary pending path.
-    assert snapshot.pending_paths == 1
-    clock.now = 3.0
-    queue.drain_ready(now=3.0)
-    assert ("ws-a", "CFG-A") in recovered
-    assert ("b.md", "ws-b", "B") in applied
-
-
 def test_enqueue_on_dirty_scope_routes_through_the_scope_merger():
     """A new event landing on a dirty scope must not blindly clobber a
     narrowed retry payload — the owner-supplied merger reconciles them, the
@@ -869,7 +858,7 @@ def test_enqueue_on_dirty_scope_routes_through_the_scope_merger():
         clock=clock,
         autostart=False,
     )
-    queue.request_scope_recovery("ws-a", payload="NARROWED")
+    _overflow_scope(queue, "ws-a", "NARROWED")
 
     queue.enqueue("late.md", scope="ws-a", payload="EVENT")
 
@@ -879,28 +868,11 @@ def test_enqueue_on_dirty_scope_routes_through_the_scope_merger():
 
 def test_enqueue_on_dirty_scope_without_merger_keeps_newest_payload():
     queue, _clock, _applied, _recovered, _overflows = _queue()
-    queue.request_scope_recovery("ws-a", payload="OLD")
+    _overflow_scope(queue, "ws-a", "OLD")
 
     queue.enqueue("late.md", scope="ws-a", payload="NEW")
 
     assert queue._dirty["ws-a"].payload == "NEW"
-
-
-def test_request_scope_recovery_rearms_a_blocked_scope_with_fresh_attempts():
-    queue, clock, _applied, recovered, _overflows = _queue()
-    queue.enqueue("a.md", scope="ws-a", payload="A")
-    # Exhaust the scope into the blocked state via repeated recovery failure.
-    queue._dirty["ws-a"] = queue._pending.pop("a.md")
-    pending = queue._dirty["ws-a"]
-    pending.attempts = 99
-    queue._blocked["ws-a"] = queue._dirty.pop("ws-a")
-
-    assert queue.request_scope_recovery("ws-a", payload="CFG-NEW") is True
-
-    snapshot = queue.snapshot()
-    assert "ws-a" in snapshot.dirty_scopes
-    assert queue._dirty["ws-a"].attempts == 0
-    assert queue._dirty["ws-a"].payload == "CFG-NEW"
 
 
 def test_a_delayed_change_waits_and_leaves_a_buffered_change_alone():
@@ -952,8 +924,8 @@ def test_a_delayed_request_leaves_a_recovering_or_blocked_scope_alone():
         apply=lambda *_a: QueueOutcome.APPLIED, recover=lambda *_a: QueueOutcome.APPLIED,
         clock=clock, autostart=False,
     )
-    queue.request_scope_recovery('recovering', payload='inventory')
-    queue.request_scope_recovery('blocked', payload='inventory')
+    _overflow_scope(queue, 'recovering', 'inventory')
+    _overflow_scope(queue, 'blocked', 'inventory')
     queue._blocked['blocked'] = queue._dirty.pop('blocked')
     queue._blocked['blocked'].not_before = 60.0
 
@@ -1004,7 +976,7 @@ def test_a_scope_retry_does_not_wait_for_a_look_its_own_recovery_asked_for():
         name='delayed', quiet_seconds=1, max_wait_seconds=5, limit=4,
         apply=lambda *_a: QueueOutcome.APPLIED, recover=recover, clock=clock, autostart=False,
     )
-    queue.request_scope_recovery('source', payload='inventory')
+    _overflow_scope(queue, 'source', 'inventory')
     clock.now = 5
     assert queue.drain_ready() == 1
     # The retry, itself a look, keeps its own backoff and takes the look's place.
@@ -1027,7 +999,7 @@ def test_looks_a_failing_recovery_asks_for_never_bring_its_blocked_scope_back():
         name='delayed', quiet_seconds=1, max_wait_seconds=5, limit=4,
         apply=lambda *_a: QueueOutcome.APPLIED, recover=recover, clock=clock, autostart=False,
     )
-    queue.request_scope_recovery('source', payload='inventory')
+    _overflow_scope(queue, 'source', 'inventory')
     for now in (5, 20, 40):
         clock.now = now
         assert queue.drain_ready() == 1

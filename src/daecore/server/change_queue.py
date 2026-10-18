@@ -294,40 +294,6 @@ class CoalescingChangeQueue:
             self._report(self._on_rearmed, scope)
         return True
 
-    def request_scope_recovery(self, scope: str, *, payload: Any) -> bool:
-        """Mark ``scope`` dirty for one authoritative recovery pass.
-
-        The caller supplies the recovery payload (for the corpus queue: the
-        workspace Config whose complete inventory should be applied) and owns
-        the evidence that recovery should run — today, an operator re-enabled
-        the workspace after it sat outside watch coverage. Per-path pending
-        work for the scope is absorbed: the inventory pass supersedes path
-        hints. A blocked scope re-arms with the full bounded attempt budget.
-        """
-        scope = str(scope)
-        now = self._clock()
-        with self._condition:
-            if self._closing or self._closed:
-                return False
-            blocked = self._blocked.pop(scope, None)
-            base = blocked or self._dirty.get(scope)
-            self._dirty[scope] = _Pending(
-                scope=scope,
-                payload=payload,
-                first_seen=base.first_seen if base is not None else now,
-                last_seen=now,
-                attempts=0,
-            )
-            for key in [
-                key
-                for key, item in self._pending.items()
-                if item.scope == scope
-            ]:
-                self._pending.pop(key, None)
-            self._ensure_worker_locked()
-            self._condition.notify_all()
-            return True
-
     def unblock_scope(self, scope: str) -> bool:
         """Re-arm one blocked scope as a fresh bounded scope recovery.
 
