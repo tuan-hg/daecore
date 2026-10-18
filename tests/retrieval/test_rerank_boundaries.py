@@ -67,7 +67,7 @@ class RegisteredRerankerBoundaryTests:
         with mock.patch.object(searcher, '_profile_recall') as profile, \
                 mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
             scores, degradation = instance._score_passages(
-                'private query body', [1], reranker=session,
+                'private query body', [1], texts=instance._read_texts([1]), reranker=session,
             )
 
         assert scores is None
@@ -82,4 +82,4 @@ class RegisteredRerankerBoundaryTests:
         instance, session = self._searcher_with_overflow('refuse')
         request.addfinalizer(instance.close)
         with pytest.raises(RerankQueryOverflow):
-            instance._score_passages('private query body', [1], reranker=session)
+            instance._score_passages('private query body', [1], texts=instance._read_texts([1]), reranker=session)

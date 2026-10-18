@@ -143,6 +143,31 @@ def test_hydration_uses_the_digest_covering_index(native_text_searcher):
     assert rows[0]['text_sha256'] == sha256(rows[0]['content'].encode()).hexdigest()
 
 
+@pytest.mark.parametrize('size', [1, 10, 32, 50, 65])
+def test_canonical_provenance_is_hydrated_in_bounded_batches(native_text_searcher, size):
+    searcher = native_text_searcher
+    atoms = [_put(searcher, f'{i}.md', f'anchor passage {i}') for i in range(size)]
+    # Repeated text adds references without adding candidates or rank.
+    for i in range(12):
+        _put(searcher, f'copy-{i}.md', 'anchor passage 0')
+    ranked = atoms[::-1]
+    statements = []
+    with searcher.read_snapshot():
+        searcher.conn.set_trace_callback(statements.append)
+        try:
+            rows = searcher._fetch_rows(ranked)
+        finally:
+            searcher.conn.set_trace_callback(None)
+    assert [row['rowid'] for row in rows] == ranked
+    assert [row['content'] for row in rows] == [f'anchor passage {i}' for i in reversed(range(size))]
+    assert [row['text_sha256'] for row in rows] == [sha256(row['content'].encode()).hexdigest() for row in rows]
+    assert rows[-1]['provenance_count'] == 13
+    assert len(rows[-1]['provenance']) == 8
+    assert all(row['provenance_count'] == len(row['provenance']) == 1 for row in rows[:-1])
+    metadata_reads = [sql for sql in statements if sql.startswith('SELECT c.rowid AS chunk_rowid, c.*')]
+    assert len(metadata_reads) == (size + 63) // 64
+
+
 @pytest.mark.parametrize('logical,expected', [(4, 1), (16, 4)])
 def test_thread_probe_failure_uses_a_conservative_logical_estimate(monkeypatch, logical, expected):
     monkeypatch.setenv('DAECORE_SEARCH_THREADS', '0')

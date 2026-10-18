@@ -20,7 +20,7 @@ import threading
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
-from itertools import chain
+from itertools import batched, chain
 from pathlib import Path
 from typing import Any
 
@@ -471,7 +471,7 @@ class SemanticSearcher:
 
     @property
     def chunks(self):
-        """List of chunk dicts (eval harness consumer). Lazy: read once."""
+        """Read and hydrate chunk dicts from the current snapshot on each access."""
         if self.conn is None:
             return []
         with self.read_snapshot():
@@ -576,10 +576,10 @@ class SemanticSearcher:
                 scores[atom_id] = scores.get(atom_id, 0.0) + 1.0 / (k + rank)
         return dict(sorted(scores.items(), key=lambda pair: -pair[1]))
 
-    def _score_passages(self, query_text, atom_ids, *, reranker, stats=None):
-        """One complete score vector, or this call's explicit degradation."""
+    def _read_texts(self, atom_ids):
+        """Read and verify each candidate text once within the query snapshot."""
         if not atom_ids:
-            return {}, None
+            return {}
         placeholders = ','.join('?' for _ in atom_ids)
         rows = self.conn.execute(
             'SELECT atom_id, text_sha256_bytes FROM search_atoms INDEXED BY search_atom_hash_lookup '
@@ -589,15 +589,23 @@ class SemanticSearcher:
         from daecore.storage.index.payloads import read_text_payloads
 
         texts = read_text_payloads(self.conn, (row[1] for row in rows))
-        by_id = {int(row[0]): (row[1].hex(), text) for row, text in zip(rows, texts, strict=True)}
-        if len(by_id) != len(atom_ids):
+        by_id = {int(row[0]): (row[1], text) for row, text in zip(rows, texts, strict=True)}
+        if len(by_id) != len(set(atom_ids)):
             raise RuntimeError('ranked search text is missing from its query snapshot')
+        return by_id
+
+    def _score_passages(self, query_text, atom_ids, *, texts, reranker, stats=None):
+        """One complete score vector, or this call's explicit degradation."""
+        if not atom_ids:
+            return {}, None
         from daecore.inference.sequence_budget import RerankQueryOverflow
         from daecore.retrieval.candidate_cache import RERANK_SCORES
 
         score_stats = stats if stats is not None else {}
         try:
-            scores = RERANK_SCORES.scores(reranker, query_text, [by_id[atom_id] for atom_id in atom_ids], stats=score_stats)
+            scores = RERANK_SCORES.scores(
+                reranker, query_text, [(texts[atom][0].hex(), texts[atom][1]) for atom in atom_ids], stats=score_stats,
+            )
         except RerankQueryOverflow as exc:
             if exc.action != 'bypass':
                 raise
@@ -618,7 +626,7 @@ class SemanticSearcher:
             self.reranker.succeeded(reranker)
         return dict(zip(atom_ids, scores, strict=True)), None
 
-    def _fetch_rows(self, atom_ids, *, selection=None):
+    def _fetch_rows(self, atom_ids, *, selection=None, texts=None):
         """Hydrate a bounded provenance page per selected text, in ranked order.
 
         All occurrences remain in the encrypted catalog. The packet names the
@@ -628,75 +636,68 @@ class SemanticSearcher:
         if not atom_ids or self.conn is None:
             return []
         selected = selection if selection is not None else ChunkSelection()
-        from daecore.storage.index.payloads import read_text_payloads
-
-        placeholders = ','.join('?' for _ in atom_ids)
-        atoms = self.conn.execute(
-            'SELECT atom_id,text_sha256_bytes FROM search_atoms INDEXED BY search_atom_hash_lookup '
-            f'WHERE atom_id IN ({placeholders})',
-            tuple(int(atom) for atom in atom_ids),
-        ).fetchall()
-        texts = read_text_payloads(self.conn, (row[1] for row in atoms))
-        text_by_atom = {int(row[0]): text for row, text in zip(atoms, texts, strict=True)}
-        digest_by_atom = {int(row[0]): row[1] for row in atoms}
-        if len(text_by_atom) != len(set(atom_ids)):
-            raise RuntimeError('ranked search text is missing from its query snapshot')
+        texts = self._read_texts(atom_ids) if texts is None else texts
         result = []
-        for atom_id in atom_ids:
-            references = self.conn.execute(
-                'SELECT c.id, c.memory_id FROM search_occurrences c '
-                f'WHERE c.atom_id=? AND ({selected.sql}) '
-                "ORDER BY CASE WHEN c.memory_id GLOB 'mem_*' THEN 0 "
-                'WHEN c.memory_id IS NOT NULL THEN 1 ELSE 2 END, c.id LIMIT 8',
-                (int(atom_id), *selected.parameters),
-            ).fetchall()
-            if not references:
-                raise RuntimeError('ranked search text has no eligible canonical occurrence')
-            if references[0]['memory_id'] is not None and not any(row['memory_id'] is None for row in references):
-                corpus_reference = self.conn.execute(
+        # Each round trip decodes at most 64 eight-reference pages. This also
+        # bounds wide-row buffering for dense searches with larger result caps.
+        for atom_batch in batched(atom_ids, 64):
+            pages = []
+            for atom_id in atom_batch:
+                references = self.conn.execute(
                     'SELECT c.id, c.memory_id FROM search_occurrences c '
-                    f'WHERE c.atom_id=? AND c.memory_id IS NULL AND ({selected.sql}) '
-                    'ORDER BY c.id LIMIT 1', (int(atom_id), *selected.parameters),
-                ).fetchone()
-                if corpus_reference is not None:
-                    # Presentation of one shared text retains both authorities.
-                    # This changes references only, never candidates or rank.
-                    references = [*references[:7], corpus_reference]
-            # Select the bounded reference page before reading wide payloads.
-            # A common passage may have millions of occurrences; only this
-            # page needs its full canonical provenance and facet data decoded.
-            ids = [row['id'] for row in references]
+                    f'WHERE c.atom_id=? AND ({selected.sql}) '
+                    "ORDER BY CASE WHEN c.memory_id GLOB 'mem_*' THEN 0 "
+                    'WHEN c.memory_id IS NOT NULL THEN 1 ELSE 2 END, c.id LIMIT 8',
+                    (int(atom_id), *selected.parameters),
+                ).fetchall()
+                if not references:
+                    raise RuntimeError('ranked search text has no eligible canonical occurrence')
+                if references[0]['memory_id'] is not None and not any(row['memory_id'] is None for row in references):
+                    corpus_reference = self.conn.execute(
+                        'SELECT c.id, c.memory_id FROM search_occurrences c '
+                        f'WHERE c.atom_id=? AND c.memory_id IS NULL AND ({selected.sql}) '
+                        'ORDER BY c.id LIMIT 1', (int(atom_id), *selected.parameters),
+                    ).fetchone()
+                    if corpus_reference is not None:
+                        # Presentation of one shared text retains both authorities.
+                        # This changes references only, never candidates or rank.
+                        references = [*references[:7], corpus_reference]
+                count = int(self.conn.execute(
+                    'SELECT count(*) FROM search_occurrences c '
+                    f'WHERE c.atom_id=? AND ({selected.sql})', (int(atom_id), *selected.parameters),
+                ).fetchone()[0])
+                pages.append((atom_id, [row['id'] for row in references], count))
+            # Keep the indexed per-text selection bounded before reading wide
+            # canonical rows, even when a passage has millions of occurrences.
+            ids = [chunk_id for _atom, page, _count in pages for chunk_id in page]
             placeholders = ','.join('?' for _ in ids)
             by_id = {row['id']: row for row in self.conn.execute(
                 'SELECT c.rowid AS chunk_rowid, c.* FROM chunks c '
                 f'WHERE c.id IN ({placeholders}) AND ({selected.sql})',
                 (*ids, *selected.parameters),
             )}
-            if len(by_id) != len(ids):
+            if len(by_id) != len(set(ids)):
                 raise RuntimeError('ranked search text has no eligible canonical occurrence')
-            rows = [by_id[chunk_id] for chunk_id in ids]
-            digest = digest_by_atom[int(atom_id)]
-            if any(row['content_ref_bytes'] != digest for row in rows):
-                raise RuntimeError('ranked search text differs from its canonical occurrence')
-            count = int(self.conn.execute(
-                'SELECT count(*) FROM search_occurrences c '
-                f'WHERE c.atom_id=? AND ({selected.sql})', (int(atom_id), *selected.parameters),
-            ).fetchone()[0])
-            representative = drop_digest_storage(dict(rows[0]))
-            representative.pop('content_ref')
-            representative['text_sha256'] = digest.hex()
-            representative['content'] = text_by_atom[int(atom_id)]
-            representative['rowid'] = int(atom_id)
-            representative['provenance_count'] = count
-            representative['provenance'] = [
-                {key: row[key] for key in (
-                    'id', 'memory_id', 'workspace_id', 'source', 'source_path', 'section_path',
-                    'qrel_target_id', 'atom_identity', 'content_revision_id',
-                    'revision_occurrence_id', 'correction_revision_identity',
-                )}
-                for row in rows
-            ]
-            result.append(representative)
+            for atom_id, page, count in pages:
+                rows = [by_id[chunk_id] for chunk_id in page]
+                digest, text = texts[int(atom_id)]
+                if any(row['content_ref_bytes'] != digest for row in rows):
+                    raise RuntimeError('ranked search text differs from its canonical occurrence')
+                representative = drop_digest_storage(dict(rows[0]))
+                representative.pop('content_ref')
+                representative['text_sha256'] = digest.hex()
+                representative['content'] = text
+                representative['rowid'] = int(atom_id)
+                representative['provenance_count'] = count
+                representative['provenance'] = [
+                    {key: row[key] for key in (
+                        'id', 'memory_id', 'workspace_id', 'source', 'source_path', 'section_path',
+                        'qrel_target_id', 'atom_identity', 'content_revision_id',
+                        'revision_occurrence_id', 'correction_revision_identity',
+                    )}
+                    for row in rows
+                ]
+                result.append(representative)
         return result
 
     def _to_result(self, row, score=None):
@@ -942,6 +943,7 @@ class SemanticSearcher:
 
         stages = {**stages, 'dense_strategy': STRATEGY_ID, 'candidates': len(fusion)}
         fusion_ranks = {atom_id: rank for rank, atom_id in enumerate(fusion)}
+        texts = None
         scores = None
         reranker = None
         degradation = None
@@ -953,7 +955,10 @@ class SemanticSearcher:
             with self.reranker.session() as (reranker, degradation):
                 if reranker is not None:
                     pair_stats = {}
-                    scores, degradation = self._score_passages(query_text, fusion, reranker=reranker, stats=pair_stats)
+                    texts = self._read_texts(fusion)
+                    scores, degradation = self._score_passages(
+                        query_text, fusion, texts=texts, reranker=reranker, stats=pair_stats,
+                    )
                     stages['rerank_ms'] = (time.perf_counter() - started) * 1000
                     stages['reranked'] = len(fusion)
                     stages['cached_pairs'] = int(pair_stats.get('cached_pairs', 0))
@@ -998,7 +1003,7 @@ class SemanticSearcher:
                     model_sha, runtime_sha,
                     hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
                 )
-        for rank, row in enumerate(self._fetch_rows(ranked, selection=selection)):
+        for rank, row in enumerate(self._fetch_rows(ranked, selection=selection, texts=texts)):
             atom_id = int(row['rowid'])
             result = self._to_result(row, score=scores[atom_id] if scores else fusion_scores[atom_id])
             result['score_kind'] = 'rerank' if scores else 'rrf'

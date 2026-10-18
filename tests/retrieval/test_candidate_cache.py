@@ -277,6 +277,7 @@ def test_health_distinguishes_cache_hits_from_native_reranking(native_text_searc
 
     from daecore.observability import rolling
     from daecore.retrieval.reranking import RerankDegradation
+    from daecore.storage.index import payloads
 
     searcher = native_text_searcher
     _put(searcher, 'a.md', 'cache aware ranking')
@@ -286,6 +287,15 @@ def test_health_distinguishes_cache_hits_from_native_reranking(native_text_searc
     monkeypatch.setattr(searcher.reranker, 'session', lambda: nullcontext((reranker, None)))
     monkeypatch.setattr(searcher, '_effective_embedder_model', lambda: 'daecore/embeddinggemma-300m-memory-ft-v2')
     successes = []
+    payload_reads = []
+    read_texts = payloads.read_text_payloads
+
+    def counted(connection, references):
+        references = list(references)
+        payload_reads.append(references)
+        return read_texts(connection, references)
+
+    monkeypatch.setattr(payloads, 'read_text_payloads', counted)
     monkeypatch.setattr(searcher.reranker, 'succeeded', successes.append)
     for _ in range(2):
         searcher.hybrid_search('q', [1., 0., 0.])
@@ -296,6 +306,8 @@ def test_health_distinguishes_cache_hits_from_native_reranking(native_text_searc
     assert window['by_outcome'] == {'cached': 1, 'served': 1, 'rerank-failed': 1}
     assert window['degraded'] == 1 and len(reranker.calls) == 1
     assert successes == [reranker], 'cached scores must not clear a provider failure'
+    assert len(payload_reads) == 3, 'each query hydrates text once, including cached and degraded ranking'
+    assert all(len(read) == 1 for read in payload_reads)
 
 
 def test_a_changed_dense_head_requires_a_new_calibration_binding(native_text_searcher, monkeypatch):
