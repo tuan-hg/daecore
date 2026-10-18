@@ -35,7 +35,7 @@ def test_guide_is_read_only_and_matches_both_installed_copies(no_detected_hosts,
 
     paths = skill_files()
     guide = rendered_guide()
-    assert run_host_setup(['--guide']) == 0
+    assert cli.run(cli.parse_args(['--guide'])) == 0
     assert capsys.readouterr().out.rstrip() == guide.rstrip()
     assert not any(path.exists() for path in paths)
     assert run_host_setup(['--host', 'detected', '--yes']) == 0
