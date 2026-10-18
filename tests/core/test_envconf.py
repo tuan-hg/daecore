@@ -53,7 +53,7 @@ class GetTests(unittest.TestCase):
             for raw in ('', ' ', 'yes', 'no', 'on', 'off', 'tru', '2', 'private\nvalue'):
                 with self.subTest(name=name, raw=raw), mock.patch.dict(os.environ, {name: raw}):
                     with self.assertRaises(envconf.EnvironmentValueError) as raised:
-                        envconf.get(name, default=True)
+                        envconf.get(name)
                     self.assertEqual(str(raised.exception),
                                      f'{name} must be 1, 0, true or false; unset it to use the default')
 

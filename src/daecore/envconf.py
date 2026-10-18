@@ -31,19 +31,16 @@ class OwnerCategory(str, Enum):
     """Functional owner of a registry entry.
 
     Free-string ownership would let a typo (``"sercurity"``) silently
-    create an 11th category; the enum surfaces typos in code review.
+    create a new category; the enum surfaces typos in code review.
     """
 
     PATHS = 'paths'
     CONFIG = 'config'
     SEARCH = 'search'
     DAEMON = 'daemon'
-    UI = 'ui'
     OBSERVABILITY = 'observability'
-    MEMORY = 'memory'
     SERVER = 'server'
     SECURITY = 'security'
-    SETUP = 'setup'
 
 
 # === Coercion ===
@@ -385,7 +382,7 @@ REGISTRY: Mapping[str, EnvVar] = MappingProxyType(_REGISTRY)
 
 # === Public API ===
 
-def get(name: str, default: Any = None) -> Any:
+def get(name: str) -> Any:
     """Type-coerced env-var read going through the registry.
 
     Raises ``KeyError`` if ``name`` is not registered. Boolean values accept
@@ -395,7 +392,7 @@ def get(name: str, default: Any = None) -> Any:
     spec = REGISTRY[name]
     raw = os.environ.get(name)
     if raw is None:
-        return spec.default if default is None else default
+        return spec.default
     if spec.type_ is bool:
         value = raw.strip().lower()
         if value not in ('1', '0', 'true', 'false'):
@@ -404,7 +401,7 @@ def get(name: str, default: Any = None) -> Any:
             )
         return value in ('1', 'true')
     if raw.strip() == '':
-        return spec.default if default is None else default
+        return spec.default
     return _coerce(raw, spec.type_)
 
 

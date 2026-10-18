@@ -27,7 +27,7 @@ from daecore.setup.bootstrap.types import (
 from daecore.setup.hosts import HOST_INTEGRATIONS
 
 
-def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
+def _apply_acceleration_install_plan(plan) -> str | None:
     """Establish the resolved execution profile; ``None`` on success.
 
     A non-``None`` return is the acceleration-unfinished note: the core
@@ -464,7 +464,7 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
                     and rc in (0, exit_codes.PARTIAL)
                 ):
                     acceleration_note = _apply_acceleration_install_plan(
-                        plan.accelerator, plan.runtime_config,
+                        plan.accelerator,
                     )
             elif name == 'setup':
                 rc = _apply_resolved_setup_plan(
@@ -582,7 +582,7 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
         if on_step is not None:
             on_step('Verifying acceleration')
         acceleration_note = _apply_acceleration_install_plan(
-            plan.accelerator, plan.runtime_config,
+            plan.accelerator,
         )
         if on_step is not None:
             on_step('Execution profile', StepResult('acceleration', 'unfinished' if acceleration_note else 'ok',

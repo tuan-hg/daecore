@@ -216,7 +216,7 @@ def _approve_install_plan(plan: InstallPlan) -> tuple[bool, int]:
     return False, 2 if decision.status == ApprovalStatus.REFUSED else 1
 
 
-def _resolve_acceleration_plan(options) -> AcceleratorInstallPlan:
+def _resolve_acceleration_plan() -> AcceleratorInstallPlan:
     """Resolve the execution profile this installation will establish.
 
     Deterministic release rules over one hardware snapshot; no benchmarking
@@ -318,9 +318,7 @@ def _read_path_preimage(path: Path) -> tuple[bool, str | None, bytes | None]:
     return True, hashlib.sha256(payload).hexdigest(), payload
 
 
-def _resolve_runtime_config_plan(
-    opts: InstallOptions,
-) -> RuntimeConfigPlan:
+def _resolve_runtime_config_plan() -> RuntimeConfigPlan:
     """Freeze the config, model ids, and source globs used downstream.
 
     The runtime config comes only from the global configuration authority.
@@ -543,7 +541,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         raise InstallPreparationError(1) from exc
     flow.stage('preflight', 'Verifying memory compatibility', detail='passed')
 
-    runtime_config = _resolve_runtime_config_plan(opts)
+    runtime_config = _resolve_runtime_config_plan()
     if runtime_config.refusal:
         flow.stage('preflight', 'Validating runtime configuration', detail='refused')
         term.step(
@@ -565,7 +563,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     # The approval preview covers the later side-by-side transition too.
     accelerator_needed = 'models' if 'models' not in opts.skip else None
     accelerator_plan = (
-        _resolve_acceleration_plan(opts)
+        _resolve_acceleration_plan()
         if accelerator_needed is not None
         else AcceleratorInstallPlan()
     )
@@ -622,7 +620,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     )
     refresh_plan = None
     if 'refresh' not in opts.skip:
-        refresh_plan = _resolve_refresh_plan(runtime_config, registry, flow=flow)
+        refresh_plan = _resolve_refresh_plan(runtime_config, registry)
     resolved_opts = replace(opts, host=setup_hosts)
     selected_steps = tuple(name for name in STEP_NAMES if name not in opts.skip)
     nodes: tuple[str, ...] = ('filesystem', 'native-memory')
@@ -654,7 +652,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     return plan
 
 
-def _resolve_refresh_plan(runtime_config, registry, *, flow):
+def _resolve_refresh_plan(runtime_config, registry):
     """Reuse current generations; freeze every enabled source before approving repair."""
     from daecore.setup.refresh_snapshot import resolve_frozen_refresh_inputs
     from daecore.storage.index.pointer import resolve_index_path
