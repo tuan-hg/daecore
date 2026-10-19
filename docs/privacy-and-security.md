@@ -6,10 +6,10 @@ Saved and imported memories are shared across your installation; workspaces scop
 
 ## What you connect and share
 
-Adding a workspace makes its admitted documents available to search. Native-memory
+Adding a workspace makes its admitted documents available to search. Agent memory
 imports require separate consent; connecting an MCP host does not grant it.
 Imported files remain owned by their source. Review source paths and the sharing
-boundary before approving import. See [native-memory consent](usage.md#native-memory-consent).
+boundary before approving import. See [agent memory consent](usage.md#agent-memory-imports).
 
 Workspace selection limits document results, including when requests come from
 different checkouts. It is not a confidentiality boundary for saved or imported
@@ -105,7 +105,7 @@ record that can be admitted.
 | Action | Boundary |
 |---|---|
 | Remove a workspace | Removes its registration and indexed documents; original files and saved memory remain. |
-| Disconnect native memory | Revokes that source and removes Daecore's mirror; original host files remain. |
+| Disconnect agent memory | Revokes that source and removes Daecore's mirror; original host files remain. |
 | `forget` | Erases the approved saved-memory records and cleans up associated database history; does not purge all query history, source-owned imports, documents or external copies. |
 | Ordinary uninstall | Retains an encrypted memory bundle and the key material needed for later setup. |
 | Uninstall with purge | Also removes that retained bundle and this installation's key material, subject to the reported removal result. |

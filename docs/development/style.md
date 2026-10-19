@@ -44,6 +44,18 @@ Aim for a page someone can scan first and then read comfortably in order.
 
 ## Describe behavior
 
+Name each component by its purpose:
+
+| Term | Meaning |
+|---|---|
+| Document extraction | Reading text and structure from PDF, HTML, Word and PowerPoint files |
+| Compiled core | The `daecore-core` package that supplies storage and search components |
+| Agent memory imports | Memory files imported from an agent's own memory locations |
+
+Avoid using “native” as a general feature label. Keep exact package names,
+paths and stored identifiers, such as `native/` and `native_text`, when referring
+to those technical contracts. A PDF's existing text layer is distinct from OCR.
+
 Keep implementation vocabulary in code references when it helps a developer
 find the owner. In explanatory prose, use the settings file, saved memory,
 retrieval index or running service instead of internal design labels. Avoid

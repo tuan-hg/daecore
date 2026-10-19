@@ -26,16 +26,19 @@ available; do not conceal the notice when comparing results.
 
 ## Documents and synchronization
 
-Automatic discovery supports Markdown and plain-text document formats. Structured
+Automatic discovery supports Markdown, plain text, PDF, local HTML,
+DOCX and PPTX. Structured
 CSV, JSON, JSONL and NDJSON files require explicit sources. Narrative logs have a
 restricted discovery path inside evaluation folders; declare other logs explicitly.
-PDF, HTML, word-processing and presentation files are not native document inputs.
-See [source settings](configuring.md#workspace-sources-and-discovery).
+Document extraction reads existing text with explicit coverage and resource limits.
+OCR, protected files, legacy Office formats and embedded active content are
+unsupported. See [document formats](reference/document-formats.md) and
+[source settings](configuring.md#workspace-sources-and-discovery).
 
 Only admitted files enter the index. Ignore policy, source containment, supported
 formats and parser decisions can exclude a file even when its directory is
 registered. Use `daecore sources` to inspect the stored decision. Automatic
-synchronization covers local workspace files and consented native memory; it is
+synchronization covers local workspace files and approved agent memory imports; it is
 not hosted synchronization between machines.
 
 A background rebuild that cannot fit alongside serving is deferred. The existing
@@ -48,7 +51,7 @@ what a particular machine can process.
 
 Workspace selection scopes documents. Saved and imported memory is shared across
 the installation, even when its metadata records an originating workspace.
-Removing a workspace does not erase those memories. Native-source disconnection
+Removing a workspace does not erase those memories. Disconnecting an agent memory source
 removes Daecore's mirror without deleting the original host files. Separate
 installations are needed when saved memory must remain isolated.
 
@@ -64,7 +67,7 @@ serve restored memory beside an unfinished index. See
 `daecore memory send` and `daecore memory receive` perform a direct authenticated
 transfer to an empty destination, with approval at both ends. They do not provide
 an offline export file, merge into existing memory, move documents or configure
-the destination's source connections. Transferred native memory becomes saved
+the destination's source connections. Transferred agent memory becomes saved
 memory on the destination rather than a live mirror of the old machine's files.
 
 Unsupported stored formats are refused. No general converter or ladder of older
@@ -92,5 +95,5 @@ path; it does not relocate existing state. Use the reported
 
 A platform being supported does not mean every GPU or driver is qualified. Setup
 and Doctor check the selected execution profile, and repair can require a package
-or model download. A wheel-free source installation also needs the native build
-toolchain. See [native build requirements](https://github.com/tuan-hg/daecore/blob/main/native/README.md).
+or model download. A wheel-free source installation also needs the core build
+toolchain. See [core build requirements](https://github.com/tuan-hg/daecore/blob/main/native/README.md).

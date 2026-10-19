@@ -1,0 +1,103 @@
+# Document formats
+
+Daecore indexes the current text of files in registered workspaces. Source edits
+refresh their passages and source locations. Document editing history stays in
+the source application; Daecore keeps the current indexed projection.
+
+## Supported inputs
+
+Automatic discovery considers the formats below, subject to ignore rules,
+protected directories and content admission. A supported extension does not
+guarantee that a file is readable or useful to index.
+
+| Format | Extensions | Discovery | Content |
+|---|---|---|---|
+| Markdown | `.md`, `.markdown`, `.mdx` | Automatic | Text, headings, lists, tables and written links |
+| Plain text and text markup | `.txt`, `.rst`, `.adoc`, `.org` | Automatic | Text; markup-specific rendering is not performed |
+| PDF | `.pdf` | Automatic | Existing text, with page locations |
+| Local HTML | `.html`, `.htm` | Automatic | Static text, headings, lists, tables and written links |
+| Word | `.docx` | Automatic | Current paragraphs, tables, list text, headers and footers |
+| PowerPoint | `.pptx` | Automatic | Slide text, grouped text, tables and speaker notes |
+| Structured records | `.csv`, `.json`, `.jsonl`, `.ndjson` | Declared sources | Records handled by the existing record parsers |
+| Logs | `.log` | Evaluation reports; otherwise declared | Narrative text; generated progress and runtime logs can be excluded |
+
+Document extraction is included in the default installation. Microsoft
+Office and a browser are not required. Files are checked against their actual
+format before extraction. Local HTML never fetches linked resources or runs
+scripts.
+
+PDF, HTML, Word and PowerPoint reports are also eligible inside evaluation
+directories. Private material, raw datasets, training inputs and other protected
+evaluation subtrees retain their existing exclusions. See
+[source settings](../configuring.md#workspace-sources-and-discovery).
+
+## Coverage and omissions
+
+Useful text is retained when other content cannot be extracted. Source reports
+identify omissions, and inspected passages carry the original format, provider
+and source locations. A PDF without extractable text reports `no_text_layer`.
+
+| Format | Outside the extraction boundary |
+|---|---|
+| PDF | OCR, images, drawings, non-link annotations and visual layout reconstruction. Multi-column reading order and unusual font encodings can be imperfect. |
+| HTML | Script-generated content, CSS layout, external resources, embedded objects and explicitly hidden content. Stylesheets are not evaluated. |
+| Word | Comments and editing history; footnotes, endnotes, text boxes, drawings, equations and embedded objects. Automatic list numbering is not reconstructed; list text remains. |
+| PowerPoint | Images, charts, SmartArt, equations, embedded media and text supplied only by masters or layouts. Text follows stored shape order. |
+
+Word extraction includes inserted text and excludes tracked deletions, including
+deleted table rows and cells. It does not accept changes or modify the file.
+Word and HTML locations describe source blocks; page numbers are not invented
+for formats whose pagination depends on rendering.
+
+Password-protected files need an unlocked copy. Legacy `.doc` and `.ppt`,
+macro-enabled Office formats and Strict Open XML are unsupported. EPUB,
+OpenDocument, spreadsheets, email exports and Apple iWork files remain outside
+this format set.
+
+## Links and source identifiers
+
+Every indexed file and section uses the existing document identifiers. Its
+passages still point to the original file. Extracted links enter the same graph
+as links in Markdown; a target must be indexed and visible to the agent before
+it can be followed.
+
+| Format | Links retained |
+|---|---|
+| PDF | URI hyperlinks and destinations on another page of the same PDF |
+| HTML | Hyperlinks, element IDs and named anchors; relative links respect the document's base URL |
+| Word | Explicit hyperlinks and bookmarks in extracted text |
+| PowerPoint | Text and shape hyperlinks; named, first, last, next and previous slide targets |
+
+Web links remain external references. Extraction never fetches their contents
+or runs a linked action. PDF scripts, launch actions and remote-document actions,
+Word field-code hyperlinks, and unsupported PowerPoint actions are reported as
+omissions. Targets in omitted content can remain unresolved. Bare URLs and prose
+paths follow the same recognition rules as text documents; no relationship is
+inferred from similar wording.
+
+## Extraction limits
+
+Each document is decoded separately. Exceeding a limit stops the operation
+with an explicit error; it never publishes truncated text as a complete result.
+The previous published index remains available after a failed rebuild.
+
+| Limit | Ceiling |
+|---|---|
+| PDF, DOCX or PPTX input | 64 MiB per file |
+| HTML input | 16 MiB per file |
+| PDF length | 2,000 pages |
+| Presentation length | 1,000 slides |
+| Expanded Office package | 128 MiB |
+| One Office XML part or decoded PDF page stream | 8 MiB |
+| Extracted text | 8 MiB per document |
+| Decoder execution | 30 seconds; 512 MiB allocation limit |
+
+Office packages also have limits on entries, relationships and nesting; PDF
+annotations are bounded too. The
+ordinary parser and workspace capture budgets still apply after extraction.
+These are processing ceilings, not a promise that every file below them will
+fit all other limits.
+
+Use [`daecore sources`](cli.md#daecore-sources) to inspect an excluded or partially
+extracted file. [Documents and indexing](../architecture/documents.md) explains
+admission, source identity, citations and refresh behavior.

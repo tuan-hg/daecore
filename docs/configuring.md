@@ -90,7 +90,9 @@ glob = "*.md"
 exclude_globs = ["docs/notes/drafts/*"]
 ```
 
-Automatic discovery covers supported Markdown and plain-text document formats.
+Automatic discovery covers Markdown, plain text, PDF, local HTML,
+DOCX and PPTX. The [format reference](reference/document-formats.md) lists exact
+extensions, extracted content and limits.
 CSV, JSON, JSONL and NDJSON require explicit source declarations. Narrative
 `.log` files can be discovered inside evaluation folders; other logs must be
 declared. For structured records, declare the file, for example:
@@ -214,7 +216,7 @@ An invalid file is left untouched. Ordinary reads keep using the last accepted
 settings from `daecore.toml.last-valid`; they do not substitute defaults that
 could reverse a choice. Status and Doctor report the file, key and reason.
 Setup, update, `add` and document builds require a valid file and refuse until
-it is fixed. Saved-memory processing and already-consented native mirroring
+it is fixed. Saved-memory processing and already-approved agent memory imports
 continue without changing the original host files.
 
 Fixing and saving the file clears the settings pause and lets queued document

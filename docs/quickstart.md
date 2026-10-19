@@ -97,7 +97,7 @@ service readiness. It does not register the current directory as a workspace.
 The first preparation includes downloads and model checks; later starts reuse
 the prepared files.
 
-The setup picker lets you choose agent connections and native-memory imports.
+The setup picker lets you choose agent connections and agent memory imports.
 Detected memory sources are preselected: deselect any source that should not
 be imported. Connection and import are separate choices. Original memory files
 stay in place.
@@ -174,12 +174,13 @@ daecore add "C:/projects/cedar" --dry-run
 daecore add "C:/projects/cedar"
 ```
 
-This indexes admitted documents and leaves original files in place. Markdown
-and plain-text formats are discovered automatically. Structured files such as
-CSV and JSON need [declared sources](configuring.md#workspace-sources-and-discovery).
-PDF, HTML and Office files are not yet native inputs.
+This indexes admitted documents and leaves original files in place. Markdown,
+plain text, PDF, local HTML, DOCX and PPTX are discovered automatically.
+The [format guide](reference/document-formats.md) explains extraction limits and
+omissions. Structured files such as CSV and JSON need
+[declared sources](configuring.md#workspace-sources-and-discovery).
 
-Automatic sync follows admitted files and consented native memory. Inspect
+Automatic sync follows admitted files and approved agent memory imports. Inspect
 admission decisions with `daecore sources` and service activity with
 `daecore status`. [Everyday use](usage.md) covers search scope, saving,
 inspection, synchronization and removal.
@@ -232,7 +233,7 @@ An agent that can run local commands can help with installation. Paste:
 ```text
 Check whether the Daecore release is available before installing it.
 Follow Daecore's quickstart using uv or pipx and an explicitly supported Python
-version. Ask which agent hosts to connect and which detected native-memory
+version. Ask which agent hosts to connect and which detected agent memory
 sources may be imported, then show the scope before applying setup.
 Use Daecore's help and setup --guide for current options. Add a workspace
 only when requested. Verify setup and the host's Daecore health tool.
@@ -246,6 +247,6 @@ explicit host selection can be approved with:
 daecore setup --host detected --yes
 ```
 
-This approves setup for detected hosts. It grants no new native-memory consent.
+This approves setup for detected hosts. It grants no new permission to import agent memory.
 Review the [unattended setup rules](reference/approvals.md#setup-and-unattended-runs)
 before adding flags or a plan file.

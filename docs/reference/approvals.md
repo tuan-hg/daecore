@@ -10,7 +10,7 @@ confirmation. Preview commands need no approval.
 
 ## Setup and unattended runs
 
-Full `daecore setup` prepares Daecore, selects hosts and native-memory sources,
+Full `daecore setup` prepares Daecore, selects hosts and agent memory sources,
 and shows the resulting changes for approval. Interactive selection lets you
 review the paths before continuing. In unattended runs, name the host choices:
 
@@ -28,7 +28,7 @@ Without `--host` or `--plan`, a non-interactive full setup refuses rather than
 choosing hosts. Detection checks user configuration directories; it does not
 install host applications. You can name a supported host that was not detected.
 
-New native-memory consent is separate. `--yes` never selects newly detected
+Importing a new agent memory source needs separate approval. `--yes` never selects newly detected
 sources. Add `--confirm-detected` only after approving the import of **every**
 newly detected source. Otherwise unattended setup shows and skips new sources
 while retaining earlier consent. To connect selected sources later, use
@@ -55,7 +55,7 @@ supported hosts. Host names and unknown keys are checked, and unsupported plan
 versions are refused. Omitted hosts are not selected. `--plan -` reads the plan
 from standard input. `--plan` and `--host` are alternative selectors.
 
-A plan file selects hosts; it does not grant native-memory consent or change
+A plan file selects hosts; it does not authorize agent memory imports or change
 customized-file replacement rules. `--yes` approves the resolved changes from
 that selection, not later edits to the plan or host files.
 
@@ -131,7 +131,7 @@ daecore sync disconnect SOURCE --yes --json
 ```
 
 `--json` selects output format, not approval. Disconnection removes Daecore's
-mirror without changing original files. See [native-memory consent](../usage.md#native-memory-consent).
+mirror without changing original files. See [agent memory consent](../usage.md#agent-memory-imports).
 
 ## Uninstall and purge
 

@@ -67,9 +67,9 @@ file decisions.
 `daecore remove Cedar` asks you to approve the removal. Original files and saved
 memories remain. Removing a workspace does not disconnect an agent-memory source.
 
-## Native-memory consent
+## Agent memory imports
 
-Daecore can mirror supported native-memory files from Claude Code and Codex.
+Daecore can import memory files from Claude Code and Codex.
 This is separate from connecting a host to MCP: a host connection does not grant
 permission to import that host's memory.
 
@@ -103,18 +103,18 @@ Claude Code imports `feedback_*.md`, `user_*.md`, `reference_*.md` and
 `project_*.md`; Codex imports `memory_summary.md` and `raw_memories.md`.
 Index files such as `MEMORY.md`,
 rollout summaries, skills and extensions are excluded; Daecore does not import
-arbitrary directories as native memory. `daecore sources` shows the actual
+arbitrary directories as agent memory. `daecore sources` shows the actual
 paths and any unavailable sources.
 
 After consent, changed supported files update the mirror. An unavailable source
 is reported and retained, not treated as deleted. Missing records are withdrawn
-only when removal is confirmed. Native memory is searchable as memory; it is
+only when removal is confirmed. Imported agent memory is searchable as memory; it is
 not a workspace document.
 
 ## Synchronization
 
-Automatic synchronization is on by default for workspace documents and consented
-native memory. These commands control it for the whole installation:
+Automatic synchronization is on by default for workspace documents and approved
+agent memory imports. These commands control it for the whole installation:
 
 ```bash
 daecore sync
@@ -122,7 +122,7 @@ daecore sync --off
 daecore sync --auto
 ```
 
-Bare `sync` catches up approved sources and refreshes native-source discovery.
+`sync` catches up approved sources and checks for new agent memory sources.
 New discoveries still need consent. `--off` stops automatic synchronization;
 the service and existing search remain available. `--auto` catches up sources
 before enabling automatic synchronization. These choices persist across restarts.
@@ -177,7 +177,7 @@ managed runtime, indexes, model caches, settings and backups in the Daecore home
 retaining an encrypted memory bundle with its key material for a later
 `daecore setup`. It leaves the OS keychain entries
 needed to read that bundle. It does not uninstall your agent applications or
-delete their native-memory files.
+delete their memory files.
 
 Follow the final removal notice: `uv tool uninstall daecore` or
 `pipx uninstall daecore`, matching the installer, removes the package and its

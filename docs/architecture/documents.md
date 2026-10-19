@@ -23,18 +23,19 @@ shared across the installation, even when they record an originating workspace.
 The document pipeline therefore does not provide separate memory access rules
 for each checkout. Source configuration and registration have different jobs:
 the registry identifies the workspace; [settings](../configuring.md#workspace-sources-and-discovery)
-describe what to read there. Native-memory consent has its own path and is not
+describe what to read there. Agent memory consent has its own path and is not
 implied by registering documents.
 
-## The launch formats are text
+## Document formats share one admission path
 
 The [shared format policy](https://github.com/tuan-hg/daecore/blob/main/src/daecore/document_formats.py)
-defines automatic discovery for `.md`, `.markdown`, `.mdx`, `.txt`, `.rst`,
-`.adoc` and `.org`. Markdown receives structural parsing; the other text forms
+defines automatic discovery for Markdown, plain text, PDF, local
+HTML (`.html` and `.htm`), DOCX and PPTX. Markdown receives structural parsing;
+the other text markup forms
 are read as plain text rather than through full language-specific renderers.
 Narrative `.log` files can also be candidates inside recognized evaluation
-folders. There is no native PDF, HTML document, word-processing or presentation
-ingestion path in this format policy.
+folders. [Document formats](../reference/document-formats.md) lists the content
+each provider extracts and its limits.
 
 CSV, JSON, JSONL, NDJSON and other logs require declared sources. Parser support
 does not automatically make a file eligible for directory discovery. This
@@ -44,6 +45,12 @@ Evaluation discovery remains narrower than reading an entire evaluation tree:
 raw inputs, labels, captures and protected subtrees are excluded before content
 classification. The [discovery owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/admission/discovery.py)
 defines that boundary.
+
+Document providers validate the captured file's format and extract its text before
+the admission cascade samples it. They run in a separate process with a time
+limit and an OS allocation limit. Original bytes and their identity remain
+distinct from the generated text representation. No remote resources, macros
+or scripts are executed.
 
 ## Declared sources and discovery take different routes
 
@@ -133,6 +140,12 @@ skipped and parsed outcomes are distinguishable. Some of these are returned
 outcomes rather than exceptions, so zero passages alone cannot establish that
 reading succeeded.
 
+Document projections enter the same sections parser. PDF pages and PowerPoint
+slides become named sections; Word and HTML sections retain source-block
+locations. Authored punctuation stays literal, so it cannot accidentally create
+Markdown headings, links or hidden HTML. The projection retains the original
+file hash, provider identity and explicit omissions alongside its text.
+
 ## Parsing has explicit resource limits
 
 The [input-budget owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/input_budget.py)
@@ -186,6 +199,12 @@ headings contribute anchors inside their containing section; they do not become
 ordinary top-level outline entries. Plain-text documents retain a whole-file
 entry rather than invented headings.
 
+Extracted documents store their extraction details separately from this Markdown
+representation. Inspection can therefore identify the original PDF, HTML,
+Word or PowerPoint source and its locations without presenting the projection
+as the original file. Source edits replace the current projection; document
+revision history remains source-owned.
+
 ## Written links are evidence, not filesystem instructions
 
 The [link extractor](https://github.com/tuan-hg/daecore/blob/main/src/daecore/documents/links.py)
@@ -194,6 +213,11 @@ It retains the written form and its position. Images and links inside code
 blocks do not become ordinary outgoing links. Paths detected in plain prose
 are stored but currently are not followed or counted by readers. Writing a
 filename near a paragraph therefore does not guarantee a traversable relation.
+
+Document providers carry [supported hyperlinks and anchors](../reference/document-formats.md#links-and-source-identifiers)
+into this same graph. They retain the original file as the target; an internal
+PDF page or PowerPoint slide link resolves to its indexed section. Unsupported
+actions are reported as omissions and never executed.
 
 Link resolution uses the reader's visible indexed documents and selected
 workspace roots; it does not inspect arbitrary filesystem targets. Relative

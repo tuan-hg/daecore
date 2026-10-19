@@ -28,6 +28,7 @@ capability discovery and the setup skill.
 ## Reference
 
 - [CLI](reference/cli.md)
+- [Document formats and extraction limits](reference/document-formats.md)
 - [Environment variables](reference/environment.md)
 - [MCP tools](reference/mcp-tools.md)
 - [Approvals and unattended commands](reference/approvals.md)

@@ -13,7 +13,7 @@ Copies managed outside Daecore are unaffected.
 **Query logs are outside erasure scope.** They are encrypted per entry and kept
 until deleted; `forget` does not remove them. Source-owned imported memories,
 workspace documents, original host files and host conversation histories are also
-outside this command's scope. Disconnect a native source to revoke its mirror;
+outside this command's scope. Disconnect an agent memory source to revoke its mirror;
 use that source's own tools to remove its original files.
 
 Checkpoints and restore's retained `recovery/damaged-<id>/` copies have separate

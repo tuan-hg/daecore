@@ -97,8 +97,8 @@ manually. Do not treat an unfamiliar account as trusted just to clear a finding.
 Read the failed step and the saved log path. Update prepares a candidate runtime
 before selecting it; a failed preparation is not proof that the candidate became
 active. Use `daecore status` and the reported recovery action before retrying.
-Package preparation can need downloads and a native toolchain when no matching
-wheel is available. See [native builds](https://github.com/tuan-hg/daecore/blob/main/native/README.md).
+Package preparation can need downloads and a core build toolchain when no matching
+wheel is available. See [core builds](https://github.com/tuan-hg/daecore/blob/main/native/README.md).
 
 Use `daecore update --models` when the reported action calls for repairing the
 pinned model assets. Setup's `--accelerator` option selects an execution profile;
@@ -129,8 +129,8 @@ for the interactive and unattended forms. `--yes` alone does not authorize it.
 
 ### When to use `daecore sync`, `refresh`, and `--cold`
 
-Use `daecore sync` for routine catch-up of enabled workspaces and consented native
-memory. Discovery can find a new native source without granting consent.
+Use `daecore sync` for routine catch-up of enabled workspaces and approved agent
+memory imports. Discovery can find a new source without granting consent.
 `sync --off` disables automatic synchronization; `sync --auto` catches up before
 enabling it. See [synchronization](usage.md#synchronization).
 

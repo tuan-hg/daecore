@@ -116,7 +116,7 @@ full suite is the developer's gate above and never runs in CI.
   lint of the source and the workflow files, the architecture and packaging
   contracts, the smoke gate, and the attested wheel installed with the
   compiled core and its entry points loaded. The compiled core is rebuilt only
-  when its native inputs change, and then for Linux and Windows alone; macOS
+  when its core build inputs change, and then for Linux and Windows alone; macOS
   is a portability target proved by the release checks.
 - **A release candidate**, when a `v<version>` or `core-v<version>` GitHub
   release is published as a pre-release: the wheel is exercised on every
@@ -177,7 +177,7 @@ Choose `--installer uv` or `--installer pipx` (the default), and use
 `--python-version 3.13` to exercise automatic Python selection and installation.
 The accepted versions are 3.12, 3.13 and 3.14. The receipt records the installer
 and the actual tool interpreter, and refuses an interpreter that does not match
-the requested version. Supply a native dependency wheel for that Python version
+the requested version. Supply a compiled dependency wheel for that Python version
 with `--dependency-wheel` when testing unpublished artifacts.
 
 The quick profile's Codex check does not prove a live model session in every

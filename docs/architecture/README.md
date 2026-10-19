@@ -14,7 +14,7 @@ Continue with the deep dives on [storage](storage.md) and
 The standard host connection uses a small relay between the host's MCP stream
 and the daemon. The relay discovers the service's capabilities, forwards
 requests and stamps its launch directory on them. It avoids loading the
-native search and model libraries, allowing that connection process to survive
+compiled search and model libraries, allowing that connection process to survive
 replacement of the managed runtime. The daemon owns the actual tools and their
 serving resources; the relay does not implement a second memory store or search
 pipeline.
@@ -61,7 +61,7 @@ every query.
 
 ## Settings and package boundaries
 
-Native document extraction owns decoding and source locations. Its providers
+Document extraction owns decoding and source locations. Its providers
 run in bounded child processes and use managed temporary files; admission and
 the sole text parser consume their projections. The extraction package uses
 the shared process and work-lifetime helpers, while byte-capture limits remain
@@ -78,8 +78,8 @@ the error is reported rather than silently replacing established settings with
 defaults. See [settings and workspace sources](../configuring.md).
 
 The Python application package owns the CLI, MCP application and coordination
-of search and memory work. Its matching `daecore-core` companion supplies native
-storage and retrieval components. The relay is kept separate from those native
+of search and memory work. Its matching `daecore-core` companion supplies compiled
+storage and retrieval components. The relay is kept separate from those compiled
 dependencies. Within the application, the saved memory record and its history
 are distinct from the search entry published from them: a completed save can
 precede search visibility, and current-record checks prevent stale search

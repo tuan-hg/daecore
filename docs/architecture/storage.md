@@ -250,7 +250,7 @@ sanitization.
 connection and approval on both ends, with an empty destination required for
 publication. The source takes a read-only snapshot into encrypted staging; it
 does not delete its memories. Existing owned memories retain their identity and
-history. Imported native memories become ordinary saved memories on the new
+history. Imported agent memories become ordinary saved memories on the new
 installation, with references converted consistently rather than copying the
 old machine's source grants and watchers.
 

@@ -1,4 +1,4 @@
-# Daecore native storage
+# Daecore compiled core
 
 `daecore-core` supplies Tantivy keyword search and SQLCipher in one Python wheel.
 Daecore pins this dependency. Supported platform wheels require no compiler on the
@@ -9,12 +9,12 @@ The package version has one owner, `Cargo.toml`. `Cargo.lock` fixes Rust depende
 `build_backend.py` fixes the SQLCipher source, its Python wrapper, and the OpenSSL
 recipe. The wrapper is installed under `daecore_core.sqlcipher`, so Daecore loads
 one encryption driver. SQLCipher's existing encrypted-file format is unchanged.
-An index-layout change is governed by Daecore's index schema, not a second native
+An index-layout change is governed by Daecore's index schema, not a second core
 format counter.
 
 ## Development
 
-Native source builds require a C compiler, make, and Perl. Windows also needs
+Core source builds require a C compiler, make, and Perl. Windows also needs
 the Visual Studio C++ build tools. Pip supplies Python build requirements and,
 when Rust is absent from PATH, the standard build helper prepares it in a user
 cache. The backend activates and checks that toolchain before compiling storage;
@@ -40,7 +40,7 @@ compiler may outlive its backend. Set `CONAN_HOME` to select a build cache;
 otherwise the backend uses one cache per architecture inside its build directory, shared
 by every source revision so an ordinary change never recompiles OpenSSL. No build tools or
 downloaded source trees are shipped in the wheel. License notices accompany both
-native components and their dependencies.
+compiled components and their dependencies.
 
 Run storage and retrieval tests from the Daecore source tree after installing the
 wheel. The companion smoke checks encryption, keyed reopen, refusal without a key,
@@ -55,20 +55,20 @@ from `native/`, with `PYO3_PYTHON` naming the development interpreter and
 wheels together. It does not need a published `daecore-core` when its source is
 present under `native/`. The same source-build tools listed above must be available.
 Third-party dependencies still resolve normally. The pinned OpenSSL cache remains reusable;
-temporary wheels are removed when the update finishes or fails. Native source
+temporary wheels are removed when the update finishes or fails. Core source
 changes affect update currency; generated files under `native/target/` do not.
 
 The standalone Daecore source archive contains only the Python package; updating
 from that archive resolves the separately distributed core dependency normally.
 A source update keeps the last three cores it selected under `core-wheels/` in
-the Daecore home, keyed by the native inputs they were built from; deleting an
+the Daecore home, keyed by the core build inputs they were built from; deleting an
 entry forces a rebuild.
 
 ## Release
 
 `core-build.yml` builds and tests CPython 3.12, 3.13 and 3.14 wheels on
 Windows x64, Linux x64, and both macOS architectures. A wheel set is cached by
-the exact native inputs that produced it, so the verification workflow rebuilds
+the exact core build inputs that produced it, so the verification workflow rebuilds
 only when those inputs change, and then only for Linux and Windows; macOS is
 proven on a release, or by running that workflow directly. Linux wheels use the manylinux 2.28 baseline. A source archive
 remains available to source builders. Package metadata limits installation to
@@ -89,8 +89,8 @@ and `core-pypi` GitHub environments respectively; a manual dispatch can publish
 to neither. Publish this dependency before releasing a Daecore package that
 requires it: the main package's own rehearsal installs the compiled core from
 the public index. Main-package tags remain `v<version>`.
-The main release gate installs its wheel from PyPI with a binary-only native
-dependency and runs the native smoke check before publishing.
+The main release gate installs its wheel from PyPI with a binary-only compiled
+dependency and runs the core smoke check before publishing.
 
 An unpublished wheel can be qualified through the ordinary sandbox verifier:
 
@@ -99,7 +99,7 @@ python scripts/verify_installation.py --manifest dist/release-custody.json --dep
 ```
 
 The verifier copies and hashes each supplied dependency inside its sandbox. Both
-pip and uv use those captured bytes. For an update that changes the native API,
+pip and uv use those captured bytes. For an update that changes the core API,
 pass the predecessor wheel with `--baseline-dependency-wheel` and the candidate
 with `--dependency-wheel`; the verifier changes bindings only after proving the
 predecessor's state. Ordinary public installs resolve the released dependency from PyPI.

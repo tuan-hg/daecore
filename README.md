@@ -35,7 +35,7 @@ share the same memory.
 
 > **Before the first release:** Daecore is not yet published on PyPI. The package
 > commands below describe the release installation and require both `daecore`
-> and its native companion to be published.
+> and its compiled core package to be published.
 
 The supported platform is **Windows 11 x64**, using **uv or pipx**.
 Both can install Python 3.13 for Daecore while leaving your system Python unchanged.
@@ -114,7 +114,7 @@ Paste this into an agent that can run local commands:
 ```text
 Check whether the Daecore release is available before installing it.
 Use uv or pipx with an explicitly supported Python version and follow the quickstart.
-Ask which agents to connect and which native-memory sources may be imported.
+Ask which agents to connect and which agent memory sources may be imported.
 Show the setup scope before applying it. Use setup --guide for another
 MCP host. Add a workspace only when requested. Verify setup and the
 agent's Daecore health tool, and report any incomplete checks.
@@ -141,7 +141,7 @@ while preserving unrelated configuration.
 The helpers configure applications already installed. Other compatible clients
 can use the same tools; persistent instructions depend on the host. Copilot's
 CLI loads the managed instructions, while its VS Code Agent Host is supported
-for MCP tools. Native-memory import currently supports Claude Code and Codex.
+for MCP tools. Memory imports currently support Claude Code and Codex.
 
 ## Shared memory, scoped documents
 
@@ -164,8 +164,10 @@ daecore add "C:/projects/cedar"
 ```
 
 Replace the path with your own directory. Automatic sync follows changes to
-admitted documents and consented native-memory sources. Markdown and plain text
-are discovered automatically; structured files such as CSV and JSON use
+admitted documents and approved agent memory imports. Markdown, plain text,
+PDF, local HTML, Word and PowerPoint files are discovered automatically, within
+the [extraction limits](https://github.com/tuan-hg/daecore/blob/main/docs/reference/document-formats.md).
+Structured files such as CSV and JSON use
 [declared sources](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md#workspace-sources-and-discovery).
 
 ## Keep memory current
@@ -220,7 +222,7 @@ Retrieval and model inference run on your machine. Connected agents receive the 
 | **Erasure** | Deletion can be previewed and cancelled during its 24-hour waiting period. |
 | **Capture** | Agents decide what to save and retrieve. Daecore does not capture every conversation automatically. |
 | **Retrieval** | Relevant evidence can be missed, and indexed passages can lag behind their source. Release models are English-focused. |
-| **Documents** | Native inputs are text formats. PDF, HTML and office files are not supported directly. Daecore finds passages and memories; it doesn't map code dependencies. |
+| **Documents** | Markdown, plain text, PDF, local HTML, DOCX and PPTX. Extraction has [format and resource limits](https://github.com/tuan-hg/daecore/blob/main/docs/reference/document-formats.md); OCR and code-dependency mapping are outside scope. |
 
 [Privacy and security](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md)
 covers retention, keys and erasure. The

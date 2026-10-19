@@ -198,7 +198,7 @@ pretending that age alone makes it irrelevant.
 
 ## Keep imported memory connected to its source
 
-Native imports bring memory from supported hosts' dedicated memory locations
+Agent memory imports bring memory from supported hosts' dedicated memory locations
 into Daecore after consent. This is separate from indexing your workspace
 documents and from reading host instruction files, skills or conversation
 logs. Imported records retain their provider and source identity. They are
