@@ -349,6 +349,7 @@ CI_MARKED_MODULES = frozenset({
     'test_setup_render_relay_stability.py',
     'test_shared_generations.py',
     'test_sqlite_identity.py',
+    'test_subprocess_policies.py',
     'test_update_convergence.py',
 })
 
@@ -419,6 +420,7 @@ def test_the_contract_modules_keep_their_ci_mark() -> None:
 @pytest.mark.parametrize(('module', 'test_name'), [
     ('observability/test_semconv.py', 'test_current_event_writers_pass_whole_home_verification'),
     ('retrieval/test_corpus_date.py', 'test_real_git_preserves_exact_special_filenames'),
+    ('core/test_subprocess_policies.py', 'test_capture_cancellation_cleans_group_after_leader_exit'),
 ])
 def test_named_event_and_platform_contracts_run_in_ci(module, test_name) -> None:
     tree = ast.parse((REPO / 'tests' / module).read_text(encoding='utf-8'))

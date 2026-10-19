@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,7 +53,8 @@ def _sha256_file(path: Path) -> str:
         ) from exc
 
 
-def _raw_index_family_sha256(path: Path) -> str:
+def _raw_family_sha256(path: Path, resource: str) -> str:
+    """Stream the persisted filename/NUL/uint64-length/bytes framing unchanged."""
     digest = hashlib.sha256()
     for candidate in (
         path,
@@ -62,37 +64,26 @@ def _raw_index_family_sha256(path: Path) -> str:
         digest.update(candidate.name.encode("utf-8"))
         digest.update(b"\0")
         try:
-            payload = candidate.read_bytes()
+            with candidate.open('rb') as stream:
+                length = os.fstat(stream.fileno()).st_size
+                member = digest.copy()
+                member.update(length.to_bytes(8, 'big'))
+                consumed = 0
+                while block := stream.read(1024 * 1024):
+                    member.update(block)
+                    consumed += len(block)
+                if consumed != length:
+                    raise MaintenanceIdentityError(
+                        f'maintenance identity {resource} family changed during capture'
+                    )
         except FileNotFoundError:
-            payload = b""
+            digest.update((0).to_bytes(8, 'big'))
         except OSError as exc:
             raise MaintenanceIdentityError(
-                "maintenance identity could not read the index family"
+                f'maintenance identity could not read the {resource} family'
             ) from exc
-        digest.update(len(payload).to_bytes(8, "big"))
-        digest.update(payload)
-    return digest.hexdigest()
-
-
-def _raw_store_family_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    for candidate in (
-        path,
-        path.with_name(path.name + "-wal"),
-        path.with_name(path.name + "-shm"),
-    ):
-        digest.update(candidate.name.encode("utf-8"))
-        digest.update(b"\0")
-        try:
-            payload = candidate.read_bytes()
-        except FileNotFoundError:
-            payload = b""
-        except OSError as exc:
-            raise MaintenanceIdentityError(
-                "maintenance identity could not read the encrypted store family"
-            ) from exc
-        digest.update(len(payload).to_bytes(8, "big"))
-        digest.update(payload)
+        else:
+            digest = member
     return digest.hexdigest()
 
 
@@ -150,7 +141,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
                 reason="encrypted store key plane unavailable; identity is a raw byte hash",
             )
             return StoreIdentitySnapshot(
-                semantic_sha256=_raw_store_family_sha256(store_path),
+                semantic_sha256=_raw_family_sha256(store_path, 'encrypted store'),
                 schema_version="locked",
                 record_count=0,
                 projection_outbox_count=0,
@@ -183,7 +174,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
                 reason=f"encrypted store semantic read failed ({exception_text.type_name(exc)}); identity is a raw byte hash",
             )
             return StoreIdentitySnapshot(
-                semantic_sha256=_raw_store_family_sha256(store_path),
+                semantic_sha256=_raw_family_sha256(store_path, 'encrypted store'),
                 schema_version="unreadable",
                 record_count=0,
                 projection_outbox_count=0,
@@ -278,7 +269,7 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
             return IndexIdentitySnapshot(
                 generation=0 if legacy else int(snapshot.generation),
                 pointer_sha256=pointer_sha256,
-                semantic_sha256=_raw_index_family_sha256(snapshot.path),
+                semantic_sha256=_raw_family_sha256(snapshot.path, 'index'),
                 schema_version=(
                     "locked"
                     if isinstance(exc, KeyMaterialUnavailableError)

@@ -211,7 +211,8 @@ def run_captured(command, *, env=None, cwd=None, timeout=None, max_output=8 * 10
         try:
             code = child.wait(timeout=timeout)
         except BaseException as failure:
-            if child.poll() is not None:
+            # A POSIX group can outlive its leader and still owns descendants.
+            if os.name == 'nt' and child.poll() is not None:
                 raise
             try:
                 if os.name == 'nt':

@@ -23,6 +23,88 @@ def test_capture_retains_error_output_and_rejects_oversized_receipt():
         subprocesses.run_captured([sys.executable, '-c', 'print("x" * 10000)'], max_output=100)
 
 
+def test_capture_preserves_cancellation_and_cleanup_error_after_leader_exit(monkeypatch):
+    import signal
+
+    failure = RuntimeError('interrupted after the leader exited')
+    waits = iter([failure, 0])
+
+    def wait(**_kwargs):
+        result = next(waits)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def denied_group_kill(*_args):
+        raise PermissionError('owned group termination denied')
+
+    child = SimpleNamespace(pid=12345, poll=lambda: 0, wait=wait)
+    monkeypatch.setattr(subprocesses.subprocess, 'Popen', lambda *_args, **_kwargs: child)
+    monkeypatch.setattr(subprocesses, 'os', SimpleNamespace(name='posix', killpg=denied_group_kill))
+    monkeypatch.setattr(signal, 'SIGKILL', 9, raising=False)
+    with pytest.raises(RuntimeError) as caught:
+        subprocesses.run_captured(['helper'])
+    assert caught.value is failure
+    assert any('owned group termination denied' in note for note in getattr(failure, '__notes__', []))
+
+
+@pytest.mark.ci
+@pytest.mark.skipif(os.name != 'posix', reason='Real POSIX process-group custody')
+def test_capture_cancellation_cleans_group_after_leader_exit(tmp_path, monkeypatch):
+    import time
+
+    import psutil
+
+    pidfile = tmp_path / 'descendant.json'
+    script = ('import subprocess, sys, json\nfrom pathlib import Path\n'
+              'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+              'Path(sys.argv[1]).write_text(json.dumps(child.pid))\n')
+    real_wait = subprocess.Popen.wait
+    failure = RuntimeError('interrupted after exit')
+    interrupted = False
+
+    def wait_then_interrupt(child, timeout=None):
+        nonlocal interrupted
+        code = real_wait(child, timeout=timeout)
+        if not interrupted:
+            interrupted = True
+            raise failure
+        return code
+
+    def alive(process):
+        try:
+            return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return False
+
+    monkeypatch.setattr(subprocess.Popen, 'wait', wait_then_interrupt)
+    descendant = None
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            subprocesses.run_captured([sys.executable, '-c', script, str(pidfile)], timeout=10)
+        assert caught.value is failure
+        try:
+            descendant = psutil.Process(json.loads(pidfile.read_text()))
+        except psutil.NoSuchProcess:
+            return
+        deadline = time.monotonic() + 5
+        while alive(descendant) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not alive(descendant), 'the exited leader left a live owned descendant'
+    finally:
+        if descendant is None and pidfile.exists():
+            try:
+                descendant = psutil.Process(json.loads(pidfile.read_text()))
+            except psutil.NoSuchProcess:
+                pass
+        if descendant is not None and alive(descendant):
+            descendant.kill()
+            try:
+                descendant.wait(timeout=5)
+            except (psutil.NoSuchProcess, psutil.TimeoutExpired):
+                pass
+
+
 @pytest.mark.parametrize('cleanup_fault', ['none', 'missing', 'timeout', 'refused'] if os.name == 'nt' else ['none'])
 def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch, cleanup_fault):
     import json
