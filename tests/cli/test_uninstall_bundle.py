@@ -219,6 +219,31 @@ def test_reduce_removes_retired_plaintext_residue(tmp_path):
     assert not residue.exists()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows long-path removal')
+@pytest.mark.parametrize('operation', ['reduce', 'remove-root'])
+def test_uninstall_removes_retired_runtime_paths_beyond_windows_limit(tmp_path, operation):
+    from daecore.filesystem_walk import physical_path
+
+    home = _make_home(tmp_path)
+    prefix = home / 'work' / ('runtime-prune-' + 'x' * 32) / 'payload'
+    deep = prefix / ('y' * (257 - len(str(prefix)) - 1))
+    leaf = physical_path(deep / 'module.cpython-313.pyc')
+    leaf.parent.mkdir(parents=True)
+    leaf.write_bytes(b'cached bytecode')
+    assert len(str(deep)) == 257
+
+    if operation == 'reduce':
+        reports = uninstall.reduce_home_to_bundle(home)
+        assert not any(report.status == 'error' for report in reports)
+        assert not (home / 'work').exists()
+        assert (home / 'projects/default/store.enc').read_bytes() == b'ENC'
+        assert (home / '.keystore/windows-dpapi.sealed').read_bytes() == b'SEALED'
+    else:
+        result = uninstall.remove_home_root(home)
+        assert result.status == 'removed'
+        assert not home.exists()
+
+
 def test_reduce_without_keystore_still_preserves_store(tmp_path):
     # OS-keychain branch: no .keystore/ on disk, key lives in the credential
     # store. The store must still survive.
@@ -1414,7 +1439,7 @@ def test_remove_home_root_busy_reports_error(tmp_path, monkeypatch):
     monkeypatch.setattr(uninstall.shutil, 'rmtree', _boom)
     report = uninstall.remove_home_root(home, dry_run=False)
     assert report.status == 'error'
-    assert 'pipx uninstall' in report.detail
+    assert 'Review the retained path after Daecore processes exit' in report.detail
     assert home.exists()  # rmtree failed; home survives, receipt surfaces it
 
 

@@ -41,6 +41,7 @@ from typing import Any
 
 from daecore import exception_text
 from daecore._atomic_file import publish_bytes
+from daecore.filesystem_walk import physical_path
 from daecore.paths import home
 from daecore.sentinel.header import parse_header_ownership
 from daecore.sentinel.types import SentinelKey
@@ -811,7 +812,7 @@ def _remove_path(path: Path, *, dry_run: bool) -> UninstallReport:
         return UninstallReport(item=item, status='removed', detail=f'dry-run: would remove {path}')
     try:
         if path.is_dir() and not _is_fs_link(path):
-            shutil.rmtree(path)
+            shutil.rmtree(physical_path(path))
         else:
             path.unlink()
     except OSError as exc:
@@ -1069,13 +1070,13 @@ def remove_home_root(
     if dry_run:
         return UninstallReport(item=item, status='removed', detail=f'dry-run: would remove {target}')
     try:
-        shutil.rmtree(target)
+        shutil.rmtree(physical_path(target))
     except OSError as exc:
         return UninstallReport(
             item=item, status='error',
             detail=(
                 f'{exception_text.reason(exc)} -- a runtime file is still in use (likely the '
-                'running interpreter); run `pipx uninstall daecore` to finish removing the home'
+                'running interpreter). Review the retained path after Daecore processes exit'
             ),
         )
     return UninstallReport(item=item, status='removed', detail=f'removed {target}')

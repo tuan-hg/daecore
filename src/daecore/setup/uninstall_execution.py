@@ -463,10 +463,10 @@ def _remove_runtime_root(runtime_root: Path, *, dry_run: bool):
 
     On Windows the CURRENTLY-RUNNING process may itself be executing out of
     a runtime venv (`daecore uninstall` invoked via `runtime/current` rather
-    than the pipx seed venv); the busy interpreter file cannot be unlinked
+    than the tool seed venv); the busy interpreter file cannot be unlinked
     while this process holds it open. Removal is best-effort and never
     raises for that case -- whatever survives is reported back as a `warn`
-    status with a hint to finish via `pipx uninstall daecore`, so the rest
+    status with a hint to retry after the process exits, so the rest
     of uninstall still completes instead of crashing.
     """
     from daecore.setup.uninstall import UninstallItem, UninstallReport
@@ -489,10 +489,8 @@ def _remove_runtime_root(runtime_root: Path, *, dry_run: bool):
     return UninstallReport(
         item=item, status='warn',
         detail=(
-            f'{runtime_root} partially removed -- a runtime venv is still in use '
-            '(likely the one this process is running from). Run `pipx uninstall '
-            'daecore` to finish removing the seed venv, then delete any remaining '
-            '`daecore-*` folders under it by hand if needed.'
+            f'{runtime_root} partially removed -- some runtime files are still in use. '
+            'Close remaining Daecore processes and run `daecore uninstall` again.'
         ),
     )
 
