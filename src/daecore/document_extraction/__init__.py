@@ -1,4 +1,4 @@
-"""Extract native documents in a bounded child, retaining original byte identity.
+"""Extract documents in a bounded child, retaining original byte identity.
 
 The result is a Markdown projection for the sole text parser. It is never a
 replacement source file. Provider identity, omissions and original locations
@@ -27,32 +27,32 @@ EXTRACTION_CONTRACT_VERSION = 1
 
 
 @dataclass(frozen=True)
-class NativeDocument:
+class ExtractedDocument:
     text: str
     extraction: dict
     disposition: str
     reason: str
 
 
-class NativeExtractionError(RuntimeError):
+class DocumentExtractionError(RuntimeError):
     """Decoder infrastructure failed; source membership must not be replaced."""
 
 
-def extract_document(path: Path, *, suffix: str, sha256: str) -> NativeDocument:
+def extract_document(path: Path, *, suffix: str, sha256: str) -> ExtractedDocument:
     """Decode a captured regular file; deadline or resource failure aborts indexing."""
     try:
         return _extract_document(path, suffix=suffix, sha256=sha256)
-    except (InputBudgetExceeded, NativeExtractionError):
+    except (InputBudgetExceeded, DocumentExtractionError):
         raise
     except Exception as exc:
         # A helper or decoder fault cannot become a rejected source or a
         # declared-only discovery fallback. Keep its cause for diagnostics.
-        raise NativeExtractionError(f'{path}: native extraction failed') from exc
+        raise DocumentExtractionError(f'{path}: document extraction failed') from exc
 
 
-def _extract_document(path: Path, *, suffix: str, sha256: str) -> NativeDocument:
+def _extract_document(path: Path, *, suffix: str, sha256: str) -> ExtractedDocument:
     with _EXTRACTION_LOCK, WorkArea(home()).allocate(
-        'native-extraction', reason='native text projection has been consumed',
+        'document-extraction', reason='document text projection has been consumed',
     ) as work:
         command = python_module_command(
             'daecore.document_extraction.worker', str(path), suffix.lower(), sha256, str(work.payload),
@@ -60,19 +60,19 @@ def _extract_document(path: Path, *, suffix: str, sha256: str) -> NativeDocument
         try:
             result = run_captured(command, timeout=WORKER_SECONDS, max_output=8192)
         except subprocess.TimeoutExpired:
-            raise InputBudgetExceeded(f'{path}: native extraction time limit exceeded') from None
+            raise InputBudgetExceeded(f'{path}: document extraction time limit exceeded') from None
         if result.returncode:
-            raise NativeExtractionError(f'{path}: native extraction worker failed ({result.returncode}); '
-                                        'check provider installation and worker resource limits')
+            raise DocumentExtractionError(f'{path}: document extraction worker failed ({result.returncode}); '
+                                          'check provider installation and worker resource limits')
         with open_checked_regular(work.payload) as fd:
             size = os.fstat(fd).st_size
             if size > RESULT_BYTES:
-                raise InputBudgetExceeded(f'{path}: native result byte limit exceeded')
+                raise InputBudgetExceeded(f'{path}: document result byte limit exceeded')
             charge(allocation=size * 8, work=size)
             with os.fdopen(os.dup(fd), 'rb') as result_file:
                 encoded = result_file.read(size + 1)
         if len(encoded) != size:
-            raise NativeExtractionError(f'{path}: native result changed during its read')
+            raise DocumentExtractionError(f'{path}: document result changed during its read')
     try:
         payload = json.loads(encoded)
         if payload['input_sha256'] != sha256 or payload['contract'] != EXTRACTION_CONTRACT_VERSION:
@@ -87,8 +87,8 @@ def _extract_document(path: Path, *, suffix: str, sha256: str) -> NativeDocument
         ):
             raise ValueError('invalid worker result')
     except (KeyError, TypeError, ValueError) as exc:
-        raise NativeExtractionError(f'{path}: invalid native extraction result') from exc
-    return NativeDocument(payload['text'], payload['extraction'], payload['disposition'], payload['reason'])
+        raise DocumentExtractionError(f'{path}: invalid document extraction result') from exc
+    return ExtractedDocument(payload['text'], payload['extraction'], payload['disposition'], payload['reason'])
 
 
-__all__ = ['EXTRACTION_CONTRACT_VERSION', 'NativeDocument', 'NativeExtractionError', 'extract_document']
+__all__ = ['EXTRACTION_CONTRACT_VERSION', 'DocumentExtractionError', 'ExtractedDocument', 'extract_document']

@@ -7,14 +7,14 @@ from daecore.admission.discovery import consider_discovery_file
 from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.parsers import source_text_overrides
 from daecore.parsers.auto import parse_auto_outcome
-from tests._helpers import native_documents as fixtures
+from tests._helpers import extracted_documents as fixtures
 from tests.admission._support import _AbstainingStudent, _inject_stub_prototypes, _MarkerEmbedder
 
 pytestmark = pytest.mark.ci
 
 
 @pytest.mark.parametrize('suffix', ['pdf', 'html', 'htm', 'docx', 'pptx'])
-def test_native_documents_reach_admission_as_text_and_keep_the_frozen_bytes(tmp_path, monkeypatch, suffix):
+def test_extracted_documents_reach_admission_as_text_and_keep_the_frozen_bytes(tmp_path, monkeypatch, suffix):
     _inject_stub_prototypes(monkeypatch)
     factory = getattr(fixtures, 'html' if suffix == 'htm' else suffix)
     path = factory(tmp_path / f'guide.{suffix}')
@@ -37,7 +37,7 @@ def test_native_documents_reach_admission_as_text_and_keep_the_frozen_bytes(tmp_
         store.close()
 
 
-def test_unextractable_native_document_never_reaches_semantic_admission(tmp_path):
+def test_unextractable_document_never_reaches_semantic_admission(tmp_path):
     import json
 
     from daecore.admission.report_codec import report_from_payload, report_to_payload
@@ -58,7 +58,7 @@ def test_unextractable_native_document_never_reaches_semantic_admission(tmp_path
         report_from_payload(payload, root=tmp_path)
 
 
-def test_native_reports_obey_evaluation_provenance_and_ignore_policy(tmp_path):
+def test_document_reports_obey_evaluation_provenance_and_ignore_policy(tmp_path):
     report = tmp_path / 'eval' / 'reports' / 'findings.pdf'
     report.parent.mkdir(parents=True)
     fixtures.pdf(report)

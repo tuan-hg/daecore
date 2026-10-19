@@ -19,7 +19,7 @@ import threading
 from pathlib import Path
 
 from daecore.config import Config, SourceConfig
-from daecore.document_extraction import NativeExtractionError
+from daecore.document_extraction import DocumentExtractionError
 from daecore.filesystem_walk import resolved_logical_path
 from daecore.input_budget import InputBudgetExceeded
 from daecore.relay_support.diagnostics import stderr_note
@@ -283,7 +283,7 @@ def autodetect_workspace_config(
             discovery_content_snapshot_store=snapshot_store,
         )
         return discovery_module.freeze_build_source_plan(resolved)
-    except (discovery_module.DiscoveryInputsChangedError, InputBudgetExceeded, NativeExtractionError):
+    except (discovery_module.DiscoveryInputsChangedError, InputBudgetExceeded, DocumentExtractionError):
         # Changed inputs, resource limits and decoder failures cannot authorize
         # publication of a partial source plan.
         raise
@@ -688,7 +688,7 @@ def _discovery_lane_report(
             policy_hash=policy_hash,
         )
     except (UnqualifiedAdmissionEmbedder, discovery_module.DiscoveryInputsChangedError,
-            InputBudgetExceeded, NativeExtractionError):
+            InputBudgetExceeded, DocumentExtractionError):
         raise
     except Exception as e:  # noqa: BLE001 -- discovery lane is additive; a
         # bug or a walk failure here must never break the declared lane.
@@ -836,7 +836,7 @@ def _merge_discovery_lane(
         )
         return dataclasses.replace(cfg, sources=cfg.sources + discovered_sources)
     except (UnqualifiedAdmissionEmbedder, discovery_module.DiscoveryInputsChangedError,
-            InputBudgetExceeded, NativeExtractionError):
+            InputBudgetExceeded, DocumentExtractionError):
         raise
     except Exception as e:  # noqa: BLE001 -- this whole lane is additive; any
         # bug here must fail open to the declared (sovereign) config, never

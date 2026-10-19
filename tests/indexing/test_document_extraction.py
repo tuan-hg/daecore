@@ -7,13 +7,13 @@ import zipfile
 import pytest
 
 from daecore.parsers.auto import parse_auto_outcome
-from tests._helpers import native_documents as fixtures
+from tests._helpers import extracted_documents as fixtures
 
 pytestmark = pytest.mark.ci
 
 
 @pytest.mark.parametrize('suffix', ['pdf', 'html', 'htm', 'docx', 'pptx'])
-def test_native_text_keeps_original_identity_and_locations(tmp_path, suffix):
+def test_document_text_keeps_original_identity_and_locations(tmp_path, suffix):
     factory = getattr(fixtures, 'html' if suffix == 'htm' else suffix)
     path = factory(tmp_path / f'guide.{suffix}')
     outcome = parse_auto_outcome(path, 'guides', {}, tmp_path)
@@ -103,7 +103,7 @@ def test_pdf_partial_coverage_empty_text_and_passwords(tmp_path):
     ('docx', b'This is not an Office package.'),
     ('pptx', b'This is not an Office package.'),
 ])
-def test_native_filename_does_not_authorize_wrong_media(tmp_path, suffix, body):
+def test_document_filename_does_not_authorize_wrong_media(tmp_path, suffix, body):
     path = tmp_path / f'wrong.{suffix}'
     path.write_bytes(body)
     outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
@@ -188,7 +188,7 @@ def test_powerpoint_line_breaks_groups_and_links(tmp_path):
     assert 'First line\n[Second line](<guide.pdf>)' in outcome.input_text
 
 
-def test_native_outcome_diagnostics_do_not_include_document_text(tmp_path):
+def test_document_outcome_diagnostics_do_not_include_document_text(tmp_path):
     path = fixtures.docx(tmp_path / 'private.docx')
     result = parse_auto_outcome(path, 'docs', {}, tmp_path)
     diagnostic = json.dumps(result.to_dict())
@@ -247,7 +247,7 @@ def test_word_deleted_rows_and_cells_are_not_current_text(tmp_path):
     assert 'DELETED' not in result.input_text
 
 
-def test_native_literal_syntax_cannot_create_false_headings_or_hide_locations(tmp_path):
+def test_document_literal_syntax_cannot_create_false_headings_or_hide_locations(tmp_path):
     from daecore.documents.outline import outline_document
 
     path = tmp_path / 'literal.html'

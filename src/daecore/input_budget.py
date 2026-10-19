@@ -22,13 +22,13 @@ RETAINED_OUTPUT_BYTES = 256 * 1024 * 1024
 CAPTURE_BYTES = 32 * 1024 * 1024 * 1024
 CAPTURE_SECONDS = 30 * 60.0
 JSON_MAX_INPUT_BYTES = 16 * 1024 * 1024
-NATIVE_INPUT_BYTES = 64 * 1024 * 1024
-NATIVE_HTML_BYTES = 16 * 1024 * 1024
+DOCUMENT_INPUT_BYTES = 64 * 1024 * 1024
+HTML_INPUT_BYTES = 16 * 1024 * 1024
 
 
-def native_input_limit(suffix: str) -> int:
-    """One raw-byte ceiling shared by capture and the native decoder."""
-    return NATIVE_HTML_BYTES if suffix.lower() in {'.html', '.htm'} else NATIVE_INPUT_BYTES
+def document_input_limit(suffix: str) -> int:
+    """One raw-byte ceiling shared by capture and the document decoder."""
+    return HTML_INPUT_BYTES if suffix.lower() in {'.html', '.htm'} else DOCUMENT_INPUT_BYTES
 
 
 class InputBudgetExceeded(RuntimeError):
@@ -160,4 +160,4 @@ class CaptureBudget:
 
 
 __all__ = ['CaptureBudget', 'InputBudgetExceeded', 'admit_json', 'allocation_remaining',
-           'bounded_parse', 'bounded_text_lines', 'charge', 'native_input_limit', 'parsing_budget']
+           'bounded_parse', 'bounded_text_lines', 'charge', 'document_input_limit', 'parsing_budget']

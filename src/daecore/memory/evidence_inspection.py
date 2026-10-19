@@ -599,7 +599,7 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
         metadata = json.loads(_row_get(row, 'metadata') or '{}')
     except (ValueError, TypeError):
         metadata = {}
-    native = metadata.get('source_document') if isinstance(metadata, dict) else None
+    source_document = metadata.get('source_document') if isinstance(metadata, dict) else None
     return {
         'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
@@ -633,7 +633,7 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
             # What the source declared its type to be, and how: provenance kept
             # beside the classifier's labels, never in their place.
             **_declaration(row),
-            **({'source_document': native} if isinstance(native, dict) else {}),
+            **({'source_document': source_document} if isinstance(source_document, dict) else {}),
             'identities': {
                 'qrel_target_id': _row_get(row, 'qrel_target_id'),
                 'source_uid': _row_get(row, 'source_uid'),

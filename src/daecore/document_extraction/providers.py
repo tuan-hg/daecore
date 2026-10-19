@@ -67,7 +67,7 @@ class Projection:
         rendered = f'## {label}\n\n{text}\n\n'
         self.bytes += len(rendered.encode('utf-8'))
         if self.bytes > TEXT_BYTES or len(self.sections) >= PACKAGE_PARTS:
-            raise ExtractionLimit('native extracted text or section limit exceeded')
+            raise ExtractionLimit('extracted document text or section limit exceeded')
         self.parts.append(rendered)
         heading = outline_document(f'## {label}\n', markdown=True, heading_attributes=False).entries[1].title
         self.sections.append({'heading': heading, 'projection_heading': label, 'location': location})
@@ -93,7 +93,7 @@ def check_tree(root) -> None:
         node, depth = pending.pop()
         count += 1
         if count > XML_NODES or depth > NESTING:
-            raise ExtractionLimit('native XML node or nesting limit exceeded')
+            raise ExtractionLimit('document XML node or nesting limit exceeded')
         pending.extend((child, depth + 1) for child in node)
 
 

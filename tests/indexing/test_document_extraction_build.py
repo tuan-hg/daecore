@@ -1,4 +1,4 @@
-"""Native source locations survive real full/delta publication and recovery."""
+"""Document source locations survive real full/delta publication and recovery."""
 from __future__ import annotations
 
 import json
@@ -20,14 +20,14 @@ from daecore.storage.index.document_state import IndexLinkView
 from daecore.storage.index.ingestion_reports import read_ingestion_report_anomalies
 from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
-from tests._helpers import native_documents as fixtures
+from tests._helpers import extracted_documents as fixtures
 from tests.indexing.test_source_documents import _build, _documents
 
 pytestmark = [pytest.mark.ci, pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')]
 
 
 @pytest.fixture
-def native_workspace(tmp_path):
+def document_workspace(tmp_path):
     root = tmp_path / 'repo'
     docs = root / 'docs'
     docs.mkdir(parents=True)
@@ -35,13 +35,13 @@ def native_workspace(tmp_path):
         getattr(fixtures, suffix)(docs / f'guide.{suffix}')
     (docs / 'notes.md').write_text('# Notes\n\nUnchanged Markdown evidence.\n\n'
                                   '[Word policy](guide.docx)\n', encoding='utf-8')
-    register_workspace(WorkspaceEntry(workspace_id='ws-native', display_name='Native documents',
+    register_workspace(WorkspaceEntry(workspace_id='ws-documents', display_name='Document formats',
                                      root_path=str(root), added_at='2026-10-19T00:00:00Z'))
     from tests._authority_fixtures import sync_authority_with_registry
 
     sync_authority_with_registry()
     return Config(repo_root=root, config_path=None, index_path=root / 'index.db',
-                  memory_root=root / '.daecore' / 'memory', workspace_id='ws-native',
+                  memory_root=root / '.daecore' / 'memory', workspace_id='ws-documents',
                   embedder_model=model_policy.DEFAULT_EMBED_MODEL, reranker_model=model_policy.DEFAULT_RERANKER_MODEL,
                   sources=(SourceConfig(name='docs', path='docs', recursive=True, parser='auto'),),
                   live_reindex=LiveReindexConfig())
@@ -56,8 +56,8 @@ def _passages(config, path=None):
         )]
 
 
-def test_native_full_delta_cold_citations_and_removal(native_workspace, monkeypatch):
-    config = native_workspace
+def test_document_full_delta_cold_citations_and_removal(document_workspace, monkeypatch):
+    config = document_workspace
     _build(config)
     before = _documents(config)
     assert len(before) == 5
@@ -65,32 +65,32 @@ def test_native_full_delta_cold_citations_and_removal(native_workspace, monkeypa
     for suffix in ('pdf', 'html', 'docx', 'pptx'):
         stored = before[f'docs/guide.{suffix}'][0]
         assert stored.extraction['format'] == suffix
-        locator = locate_citation(stored.outline(), scope='ws-native', path=stored.source_path, near=fixtures.TEXT)
+        locator = locate_citation(stored.outline(), scope='ws-documents', path=stored.source_path, near=fixtures.TEXT)
         assert locator.heading is not None
         assert locator.path == stored.source_path
         if suffix == 'pdf':
             assert locator.heading.path == ('Page 1',)
         for row in _passages(config, stored.source_path):
-            native = json.loads(row[3])['source_document']
-            assert native['input_sha256'] == stored.input_sha256
-            assert native['locations']
+            source_document = json.loads(row[3])['source_document']
+            assert source_document['input_sha256'] == stored.input_sha256
+            assert source_document['locations']
             with closing(connections.open_db(config.index_path)) as conn:
                 inspection = inspect_evidence(row[0], index_conn=conn)
             packet = inspection_result(outcome='served', duration_ms=0, inspection=inspection).packet
             for include in (frozenset(), frozenset({'occurrence'})):
-                assert render(packet, ReplyView(include=include))['source_document'] == native
+                assert render(packet, ReplyView(include=include))['source_document'] == source_document
     with closing(connections.open_db(config.index_path)) as conn:
         anomalies, _ = read_ingestion_report_anomalies(conn)
         assert any(item.source_path == 'docs/guide.docx' and item.flagged for item in anomalies)
-        view = IndexLinkView(conn, ['ws-native'])
-        source = LinkSource('ws-native', 'docs/guide.html')
+        view = IndexLinkView(conn, ['ws-documents'])
+        source = LinkSource('ws-documents', 'docs/guide.html')
         written = next(item for item in before[source.path][0].links if item.target == 'guide.pdf')
         landed = resolve_link(written, source, view)
         assert landed.resolved and landed.document.path == 'docs/guide.pdf'
         assert landed.heading.path == ('Page 1',)
         assert not resolve_link(written, source, IndexLinkView(conn, [])).resolved
         word_link = before['docs/notes.md'][0].links[0]
-        assert resolve_link(word_link, LinkSource('ws-native', 'docs/notes.md'), view).resolved
+        assert resolve_link(word_link, LinkSource('ws-documents', 'docs/notes.md'), view).resolved
 
     monkeypatch.setattr(fixtures, 'TEXT', 'Orchid now uses a supervised restart before switching deployments.')
     for suffix in ('pdf', 'html', 'docx', 'pptx'):
@@ -115,14 +115,14 @@ def test_native_full_delta_cold_citations_and_removal(native_workspace, monkeypa
     assert 'docs/guide.docx' not in _documents(config)
     assert not _passages(config, 'docs/guide.docx')
     with closing(connections.open_db(config.index_path)) as conn:
-        assert not resolve_link(word_link, LinkSource('ws-native', 'docs/notes.md'),
-                                IndexLinkView(conn, ['ws-native'])).resolved
+        assert not resolve_link(word_link, LinkSource('ws-documents', 'docs/notes.md'),
+                                IndexLinkView(conn, ['ws-documents'])).resolved
     _build(config, cold=True)
     assert 'docs/guide.docx' not in _documents(config)
 
 
-def test_native_failure_does_not_replace_the_published_generation(native_workspace, monkeypatch):
-    config = native_workspace
+def test_document_failure_does_not_replace_the_published_generation(document_workspace, monkeypatch):
+    config = document_workspace
     _build(config)
     before = _documents(config)
     passages = _passages(config)
@@ -164,11 +164,11 @@ def test_native_failure_does_not_replace_the_published_generation(native_workspa
 
     def fail_after_write(conn, document):
         writer(conn, document)
-        raise OSError('interrupted native document publication')
+        raise OSError('interrupted document publication')
 
     with monkeypatch.context() as fault:
         fault.setattr(document_writers, 'write_document', fail_after_write)
-        with pytest.raises(OSError, match='interrupted native document'):
+        with pytest.raises(OSError, match='interrupted document'):
             delta.delta_update_for_file(config, path)
     assert _documents(config) == before
     assert _passages(config) == passages
@@ -230,7 +230,7 @@ def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_pat
             return SimpleNamespace(returncode=1)
 
         monkeypatch.setattr(document_extraction, 'run_captured', failed_worker)
-        error, message = RuntimeError, 'native extraction'
+        error, message = RuntimeError, 'document extraction'
     with pytest.raises(error, match=message):
         workspace_resolution.resolve_workspace_config(entry, embedder_model=config.embedder_model,
                                                       persistent_admission_cache=False)

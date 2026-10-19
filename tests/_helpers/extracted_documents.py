@@ -1,4 +1,4 @@
-"""Small authored native documents, including deliberate unsupported content."""
+"""Small authored documents, including deliberate unsupported content."""
 from __future__ import annotations
 
 from pathlib import Path

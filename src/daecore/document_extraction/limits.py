@@ -1,4 +1,4 @@
-"""Fixed bounds for deterministic native-document extraction."""
+"""Fixed bounds for deterministic document extraction."""
 from __future__ import annotations
 
 TEXT_BYTES = 8 * 1024 * 1024

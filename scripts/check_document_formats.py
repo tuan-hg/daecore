@@ -28,7 +28,7 @@ def main() -> None:
     direct_url = json.loads(distribution.read_text('direct_url.json') or '{}')
     if package != installed_package or direct_url.get('dir_info', {}).get('editable'):
         raise SystemExit('This check requires the installed Daecore wheel, not a source checkout; unset PYTHONPATH.')
-    fixtures = runpy.run_path(str(root / 'tests' / '_helpers' / 'native_documents.py'))
+    fixtures = runpy.run_path(str(root / 'tests' / '_helpers' / 'extracted_documents.py'))
     results = {}
     with tempfile.TemporaryDirectory(prefix='daecore-formats-') as directory:
         workspace = Path(directory)

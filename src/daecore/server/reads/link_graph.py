@@ -752,9 +752,9 @@ class IndexGraph:
             return excerpt(passage[1])
         from pathlib import PurePosixPath
 
-        from daecore.document_formats import NATIVE_DOCUMENT_SUFFIXES
+        from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
 
-        if PurePosixPath(document.visible.path).suffix.lower() in NATIVE_DOCUMENT_SUFFIXES:
+        if PurePosixPath(document.visible.path).suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
             stored = self._text(file_id)
             if stored is not None and stored.extraction is not None:
                 shown['source_document'] = {

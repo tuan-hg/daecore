@@ -1,4 +1,4 @@
-"""One bounded native extraction, launched only through the public provider."""
+"""One bounded document extraction, launched only through the public provider."""
 from __future__ import annotations
 
 import hashlib
@@ -15,11 +15,11 @@ from daecore.document_extraction.limits import (
     ExtractionLimit,
     ExtractionRefused,
 )
-from daecore.input_budget import native_input_limit
+from daecore.input_budget import document_input_limit
 
 
 def limit_memory():
-    """Apply an OS allocation limit before loading any native decoder."""
+    """Apply an OS allocation limit before loading any document decoder."""
     if os.name == 'nt':
         import win32api
         import win32job
@@ -53,8 +53,8 @@ def main() -> None:
 
         with open_checked_regular(path) as fd:
             size = os.fstat(fd).st_size
-            if size > native_input_limit(suffix):
-                raise ExtractionLimit('native input byte limit exceeded')
+            if size > document_input_limit(suffix):
+                raise ExtractionLimit('document input byte limit exceeded')
             with os.fdopen(os.dup(fd), 'rb') as source:
                 data = source.read(size + 1)
         if len(data) != size or hashlib.sha256(data).hexdigest() != expected:
@@ -73,7 +73,7 @@ def main() -> None:
     except ExtractionRefused as exc:
         payload.update(disposition=exc.disposition, reason=exc.reason)
     except (ExtractionLimit, MemoryError) as exc:
-        payload.update(disposition='limit', reason=str(exc) or 'native extraction memory limit exceeded')
+        payload.update(disposition='limit', reason=str(exc) or 'document extraction memory limit exceeded')
     except ImportError:
         raise  # Installation faults must not be reported as malformed documents.
     except (ValueError, KeyError, IndexError, TypeError, RecursionError, OSError,
@@ -82,7 +82,7 @@ def main() -> None:
     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     if len(encoded.encode('utf-8')) > RESULT_BYTES:
         encoded = json.dumps({**payload, 'text': '', 'extraction': {},
-                              'disposition': 'limit', 'reason': 'native result byte limit exceeded'})
+                              'disposition': 'limit', 'reason': 'document result byte limit exceeded'})
     with open(output, 'x', encoding='utf-8', newline='\n') as result:
         result.write(encoded)
 
