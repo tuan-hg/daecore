@@ -141,7 +141,7 @@ daecore setup --check
 
 `update` prepares and verifies a newer managed runtime before selecting it.
 Read the reported result: a failed or interrupted update may require recovery.
-Upgrading the original pipx package alone does not establish which managed
+Upgrading the original uv or pipx package alone does not establish which managed
 runtime your agents are using.
 
 Update also refreshes Daecore-owned host content, including customized content,
@@ -179,9 +179,16 @@ retaining an encrypted memory bundle with its key material for a later
 needed to read that bundle. It does not uninstall your agent applications or
 delete their native-memory files.
 
-Follow the final removal notice, including `pipx uninstall daecore` when it is
-printed, to remove the package and its command. A reported removal failure or
+Follow the final removal notice: `uv tool uninstall daecore` or
+`pipx uninstall daecore`, matching the installer, removes the package and its
+command. To change installers while keeping the active memory and settings,
+follow [switching installers](quickstart.md#switching-installers) instead.
+A reported removal failure or
 remaining file needs attention before you treat cleanup as complete.
+
+If Windows reports runtime files still in use, let the command exit, close
+remaining Daecore processes, and repeat `daecore uninstall` before removing
+the package.
 
 Uninstall affects the whole installation. To disconnect just one agent, follow
 the manual removal instructions on [that host's page](integrations/README.md#hosts).

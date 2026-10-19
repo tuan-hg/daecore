@@ -51,7 +51,7 @@ preserved. See [customized-file approvals](../reference/approvals.md#customized-
 - If hand-edited Windows paths cause TOML errors, review a template refresh.
   Setup renders path values using TOML literal strings and escapes argument
   arrays for the file format.
-- If setup refuses an editable runtime, use a normal pipx installation for
+- If setup refuses an editable runtime, use a normal uv or pipx installation for
   everyday use. The [editable-runtime explanation](../troubleshooting.md#setup-refuses-an-editable-runtime)
   covers the development-only exception.
 

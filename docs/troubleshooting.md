@@ -27,12 +27,14 @@ models need downloading again.
 
 ### `daecore` is not found after installation
 
-Check the application directory reported by pipx and whether it is on the PATH
-used by your terminal. Run `pipx ensurepath`, then close and reopen the terminal
-so it inherits the updated environment.
+Check the application directory reported by your installer and whether it is on
+the terminal's PATH. Run `uv tool update-shell` or `pipx ensurepath`, then close
+and reopen the terminal. In PowerShell, `Get-Command daecore -All` shows competing
+commands. Follow [switching installers](quickstart.md#switching-installers) if
+more than one installation remains.
 
 You can diagnose a missing command through the Python interpreter in Daecore's
-pipx virtual environment. Use the actual environment path reported by pipx,
+tool environment. Use the actual environment path reported by uv or pipx,
 not an unrelated system Python. For example, in PowerShell, replace the quoted
 path before running:
 
@@ -46,14 +48,14 @@ After correcting PATH, reopen your terminal and try `daecore doctor` normally.
 ### Setup refuses an editable runtime
 
 Host connections must not change whenever a source checkout is edited. Use a
-normal pipx installation for everyday use. For deliberate Daecore development,
+normal uv or pipx installation for everyday use. For deliberate Daecore development,
 `daecore setup --allow-editable-runtime` opts into editable host wiring.
 `daecore setup --check` remains available from a checkout because it only
 inspects managed files.
 
 If pip reported "Defaulting to user installation", the package went into a
 per-user Python directory that cannot supply the managed runtime setup needs.
-Use pipx or a virtual environment instead of that installation.
+Use a persistent uv or pipx installation instead.
 
 ### Setup refuses a cloud-synced or network home
 

@@ -14,8 +14,8 @@ Retrieval and model inference run on your machine. Connected agents receive the 
 | Requirement | What to check |
 |---|---|
 | Windows 11 x64 | This is the supported platform. Linux and macOS have [portability checks](limitations.md#supported-operating-conditions), without full operational qualification. |
-| Python `>=3.12,<3.15` | Both Daecore and `daecore-core` require this range. The commands below select Python 3.13 explicitly. |
-| pipx | Installs the command in its own Python environment. Installation instructions follow below. |
+| Python `>=3.12,<3.15` | Both packages require this range. The installer can supply Python 3.13 without changing the system default. |
+| uv or pipx | Choose one persistent tool installer. The pipx route uses version 1.12 or later for automatic Python downloads. |
 | Local storage | Keep Daecore's home outside cloud-sync folders and network drives. Allow space for runtime packages, models, indexes and checkpoints. |
 | Download access | Package and model downloads are needed during preparation and some updates. Local inference requires no LLM API key. |
 | An installed MCP-compatible agent | Needed for agent access. The command line also works independently. |
@@ -25,51 +25,71 @@ hardware; CPU search runs without the GPU reranker. Model and runtime storage
 varies by profile. Allow additional space while downloads and updates are
 prepared. See [operating limits](limitations.md) before choosing storage.
 
-## 1. Prepare Python and pipx
+## 1. Choose an installer
 
-Open PowerShell and check for Python 3.13:
+Choose one route. uv can prepare the required Python even on a machine without
+Python installed. pipx is also supported if it is already part of your setup.
+
+### uv
+
+Install uv in PowerShell with [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
 
 ```powershell
-py -3.13 --version
+winget install --exact --id astral-sh.uv
 ```
 
-If it is missing, install the 64-bit version with
-[WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
+Reopen the terminal and check `uv --version`. The
+[official installation guide](https://docs.astral.sh/uv/getting-started/installation/)
+lists alternatives when WinGet is unavailable.
+
+### pipx
+
+Check `pipx --version`; the download option below requires pipx 1.12 or later.
+To install pipx from an existing Python, run:
+
+```powershell
+py -m pip install --user --upgrade pipx
+py -m pipx ensurepath
+```
+
+If Python itself is missing and pipx is preferred, install the 64-bit Python
+3.13 first, then run the commands above:
 
 ```powershell
 winget install --exact --id Python.Python.3.13 --architecture x64
 ```
 
-Alternatively, choose the Python 3.13 **Windows installer (64-bit)** from
-[python.org](https://www.python.org/downloads/windows/). Close and reopen
-PowerShell, then retry the version check.
-
-Install pipx and add its commands to PATH:
-
-```powershell
-py -3.13 -m pip install --user pipx
-py -3.13 -m pipx ensurepath
-```
-
-Open a new terminal and check:
-
-```powershell
-pipx --version
-```
-
-If Python 3.12 or 3.14 is already installed, substitute that version in these
-commands and in the installation below. Selecting it explicitly avoids using
-an unsupported system default. See the [pipx installation guide](https://pipx.pypa.io/latest/how-to/install-pipx.html)
-if pipx is still unavailable.
+The [Python Windows installer](https://www.python.org/downloads/windows/) is
+another option. Reopen the terminal after installation. The
+[pipx guide](https://pipx.pypa.io/latest/how-to/install-pipx.html) covers other
+installation methods and PATH problems.
 
 ## 2. Install the release and run setup
 
-Once the release is available:
+Once the release is available, use the chosen installer.
+
+**uv:**
 
 ```bash
-pipx install --python 3.13 daecore
+uv tool install --python 3.13 daecore
 daecore setup
 ```
+
+**pipx:**
+
+```bash
+pipx install --python 3.13 --fetch-python=missing daecore
+daecore setup
+```
+
+The commands select Python 3.13 and obtain it when missing. A system default
+of Python 3.15 can remain unchanged. If Python downloads are disabled by local
+policy, install a supported interpreter first and supply its path with `--python`.
+
+If `daecore` is not found, run `uv tool update-shell` or `pipx ensurepath` for
+the chosen installer, then reopen the terminal. Use `Get-Command daecore -All`
+in PowerShell to inspect competing commands. Do not overwrite an unknown
+launcher just to silence a conflict.
 
 Setup works from any directory. It prepares a managed runtime from the installed
 release, downloads and verifies the models, connects selected hosts, and checks
@@ -172,13 +192,46 @@ inspection, synchronization and removal.
 | Diagnose a problem | `daecore doctor`; follow its reported action. Doctor reports findings without repairing state. |
 | Remove Daecore | Preview with `daecore uninstall --dry-run`, then review the [removal and retained-memory rules](usage.md#uninstalling). |
 
+## Switching installers
+
+Keep the Daecore home and remove only the old package. uv and pipx may share
+the same command directory, so uninstall the old package **before** installing
+through the other manager. `daecore uninstall` is a different operation: it
+removes host wiring and the managed runtime, and is not part of this handover.
+
+**pipx to uv:**
+
+```bash
+pipx uninstall daecore
+uv tool install --python 3.13 daecore
+daecore setup --refresh-templates
+daecore setup --check
+```
+
+**uv to pipx:**
+
+```bash
+uv tool uninstall daecore
+pipx install --python 3.13 --fetch-python=missing daecore
+daecore setup --refresh-templates
+daecore setup --check
+```
+
+Reopen the terminal if its PATH needs updating, then start fresh agent sessions
+and verify `health` and a saved memory. Refresh preserves the selected hosts
+and updates their launcher paths. If package installation fails, the memory
+home remains; reinstall through the previous manager and refresh its connections.
+
+Use `daecore update` for ordinary updates. Replacing a package-manager launcher
+alone does not establish that the active managed runtime has been updated.
+
 ## Agent-assisted and unattended setup
 
 An agent that can run local commands can help with installation. Paste:
 
 ```text
 Check whether the Daecore release is available before installing it.
-Follow Daecore's quickstart using pipx and an explicitly supported Python
+Follow Daecore's quickstart using uv or pipx and an explicitly supported Python
 version. Ask which agent hosts to connect and which detected native-memory
 sources may be imported, then show the scope before applying setup.
 Use Daecore's help and setup --guide for current options. Add a workspace

@@ -15,8 +15,10 @@ pytestmark = pytest.mark.ci
 
 
 @pytest.mark.parametrize(('relative', 'install'), [
-    ('README.md', 'pipx install --python 3.13 daecore'),
-    ('docs/quickstart.md', 'pipx install --python 3.13 daecore'),
+    ('README.md', 'pipx install --python 3.13 --fetch-python=missing daecore'),
+    ('docs/quickstart.md', 'pipx install --python 3.13 --fetch-python=missing daecore'),
+    ('README.md', 'uv tool install --python 3.13 daecore'),
+    ('docs/quickstart.md', 'uv tool install --python 3.13 daecore'),
 ])
 def test_first_use_recipe_is_package_then_setup(relative, install):
     text = (ROOT / relative).read_text(encoding='utf-8')
@@ -53,6 +55,7 @@ def test_guides_state_processing_and_sharing_boundaries(relative):
     'docs/quickstart.md', 'docs/usage.md', 'docs/reference/approvals.md',
     'docs/integrations/README.md', 'docs/integrations/claude-code.md',
     'docs/integrations/codex.md', 'docs/integrations/copilot.md', 'docs/integrations/cursor.md',
+    'docs/integrations/opencode.md', 'docs/integrations/antigravity.md',
     'docs/troubleshooting.md', 'docs/erasure.md',
 ])
 def test_documented_command_examples_parse_without_running_them(relative):

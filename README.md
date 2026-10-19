@@ -37,45 +37,60 @@ share the same memory.
 > commands below describe the release installation and require both `daecore`
 > and its native companion to be published.
 
-The supported setup is **Windows 11 x64**, **Python 3.12–3.14** and **pipx**.
+The supported platform is **Windows 11 x64**, using **uv or pipx**.
+Both can install Python 3.13 for Daecore while leaving your system Python unchanged.
+Daecore runs on Python **3.12–3.14**; a system default of 3.15 is fine when
+the installation selects a supported version as shown below.
 Use local storage outside cloud-sync folders. A GPU is optional; setup checks
 the available hardware and prepares an execution profile. The CPU profile
 provides search without the GPU reranker.
 
 <details>
-<summary><strong>Install Python and pipx on Windows</strong></summary>
+<summary><strong>Install uv on Windows</strong></summary>
 
-Open PowerShell. If Python 3.13 is not installed, install it with
+Open PowerShell and install uv with
 [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
 
 ```powershell
-winget install --exact --id Python.Python.3.13 --architecture x64
+winget install --exact --id astral-sh.uv
 ```
 
-Alternatively, use the [64-bit Windows installer](https://www.python.org/downloads/windows/)
-for Python 3.13. Close and reopen PowerShell, then check Python and install pipx:
+Open a new terminal and check:
 
 ```powershell
-py -3.13 --version
-py -3.13 -m pip install --user pipx
-py -3.13 -m pipx ensurepath
+uv --version
 ```
 
-Open a new terminal and run `pipx --version`. The
-[quickstart](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md#1-prepare-python-and-pipx)
-covers existing Python installations and PATH problems.
+The [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/)
+has alternatives when WinGet is unavailable. Python does not need a separate installation.
 
 </details>
 
 **Install the release and run setup:**
 
 ```bash
-pipx install --python 3.13 daecore
+uv tool install --python 3.13 daecore
 daecore setup
 ```
 
-The explicit Python version keeps pipx from choosing an unsupported interpreter.
-Python 3.12 or 3.14 can be selected instead if already installed.
+uv supplies Python 3.13 if needed. If the command is not found after installation,
+run `uv tool update-shell` and reopen the terminal.
+
+<details>
+<summary><strong>Use pipx instead</strong></summary>
+
+With pipx 1.12 or later:
+
+```bash
+pipx install --python 3.13 --fetch-python=missing daecore
+daecore setup
+```
+
+The [quickstart](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md#1-choose-an-installer)
+covers prerequisites and PATH setup. Use one installation route at a time;
+an existing installation can follow the [switching guide](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md#switching-installers).
+
+</details>
 
 Setup downloads and verifies the local models, prepares the service, and
 connects the agents you select. It can also import existing Claude Code and
@@ -98,7 +113,7 @@ Paste this into an agent that can run local commands:
 
 ```text
 Check whether the Daecore release is available before installing it.
-Use pipx with a supported Python version and follow Daecore's quickstart.
+Use uv or pipx with an explicitly supported Python version and follow the quickstart.
 Ask which agents to connect and which native-memory sources may be imported.
 Show the setup scope before applying it. Use setup --guide for another
 MCP host. Add a workspace only when requested. Verify setup and the
@@ -119,6 +134,8 @@ while preserving unrelated configuration.
 | Codex | `daecore setup --host codex` | [Codex](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/codex.md) |
 | Cursor | `daecore setup --host cursor` | [Cursor](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/cursor.md) |
 | GitHub Copilot | `daecore setup --host copilot` | [Copilot CLI and VS Code](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/copilot.md) |
+| OpenCode | `daecore setup --host opencode` | [OpenCode](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/opencode.md) |
+| Antigravity CLI | `daecore setup --host antigravity` | [Antigravity CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/antigravity.md) |
 | Other MCP agents | `daecore setup --guide` | [Manual connection](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md#setup-skill-and-other-mcp-hosts) |
 
 The helpers configure applications already installed. Other compatible clients
