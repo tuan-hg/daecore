@@ -335,6 +335,7 @@ CI_MARKED_MODULES = frozenset({
     'test_generated_reference.py',
     'test_handoff_environment.py',
     'test_lexical.py',
+    'test_maintenance_family_hash.py',
     'test_meta_store.py',
     'test_outdated_runtime_gate.py',
     'test_projection_outbox_retry_policy.py',

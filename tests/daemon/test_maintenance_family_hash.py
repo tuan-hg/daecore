@@ -3,15 +3,56 @@ from __future__ import annotations
 
 import hashlib
 import tracemalloc
+from types import SimpleNamespace
 
 import pytest
 
 from daecore.daemon.maintenance import identity
 
+pytestmark = pytest.mark.ci
+
+
+@pytest.fixture
+def capture_family(tmp_path, monkeypatch):
+    """Reach byte attestation through the public maintenance capture boundary."""
+    from daecore.daemon import identity as runtime_identity
+    from daecore.memory import store as memory_store
+    from daecore.storage.index import connections
+
+    monkeypatch.setattr(runtime_identity, 'runtime_fingerprint', lambda: 'fixture-runtime')
+
+    def unreadable_index(*_args, **_kwargs):
+        raise OSError('unreadable index fixture')
+
+    monkeypatch.setattr(connections, 'open_db', unreadable_index)
+
+    def capture(path, resource):
+        def unreadable_store():
+            raise ValueError('unreadable store fixture')
+
+        def open_store(*_args, **_kwargs):
+            if resource == 'index':
+                raise memory_store.StoreNotProvisionedError('absent fixture')
+            return SimpleNamespace(backend=SimpleNamespace(store_path=path),
+                                   read_identity_snapshot=unreadable_store, close=lambda: None)
+
+        monkeypatch.setattr(memory_store, 'MemoryStore', open_store)
+        config = SimpleNamespace(memory_root=tmp_path / 'home' / 'memory',
+                                 index_path=path if resource == 'index' else None,
+                                 config_path=None, registry_signature='fixture')
+        captured = identity.capture_installation_identity(config)
+        if resource == 'index':
+            assert captured.index_schema_version == 'unreadable'
+            return captured.index_semantic_sha256
+        assert captured.store_schema_version == 'unreadable'
+        return captured.store_semantic_sha256
+
+    return capture
+
 
 @pytest.mark.parametrize('resource', ['index', 'encrypted store'])
 @pytest.mark.parametrize('sidecars', ['absent', 'empty', 'present'])
-def test_raw_family_digest_preserves_persisted_framing(tmp_path, resource, sidecars):
+def test_raw_family_digest_preserves_persisted_framing(tmp_path, capture_family, resource, sidecars):
     path = tmp_path / 'données.db'
     path.write_bytes(b'base\x00\xff' * 300000)
     if sidecars != 'absent':
@@ -24,20 +65,30 @@ def test_raw_family_digest_preserves_persisted_framing(tmp_path, resource, sidec
         expected.update(member.name.encode('utf-8') + b'\0')
         expected.update(len(payload).to_bytes(8, 'big'))
         expected.update(payload)
-    assert identity._raw_family_sha256(path, resource) == expected.hexdigest()
+    assert capture_family(path, resource) == expected.hexdigest()
 
 
 @pytest.mark.parametrize('resource', ['index', 'encrypted store'])
-def test_raw_family_read_errors_keep_the_resource_diagnostic(tmp_path, resource):
+def test_raw_family_read_errors_keep_the_resource_diagnostic(tmp_path, monkeypatch, capture_family, resource):
+    from pathlib import Path
+
     path = tmp_path / 'data.db'
-    path.mkdir()
+    path.write_bytes(b'unreadable')
+    original_open = Path.open
+
+    def fail_read(candidate, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError('read denied')
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', fail_read)
     with pytest.raises(identity.MaintenanceIdentityError,
                        match=f'^maintenance identity could not read the {resource} family$') as failure:
-        identity._raw_family_sha256(path, resource)
+        capture_family(path, resource)
     assert isinstance(failure.value.__cause__, OSError)
 
 
-def test_raw_family_refuses_a_length_change_during_capture(tmp_path, monkeypatch):
+def test_raw_family_refuses_a_length_change_during_capture(tmp_path, monkeypatch, capture_family):
     from pathlib import Path
 
     path = tmp_path / 'data.db'
@@ -66,12 +117,12 @@ def test_raw_family_refuses_a_length_change_during_capture(tmp_path, monkeypatch
     monkeypatch.setattr(Path, 'open', lambda candidate, *args, **kwargs:
                         GrowingFile() if candidate == path else original_open(candidate, *args, **kwargs))
     with pytest.raises(identity.MaintenanceIdentityError, match='changed during capture'):
-        identity._raw_family_sha256(path, 'index')
+        capture_family(path, 'index')
 
 
 @pytest.mark.perf
 @pytest.mark.parametrize('resource', ['index', 'encrypted store'])
-def test_raw_family_hash_memory_does_not_scale_with_file_size(tmp_path, resource):
+def test_raw_family_hash_memory_does_not_scale_with_file_size(tmp_path, capture_family, resource):
     path = tmp_path / 'data.db'
     block = b'x' * (1024 * 1024)
     peaks = []
@@ -79,9 +130,10 @@ def test_raw_family_hash_memory_does_not_scale_with_file_size(tmp_path, resource
         with path.open('wb') as output:
             for _ in range(megabytes):
                 output.write(block)
+        capture_family(path, resource)
         tracemalloc.start()
         try:
-            identity._raw_family_sha256(path, resource)
+            capture_family(path, resource)
             peaks.append(tracemalloc.get_traced_memory()[1])
         finally:
             tracemalloc.stop()
