@@ -154,6 +154,16 @@ def stop_disabled_daemon() -> DaemonControlResult:
         # process and therefore cannot close out a shutdown.
         drain = control.request_replacement(host, port, expected_pid=pid)
         if drain == 'unproven':
+            # The disable fence can make the captured daemon exit between
+            # discovery and authentication. Observe absence without gaining
+            # permission to signal a process or rewrite its identity record.
+            if (control.wait_for_endpoint_down(host, port, _IDENTITY_SETTLE_TIMEOUT_SEC)
+                    and control.wait_for_process_exit(pid, _IDENTITY_SETTLE_TIMEOUT_SEC)):
+                return DaemonControlResult(
+                    'absent',
+                    f'Daecore pid {pid} exited and {host}:{port} closed '
+                    'before shutdown authentication completed',
+                )
             return DaemonControlResult(
                 'unowned',
                 f'the listener on {host}:{port} could not be authenticated '

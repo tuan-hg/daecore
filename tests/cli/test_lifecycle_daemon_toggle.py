@@ -630,16 +630,40 @@ def test_stop_helper_preserves_the_process_and_releases_the_lease_when_drain_is_
 ):
     pidfile = tmp_path / 'daemon.pid'
     pidfile.write_text('captured identity', encoding='utf-8')
-    calls = _stop_helper_seams(monkeypatch, tmp_path, drain=drain)
+    calls = _stop_helper_seams(monkeypatch, tmp_path, drain=drain, tcp_down_ok=False)
 
     result = daemon_control.stop_disabled_daemon()
 
     assert result.status == status
     assert 'left running' in result.detail
     assert 'terminated' not in calls
-    assert calls['tcp_down'] == []
+    assert calls['tcp_down'] == (
+        [('127.0.0.1', 7424, daemon_control._IDENTITY_SETTLE_TIMEOUT_SEC)]
+        if drain == 'unproven' else []
+    )
+    assert 'process_down' not in calls
     assert calls.get('released') is True
     assert pidfile.read_text(encoding='utf-8') == 'captured identity'
+
+
+@pytest.mark.parametrize('alive,listening,expected', [
+    (False, False, 'absent'), (True, False, 'unowned'), (False, True, 'unowned'),
+])
+def test_stop_helper_observes_exit_during_authentication_without_signalling(
+    tmp_path, monkeypatch, alive, listening, expected,
+):
+    pidfile = tmp_path / 'daemon.pid'
+    pidfile.write_text(_pidfile_fixture(4242), encoding='utf-8')
+    calls = _stop_helper_seams(monkeypatch, tmp_path, drain='unproven',
+                               tcp_down_ok=not listening, process_exit_ok=not alive)
+
+    result = daemon_control.stop_disabled_daemon()
+
+    assert result.status == expected
+    assert 'terminated' not in calls
+    assert calls['released'] is True
+    # Losing authentication never licenses a signal or an identity-file write.
+    assert pidfile.read_text(encoding='utf-8') == _pidfile_fixture(4242)
 
 
 def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
