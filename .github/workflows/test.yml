@@ -260,6 +260,8 @@ jobs:
           PY
       - name: The installed package reports its version
         run: daecore --version
+      - name: Installed document decoders preserve text and locations
+        run: python scripts/check_document_formats.py
 
   ci-gate:
     name: ci-gate

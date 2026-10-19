@@ -218,6 +218,43 @@ def test_console_entry_points_are_loaded_rather_than_help_probed(test_workflow, 
         assert '--help' not in body.split('daecore-mcp')[1][:200], job_name
 
 
+def test_installed_document_checks_run_after_the_attested_wheel_install(test_workflow, publish_workflow):
+    for workflow, job_name in ((test_workflow, 'wheel'), (publish_workflow, 'wheel-smoke')):
+        steps = workflow['jobs'][job_name]['steps']
+        install = 'pip install "$wheel"' if job_name == 'wheel' else '--only-binary=daecore-core "$wheel"'
+        assert _index(steps, run=install) < _index(steps, run='scripts/check_document_formats.py')
+
+
+@pytest.mark.parametrize('installation', ['absent', 'other-root', 'editable'])
+def test_installed_document_check_refuses_a_foreign_source_checkout(tmp_path, installation):
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    copied = tmp_path / 'elsewhere' / 'scripts' / 'check_document_formats.py'
+    copied.parent.mkdir(parents=True)
+    shutil.copyfile(REPO / 'scripts' / copied.name, copied)
+    # These synthetic import/metadata roots isolate the guard from whichever
+    # package, if any, is installed in the developer's interpreter.
+    source = tmp_path / 'foreign' / 'src'
+    package = source / 'daecore'
+    package.mkdir(parents=True)
+    (package / '__init__.py').write_text('', encoding='utf-8')
+    installed = source if installation == 'editable' else tmp_path / 'site-packages'
+    if installation != 'absent':
+        info = installed / 'daecore-0.2.0.dist-info'
+        info.mkdir(parents=True)
+        (info / 'METADATA').write_text('Metadata-Version: 2.1\nName: daecore\nVersion: 0.2.0\n', encoding='utf-8')
+        if installation == 'editable':
+            (info / 'direct_url.json').write_text('{"dir_info":{"editable":true}}', encoding='utf-8')
+    probe = 'import runpy, sys; sys.path[:0] = sys.argv[1:3]; runpy.run_path(sys.argv[3], run_name="__main__")'
+    result = subprocess.run([sys.executable, '-S', '-c', probe, str(source), str(installed), str(copied)],
+                            env={**os.environ, 'PYTHONPATH': ''}, capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0
+    assert 'This check requires' in result.stderr and 'Daecore wheel' in result.stderr
+
+
 # --- The per-push tier -------------------------------------------------------
 
 def test_the_per_push_tier_runs_on_linux_only_and_never_the_whole_suite(test_workflow) -> None:
