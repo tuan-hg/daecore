@@ -52,11 +52,35 @@ class ToolingCustodyError(ToolingError):
 
 
 @dataclass(frozen=True)
-class PipxRuntime:
+class InstallerRuntime:
     python: Path
     version: str
     python_version: str
     managed: bool
+
+
+@contextlib.contextmanager
+def ensure_installer(installer: str, root: Path, explicit: Path | None = None) -> Iterator[InstallerRuntime]:
+    """Use pinned pipx or the verifier interpreter's installed uv package."""
+    if installer == 'pipx':
+        with ensure_pipx(root, explicit) as runtime:
+            yield runtime
+        return
+    if installer != 'uv' or explicit is not None:
+        raise ToolingError('uv uses the verifier interpreter; --pipx-python applies only to pipx')
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        uv_version = version('uv')
+        import uv
+
+        executable = Path(uv.find_uv_bin())
+        if not executable.is_file():
+            raise ToolingError('the verifier interpreter has no usable uv executable')
+    except PackageNotFoundError as exc:
+        raise ToolingError('install uv in the verifier development environment first') from exc
+    yield InstallerRuntime(Path(sys.executable), uv_version,
+                           '.'.join(str(part) for part in sys.version_info[:3]), False)
 
 
 @dataclass(frozen=True)
@@ -352,7 +376,7 @@ def _python_version(python: Path) -> str:
 
 
 @contextlib.contextmanager
-def ensure_pipx(root: Path, explicit: Path | None = None) -> Iterator[PipxRuntime]:
+def ensure_pipx(root: Path, explicit: Path | None = None) -> Iterator[InstallerRuntime]:
     """Keep a managed interpreter's directory authority through its last use."""
     if explicit is not None:
         yield _prepare_pipx(root, explicit)
@@ -372,13 +396,13 @@ def ensure_pipx(root: Path, explicit: Path | None = None) -> Iterator[PipxRuntim
         yield runtime
 
 
-def _prepare_pipx(root: Path, explicit: Path | None = None) -> PipxRuntime:
+def _prepare_pipx(root: Path, explicit: Path | None = None) -> InstallerRuntime:
     """Resolve an explicit pipx interpreter or provision the pinned one once."""
     if explicit is not None:
         python = Path(explicit).resolve()
         if not python.is_file():
             raise ToolingError(f"pipx interpreter does not exist: {python}")
-        return PipxRuntime(
+        return InstallerRuntime(
             python=python,
             version=_pipx_version(python),
             python_version=_python_version(python),
@@ -408,7 +432,7 @@ def _prepare_pipx(root: Path, explicit: Path | None = None) -> PipxRuntime:
             actual_python = _python_version(python)
             if version != PIPX_VERSION or actual_python != expected_python:
                 raise ToolingError('cached pipx identity differs from its pin; use a new tooling root')
-            return PipxRuntime(
+            return InstallerRuntime(
                 python=python, version=version, python_version=actual_python, managed=True,
             )
         elif target.exists():
@@ -463,7 +487,7 @@ def _prepare_pipx(root: Path, explicit: Path | None = None) -> PipxRuntime:
         except BaseException:
             _remove_owned(root, staged)
             raise
-    return PipxRuntime(
+    return InstallerRuntime(
         python=python,
         version=PIPX_VERSION,
         python_version=expected_python,
@@ -643,10 +667,11 @@ __all__ = [
     "DEFAULT_ROOT",
     "MODEL_CACHE_MAX_BYTES",
     "PIPX_VERSION",
-    "PipxRuntime",
+    "InstallerRuntime",
     "ToolingCustodyError",
     "ToolingError",
     "ensure_pipx",
+    "ensure_installer",
     "ensure_root",
     "diagnostic_path",
     "publish_model_blobs",

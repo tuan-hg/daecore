@@ -9,7 +9,6 @@ See the setup rendering contract for parameter classes and authorities.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 from dataclasses import dataclass
@@ -211,11 +210,11 @@ def _daecore_cli_command() -> str:
     The rendered value is baked into host configs and compared against them
     on every later plan, so it must be a single spelling that is stable
     across runtime promotions AND across the contexts that can render it
-    (pipx-stub CLI, daemon-side refreshes, source checkouts). Resolution:
+    (tool launcher, daemon-side refreshes, source checkouts). Resolution:
 
-    1. The pipx seed venv's ``daecore`` script — exact via the stub's
-       ``DAECORE_SEED_VENV`` breadcrumb, else derived from the pipx layout
-       around ``daecore`` on PATH. The seed script re-resolves
+    1. The uv/pipx seed's ``daecore`` script — exact via the validated
+       ``DAECORE_SEED_VENV`` breadcrumb, else resolved from the PATH
+       launcher's interpreter and installer receipt. The seed re-resolves
        ``runtime/current`` on every invocation (``_daecore_entry.py``), so
        it survives every flip, and canonicalising every context onto it
        keeps renders from flip-flopping between equivalent spellings.
@@ -237,20 +236,14 @@ def _daecore_cli_command() -> str:
 
 
 def _stable_daecore_console_script() -> str | None:
-    """Resolve ``DAECORE_CLI`` to the pipx seed's ``daecore`` script, if resolvable.
+    """Resolve a persistent tool launcher without assuming installer directories.
 
-    ``DAECORE_SEED_VENV`` is set by the pipx entry stub (``_daecore_entry.py``)
-    when it re-execs into a versioned runtime; its metadata and wrapper
-    must still prove the seed relationship. Intended daemon and update
-    children can receive the same validated seed. Without that evidence,
-    resolve the script structurally: ``daecore`` on PATH is the
-    pipx bin shim, and pipx's documented layout puts the seed venv at
-    ``<PIPX_HOME>/venvs/daecore`` beside ``<PIPX_HOME>/bin``. Both routes
-    return the SAME path on a pipx-managed install; a PATH hit that lies
-    under the managed ``runtime/`` root is rejected rather than baked.
-    Returns None when no route resolves (non-pipx installs).
+    The validated handoff wins over PATH, so invoking a chosen installer's
+    command explicitly can switch host bindings despite an older PATH entry.
+    A managed runtime path is never baked into host files: ordinary runtime
+    cleanup would remove it. Other installation layouts keep their PATH command.
     """
-    from daecore.daemon.runtime import recorded_seed_venv
+    from daecore.daemon.runtime import recorded_seed_venv, seed_launcher_from_path
 
     seed = recorded_seed_venv()
     if seed:
@@ -263,16 +256,8 @@ def _stable_daecore_console_script() -> str | None:
     shim = Path(on_path)
     if _under_managed_runtime_root(shim):
         return None
-    # PIPX_HOME and PIPX_BIN_DIR are independent. Prefer the authoritative
-    # home; the layout guess is harmless because the script must exist.
-    pipx_home = os.environ.get('PIPX_HOME', '').strip()
-    seed_root = (
-        Path(pipx_home).expanduser() / 'venvs' / 'daecore'
-        if pipx_home
-        else shim.parent.parent / 'venvs' / 'daecore'
-    )
-    seed_script = _console_script_at(seed_root, 'daecore')
-    return seed_script or str(shim)
+    seed_script = seed_launcher_from_path(shim)
+    return str(seed_script or shim)
 
 
 def _under_managed_runtime_root(path: Path) -> bool:

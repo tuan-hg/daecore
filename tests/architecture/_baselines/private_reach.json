@@ -60,7 +60,6 @@
   "_converge_data_migrations",
   "_installation_fenced_for_update",
   "_installed_version",
-  "_is_pipx_venv",
   "_isolated_runtime_env",
   "_published_code_current",
   "_refresh_host_configs",

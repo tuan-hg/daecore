@@ -4,7 +4,7 @@ The runtime pointer selects one managed runtime. Two files outside that
 runtime have to agree with the selection or hosts silently run old code: the
 stable relay copy at ``daecore.paths.relay_script_path`` (``<home>/relay/
 mcp_relay.py``), which every host MCP configuration launches with a non-venv
-interpreter, and the pipx seed's ``_daecore_entry.py``, the stdlib handoff the
+interpreter, and the tool seed's ``_daecore_entry.py``, the stdlib handoff the
 console wrapper runs before redirecting into the selected runtime.
 
 A managed runtime's artifacts are located from its root by path arithmetic,
@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import ast
 import hashlib
-import json
 import os
 import shlex
 import sys
@@ -262,7 +261,7 @@ def publish_selected_relay(
 
 @dataclass(frozen=True)
 class SeedDrift:
-    """The pipx seed carries a NEWER base version than the active runtime.
+    """The tool seed carries a NEWER base version than the active runtime.
 
     Only the newer direction is drift: an external install put code in the
     seed that the pointer redirect hides. The seed being OLDER is the
@@ -338,6 +337,31 @@ def _launcher_seed_venv(launcher: Path) -> tuple[Path | None, bool, str]:
     except OSError as exc:
         return None, False, f'launcher is unreadable: {exc}'
     wrapper_current = b'_daecore_entry' in payload
+    if os.name == 'nt' and payload.startswith(b'MZ'):
+        # uv stores its interpreter in a PE resource, not a distlib shebang.
+        # LOAD_LIBRARY_AS_DATAFILE reads resources without executing the binary.
+        import pywintypes
+        import win32api
+        import win32con
+
+        module = None
+        try:
+            module = win32api.LoadLibraryEx(str(launcher), 0, win32con.LOAD_LIBRARY_AS_DATAFILE)
+            kind = win32api.LoadResource(module, 10, 'UV_TRAMPOLINE_KIND')
+            raw = win32api.LoadResource(module, 10, 'UV_PYTHON_PATH')
+            if kind != b'\x01':
+                return None, False, 'uv launcher is not a console script'
+            python = Path(raw.decode('utf-8'))
+            if not python.is_absolute():
+                python = launcher.parent / python
+            return python.resolve().parent.parent, wrapper_current, 'uv launcher interpreter resolved'
+        except pywintypes.error:
+            pass  # distlib launchers have no uv resources; inspect their shebang below.
+        except (UnicodeError, ValueError, OSError):
+            return None, False, 'uv launcher interpreter is malformed'
+        finally:
+            if module is not None:
+                win32api.FreeLibrary(module)
     if payload.startswith(b'#!/bin/sh\n'):
         # Distlib uses this exact trampoline for spaces and long shebangs.
         lines = payload.splitlines()
@@ -389,11 +413,12 @@ def _expected_launcher_protocol() -> int:
 
 
 def recorded_seed_venv(environ=None) -> Path | None:
-    """Resolve a seed hint only against pipx, its wrapper and this runtime.
+    """Resolve a seed hint against its installer, wrapper and this runtime.
 
     A directory alone is not provenance. Direct seed runs use their own venv;
     redirected runs must execute an intact runtime belonging to this home.
     """
+    from _daecore_entry import seed_manager
     from daecore.paths import home
     from daecore.relay_support.identity import runtime_target_problem
 
@@ -406,11 +431,7 @@ def recorded_seed_venv(environ=None) -> Path | None:
             if not candidate.is_absolute():
                 continue
             candidate = candidate.resolve()
-            payload = json.loads((candidate / 'pipx_metadata.json').read_text(encoding='utf-8'))
-            apps = payload['main_package']['apps']
-            if not isinstance(apps, list) or not {'daecore', 'daecore.exe'}.intersection(
-                str(app).lower() for app in apps
-            ):
+            if seed_manager(candidate) is None:
                 continue
             if running.resolve() != candidate:
                 launcher = candidate / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
@@ -423,6 +444,49 @@ def recorded_seed_venv(environ=None) -> Path | None:
         except (OSError, ValueError, TypeError, KeyError, RecursionError, RuntimeError):
             continue
     return None
+
+
+def seed_launcher_from_path(launcher: Path) -> Path | None:
+    """Resolve a PATH command to its installer's stable in-environment script."""
+    from _daecore_entry import seed_manager
+
+    owner, current, _detail = _launcher_seed_venv(launcher)
+    if owner is None or not current or seed_manager(owner) is None:
+        return None
+    script = owner / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
+    return script if script.is_file() else None
+
+
+def launcher_conflict_hint() -> str | None:
+    """Explain a PATH conflict during an explicit installer handover."""
+    from daecore.relay_support.startup import find_executable
+
+    seed = recorded_seed_venv()
+    command = find_executable('daecore')
+    if seed is None or command is None:
+        return None
+    selected = seed / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
+    resolved = seed_launcher_from_path(Path(command)) or Path(command)
+    if resolved.resolve() == selected.resolve():
+        return None
+    return (f'This command uses {selected}, but PATH selects {command}. '
+            'Use the chosen launcher explicitly and follow the installer-switching guide '
+            'to resolve competing commands before relying on PATH. '
+            'Keep the Daecore home; do not run `daecore uninstall` when switching installers.')
+
+
+def uninstall_hint() -> str:
+    """Name the owning installer before uninstall removes runtime evidence."""
+    from _daecore_entry import seed_manager
+
+    seed = recorded_seed_venv()
+    manager = seed_manager(seed) if seed is not None else None
+    if manager == 'uv':
+        return 'Run `uv tool uninstall daecore` to remove the launcher environment.'
+    if manager == 'pipx':
+        return 'Run `pipx uninstall daecore` to remove the launcher environment.'
+    return ('Remove the launcher with its original installer: '
+            '`uv tool uninstall daecore` or `pipx uninstall daecore`.')
 
 
 def _seed_launcher_executable(launcher_executable: str | Path | None) -> Path | None:
@@ -439,13 +503,13 @@ def inspect_seed_launcher(
     launcher_executable: str | Path | None = None,
     expected_protocol: int | None = None,
 ) -> SeedLauncherStatus:
-    """Inspect the stable pipx handoff without importing its Daecore package."""
+    """Inspect the stable tool handoff without importing its Daecore package."""
     expected = expected_protocol or _expected_launcher_protocol()
     resolved = _seed_launcher_executable(launcher_executable)
     if resolved is None:
         return SeedLauncherStatus(
             None, None, None, None, expected, False, False,
-            'this invocation did not come through a managed pipx seed',
+            'this invocation did not come through a managed tool seed',
         )
     seed, wrapper_current, detail = _launcher_seed_venv(resolved)
     if launcher_executable is None and seed is not None:
@@ -459,7 +523,7 @@ def inspect_seed_launcher(
         if not matches:
             return SeedLauncherStatus(
                 resolved, None, None, None, expected, wrapper_current, False,
-                'launcher interpreter does not belong to the recorded pipx seed',
+                'launcher interpreter does not belong to the recorded tool seed',
             )
     if seed is None:
         return SeedLauncherStatus(
@@ -488,7 +552,7 @@ def refresh_seed_launcher(
     *,
     launcher_executable: str | Path | None = None,
 ) -> SeedLauncherStatus:
-    """Atomically refresh only the pipx handoff module from ``target_runtime``.
+    """Atomically refresh only the tool handoff module from ``target_runtime``.
 
     The pipx environment deliberately remains a seed. Its package version and
     optional dependencies are not a second runtime contract; only the tiny
@@ -513,7 +577,7 @@ def refresh_seed_launcher(
     if not before.wrapper_current:
         raise RuntimeCustodyError(
             f'{before.detail}; the stable console wrapper does not target '
-            '_daecore_entry — reinstall the pipx launcher once'
+            '_daecore_entry — reinstall the tool launcher once'
         )
     destination = _entry_module_path(before.seed_venv, require_existing=False)
     if destination is None:
@@ -538,9 +602,9 @@ def refresh_seed_launcher(
 
 
 def publish_seed_launcher(target_runtime: Path) -> SeedLauncherStatus | None:
-    """Refresh the pipx handoff for ``target_runtime`` when this invocation has one.
+    """Refresh the tool handoff for ``target_runtime`` when this invocation has one.
 
-    ``None`` when the process did not come through a managed pipx seed: direct
+    ``None`` when the process did not come through a managed tool seed: direct
     venv and source invocations have no handoff to maintain. Raises
     :class:`RuntimeCustodyError` when a seed exists but cannot be inspected or
     refreshed, so an update receipt can render the failed step.
@@ -588,7 +652,7 @@ def detect_seed_drift(
     *,
     active_version: str | None = None,
 ) -> SeedDrift | None:
-    """Detect a pipx seed whose base version is NEWER than the running runtime.
+    """Detect a tool seed whose base version is NEWER than the running runtime.
 
     Returns None when the process was not redirected through the entry stub
     (``DAECORE_SEED_VENV`` unset — direct venv runs, the private
@@ -631,7 +695,7 @@ class ArtifactState:
     """Whether one artifact outside the runtime agrees with the selected one.
 
     ``applicable`` is False when the artifact has no owner in this invocation
-    (no pipx seed for the launcher): nothing to publish, nothing to report.
+    (no tool seed for the launcher): nothing to publish, nothing to report.
     ``assessed`` is False when the artifact has an owner but the root carries
     nothing to compare it against (no relay module, no readable entry module):
     a publication from that root would fail, and the report says so instead
@@ -685,7 +749,7 @@ def artifact_currency(root: Path, *, home: Path | None = None) -> RuntimeArtifac
     Read-only and authority-free, so Doctor can run it against the runtime the
     pointer selects. ``home`` locates the stable relay copy for an explicit
     Daecore home; the default is the process home. The seed launcher belongs
-    to the invocation, not to a home: it is the pipx seed this process came
+    to the invocation, not to a home: it is the tool seed this process came
     through (``DAECORE_SEED_VENV``, or the interpreter's own pipx metadata),
     assessed only when there is one, and its required protocol is read by
     path from ``root``'s own entry module, never from whatever entry module
@@ -730,12 +794,12 @@ def _relay_state(root: Path, home: Path | None) -> tuple[ArtifactState, tuple[Pa
 def _launcher_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:
     launcher = _seed_launcher_executable(None)
     seed = launcher.parent.parent if launcher is not None else Path(sys.executable).absolute().parent.parent
-    seed_metadata = seed / 'pipx_metadata.json'
+    seed_metadata = (seed / 'pipx_metadata.json', seed / 'uv-receipt.toml')
     if launcher is None:
         return ArtifactState(
-            False, False, 'this invocation did not come through a managed pipx seed',
-        ), (seed_metadata,)
-    inputs = (seed_metadata, launcher, *_artifact_inputs(root, '_daecore_entry.py'))
+            False, False, 'this invocation did not come through a managed tool seed',
+        ), seed_metadata
+    inputs = (*seed_metadata, launcher, *_artifact_inputs(root, '_daecore_entry.py'))
     entry = _entry_module_path(root, require_existing=True)
     expected = _entry_protocol(entry) if entry is not None else None
     if expected is None:
@@ -763,11 +827,14 @@ __all__ = [
     'artifact_currency',
     'detect_seed_drift',
     'inspect_seed_launcher',
+    'launcher_conflict_hint',
     'publish_relay',
     'publish_seed_launcher',
     'publish_selected_relay',
     'refresh_seed_launcher',
     'recorded_seed_venv',
+    'seed_launcher_from_path',
+    'uninstall_hint',
     'relay_source',
     'running_relay_source',
     'selected_relay_source',

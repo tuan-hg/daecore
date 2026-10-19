@@ -17,9 +17,8 @@ Two platform details are load-bearing rather than incidental:
 
 * the control root is a **sibling** of the Daecore home, never a child, because
   lifecycle-lock validation rejects control state stored inside the data home;
-* ``PIPX_HOME`` keeps pipx's real ``pipx/venvs/<package>`` shape, because the
-  updater uses that structural identity to recognise a first managed-runtime
-  migration.
+* pipx and uv keep their own persistent tool layouts and installer receipts;
+  the updater must recognize ownership without assuming a default directory.
 
 ``DAECORE_DAEMON_URL`` is never set. It bypasses daemon ownership checks, and a
 run that set it could not tell its own daemon from someone else's.
@@ -134,6 +133,7 @@ class Sandbox:
     profile: Path
     temp: Path
     port: int
+    installer: str = 'pipx'
 
     @property
     def daecore_exe(self) -> Path:
@@ -147,15 +147,17 @@ class Sandbox:
 
     @property
     def seed_daecore_exe(self) -> Path:
-        """Stable pipx seed command rendered into generated host configs."""
+        """Stable installer seed command rendered into generated host configs."""
         suffix = '.exe' if os.name == 'nt' else ''
         return self.venv_python.parent / f'daecore{suffix}'
 
     @property
     def venv_python(self) -> Path:
+        root = (self.root / 'uv-tools' / 'daecore' if self.installer == 'uv'
+                else self.pipx_home / 'venvs' / 'daecore')
         if os.name == 'nt':
-            return self.pipx_home / 'venvs' / 'daecore' / 'Scripts' / 'python.exe'
-        return self.pipx_home / 'venvs' / 'daecore' / 'bin' / 'python'
+            return root / 'Scripts' / 'python.exe'
+        return root / 'bin' / 'python'
 
     def roles(self) -> dict[str, str]:
         """Map absolute paths to role names for receipt redaction."""
@@ -640,8 +642,10 @@ def _reap_abandoned(
     return tuple(removed)
 
 
-def create(*, retained: bool = False) -> Sandbox:
+def create(*, retained: bool = False, installer: str = 'pipx') -> Sandbox:
     """Create one sentinel-marked run root and its owned subtrees."""
+    if installer not in ('pipx', 'uv'):
+        raise SandboxError(f'unsupported installer: {installer}')
     base = _ensure_base()
     _reap_abandoned(base)
     port = _free_port()
@@ -680,6 +684,7 @@ def create(*, retained: bool = False) -> Sandbox:
         profile=root / 'profile',
         temp=root / 'tmp',
         port=port,
+        installer=installer,
     )
     owned_paths = [
         sandbox.home,
@@ -770,6 +775,9 @@ def child_env(
         'DAECORE_DAEMON_PORT': str(sandbox.port),
         'PIPX_HOME': str(sandbox.pipx_home),
         'PIPX_BIN_DIR': str(sandbox.bin_dir),
+        'UV_TOOL_DIR': str(sandbox.root / 'uv-tools'),
+        'UV_TOOL_BIN_DIR': str(sandbox.bin_dir),
+        'UV_PYTHON_INSTALL_DIR': str(sandbox.root / 'python'),
         # All three spellings: Windows reads TEMP/TMP, POSIX reads TMPDIR, and
         # a child that finds none of them falls back to `/tmp` — outside the
         # run root, which is the containment this whole environment exists for.
@@ -795,6 +803,11 @@ def child_env(
         # documented override gets one pointing inside the sandbox.
         'CODEX_HOME': str(sandbox.profile / 'codex'),
         'COPILOT_HOME': str(sandbox.profile / 'copilot'),
+        'OPENCODE_CONFIG_DIR': str(sandbox.profile / '.config' / 'opencode'),
+        'XDG_CONFIG_HOME': str(sandbox.profile / '.config'),
+        'XDG_DATA_HOME': str(sandbox.profile / '.local' / 'share'),
+        'XDG_STATE_HOME': str(sandbox.profile / '.local' / 'state'),
+        'XDG_CACHE_HOME': str(sandbox.profile / '.cache'),
     })
     if allow_weak_encryption:
         env['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
@@ -948,10 +961,11 @@ def interpreter_report(
 ) -> dict[str, object]:
     """Prove the installed package, not the checkout, is what imports."""
     probe = (
-        'import json, sys, daecore, importlib.metadata as md; '
+        'import json, sys, platform, daecore, importlib.metadata as md; '
         'print(json.dumps({'
         '"package_root": daecore.__file__, '
         '"version": md.version("daecore"), '
+        '"python_version": platform.python_version(), '
         '"sys_path": sys.path, '
         '"executable": sys.executable}))'
     )

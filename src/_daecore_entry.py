@@ -1,14 +1,14 @@
 """Shared entry stub for the ``daecore`` and ``daecore-mcp`` commands.
 
-The pipx-installed ``daecore`` console script targets this module instead
+The pipx/uv-installed ``daecore`` console script targets this module instead
 of the real CLI package directly. ``daecore update`` installs new versions
 side by side under ``~/.daecore/runtime/daecore-<version>/`` and flips a
 pointer at ``~/.daecore/runtime/current`` to whichever one is active -- a
 real symlink on platforms that support it, and on Windows (where creating a
 symlink needs a privilege most installs do not have) a small text file
-whose body is the target path. The original pipx install location never
+whose body is the target path. The original tool environment location never
 changes, so without a redirect step every invocation would keep running
-whatever version pipx first installed, no matter how many updates ran
+the originally installed version, no matter how many updates ran
 since.
 
 This module stays free of any import from the ``daecore`` package at
@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tomllib
 from pathlib import Path
 
 
@@ -48,11 +49,11 @@ def suppress_windows_error_dialogs() -> None:
 
 suppress_windows_error_dialogs()
 
-# Updated independently inside the pipx seed by ``daecore update``.  The seed
+# Updated independently inside the tool seed by ``daecore update``.  The seed
 # is a stable handoff point, not a second Daecore runtime; this integer lets the
 # managed runtime verify that the handoff logic understands its current
 # protocol without importing the full package from the seed.
-LAUNCHER_PROTOCOL_VERSION = 4
+LAUNCHER_PROTOCOL_VERSION = 5
 
 # BEGIN GENERATED HANDOFF ENVIRONMENT
 HANDOFF_ENV_VARS = frozenset({
@@ -96,7 +97,7 @@ def child_environment(environ=None, *, handoff=None) -> dict[str, str]:
     return env
 # END GENERATED HANDOFF ENVIRONMENT
 
-# Set on the child: the venv this stub is running from (the pipx seed).
+# Set on the child: the venv this stub is running from (the tool seed).
 # The redirected runtime compares the seed's installed version against its
 # own to detect an external `pipx upgrade`/reinstall that the pointer
 # redirect would otherwise hide forever (see
@@ -112,27 +113,47 @@ def _exception_reason(exc: BaseException) -> str:
             or "no further detail was reported")
 
 
-def _managed_seed_venv(venv: Path) -> Path | None:
-    """Return ``venv`` only when pipx records Daecore as one of its apps.
+def seed_manager(venv: Path) -> str | None:
+    """Identify a persistent tool environment from its installer's receipt.
 
-    ``python -m daecore`` uses this same entry module, but its interpreter is
-    not the stable pipx seed. Publishing an ordinary development venv as a
-    seed makes the redirected runtime inspect a launcher that cannot exist
-    there and turns a successful source update into a false failure.
+    A directory name or an environment hint alone cannot make a development
+    environment a launcher seed. Conflicting or malformed receipts prove no owner.
+    This reader also runs before the Daecore package can be imported.
     """
     if not venv.is_absolute():
         return None
     try:
-        payload = json.loads(
-            (venv / "pipx_metadata.json").read_text(encoding="utf-8")
+        pipx = venv / 'pipx_metadata.json'
+        uv = venv / 'uv-receipt.toml'
+        if pipx.exists() == uv.exists():
+            return None
+        if pipx.exists():
+            apps = json.loads(pipx.read_text(encoding='utf-8'))['main_package']['apps']
+            return 'pipx' if isinstance(apps, list) and any(
+                isinstance(app, str) and app.lower() in {'daecore', 'daecore.exe'}
+                for app in apps
+            ) else None
+        tool = tomllib.loads(uv.read_text(encoding='utf-8'))['tool']
+        requirements, entrypoints = tool['requirements'], tool['entrypoints']
+        if not isinstance(requirements, list) or not isinstance(entrypoints, list):
+            return None
+        # uv defines the first requirement as the tool target; later rows
+        # are --with dependencies and do not own the environment's uninstall.
+        owns_package = bool(requirements) and isinstance(requirements[0], dict) and requirements[0].get('name') == 'daecore'
+        owns_command = any(
+            isinstance(row, dict) and row.get('name') in {'daecore', 'daecore.exe'}
+            and row.get('from', 'daecore') == 'daecore'
+            and isinstance(row.get('install-path'), str)
+            and Path(row['install-path']).is_absolute()
+            for row in entrypoints
         )
-        apps = payload["main_package"]["apps"]
+        return 'uv' if owns_package and owns_command else None
     except (KeyError, TypeError, ValueError, OSError, RecursionError, RuntimeError):
         return None
-    if not isinstance(apps, list):
-        return None
-    normalized = {str(app).lower() for app in apps}
-    return venv if normalized.intersection({"daecore", "daecore.exe"}) else None
+
+
+def _managed_seed_venv(venv: Path) -> Path | None:
+    return venv if seed_manager(venv) is not None else None
 
 
 def _daecore_home() -> Path:
@@ -477,7 +498,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
 
 
 def _seed_reinstalled_after_evidence(seed: Path, evidence_mtime: int | None) -> bool:
-    """Permit recovery only from a demonstrably reinstalled pipx seed.
+    """Permit recovery only from a demonstrably reinstalled tool seed.
 
     The selector includes runtime entries, the directory, current, and the
     update state. Missing or unreadable proof cannot establish ordering.
@@ -509,7 +530,7 @@ def _reexec_target(home: Path, *, selection: RuntimeSelection | None = None) -> 
 
     Even the selected venv can import a foreign package through PYTHONPATH.
     Enter its package directly with isolated imports, without revisiting this
-    stub. Broken managed evidence never silently runs the seed; a later pipx
+    stub. Broken managed evidence never silently runs the seed; a later package
     reinstall is the explicit recovery exception.
     """
     if selection is None:

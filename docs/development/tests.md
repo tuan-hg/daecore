@@ -158,7 +158,7 @@ measured entry points.
 
 ### Installed candidate profiles
 
-Source tests do not prove the wheel, pipx launcher, user-scoped host wiring,
+Source tests do not prove the wheel, installed launcher, user-scoped host wiring,
 daemon startup, or persisted state. For a consequential installed boundary,
 first build one custody bundle with `python scripts/build_release.py`, then run
 the matching profile through `scripts/verify_installation.py`:
@@ -166,12 +166,24 @@ the matching profile through `scripts/verify_installation.py`:
 #### Fresh installation
 
 `--profile quick` is the normal development gate. It installs the exact
-wheel into a disposable pipx home, converges an isolated Codex host, proves
+wheel through pipx or uv into a disposable tool environment, converges an isolated Codex host, proves
 the first MCP recall call succeeds once without a verifier retry, writes and
 reads back synthetic memory, seals a bounded Doctor campaign, and proves
 shutdown. It deliberately skips model download and corpus construction. A
 quick receipt proves a fresh install only; it never authorizes promotion over
 an existing installation.
+
+Choose `--installer uv` or `--installer pipx` (the default), and use
+`--python-version 3.13` to exercise automatic Python selection and installation.
+The accepted versions are 3.12, 3.13 and 3.14. The receipt records the installer
+and the actual tool interpreter, and refuses an interpreter that does not match
+the requested version. Supply a native dependency wheel for that Python version
+with `--dependency-wheel` when testing unpublished artifacts.
+
+The quick profile's Codex check does not prove a live model session in every
+host. New host adapters also need fresh-session instruction and tool-use checks,
+including configuration preservation, refresh and removal. Installer switching
+requires a separate rehearsal that retains one memory home through both directions.
 #### Update from an existing installation
 
 `--profile update --baseline-manifest PATH --installed-runtime DIR` is
@@ -282,8 +294,9 @@ routine local gate.
 
 #### Isolation and cleanup
 
-The verifier automatically provisions a pinned pipx interpreter under its own
-sentinel-marked, user-scoped tooling root. Package download caches remain inside
+For pipx, the verifier provisions a pinned installer interpreter under its own
+sentinel-marked, user-scoped tooling root. For uv, it uses the verifier
+interpreter's installed uv package and records its version. Package download caches remain inside
 each disposable run. Update may reuse content-addressed model bytes from a
 bounded cache, but the verifier hashes each blob on admission and reuse,
 never transfers Daecore's stamp-bound verification sidecars, and therefore makes

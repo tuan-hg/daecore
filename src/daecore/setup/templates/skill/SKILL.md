@@ -21,12 +21,20 @@ Read only the reference needed for the user's task:
 - [Diagnose a problem](references/diagnose.md): installation, connections,
   Doctor findings or missing evidence despite a healthy service.
 
-If the CLI is absent, check that pipx is available and choose an interpreter
-supported by the intended release's `Requires-Python` metadata. Install with
-`pipx install daecore --python "PYTHON"`, replacing `PYTHON` with that
-interpreter's resolved path; pipx's default may be incompatible. Then run
+If the CLI is absent, confirm that the release is available and use one installer:
+`uv tool install --python 3.13 daecore`, or
+`pipx install --python 3.13 --fetch-python=missing daecore` with pipx 1.12 or later.
+Both routes can supply Python 3.13 without changing the system default. Keep
+the interpreter inside the intended release's `Requires-Python` range. Use a
+persistent installation; ephemeral `uvx` launching is unsupported. Then run
 `daecore setup` with the intended scope. Installation is user-wide and does
 not register the current directory.
+
+Keep an existing installation's manager unless a switch is requested. When
+switching, remove only the old package before installing through the new route:
+both managers may use the same command directory. Preserve the Daecore home,
+run setup through the new launcher, and verify the host connections. Do not run
+`daecore uninstall` for this handover; it removes the system's wiring and runtime.
 
 The wizard needs an interactive terminal. When yours cannot accept input,
 hand it to the user's terminal. An unattended run requires explicit host

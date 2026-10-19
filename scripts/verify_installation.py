@@ -256,6 +256,10 @@ def main(argv: list[str] | None = None) -> int:
         help='Optional interpreter that owns pipx. By default the verifier '
              'provisions and reuses its own pinned pipx environment.',
     )
+    parser.add_argument('--installer', choices=('pipx', 'uv'), default='pipx',
+                        help='Persistent tool installer to qualify (default: pipx).')
+    parser.add_argument('--python-version', choices=('3.12', '3.13', '3.14'),
+                        help='Tool interpreter; the installer downloads it when missing.')
     parser.add_argument(
         '--tooling-root',
         type=Path,
@@ -350,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
         baseline = _resolve_artifacts(baseline_manifest, baseline=True)
 
     tooling_root = _tooling_root(args.tooling_root)
-    box = sandbox.create(retained=args.keep_sandbox)
+    box = sandbox.create(retained=args.keep_sandbox, installer=args.installer)
     sandbox.write_product_authority(
         box,
         keep_daemon_running=profile.name == profiles.UPDATE,
@@ -450,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
             args.baseline_dependency_wheel or args.dependency_wheel,
             artifact_role='baseline' if args.baseline_dependency_wheel else 'candidate',
         )
-        with tooling.ensure_pipx(tooling_root, args.pipx_python) as pipx_runtime:
+        with tooling.ensure_installer(args.installer, tooling_root, args.pipx_python) as installer_runtime:
             leaked = sandbox.assert_no_ambient_leak()
             receipt.environment_policy(
                 ambient_daecore_variables_dropped=leaked,
@@ -465,12 +469,13 @@ def main(argv: list[str] | None = None) -> int:
                     else 'cold sandbox-owned'
                 ),
                 package_cache='cold sandbox-owned and removed with the run',
-                pipx_version=pipx_runtime.version,
-                pipx_python=pipx_runtime.python_version,
-                pipx_managed=pipx_runtime.managed,
+                installer=args.installer,
+                installer_version=installer_runtime.version,
+                installer_python=installer_runtime.python_version,
+                installer_managed=installer_runtime.managed,
+                requested_python=args.python_version,
                 daemon_port=box.port,
                 control_root_is_home_sibling=box.control.parent == box.home.parent,
-                pipx_shape_preserved=box.pipx_home.name == 'pipx',
             )
             if profile.use_model_blob_cache:
                 seeded = tooling.seed_model_blobs(tooling_root, box.models_home)
@@ -490,8 +495,9 @@ def main(argv: list[str] | None = None) -> int:
             installed_role = 'baseline' if baseline is not None else 'candidate'
             installed = drive.install_exact_wheel(
                 install_wheel,
-                pipx_runtime.python,
+                installer_runtime.python,
                 artifact_role=installed_role,
+                python_request=args.python_version,
             )
         if installed.status != STATUS_PASSED:
             # Everything downstream needs the installed console script, so the
@@ -507,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
                 artifact_role=installed_role,
                 expected_version=str(install_payload['package']['version'])
             )
-            drive.prove_not_shadowed(artifact_role=installed_role)
+            drive.prove_not_shadowed(artifact_role=installed_role, expected_python=args.python_version)
             if profile.name != profiles.UPDATE:
                 drive.prove_payload_equivalence(
                     manifest,

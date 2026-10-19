@@ -63,6 +63,9 @@ def execute_uninstall(
     frozen_manifest_created_at = plan.frozen_manifest_created_at
     frozen_key_plan = plan.frozen_key_plan
     frozen_store_targets = plan.frozen_store_targets
+    from daecore.daemon.runtime import uninstall_hint
+
+    package_hint = uninstall_hint()
 
     def notify(level, label, *, detail='', error_stream=False, persistent=False):
         if on_notice is not None:
@@ -437,14 +440,13 @@ def execute_uninstall(
     if not dry_run and ok:
         if purge:
             note = (
-                'This Daecore home was fully removed. Run `pipx uninstall daecore` to remove the runtime '
-                'seed, then `daecore setup` for a fresh bootstrap.'
+                f'This Daecore home was fully removed. {package_hint} '
+                'Reinstall before running `daecore setup` for a fresh start.'
             )
         else:
             note = (
                 'Memory bundle preserved — `daecore setup` will adopt it. Other workspaces '
-                'were de-registered from the global registry. Run `pipx uninstall daecore` to '
-                'remove the runtime seed.'
+                f'were de-registered from the global registry. {package_hint}'
             )
         notify(
             'info',

@@ -8,7 +8,7 @@ outcome. Activation stages and proves the candidate; the candidate's journaled
 update transaction then owns the maintenance fence, daemon stop, the runtime
 pointer flip, verification, commit, automatic predecessor restoration before
 commit, and the daemon restart after it. Convergence that follows a committed
-update — host templates, the stable pipx launcher, package-data migrations,
+update — host templates, the stable tool launcher, package-data migrations,
 and assurance intents — remains here because it is installation currency, not
 transaction state.
 Schema and embedder changes run the normal cache-aware ``refresh --all``
@@ -21,7 +21,7 @@ provisions a fresh ``~/.daecore/runtime/daecore-<version>/`` without touching
 a single file in the running one. Because no busy executable is ever
 overwritten, there is no detached handoff and no platform split — one
 continuous process on Windows and POSIX alike. The first update from a
-pipx-only install provisions the side-by-side runtime root; every later
+tool-only install provisions the side-by-side runtime root; every later
 update installs beside the active runtime.
 
 Self-replacement discipline still holds: this process's in-memory modules are
@@ -62,14 +62,6 @@ def _venv_root(executable: str | Path | None = None) -> Path:
     """Root of the venv this CLI runs from (parent of Scripts/bin)."""
     exe = Path(executable or sys.executable).resolve()
     return exe.parent.parent
-
-
-def _is_pipx_venv(venv_root: Path) -> bool:
-    """True when the venv layout matches a pipx-managed install
-    (.../pipx/venvs/<package>/). Path-shape detection, not pipx metadata —
-    it must work even when pipx itself is not importable here."""
-    parts = [p.lower() for p in venv_root.parts]
-    return 'pipx' in parts and 'venvs' in parts
 
 
 def resolve_source(source: str | None) -> str:
@@ -248,7 +240,7 @@ def _published_code_current(
 ) -> bool:
     """True when the active managed runtime is exactly the published target.
 
-    A matching package version in the pipx seed is insufficient: the first
+    A matching package version in the tool seed is insufficient: the first
     managed update must still migrate that seed into ``runtime/current``.
     Requiring both the runtime-directory identity and its out-of-process
     distribution version also prevents a same-base local ``+src`` runtime from
@@ -915,7 +907,7 @@ def _cmd_update(
     runtime and provisions a fresh ``~/.daecore/runtime/daecore-<version>/``
     without touching a single file in the running one, so there is no busy-exe
     lock to dodge and no detached handoff on any platform. The first update
-    from a pipx-only install provisions the side-by-side runtime root; every
+    from a tool-only install provisions the side-by-side runtime root; every
     later update installs beside the active runtime and flips.
 
     Package data migration is part of update completion. The freshly installed
@@ -954,7 +946,9 @@ def _cmd_update(
 
     pin_gpu_reserve_mb(resolve_setting(load_authority('ordinary').raw, 'resources.gpu_reserve_mb'))
     current_rt = runtime.current_target()
-    adopting_runtime = current_rt is None and _is_pipx_venv(plan.venv_root)
+    from _daecore_entry import seed_manager
+
+    adopting_runtime = current_rt is None and seed_manager(plan.venv_root) is not None
     # The pre-update executable: the active runtime's, or (first adoption) this
     # pipx venv's. Used only for the currency probe and the GPU-flavor carry-over.
     pre_venv = current_rt if current_rt is not None else plan.venv_root
@@ -1104,7 +1098,7 @@ def _cmd_update(
         )
         runtime_repair_pending = True
 
-    # The stable relay copy and the pipx launcher must follow the active
+    # The stable relay copy and the tool launcher must follow the active
     # runtime; custody reports which of them fell behind. An owned artifact
     # the runtime cannot vouch for is attempted too, so its publication fails
     # in the receipt instead of the update reporting success around it.

@@ -6,7 +6,7 @@ drain) all go through this module instead of duplicating the
 symlink-vs-text-marker, drain-sentinel, and current.rollback machinery.
 
 The package also custodies the two files outside the selected runtime that
-must agree with it: the stable relay copy hosts launch and the pipx seed
+must agree with it: the stable relay copy hosts launch and the tool seed
 launcher (see ``_artifacts``). Their publication, resolution, and currency
 interface is re-exported here so every consumer imports one owner.
 
@@ -39,6 +39,7 @@ from daecore.daemon.runtime._artifacts import (
     artifact_currency,
     detect_seed_drift,
     inspect_seed_launcher,
+    launcher_conflict_hint,
     publish_relay,
     publish_seed_launcher,
     publish_selected_relay,
@@ -46,7 +47,9 @@ from daecore.daemon.runtime._artifacts import (
     refresh_seed_launcher,
     relay_source,
     running_relay_source,
+    seed_launcher_from_path,
     selected_relay_source,
+    uninstall_hint,
 )
 from daecore.paths import home
 from daecore.relay_support import identity
@@ -442,6 +445,7 @@ __all__ = [
     "artifact_currency",
     "detect_seed_drift",
     "inspect_seed_launcher",
+    "launcher_conflict_hint",
     "publish_relay",
     "publish_seed_launcher",
     "publish_selected_relay",
@@ -449,5 +453,7 @@ __all__ = [
     "recorded_seed_venv",
     "relay_source",
     "running_relay_source",
+    "seed_launcher_from_path",
     "selected_relay_source",
+    "uninstall_hint",
 ]

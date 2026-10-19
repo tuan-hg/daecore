@@ -1,5 +1,7 @@
 """Stable CLI executable resolution across pipx and managed runtimes."""
 
+import json
+
 import pytest
 
 from daecore.setup import render as render_mod
@@ -29,6 +31,10 @@ class DaecoreCliPathResolutionTests:
         seed_script = pipx_home / 'venvs' / 'daecore' / 'Scripts' / 'daecore.exe'
         seed_script.parent.mkdir(parents=True)
         seed_script.write_text('', encoding='utf-8')
+        (seed_script.parent.parent / 'pipx_metadata.json').write_text(json.dumps({
+            'main_package': {'apps': ['daecore']},
+        }))
+        shim.write_text(f'#!{seed_script.parent / "python.exe"}\nfrom _daecore_entry import main\n')
         monkeypatch.setattr(render_mod, 'find_executable', lambda _name: str(shim))
 
         assert render_mod.build_render_params(daecore_version='test').daecore_command == str(seed_script)
@@ -64,6 +70,10 @@ class DaecoreCliPathResolutionTests:
         shim.parent.mkdir(parents=True)
         shim.write_text('', encoding='utf-8')
         monkeypatch.setenv('PIPX_HOME', str(pipx_home))
+        (seed_script.parent.parent / 'pipx_metadata.json').write_text(json.dumps({
+            'main_package': {'apps': ['daecore']},
+        }))
+        shim.write_text(f'#!{seed_script.parent / "python.exe"}\nfrom _daecore_entry import main\n')
         monkeypatch.setattr(render_mod, 'find_executable', lambda _name: str(shim))
 
         monkeypatch.setenv('DAECORE_SEED_VENV', str(pipx_home / 'venvs' / 'daecore'))

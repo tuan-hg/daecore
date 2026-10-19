@@ -508,9 +508,10 @@ class Runner:
     # -- installation ------------------------------------------------------
 
     def install_exact_wheel(
-        self, wheel: Path, pipx_python: Path, *, artifact_role: str,
+        self, wheel: Path, installer_python: Path, *, artifact_role: str,
+        python_request: str | None = None,
     ) -> Step:
-        """Install the exact wheel into the sandbox's own pipx home.
+        """Install the exact wheel into the sandbox's tool environment.
 
         A verifier-owned pipx rather than the operator's: pipx normally lives in
         the user site, and redirecting ``APPDATA`` — which the sandbox must do —
@@ -518,8 +519,16 @@ class Runner:
         operator's pipx and a redirected profile, the launcher fails with
         ``No module named 'pipx'`` before it can install anything.
         """
+        python_args = ('--python', python_request) if python_request else ()
+        command = (
+            (str(installer_python), '-m', 'uv', '--no-config', 'tool', 'install', '--force',
+             '--python', python_request or str(installer_python), str(wheel))
+            if self.box.installer == 'uv' else
+            (str(installer_python), '-m', 'pipx', 'install', '--force', *python_args,
+             *(('--fetch-python=missing',) if python_request else ()), str(wheel))
+        )
         outcome = self._launch(
-            (str(pipx_python), '-m', 'pipx', 'install', '--force', str(wheel)),
+            command,
             timeout=2400.0,
             cwd=self.box.root,
         )
@@ -531,16 +540,17 @@ class Runner:
             _artifact_step('install_exact_wheel', artifact_role),
             status=STATUS_PASSED if landed else STATUS_FAILED,
             detail=(
-                'exact wheel installed into an isolated pipx home'
+                f'exact wheel installed through {self.box.installer} into an isolated home'
                 if landed
                 else outcome.failure_summary()
             ),
             duration_ms=outcome.duration_ms,
-            data={'wheel': wheel.name},
+            data={'wheel': wheel.name, 'installer': self.box.installer},
         )
 
     def prove_not_shadowed(
         self, *, artifact_role: str, python: Path | None = None,
+        expected_python: str | None = None,
     ) -> Step:
         """The exact sandbox venv, not another installation, must import."""
         selected_python = Path(python or self.box.venv_python)
@@ -570,7 +580,9 @@ class Runner:
             Path(str(report.get('executable', ''))).resolve()
             == selected_python.resolve()
         )
-        clean = sandbox.shadow_free(root) and package_in_venv and executable_matches
+        python_matches = (expected_python is None or
+                          str(report.get('python_version', '')).startswith(expected_python + '.'))
+        clean = sandbox.shadow_free(root) and package_in_venv and executable_matches and python_matches
         checkout_on_path = any(
             str(sandbox.repository_root()) in str(entry)
             for entry in report.get('sys_path', [])
@@ -579,12 +591,14 @@ class Runner:
             _artifact_step('installed_import_root', artifact_role),
             status=STATUS_PASSED if clean and not checkout_on_path else STATUS_FAILED,
             detail=(
-                'daecore resolves inside the isolated pipx venv'
+                'daecore resolves inside the isolated tool environment'
                 if clean and not checkout_on_path
                 else 'daecore did not resolve from this exact sandbox venv'
             ),
             data={
                 'version': report.get('version'),
+                'python_version': report.get('python_version'),
+                'requested_python_matches': python_matches,
                 'package_root': root,
                 'checkout_on_sys_path': checkout_on_path,
                 'package_in_expected_venv': package_in_venv,

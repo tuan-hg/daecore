@@ -15,17 +15,6 @@ pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
 
 class VenvDetectionTests:
-    def test_pipx_layout_detected(self):
-        root = (
-            Path("C:/Users/u/pipx/venvs/daecore")
-            if up.os.name == "nt"
-            else Path("/home/u/.local/pipx/venvs/daecore")
-        )
-        assert up._is_pipx_venv(root)
-
-    def test_plain_venv_rejected(self):
-        assert not up._is_pipx_venv(Path("C:/Users/u/.venvs/daecore"))
-
     def test_venv_root_is_grandparent_of_executable(self):
         exe = Path("C:/x/pipx/venvs/daecore/Scripts/python.exe")
         assert up._venv_root(exe) == Path("C:/x/pipx/venvs/daecore")

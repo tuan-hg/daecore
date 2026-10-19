@@ -66,6 +66,36 @@ def _receipt(tmp_path, roles=None) -> receipt.Receipt:
     )
 
 
+@pytest.mark.parametrize('installer', ['uv', 'pipx'])
+def test_installer_uses_its_own_layout_and_downloads_requested_python(box, tmp_path, monkeypatch, installer):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    box = replace(box, installer=installer)
+    environment = sandbox.child_env(box)
+    assert Path(environment['UV_TOOL_DIR']).is_relative_to(box.root)
+    assert Path(environment['UV_PYTHON_INSTALL_DIR']).is_relative_to(box.root)
+    assert Path(environment['UV_TOOL_BIN_DIR']) == box.bin_dir
+    assert box.venv_python.is_relative_to(box.root / ('uv-tools' if installer == 'uv' else 'pipx'))
+    drive = runner.Runner(box, _receipt(tmp_path, roles=box.roles()))
+    calls = []
+
+    def install(command, **kwargs):
+        calls.append(command)
+        box.daecore_exe.touch()
+        return SimpleNamespace(ok=True, duration_ms=1)
+
+    monkeypatch.setattr(drive, '_launch', install)
+    result = drive.install_exact_wheel(tmp_path / 'candidate.whl', Path(sys.executable),
+                                      artifact_role='candidate', python_request='3.13')
+    assert result.status == receipt.STATUS_PASSED
+    command = calls[0]
+    assert command[command.index('--python') + 1] == '3.13'
+    assert ('tool' in command) == (installer == 'uv')
+    assert ('--fetch-python=missing' in command) == (installer == 'pipx')
+    drive.receipt.close()
+
+
 # --- environment containment ------------------------------------------------
 
 def test_operator_daecore_variables_never_reach_a_child(box, monkeypatch) -> None:
@@ -683,6 +713,21 @@ def test_import_proof_requires_this_sandbox_venv(box, tmp_path, monkeypatch) -> 
 
     assert step.status == receipt.STATUS_FAILED
     assert 'exact sandbox venv' in step.detail
+
+
+@pytest.mark.parametrize('actual,passed', [('3.13.16', True), ('3.14.7', False), ('', False)])
+def test_import_proof_checks_requested_python(box, tmp_path, monkeypatch, actual, passed):
+    book = _receipt(tmp_path, roles=box.roles())
+    drive = runner.Runner(box, book)
+    root = box.venv_python.parent.parent / 'Lib/site-packages/daecore/__init__.py'
+    monkeypatch.setattr(sandbox, 'interpreter_report', lambda _box: {
+        'package_root': str(root), 'version': '0.2.0', 'python_version': actual,
+        'sys_path': [], 'executable': str(box.venv_python),
+    })
+    step = drive.prove_not_shadowed(artifact_role='candidate', expected_python='3.13')
+    assert (step.status == receipt.STATUS_PASSED) == passed
+    assert step.data['python_version'] == actual
+    assert step.data['requested_python_matches'] == passed
 
 
 def test_installed_distribution_records_dependency_check_inventory_and_entry_points(

@@ -395,7 +395,7 @@ class SeedLauncherTests:
         target = tmp_path / 'target'
         _entry_module(_site(target), 2)
 
-        with pytest.raises(runtime.RuntimeCustodyError, match='reinstall the pipx launcher'):
+        with pytest.raises(runtime.RuntimeCustodyError, match='reinstall the tool launcher'):
             runtime.publish_seed_launcher(target)
 
     def test_inspection_uses_the_recorded_seed(self, tmp_path, monkeypatch):
@@ -601,6 +601,7 @@ class ArtifactCurrencyTests:
         assert set(report.inputs) == {
             stable, source, root, root / 'lib', root / 'lib64', root / 'Lib',
             root / 'Lib/site-packages', tmp_path / 'plain/pipx_metadata.json',
+            tmp_path / 'plain/uv-receipt.toml',
         }
 
     def test_launcher_is_assessed_against_the_runtime_entry_protocol(self, tmp_path, monkeypatch):

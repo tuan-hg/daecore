@@ -31,6 +31,10 @@ def cmd_setup(args):
 
         term.step('fail', 'Setup refused', detail=str(exc), stream=sys.stderr)
         return exit_codes.USAGE
+    from daecore.daemon.runtime import launcher_conflict_hint
+
+    if conflict := launcher_conflict_hint():
+        term.step('warn', 'Another Daecore launcher is on PATH', detail=conflict, stream=sys.stderr)
     if not args.bootstrap:
         if args.accelerator:
             # Repair hints lead here too; refuse a per-user install before any work.
@@ -171,7 +175,7 @@ def _cmd_uninstall(args, *, flow):
     dispatchers are never touched; the authority file is Daecore-home state
     and is removed.
     The running interpreter cannot delete its own venv on
-    Windows, so the receipt ends with the one manual `pipx uninstall` step.
+    Windows, so the receipt names the original installer's removal command.
     """
     from daecore import exit_codes
     from daecore.paths import home

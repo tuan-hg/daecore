@@ -398,7 +398,7 @@ def test_unexpected_harness_abort_retains_state_and_seals_the_receipt(
     monkeypatch.setattr(
         verify_installation.tooling,
         'ensure_pipx',
-        lambda *_args, **_kwargs: contextlib.nullcontext(tooling.PipxRuntime(
+        lambda *_args, **_kwargs: contextlib.nullcontext(tooling.InstallerRuntime(
             python=tmp_path / 'pipx-python',
             version=tooling.PIPX_VERSION,
             python_version='3.12',
