@@ -15,6 +15,7 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.setup.merge.types import MergeAction, SetupError
 
+from .hosts import validate_opencode_configuration
 from .plan import HostPlan, PlanItem
 
 
@@ -172,6 +173,11 @@ def validate_plan_preimages(
         if not host_plan.enabled:
             continue
         for item in host_plan.items:
+            if host_plan.host == 'opencode' and item.retires is None and item.engine.name == 'json-patch':
+                try:
+                    validate_opencode_configuration(item.target_path)
+                except (SetupError, OSError, ValueError) as exc:
+                    return str(exc)
             target_key = os.path.normcase(str(item.target_path.resolve(strict=False)))
             prior = seen_targets.get(target_key)
             if prior is not None:

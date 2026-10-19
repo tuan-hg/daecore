@@ -30,7 +30,7 @@ from daecore.setup.hosts import (
     host_integration,
 )
 
-_ARTIFACT_KINDS = {'markdown-section', 'json-patch', 'toml-block', 'whole-file-js', 'skill-file'}
+_ARTIFACT_KINDS = {'markdown-section', 'json-patch', 'jsonc-patch', 'toml-block', 'whole-file-js', 'skill-file'}
 
 # Two spellings reach a sentinel into a template: the JSON patch `sentinel`
 # field and the in-band `_daecore_owned` marker (JSON value, TOML comment, or
@@ -59,7 +59,7 @@ def _parsed(raw: str) -> SentinelKey:
 
 
 def test_host_keys_are_the_supported_integrations_in_order():
-    assert HOST_KEYS == ('claude', 'cursor', 'codex', 'copilot')
+    assert HOST_KEYS == ('claude', 'cursor', 'codex', 'copilot', 'opencode', 'antigravity')
     assert tuple(entry.key for entry in HOST_INTEGRATIONS) == HOST_KEYS
     for key in HOST_KEYS:
         assert host_integration(key).key == key
@@ -98,8 +98,8 @@ def test_every_removal_spec_matches_the_engine_that_installed_it():
             if artifact.kind == 'markdown-section':
                 assert removal.kind == 'markdown-remove-section', label
                 assert removal.md_section == CONSTITUTION_SECTION, label
-            elif artifact.kind == 'json-patch':
-                assert removal.kind.startswith('json-remove-by-'), label
+            elif artifact.kind in {'json-patch', 'jsonc-patch'}:
+                assert removal.kind.startswith(('json-remove-by-', 'jsonc-remove-by-')), label
                 assert removal.sentinels, label
                 assert removal.json_paths, label
                 assert len(removal.sentinels) == len(removal.json_paths), label
@@ -202,7 +202,7 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
         for target in integration.artifact_paths(artifact)
     ]
 
-    assert len(targets) == 18
+    assert len(targets) == 26
     for target in targets:
         assert target.is_relative_to(tmp_path), target
 
@@ -321,6 +321,9 @@ def test_detection_probes_read_each_host_root_and_never_write(
     (home / '.cursor').mkdir()
     (home / '.codex').mkdir()
     (home / '.copilot').mkdir()
+    (home / '.config' / 'opencode').mkdir(parents=True)
+    (home / '.config' / 'opencode' / 'opencode.json').write_text('{}')
+    (home / '.gemini' / 'antigravity-cli').mkdir(parents=True)
 
     populated = detect_all()
 

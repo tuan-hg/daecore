@@ -14,6 +14,8 @@ install the host applications.
 | Codex CLI | `--host codex` | [User instructions, MCP and tool approvals](codex.md) |
 | Cursor | `--host cursor` | [Static session hook and MCP registration](cursor.md) |
 | GitHub Copilot | `--host copilot` | [CLI and VS Code Agent Host paths](copilot.md) |
+| OpenCode | `--host opencode` | [User configuration, instructions and JSONC](opencode.md) |
+| Antigravity CLI | `--host antigravity` | [CLI rules and shared MCP configuration](antigravity.md) |
 
 You can select an undetected host to prepare its files. For scripted host
 selection and memory consent, use [setup approvals](../reference/approvals.md#setup-and-unattended-runs).

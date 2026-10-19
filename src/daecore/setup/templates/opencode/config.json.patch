@@ -1,0 +1,28 @@
+{
+  "patches": [
+    {
+      "op": "upsert-by-key",
+      "path": "/mcp/daecore",
+      "conflict_paths": ["/mcp/servers/daecore"],
+      "sentinel": "opencode.mcp.daecore@1",
+      "value": {
+        "_daecore_owned": "opencode.mcp.daecore@1",
+        "type": "local",
+        "command": {{mcp_json_command}},
+        "enabled": true,
+        "timeout": 120000,
+        "environment": {
+          "DAECORE_CLI": "{{daecore_command}}",
+          "DAECORE_DAEMON_PORT": "{{daemon_port}}",
+          "DAECORE_SPAWN_TIMEOUT": "60"
+        }
+      }
+    },
+    {
+      "op": "upsert-string",
+      "path": "/instructions",
+      "sentinel": "opencode.instructions.continuity@1",
+      "value": "{{host_root}}/daecore-continuity.md"
+    }
+  ]
+}

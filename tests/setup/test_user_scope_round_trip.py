@@ -68,6 +68,12 @@ def _expected_targets(env: dict[str, Path]) -> set[Path]:
         copilot / 'copilot-instructions.md',
         copilot / 'mcp-config.json',
         home / '.copilot' / 'mcp-config.json',
+        home / '.config/opencode/daecore-continuity.md',
+        home / '.config/opencode/opencode.json',
+        home / '.gemini/config/mcp_config.json',
+        home / '.gemini/config/rules/daecore-continuity.md',
+        *(home / '.gemini/config/skills/daecore-management' / relative
+          for relative in ('SKILL.md', 'references/connect-any-host.md', 'references/maintain.md', 'references/diagnose.md')),
         home / '.agents/skills/daecore-management/SKILL.md',
         home / '.agents/skills/daecore-management/references/connect-any-host.md',
         home / '.agents/skills/daecore-management/references/maintain.md',

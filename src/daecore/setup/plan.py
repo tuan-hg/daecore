@@ -34,6 +34,7 @@ from .hosts import (
     MANAGED_INTEGRATIONS,
     ArtifactSpec,
     HostIntegration,
+    validate_opencode_configuration,
 )
 from .record import RecordedTarget, read_record, retired_targets
 from .render import RenderParams, render
@@ -96,6 +97,8 @@ def _engine_for(artifact: ArtifactSpec) -> MergeEngine:
         return MarkdownSectionEngine(CONSTITUTION_SECTION)
     if artifact.kind == 'json-patch':
         return JsonPatchEngine()
+    if artifact.kind == 'jsonc-patch':
+        return JsonPatchEngine(comments=True)
     if artifact.kind == 'toml-block':
         from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
 
@@ -183,7 +186,10 @@ def _plan_host(
         item.merge_plan.action is MergeAction.ORPHAN_FILE_NO_MARKER for item in items
     ):
         raise SetupError('a setup skill target is not Daecore-owned; preserve it before retrying setup')
-    return HostPlan(host=integration.key, enabled=True, items=[*items, *_plan_retired(retired)], evaluated=True)
+    items.extend(_plan_retired(retired))
+    error = next((item.preimage_error for item in items if item.preimage_error), None)
+    return HostPlan(host=integration.key, enabled=error is None, items=items,
+                    planning_error=error, skip_reason=error, evaluated=True)
 
 
 class _RetiredRemoval:
@@ -258,6 +264,14 @@ def _plan_artifact(
     target: Path,
     params: RenderParams,
 ) -> PlanItem:
+    configuration_error = None
+    if integration.key == 'opencode' and artifact.kind == 'jsonc-patch':
+        try:
+            validate_opencode_configuration(target)
+        except (SetupError, OSError, ValueError) as exc:
+            # Retain parsed ownership so an unmanaged host's valid native
+            # layout cannot block refresh/check of unrelated managed hosts.
+            configuration_error = str(exc)
     if artifact.kind == 'skill-file':
         from daecore.setup.merge.skill_file import validate_skill_path
 
@@ -290,4 +304,5 @@ def _plan_artifact(
         merge_plan=merge_plan,
         expected_exists=snapshot.exists,
         expected_content_hash=snapshot.content_hash,
+        preimage_error=configuration_error,
     )

@@ -381,9 +381,15 @@ def resolve_setup_plan(
         for host_plan in plans:
             if host_plan.host == 'shared' or host_plan.host in owned_hosts:
                 continue
+            if host_plan.evaluated:
+                # A parsed, unowned host is outside managed refresh/check.
+                # Unreadable targets still retain their planning failure.
+                host_plan.planning_error = None
             retiring = [item for item in host_plan.items if item.retires is not None]
             if retiring:
                 host_plan.items = retiring
+                host_plan.enabled = True
+                host_plan.skip_reason = None
             else:
                 host_plan.enabled = False
                 host_plan.skip_reason = 'no Daecore-owned host artifact found'

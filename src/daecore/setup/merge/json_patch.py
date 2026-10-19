@@ -55,6 +55,7 @@ SETUP_TEMPLATE_HASH_KEY = '_daecore_setup_template_hash'
 SETUP_CONTENT_HASH_KEY = '_daecore_setup_content_hash'
 SETUP_HASH_BASIS_KEY = '_daecore_setup_hash_basis'
 SETUP_HASH_BASIS = 2
+SETUP_STRINGS_KEY = '_daecore_setup_strings'
 
 _MISSING = object()
 
@@ -64,6 +65,7 @@ VALID_OPS = frozenset({
     'upsert-by-key',
     'remove-by-key',
     'ensure-value',
+    'upsert-string',
 })
 
 
@@ -76,6 +78,9 @@ class JsonPatchEngine:
     """
 
     name = 'json-patch'
+
+    def __init__(self, *, comments: bool = False):
+        self.comments = comments
 
     def plan(
         self,
@@ -91,7 +96,12 @@ class JsonPatchEngine:
             base: dict[str, Any] = {}
         else:
             try:
-                base = json.loads(existing)
+                if self.comments:
+                    from . import jsonc
+
+                    base = jsonc.loads(existing)
+                else:
+                    base = json.loads(existing)
             except json.JSONDecodeError as exc:
                 raise SetupError(f'Existing settings.json is not valid JSON: {exc.msg}') from exc
             if not isinstance(base, dict):
@@ -176,6 +186,10 @@ class JsonPatchEngine:
         new_doc[SETUP_CONTENT_HASH_KEY] = installed_hash
 
         new_text = _canonical_json(new_doc, indent=2) + '\n'
+        if self.comments and existing is not None:
+            from . import jsonc
+
+            new_text = jsonc.rewrite(existing, new_doc)
         existing_text = '' if existing is None else existing
         # Sentinel-less equality: `new_doc` always carries in-band markers
         # (the upsert re-adds them), but the host may have stripped them
@@ -293,6 +307,21 @@ class JsonPatchEngine:
             raise SetupError(f'Patch path must be a JSON pointer; got {pointer!r}')
         if not isinstance(sentinel, str) or not sentinel:
             raise SetupError(f'Patch must carry a non-empty sentinel; got {sentinel!r}')
+
+        if op == 'upsert-string':
+            value = patch.get('value')
+            if not isinstance(value, str) or not value:
+                raise SetupError('An owned instruction reference must be a non-empty string.')
+            parent, leaf = _resolve_pointer(doc, pointer, create_missing=True)
+            array = parent.setdefault(leaf, [])
+            if not isinstance(array, list) or not all(isinstance(item, str) for item in array):
+                raise SetupError(f'JSON pointer {pointer} must be an array of strings.')
+            records = _string_records(doc)
+            if value not in array:
+                array.append(value)
+            records[sentinel] = {'path': pointer, 'value': value}
+            doc[SETUP_STRINGS_KEY] = records
+            return
 
         if op in ('upsert-by-key', 'remove-by-key'):
             self._apply_key_op(doc, op, pointer, sentinel, patch)
@@ -494,7 +523,7 @@ def prune_owned_entries(
         declarations = keys if op == 'upsert-by-key' else arrays
         declarations.add((pointer, patch['sentinel']))
 
-    retired: list[dict[str, Any]] = []
+    retired: list[dict[str, Any]] = _prune_owned_strings(doc, patches)
 
     def visit(node: Any, position: tuple[str | int, ...]) -> bool:
         if isinstance(node, dict):
@@ -527,6 +556,38 @@ def prune_owned_entries(
 
     if visit(doc, ()):
         doc.clear()
+    return retired
+
+
+def _string_records(doc):
+    records = doc.get(SETUP_STRINGS_KEY, {})
+    if not isinstance(records, dict):
+        raise SetupError('Daecore instruction-reference ownership metadata is malformed.')
+    for sentinel, row in records.items():
+        if (not isinstance(sentinel, str) or not sentinel or not isinstance(row, dict)
+                or set(row) != {'path', 'value'} or not isinstance(row['path'], str)
+                or not row['path'].startswith('/') or not isinstance(row['value'], str)):
+            raise SetupError('Daecore instruction-reference ownership metadata is malformed.')
+    return records
+
+
+def _prune_owned_strings(doc, patches):
+    """A receipt owns one exact string, never its surrounding user list."""
+    records = _string_records(doc)
+    desired = {patch['sentinel']: {'path': patch['path'], 'value': patch['value']}
+               for patch in patches if patch.get('op') == 'upsert-string'}
+    retired = []
+    for sentinel, row in list(records.items()):
+        if desired.get(sentinel) == row:
+            continue
+        array = _peek_pointer_value(doc, row['path'])
+        if isinstance(array, list) and row['value'] in array:
+            index = len(array) - 1 - array[::-1].index(row['value'])
+            array.pop(index)
+        retired.append({'op': 'upsert-string', 'sentinel': sentinel, **row})
+        del records[sentinel]
+    if not records:
+        doc.pop(SETUP_STRINGS_KEY, None)
     return retired
 
 
@@ -843,6 +904,12 @@ def _markerless_key_conflicts(
         expected = patch.get('value')
         if not isinstance(pointer, str) or not isinstance(expected, dict):
             continue
+        alternatives = patch.get('conflict_paths', [])
+        if not isinstance(alternatives, list) or not all(
+            isinstance(path, str) and path.startswith('/') for path in alternatives
+        ):
+            raise SetupError('Alternate host configuration paths must be JSON pointers.')
+        conflicts.extend(path for path in alternatives if _peek_pointer_value(doc, path) is not _MISSING)
         current = _peek_pointer_value(doc, pointer)
         if current is _MISSING:
             continue
@@ -895,6 +962,15 @@ def _template_owned_projection(
             key_upserts.append(patch)
 
     projection: dict[str, Any] = {}
+    for patch in patches:
+        if patch.get('op') == 'upsert-string':
+            array = _peek_pointer_value(doc, patch['path'])
+            records = _string_records(doc)
+            row = records.get(patch['sentinel'])
+            projection['string:' + patch['sentinel']] = {
+                'receipt': row,
+                'present': isinstance(array, list) and patch['value'] in array,
+            }
     for pointer, pointer_patches in array_upserts.items():
         array = _peek_pointer_value(doc, pointer)
         if not isinstance(array, list):
@@ -1006,6 +1082,8 @@ def proven_markerless_key_values(
 
     if not markerless:
         return {}
+    patches.extend({'op': 'upsert-string', 'sentinel': sentinel, **row}
+                   for sentinel, row in _string_records(doc).items())
     if not _ownership_hash_matches(doc, recorded_content_hash(doc, patches)):
         return {}
     return markerless

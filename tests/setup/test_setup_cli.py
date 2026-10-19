@@ -371,6 +371,39 @@ def test_setup_refuses_an_invalid_settings_file_and_keeps_what_it_applies(wired)
 # === Stale-preimage refusals ===
 
 
+def test_opencode_new_configuration_layer_refuses_before_any_setup_write(wired):
+    root = wired.home / '.config' / 'opencode'
+    root.mkdir(parents=True)
+    resolved = cli.resolve_setup_plan(_options(hosts=('opencode',)), connected=True)
+    assert not isinstance(resolved, int)
+    original = '{"instructions":["personal.md"]}'
+    (root / 'opencode.jsonc').write_text(original, encoding='utf-8')
+
+    assert cli.apply_setup_plan(resolved) == 1
+    assert (root / 'opencode.jsonc').read_text(encoding='utf-8') == original
+    assert not (root / 'opencode.json').exists()
+    assert not (root / 'daecore-continuity.md').exists()
+
+
+@pytest.mark.parametrize('mode', ['--check', '--refresh-templates'])
+@pytest.mark.parametrize('managed', [False, True])
+def test_opencode_layer_refusal_only_blocks_managed_or_selected_hosts(wired, mode, managed):
+    from daecore.setup.assurance_provider import inspect_host_integrations
+
+    assert run_host_setup(['--host', 'opencode' if managed else 'codex', '--yes']) == 0
+    root = wired.home / '.config' / 'opencode'
+    root.mkdir(parents=True, exist_ok=True)
+    if not managed:
+        (root / 'opencode.json').write_text('{"instructions":["personal.md"]}')
+    (root / 'opencode.jsonc').write_text('{"model":"keep/model"}')
+    before = {path: path.read_bytes() for path in root.iterdir() if path.is_file()}
+
+    assert run_host_setup([mode, *(['--yes'] if mode == '--refresh-templates' else [])]) == (1 if managed else 0)
+    assert inspect_host_integrations().planning_failures == (1 if managed else 0)
+    assert {path: path.read_bytes() for path in before} == before
+    assert run_host_setup(['--host', 'opencode', '--yes']) == 1
+
+
 def test_plan_wide_preimage_failure_precedes_every_setup_mutation(wired):
     """A target that appears after resolution must abort the whole plan
     before the earlier target in the same host is touched."""
@@ -652,7 +685,8 @@ def test_interactive_picker_offers_one_user_scope_group(wired, monkeypatch, caps
     assert isinstance(plan, cli.ResolvedSetupPlan)
     selected = {host.host: host.enabled for host in plan.host_plans}
 
-    assert selected == {'claude': False, 'cursor': False, 'codex': True, 'copilot': False, 'shared': True}
+    assert selected == {'claude': False, 'cursor': False, 'codex': True, 'copilot': False,
+                        'opencode': False, 'antigravity': False, 'shared': True}
     assert captured['message'] == 'Select hosts to set up:'
     assert captured['instruction'] == '↑↓ move  ·  space toggle  ·  enter confirm'
     choices = captured['choices']

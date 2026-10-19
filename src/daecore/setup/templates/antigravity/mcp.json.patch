@@ -1,0 +1,19 @@
+{
+  "patches": [
+    {
+      "op": "upsert-by-key",
+      "path": "/mcpServers/daecore",
+      "sentinel": "antigravity.mcp.daecore@1",
+      "value": {
+        "_daecore_owned": "antigravity.mcp.daecore@1",
+        "command": "{{mcp_command}}",
+        "args": {{mcp_json_args}},
+        "env": {
+          "DAECORE_CLI": "{{daecore_command}}",
+          "DAECORE_DAEMON_PORT": "{{daemon_port}}",
+          "DAECORE_SPAWN_TIMEOUT": "60"
+        }
+      }
+    }
+  ]
+}

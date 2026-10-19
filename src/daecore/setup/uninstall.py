@@ -203,7 +203,7 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
                 preimage_hash=preimage_hash,
                 unlink=True,
             )
-        if item.kind in ('json-remove-by-sentinel', 'json-remove-by-key'):
+        if item.kind in ('json-remove-by-sentinel', 'json-remove-by-key', 'jsonc-remove-by-key'):
             payload, removed, detail, husk = _plan_json_remove(
                 item,
                 existing,
@@ -294,7 +294,12 @@ def _plan_json_remove(
     the file instead of writing back an empty shell.
     """
     try:
-        before_doc = json.loads(existing)
+        if item.kind == 'jsonc-remove-by-key':
+            from daecore.setup.merge import jsonc
+
+            before_doc = jsonc.loads(existing)
+        else:
+            before_doc = json.loads(existing)
     except ValueError as exc:
         raise SetupError(f'Existing host file is not valid JSON: {exc}') from exc
     if not isinstance(before_doc, dict):
@@ -305,7 +310,7 @@ def _plan_json_remove(
             before_doc,
             list(zip(item.json_paths, item.sentinels, strict=True)),
         )
-        if item.kind == 'json-remove-by-key'
+        if item.kind in ('json-remove-by-key', 'jsonc-remove-by-key')
         else {}
     )
     result = copy.deepcopy(before_doc)
@@ -339,7 +344,13 @@ def _plan_json_remove(
         else 'removed Daecore setup metadata'
     )
     payload = (_canonical_json(result, indent=2) + '\n').encode('utf-8')
-    return payload, True, detail, _json_contentless(result, before_doc)
+    husk = _json_contentless(result, before_doc)
+    if item.kind == 'jsonc-remove-by-key':
+        from daecore.setup.merge import jsonc
+
+        payload = jsonc.rewrite(existing, result).encode('utf-8')
+        husk = husk and not jsonc.has_comments(existing)
+    return payload, True, detail, husk
 
 
 def _json_contentless(value: Any, before: Any) -> bool:

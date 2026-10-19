@@ -105,7 +105,9 @@ def inspect_host_integrations() -> HostInspection:
     owned = owned_hosts(plans)
     managed = set(owned)
     for plan in plans:
-        if plan.planning_error is not None:
+        if plan.planning_error is not None and (
+            not plan.evaluated or plan.host == 'shared' or plan.host in owned
+        ):
             failures += 1
         for item in plan.items:
             # A host Daecore does not manage still reports what an earlier

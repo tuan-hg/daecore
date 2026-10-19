@@ -191,7 +191,7 @@ def _target(entry: object) -> RecordedTarget:
         raise ValueError(f'target path {entry["path"]!r} is not absolute')
     if entry['kind'] not in REMOVAL_KINDS:
         raise ValueError(f'unknown removal kind {entry["kind"]!r}')
-    if entry['kind'].startswith('json-') and (
+    if entry['kind'].startswith(('json-', 'jsonc-')) and (
         not entry['sentinels'] or len(entry['sentinels']) != len(entry['json_paths'])
     ):
         raise ValueError('a JSON removal pairs each sentinel with one JSON path')

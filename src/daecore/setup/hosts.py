@@ -37,6 +37,7 @@ _CONSTITUTION_TEMPLATE = 'constitution-section.md.tmpl'
 
 REMOVAL_KINDS = frozenset({
     'delete-file', 'json-remove-by-key', 'json-remove-by-sentinel', 'markdown-remove-section', 'toml-remove-blocks',
+    'jsonc-remove-by-key',
 })
 """The removal recipes uninstall implements."""
 
@@ -132,6 +133,64 @@ class HostIntegration:
 
 def _home() -> Path:
     return Path.home()
+
+
+def opencode_config_home() -> Path:
+    """OpenCode's user-level root; never select a project configuration."""
+    override = os.environ.get('OPENCODE_CONFIG_DIR', '').strip()
+    if override:
+        return Path(override).expanduser()
+    return _opencode_global_home()
+
+
+def _opencode_global_home() -> Path:
+    xdg = os.environ.get('XDG_CONFIG_HOME', '').strip()
+    return (Path(xdg).expanduser() if xdg else _home() / '.config') / 'opencode'
+
+
+def opencode_config_path() -> Path:
+    root = opencode_config_home()
+    # Keep resolution usable for removal even when setup refuses mixed layers.
+    names = ('opencode.jsonc', 'opencode.json')
+    if root.resolve() == _opencode_global_home().resolve():
+        names += ('config.json',)
+    return next((root / name for name in names
+                 if (root / name).is_file()), root / 'opencode.json')
+
+
+def validate_opencode_configuration(target: Path) -> None:
+    """Do not shadow an unreviewed user layer or replace its instructions."""
+    from daecore.setup.merge.types import SetupError
+
+    global_root = _opencode_global_home()
+    candidates = [global_root / name for name in ('config', 'config.json', 'opencode.json', 'opencode.jsonc')]
+    candidates.extend(target.parent / name for name in ('opencode.json', 'opencode.jsonc'))
+    others = sorted({path for path in candidates if path.exists() and path.resolve() != target.resolve()})
+    if others:
+        paths = ', '.join(str(path) for path in [target, *others])
+        raise SetupError(
+            f'OpenCode would load multiple user configuration files: {paths}. '
+            'Consolidate the user settings into one supported file or connect Daecore manually; '
+            'setup cannot preserve inherited instructions and server ownership across these layers.'
+        )
+
+
+def _detect_opencode() -> tuple[bool, str]:
+    root = opencode_config_home()
+    found = any((root / name).is_file() for name in ('opencode.json', 'opencode.jsonc', 'config.json', 'AGENTS.md'))
+    return found, f'OpenCode user configuration: `{root}`.'
+
+
+def _antigravity_home() -> Path:
+    # Released CLI versions migrate the older antigravity-cli customization
+    # directory here. Own the stable files so refresh and removal still find them.
+    return _home() / '.gemini' / 'config'
+
+
+def _detect_antigravity() -> tuple[bool, str]:
+    root = _antigravity_home()
+    found = root.is_dir() or (_home() / '.gemini' / 'antigravity-cli').is_dir()
+    return found, f'Antigravity user configuration: `{root}`.'
 
 
 def _detect_claude() -> tuple[bool, str]:
@@ -338,9 +397,61 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
     ),
 )
 
-HOST_KEYS: tuple[str, ...] = tuple(entry.key for entry in HOST_INTEGRATIONS)
 SKILL_DOCUMENTS = ('SKILL.md', 'references/connect-any-host.md',
                    'references/maintain.md', 'references/diagnose.md')
+
+
+HOST_INTEGRATIONS += (
+    HostIntegration(
+        key='opencode', title='OpenCode',
+        summary='continuity instructions + MCP in the user configuration',
+        root=opencode_config_home, detect=_detect_opencode,
+        artifacts=(
+            ArtifactSpec(
+                relpath='daecore-continuity.md', kind='markdown-section',
+                template=_CONSTITUTION_TEMPLATE,
+                removal=RemovalSpec(kind='markdown-remove-section', md_section=CONSTITUTION_SECTION),
+                rationale='Daecore continuity instructions for OpenCode',
+            ),
+            ArtifactSpec(
+                relpath='opencode.json', kind='jsonc-patch', template='opencode/config.json.patch',
+                target=opencode_config_path,
+                removal=RemovalSpec(kind='jsonc-remove-by-key',
+                                    sentinels=('opencode.mcp.daecore@1', 'opencode.instructions.continuity@1'),
+                                    json_paths=('/mcp/daecore', '/instructions')),
+                rationale='Daecore MCP and instruction reference in OpenCode',
+            ),
+        ),
+    ),
+    HostIntegration(
+        key='antigravity', title='Antigravity CLI',
+        summary='Shared user continuity rule + MCP configuration',
+        root=_antigravity_home, detect=_detect_antigravity,
+        artifacts=(
+            ArtifactSpec(
+                relpath='rules/daecore-continuity.md', kind='skill-file',
+                template='antigravity/continuity.md',
+                removal=RemovalSpec(kind='delete-file', sentinels=('antigravity.rules.continuity@1',)),
+                rationale='Daecore always-on rule for Antigravity CLI',
+            ),
+            ArtifactSpec(
+                relpath='mcp_config.json', kind='jsonc-patch', template='antigravity/mcp.json.patch',
+                removal=RemovalSpec(kind='jsonc-remove-by-key',
+                                    sentinels=('antigravity.mcp.daecore@1',),
+                                    json_paths=('/mcpServers/daecore',)),
+                rationale='Daecore MCP entry shared by Antigravity clients',
+            ),
+            *(ArtifactSpec(
+                relpath=f'skills/daecore-management/{relative}', kind='skill-file',
+                template=f'skill/{relative}',
+                removal=RemovalSpec(kind='delete-file', sentinels=('shared.skill.daecore-management@1',)),
+                rationale='Daecore setup guidance for Antigravity CLI',
+            ) for relative in SKILL_DOCUMENTS),
+        ),
+    ),
+)
+
+HOST_KEYS: tuple[str, ...] = tuple(entry.key for entry in HOST_INTEGRATIONS)
 
 # Shared guidance is installed even when no automatic host adapter is selected.
 # It is deliberately absent from HOST_KEYS, detection and the host picker.

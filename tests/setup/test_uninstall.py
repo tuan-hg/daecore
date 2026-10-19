@@ -194,10 +194,17 @@ def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
                     for directory in ('.agents/skills/daecore-management', '.claude/skills/daecore-management')
                     for filename in ('SKILL.md', 'references/connect-any-host.md',
                                      'references/maintain.md', 'references/diagnose.md'))
+    expected.update(fake_home / path for path in (
+        '.config/opencode/daecore-continuity.md', '.config/opencode/opencode.json',
+        '.gemini/config/mcp_config.json', '.gemini/config/rules/daecore-continuity.md',
+    ))
+    expected.update(fake_home / '.gemini/config/skills/daecore-management' / relative
+                    for relative in ('SKILL.md', 'references/connect-any-host.md',
+                                     'references/maintain.md', 'references/diagnose.md'))
 
     plan = build_uninstall_plan()
 
-    assert len(plan) == 17
+    assert len(plan) == 25
     assert {item.target_path for item in plan} == expected
 
 
