@@ -10,7 +10,7 @@ entire entry goes, on the record and inside the change event that added it,
 while the exact quotes it carries are never rewritten. Everything else on
 the record -- links, supersession, evidence, event reasons, and
 non-body event metadata -- is structural. The reverse index collects the
-owned references and the mirrored memory citations bind, so erasure and
+owned references and exact imported identities in structural fields, so erasure and
 native-source disconnect both find exactly the survivors that name a
 memory leaving the store.
 """
@@ -245,8 +245,8 @@ def scrub_owned_references(value: Any, erased: set[str]) -> tuple[Any, bool]:
     return value, False
 
 
-def _citation_targets(value: Any) -> set[str]:
-    """Find memory identities in a target field, even a damaged container.
+def _memory_targets(value: Any) -> set[str]:
+    """Find owned references and exact imported identities in structured data.
 
     Quarantined citation targets can be lists or objects. Cleanup still has
     to find their dependencies without interpreting quoted text as a target.
@@ -273,7 +273,7 @@ def scrub_citation_entries(entries: Any, erased: set[str]) -> tuple[Any, bool]:
         return entries, False
     kept = [
         entry for entry in entries
-        if not (isinstance(entry, dict) and _citation_targets(entry.get('target_id')) & erased)
+        if not (isinstance(entry, dict) and _memory_targets(entry.get('target_id')) & erased)
     ]
     return kept, len(kept) != len(entries)
 
@@ -492,7 +492,7 @@ def _citation_rows(entries: Any, owner: str) -> set[tuple[str, str]]:
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        rows.update((owner, target) for target in _citation_targets(entry.get('target_id')))
+        rows.update((owner, target) for target in _memory_targets(entry.get('target_id')))
     return rows
 
 
@@ -524,7 +524,7 @@ def record_reference_rows(payload: dict[str, Any]) -> set[tuple[str, str]]:
                 for note in protected.get(key) or []
             ]
         structural['metadata'] = protected
-    return rows | {('structure', target) for target in owned_references(structural)}
+    return rows | {('structure', target) for target in _memory_targets(structural)}
 
 
 def event_reference_rows(payload: dict[str, Any]) -> set[tuple[str, str]]:
@@ -541,7 +541,7 @@ def event_reference_rows(payload: dict[str, Any]) -> set[tuple[str, str]]:
         protected = structural.get('metadata')
         if isinstance(protected, dict):
             structural['metadata'] = {field: value for field, value in protected.items() if field != key}
-    return rows | {('structure', target) for target in owned_references(structural)}
+    return rows | {('structure', target) for target in _memory_targets(structural)}
 
 
 def durable_record_references(payload: dict[str, Any]) -> set[str]:

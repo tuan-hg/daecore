@@ -131,3 +131,36 @@ def _import_native_file(root: Path, monkeypatch, text: str):
 def _in_file_order(records) -> list:
     """Imported records in the order their chunks stand in the source file."""
     return sorted(records, key=lambda record: record.metadata['_daecore_chunk_index'])
+
+
+def _copy_mirror_rows(connection, record_id: str, count: int) -> None:
+    """Seed independent identities in the real driver for population tests."""
+    from daecore.evidence_identity import EvidenceKind, derive
+    from daecore.memory.records.contracts import correction_revision_identity
+    from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
+
+    source_prefix = 'daecore.test-fixture/imp/population/'
+    connection.create_function('mirror_test_id', 1, lambda n: derive(EvidenceKind.IMPORTED, source_prefix + str(n)))
+    connection.create_function('mirror_test_revision', 2,
+                               lambda n, content: correction_revision_identity(
+                                   derive(EvidenceKind.IMPORTED, source_prefix + str(n)), content))
+    for table in ('records', 'record_queries'):
+        columns = [row[1] for row in connection.execute(f'PRAGMA table_info({table})')]
+        replacements = {
+            'id': 'mirror_test_id(n)',
+            'rowid': '(SELECT rowid FROM records WHERE id=mirror_test_id(n))',
+            'incarnation_id': "printf('%064x', n)",
+            'correction_revision_identity': 'mirror_test_revision(n, content)',
+            'payload': "json_set(payload, '$.id', mirror_test_id(n), "
+                       "'$.incarnation_id', printf('%064x', n), "
+                       "'$.correction_revision_identity', mirror_test_revision(n, content), "
+                       f"'$.metadata.{IMPORTED_SOURCE_UID_KEY}', '{source_prefix}' || n)",
+        }
+        names = ', '.join(f'"{column}"' for column in columns)
+        values = ', '.join(replacements.get(column, f'"{column}"') for column in columns)
+        connection.execute(
+            'WITH RECURSIVE sequence(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM sequence WHERE n < ?) '
+            f'INSERT INTO {table} ({names}) SELECT {values} FROM sequence '
+            f'CROSS JOIN (SELECT * FROM {table} WHERE id=?)',
+            (count, record_id),
+        )

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 
 from daecore.evidence_identity import EvidenceKind
 from daecore.memory.canonical import (
@@ -18,41 +19,40 @@ from daecore.memory.records.schema import (
 )
 
 
-def record_ids(conn, consent_key=None):
-    'Inventory exact imported identities, including held rows, by consent unit.'
-    records: dict[str, list[str]] = {}
-    for row in conn.execute(
+def record_ids(conn, consent_key: str) -> tuple[str, ...]:
+    'Inventory one consent unit; unreadable imported ownership is not absence.'
+    records: list[str] = []
+    with closing(conn.execute(
         'SELECT id, payload FROM records ORDER BY id'
-    ).fetchall():
-        record_id = str(row['id'])
-        try:
-            payload = json.loads(row['payload'])
-        except (TypeError, ValueError):
-            if record_id.startswith(EvidenceKind.IMPORTED.prefix):
+    )) as cursor:
+        for row in cursor:
+            record_id = str(row['id'])
+            imported = record_id.startswith(EvidenceKind.IMPORTED.prefix)
+            try:
+                payload = json.loads(row['payload'])
+            except (TypeError, ValueError):
+                payload = None
+            if not isinstance(payload, dict) or payload.get('origin') != 'imported':
+                if not imported:
+                    continue
                 raise MemoryStoreIntegrityError(
                     'native mirror inventory cannot classify held imported '
                     f'record {record_id}; run `daecore doctor --verbose`'
                 ) from None
-            continue
-        if not isinstance(payload, dict) or payload.get('origin') != 'imported':
-            continue
-        metadata = payload.get('metadata')
-        family = (
-            metadata.get('_daecore_source_consent_key')
-            if isinstance(metadata, dict)
-            else None
-        )
-        if not isinstance(family, str) or not family:
-            raise MemoryStoreIntegrityError(
-                'native mirror inventory cannot classify imported record '
-                f'{record_id}; run `daecore doctor --verbose`'
+            metadata = payload.get('metadata')
+            family = (
+                metadata.get('_daecore_source_consent_key')
+                if isinstance(metadata, dict)
+                else None
             )
-        if consent_key is None or family == consent_key:
-            records.setdefault(family, []).append(record_id)
-    return {
-        family: tuple(record_ids)
-        for family, record_ids in records.items()
-    }
+            if not imported or not isinstance(family, str) or not family:
+                raise MemoryStoreIntegrityError(
+                    'native mirror inventory cannot classify imported record '
+                    f'{record_id}; run `daecore doctor --verbose`'
+                )
+            if family == consent_key:
+                records.append(record_id)
+    return tuple(records)
 
 
 def presence_states(conn):
@@ -124,41 +124,38 @@ def remove(conn, record_ids):
     ordered = sorted(record_ids)
     _erasure.scrub_references(conn, record_ids)
     _rows.advance_links_revision(conn, ordered)
-    placeholders = ','.join('?' for _ in ordered)
-    conn.execute(
-        "DELETE FROM durable_reference_index WHERE owner_kind = 'event' "
-        'AND owner_id IN (SELECT event_id FROM events '
-        f'WHERE record_id IN ({placeholders}))',
-        ordered,
-    )
-    conn.execute(
-        "DELETE FROM durable_reference_index WHERE owner_kind = 'record' "
-        f'AND owner_id IN ({placeholders})',
-        ordered,
-    )
-    for table in (
-        'events',
-        'mirror_reconcile_state',
-        'record_holds',
-        'stamp_ledger',
-    ):
-        conn.execute(
-            f'DELETE FROM "{table}" WHERE record_id IN ({placeholders})',
-            ordered,
-        )
     # Consent revocation removes delivered-query links and any
-    # occurrence made unreachable by those exact removals.  The
+    # occurrence made unreachable by those exact removals. The
     # response-write ledger deliberately survives.
     _returns.remove_links(conn, memory_ids=ordered)
-    conn.execute(
-        f'DELETE FROM records WHERE id IN ({placeholders})',
-        ordered,
-    )
-    conn.execute(
-        'DELETE FROM durable_reference_index '
-        f'WHERE target_id IN ({placeholders})',
-        ordered,
-    )
+    for offset in range(0, len(ordered), 400):
+        batch = ordered[offset:offset + 400]
+        placeholders = ','.join('?' for _ in batch)
+        conn.execute(
+            "DELETE FROM durable_reference_index WHERE owner_kind = 'event' "
+            'AND owner_id IN (SELECT event_id FROM events '
+            f'WHERE record_id IN ({placeholders}))',
+            batch,
+        )
+        conn.execute(
+            "DELETE FROM durable_reference_index WHERE owner_kind = 'record' "
+            f'AND owner_id IN ({placeholders})',
+            batch,
+        )
+        for table in ('events', 'mirror_reconcile_state', 'record_holds', 'stamp_ledger'):
+            conn.execute(
+                f'DELETE FROM "{table}" WHERE record_id IN ({placeholders})',
+                batch,
+            )
+        conn.execute(
+            f'DELETE FROM records WHERE id IN ({placeholders})',
+            batch,
+        )
+        conn.execute(
+            'DELETE FROM durable_reference_index '
+            f'WHERE target_id IN ({placeholders})',
+            batch,
+        )
     _rows.advance_record_revision(conn)
     for record_id in ordered:
         _rows.enqueue_projection(conn, record_id, 'delete')

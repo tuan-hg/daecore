@@ -93,7 +93,7 @@ from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
-DURABLE_REFERENCE_INDEX_REVISION = 6
+DURABLE_REFERENCE_INDEX_REVISION = 7
 """Semantic revision of the reconstructible durable-reference projection."""
 _REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
 
@@ -119,7 +119,7 @@ def _requires_store_effect(effect: Effect):
     return decorate
 
 STORE_FILENAME = 'store.enc'
-"""Per-project encrypted store filename under <memory_dir>/."""
+"""Canonical encrypted store filename within the installation's store directory."""
 
 
 class SqlcipherBackend:
@@ -130,7 +130,7 @@ class SqlcipherBackend:
     use after the active-filesystem guard runs.
 
     Durable assurance events live in the installation-wide encrypted
-    assurance ledger, outside individual project stores.
+    assurance ledger, separate from this installation-wide memory database.
     """
 
     def __init__(
@@ -842,9 +842,9 @@ class SqlcipherBackend:
 
     def read_native_mirror_record_ids(
         self,
-        consent_key: str | None = None,
-    ) -> dict[str, tuple[str, ...]]:
-        """Return exact native-mirror identities, including held rows."""
+        consent_key: str,
+    ) -> tuple[str, ...]:
+        """Return one consent unit's exact identities, including held rows."""
 
         return _mirrors.record_ids(
             self._connection(),
@@ -1296,7 +1296,7 @@ class SqlcipherBackend:
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            current_ids = set(_mirrors.record_ids(conn, consent_key).get(consent_key, ()))
+            current_ids = set(_mirrors.record_ids(conn, consent_key))
             if current_ids != record_ids:
                 raise ValueError('native mirror changed after removal planning; re-run the plan')
             if not record_ids:

@@ -70,10 +70,7 @@ def native_mirror_record_ids(
     except StoreNotProvisionedError:
         return ()
     try:
-        return store.backend.read_native_mirror_record_ids(consent_key).get(
-            consent_key,
-            (),
-        )
+        return store.backend.read_native_mirror_record_ids(consent_key)
     finally:
         store.close()
 
@@ -144,10 +141,8 @@ def import_native_memory_sources(
     report and do not abort the install flow.
 
     ``store``: reuse a caller-owned store instead of opening a fresh one. The
-    daemon passes its singleton so imported records enqueue their projection
-    obligations on the instance the drainer reads; a throwaway store's
-    obligations are discarded with it, leaving imports unrecallable until the
-    next refresh.
+    daemon passes its singleton to reuse its connections and lock. Projection
+    obligations commit in the canonical outbox and survive either store's close.
 
     ``touch_unchanged=False`` preserves an existing successful scan receipt
     byte-for-byte when every selected source is unchanged. Install uses that

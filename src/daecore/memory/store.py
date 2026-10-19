@@ -24,10 +24,7 @@ from daecore.memory.canonical.location import (
     GLOBAL_MEMORY_STORE_ID,
     resolve_memory_store_location,
 )
-from daecore.memory.engine import (
-    _PRODUCER_HISTORY_CAP,
-    Engine,
-)
+from daecore.memory.engine import Engine
 from daecore.memory.inventory import empty_counts as empty_inventory_counts
 from daecore.memory.records.remember import RememberWriteResult
 from daecore.memory.records.schema import (
@@ -70,7 +67,6 @@ __all__ = [
     'MemoryStoreLockTimeout',
     'MemoryStoreWriteError',
     'EcsRequiredButUnavailableError',
-    '_PRODUCER_HISTORY_CAP',
     'GLOBAL_MEMORY_STORE_ID',
     '_resolve_memory_store_key',
 ]
