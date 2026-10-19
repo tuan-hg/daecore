@@ -136,7 +136,12 @@ exist rather than adding duplicate table headers:
 patterns = ["scratch/"]
 
 [workspace."ws-example".ignore]
-patterns = ["docs/drafts/", "!docs/drafts/review-notes.md"]
+patterns = [
+  "docs/drafts/",
+  "!docs/drafts/review-notes.md",
+  "site/generated/",
+  "site/private.html",
+]
 ```
 
 Ignore matching is case-sensitive and uses workspace-relative paths with forward
@@ -144,6 +149,10 @@ slashes. A leading `/` anchors a rule at the workspace root; a trailing `/`
 means a directory tree. `*`, `?` and character classes stay within a path segment;
 `**` can cross segments. These rules affect discovery and the undeclared
 remainder, not declared sources.
+
+If a file is reachable through both routes, exclude it from discovery and from
+every declared source that includes it. `exclude_globs` alone does not prevent
+discovery from admitting the same file.
 
 Declared-source `path_glob` is anchored at the workspace root. A source's `glob`
 is relative to its declared directory; with `recursive = true`, it can match at

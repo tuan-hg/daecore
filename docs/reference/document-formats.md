@@ -10,6 +10,8 @@ Automatic discovery considers the formats below, subject to ignore rules,
 protected directories and content admission. A supported extension does not
 guarantee that a file is readable or useful to index.
 
+For file exclusions, see [ignore rules and declared-source exclusions](../configuring.md#ignore-policy).
+
 | Format | Extensions | Discovery | Content |
 |---|---|---|---|
 | Markdown | `.md`, `.markdown`, `.mdx` | Automatic | Text, headings, lists, tables and written links |
