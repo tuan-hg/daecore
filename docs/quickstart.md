@@ -1,107 +1,198 @@
 # Quickstart
 
-Daecore gives your agents shared memory and lets you search it from a terminal.
-You can start with memories alone and add workspace documents later.
+Set up Daecore, connect an agent, and check that a saved memory is available in
+a fresh session. Workspace documents are optional; memory works without them.
+
+> **Before the first release:** Daecore is not yet published on PyPI. The package
+> installation below requires publication of both `daecore` and `daecore-core`.
+> The remaining steps also apply to an existing installation.
 
 Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
 
 ## Requirements
 
-- Windows 11 x64 for supported use; see the
-  [platform limits](limitations.md#supported-operating-conditions) for Linux and macOS.
-- Python `>=3.12,<3.15`. Both Daecore and its native companion, `daecore-core`,
-  require this range.
-- pipx for the installation below, and access to package and model downloads.
-- Local, non-synced storage for Daecore's files and enough space for its models
-  and indexes. A GPU is optional; setup chooses and verifies an execution profile.
-- An MCP-compatible agent if you want agent access. The CLI also works on its own.
+| Requirement | What to check |
+|---|---|
+| Windows 11 x64 | This is the supported platform. Linux and macOS have [portability checks](limitations.md#supported-operating-conditions), without full operational qualification. |
+| Python `>=3.12,<3.15` | Both Daecore and `daecore-core` require this range. The commands below select Python 3.13 explicitly. |
+| pipx | Installs the command in its own Python environment. Installation instructions follow below. |
+| Local storage | Keep Daecore's home outside cloud-sync folders and network drives. Allow space for runtime packages, models, indexes and checkpoints. |
+| Download access | Package and model downloads are needed during preparation and some updates. Local inference requires no LLM API key. |
+| An installed MCP-compatible agent | Needed for agent access. The command line also works independently. |
 
-The release models are English-focused; retrieval quality in other languages
-has not been qualified. See [limitations](limitations.md).
+A GPU is optional. Setup selects and verifies a profile for the available
+hardware; CPU search runs without the GPU reranker. Model and runtime storage
+varies by profile. Allow additional space while downloads and updates are
+prepared. See [operating limits](limitations.md) before choosing storage.
 
-## Install and set up
+## 1. Prepare Python and pipx
+
+Open PowerShell and check for Python 3.13:
+
+```powershell
+py -3.13 --version
+```
+
+If it is missing, install the 64-bit version with
+[WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
+
+```powershell
+winget install --exact --id Python.Python.3.13 --architecture x64
+```
+
+Alternatively, choose the Python 3.13 **Windows installer (64-bit)** from
+[python.org](https://www.python.org/downloads/windows/). Close and reopen
+PowerShell, then retry the version check.
+
+Install pipx and add its commands to PATH:
+
+```powershell
+py -3.13 -m pip install --user pipx
+py -3.13 -m pipx ensurepath
+```
+
+Open a new terminal and check:
+
+```powershell
+pipx --version
+```
+
+If Python 3.12 or 3.14 is already installed, substitute that version in these
+commands and in the installation below. Selecting it explicitly avoids using
+an unsupported system default. See the [pipx installation guide](https://pipx.pypa.io/latest/how-to/install-pipx.html)
+if pipx is still unavailable.
+
+## 2. Install the release and run setup
+
+Once the release is available:
 
 ```bash
-pipx install daecore
+pipx install --python 3.13 daecore
 daecore setup
 ```
 
-Setup prepares a managed runtime from the installed release, prepares and
-verifies its models, connects the hosts you select, and checks service readiness.
-It works from any directory and does not register that directory as a workspace.
-You do not need to run update first.
+Setup works from any directory. It prepares a managed runtime from the installed
+release, downloads and verifies the models, connects selected hosts, and checks
+service readiness. It does not register the current directory as a workspace.
+The first preparation includes downloads and model checks; later starts reuse
+the prepared files.
 
-Review the host and native-memory selections before approving the changes.
-Detected memory sources are preselected in the interactive picker; deselect any
-source you do not want imported. Choosing an MCP host and consenting to import
-its memory are separate choices. Original memory files stay in place.
+The setup picker lets you choose agent connections and native-memory imports.
+Detected memory sources are preselected: deselect any source that should not
+be imported. Connection and import are separate choices. Original memory files
+stay in place.
+
+| Setup changes | Scope |
+|---|---|
+| Daecore data and runtime | Local files under the Daecore home, normally `~/.daecore`; setup reports location or storage problems. |
+| Agent configuration | Daecore-owned MCP entries and supported user-level instructions or hooks. Unrelated configuration is preserved. |
+| Existing agent notes | Consented Claude Code and Codex memory is mirrored and synchronized. |
+| Workspace documents | Added separately through `daecore add`; setup preserves existing registrations and includes needed repairs in its plan. |
 
 Saved and imported memories are shared across your installation; workspaces scope documents, not memory.
 
-Setup preserves existing memories, consent and workspace registrations, and
-includes needed workspace repairs in its plan. Read its completion result and
-any next action; a partial result is not full readiness. If you cancel, completed
-work remains available to a later setup attempt.
+Read the completion result and any next action. A partial result is not full
+readiness. If setup is cancelled, completed work remains available to the next
+attempt. If the command is missing, follow
+[PATH troubleshooting](troubleshooting.md#daecore-is-not-found-after-installation).
 
-Start a new session in your selected agent and confirm that it can call Daecore's
-`health` tool. Configuration written to a file does not prove the agent loaded
-it. The [host guides](integrations/README.md) cover loading and connection details.
-For another MCP host, `daecore setup --guide` prints the connection guidance.
+To choose a host explicitly, use its
+[setup command](integrations/README.md#hosts). For another MCP host:
 
-If the command is not found, follow [PATH troubleshooting](troubleshooting.md#daecore-is-not-found-after-installation).
-For a script or a tool-running agent, use the explicit host-selection route:
+```bash
+daecore setup --guide
+```
+
+This prints the connection guidance without applying changes. Add the rendered
+entry through the host's supported user-level configuration.
+
+## 3. Check the connection and first memory
+
+Start a **new session** in a selected agent. Ask it to call Daecore's `health`
+tool and report any unavailable checks. Configuration written to disk does not
+prove the host loaded it; the [host guides](integrations/README.md) cover loading
+and connection details.
+
+Then use a harmless fact that should remain in memory. For example:
+
+```text
+Remember in Daecore: Cedar project documents use UK English.
+```
+
+Check that the agent actually called `remember` and received a successful save
+result. Start a fresh session, or use a second connected agent, and ask:
+
+```text
+Which language style do Cedar project documents use? Check Daecore.
+```
+
+The check succeeds when the agent retrieves the saved note through Daecore and
+answers from it. An answer from the current conversation alone does not check
+the connection. If the agent skips the tool, ask it to use Daecore explicitly;
+that verifies tool access, without proving automatic memory use.
+
+<details>
+<summary>Check memory from the command line</summary>
+
+```bash
+daecore remember "Cedar project documents use UK English."
+daecore search "Cedar project language style"
+```
+
+Read the save result before relying on it. Command-line success checks the
+service; repeat the agent check to verify the host's connection too.
+
+</details>
+
+## 4. Add documents when needed
+
+Replace the example path with a project directory. Preview its file-intake plan,
+then add it:
+
+```bash
+daecore add "C:/projects/cedar" --dry-run
+daecore add "C:/projects/cedar"
+```
+
+This indexes admitted documents and leaves original files in place. Markdown
+and plain-text formats are discovered automatically. Structured files such as
+CSV and JSON need [declared sources](configuring.md#workspace-sources-and-discovery).
+PDF, HTML and Office files are not yet native inputs.
+
+Automatic sync follows admitted files and consented native memory. Inspect
+admission decisions with `daecore sources` and service activity with
+`daecore status`. [Everyday use](usage.md) covers search scope, saving,
+inspection, synchronization and removal.
+
+## Ongoing care
+
+| Task | Next step |
+|---|---|
+| Update a published installation | `daecore update`, then reconnect the agent if prompted. [Update behavior](usage.md#updating-and-customized-host-files) includes replacement of Daecore-managed host content. |
+| Diagnose a problem | `daecore doctor`; follow its reported action. Doctor reports findings without repairing state. |
+| Remove Daecore | Preview with `daecore uninstall --dry-run`, then review the [removal and retained-memory rules](usage.md#uninstalling). |
+
+## Agent-assisted and unattended setup
+
+An agent that can run local commands can help with installation. Paste:
+
+```text
+Check whether the Daecore release is available before installing it.
+Follow Daecore's quickstart using pipx and an explicitly supported Python
+version. Ask which agent hosts to connect and which detected native-memory
+sources may be imported, then show the scope before applying setup.
+Use Daecore's help and setup --guide for current options. Add a workspace
+only when requested. Verify setup and the host's Daecore health tool.
+Report missing or partial checks instead of claiming they passed.
+```
+
+Host approval and sandbox rules still apply. For a script or tool-running agent,
+explicit host selection can be approved with:
 
 ```bash
 daecore setup --host detected --yes
 ```
 
-This approves setup for the detected host choices. It does not grant new
-native-memory consent. Review the [unattended setup rules](reference/approvals.md#setup-and-unattended-runs)
+This approves setup for detected hosts. It grants no new native-memory consent.
+Review the [unattended setup rules](reference/approvals.md#setup-and-unattended-runs)
 before adding flags or a plan file.
-
-## Let an agent help with setup
-
-You can paste this into an agent that can run local commands:
-
-```text
-Install and set up Daecore for this account using pipx. Check the Python
-requirement and pipx availability first. Ask which agent hosts to connect
-and which detected native-memory sources may be imported, then show the
-scope before applying setup. Use Daecore's help and setup --guide for the
-current options. Do not add a workspace unless requested. Verify the
-setup result and, where the host supports it, its Daecore health tool.
-Report missing or partial checks instead of claiming they passed.
-```
-
-Host-specific approval or sandbox rules still apply to commands the agent runs.
-
-## Add workspace files if you want them
-
-```bash
-daecore add /path/to/cedar --dry-run
-daecore add /path/to/cedar
-```
-
-Replace the path with your project directory, or run `daecore add` inside it.
-Review the file-intake plan before approval. This indexes documents and leaves
-original files in place. Source and ignore rules live in
-[the installation settings file](configuring.md).
-
-## Try a first query
-
-Use an existing topic from your imported memory or documents. For a new
-installation without either, save a small note first:
-
-```bash
-daecore remember "The Cedar site builds previews in a temporary directory."
-daecore search "where do Cedar preview builds write files?"
-```
-
-Read the save result before relying on it. Replace the sample with a fact and
-question of your own. Your connected agent can also search through Daecore's
-MCP tools. [Ongoing use](usage.md) covers search scope, exact inspection, saving,
-synchronization and removal.
-
-Run `daecore update` when you want a newer release. Use `daecore doctor` for
-problems and follow its reported next action. Setup and repair details live in
-[approvals](reference/approvals.md) and [troubleshooting](troubleshooting.md).
