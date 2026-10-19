@@ -47,8 +47,10 @@ class IngestionReportEntry:
     def needs_attention(self) -> bool:
         # An uncertain admission is kept by design and only counted for
         # review; a file the parser could not use is the actionable problem.
-        return self.entry_kind == "parser" and (
-            self.parser_disposition in _ATTENTION_DISPOSITIONS or self.malformed_records > 0
+        return (self.entry_kind == 'admission' and self.stage == 'extraction') or (
+            self.entry_kind == 'parser' and (
+                self.parser_disposition in _ATTENTION_DISPOSITIONS or self.malformed_records > 0 or self.flagged
+            )
         )
 
 
@@ -964,7 +966,8 @@ def read_ingestion_report_anomalies(
     dispositions = ", ".join("?" for _ in _ATTENTION_DISPOSITIONS)
     clauses = [
         "(entry_kind = 'parser' AND "
-        f"(parser_disposition IN ({dispositions}) OR malformed_records > 0))"
+        f"(parser_disposition IN ({dispositions}) OR malformed_records > 0 OR flagged = 1)) "
+        "OR (entry_kind = 'admission' AND stage = 'extraction')"
     ]
     params: list[object] = list(_ATTENTION_DISPOSITIONS)
     if workspace_id is not None:
@@ -974,7 +977,7 @@ def read_ingestion_report_anomalies(
     columns = ", ".join((*_ENTRY_COLUMNS, 'entry_sha256'))
     rows = conn.execute(
         f"SELECT {columns} FROM ingestion_report_entries "
-        f"WHERE {' AND '.join(clauses)}"
+        f"WHERE {' AND '.join('(' + clause + ')' for clause in clauses)}"
         " ORDER BY workspace_id, entry_kind, source_name, source_path "
         "LIMIT ?",
         tuple(params),

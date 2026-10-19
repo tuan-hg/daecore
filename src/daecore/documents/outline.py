@@ -165,7 +165,7 @@ def _plain_outline(text: str, positions: TextPositions) -> DocumentOutline:
     return DocumentOutline('text', text, (root,), (), written_links(text, markdown_text=False))
 
 
-def outline_document(text: str, *, markdown: bool) -> DocumentOutline:
+def outline_document(text: str, *, markdown: bool, heading_attributes: bool = True) -> DocumentOutline:
     """Outline one normalized text; a non-Markdown document is a single entry."""
     positions = TextPositions(text)
     if not markdown:
@@ -189,7 +189,7 @@ def outline_document(text: str, *, markdown: bool) -> DocumentOutline:
                 continue
             title = document_words(rendered)
             attribute = None
-            written = _HEADING_ATTRIBUTE.fullmatch(title)
+            written = _HEADING_ATTRIBUTE.fullmatch(title) if heading_attributes else None
             if written is not None and written.group(1):
                 title, attribute = written.group(1), written.group(2)
             headings.append(_Heading(

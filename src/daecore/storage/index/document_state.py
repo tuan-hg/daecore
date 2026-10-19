@@ -88,6 +88,13 @@ DOCUMENT_DDL = (
     {_digest_ddl('text_sha256_bytes', nullable=True)},
     text_length INTEGER CHECK (text_length IS NULL OR text_length >= 0),
     declared_name TEXT CHECK (declared_name IS NULL OR length(declared_name) > 0),
+    extraction_json TEXT CHECK (extraction_json IS NULL OR (
+        json_valid(extraction_json) AND json_type(extraction_json) = 'object'
+        AND COALESCE(json_extract(extraction_json, '$.class') = 'native_text', 0)
+        AND COALESCE(json_extract(extraction_json, '$.format') IN ('pdf', 'html', 'docx', 'pptx'), 0)
+        AND COALESCE(json_extract(extraction_json, '$.contract') = 1, 0)
+        AND format = 'markdown' AND origin = 'corpus'
+    )),
     CHECK ((format = 'records') = (text_sha256_bytes IS NULL)),
     CHECK ((text_sha256_bytes IS NULL) = (text_length IS NULL)),
     CHECK (format = 'markdown' OR declared_name IS NULL),
@@ -327,6 +334,7 @@ class StoredDocument:
     anchors: tuple[OutlineAnchor, ...]
     links: tuple[WrittenLink, ...]
     text: str | None = None
+    extraction: dict | None = None
 
     def outline(self) -> DocumentOutline | None:
         """The text document read with its text; None for a records file, which keeps none."""
@@ -518,7 +526,7 @@ def read_document_by_id(
     with _one_snapshot(conn, protect_payloads=include_text):
         row = conn.execute(
             'SELECT id, workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
-            'text_sha256_bytes, text_length, declared_name FROM documents WHERE id = ?',
+            'text_sha256_bytes, text_length, declared_name, extraction_json FROM documents WHERE id = ?',
             (doc_id,),
         ).fetchone()
         if row is None:
@@ -555,6 +563,7 @@ def read_document_by_id(
         anchors=anchors,
         links=links,
         text=text,
+        extraction=json.loads(row[9]) if row[9] is not None else None,
     )
 
 
@@ -589,7 +598,7 @@ def document_payload_membership(conn):
     anchors and links."""
     for row in conn.execute(
         'SELECT id, workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
-        'text_sha256_bytes, text_length, declared_name, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key '
+        'text_sha256_bytes, text_length, declared_name, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key, extraction_json '
         "FROM documents WHERE origin = 'corpus' ORDER BY id"
     ):
         doc_id = str(row[0])

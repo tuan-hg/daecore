@@ -61,6 +61,13 @@ every query.
 
 ## Settings and package boundaries
 
+Native document extraction owns decoding and source locations. Its providers
+run in bounded child processes and use managed temporary files; admission and
+the sole text parser consume their projections. The extraction package uses
+the shared process and work-lifetime helpers, while byte-capture limits remain
+in the low-level input-budget module. Source resolution propagates decoder
+failures so an incomplete discovery pass cannot replace existing indexed content.
+
 The installation settings file controls service and workspace source policy;
 the workspace registry records registered locations. The running service uses
 its resolved configuration rather than the directory that happened to launch

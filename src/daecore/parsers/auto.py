@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 from daecore.document_formats import (
     MARKDOWN_DOCUMENT_SUFFIXES,
+    NATIVE_DOCUMENT_SUFFIXES,
     PLAINTEXT_DOCUMENT_SUFFIXES,
 )
 from daecore.documents.publication import document_is_sealed
@@ -107,6 +108,7 @@ class ParseOutcome:
     # The decoded text every extractor read, for a text document; None for a
     # record file. Content-bearing, so it never enters ``to_dict``.
     input_text: str | None = None
+    extraction: dict | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Content-free operational projection for indexing results/logs."""
@@ -121,6 +123,8 @@ class ParseOutcome:
             'records_emitted': self.records_emitted,
             'skipped_records': self.skipped_records,
             'malformed_records': self.malformed_records,
+            **({'extraction': {key: value for key, value in self.extraction.items() if key != 'sections'}}
+               if self.extraction is not None else {}),
         }
 
 # Shape detection scores independent graded signals over a widened 32 KB head
@@ -147,8 +151,13 @@ def _inspect_input(filepath: Path, *, retain: bool, copy_to=None, root=None) -> 
     A record file is hashed with bounded memory. A text document's extractor
     reads the whole file anyway, so its bytes are kept for that one read.
     """
+    limit = builtin.JSON_MAX_INPUT_BYTES if filepath.suffix.lower() == '.json' else None
+    if filepath.suffix.lower() in NATIVE_DOCUMENT_SUFFIXES:
+        from daecore.input_budget import native_input_limit
+
+        limit = native_input_limit(filepath.suffix)
     capture = capture_source(resolve_source_path(filepath), root=root, retain=retain, destination=copy_to,
-                             max_bytes=builtin.JSON_MAX_INPUT_BYTES if filepath.suffix.lower() == '.json' else None)
+                             max_bytes=limit)
     return _InputInspection(
         head=capture.head.decode('utf-8', errors='replace'),
         sha256=capture.sha256,
@@ -443,7 +452,23 @@ def _parse_inspected(
     inspection: _InputInspection,
 ) -> ParseOutcome:
     """Extract while the caller holds the bytes that supplied this fingerprint."""
-    verdict = detect_shape(filepath, inspection.head)
+    native = None
+    data = inspection.data
+    if filepath.suffix.lower() in NATIVE_DOCUMENT_SUFFIXES:
+        from daecore.document_extraction import extract_document
+
+        native = extract_document(resolve_source_path(filepath), suffix=filepath.suffix, sha256=inspection.sha256)
+        verdict = ShapeVerdict('sections', 'CONFIDENT', score=1.0, evidence=('native_text_projection',))
+        if native.disposition != 'parsed':
+            return ParseOutcome([], verdict, native.disposition, native.reason, inspection.sha256,
+                                inspection.byte_count, extraction=native.extraction)
+        data = native.text.encode('utf-8')
+        charge(allocation=len(data) * 8, work=len(data))
+    else:
+        if inspection.head.lstrip().startswith(('%PDF-', 'PK\x03\x04')) or '\x00' in inspection.head:
+            return ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'unsupported',
+                                'binary_or_mismatched_document_format', inspection.sha256, inspection.byte_count)
+        verdict = detect_shape(filepath, inspection.head)
     shape = verdict.shape
     if inspection.byte_count == 0:
         return ParseOutcome(
@@ -455,8 +480,8 @@ def _parse_inspected(
             inspection.byte_count,
         )
 
-    if inspection.data is not None:
-        with held_source_text(filepath, inspection.data) as input_text:
+    if data is not None:
+        with held_source_text(filepath, data) as input_text:
             extraction = _extract_for_verdict(
                 filepath, source_name, options, repo_root, verdict,
             )
@@ -493,6 +518,8 @@ def _parse_inspected(
                            complete_input=inspection.byte_count <= _HEAD_BYTES)
         if suffix in MARKDOWN_DOCUMENT_SUFFIXES | PLAINTEXT_DOCUMENT_SUFFIXES else False
     )
+    native_locations = {'## ' + item['projection_heading']: item['location']
+                        for item in native.extraction['sections']} if native is not None else {}
     for chunk in chunks:
         metadata = chunk.get('metadata')
         if not isinstance(metadata, dict):
@@ -508,11 +535,24 @@ def _parse_inspected(
             'document_sealed': document_sealed,
         }
         chunk['metadata'] = metadata
+        if native is not None:
+            section = chunk.get('section_path') or ''
+            location = native_locations.get(section)
+            if location is None:
+                # Authored headings may end in the same text as a split suffix.
+                location = native_locations.get(re.sub(r' \(part \d+/\d+\)$', '', section))
+            if location is None:
+                raise ValueError('native passage lost its source section')
+            metadata['source_document'] = {
+                'format': native.extraction['format'], 'class': 'native_text',
+                'provider': native.extraction['provider'], 'input_sha256': inspection.sha256,
+                'locations': [location], 'omissions': native.extraction['omissions'],
+            }
     return ParseOutcome(
         chunks=chunks,
         verdict=verdict,
         disposition=extraction.disposition,
-        reason=extraction.reason,
+        reason=native.reason if native is not None else extraction.reason,
         input_content_hash=inspection.sha256,
         input_bytes=inspection.byte_count,
         records_seen=extraction.records_seen,
@@ -520,5 +560,6 @@ def _parse_inspected(
         skipped_records=extraction.skipped_records,
         malformed_records=extraction.malformed_records,
         input_text=input_text,
+        extraction=native.extraction if native is not None else None,
     )
 

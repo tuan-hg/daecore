@@ -112,6 +112,7 @@ class MemoryInspectionView(_EvidenceView, total=False):
 class PassageInspectionView(_EvidenceView, total=False):
     source_path: str
     section_path: str
+    source_document: dict[str, Any]
     archived: bool
     date: str
     date_basis: str
@@ -348,7 +349,7 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
 
 def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtras) -> dict:
     occurrence = payload['occurrence']
-    view = {**_non_null(occurrence, ('id', 'content', 'source_path', 'section_path')),
+    view = {**_non_null(occurrence, ('id', 'content', 'source_path', 'section_path', 'source_document')),
             'roles': inspection_roles(payload)}
     if occurrence.get('corpus_state') == 'sealed':
         view['archived'] = True

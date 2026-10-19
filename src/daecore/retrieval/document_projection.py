@@ -44,10 +44,12 @@ def document_for_file(
         raise ValueError('a projected file needs the outcome of the parse its passages came from')
     source_path = next(iter(source_paths))
     text = getattr(outcome, 'input_text', None)
+    extraction = getattr(outcome, 'extraction', None)
     outline = (
         outline_document(
             normalize_document_text(text),
-            markdown=PurePosixPath(source_path).suffix.lower() in MARKDOWN_DOCUMENT_SUFFIXES,
+            markdown=extraction is not None or PurePosixPath(source_path).suffix.lower() in MARKDOWN_DOCUMENT_SUFFIXES,
+            heading_attributes=extraction is None,
         )
         if text is not None
         else None
@@ -58,6 +60,7 @@ def document_for_file(
         corpus_state=str(next(iter(states))),
         input_sha256=input_sha256,
         outline=outline,
+        extraction=extraction,
     )
 
 

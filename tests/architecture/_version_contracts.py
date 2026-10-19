@@ -42,6 +42,12 @@ def _group(
 
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/indexing/test_native_documents.py', rows={
+            'src/daecore/document_extraction/__init__.py:EXTRACTION_CONTRACT_VERSION': 'documents.native-extraction',
+        },
+    ),
+    **_group(
         kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/cli/test_add_command.py', rows={
             'src/daecore/cli/commands/add.py:ADD_SCHEMA_VERSION': 'cli.absorb-result',

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 _VERDICTS = frozenset({"admit", "reject", "unsure"})
-_STAGES = frozenset({"stage1", "stage2", "stage3", "fail-open"})
+_STAGES = frozenset({"stage1", "stage2", "stage3", "fail-open", "extraction"})
 
 
 def _required_text(value: object, name: str) -> str:

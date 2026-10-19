@@ -1,6 +1,9 @@
 """Persistent payload-schema versions shared across package boundaries."""
 
-# Index schema 26 adds indexed documents: one row per projected file, the
+# Index schema 27 adds native-document extraction provenance to indexed files.
+# Source format, provider, omissions and source locations remain separate from
+# the normalized text projection. It is an index rebuild, not a memory conversion.
+# Index schema 26 added indexed documents: one row per projected file, the
 # normalized text of each text document as a shared payload, and its outline
 # entries, anchors and written links; each passage records the length of the
 # header its parser prepends. Beside them sit the links written in memories and
@@ -22,7 +25,7 @@
 # value in its manifest and the destination refuses any other before a member
 # is decoded.
 
-INDEX_SCHEMA_VERSION = 26
+INDEX_SCHEMA_VERSION = 27
 MEMORY_SCHEMA_VERSION = 13
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

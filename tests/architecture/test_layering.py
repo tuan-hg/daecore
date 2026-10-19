@@ -134,6 +134,8 @@ ALLOWED: dict[str, set[str]] = {
     # Doctor owns the backup-backed proof session. Feature-specific probes
     # are function-scoped so importing Doctor stays neutral.
     "doctor": {"assurance", "assurance_runtime", "backup"},
+    # Native decoders run in bounded child processes with managed projection files.
+    "document_extraction": {"subprocesses", "work"},
     "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "work"},
     # inference: native_import's classifier warmup. The facet names both
     # packages share live in the classifier_facets root leaf.
@@ -152,6 +154,7 @@ ALLOWED: dict[str, set[str]] = {
     "retrieval": {
         "assurance",
         "config",
+        "document_extraction",  # Source resolution must propagate decoder faults, preserving membership.
         "inference",
         "memory",
         "observability",

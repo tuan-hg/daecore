@@ -1,0 +1,91 @@
+"""One bounded native extraction, launched only through the public provider."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import sys
+from zipfile import BadZipFile
+
+from daecore.document_extraction import EXTRACTION_CONTRACT_VERSION
+from daecore.document_extraction.limits import (
+    RESULT_BYTES,
+    WORKER_BYTES,
+    ExtractionLimit,
+    ExtractionRefused,
+)
+from daecore.input_budget import native_input_limit
+
+
+def limit_memory():
+    """Apply an OS allocation limit before loading any native decoder."""
+    if os.name == 'nt':
+        import win32api
+        import win32job
+
+        job = win32job.CreateJobObject(None, '')
+        limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+        limits['BasicLimitInformation']['LimitFlags'] = win32job.JOB_OBJECT_LIMIT_PROCESS_MEMORY
+        limits['ProcessMemoryLimit'] = WORKER_BYTES
+        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
+        win32job.AssignProcessToJobObject(job, win32api.GetCurrentProcess())
+        return job  # Retain the handle until extraction has ended.
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_AS, (WORKER_BYTES, WORKER_BYTES))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (RESULT_BYTES, RESULT_BYTES))
+    return None
+
+
+def main() -> None:
+    path, suffix, expected, output = sys.argv[1:]
+    _memory_owner = limit_memory()
+    from lxml.etree import XMLSyntaxError
+    from pypdf.errors import PdfReadError
+    # Strict parsing and explicit coverage carry diagnostics. Decoder warning
+    # loops must not fill a parent's diagnostic file with document content.
+    logging.disable(logging.CRITICAL)
+    payload = {'contract': EXTRACTION_CONTRACT_VERSION, 'input_sha256': expected,
+               'text': '', 'extraction': {}, 'disposition': 'malformed', 'reason': 'malformed_document'}
+    try:
+        from daecore.file_read import open_checked_regular
+
+        with open_checked_regular(path) as fd:
+            size = os.fstat(fd).st_size
+            if size > native_input_limit(suffix):
+                raise ExtractionLimit('native input byte limit exceeded')
+            with os.fdopen(os.dup(fd), 'rb') as source:
+                data = source.read(size + 1)
+        if len(data) != size or hashlib.sha256(data).hexdigest() != expected:
+            raise ExtractionRefused('source_changed', 'malformed')
+        from daecore.document_extraction.providers import html, pdf
+
+        if suffix == '.pdf':
+            extracted = pdf(data)
+        elif suffix in {'.html', '.htm'}:
+            extracted = html(data)
+        else:
+            from daecore.document_extraction.office import office
+
+            extracted = office(data, suffix)
+        payload.update(extracted)
+    except ExtractionRefused as exc:
+        payload.update(disposition=exc.disposition, reason=exc.reason)
+    except (ExtractionLimit, MemoryError) as exc:
+        payload.update(disposition='limit', reason=str(exc) or 'native extraction memory limit exceeded')
+    except ImportError:
+        raise  # Installation faults must not be reported as malformed documents.
+    except (ValueError, KeyError, IndexError, TypeError, RecursionError, OSError,
+            BadZipFile, XMLSyntaxError, PdfReadError):
+        payload.update(disposition='malformed', reason='malformed_document')
+    encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    if len(encoded.encode('utf-8')) > RESULT_BYTES:
+        encoded = json.dumps({**payload, 'text': '', 'extraction': {},
+                              'disposition': 'limit', 'reason': 'native result byte limit exceeded'})
+    with open(output, 'x', encoding='utf-8', newline='\n') as result:
+        result.write(encoded)
+
+
+if __name__ == '__main__':
+    main()

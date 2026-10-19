@@ -378,6 +378,13 @@ def ingestion_entries_for_parse(config, source, path, outcome, chunks):
 
     parser_reason = outcome.reason
     parser_disposition = outcome.disposition
+    omissions = (outcome.extraction or {}).get('omissions', ())
+    if omissions:
+        parser_reason += '; omitted: ' + ', '.join(item.replace('_', ' ') for item in omissions)
+        for kind, locations in outcome.extraction.get('omitted_locations', {}).items():
+            shown = ', '.join(map(str, locations[:20]))
+            remaining = f' and {len(locations) - 20} more' if len(locations) > 20 else ''
+            parser_reason += f'; {kind}: {shown}{remaining}'
     if outcome.disposition == "parsed" and outcome.chunks and not chunks:
         parser_reason = "all_chunks_removed_by_security_filter"
         parser_disposition = "empty"
@@ -389,6 +396,7 @@ def ingestion_entries_for_parse(config, source, path, outcome, chunks):
         origin=source.origin,
         origin_subtype=source.origin_subtype,
         reason=parser_reason,
+        flagged=bool(omissions),
         parser_name=source.parser,
         parser_shape=outcome.verdict.shape,
         parser_band=outcome.verdict.band,

@@ -6,8 +6,15 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.document_formats import NATIVE_DOCUMENT_SUFFIXES
 from daecore.file_read import FileChangedError, open_checked_regular
-from daecore.input_budget import JSON_MAX_INPUT_BYTES, CaptureBudget, InputBudgetExceeded, charge
+from daecore.input_budget import (
+    JSON_MAX_INPUT_BYTES,
+    CaptureBudget,
+    InputBudgetExceeded,
+    charge,
+    native_input_limit,
+)
 
 
 @dataclass(frozen=True)
@@ -29,10 +36,16 @@ def capture_source(path, *, root, budget=None, destination=None, retain=False, o
         info = os.fstat(fd)
         if max_bytes is None and Path(path).suffix.lower() == '.json':
             max_bytes = JSON_MAX_INPUT_BYTES
+        if max_bytes is None and Path(path).suffix.lower() in NATIVE_DOCUMENT_SUFFIXES:
+            max_bytes = native_input_limit(Path(path).suffix.lower())
         if max_bytes is not None and info.st_size > max_bytes:
             raise InputBudgetExceeded(f'{path}: format input byte budget exhausted')
         budget = budget or CaptureBudget(Path(destination.name).parent if destination is not None else None)
-        budget.reserve(info.st_size, path, copied=destination is not None)
+        budget.reserve(info.st_size, path, copied=destination is not None and budget.directory is not None)
+        if destination is not None and budget.directory is None:
+            # A read-only admission plan can need one temporary native-input
+            # copy. Charge its read to the plan and its disk to the copy's lease.
+            CaptureBudget(Path(destination.name).parent).reserve(info.st_size, path, copied=True)
         if retain:
             charge(allocation=info.st_size * 12)
         digest = hashlib.sha256()

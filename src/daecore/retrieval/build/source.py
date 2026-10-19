@@ -165,6 +165,7 @@ def parse_source_path(source, path: Path, repo_root: Path):
         or not outcome.chunks
         or outcome.malformed_records
         or outcome.skipped_records
+        or (outcome.extraction and outcome.extraction.get('omissions'))
     ):
         logging.getLogger(__name__).warning(
             'parser-outcome path=%s disposition=%s reason=%s shape=%s '

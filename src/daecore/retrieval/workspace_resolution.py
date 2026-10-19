@@ -19,7 +19,9 @@ import threading
 from pathlib import Path
 
 from daecore.config import Config, SourceConfig
+from daecore.document_extraction import NativeExtractionError
 from daecore.filesystem_walk import resolved_logical_path
+from daecore.input_budget import InputBudgetExceeded
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.build import discovery
 from daecore.storage.index import connections, metadata, model_policy
@@ -234,9 +236,10 @@ def autodetect_workspace_config(
     When requested, the Stage-3 teacher loads only for rows on which Stage 1 and
     the student abstain. A workspace resolved before Stage 3 pays no model cost.
 
-    Returns None only on an unexpected failure (the workspace then contributes
-    no chunks rather than aborting the whole global build). A workspace that
-    legitimately admits zero docs returns a Config with an empty source list.
+    Resource limits and decoder failures abort resolution rather than publish
+    incomplete source membership. Other unexpected failures return None; the
+    build owns whether a skipped workspace is safe. A workspace that legitimately
+    admits zero docs returns a Config with an empty source list.
     """
     from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
     from daecore.config import load_config
@@ -280,9 +283,9 @@ def autodetect_workspace_config(
             discovery_content_snapshot_store=snapshot_store,
         )
         return discovery_module.freeze_build_source_plan(resolved)
-    except discovery_module.DiscoveryInputsChangedError:
-        # A build resolved under a superseded authority revision must stop;
-        # publishing its partial source plan would violate the pinned policy.
+    except (discovery_module.DiscoveryInputsChangedError, InputBudgetExceeded, NativeExtractionError):
+        # Changed inputs, resource limits and decoder failures cannot authorize
+        # publication of a partial source plan.
         raise
     except UnqualifiedAdmissionEmbedder:
         # A configuration fault, not one bad workspace: under an embedder
@@ -659,9 +662,9 @@ def _discovery_lane_report(
 ):
     """Resolve the additive discovery report for a declared-source stanza.
 
-    Returns an `admission.AdmissionReport`, or None on any failure -- a
-    discovery-lane error must never take down the declared (sovereign) lane;
-    the caller (`_merge_discovery_lane`) falls back to declared-only sources.
+    Returns an `admission.AdmissionReport`, or None on an unexpected failure.
+    Authority, input-budget and decoder faults propagate: a declared-only
+    fallback would otherwise withdraw previously discovered content.
 
     Admission itself is owned by ``_classify_discovery_workspace`` so both
     convention and additive discovery use identical model/cache semantics.
@@ -684,7 +687,8 @@ def _discovery_lane_report(
             ignore_rules=ignore_rules,
             policy_hash=policy_hash,
         )
-    except (UnqualifiedAdmissionEmbedder, discovery_module.DiscoveryInputsChangedError):
+    except (UnqualifiedAdmissionEmbedder, discovery_module.DiscoveryInputsChangedError,
+            InputBudgetExceeded, NativeExtractionError):
         raise
     except Exception as e:  # noqa: BLE001 -- discovery lane is additive; a
         # bug or a walk failure here must never break the declared lane.
@@ -726,8 +730,8 @@ def _merge_discovery_lane(
     the composed authority layers carried on `cfg` (`ignore_patterns` /
     `policy_hash`); the repository holds no policy file to read.
 
-    Discovery failures fall back to `cfg` unchanged because that lane is
-    additive.
+    Unexpected discovery failures fall back to `cfg` unchanged. Authority,
+    input-budget and decoder faults stop resolution to preserve membership.
     """
     if skip_discovery_lane:
         return cfg
@@ -831,7 +835,8 @@ def _merge_discovery_lane(
             reserved_names=tuple(source.name for source in cfg.sources),
         )
         return dataclasses.replace(cfg, sources=cfg.sources + discovered_sources)
-    except (UnqualifiedAdmissionEmbedder, discovery_module.DiscoveryInputsChangedError):
+    except (UnqualifiedAdmissionEmbedder, discovery_module.DiscoveryInputsChangedError,
+            InputBudgetExceeded, NativeExtractionError):
         raise
     except Exception as e:  # noqa: BLE001 -- this whole lane is additive; any
         # bug here must fail open to the declared (sovereign) config, never

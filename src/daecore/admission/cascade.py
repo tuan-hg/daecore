@@ -187,7 +187,7 @@ class FileVerdict:
     """
     rel_path: str                 # POSIX, repo-root-relative
     verdict: Verdict
-    stage: Literal['stage1', 'stage2', 'stage3', 'fail-open']
+    stage: Literal['stage1', 'stage2', 'stage3', 'fail-open', 'extraction']
     reason: str
     confidence: float | None = None   # Student logit or prototype margin
     # Provenance: 'cascade' marks a discovery-lane admit; None for the declared
@@ -295,7 +295,11 @@ def _snapshot_candidate(candidate: Candidate, destination: Path | None, root: Pa
     """Take samples and the parser copy from the one authorized capture."""
     from contextlib import nullcontext
 
+    from daecore.document_formats import NATIVE_DOCUMENT_SUFFIXES
     from daecore.source_capture import capture_source
+
+    if candidate.path.suffix.lower() in NATIVE_DOCUMENT_SUFFIXES:
+        return _snapshot_native_candidate(candidate, destination, root, budget)
 
     max_chars = ADMISSION_SAMPLE_MAX_CHARS
     captured = {}
@@ -330,6 +334,36 @@ def _snapshot_candidate(candidate: Candidate, destination: Path | None, root: Pa
         snapshot_sniff_sample=sniff_sample,
         snapshot_admission_sample=admission_sample,
     )
+
+
+def _snapshot_native_candidate(candidate, destination, root, budget):
+    from contextlib import ExitStack
+
+    from daecore.document_extraction import extract_document
+    from daecore.input_budget import native_input_limit
+    from daecore.paths import home
+    from daecore.source_capture import capture_source
+    from daecore.work import WorkArea
+
+    with ExitStack() as stack:
+        if destination is None:
+            work = stack.enter_context(WorkArea(home()).allocate(
+                'native-admission', reason='native admission input is no longer in use'))
+            destination = work.payload
+        with destination.open('xb') as output:
+            capture = capture_source(candidate.path, root=root, budget=budget, destination=output,
+                                     max_bytes=native_input_limit(candidate.path.suffix))
+        extracted = extract_document(destination, suffix=candidate.path.suffix, sha256=capture.sha256)
+        data = extracted.text.encode('utf-8')
+        windows = _admission_windows(len(data), ADMISSION_SAMPLE_MAX_CHARS)
+        sample = _assemble_admission_sample(
+            (data[offset:offset + length].decode('utf-8', errors='replace')
+             for offset, length in windows.values()), ADMISSION_SAMPLE_MAX_CHARS,
+        )
+        return replace(candidate, size_bytes=capture.size, snapshot_sha256=capture.sha256,
+                       snapshot_sniff_sample=data[:SNIFF_SAMPLE_BYTES].decode('utf-8', errors='replace'),
+                       snapshot_admission_sample=sample,
+                       extraction_failure=extracted.reason if extracted.disposition != 'parsed' else None)
 
 
 def _snapshot_worker_count(candidate_count: int) -> int:
@@ -568,6 +602,9 @@ def stage1_classify(
     name is not sufficient evidence to bypass the content gates.
     """
     rel = candidate.rel_path
+
+    if candidate.extraction_failure is not None:
+        return FileVerdict(rel, 'reject', 'extraction', candidate.extraction_failure)
 
     if ignore_rules and _ignore_policy.is_ignored(rel, list(ignore_rules)):
         return FileVerdict(rel, 'reject', 'stage1', 'matched ignore policy')

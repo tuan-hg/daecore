@@ -202,6 +202,7 @@ class Candidate:
     snapshot_sniff_sample: str | None = None
     snapshot_admission_sample: str | None = None
     snapshot_failed: bool = False
+    extraction_failure: str | None = None
 
 
 @dataclass(frozen=True)

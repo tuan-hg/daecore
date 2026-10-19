@@ -32,6 +32,9 @@ class IndexedDocument:
     outline: DocumentOutline | None
     # A workspace file, or a mirrored note file whose scope is its consent unit.
     origin: DocumentOrigin = 'corpus'
+    # The original native format and source locations, separate from the
+    # outline's Markdown representation. None for ordinary text and records.
+    extraction: dict | None = None
 
     @property
     def id(self) -> str:
@@ -122,9 +125,11 @@ def write_document(conn, document: IndexedDocument) -> bool:
     input_digest = bytes.fromhex(document.input_sha256)
     text = document.outline.text.encode('utf-8') if document.outline is not None else None
     text_digest = hashlib.sha256(text).digest() if text is not None else None
+    extraction = (json.dumps(document.extraction, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+                  if document.extraction is not None else None)
     existing = conn.execute(
         'SELECT workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
-        'text_sha256_bytes, origin, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key '
+        'text_sha256_bytes, origin, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key, extraction_json '
         'FROM documents WHERE id = ?',
         (doc_id,),
     ).fetchone()
@@ -135,6 +140,7 @@ def write_document(conn, document: IndexedDocument) -> bool:
         and existing[7] == fold_path(normalize_path(document.source_path))
         and tuple(existing[8:11]) == name_keys
         and existing[11] == folder_key
+        and existing[12] == extraction
         and existing[2] == document.format
         and existing[3] == document.corpus_state
         and bytes(existing[4]) == input_digest
@@ -158,6 +164,7 @@ def write_document(conn, document: IndexedDocument) -> bool:
         text_digest,
         len(text) if text is not None else None,
         declared,
+        extraction,
     )
     # A plain update, never an upsert: an upsert's conflict handling would
     # override the retention trigger's, and a text withdrawn again while its
@@ -166,8 +173,8 @@ def write_document(conn, document: IndexedDocument) -> bool:
         conn.execute(
             'INSERT INTO documents(workspace_id, source_path, source_path_key, folder_key, file_name_key, file_stem_key, declared_name_key, '
             'origin, format, corpus_state, '
-            'input_sha256_bytes, text_sha256_bytes, text_length, declared_name, id) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'input_sha256_bytes, text_sha256_bytes, text_length, declared_name, extraction_json, id) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (*values, doc_id),
         )
     else:
@@ -175,7 +182,7 @@ def write_document(conn, document: IndexedDocument) -> bool:
             'UPDATE documents SET workspace_id = ?, source_path = ?, source_path_key = ?, folder_key = ?, '
             'file_name_key = ?, file_stem_key = ?, declared_name_key = ?, origin = ?, format = ?, '
             'corpus_state = ?, input_sha256_bytes = ?, text_sha256_bytes = ?, text_length = ?, '
-            'declared_name = ? WHERE id = ?',
+            'declared_name = ?, extraction_json = ? WHERE id = ?',
             (*values, doc_id),
         )
     if document.outline is None:

@@ -750,6 +750,21 @@ class IndexGraph:
                 return None, False
             shown['passage'] = passage[0]
             return excerpt(passage[1])
+        from pathlib import PurePosixPath
+
+        from daecore.document_formats import NATIVE_DOCUMENT_SUFFIXES
+
+        if PurePosixPath(document.visible.path).suffix.lower() in NATIVE_DOCUMENT_SUFFIXES:
+            stored = self._text(file_id)
+            if stored is not None and stored.extraction is not None:
+                shown['source_document'] = {
+                    key: value for key, value in stored.extraction.items() if key != 'sections'
+                }
+                if document.entry is not None:
+                    shown['source_document']['locations'] = [
+                        section['location'] for section in stored.extraction['sections']
+                        if section['heading'] == document.entry.title
+                    ]
         if file_id not in self._texts:
             stored = self._stored.get(file_id)
             text = stored.text if stored is not None else read_document_text(self._conn, file_id)
