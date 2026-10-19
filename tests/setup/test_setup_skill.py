@@ -52,6 +52,39 @@ def test_guide_is_read_only_and_matches_both_installed_copies(no_detected_hosts,
     assert run_host_setup(['--check']) == 0
 
 
+def test_custom_client_plan_installs_shared_files_without_changing_detected_hosts(
+    no_detected_hosts, monkeypatch, tmp_path, capsys,
+):
+    import yaml
+
+    from daecore.paths import relay_script_path
+
+    monkeypatch.setattr(cli, 'detect_all', lambda: {
+        host: SimpleNamespace(detected=True) for host in HOST_KEYS
+    })
+    host_paths = [
+        no_detected_hosts.claude_mcp, no_detected_hosts.claude_rule,
+        no_detected_hosts.codex_config, no_detected_hosts.codex_agents,
+        no_detected_hosts.cursor_mcp, no_detected_hosts.copilot_mcp,
+    ]
+    original = b'Existing client configuration.\n'
+    for path in host_paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(original)
+
+    assert cli.run(cli.parse_args(['--emit-plan'])) == 0
+    plan = yaml.safe_load(capsys.readouterr().out)
+    for host in plan['hosts'].values():
+        host['enabled'] = False
+    plan_path = tmp_path / 'custom-client.yaml'
+    plan_path.write_text(yaml.safe_dump(plan), encoding='utf-8')
+
+    assert run_host_setup(['--plan', str(plan_path), '--yes']) == 0
+    assert all(path.is_file() for path in skill_files())
+    assert relay_script_path().is_file()
+    assert all(path.read_bytes() == original for path in host_paths)
+
+
 def test_customized_guidance_is_detected_and_only_reviewed_refresh_replaces_it(no_detected_hosts):
     assert run_host_setup(['--host', 'detected', '--yes']) == 0
     path = skill_files()[0]
