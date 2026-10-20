@@ -339,24 +339,45 @@ def _snapshot_candidate(candidate: Candidate, destination: Path | None, root: Pa
 def _snapshot_extracted_candidate(candidate, destination, root, budget, extraction):
     from contextlib import nullcontext
 
-    from daecore.input_budget import document_input_limit
+    from daecore.input_budget import DocumentLimitExceeded, document_input_limit
     from daecore.source_capture import capture_source
 
     with extraction.source_snapshot() if destination is None else nullcontext(destination) as destination:
-        with destination.open('xb') as output:
-            capture = capture_source(candidate.path, root=root, budget=budget, destination=output,
-                                     max_bytes=document_input_limit(candidate.path.suffix))
-        extracted = extraction.extract(destination, suffix=candidate.path.suffix, sha256=capture.sha256)
+        try:
+            with destination.open('xb') as output:
+                capture = capture_source(candidate.path, root=root, budget=budget, destination=output,
+                                         max_bytes=document_input_limit(candidate.path.suffix))
+        except DocumentLimitExceeded as exc:
+            # Inventories name an oversized document by its size; it is never read.
+            capture = capture_source(candidate.path, root=root, budget=budget)
+            return _left_out(candidate, capture, exc.reason)
+        try:
+            extracted = extraction.extract(destination, suffix=candidate.path.suffix, sha256=capture.sha256)
+        except DocumentLimitExceeded as exc:
+            return _left_out(candidate, capture, exc.reason)
         data = extracted.text.encode('utf-8')
         windows = _admission_windows(len(data), ADMISSION_SAMPLE_MAX_CHARS)
         sample = _assemble_admission_sample(
             (data[offset:offset + length].decode('utf-8', errors='replace')
              for offset, length in windows.values()), ADMISSION_SAMPLE_MAX_CHARS,
         )
-        return replace(candidate, size_bytes=capture.size, snapshot_sha256=capture.sha256,
-                       snapshot_sniff_sample=data[:SNIFF_SAMPLE_BYTES].decode('utf-8', errors='replace'),
-                       snapshot_admission_sample=sample,
-                       extraction_failure=extracted.reason if extracted.disposition != 'parsed' else None)
+        snapshot = replace(candidate, snapshot_sniff_sample=data[:SNIFF_SAMPLE_BYTES].decode('utf-8', errors='replace'),
+                           snapshot_admission_sample=sample)
+        if extracted.disposition != 'parsed':
+            return _left_out(snapshot, capture, extracted.reason)
+        return replace(snapshot, size_bytes=capture.size, snapshot_sha256=capture.sha256)
+
+
+def _left_out(candidate, capture, reason):
+    """Reject one document at extraction, keeping its fingerprint and a closing count."""
+    import logging
+
+    logging.getLogger(__name__).warning(
+        'document left out at extraction path=%s reason=%s', candidate.rel_path, reason,
+        extra={'live_aggregate': 'documents left out at extraction',
+               'live_aggregate_hint': 'per-file detail via `daecore sources`'},
+    )
+    return replace(candidate, size_bytes=capture.size, snapshot_sha256=capture.sha256, extraction_failure=reason)
 
 
 def _snapshot_worker_count(candidate_count: int) -> int:
@@ -466,7 +487,9 @@ def _snapshot_admission_inputs(
                 complete = False
                 error = error or exception_text.type_name(exc)
             if destination is not None:
-                if exc is not None:
+                # A document rejected at extraction is never parsed, so its
+                # copy is dropped; its fingerprint below still binds the plan.
+                if exc is not None or snapshot.extraction_failure is not None:
                     destination.unlink(missing_ok=True)
                 elif content_store is not None:
                     assert snapshot.snapshot_sha256 is not None

@@ -39,7 +39,8 @@ def check_package(data: bytes, suffix: str) -> set[str]:
     with zipfile.ZipFile(io.BytesIO(data)) as package:
         members = package.infolist()
         if len(members) > PACKAGE_PARTS or sum(item.file_size for item in members) > ZIP_BYTES:
-            raise ExtractionLimit('Office expanded size or part count limit exceeded')
+            raise ExtractionLimit(f'Office expanded size or part count limit exceeded '
+                                  f'({ZIP_BYTES >> 20} MiB, {PACKAGE_PARTS:,} parts)')
         names: set[str] = set()
         relationships: dict[str, list[str]] = {}
         types: set[str] = set()
@@ -59,11 +60,11 @@ def check_package(data: bytes, suffix: str) -> set[str]:
                     omissions.add('Office_images_and_embedded_objects')
                 continue
             if item.file_size > XML_BYTES:
-                raise ExtractionLimit('Office XML part size limit exceeded')
+                raise ExtractionLimit(f'Office XML part size limit exceeded ({XML_BYTES >> 20} MiB)')
             with package.open(item) as source:
                 content = source.read(XML_BYTES + 1)
             if len(content) > XML_BYTES:
-                raise ExtractionLimit('Office XML expanded size limit exceeded')
+                raise ExtractionLimit(f'Office XML expanded size limit exceeded ({XML_BYTES >> 20} MiB)')
             try:
                 tree = etree.fromstring(content, etree.XMLParser(
                     resolve_entities=False, load_dtd=False, no_network=True, huge_tree=False,
@@ -91,7 +92,7 @@ def check_package(data: bytes, suffix: str) -> set[str]:
                 for relation in tree:
                     relationship_count += 1
                     if relationship_count > PACKAGE_PARTS:
-                        raise ExtractionLimit('Office relationship limit exceeded')
+                        raise ExtractionLimit(f'Office relationship limit exceeded ({PACKAGE_PARTS:,} relationships)')
                     if relation.get('TargetMode') == 'External':
                         if not relation.get('Type', '').endswith('/hyperlink'):
                             omissions.add('Office_external_resources')
@@ -113,7 +114,7 @@ def check_package(data: bytes, suffix: str) -> set[str]:
         while pending:
             owner, depth = pending.pop()
             if depth > NESTING:
-                raise ExtractionLimit('Office relationship depth limit exceeded')
+                raise ExtractionLimit(f'Office relationship depth limit exceeded ({NESTING} levels)')
             if owner in visited:
                 continue
             visited.add(owner)
@@ -262,7 +263,7 @@ def pptx(data: bytes, omissions: set[str]) -> dict:
 
     presentation = Presentation(io.BytesIO(data))
     if len(presentation.slides) > PPTX_SLIDES:
-        raise ExtractionLimit('PowerPoint slide limit exceeded')
+        raise ExtractionLimit(f'PowerPoint slide limit exceeded ({PPTX_SLIDES:,} slides)')
     projection = Projection('pptx', 'python-pptx', 'lxml')
     projection.omissions.update(omissions)
     slide_numbers = {str(slide.part.partname): number for number, slide in enumerate(presentation.slides, 1)}

@@ -35,6 +35,36 @@ class InputBudgetExceeded(RuntimeError):
     """An incomplete input must never replace a previously complete index."""
 
 
+class DocumentLimitExceeded(InputBudgetExceeded):
+    """One file is over its own limit; it is left out as unsupported, never truncated."""
+
+    def __init__(self, source, reason: str):
+        super().__init__(f'{source}: {reason}')
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class OverLimitInput:
+    """A planned file over its input limit by size alone; it has no copy to read."""
+
+    reason: str
+
+
+def limit_size(size: int) -> str:
+    """A byte limit as configured: whole MiB, otherwise exact bytes."""
+    return f'{size >> 20} MiB' if size and not size % (1 << 20) else f'{size:,} bytes'
+
+
+def _parse_limit(name: str) -> str:
+    return {
+        'allocation': f'parser allocation limit exceeded ({limit_size(PARSE_ALLOCATION_BYTES)})',
+        'work': f'parser work limit exceeded ({PARSE_WORK_UNITS:,} units)',
+        'output': f'parser output limit exceeded ({limit_size(PARSE_OUTPUT_BYTES)})',
+        'objects': f'parser object limit exceeded ({PARSE_OBJECTS:,} objects)',
+        'time': f'parser time limit exceeded ({PARSE_SECONDS:g} seconds)',
+    }[name]
+
+
 @dataclass
 class ParseBudget:
     source: str
@@ -49,10 +79,10 @@ class ParseBudget:
                              ('output', output), ('objects', objects)):
             remaining = getattr(self, name) - amount
             if remaining < 0:
-                raise InputBudgetExceeded(f'{self.source}: parser {name} budget exhausted')
+                raise DocumentLimitExceeded(self.source, _parse_limit(name))
             setattr(self, name, remaining)
         if time.monotonic() > self.deadline:
-            raise InputBudgetExceeded(f'{self.source}: parser time budget exhausted')
+            raise DocumentLimitExceeded(self.source, _parse_limit('time'))
 
 
 _CURRENT: ContextVar[ParseBudget | None] = ContextVar('daecore_parse_budget', default=None)
@@ -115,7 +145,7 @@ def admit_json(text):
             nodes += 1
             if depth > 128:
                 source = _CURRENT.get().source if _CURRENT.get() is not None else '<JSON>'
-                raise InputBudgetExceeded(f'{source}: JSON nesting budget exhausted')
+                raise DocumentLimitExceeded(source, 'JSON nesting limit exceeded (128 levels)')
         elif char in ']}':
             depth -= 1
         elif char in ',:':
@@ -161,5 +191,6 @@ class CaptureBudget:
             raise InputBudgetExceeded(f'{source}: snapshot disk reserve exhausted')
 
 
-__all__ = ['CaptureBudget', 'InputBudgetExceeded', 'admit_json', 'allocation_remaining',
-           'bounded_parse', 'bounded_text_lines', 'charge', 'document_input_limit', 'parsing_budget']
+__all__ = ['CaptureBudget', 'DocumentLimitExceeded', 'InputBudgetExceeded', 'OverLimitInput', 'admit_json',
+           'allocation_remaining', 'bounded_parse', 'bounded_text_lines', 'charge', 'document_input_limit',
+           'limit_size', 'parsing_budget']

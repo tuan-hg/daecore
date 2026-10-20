@@ -32,7 +32,7 @@ from daecore.filesystem_walk import (
     usable_path,
     walk_files,
 )
-from daecore.input_budget import CaptureBudget
+from daecore.input_budget import CaptureBudget, DocumentLimitExceeded, OverLimitInput
 from daecore.source_capture import capture_source
 
 # Intrinsic safety boundaries (`filesystem_walk.INTRINSIC_SKIP_DIRS`, imported
@@ -267,6 +267,7 @@ class DiscoveryContentSnapshotStore:
         self._cleanup = weakref.finalize(self, self.extraction_session.close)
         self._paths: dict[str, Path] = {}
         self._hashes: dict[str, str] = {}
+        self._over_limit: dict[str, str] = {}
         self._original_paths: dict[str, Path] = {}
         self._source_plan: dict[str, tuple[str, ...]] | None = None
         self._source_inventory: tuple[CandidateFingerprint, ...] = ()
@@ -284,11 +285,15 @@ class DiscoveryContentSnapshotStore:
         store.extraction_session = ExtractionSession(budget=store.capture_budget)
         store._paths = {
             str(item['key']): store._root / str(item['snapshot'])
-            for item in manifest['files']
+            for item in manifest['files'] if item['snapshot'] is not None
         }
         store._hashes = {
             str(item['key']): str(item['sha256'])
             for item in manifest['files']
+        }
+        store._over_limit = {
+            str(item['key']): str(item['over_limit'])
+            for item in manifest['files'] if item['snapshot'] is None
         }
         store._original_paths = {
             str(item['key']): usable_path(Path(str(item['original_path'])))
@@ -354,12 +359,18 @@ class DiscoveryContentSnapshotStore:
         absolute = lexical_path(source_path)
         rel_path = self.source_key(repo_root, absolute)
         self._original_paths[rel_path] = absolute
-        if rel_path in self._paths:
+        if rel_path in self._hashes:
             return rel_path
         destination = self.destination_for(rel_path)
         try:
             with destination.open('xb') as target:
                 capture = capture_source(absolute, root=repo_root, budget=self.capture_budget, destination=target)
+        except DocumentLimitExceeded as exc:
+            destination.unlink(missing_ok=True)
+            # Planned by its size and never copied; parsing reports it unsupported.
+            self._hashes[rel_path] = capture_source(absolute, root=repo_root, budget=self.capture_budget).sha256
+            self._over_limit[rel_path] = exc.reason
+            return rel_path
         except BaseException:
             destination.unlink(missing_ok=True)
             raise
@@ -430,17 +441,21 @@ class DiscoveryContentSnapshotStore:
             for rel_path in self._source_plan[source_name]
         )
 
-    def source_mapping(self, repo_root: Path) -> dict[Path, Path]:
-        """Map original absolute paths to their immutable snapshot copies."""
+    def source_mapping(self, repo_root: Path) -> dict[Path, Path | OverLimitInput]:
+        """Map original absolute paths to their immutable snapshot copies.
+
+        A member over its input limit maps to that limit instead of a copy.
+        """
         if self._closed:
             return {}
         root = lexical_path(repo_root)
+        frozen = {**self._paths, **{key: OverLimitInput(reason) for key, reason in self._over_limit.items()}}
         return {
             self._original_paths.get(
                 rel_path,
                 lexical_path(root / rel_path),
             ): snapshot_path
-            for rel_path, snapshot_path in self._paths.items()
+            for rel_path, snapshot_path in frozen.items()
         }
 
     def export_to(self, destination: Path) -> dict:
@@ -452,15 +467,16 @@ class DiscoveryContentSnapshotStore:
         destination = Path(destination)
         destination.mkdir(parents=True, exist_ok=False)
         files = []
-        for index, key in enumerate(sorted(self._paths)):
-            source = self._paths[key]
-            name = f'{index:06d}.snapshot'
-            target = destination / name
-            if not atomic_copy_file(source, target):
+        for index, key in enumerate(sorted(self._hashes)):
+            # A member over its input limit was planned without a copy.
+            source = self._paths.get(key)
+            name = f'{index:06d}.snapshot' if source is not None else None
+            if source is not None and not atomic_copy_file(source, destination / name):
                 raise OSError(f'could not export approved source snapshot {source}')
             files.append({
                 'key': key,
                 'snapshot': name,
+                'over_limit': self._over_limit.get(key),
                 'sha256': self._hashes[key],
                 'original_path': str(logical_path(
                     self._original_paths.get(key, key)
@@ -503,6 +519,7 @@ class DiscoveryContentSnapshotStore:
         self._closed = True
         self._paths.clear()
         self._hashes.clear()
+        self._over_limit.clear()
         self._original_paths.clear()
         if self._cleanup is not None:
             self._cleanup()

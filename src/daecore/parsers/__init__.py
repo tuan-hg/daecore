@@ -37,7 +37,7 @@ from daecore.filesystem_walk import (
     usable_path,
     walk_files,
 )
-from daecore.input_budget import bounded_text_lines, charge
+from daecore.input_budget import DocumentLimitExceeded, OverLimitInput, bounded_text_lines, charge
 
 ChunkDict = dict[str, Any]
 ParseDisposition = Literal['parsed', 'empty', 'unreadable', 'malformed', 'unsupported']
@@ -45,7 +45,7 @@ Parser = Callable[[Path, str, dict[str, Any], Path], Any]
 PARSER_CONTRACT_VERSION = 10
 
 _REGISTRY: dict[str, Parser] = {}
-_SOURCE_PATH_OVERRIDES: ContextVar[Mapping[Path, Path] | None] = ContextVar(
+_SOURCE_PATH_OVERRIDES: ContextVar[Mapping[Path, Path | OverLimitInput] | None] = ContextVar(
     'daecore_source_text_overrides',
     default=None,
 )
@@ -57,7 +57,7 @@ _EXTRACTION_SESSION: ContextVar = ContextVar('daecore_extraction_session', defau
 
 
 @contextmanager
-def source_text_overrides(mapping: Mapping[Path, Path] | None, *, extraction_session=None):
+def source_text_overrides(mapping: Mapping[Path, Path | OverLimitInput] | None, *, extraction_session=None):
     """Make disk-backed discovery copies authoritative for one parse pass."""
     from daecore.document_extraction.session import ExtractionSession
 
@@ -110,15 +110,22 @@ class ExtractionOutcome:
 
 
 def resolve_source_path(filepath: Path) -> Path:
-    """Resolve the bytes parsers must read for a logical source path."""
+    """Resolve the bytes parsers must read for a logical source path.
+
+    A planned file over its input limit has no frozen copy; it raises that
+    limit without ever opening the live file.
+    """
     overrides = _SOURCE_PATH_OVERRIDES.get()
     logical = lexical_path(filepath)
     if overrides is None:
         return logical
     try:
-        return overrides[logical]
+        resolved = overrides[logical]
     except KeyError:
         raise OSError(f'source is absent from the frozen input plan: {logical}') from None
+    if isinstance(resolved, OverLimitInput):
+        raise DocumentLimitExceeded(logical, resolved.reason)
+    return resolved
 
 
 @contextmanager

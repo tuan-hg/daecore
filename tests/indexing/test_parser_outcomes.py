@@ -332,7 +332,6 @@ def test_long_json_scalar_repeats_exact_pointer_in_every_continuation(tmp_path):
 
 
 def test_oversized_json_is_refused_before_capture_or_decode(tmp_path):
-    from daecore.input_budget import InputBudgetExceeded
     max_bytes = 16 * 1024 * 1024
     path = tmp_path / "oversized.json"
     with path.open("w", encoding="utf-8", newline="") as handle:
@@ -345,11 +344,9 @@ def test_oversized_json_is_refused_before_capture_or_decode(tmp_path):
             remaining -= len(piece)
         handle.write('"}')
 
-    def refused():
-        with pytest.raises(InputBudgetExceeded, match='format input byte budget'):
-            _outcome(path)
-
-    _, peak = _peak_bytes(refused)
+    outcome, peak = _peak_bytes(lambda: _outcome(path))
+    assert (outcome.disposition, outcome.chunks) == ("unsupported", [])
+    assert outcome.reason == "input byte limit exceeded (16 MiB)"
     assert peak < 4 * 1024 * 1024
 
 

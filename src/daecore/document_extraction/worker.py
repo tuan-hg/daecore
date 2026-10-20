@@ -15,7 +15,7 @@ from daecore.document_extraction.limits import (
     ExtractionLimit,
     ExtractionRefused,
 )
-from daecore.input_budget import document_input_limit
+from daecore.input_budget import document_input_limit, limit_size
 
 
 def limit_memory():
@@ -59,7 +59,7 @@ def extract(path, suffix, expected, output) -> None:
         with open_checked_regular(path) as fd:
             size = os.fstat(fd).st_size
             if size > document_input_limit(suffix):
-                raise ExtractionLimit('document input byte limit exceeded')
+                raise ExtractionLimit(f'input byte limit exceeded ({limit_size(document_input_limit(suffix))})')
             with os.fdopen(os.dup(fd), 'rb') as source:
                 data = source.read(size + 1)
         if len(data) != size or hashlib.sha256(data).hexdigest() != expected:
@@ -77,8 +77,11 @@ def extract(path, suffix, expected, output) -> None:
         payload.update(extracted)
     except ExtractionRefused as exc:
         payload.update(disposition=exc.disposition, reason=exc.reason)
-    except (ExtractionLimit, MemoryError) as exc:
-        payload.update(disposition='limit', reason=str(exc) or 'document extraction memory limit exceeded')
+    except ExtractionLimit as exc:
+        payload.update(disposition='limit', reason=str(exc))
+    except MemoryError:
+        payload.update(disposition='limit',
+                       reason=f'document extraction memory limit exceeded ({WORKER_BYTES >> 20} MiB)')
     except ImportError:
         raise  # Installation faults must not be reported as malformed documents.
     except decoder_errors:
@@ -86,7 +89,8 @@ def extract(path, suffix, expected, output) -> None:
     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     if len(encoded.encode('utf-8')) > RESULT_BYTES:
         encoded = json.dumps({**payload, 'text': '', 'extraction': {},
-                              'disposition': 'limit', 'reason': 'document result byte limit exceeded'})
+                              'disposition': 'limit',
+                              'reason': f'document result byte limit exceeded ({RESULT_BYTES >> 20} MiB)'})
     with open(output, 'x', encoding='utf-8', newline='\n') as result:
         result.write(encoded)
 

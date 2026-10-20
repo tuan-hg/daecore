@@ -115,6 +115,47 @@ def test_only_a_fresh_decoder_reports_a_memory_limit(tmp_path, monkeypatch):
         session.extract(first, suffix='.html', sha256=sha256_file(first))
 
 
+_OVER_LIMIT_BY_NAME = '''
+import json, sys, time
+from daecore.document_extraction import worker
+from daecore.document_extraction.result import EXTRACTION_CONTRACT_VERSION
+request, mode = sys.argv[1], sys.argv[2]
+while sys.stdin.buffer.read(1) == b'.':
+    path, suffix, digest, output = json.loads(open(request, 'rb').read())
+    if 'over-limit' not in path:
+        worker.extract(path, suffix, digest, output)
+    elif mode == 'hang':
+        time.sleep(120)
+    else:
+        with open(output, 'x', encoding='utf-8') as result:
+            json.dump({'contract': EXTRACTION_CONTRACT_VERSION, 'input_sha256': digest, 'text': '',
+                       'extraction': {}, 'disposition': 'limit',
+                       'reason': 'PDF page limit exceeded (2,000 pages)'}, result)
+    sys.stdout.buffer.write(b'.')
+    sys.stdout.buffer.flush()
+'''
+
+
+@pytest.mark.parametrize('mode', ['limit', 'hang'])
+def test_a_document_over_its_own_limit_leaves_the_session_usable(tmp_path, monkeypatch, mode):
+    from daecore.input_budget import DocumentLimitExceeded
+    from daecore.subprocesses import python_command
+
+    over, after = fixtures.html(tmp_path / 'over-limit.html'), fixtures.html(tmp_path / 'after.html')
+    after.write_bytes(after.read_bytes() + b'<!-- after -->')
+    monkeypatch.setattr(extraction, 'python_module_command',
+                        lambda _module, request: [*python_command(_OVER_LIMIT_BY_NAME), request, mode])
+    monkeypatch.setattr(extraction.limits, 'WORKER_SECONDS', 10.0)
+    with extraction.ExtractionSession() as session:
+        with pytest.raises(DocumentLimitExceeded) as raised:
+            session.extract(over, suffix='.html', sha256=sha256_file(over))
+        assert raised.value.reason == ('document extraction time limit exceeded (10 seconds)' if mode == 'hang'
+                                       else 'PDF page limit exceeded (2,000 pages)')
+        # Only that document's decoder stops; the next document starts a fresh one.
+        assert session._resources.worker.child is None
+        assert session.extract(after, suffix='.html', sha256=sha256_file(after)).disposition == 'parsed'
+
+
 def test_admission_inside_an_exception_handler_keeps_its_snapshots(tmp_path):
     from daecore.admission.cascade import classify_workspace
     from daecore.admission.prototypes import RELEASE_BANDS
@@ -169,10 +210,12 @@ def test_failed_stop_keeps_the_worker_owned_for_cleanup_retry(tmp_path, monkeypa
             fault.setattr(extraction.limits, 'WORKER_SECONDS', .01)
             fault.setattr(extraction, 'stop_process_tree',
                           lambda child, failure: failure.add_note('injected cleanup refusal'))
-            with pytest.raises(InputBudgetExceeded, match='time limit') as caught, session:
+            # A per-document limit whose decoder cannot stop ends the session.
+            with pytest.raises(DocumentExtractionError, match='could not be stopped') as caught, session:
                 session.extract(path, suffix='.html', sha256=sha256_file(path))
             child = session._resources.worker.child
             assert child is not None and child.poll() is None
+            assert any('time limit' in note for note in caught.value.__notes__)
             assert any('cleanup failed' in note for note in caught.value.__notes__)
             assert session._root.is_dir()
             assert session._cleanup.alive
@@ -262,8 +305,9 @@ def test_read_only_admission_keeps_raw_input_until_its_decoder_finishes(tmp_path
                 fault.setattr(extraction.limits, 'WORKER_SECONDS', .01)
                 fault.setattr(extraction, 'stop_process_tree',
                               lambda child, failure: failure.add_note('injected cleanup refusal'))
-                with pytest.raises(InputBudgetExceeded, match='time limit'):
+                with pytest.raises(DocumentExtractionError, match='could not be stopped') as caught:
                     classify_workspace(tmp_path, bands=RELEASE_BANDS, capture_content_snapshot=False)
+                assert any('time limit' in note for note in caught.value.__notes__)
                 assert raw[0].is_file()
                 assert extraction._ACTIVE_RESOURCES.worker.child.poll() is None
             else:

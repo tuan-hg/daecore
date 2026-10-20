@@ -13,7 +13,7 @@ from contextlib import ExitStack, contextmanager
 from daecore.document_extraction import limits
 from daecore.document_extraction.result import DocumentExtractionError, read_result
 from daecore.file_hash import sha256_file
-from daecore.input_budget import CaptureBudget, InputBudgetExceeded
+from daecore.input_budget import CaptureBudget, DocumentLimitExceeded, InputBudgetExceeded
 from daecore.paths import home
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import no_window_kwargs, python_module_command, stop_process_tree
@@ -52,7 +52,8 @@ class _Worker:
             reply = response.get(timeout=limits.WORKER_SECONDS)
         except queue.Empty:
             self.timed_out = True
-            raise InputBudgetExceeded(f'{path}: document extraction time limit exceeded') from None
+            raise DocumentLimitExceeded(
+                path, f'document extraction time limit exceeded ({limits.WORKER_SECONDS:g} seconds)') from None
         if reply != b'.':
             raise DocumentExtractionError(f'{path}: document extraction worker failed; '
                                           'check provider installation and worker resource limits')
@@ -110,8 +111,10 @@ class ExtractionSession:
     One decoder heap is live per parent process. It is recycled after 32 inputs;
     every request retains its own externally enforced deadline. The OS memory cap
     belongs to the decoder process, so a limit or failure in a reused decoder is
-    retried once in a fresh one before it counts. Exports keep raw snapshots and
-    rederive results in the receiving process.
+    retried once in a fresh one before it counts. A document over its own limit
+    stops only its decoder, and the session serves the next document; any other
+    failure closes the session. Exports keep raw snapshots and rederive results
+    in the receiving process.
     """
 
     def __init__(self, *, budget=None, on_close=None):
@@ -161,6 +164,8 @@ class ExtractionSession:
                 self._budget.reserve(output.stat().st_size, path, copied=True, timed=False)
                 self._results[key] = (output, sha256_file(output))
                 return result
+            except DocumentLimitExceeded:
+                raise  # Only this document's decoder stopped; the session serves the next one.
             except BaseException as exc:
                 self._closed = True
                 try:
@@ -184,15 +189,22 @@ class ExtractionSession:
             try:
                 worker.extract(path, *key, output)
                 result = read_result(output, source=path, sha256=key[1])
-            except (InputBudgetExceeded, DocumentExtractionError):
+            except (DocumentLimitExceeded, DocumentExtractionError) as exc:
                 # Earlier documents can leave the shared heap fragmented. A
                 # timeout is per request and is final; only a fresh decoder's
                 # memory limit or failure counts.
-                if not reused or worker.timed_out:
-                    raise
-                worker.close()
-                output.unlink(missing_ok=True)
-                continue
+                if reused and not worker.timed_out:
+                    worker.close()
+                    output.unlink(missing_ok=True)
+                    continue
+                if isinstance(exc, DocumentLimitExceeded):
+                    try:
+                        worker.close()
+                    except DocumentExtractionError as failure:
+                        failure.add_note(str(exc))  # A decoder that cannot stop ends the session.
+                        raise
+                    output.unlink(missing_ok=True)
+                raise
             if worker.completed >= _DOCUMENTS_PER_WORKER:
                 worker.close()
             return result

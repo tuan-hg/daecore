@@ -119,8 +119,9 @@ Admission and parsing reuse a disk-backed result only for matching source bytes
 and format. Each document keeps its own 30-second deadline. The memory limit
 belongs to the decoder process, which is recycled after 32 inputs; a memory
 limit or failure in a reused decoder counts only after a fresh decoder repeats
-it. Exported setup plans retain raw copies and rederive their projections in
-the receiving process.
+it. A document over its own limit stops only its decoder, and the next document
+starts a fresh one. Exported setup plans retain raw copies and rederive their
+projections in the receiving process.
 
 Files can still change while a long build runs. The code distinguishes
 untrustworthy capture from ordinary drift in the live source tree: a verified
@@ -159,10 +160,13 @@ file hash, provider identity and explicit omissions alongside its text.
 The [input-budget owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/input_budget.py)
 bounds parser allocation, work, output, object counts and elapsed work. Capture
 and retained build output have separate budgets. JSON input has an additional
-size limit, and structured extractors bound their record handling. Exceeding a
-budget raises a refusal instead of publishing a truncated replacement as if it
-were complete. These limits bound processing; they are not advice to trim
-important evidence until a quality score improves.
+size limit, and structured extractors bound their record handling. A file over
+its own limit is left out as unsupported, with the exact limit recorded, rather
+than published as a truncated replacement. A file over its input size is
+identified by its size and never read. A shared budget, such as capture or
+retained build output, stops the build and keeps the previous index. These
+limits bound processing; they are not advice to trim important evidence until a
+quality score improves.
 
 Parsing also records non-clean outcomes in ingestion evidence and diagnostics.
 A record extractor can report malformed or skipped records while emitting the

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from daecore.document_extraction.limits import RESULT_BYTES
 from daecore.file_read import open_checked_regular
-from daecore.input_budget import InputBudgetExceeded, charge
+from daecore.input_budget import DocumentLimitExceeded, charge, limit_size
 
 EXTRACTION_CONTRACT_VERSION = 1
 
@@ -29,7 +29,7 @@ def read_result(result_path: Path, *, source: Path, sha256: str) -> ExtractedDoc
     with open_checked_regular(result_path) as fd:
         size = os.fstat(fd).st_size
         if size > RESULT_BYTES:
-            raise InputBudgetExceeded(f'{source}: document result byte limit exceeded')
+            raise DocumentLimitExceeded(source, f'document result byte limit exceeded ({limit_size(RESULT_BYTES)})')
         charge(allocation=size * 8, work=size)
         with os.fdopen(os.dup(fd), 'rb') as result_file:
             encoded = result_file.read(size + 1)
@@ -40,7 +40,7 @@ def read_result(result_path: Path, *, source: Path, sha256: str) -> ExtractedDoc
         if payload['input_sha256'] != sha256 or payload['contract'] != EXTRACTION_CONTRACT_VERSION:
             raise ValueError('worker input or contract changed')
         if payload['disposition'] == 'limit':
-            raise InputBudgetExceeded(f'{source}: {payload["reason"]}')
+            raise DocumentLimitExceeded(source, payload['reason'])
         if (
             payload['disposition'] not in {'parsed', 'empty', 'malformed', 'unsupported'}
             or not isinstance(payload['text'], str)

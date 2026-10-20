@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import zipfile
 
 import pytest
@@ -136,8 +137,6 @@ def test_wrong_office_family_and_binary_plaintext_are_refused(tmp_path):
 
 @pytest.mark.parametrize('case', ['entity', 'path', 'external', 'large_xml'])
 def test_office_container_boundaries(tmp_path, case):
-    from daecore.input_budget import InputBudgetExceeded
-
     path = fixtures.docx(tmp_path / 'unsafe.docx')
     if case == 'entity':
         with zipfile.ZipFile(path) as package:
@@ -155,8 +154,9 @@ def test_office_container_boundaries(tmp_path, case):
         _replace_part(path, 'word/_rels/document.xml.rels', rels)
     else:
         _replace_part(path, 'word/document.xml', b' ' * (8 * 1024 * 1024 + 1))
-        with pytest.raises(InputBudgetExceeded, match='XML part size'):
-            parse_auto_outcome(path, 'docs', {}, tmp_path)
+        outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
+        assert (outcome.disposition, outcome.chunks) == ('unsupported', [])
+        assert outcome.reason == 'Office XML part size limit exceeded (8 MiB)'
         return
     result = parse_auto_outcome(path, 'docs', {}, tmp_path)
     if case == 'external':
@@ -210,19 +210,20 @@ def test_document_outcome_diagnostics_do_not_include_document_text(tmp_path):
     assert 'Release policy' not in diagnostic
 
 
-def test_input_size_and_worker_timeout_refuse_incomplete_extraction(tmp_path, monkeypatch):
+def test_input_size_and_worker_timeout_leave_only_that_document_out(tmp_path, monkeypatch):
     from daecore.document_extraction import limits
-    from daecore.input_budget import InputBudgetExceeded
 
     path = tmp_path / 'large.pdf'
     with path.open('wb') as output:
         output.truncate(64 * 1024 * 1024 + 1)
-    with pytest.raises(InputBudgetExceeded, match='input byte budget'):
-        parse_auto_outcome(path, 'docs', {}, tmp_path)
+    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    assert (outcome.disposition, outcome.chunks) == ('unsupported', [])
+    assert outcome.reason == 'input byte limit exceeded (64 MiB)'
     path = fixtures.pdf(tmp_path / 'slow.pdf')
     monkeypatch.setattr(limits, 'WORKER_SECONDS', .001)
-    with pytest.raises(InputBudgetExceeded, match='time limit'):
-        parse_auto_outcome(path, 'docs', {}, tmp_path)
+    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    assert (outcome.disposition, outcome.chunks) == ('unsupported', [])
+    assert outcome.reason == 'document extraction time limit exceeded (0.001 seconds)'
 
 
 @pytest.mark.parametrize('encoding,meta', [('utf-8', ''), ('utf-16', ''),
@@ -307,13 +308,12 @@ def test_authored_part_suffix_keeps_locations_before_and_after_chunk_splitting(t
 @pytest.mark.parametrize('suffix', ['docx', 'pptx'])
 @pytest.mark.parametrize('depth', [70, 300])
 def test_office_xml_depth_is_a_resource_failure(tmp_path, suffix, depth):
-    from daecore.input_budget import InputBudgetExceeded
-
     path = getattr(fixtures, suffix)(tmp_path / f'deep.{suffix}')
     with zipfile.ZipFile(path, 'a') as package:
         package.writestr('deep.xml', '<node>' * depth + 'Text' + '</node>' * depth)
-    with pytest.raises(InputBudgetExceeded, match='(?:nesting|XML parser resource) limit'):
-        parse_auto_outcome(path, 'docs', {}, tmp_path)
+    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    assert (outcome.disposition, outcome.chunks) == ('unsupported', [])
+    assert re.search(r'(?:nesting|XML parser resource) limit exceeded', outcome.reason)
 
 
 def test_html_fragment_targets_survive_without_creating_active_markup(tmp_path):
@@ -364,13 +364,12 @@ def test_html5_containers_and_base_urls_keep_link_meaning(tmp_path):
 
 
 def test_html_parser_depth_failure_never_publishes_recovered_text(tmp_path):
-    from daecore.input_budget import InputBudgetExceeded
-
     path = tmp_path / 'deep.html'
     path.write_text('<html><body>' + '<div>' * 300 + 'TRUNCATED_TEXT' + '</div>' * 300
                     + '</body></html>', encoding='utf-8')
-    with pytest.raises(InputBudgetExceeded, match='HTML parser resource limit'):
-        parse_auto_outcome(path, 'docs', {}, tmp_path)
+    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    assert (outcome.disposition, outcome.chunks, outcome.input_text) == ('unsupported', [], None)
+    assert outcome.reason.startswith('HTML parser resource limit exceeded')
 
 
 def test_pdf_annotations_preserve_uri_and_page_links_without_running_actions(tmp_path):

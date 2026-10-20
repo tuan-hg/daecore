@@ -67,7 +67,8 @@ class Projection:
         rendered = f'## {label}\n\n{text}\n\n'
         self.bytes += len(rendered.encode('utf-8'))
         if self.bytes > TEXT_BYTES or len(self.sections) >= PACKAGE_PARTS:
-            raise ExtractionLimit('extracted document text or section limit exceeded')
+            raise ExtractionLimit(f'extracted document text or section limit exceeded '
+                                  f'({TEXT_BYTES >> 20} MiB, {PACKAGE_PARTS:,} sections)')
         self.parts.append(rendered)
         heading = outline_document(f'## {label}\n', markdown=True, heading_attributes=False).entries[1].title
         self.sections.append({'heading': heading, 'projection_heading': label, 'location': location})
@@ -93,7 +94,7 @@ def check_tree(root) -> None:
         node, depth = pending.pop()
         count += 1
         if count > XML_NODES or depth > NESTING:
-            raise ExtractionLimit('document XML node or nesting limit exceeded')
+            raise ExtractionLimit(f'document XML node or nesting limit exceeded ({XML_NODES:,} nodes, {NESTING} levels)')
         pending.extend((child, depth + 1) for child in node)
 
 
@@ -106,13 +107,13 @@ def pdf(data: bytes) -> dict:
     if reader.is_encrypted:
         raise ExtractionRefused('password_protected')
     if len(reader.pages) > PDF_PAGES:
-        raise ExtractionLimit('PDF page limit exceeded')
+        raise ExtractionLimit(f'PDF page limit exceeded ({PDF_PAGES:,} pages)')
     projection = Projection('pdf', 'pypdf')
     annotation_count = 0
     for ordinal, page in enumerate(reader.pages, 1):
         contents = page.get_contents()
         if contents is not None and len(contents.get_data()) > XML_BYTES:
-            raise ExtractionLimit('PDF decoded page stream limit exceeded')
+            raise ExtractionLimit(f'PDF decoded page stream limit exceeded ({XML_BYTES >> 20} MiB)')
         if contents is not None and any(operator in {b'Do', b'm', b'l', b'c', b're', b'sh'}
                                         for _operands, operator in contents.operations):
             projection.omissions.add('PDF_images_and_drawings')
@@ -125,7 +126,7 @@ def pdf(data: bytes) -> dict:
         for reference in annotations.get_object() if annotations is not None else ():
             annotation_count += 1
             if annotation_count > PACKAGE_PARTS:
-                raise ExtractionLimit('PDF annotation limit exceeded')
+                raise ExtractionLimit(f'PDF annotation limit exceeded ({PACKAGE_PARTS:,} annotations)')
             annotation = reference.get_object()
             if annotation.get('/Subtype') != '/Link':
                 projection.omissions.add('PDF_annotations')

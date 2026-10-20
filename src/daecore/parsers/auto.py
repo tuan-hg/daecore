@@ -28,7 +28,7 @@ from daecore.document_formats import (
 )
 from daecore.documents.publication import document_is_sealed
 from daecore.file_read import lexical_path
-from daecore.input_budget import bounded_parse, charge
+from daecore.input_budget import DocumentLimitExceeded, bounded_parse, charge
 from daecore.parsers import (
     ChunkDict,
     ExtractionOutcome,
@@ -399,10 +399,17 @@ def parse_auto_outcome(
 
     Input hashing streams the admitted bytes, so even a rejected size-bound
     file has a stable identity without requiring whole-file materialization.
+    A file over its own limit is unsupported and yields no partial text.
     """
     try:
         with _input_snapshot(filepath, repo_root) as inspection:
-            return _parse_inspected(filepath, source_name, options, repo_root, inspection)
+            try:
+                return _parse_inspected(filepath, source_name, options, repo_root, inspection)
+            except DocumentLimitExceeded as exc:
+                return ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'unsupported', exc.reason,
+                                    inspection.sha256, inspection.byte_count)
+    except DocumentLimitExceeded as exc:
+        return ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'unsupported', exc.reason, None, None)
     except UnicodeError:
         return ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'malformed',
                             'invalid_unicode', None, None, malformed_records=1)

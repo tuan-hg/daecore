@@ -10,7 +10,6 @@ import pytest
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.documents.locators import locate_citation
 from daecore.documents.resolution import LinkSource, resolve_link
-from daecore.input_budget import InputBudgetExceeded
 from daecore.memory.evidence_inspection import inspect_evidence
 from daecore.retrieval import delta
 from daecore.server.packets import inspection_result
@@ -121,6 +120,38 @@ def test_document_full_delta_cold_citations_and_removal(document_workspace, monk
     assert 'docs/guide.docx' not in _documents(config)
 
 
+def _attention_entry(config, source_path):
+    with closing(connections.open_db(config.index_path)) as conn:
+        anomalies, _ = read_ingestion_report_anomalies(conn)
+    return next(item for item in anomalies if item.source_path == source_path)
+
+
+@pytest.mark.parametrize('limit', ['size', 'html', 'office'])
+def test_a_document_over_its_limit_is_left_out_by_a_delta_update(document_workspace, limit):
+    config = document_workspace
+    _build(config)
+    name, reason = {'size': ('guide.pdf', 'input byte limit exceeded (64 MiB)'),
+                    'html': ('guide.html', 'HTML parser resource limit exceeded'),
+                    'office': ('guide.docx', 'Office XML parser resource limit exceeded')}[limit]
+    path = config.repo_root / 'docs' / name
+    source_path = f'docs/{name}'
+    expected = {key: value for key, value in _documents(config).items() if key != source_path}
+    if limit == 'size':
+        with path.open('wb') as output:
+            output.truncate(64 * 1024 * 1024 + 1)
+    elif limit == 'html':
+        path.write_text('<html><body>' + '<div>' * 300 + 'Text' + '</div>' * 300 + '</body></html>', encoding='utf-8')
+    else:
+        with zipfile.ZipFile(path, 'a') as package:
+            package.writestr('deep.xml', '<node>' * 300 + 'Text' + '</node>' * 300)
+    delta.delta_update_for_file(config, path)
+    # The index matches the files: the document's older passages are gone.
+    assert _documents(config) == expected
+    assert not _passages(config, source_path)
+    entry = _attention_entry(config, source_path)
+    assert entry.parser_disposition == 'unsupported' and entry.reason.startswith(reason)
+
+
 def test_document_failure_does_not_replace_the_published_generation(document_workspace, monkeypatch):
     config = document_workspace
     _build(config)
@@ -128,37 +159,6 @@ def test_document_failure_does_not_replace_the_published_generation(document_wor
     passages = _passages(config)
     pointer = read_pointer(config.index_path)
     path = config.repo_root / 'docs' / 'guide.pdf'
-    original = path.read_bytes()
-    with path.open('wb') as output:
-        output.truncate(64 * 1024 * 1024 + 1)
-    with pytest.raises(InputBudgetExceeded):
-        delta.delta_update_for_file(config, path)
-    assert _documents(config) == before
-    assert _passages(config) == passages
-    assert read_pointer(config.index_path) == pointer
-    path.write_bytes(original)
-
-    html = config.repo_root / 'docs' / 'guide.html'
-    original_html = html.read_bytes()
-    html.write_text('<html><body>' + '<div>' * 300 + 'Text' + '</div>' * 300 + '</body></html>', encoding='utf-8')
-    with pytest.raises(InputBudgetExceeded, match='HTML parser resource limit'):
-        delta.delta_update_for_file(config, html)
-    assert _documents(config) == before
-    assert _passages(config) == passages
-    assert read_pointer(config.index_path) == pointer
-    html.write_bytes(original_html)
-
-    word = config.repo_root / 'docs' / 'guide.docx'
-    original_word = word.read_bytes()
-    with zipfile.ZipFile(word, 'a') as package:
-        package.writestr('deep.xml', '<node>' * 300 + 'Text' + '</node>' * 300)
-    with pytest.raises(InputBudgetExceeded, match='Office XML parser resource limit'):
-        delta.delta_update_for_file(config, word)
-    assert _documents(config) == before
-    assert _passages(config) == passages
-    assert read_pointer(config.index_path) == pointer
-    word.write_bytes(original_word)
-
     fixtures.pdf(path, ('A changed deployment needs an explicit rollback decision.',))
     writer = document_writers.write_document
 
@@ -177,14 +177,15 @@ def test_document_failure_does_not_replace_the_published_generation(document_wor
     assert _documents(config)['docs/guide.pdf'] != before['docs/guide.pdf']
 
 
-@pytest.mark.parametrize('declared', [False, True])
-@pytest.mark.parametrize('fault', ['size', 'worker_exit', 'worker_io', 'worker_output'])
-def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_path, monkeypatch, declared, fault):
+_NOTES_SOURCE = '[[workspace."ws-discovery".sources]]\nname = "notes"\npath = "notes.md"\n'
+
+
+def _built_document_workspace(tmp_path, monkeypatch, stanza):
+    """A guide PDF and Markdown notes, already published under ``stanza``."""
     from types import SimpleNamespace
 
     from daecore.config import load_config
-    from daecore.document_extraction import session
-    from daecore.retrieval import embedders, workspace_resolution
+    from daecore.retrieval import embedders
     from daecore.retrieval.build import global_build
     from daecore.workspace.registry import load_registry
     from tests._authority_fixtures import sync_authority_with_registry
@@ -197,43 +198,82 @@ def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_pat
     entry = WorkspaceEntry(workspace_id='ws-discovery', display_name='Discovery', root_path=str(root),
                            added_at='2026-10-19T00:00:00Z')
     register_workspace(entry)
-    sync_authority_with_registry({'ws-discovery': (
-        '[[workspace."ws-discovery".sources]]\nname = "notes"\npath = "notes.md"\n' if declared else ''
-    )})
+    sync_authority_with_registry({'ws-discovery': stanza})
     _inject_stub_prototypes(monkeypatch)
     embed = _MarkerEmbedder({'JUNKMARK': [0., 1.]}, [1., 0.])
     monkeypatch.setattr(embedders, 'make_admission_embedder',
                         lambda **_kwargs: SimpleNamespace(embed=lambda texts, **_options: embed(texts)))
     config = load_config(repo_root=root)
     global_build.build_global_index(config, load_registry())
-    before, passages, pointer = _documents(config), _passages(config), read_pointer(config.index_path)
-    assert set(before) == {'guide.pdf', 'notes.md'}
+    assert set(_documents(config)) == {'guide.pdf', 'notes.md'}
+    return entry, config, path
+
+
+def _origins(config, source_path):
     with closing(connections.open_db(config.index_path)) as conn:
-        assert {row[0] for row in conn.execute(
-            "SELECT origin FROM chunks WHERE source_path = 'guide.pdf'"
-        )} == {'discovered'}
+        return {row[0] for row in conn.execute('SELECT origin FROM chunks WHERE source_path = ?', (source_path,))}
 
-    if fault == 'size':
-        with path.open('wb') as output:
-            output.truncate(64 * 1024 * 1024 + 1)
-        error, message = InputBudgetExceeded, 'input byte budget'
-    else:
-        def failed_worker(*_args, **_kwargs):
-            from daecore.subprocesses import python_command
 
-            if fault == 'worker_io':
-                raise OSError('decoder launch unavailable')
-            if fault == 'worker_output':
-                return python_command('print("x" * 9000)')
-            return python_command('raise SystemExit(1)')
+@pytest.mark.parametrize('declared', [False, True])
+@pytest.mark.parametrize('fault', ['worker_exit', 'worker_io', 'worker_output'])
+def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_path, monkeypatch, declared, fault):
+    from daecore.document_extraction import session
+    from daecore.retrieval import workspace_resolution
+    from daecore.retrieval.build import global_build
+    from daecore.workspace.registry import load_registry
 
-        monkeypatch.setattr(session, 'python_module_command', failed_worker)
-        error, message = RuntimeError, 'document extraction'
-    with pytest.raises(error, match=message):
+    entry, config, _path = _built_document_workspace(tmp_path, monkeypatch, _NOTES_SOURCE if declared else '')
+    before, passages, pointer = _documents(config), _passages(config), read_pointer(config.index_path)
+    assert _origins(config, 'guide.pdf') == {'discovered'}
+
+    def failed_worker(*_args, **_kwargs):
+        from daecore.subprocesses import python_command
+
+        if fault == 'worker_io':
+            raise OSError('decoder launch unavailable')
+        if fault == 'worker_output':
+            return python_command('print("x" * 9000)')
+        return python_command('raise SystemExit(1)')
+
+    monkeypatch.setattr(session, 'python_module_command', failed_worker)
+    with pytest.raises(RuntimeError, match='document extraction'):
         workspace_resolution.resolve_workspace_config(entry, embedder_model=config.embedder_model,
                                                       persistent_admission_cache=False)
-    with pytest.raises(error, match=message):
+    with pytest.raises(RuntimeError, match='document extraction'):
         global_build.build_global_index(config, load_registry())
     assert _documents(config) == before
     assert _passages(config) == passages
     assert read_pointer(config.index_path) == pointer
+
+
+@pytest.mark.parametrize('origin', ['discovered', 'additive', 'declared'])
+def test_an_oversized_document_is_left_out_of_a_full_build(tmp_path, monkeypatch, caplog, origin):
+    from daecore.retrieval.build import global_build
+    from daecore.workspace.registry import load_registry
+
+    stanza = {
+        'discovered': '',
+        'additive': _NOTES_SOURCE,
+        'declared': _NOTES_SOURCE + '[[workspace."ws-discovery".sources]]\nname = "guide"\npath = "guide.pdf"\n'
+                    '[workspace."ws-discovery".discovery]\ncascade = false\n',
+    }[origin]
+    _entry, config, path = _built_document_workspace(tmp_path, monkeypatch, stanza)
+    assert _origins(config, 'guide.pdf') == {'declared' if origin == 'declared' else 'discovered'}
+    with path.open('wb') as output:
+        output.truncate(64 * 1024 * 1024 + 1)
+    caplog.clear()
+    global_build.build_global_index(config, load_registry())
+    # A closing count points to the per-file detail.
+    warnings = [record for record in caplog.records if 'guide.pdf' in record.getMessage()]
+    assert [(record.live_aggregate, record.live_aggregate_hint) for record in warnings] == [(
+        'non-clean parser outcomes' if origin == 'declared' else 'documents left out at extraction',
+        'per-file detail via `daecore sources`')]
+    # The index matches the files: the oversized document's older passages are gone.
+    assert set(_documents(config)) == {'notes.md'}
+    assert not _passages(config, 'guide.pdf')
+    entry = _attention_entry(config, 'guide.pdf')
+    assert entry.reason == 'input byte limit exceeded (64 MiB)'
+    if origin == 'declared':
+        assert (entry.entry_kind, entry.parser_disposition) == ('parser', 'unsupported')
+    else:
+        assert (entry.entry_kind, entry.stage) == ('admission', 'extraction')

@@ -11,9 +11,10 @@ from daecore.file_read import FileChangedError, open_checked_regular
 from daecore.input_budget import (
     JSON_MAX_INPUT_BYTES,
     CaptureBudget,
-    InputBudgetExceeded,
+    DocumentLimitExceeded,
     charge,
     document_input_limit,
+    limit_size,
 )
 
 
@@ -31,15 +32,22 @@ def capture_source(path, *, root, budget=None, destination=None, retain=False, o
 
     A destination is an already exclusively created, caller-owned private file.
     The observer receives bounded blocks from the same handle that is hashed.
+    A file over its format's input limit is never read. Copying or keeping it,
+    or exceeding an explicit ``max_bytes``, raises; a plain hash names it by its
+    size, so every inventory of the unchanged file agrees.
     """
     with open_checked_regular(path, root=root) as fd:
         info = os.fstat(fd)
+        explicit = max_bytes is not None
         if max_bytes is None and Path(path).suffix.lower() == '.json':
             max_bytes = JSON_MAX_INPUT_BYTES
         if max_bytes is None and Path(path).suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
             max_bytes = document_input_limit(Path(path).suffix.lower())
         if max_bytes is not None and info.st_size > max_bytes:
-            raise InputBudgetExceeded(f'{path}: format input byte budget exhausted')
+            if explicit or destination is not None or retain or observe is not None:
+                raise DocumentLimitExceeded(path, f'input byte limit exceeded ({limit_size(max_bytes)})')
+            identity = hashlib.sha256(b'daecore over-limit input\0%d' % info.st_size).hexdigest()
+            return SourceCapture(identity, info.st_size, b'', None)
         budget = budget or CaptureBudget(Path(destination.name).parent if destination is not None else None)
         budget.reserve(info.st_size, path, copied=destination is not None and budget.directory is not None)
         if destination is not None and budget.directory is None:

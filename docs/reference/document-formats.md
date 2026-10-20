@@ -83,9 +83,14 @@ inferred from similar wording.
 
 ## Extraction limits
 
-Each document is decoded separately. Exceeding a limit stops the operation
-with an explicit error; it never publishes truncated text as a complete result.
-The previous published index remains available after a failed rebuild.
+Each document is decoded separately. A document over one of these limits is
+left out as unsupported, with the exact limit recorded, and indexing continues
+with the other files. Truncated text is never published as a complete result,
+and the document's earlier indexed copy is removed so the index matches the
+files. Indexing ends with a count of left-out files that points to
+`daecore sources`. A decoder that fails or cannot be stopped, or the
+workspace-wide capture budget, still stops the operation and keeps the previous
+published index.
 
 | Limit | Ceiling |
 |---|---|
