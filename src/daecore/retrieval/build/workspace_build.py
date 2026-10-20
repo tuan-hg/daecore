@@ -488,6 +488,7 @@ def _build_workspace_rows_into(
                 del embedder
         return {
             'chunk_count': profiles.get_chunk_count(conn),
+            'workspace_chunks': profiles.get_workspace_chunk_counts(conn),
             'workspace': workspace_id,
             'embedded': len(needs),
             'cached': len(ded_ids) - len(needs),

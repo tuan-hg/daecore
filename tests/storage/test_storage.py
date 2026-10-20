@@ -58,6 +58,14 @@ class CountAndMetaTests:
 
         assert profiles.get_chunk_count(self.conn) == 2
 
+    def test_workspace_chunk_counts_leave_memory_rows_apart(self):
+        self.conn.execute('CREATE TABLE chunks (id TEXT, workspace_id TEXT, memory_id TEXT)')
+        self.conn.executemany('INSERT INTO chunks VALUES (?, ?, ?)', [
+            ('a', 'ws-a', None), ('b', 'ws-a', None), ('c', 'ws-b', None), ('m', 'ws-a', 'mem-1'),
+        ])
+
+        assert profiles.get_workspace_chunk_counts(self.conn) == {'ws-a': 2, 'ws-b': 1}
+
     def test_meta_create_and_update(self):
         assert metadata.get_meta(self.conn, 'indexed_at') is None
         metadata.set_meta(self.conn, 'indexed_at', '123')

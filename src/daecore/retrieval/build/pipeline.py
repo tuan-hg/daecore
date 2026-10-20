@@ -1198,6 +1198,7 @@ def run_candidate_pipeline(
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         result = {
             "chunk_count": profiles.get_chunk_count(conn),
+            "workspace_chunks": profiles.get_workspace_chunk_counts(conn),
             "workspaces": len(per_workspace),
             "memory_rows": memory_rows,
             "memory_projection_degraded": memory_metrics.degraded,

@@ -100,8 +100,11 @@ def _apply_intake(plan, flow) -> tuple[int, str, dict]:
     from daecore.workspace.scope import selector_argument
 
     term.step('info', 'Ingestion evidence', detail=f'daecore sources --workspace {selector_argument(entry, registry)}', stream=sys.stderr)
-    return exit_codes.OK, f"{term.count(stats['chunk_count'], 'chunk')} in workspace '{entry.display_name}'", {
+    # The shared total also holds other workspaces and saved or imported memory.
+    workspace_chunks = stats['workspace_chunks'].get(entry.workspace_id, 0)
+    return exit_codes.OK, f"{term.count(workspace_chunks, 'chunk')} in workspace '{entry.display_name}'", {
         'registered': True, 'publication_complete': True, 'chunk_count': stats['chunk_count'],
+        'workspace_chunk_count': workspace_chunks,
     }
 
 

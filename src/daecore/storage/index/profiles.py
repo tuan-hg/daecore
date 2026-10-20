@@ -571,6 +571,13 @@ def get_chunk_count(conn: sqlite3.Connection) -> int:
     return _count_rows(conn, 'chunks')
 
 
+def get_workspace_chunk_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Document chunks per workspace; saved and imported memory rows are apart."""
+    return {str(workspace_id): int(count) for workspace_id, count in conn.execute(
+        'SELECT workspace_id, COUNT(*) FROM chunks WHERE memory_id IS NULL GROUP BY workspace_id',
+    )}
+
+
 def get_chunk_counts_by_source(conn: sqlite3.Connection) -> dict[str, int]:
     """Return ``{source_name: chunk_count}`` for every source in the index.
 

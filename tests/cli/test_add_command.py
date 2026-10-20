@@ -230,6 +230,19 @@ def test_add_registers_and_builds(tmp_path, capsys):
         conn.close()
 
 
+def test_add_reports_its_workspace_chunks_apart_from_the_shared_index(tmp_path, capsys):
+    import json
+
+    for name in ('alpha', 'beta'):
+        root = tmp_path / name
+        _make_workspace(root, doc_name='guide.md', body=f'# {name}\n\nUse the {name} release procedure.\n')
+        assert _add(root, json=True) == 0
+        payload = json.loads(capsys.readouterr().out)
+    assert payload['chunk_count'] == 2
+    assert payload['workspace_chunk_count'] == 1
+    assert payload['detail'] == "1 chunk in workspace 'beta'"
+
+
 def test_add_builds_its_index_under_the_accepted_gpu_reserve(tmp_path):
     from daecore.inference.memory_budget import gpu_reserve_mb
     from tests._authority_fixtures import write_authority
@@ -245,7 +258,7 @@ def test_add_builds_its_index_under_the_accepted_gpu_reserve(tmp_path):
 
     def build(*_args, **_kwargs):
         seen.append(gpu_reserve_mb())
-        return {'chunk_count': 1}
+        return {'chunk_count': 1, 'workspace_chunks': {}}
 
     with mock.patch('daecore.retrieval.rebuild.rebuild_index', side_effect=build):
         assert _add(root) == 0
@@ -615,6 +628,7 @@ def test_add_yes_and_interactive_yes_apply_the_same_resolved_plan(
         built.append(True)
         return {
             'chunk_count': 1,
+            'workspace_chunks': {},
             'workspaces': 1,
             'scoped': False,
         }
