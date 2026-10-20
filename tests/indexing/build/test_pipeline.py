@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -127,7 +128,7 @@ def test_serving_vector_cache_requires_exact_embedding_semantics(tmp_path: Path)
     assert pipeline._serving_vectors_compatible(serving, _contract()) is True
 
 
-@pytest.mark.parametrize('schema', ['19', '20', '99', ''])
+@pytest.mark.parametrize('schema', ['19', '20', '25', '99', ''])
 def test_incompatible_schema_is_not_admitted_for_vector_reuse(tmp_path, schema):
     serving = connections.open_db(tmp_path / 'serving.db')
     try:
@@ -140,6 +141,32 @@ def test_incompatible_schema_is_not_admitted_for_vector_reuse(tmp_path, schema):
         assert pipeline._serving_vectors_compatible(serving, _contract()) is False
     finally:
         serving.close()
+
+
+@pytest.mark.parametrize('damage', [None, 'chunk-layout', 'search-layout', 'embedding-contract', 'later-schema'])
+def test_prior_inference_layout_is_checked_without_admitting_old_serving_state(tmp_path, monkeypatch, damage):
+    from daecore import schema_versions
+    from daecore.storage.index.errors import SchemaMismatchError
+    from daecore.storage.index.search_atoms import chunk_vector_relation
+
+    with closing(connections.open_db(tmp_path / 'prior.db')) as serving:
+        chunk_projection.init_schema(serving, embed_dim=3)
+        for key, value in {'embedder_model': 'model', 'embedder_dim': '3',
+                           'embedder_max_seq': '16', 'embedding_semantic_sha256': 'a' * 64,
+                           'schema_version': '26'}.items():
+            metadata.set_meta(serving, key, value)
+        if damage == 'chunk-layout':
+            serving.execute('ALTER TABLE chunks ADD COLUMN unknown_layout TEXT')
+        elif damage == 'search-layout':
+            serving.execute('DROP TABLE search_atoms')
+        elif damage == 'embedding-contract':
+            metadata.set_meta(serving, 'embedding_semantic_sha256', 'b' * 64)
+        elif damage == 'later-schema':
+            monkeypatch.setattr(schema_versions, 'INDEX_SCHEMA_VERSION', 28)
+        serving.commit()
+        assert pipeline._serving_vectors_compatible(serving, _contract()) is (damage is None)
+        with pytest.raises(SchemaMismatchError):
+            chunk_vector_relation(serving)
 
 
 def test_memory_store_open_failure_clears_resumed_candidate_rows(

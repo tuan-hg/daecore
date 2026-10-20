@@ -104,9 +104,9 @@ def facet_cache_for_window(
     """
     if not reuse_inference_artifacts or not chunks:
         return {}
-    from daecore.schema_versions import INDEX_SCHEMA_VERSION
+    from daecore.storage.index.search_atoms import inference_reuse_compatible
 
-    if serving is None or metadata.get_meta(serving, 'schema_version') != str(INDEX_SCHEMA_VERSION):
+    if serving is None or not inference_reuse_compatible(serving):
         return {}
     from daecore.inference.roles.classifier import FacetStamps
     from daecore.retrieval.build import source as build_source_module

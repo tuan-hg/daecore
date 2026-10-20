@@ -46,7 +46,7 @@ def reuse_serving_vectors(
     """
     if batch_size < 1:
         raise ValueError("vector-copy batch size must be positive")
-    chunk_vector_relation(serving)
+    chunk_vector_relation(serving, for_reuse=True)
     copied = 0
     bytes_reused = 0
 

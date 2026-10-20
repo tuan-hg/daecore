@@ -492,7 +492,33 @@ def withdrawal_revision(conn, *, workspace_ids=None, include_memory=True) -> int
     ))
 
 
-def chunk_vector_relation(conn) -> str:
+def inference_reuse_compatible(conn) -> bool:
+    """Admit only a known inference layout, without admitting it for serving.
+
+    The 26-to-27 upgrade changes document extraction metadata, not chunk,
+    facet or vector ownership. Its old descriptor remains read-only and is
+    never seeded. This exception expires when the current schema advances;
+    another upgrade must qualify its own reader instead of inheriting it.
+    """
+    from daecore.schema_versions import INDEX_SCHEMA_VERSION
+    from daecore.storage.database import DB_ERRORS
+    from daecore.storage.index.schema import chunk_column_diff
+
+    try:
+        row = conn.execute("SELECT value FROM daecore_meta WHERE key='schema_version'").fetchone()
+        version = str(row[0]) if row is not None else None
+        if version == str(INDEX_SCHEMA_VERSION):
+            return True
+        if (INDEX_SCHEMA_VERSION, version) != (27, '26'):
+            return False
+        return not search_schema_faults(conn) and all(
+            not any(chunk_column_diff(conn, table)) for table in ('chunks', 'chunk_parents')
+        )
+    except DB_ERRORS:
+        return False
+
+
+def chunk_vector_relation(conn, *, for_reuse: bool = False) -> str:
     """Validate current vector ownership before any reuse or comparison."""
     from daecore.schema_versions import INDEX_SCHEMA_VERSION
     from daecore.storage.index.errors import SchemaMismatchError
@@ -501,7 +527,7 @@ def chunk_vector_relation(conn) -> str:
         "SELECT value FROM daecore_meta WHERE key='schema_version'",
     ).fetchone()
     version = str(row[0]) if row is not None else None
-    if version == str(INDEX_SCHEMA_VERSION):
+    if version == str(INDEX_SCHEMA_VERSION) or (for_reuse and inference_reuse_compatible(conn)):
         return 'chunk_vectors'
     raise SchemaMismatchError(f'unsupported vector projection schema: {version}')
 

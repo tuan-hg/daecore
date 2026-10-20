@@ -16,7 +16,7 @@ from daecore.storage.index import chunk_projection, connections, errors, vector_
 from daecore.storage.index.citation_reading import clear_citation_statuses, write_citation_statuses
 from daecore.storage.index.document_state import clear_memory_links, write_memory_links
 from daecore.storage.index.document_writers import clear_mirrored_documents
-from daecore.storage.index.search_atoms import chunk_vector_relation
+from daecore.storage.index.search_atoms import chunk_vector_relation, exact_text_digest
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ def _serving_embeddings(serving, records) -> dict[str, tuple[str, bytes]]:
     ids = [record.id for record in records]
     placeholders = ",".join("?" for _ in ids)
     try:
-        relation = chunk_vector_relation(serving)
+        relation = chunk_vector_relation(serving, for_reuse=True)
         rows = serving.execute(
             "SELECT chunks.memory_id, chunks.content_ref, v.embedding_ref "
             f"FROM chunks JOIN {relation} v ON v.rowid = chunks.rowid "
@@ -64,6 +64,23 @@ def _projectable(records, *, consent):
 
     return [record for record in records
             if record.is_current and record_is_consented(record, consent)]
+
+
+def _candidate_embeddings(conn, texts) -> dict[str, bytes]:
+    """Reuse this build's exact-text vectors without retaining earlier windows."""
+    from daecore.storage.index.payloads import payloads
+
+    by_digest = {exact_text_digest(text): text for text in texts}
+    if not by_digest:
+        return {}
+    placeholders = ','.join('?' for _ in by_digest)
+    rows = conn.execute(
+        'SELECT a.text_sha256_bytes, v.embedding_ref FROM search_atoms a '
+        'JOIN vec_chunks v ON v.rowid=a.atom_id '
+        f'WHERE a.text_sha256_bytes IN ({placeholders})', list(by_digest),
+    ).fetchall()
+    vectors = payloads(conn).read(row[1] for row in rows)
+    return {by_digest[row[0]]: vector for row, vector in zip(rows, vectors, strict=True)}
 
 
 def _next_projected_memory_window(conn, *, batch_size: int):
@@ -151,13 +168,14 @@ def project_memory_records(
             if not live:
                 continue
             cached = _serving_embeddings(serving, live)
-            misses = [
-                record
-                for record in live
-                if record.id not in cached
-                or cached[record.id][0] != record.content
-            ]
-            miss_vectors: dict[str, bytes] = {}
+            vectors: dict[str, bytes] = {}
+            for record in live:
+                item = cached.get(record.id)
+                if item is not None and item[0] == record.content:
+                    vectors[record.content] = item[1]
+            texts = dict.fromkeys(record.content for record in live)
+            vectors.update(_candidate_embeddings(conn, texts))
+            misses = [text for text in texts if text not in vectors]
             if misses:
                 if embedder is None:
                     if embedder_factory is None:
@@ -166,26 +184,21 @@ def project_memory_records(
                         )
                     embedder = embedder_factory()
                 iterator = embedder.embed(
-                    [record.content for record in misses],
+                    misses,
                     batch_size=embed_batch_size,
                     parallel=None,
                 )
-                for record, vector in zip(misses, iterator, strict=True):
-                    miss_vectors[record.id] = vector_encoding.pack_embedding(vector)
+                for text, vector in zip(misses, iterator, strict=True):
+                    vectors[text] = vector_encoding.pack_embedding(vector)
                     embedded += 1
                     if embedded % 32 == 0:
                         report()
+            reused += len(live) - len(misses)
             for record in live:
-                cached_item = cached.get(record.id)
-                if cached_item is not None and cached_item[0] == record.content:
-                    vector = cached_item[1]
-                    reused += 1
-                else:
-                    vector = miss_vectors[record.id]
                 chunk_projection.upsert_memory_chunk(
                     conn,
                     chunk=record_to_chunk(record),
-                    embedding=vector,
+                    embedding=vectors[record.content],
                     now_epoch=now_epoch,
                 )
                 if record.origin is Origin.IMPORTED:

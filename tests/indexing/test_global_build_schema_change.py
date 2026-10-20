@@ -1,4 +1,4 @@
-"""A served generation stamped with the previous schema version is rebuilt without reuse."""
+"""Schema upgrades retain only explicitly compatible inference and source history."""
 from __future__ import annotations
 
 import os
@@ -31,10 +31,11 @@ pytestmark = pytest.mark.usefixtures(
 )
 
 
-def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_scratch_with_its_revisions_kept(tmp_path):
-    """The refresh after a schema change reuses no stamp or vector from the old
-    generation, yet every unchanged source keeps its revision occurrence and
-    first-observed time: the old generation is read for continuity, never seeded.
+@pytest.mark.parametrize('previous_schema,reuse_facets,reuse_vectors', [(26, True, True), (25, False, False)])
+def test_a_rebuild_reuses_only_compatible_inference(tmp_path, previous_schema, reuse_facets, reuse_vectors):
+    """Schema 26 has the same inference layout as 27; other old layouts do not
+    have an admitted reuse contract. Neither old descriptor is seeded, and
+    unchanged sources retain their revision occurrence and first-observed time.
 
     Only the stored version stamp is rewound; the generation keeps the current
     column layout, so this proves the version gates of facet and vector reuse.
@@ -87,7 +88,7 @@ def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_s
         previous = {tuple(row) for row in conn.execute(
             f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
         counts = _chunks_by_workspace(cfg.index_path)
-        metadata.set_meta(conn, "schema_version", str(schema.SCHEMA_VERSION - 1))
+        metadata.set_meta(conn, "schema_version", str(previous_schema))
         conn.commit()
     finally:
         conn.close()
@@ -96,8 +97,17 @@ def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_s
     calls["n"] = 0
     seen.clear()
     result = _build()
-    assert calls["n"] > 0, "no facet stamp may be reused across the schema change"
-    assert any("Free-form notes" in text for text in seen), "no vector may be reused across the schema change"
+    if reuse_facets:
+        assert calls["n"] == 0, "unchanged compatible facet stamps must be reused"
+        assert result['metrics']['facets_reused'] > 0
+    else:
+        assert calls["n"] > 0
+    if reuse_vectors:
+        assert not seen, "unchanged compatible vectors must be reused"
+        metrics = result['metrics']
+        assert metrics['vectors_reused_candidate'] + metrics['vectors_reused_serving'] > 0
+    else:
+        assert any("Free-form notes" in text for text in seen)
     assert result["metrics"]["candidate_adopted"] is False
     after = read_pointer(cfg.index_path)
     assert after is not None and after.generation == before.generation + 1

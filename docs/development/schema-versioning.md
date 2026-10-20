@@ -80,6 +80,13 @@ There is no automatic version incrementer and no general ladder of historical
 layouts. Opaque equality tokens do not encode an upgrade sequence; identical
 numbers on different contracts have no relationship.
 
+A new index layout can reuse earlier inference only through an explicitly
+qualified reader. The schema 26 → 27 transition retains vectors when their stored
+layout, exact text and model contracts match; facet stamps also need the current
+facet contract. It still builds and verifies a new index; ordinary serving readers
+reject schema 26. Unknown or incompatible layouts recompute. Another schema change
+must qualify its own reuse boundary rather than inherit this exception.
+
 One-time conversion tools and their data stay outside the tracked product.
 External preparation must bind the source and target formats, hold the
 installation maintenance lock, test rollback or safe continuation, validate the

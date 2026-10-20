@@ -89,6 +89,45 @@ def test_memory_projection_packs_misses_without_materializing_python_float_lists
         assert candidate.payloads.read([reference])[0] == vector_encoding.pack_embedding(vector)
 
 
+@pytest.mark.parametrize('separate_windows', [False, True])
+@pytest.mark.parametrize('warm', [False, True])
+def test_identical_owned_and_imported_text_keeps_both_records_with_one_vector(
+    tmp_path, separate_windows, warm,
+):
+    from daecore.memory import consent, native_import
+    from daecore.memory.records.coordinates import Origin
+    from daecore.sync.consent import grant_install_sources
+    from tests._helpers.records import make_record
+
+    source_root = tmp_path / 'notes'
+    source_root.mkdir()
+    grant_install_sources([native_import.NativeMemorySource('codex', source_root, (), 'imported:codex')])
+    source_id = consent.consent_state()['imported:codex']['source_id']
+    owned = _record('Same text from two independent sources.')
+    imported = make_record(owned.content, origin=Origin.IMPORTED,
+                           metadata={'_daecore_source_id': source_id})
+    batches = [[owned], [imported]] if separate_windows else [[owned, imported]]
+    embedder = _Embedder()
+    with closing(connections.open_db(tmp_path / 'served.db')) as serving, \
+            closing(connections.open_db(tmp_path / 'candidate.db')) as candidate:
+        chunk_projection.init_schema(serving, embed_dim=DIM)
+        chunk_projection.init_schema(candidate, embed_dim=DIM)
+        if warm:
+            chunk_projection.upsert_memory_chunk(serving, chunk=record_to_chunk(owned),
+                                                  embedding=_vector(0.2), now_epoch=1)
+            serving.commit()
+        metrics = project_memory_records(
+            candidate, serving=serving if warm else None, record_batches=batches,
+            embedder=embedder, embed_batch_size=4, now_epoch=2,
+        )
+        assert metrics.projected == 2
+        assert metrics.embedded == (0 if warm else 1)
+        assert metrics.reused == (2 if warm else 1)
+        assert embedder.calls == ([] if warm else [[owned.content]])
+        assert {row[0] for row in candidate.execute('SELECT memory_id FROM chunks')} == {owned.id, imported.id}
+        assert candidate.execute('SELECT COUNT(*) FROM vec_chunks').fetchone()[0] == 1
+
+
 def test_memory_projection_reuses_packed_serving_vectors_in_bounded_batches(tmp_path):
     serving = connections.open_db(tmp_path / "served.db")
     candidate = connections.open_db(tmp_path / "candidate.db")

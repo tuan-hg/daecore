@@ -155,7 +155,7 @@ def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> boo
     from daecore.storage.index.search_atoms import chunk_vector_relation
 
     try:
-        chunk_vector_relation(serving)
+        chunk_vector_relation(serving, for_reuse=True)
     except errors.SchemaMismatchError:
         return False
     from daecore.storage.index.chunk_projection import vector_schema_matches
