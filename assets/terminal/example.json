@@ -1,0 +1,55 @@
+{
+  "status_observed_at": "2026-10-20T18:01:03.964206+00:00",
+  "status_panels": [
+    {
+      "title": "Agents",
+      "rows": [
+        [
+          "sessions",
+          "2 connected now"
+        ],
+        [
+          "last call",
+          "19 min ago \u00b7 remember"
+        ],
+        [
+          "last 24 hours",
+          "145 calls \u00b7 8 of 14 tools"
+        ]
+      ]
+    },
+    {
+      "title": "Memory",
+      "rows": [
+        [
+          "saved",
+          "1,645 \u00b7 125 long-term \u00b7 1,520 short-term"
+        ],
+        [
+          "imported",
+          "910 \u00b7 Claude Code 633 \u00b7 Codex 277"
+        ]
+      ]
+    },
+    {
+      "title": "Workspaces",
+      "rows": [
+        [
+          "Workspace 1",
+          "769 files \u00b7 7,119 chunks"
+        ],
+        [
+          "Workspace 2",
+          "154 files \u00b7 1,363 chunks"
+        ]
+      ]
+    }
+  ],
+  "ingestion": {
+    "recorded_date": "2026-10-20",
+    "admitted_files": 781,
+    "sections": 8003,
+    "texts": 8536,
+    "chunks": 8701
+  }
+}

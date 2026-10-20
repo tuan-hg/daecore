@@ -45,7 +45,7 @@ Use local storage outside cloud-sync folders. A GPU is optional; setup checks
 the available hardware and prepares an execution profile. The CPU profile
 provides search without the GPU reranker.
 
-<details>
+<details open>
 <summary><strong>Install uv on Windows</strong></summary>
 
 Open PowerShell and install uv with
@@ -76,7 +76,7 @@ daecore setup
 uv supplies Python 3.13 if needed. If the command is not found after installation,
 run `uv tool update-shell` and reopen the terminal.
 
-<details>
+<details open>
 <summary><strong>Use pipx instead</strong></summary>
 
 With pipx 1.12 or later:
@@ -106,7 +106,7 @@ Setup works from any directory. Adding that directory's documents is a separate
 choice. Linux and macOS currently have portability checks, without full
 operational support. See [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions).
 
-<details>
+<details open>
 <summary>Let an agent handle setup</summary>
 
 Paste this into an agent that can run local commands:
@@ -146,11 +146,11 @@ for MCP tools. Memory imports currently support Claude Code and Codex.
 ## Shared memory, scoped documents
 
 <picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/brand/scope-mobile-dark.png">
-  <source media="(max-width: 600px)" srcset="assets/brand/scope-mobile-light.png">
-  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/scope-dark.png">
-  <source srcset="assets/brand/scope-light.png">
-  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/brand/scope-light.png" alt="Claude Code, Codex, Cursor and other compatible MCP agents share Daecore memory. The agent's workspace selection scopes document results, while saved and imported memories remain shared." width="880">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/terminal/scope-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="assets/terminal/scope-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/terminal/scope-dark.png">
+  <source srcset="assets/terminal/scope-light.png">
+  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/terminal/scope-light.png" alt="Claude Code, Codex, Cursor and other MCP agents connect to one Daecore on your machine. Saved decisions and lessons and imported Claude Code and Codex memory are available in every workspace; workspace documents are scoped by the agent's workspace." width="854">
 </picture>
 
 Saved and imported memories are shared across your installation; workspaces
@@ -169,6 +169,23 @@ PDF, Word and PowerPoint files are discovered automatically, within
 the [extraction limits](https://github.com/tuan-hg/daecore/blob/main/docs/reference/document-formats.md).
 Local HTML and structured files such as CSV and JSON use
 [declared sources](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md#workspace-sources-and-discovery).
+
+Indexing reports the work being done, with counts and timing beside the operation.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/terminal/ingestion-mobile-dark.png">
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="assets/terminal/ingestion-mobile-light.png">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/terminal/ingestion-dark.png">
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/terminal/ingestion-light.png">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/terminal/ingestion-mobile-dark.gif">
+  <source media="(max-width: 600px)" srcset="assets/terminal/ingestion-mobile-light.gif">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/terminal/ingestion-dark.gif">
+  <source srcset="assets/terminal/ingestion-light.gif">
+  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/terminal/ingestion-light.gif" alt="Illustrated add flow: detect relevant files, review and confirm the workspace's 781 documents, classify 8,003 sections, embed 8,536 texts, and finish with 8,701 chunks in workspace 'cedar'." width="854">
+</picture>
+
+*Illustrated add flow using the counts from a measured add of one local workspace.
+Playback is condensed; elapsed times are omitted.*
 
 ## Keep memory current
 
@@ -204,6 +221,25 @@ provides automatic synchronization between machines.
 | Update a published installation | `daecore update` |
 | Check managed host configuration | `daecore setup --check` |
 | Preview removal | `daecore uninstall --dry-run` |
+
+Status shows recent agent activity, saved and imported memory, and the documents
+in each workspace. Use `daecore status -v` for storage, model placement and service
+details.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/terminal/status-mobile-dark.png">
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="assets/terminal/status-mobile-light.png">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/terminal/status-dark.png">
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/terminal/status-light.png">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/terminal/status-mobile-dark.gif">
+  <source media="(max-width: 600px)" srcset="assets/terminal/status-mobile-light.gif">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/terminal/status-dark.gif">
+  <source srcset="assets/terminal/status-light.gif">
+  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/terminal/status-light.gif" alt="Type daecore status to see two connected agent sessions with 145 tool calls in the last 24 hours, 1,645 saved memories, 910 imported memories, and two workspaces with 923 searchable files and 8,482 chunks in total." width="854">
+</picture>
+
+*Local installation snapshot; workspace names are anonymized. These are selected
+sections of the full status output.*
 
 Use Daecore's update command to manage its runtime. Keep personal host
 instructions outside Daecore-managed sections, which updates can replace.
