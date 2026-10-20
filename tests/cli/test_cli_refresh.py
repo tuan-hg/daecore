@@ -4,8 +4,8 @@ builder-mode selection.
 `refresh` is workspace-scoped by default: it re-indexes ONLY the current
 (cwd-resolved) workspace, which must have been intaken via `absorb` first (else
 it refuses and points at `absorb`). `--all` rebuilds every
-registered workspace. A single-workspace registry makes the scoped path
-fall back to the global core (scoped == full for N=1).
+registered workspace. An absent or empty index makes the scoped path fall
+back to the global core.
 """
 
 from __future__ import annotations

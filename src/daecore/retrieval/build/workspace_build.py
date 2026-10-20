@@ -44,10 +44,12 @@ def build_workspace_index(
     workspaces) -- no re-walk / re-admit / re-embed of the others.
 
     Falls back to the trusted full `build_global_index` whenever a scoped update
-    is not provably safe: the index file is absent (nothing to merge into), the
-    target is the only registered workspace (scoped == full), or the on-disk
-    embedder differs from the configured one (every stored vector would be a
-    stale / dim-mismatched cache miss). The full path stays byte-unchanged.
+    is not provably safe: the index is absent or empty (nothing to merge into),
+    or the on-disk embedder differs from the configured one (every stored
+    vector would be a stale / dim-mismatched cache miss). An index holding only
+    memory still takes the scoped path for its first workspace; document writes
+    judge memory citations again in the same transaction. The full path stays
+    byte-unchanged.
 
     Embeddings are computed BEFORE the write transaction (ONNX inference is slow);
     the delete+insert+meta then commit atomically, so a mid-embed failure leaves
@@ -251,12 +253,8 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
     serving, pointer_repair_required = global_build.resolve_rebuild_source(config.index_path)
     if pointer_repair_required:
         return True
-    enabled_count = len(registry.enabled_workspaces())
     if (
         entry is None
-        # Disabled workspaces are not build members, so a single ENABLED
-        # workspace is the degenerate whole-index case.
-        or enabled_count <= 1
         or not serving.exists()
         or not global_build.existing_index_is_populated(str(serving))
     ):
@@ -298,6 +296,11 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
     try:
         probe = connections.open_db(str(serving))
         try:
+            if probe.execute('SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1').fetchone() is None:
+                # An index of memory alone has no passages to cut; the first
+                # workspace's scoped build stamps their geometry.
+                del expected_geometry_meta['passage_counter_sha256']
+                del expected_geometry_meta['passage_total_tokens']
             return any(
                 metadata.get_meta(probe, key) != value
                 for key, value in expected_geometry_meta.items()
@@ -739,10 +742,9 @@ def _write_workspace_index_meta(
     geometry,
 ) -> None:
     """Stamp the index meta a scoped rebuild owns: the embedder identity, the freshness watermark, the config
-    and authority hashes, and the chunking, passage and resolver contracts."""
+    and authority hashes, and every build contract a per-file update must share."""
     from uuid import uuid4 as _uuid4
 
-    from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
     from daecore.config import effective_embedder_max_seq
 
     metadata.set_meta(conn, 'embedder_model', effective_embedder)
@@ -772,26 +774,5 @@ def _write_workspace_index_meta(
             AUTHORITY_GEOMETRY_HASH_META,
             authority_geometry_hash,
         )
-    metadata.set_meta(
-        conn,
-        "chunking_contract_version",
-        str(CHUNKING_CONTRACT_VERSION),
-    )
-    metadata.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
-    metadata.set_meta(
-        conn,
-        "passage_counter_sha256",
-        geometry.counter.identity,
-    )
-    metadata.set_meta(
-        conn,
-        "passage_total_tokens",
-        str(geometry.max_total_tokens),
-    )
-    from daecore.documents.text import RESOLVER_CONTRACT_VERSION
-
-    metadata.set_meta(
-        conn,
-        "resolver_contract_version",
-        str(RESOLVER_CONTRACT_VERSION),
-    )
+    for key, value in freshness.build_contract_meta_values(geometry).items():
+        metadata.set_meta(conn, key, value)

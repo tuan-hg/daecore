@@ -198,24 +198,27 @@ class TestFallbacksToFullRebuild:
 
         assert called[0], "should have fallen back to build_global_index"
 
-    def test_single_workspace_triggers_full_rebuild(self, tmp_path, monkeypatch):
+    def test_unpopulated_index_triggers_full_rebuild(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
         monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
         root_a = _make_ws_root(tmp_path, "ws-a", "# A\n\nContent alpha.\n")
-        entry_a = _make_entry("ws-a", root_a)
-        # Registry with only ONE workspace
-        registry = Registry(workspaces=(entry_a,))
-
         index_path = tmp_path / "home" / "index.db"
-        cfg = _load_config(root_a, index_path)
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        empty = Registry(workspaces=())
+        _persist_registry_and_stanzas(empty)
+        with _patch_embedder():
+            build_global_index(_load_config(root_a, index_path), empty)
+        assert index_exists(index_path)
+        registry = Registry(workspaces=(_make_entry("ws-a", root_a),))
+        _persist_registry_and_stanzas(registry)
 
         called = [False]
         with mock.patch("daecore.retrieval.build.global_build.build_global_index",
                         side_effect=self._sentinel_rebuild(called)):
             with _patch_embedder():
-                build_workspace_index(cfg, registry, "ws-a")
+                build_workspace_index(_load_config(root_a, index_path), registry, "ws-a")
 
-        assert called[0], "single-workspace should fall back to build_global_index"
+        assert called[0], "an index without rows should fall back to build_global_index"
 
     def test_embedder_mismatch_triggers_full_rebuild(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
@@ -443,8 +446,7 @@ class TestScopedAbsorbPreservesMemoryRows:
         index_path.parent.mkdir(parents=True, exist_ok=True)
 
         # 1. Build a real two-workspace index so the scoped path is eligible
-        #    (it falls back to full rebuild when only one workspace exists or
-        #    the index is absent).
+        #    (it falls back to full rebuild when the index is absent or empty).
         _seed_index(index_path, root_a, "ws-a", root_b, "ws-b")
         assert index_exists(index_path)
 
@@ -506,6 +508,68 @@ class TestScopedAbsorbPreservesMemoryRows:
             "memory row must survive a scoped absorb of its origin workspace — "
             "the scoped delete must exclude memory rows (memory_id IS NULL guard)"
         )
+
+
+def _memory_rows(index_path: Path) -> list[tuple]:
+    conn = connections.open_db(str(index_path))
+    try:
+        return [tuple(row) for row in conn.execute(
+            "SELECT * FROM chunks WHERE memory_id IS NOT NULL ORDER BY id")]
+    finally:
+        conn.close()
+
+
+def _citation_statuses(index_path: Path) -> list[str]:
+    conn = connections.open_db(str(index_path))
+    try:
+        return [row[0] for row in conn.execute("SELECT DISTINCT status FROM citation_statuses")]
+    finally:
+        conn.close()
+
+
+def test_first_workspace_joins_a_memory_index_without_a_full_rebuild(tmp_path, monkeypatch):
+    """Setup leaves an index holding memory. Adding the first workspace writes
+    only that workspace: memory keeps its rows, and a citation of the
+    workspace's file resolves in the same publication."""
+    from contextlib import closing
+
+    from daecore.documents.identity import document_id
+    from daecore.memory.records.citations import CitationInput
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.document_targets import document_target
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
+    text = "# A\n\nContent alpha.\n"
+    root = _make_ws_root(tmp_path, "ws-a", text)
+    index_path = tmp_path / "home" / "index.db"
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    empty = Registry(workspaces=())
+    _persist_registry_and_stanzas(empty)
+    config = _load_config(root, index_path)
+    with closing(MemoryStore(config)) as store:
+        store.remember(
+            "Alpha content needs a review.",
+            citations=(CitationInput(document_id("ws-a", "docs/main.md")),),
+            corpus_resolver=lambda ref: document_target(ref, text, scope="ws-a", path="docs/main.md"),
+        )
+    with _patch_embedder(seed=1):
+        build_global_index(config, empty)
+    memory = _memory_rows(index_path)
+    assert memory and _citation_statuses(index_path) == ["stale"]
+
+    registry = Registry(workspaces=(_make_entry("ws-a", root),))
+    _persist_registry_and_stanzas(registry)
+    with _patch_embedder(seed=2), mock.patch(
+        "daecore.retrieval.build.global_build.build_global_index",
+        side_effect=AssertionError("the first workspace must not rebuild memory"),
+    ):
+        result = build_workspace_index(_load_config(root, index_path), registry, "ws-a")
+
+    assert result.get("scoped") is True
+    assert result["workspace_chunks"] == {"ws-a": 1}
+    assert _memory_rows(index_path) == memory
+    assert _citation_statuses(index_path) == ["current"]
 
 
 # ---------------------------------------------------------------------------

@@ -580,7 +580,7 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
 
 
 @pytest.mark.parametrize('serving', [False, True])
-def test_dispatch_prices_single_workspace_full_fallback(tmp_path, monkeypatch, serving):
+def test_dispatch_prices_the_full_fallback_without_a_populated_index(tmp_path, monkeypatch, serving):
     import daecore.cli.dispatch as cli_dispatch
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
     from daecore.retrieval import resource_posture as rp
