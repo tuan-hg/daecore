@@ -36,6 +36,8 @@ from daecore.server.watch_queues import WatchQueues
 _SKIPPED_SHOWN = 20
 # Seconds between retries of a stopped native observer's failed cleanup.
 _NATIVE_RETIRE_RETRY_SECONDS = 30.0
+# Retries of a newly watched root's failed catch-up sweep before the next start.
+_NEW_ROOT_SWEEP_RETRIES = 3
 
 
 class WatcherService:
@@ -50,6 +52,8 @@ class WatcherService:
         self._watcher_requested_watch_count: int = 0
         self._watcher_handler = None
         self._watcher_watches: dict[str, object] = {}
+        # Newly watched roots whose catch-up sweep failed, by failures so far.
+        self._watcher_unswept: dict[str, int] = {}
         self._watcher_root_config = None
         self._native_watcher_observer = None
         self._native_watcher_handler = None
@@ -807,7 +811,8 @@ class WatcherService:
         make a previously unavailable workspace routable while an observer is
         already running. In the first case the ordinary start path owns setup; in
         the second, retire obsolete watches and add uncovered roots, replaying
-        edits made before each new root's watch existed. Calling this before
+        edits made before each new root's watch existed; a failed replay is
+        retried by later passes, at most three times. Calling this before
         publication would race live policy against the served generation, so the
         rebuild callbacks above are its only callers.
         """
@@ -872,14 +877,35 @@ class WatcherService:
                     started.add(key)
             self._watcher_watch_count = len(scheduled)
             covered = set(scheduled) == desired
-        if started:
-            # Edits made before a root's watch existed, such as during `add`,
-            # have no event; replay them as the startup sweep does.
-            try:
-                self._deliver_sweep(self._startup_changed_paths(config, roots=started))
-            except Exception as exc:  # noqa: BLE001 - the next start sweeps again
-                stderr_note(f'daecore: new workspace sweep skipped ({exc})')
-        return covered
+            for key in set(self._watcher_unswept) - set(scheduled):
+                del self._watcher_unswept[key]
+            roots = started | set(self._watcher_unswept)
+        if not roots:
+            return covered
+        # Edits made before a root's watch existed, such as during `add`,
+        # have no event; replay them as the startup sweep does.
+        try:
+            sweep = self._startup_changed_paths(config, roots=roots)
+            self._deliver_sweep(sweep)
+            swept = not (sweep.skipped or sweep.degraded)
+        except Exception as exc:  # noqa: BLE001 - retried below
+            stderr_note(f'daecore: new workspace sweep skipped ({exc})')
+            swept = False
+        with self._watcher_started_lock:
+            for key in roots:
+                failures = 0 if swept else self._watcher_unswept.get(key, 0) + 1
+                if 0 < failures <= _NEW_ROOT_SWEEP_RETRIES:
+                    self._watcher_unswept[key] = failures
+                else:
+                    # Swept, or retried enough: the next start sweeps every root again.
+                    self._watcher_unswept.pop(key, None)
+            retry = bool(self._watcher_unswept)
+        lifecycle = self._workspace_lifecycle
+        if retry and lifecycle is not None:
+            # A publication callback ignores this result; the lifecycle repeats
+            # incomplete coverage every five seconds.
+            lifecycle.queue_coverage()
+        return covered and not retry
 
 
     def reconcile_native_coverage(self) -> None:
