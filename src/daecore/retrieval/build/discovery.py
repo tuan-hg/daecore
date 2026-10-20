@@ -441,18 +441,30 @@ def freeze_build_source_plan(config: Config) -> Config:
     return config
 
 
+def validated_source_snapshots(config: Config) -> None:
+    """Refuse a build whose frozen copies changed; later edits to the live files are drift."""
+    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+    if snapshot_store is None:
+        return
+    try:
+        snapshot_store.validate_snapshots()
+    except OSError as exc:
+        raise DiscoveryInputsChangedError('workspace source snapshot changed; retry the build') from exc
+
+
 def validated_build_source_plan(config: Config) -> None:
     """Refuse when current source membership or bytes differ from resolution."""
     snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
     if snapshot_store is None:
         return
     from daecore.admission.discovery import CandidateFingerprint
+    from daecore.file_read import FileChangedError
     from daecore.input_budget import CaptureBudget
     from daecore.source_capture import capture_source
 
+    validated_source_snapshots(config)
     budget = CaptureBudget()
     try:
-        snapshot_store.validate_snapshots()
         current_paths = tuple(sorted(set(collect_source_files(config))))
         current = tuple(sorted(
             (
@@ -464,6 +476,8 @@ def validated_build_source_plan(config: Config) -> None:
             ),
             key=lambda item: item.rel_path,
         ))
+    except (FileChangedError, FileNotFoundError):
+        current = None  # A source still changing, or removed, has drifted.
     except (OSError, ValueError) as exc:
         raise DiscoveryInputsChangedError(
             'workspace source plan could not be revalidated; retry the build'
@@ -492,31 +506,6 @@ def collect_source_files(config: Config) -> list[Path]:
             if src.is_file():
                 out.append(src.resolve())
     return out
-
-
-def validate_source_preimages(
-    preimages: tuple[tuple[Path, str], ...] | None,
-    *, root: Path,
-) -> None:
-    """Refuse an approved build when its exact source bytes have changed."""
-    if preimages is None:
-        return
-
-    from daecore.input_budget import CaptureBudget
-    from daecore.source_capture import capture_source
-
-    budget = CaptureBudget()
-    for path, expected_hash in preimages:
-        try:
-            actual_hash = capture_source(path, root=root, budget=budget).sha256
-        except OSError as exc:
-            raise RuntimeError(
-                f'approved source file is no longer readable: {path}: {exc}'
-            ) from exc
-        if actual_hash != expected_hash:
-            raise RuntimeError(
-                f'approved source file changed before index publication: {path}'
-            )
 
 
 class EmptyRebuildError(RuntimeError):

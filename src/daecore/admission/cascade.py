@@ -389,9 +389,18 @@ def _snapshot_worker_count(candidate_count: int) -> int:
 
 
 def _capture_snapshot_job(job):
+    from daecore.file_read import FileChangedError
+
     candidate, destination, root, budget, extraction = job
     try:
-        return candidate, destination, _snapshot_candidate(candidate, destination, root, budget, extraction), None
+        try:
+            snapshot = _snapshot_candidate(candidate, destination, root, budget, extraction)
+        except FileChangedError:
+            # A file saved while it was read gets one more read.
+            if destination is not None:
+                destination.unlink(missing_ok=True)
+            snapshot = _snapshot_candidate(candidate, destination, root, budget, extraction)
+        return candidate, destination, snapshot, None
     except OSError as exc:
         return candidate, destination, None, exc
 
@@ -475,9 +484,17 @@ def _snapshot_admission_inputs(
             for window in job_windows
             for result in executor.map(_capture_snapshot_job, window)
         )
+    from daecore.file_read import FileChangedError
+
     primary: BaseException | None = None
     try:
         for candidate, destination, captured, exc in results:
+            if isinstance(exc, FileChangedError | FileNotFoundError):
+                # Still changing or already removed: absent from this snapshot,
+                # and the next sync indexes whatever the file becomes.
+                if destination is not None:
+                    destination.unlink(missing_ok=True)
+                continue
             if exc is None:
                 snapshot = captured
                 assert snapshot is not None

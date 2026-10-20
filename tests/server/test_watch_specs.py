@@ -280,6 +280,47 @@ def test_published_nested_workspace_extends_coverage_and_keeps_scope_and_replay_
     assert all(row.get('replay') is True for row in harness.receipts('modified')[2:])
 
 
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_newly_watched_workspace_replays_edits_made_before_its_watch(watched_corpus, monkeypatch):
+    """An edit made while a workspace was being added, before its watch existed, syncs without a restart."""
+    from daecore.config import authority_config_path
+    from daecore.retrieval import delta as delta_module
+    from daecore.retrieval import rebuild
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from tests._helpers.watching import wait_for
+
+    harness = watched_corpus
+    added = harness.root.with_name('added-workspace')
+    (added / 'docs').mkdir(parents=True)
+    register_workspace(WorkspaceEntry(workspace_id='ws-added', display_name='added', root_path=str(added)))
+    with authority_config_path().open('a', encoding='utf-8') as handle:
+        handle.write('\n[[workspace."ws-added".sources]]\nname = "docs"\npath = "docs"\nrecursive = true\n'
+                     '[workspace."ws-added".discovery]\ncascade = false\n')
+
+    def build(config, _registry, **_kwargs):
+        _publish_config(config)
+        return {'chunk_count': 0}
+
+    calls = []
+
+    def delta(config, path, **_kwargs):
+        calls.append((config.workspace_id, path))
+        return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
+                'inserted': 1, 'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
+
+    monkeypatch.setattr(rebuild, 'rebuild_index', build)
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
+    edited = added / 'docs' / 'guide.md'
+    edited.write_text('# Guide\n\nWritten after the snapshot.\n', encoding='utf-8')
+    sweeps = len(harness.receipts('watcher_sweep'))
+    assert harness.serving.watchers.rebuild_all()
+    wait_for(lambda: calls)
+    assert calls == [('ws-added', edited)]
+    assert harness.receipts('modified')[-1].get('replay') is True
+    assert [(row['workspace_count'], row['replay_count'])
+            for row in harness.receipts('watcher_sweep')[sweeps:]] == [(1, 1)]
+
+
 def test_workspace_root_return_is_detected_without_an_existing_observer(watched_corpus):
     from daecore.server.lifecycle import close_serving, get_context
     from daecore.workspace.registry import load_registry

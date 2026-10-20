@@ -81,3 +81,57 @@ def test_export_keeps_rejected_candidate_evidence_out_of_the_selected_source_inv
         if restored is not None:
             restored.close()
         original.close()
+
+
+@pytest.mark.parametrize('persistent', [False, True])
+def test_a_declared_file_saved_while_it_is_read_is_retried_or_left_to_the_next_sync(
+    tmp_path, monkeypatch, persistent,
+):
+    from daecore.admission import discovery
+    from daecore.file_read import FileChangedError
+
+    paths = (tmp_path / 'stable.md', tmp_path / 'changing.md')
+    for path in paths:
+        path.write_text('# Note\n\nEvidence.\n', encoding='utf-8')
+    capture = discovery.capture_source
+    reads = []
+
+    def changing(path, **kwargs):
+        if Path(path).name == 'changing.md' and kwargs.get('destination') is not None:
+            reads.append(path)
+            if persistent or len(reads) == 1:
+                raise FileChangedError('input changed while it was read')
+        return capture(path, **kwargs)
+
+    monkeypatch.setattr(discovery, 'capture_source', changing)
+    store = discovery.DiscoveryContentSnapshotStore()
+    try:
+        store.freeze_source_plan(tmp_path, {'docs': paths})
+        assert len(reads) == 2
+        planned = {'stable.md'} if persistent else {'stable.md', 'changing.md'}
+        assert {item.rel_path for item in store.source_inventory} == planned
+        assert {path.name for path in store.planned_source_paths(tmp_path, 'docs')} == planned
+    finally:
+        store.close()
+
+
+def test_an_over_limit_declared_file_removed_while_it_is_planned_is_left_to_the_next_sync(tmp_path, monkeypatch):
+    from daecore.admission import discovery
+    from daecore.input_budget import DocumentLimitExceeded
+
+    path = tmp_path / 'large.json'
+    path.write_text('{}', encoding='utf-8')
+
+    def removed(path, **kwargs):
+        if kwargs.get('destination') is not None:
+            raise DocumentLimitExceeded(path, 'input byte limit exceeded (16 MiB)')
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(discovery, 'capture_source', removed)
+    store = discovery.DiscoveryContentSnapshotStore()
+    try:
+        store.freeze_source_plan(tmp_path, {'records': (path,)})
+        assert store.source_inventory == ()
+        assert store.source_mapping(tmp_path) == {}
+    finally:
+        store.close()

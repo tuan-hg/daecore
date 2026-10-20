@@ -404,19 +404,19 @@ def test_scoped_workspace_build_rechecks_the_revision(tmp_path):
     published = read_pointer(config.index_path)
     assert published is not None
 
-    real_validate = discovery.validate_source_preimages
+    real_validate = discovery.validated_source_snapshots
 
-    def validate_then_edit_config(expected, *, root):
+    def validate_then_edit_config(config):
         sync_authority_with_registry({
             'ws-a': _docs_stanza('ws-a', ignore='drafts/'),
             'ws-b': _docs_stanza('ws-b'),
         })
-        return real_validate(expected, root=root)
+        return real_validate(config)
 
     with mock.patch.dict(os.environ), mock.patch.object(
         embedders, 'make_embedder', return_value=_FakeEmbedder(),
     ), mock.patch.object(
-        discovery, 'validate_source_preimages', validate_then_edit_config,
+        discovery, 'validated_source_snapshots', validate_then_edit_config,
     ):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         result = workspace_build.build_workspace_index(

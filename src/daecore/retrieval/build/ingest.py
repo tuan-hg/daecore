@@ -43,7 +43,9 @@ def collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
         raise discovery.DiscoveryInputsChangedError(
             'workspace discovery source plan is unavailable; resolve a new build plan'
         )
-    discovery.validated_build_source_plan(config)
+    # The frozen copies are indexed; live edits since resolution are drift
+    # that publication notes and the next sync indexes.
+    discovery.validated_source_snapshots(config)
     source_overrides = (
         snapshot_store.source_mapping(config.repo_root)
         if snapshot_store is not None

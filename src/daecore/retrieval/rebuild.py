@@ -174,8 +174,7 @@ def wait_for_manual_build(run_build, *, on_wait=None):
 
 def rebuild_index(
     config, registry, *, workspace_id=None, cold=False,
-    workspace_config_overrides=None, workspace_source_preimages=None,
-    precommit_validator=None,
+    workspace_config_overrides=None, precommit_validator=None,
     yield_to_manual_priority=False,
     persist_workspace_availability=True,
 ):
@@ -196,17 +195,12 @@ def rebuild_index(
         options = {}
         if workspace_config_overrides is not None:
             options['workspace_config_overrides'] = workspace_config_overrides
-        if workspace_source_preimages is not None:
-            if set(workspace_source_preimages) != {workspace_id}:
-                raise ValueError('workspace rebuild source preimages must match its workspace')
-            options['expected_source_preimages'] = workspace_source_preimages[workspace_id]
         if yield_to_manual_priority:
             options['yield_to_manual_priority'] = True
         return workspace_build.build_workspace_index(config, registry, workspace_id, **options)
     options = {}
     for name, value in (
         ('workspace_config_overrides', workspace_config_overrides),
-        ('workspace_source_preimages', workspace_source_preimages),
         ('precommit_validator', precommit_validator),
     ):
         if value is not None:

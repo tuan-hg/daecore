@@ -250,7 +250,6 @@ class TestFallbacksToFullRebuild:
         )
 
         overrides = {"ws-a": cfg_mismatched}
-        source_preimages = ((root_a / "README.md", "approved-sha256"),)
         from daecore.retrieval.rebuild import rebuild_index
 
         with mock.patch(
@@ -263,14 +262,12 @@ class TestFallbacksToFullRebuild:
                     registry,
                     workspace_id="ws-a",
                     workspace_config_overrides=overrides,
-                    workspace_source_preimages={"ws-a": source_preimages},
                 )
 
         rebuild.assert_called_once_with(
             cfg_mismatched,
             registry,
             workspace_config_overrides=overrides,
-            workspace_source_preimages={"ws-a": source_preimages},
             # Operator absorb stays non-preemptible through the fallback: a
             # concurrent manual refresh must not silently cancel it.
             yield_to_manual_priority=False,

@@ -110,9 +110,9 @@ bytes at the same filename.
 Admission can capture source bytes and bind them to a candidate inventory and
 the chosen policy. The [build discovery owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/build/discovery.py)
 freezes per-source membership and validates those copies. Parsing then reads
-the captured inputs, not an unrelated later version fetched by filename. Missing,
-incomplete or unverifiable captured inputs refuse the build. A source plan is
-not safely reusable after its owned copies have been released.
+the captured inputs, not an unrelated later version fetched by filename. A
+changed or unverifiable copy refuses the build. A source plan is not safely
+reusable after its owned copies have been released.
 
 PDF, HTML, DOCX and PPTX extraction shares one bounded decoder within a build.
 Admission and parsing reuse a disk-backed result only for matching source bytes
@@ -123,11 +123,15 @@ it. A document over its own limit stops only its decoder, and the next document
 starts a fresh one. Exported setup plans retain raw copies and rederive their
 projections in the receiving process.
 
-Files can still change while a long build runs. The code distinguishes
-untrustworthy capture from ordinary drift in the live source tree: a verified
-candidate built from frozen, admitted bytes can remain safe but need catch-up.
-Publication reconciliation compares identities and records unsettled work;
-successful pointer replacement alone must not claim every later edit was included.
+Files can still change while a build runs, and such edits never stop it. A file
+saved while it is captured is read once more; one still changing, or removed,
+is left out of the snapshot. Edits made after the snapshot, including during
+the approval prompt of `daecore add`, are drift: the build indexes its frozen
+bytes and notes the drift. Publication reconciliation compares identities,
+applies the later edits it can, and records unsettled work; successful pointer
+replacement alone must not claim every later edit was included. When the
+daemon starts watching a newly added workspace, it replays any edit made before
+that watch existed, as it does for every workspace when it starts.
 The [publication path](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/build/publication.py)
 keeps completion evidence separate from merely finishing model computation.
 

@@ -93,9 +93,6 @@ def build_global_index(
     cold: bool = False,
     persist_workspace_availability: bool = True,
     workspace_config_overrides: dict[str, Config | None] | None = None,
-    workspace_source_preimages: (
-        dict[str, tuple[tuple[Path, str], ...]] | None
-    ) = None,
     precommit_validator: Callable[[Path], None] | None = None,
     target_encryption_key: bytes | None = None,
     yield_to_manual_priority: bool = False,
@@ -119,7 +116,6 @@ def build_global_index(
             cold=cold,
             persist_workspace_availability=persist_workspace_availability,
             workspace_config_overrides=workspace_config_overrides,
-            workspace_source_preimages=workspace_source_preimages,
             precommit_validator=precommit_validator,
             target_encryption_key=target_encryption_key,
             yield_to_manual_priority=yield_to_manual_priority,
@@ -156,9 +152,6 @@ def build_global_index_leased(
     cold: bool = False,
     persist_workspace_availability: bool = True,
     workspace_config_overrides: dict[str, Config | None] | None = None,
-    workspace_source_preimages: (
-        dict[str, tuple[tuple[Path, str], ...]] | None
-    ) = None,
     precommit_validator: Callable[[Path], None] | None = None,
     target_encryption_key: bytes | None = None,
     yield_to_manual_priority: bool = False,
@@ -225,7 +218,6 @@ def build_global_index_leased(
             allow_empty=allow_empty,
             persist_workspace_availability=persist_workspace_availability,
             workspace_config_overrides=workspace_config_overrides,
-            workspace_source_preimages=workspace_source_preimages,
             embed_lease=embed_lease,
             classifier_providers=classifier_providers,
             resolved_workspace_configs=resolved_workspace_configs,
@@ -332,7 +324,6 @@ def build_global_index_leased(
                     target,
                     sealed,
                     resolved_workspace_configs=resolved_workspace_configs,
-                    workspace_source_preimages=workspace_source_preimages,
                     precommit_validator=precommit_validator,
                 )
                 if config_withheld is not None:
@@ -442,7 +433,6 @@ def _prepare_workspaces(
     allow_empty: bool,
     persist_workspace_availability: bool,
     workspace_config_overrides: dict[str, Config | None] | None,
-    workspace_source_preimages: dict[str, tuple[tuple[Path, str], ...]] | None,
     embed_lease,
     classifier_providers,
     resolved_workspace_configs: dict[str, Config],
@@ -546,12 +536,6 @@ def _prepare_workspaces(
             resolved_workspace_configs[entry.workspace_id] = pcfg
         pcfg = discovery.freeze_build_source_plan(pcfg)
         resolved_workspace_configs[entry.workspace_id] = pcfg
-        expected_preimages = (
-            workspace_source_preimages.get(entry.workspace_id)
-            if workspace_source_preimages is not None
-            else None
-        )
-        discovery.validate_source_preimages(expected_preimages, root=pcfg.repo_root)
         prepared.append(PreparedWorkspace(
             entry=entry,
             config=pcfg,
@@ -740,7 +724,6 @@ def _verify_before_commit(
     sealed: _SealedContract,
     *,
     resolved_workspace_configs: dict[str, Config],
-    workspace_source_preimages: dict[str, tuple[tuple[Path, str], ...]] | None,
     precommit_validator: Callable[[Path], None] | None,
 ) -> str | None:
     """Recheck the candidate's inputs just before the flip.
@@ -749,11 +732,6 @@ def _verify_before_commit(
     """
     from daecore.retrieval.build.identity import BuildIdentityError
 
-    if workspace_source_preimages is not None:
-        for workspace_id, preimages in workspace_source_preimages.items():
-            if workspace_id not in resolved_workspace_configs:
-                raise BuildIdentityError('approved source workspace is absent from the resolved build')
-            discovery.validate_source_preimages(preimages, root=resolved_workspace_configs[workspace_id].repo_root)
     drift_notes: list[str] = []
     for entry in registry.enabled_workspaces():
         pcfg = resolved_workspace_configs.get(entry.workspace_id)

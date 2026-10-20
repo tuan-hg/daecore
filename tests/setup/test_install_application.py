@@ -356,7 +356,7 @@ def test_success_runs_public_verification_in_order_and_accounts_for_every_node(
 
 
 @pytest.mark.parametrize("change", ["contents", "membership", "snapshot"])
-def test_approved_source_copies_are_checked_before_refresh_and_released_on_refusal(
+def test_approved_source_copies_are_checked_before_refresh_and_released(
     corpus,
     install_commands,
     change,
@@ -383,8 +383,11 @@ def test_approved_source_copies_are_checked_before_refresh_and_released_on_refus
             result = install.apply_install(plan, flow=flow)
         finally:
             plan.close()
-    assert result.exit_code == 1
-    assert "refresh" not in [call[0] for call in install_commands["calls"]]
+    # Edits after approval are later changes for the next sync; only a
+    # changed private copy fails the approved snapshot.
+    refused = change == "snapshot"
+    assert result.exit_code == (1 if refused else 0)
+    assert ("refresh" in [call[0] for call in install_commands["calls"]]) is not refused
     assert not frozen.root.exists()
 
 

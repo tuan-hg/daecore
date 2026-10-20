@@ -668,37 +668,19 @@ def test_add_yes_and_interactive_yes_apply_the_same_resolved_plan(
     assert built == [True, True]
 
 
-@pytest.mark.parametrize('mutation', ['config', 'source-membership', 'source-content'])
-def test_add_refuses_when_approved_source_plan_becomes_stale(
-    tmp_path, monkeypatch, capsys, mutation,
-):
-    """Prompt-window changes cannot widen or alter the approved intake."""
+def test_add_refuses_when_the_approved_configuration_changes(tmp_path, monkeypatch, capsys):
+    """A configuration change during the prompt is a different approval."""
     from daecore.approval import ApprovalDecision, ApprovalStatus
+    from daecore.config import authority_config_path
 
     root = tmp_path / 'repo-stale'
-    _make_workspace(
-        root,
-        doc_name='guide.md',
-        body='# Guide\n\nOriginal approved source content.\n',
-    )
-    guide = root / 'docs' / 'guide.md'
+    _make_workspace(root, doc_name='guide.md', body='# Guide\n\nOriginal approved source content.\n')
 
     def approve(**_kwargs):
-        if mutation == 'config':
-            from daecore.config import authority_config_path
-
-            authority = authority_config_path()
-            before = authority.read_bytes() if authority.exists() else b''
-            authority.parent.mkdir(parents=True, exist_ok=True)
-            authority.write_bytes(before + b'\n# changed after approval\n')
-        elif mutation == 'source-membership':
-            (root / 'docs' / 'late.md').write_text(
-                '# Late\n\nNot part of the approved intake.\n', encoding='utf-8',
-            )
-        else:
-            guide.write_text(
-                '# Guide\n\nContent changed after approval.\n', encoding='utf-8',
-            )
+        authority = authority_config_path()
+        before = authority.read_bytes() if authority.exists() else b''
+        authority.parent.mkdir(parents=True, exist_ok=True)
+        authority.write_bytes(before + b'\n# changed after approval\n')
         return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
 
     built = []
@@ -714,6 +696,41 @@ def test_add_refuses_when_approved_source_plan_becomes_stale(
     rendered = capsys.readouterr().err
     assert 'interactive approval granted' in rendered
     assert 'approved workspace intake no longer matches disk' in rendered
+
+
+@pytest.mark.parametrize('mutation', ['source-membership', 'source-content'])
+def test_add_completes_when_files_change_during_approval(tmp_path, monkeypatch, capsys, mutation):
+    """File edits during the prompt never stop `add`: publication catches up an
+    edited file, and a new file is left to the next sync."""
+    import hashlib
+    from contextlib import closing
+
+    from daecore.approval import ApprovalDecision, ApprovalStatus
+    from daecore.config import load_config
+    from daecore.storage.index import connections
+
+    root = tmp_path / 'repo-changing'
+    _make_workspace(root, doc_name='guide.md', body='# Guide\n\nOriginal approved source content.\n')
+    guide = root / 'docs' / 'guide.md'
+
+    def approve(**_kwargs):
+        if mutation == 'source-membership':
+            (root / 'docs' / 'late.md').write_text('# Late\n\nWritten while approval was open.\n', encoding='utf-8')
+        else:
+            guide.write_text('# Guide\n\nContent changed after approval.\n', encoding='utf-8')
+        return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
+
+    monkeypatch.setattr('daecore.approval.approve_binary', approve)
+    with model_free_release_stack():
+        assert cmd_add(SimpleNamespace(path=str(root), yes=False)) == exit_codes.OK
+    entry = workspace_at_root(load_registry(), root)
+    assert entry is not None
+    with closing(connections.open_db(load_config().index_path)) as conn:
+        indexed = dict(conn.execute(
+            "SELECT source_path, input_content_sha256 FROM ingestion_report_entries "
+            "WHERE workspace_id = ? AND entry_kind = 'parser'", (entry.workspace_id,)).fetchall())
+    assert indexed == {'docs/guide.md': hashlib.sha256(guide.read_bytes()).hexdigest()}
+    assert 'Workspace sources changed during indexing' in capsys.readouterr().err
 
 
 def test_add_refuses_a_config_change_that_lands_after_the_final_check(tmp_path, monkeypatch, capsys):

@@ -34,7 +34,6 @@ def build_workspace_index(
     *,
     workspace_config_override: Config | None = None,
     workspace_config_overrides: dict[str, Config | None] | None = None,
-    expected_source_preimages: tuple[tuple[Path, str], ...] | None = None,
     yield_to_manual_priority: bool = False,
 ) -> dict:
     """Incrementally (re)index ONLY `workspace_id` into the shared global index,
@@ -91,20 +90,10 @@ def build_workspace_index(
             and workspace_config_overrides[workspace_id] is None):
         return {'mode': 'workspace', 'skipped': [workspace_id],
                 'publication_incomplete': 'workspace-unavailable-at-approval'}
-    source_preimages = (
-        {workspace_id: expected_source_preimages}
-        if expected_source_preimages is not None else None
-    )
     if workspace_refresh_requires_global(config, registry, workspace_id):
-        if workspace_config_overrides is None and source_preimages is None:
-            return global_build.build_global_index(
-                config, registry,
-                yield_to_manual_priority=yield_to_manual_priority,
-            )
         return global_build.build_global_index(
             config, registry,
             workspace_config_overrides=workspace_config_overrides,
-            workspace_source_preimages=source_preimages,
             yield_to_manual_priority=yield_to_manual_priority,
         )
 
@@ -118,15 +107,9 @@ def build_workspace_index(
         probe.close()
     if idx_model and idx_model != effective_embedder:
         # Whole index is stale under a new embedder — only a full rebuild is correct.
-        if workspace_config_overrides is None and source_preimages is None:
-            return global_build.build_global_index(
-                config, registry,
-                yield_to_manual_priority=yield_to_manual_priority,
-            )
         return global_build.build_global_index(
             config, registry,
             workspace_config_overrides=workspace_config_overrides,
-            workspace_source_preimages=source_preimages,
             yield_to_manual_priority=yield_to_manual_priority,
         )
 
@@ -158,7 +141,6 @@ def build_workspace_index(
     build_started_micro = time.time()
     with gens.generation_lease(src_path):
         try:
-            discovery.validate_source_preimages(expected_source_preimages, root=pcfg.repo_root)
             ingestion_entries = []
             parse_outcomes: dict[tuple[str, str], object] = {}
 
@@ -207,7 +189,6 @@ def build_workspace_index(
                 started_epoch=build_started_epoch,
                 started_micro=build_started_micro,
             )
-            discovery.validate_source_preimages(expected_source_preimages, root=pcfg.repo_root)
             freshness._report_publication_drift(freshness.publication_drift_notes(
                 pcfg,
                 inventory=discovery._workspace_discovery_eligible(pcfg),

@@ -21,7 +21,7 @@ from daecore.document_formats import (
     EVALUATION_REPORT_SUFFIXES,
 )
 from daecore.file_hash import sha256_file
-from daecore.file_read import lexical_path
+from daecore.file_read import FileChangedError, lexical_path
 from daecore.filesystem_walk import (
     INTRINSIC_SKIP_DIRS,
     TraversalLimits,
@@ -354,26 +354,43 @@ class DiscoveryContentSnapshotStore:
         if original_path is not None:
             self._original_paths[normalized] = lexical_path(original_path)
 
-    def _capture_source(self, repo_root: Path, source_path: Path) -> str:
-        """Add one declared source that the convention walker did not copy."""
+    def _capture_source(self, repo_root: Path, source_path: Path) -> str | None:
+        """Add one declared source that the convention walker did not copy.
+
+        A file saved while it is read gets one more read. One still changing,
+        or removed, stays out of this plan; the next sync indexes it.
+        """
         absolute = lexical_path(source_path)
         rel_path = self.source_key(repo_root, absolute)
         self._original_paths[rel_path] = absolute
         if rel_path in self._hashes:
             return rel_path
         destination = self.destination_for(rel_path)
+
+        def copy():
+            try:
+                with destination.open('xb') as target:
+                    return capture_source(absolute, root=repo_root, budget=self.capture_budget,
+                                          destination=target), None
+            except DocumentLimitExceeded as exc:
+                destination.unlink(missing_ok=True)
+                # Planned by its size and never copied; parsing reports it unsupported.
+                return capture_source(absolute, root=repo_root, budget=self.capture_budget), exc.reason
+            except BaseException:
+                destination.unlink(missing_ok=True)
+                raise
+
         try:
-            with destination.open('xb') as target:
-                capture = capture_source(absolute, root=repo_root, budget=self.capture_budget, destination=target)
-        except DocumentLimitExceeded as exc:
-            destination.unlink(missing_ok=True)
-            # Planned by its size and never copied; parsing reports it unsupported.
-            self._hashes[rel_path] = capture_source(absolute, root=repo_root, budget=self.capture_budget).sha256
-            self._over_limit[rel_path] = exc.reason
+            try:
+                capture, over_limit = copy()
+            except FileChangedError:
+                capture, over_limit = copy()
+        except (FileChangedError, FileNotFoundError):
+            return None
+        if over_limit is not None:
+            self._hashes[rel_path] = capture.sha256
+            self._over_limit[rel_path] = over_limit
             return rel_path
-        except BaseException:
-            destination.unlink(missing_ok=True)
-            raise
         self.register(rel_path, destination, capture.sha256)
         return rel_path
 
@@ -392,8 +409,8 @@ class DiscoveryContentSnapshotStore:
         try:
             for source_name, paths in paths_by_source.items():
                 rel_paths = tuple(
-                    self._capture_source(repo_root, path)
-                    for path in paths
+                    rel_path for rel_path in (self._capture_source(repo_root, path) for path in paths)
+                    if rel_path is not None
                 )
                 plan[source_name] = rel_paths
                 all_paths.update(rel_paths)

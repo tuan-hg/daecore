@@ -79,8 +79,7 @@ def _apply_intake(plan, flow) -> tuple[int, str, dict]:
         pin_gpu_reserve_mb(root_config.resources.gpu_reserve_mb)
         with term.suspend_live_output(stream=sys.stderr):
             stats = rebuild_index(root_config, registry, workspace_id=entry.workspace_id,
-                                  workspace_config_overrides={entry.workspace_id: plan.workspace_config},
-                                  workspace_source_preimages={entry.workspace_id: plan.source_preimages})
+                                  workspace_config_overrides={entry.workspace_id: plan.workspace_config})
     except ResidencyEscalationRequired as exc:
         term.step('fail', 'Index build requires exclusive maintenance', detail=str(exc), stream=sys.stderr)
         term.fix_hint('daecore refresh', stream=sys.stderr)

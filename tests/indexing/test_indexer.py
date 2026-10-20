@@ -601,6 +601,48 @@ class DiscoveryInventoryPublicationTests:
             discovery.validated_build_source_plan(config)
             discovery.release_discovery_content_snapshot(config)
 
+    def test_a_declared_source_changing_during_the_publication_check_is_drift(self):
+        from daecore.file_read import FileChangedError
+        from daecore.workspace.registry import WorkspaceEntry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'tests').mkdir()
+            (root / 'tests' / 'note.md').write_text('# Note\n\nDeclared evidence.\n', encoding='utf-8')
+            from tests._authority_fixtures import write_stanzas
+            write_stanzas({
+                'ws-declaredchanging': (
+                    '[[workspace."ws-declaredchanging".sources]]\n'
+                    'name = "declared"\n'
+                    'path = "tests/note.md"'
+                ),
+            })
+            entry = WorkspaceEntry(
+                workspace_id='ws-declaredchanging',
+                display_name='declared-changing',
+                root_path=str(root),
+            )
+            config = workspace_resolution.resolve_workspace_config(
+                entry,
+                embedder_model=model_policy.EMBED_MODEL,
+                embed_for_admission=True,
+            )
+            assert config is not None
+            try:
+                # Publication notes drift and keeps the build.
+                for error in (FileChangedError('input changed while it was read'), FileNotFoundError('removed')):
+                    with mock.patch('daecore.source_capture.capture_source', side_effect=error):
+                        with pytest.raises(discovery.DiscoveryInputsDriftedError):
+                            discovery.validated_build_source_plan(config)
+                # A missing private copy is not drift: the build's own input is gone.
+                for copy in config.discovery_content_snapshot_store.source_mapping(root).values():
+                    copy.unlink()
+                with pytest.raises(discovery.DiscoveryInputsChangedError) as refused:
+                    discovery.validated_build_source_plan(config)
+                assert not isinstance(refused.value, discovery.DiscoveryInputsDriftedError)
+            finally:
+                discovery.release_discovery_content_snapshot(config)
+
 
 class ConcurrentWriterSafetyTests:
     """The generational replacement for `_atomic_swap_index` (since

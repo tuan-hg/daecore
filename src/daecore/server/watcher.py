@@ -806,7 +806,8 @@ class WatcherService:
         Config reconciliation may finish before the file watcher starts, or may
         make a previously unavailable workspace routable while an observer is
         already running. In the first case the ordinary start path owns setup; in
-        the second, retire obsolete watches and add uncovered roots. Calling this before
+        the second, retire obsolete watches and add uncovered roots, replaying
+        edits made before each new root's watch existed. Calling this before
         publication would race live policy against the served generation, so the
         rebuild callbacks above are its only callers.
         """
@@ -855,6 +856,7 @@ class WatcherService:
                     stderr_note(f'daecore live-reindex: cannot retire watch {key} ({exc})')
                 else:
                     scheduled.pop(key)
+            started = set()
             for path, recursive in specs:
                 key = root_key(path)
                 if key in scheduled:
@@ -867,8 +869,17 @@ class WatcherService:
                     )
                 else:
                     scheduled[key] = watch
+                    started.add(key)
             self._watcher_watch_count = len(scheduled)
-            return set(scheduled) == desired
+            covered = set(scheduled) == desired
+        if started:
+            # Edits made before a root's watch existed, such as during `add`,
+            # have no event; replay them as the startup sweep does.
+            try:
+                self._deliver_sweep(self._startup_changed_paths(config, roots=started))
+            except Exception as exc:  # noqa: BLE001 - the next start sweeps again
+                stderr_note(f'daecore: new workspace sweep skipped ({exc})')
+        return covered
 
 
     def reconcile_native_coverage(self) -> None:
@@ -956,7 +967,7 @@ class WatcherService:
             return self._native_watcher_observer is None
 
 
-    def _startup_changed_paths(self, config: Config) -> watch_routing._StartupSweep:
+    def _startup_changed_paths(self, config: Config, *, roots=None) -> watch_routing._StartupSweep:
         """Paths changed while offline across every watched corpus config.
 
         Global mode watches registered workspaces, not the daemon's inert global
@@ -964,12 +975,16 @@ class WatcherService:
         it reports success while replaying none of those workspaces. One broken
         workspace stays local to that workspace; it must not suppress replay for
         the others, and it is counted rather than folded into a healthy-looking
-        total. Substage costs sum across workspaces.
+        total. Substage costs sum across workspaces. ``roots`` limits the sweep
+        to workspaces whose watch just started.
         """
         from daecore.retrieval.freshness import files_changed_since_indexed
+        from daecore.workspace.identity import root_key
 
         ws_map = self._workspace_config_map()
         configs = list(ws_map.values()) if ws_map else [config]
+        if roots is not None:
+            configs = [item for item in configs if root_key(item.repo_root) in roots]
         modified: dict[str, Path] = {}
         enumerated = skipped = degraded = 0
         substages: dict[str, float] = {
@@ -1000,7 +1015,7 @@ class WatcherService:
                 modified[key] = resolved
         # A path given up before this start is owed a retry even when a later
         # publication moved the index-wide watermark past its edit.
-        for given_up in self._watch_queues.given_up_paths():
+        for given_up in self._watch_queues.given_up_paths() if roots is None else ():
             resolved = Path(given_up).resolve()
             modified.setdefault(os.path.normcase(str(resolved)), resolved)
         return watch_routing._StartupSweep(
@@ -1281,27 +1296,30 @@ class WatcherService:
                         f"daecore: replaying {len(sweep.paths)} edit(s) made between "
                         "warmup and watcher start"
                     )
-                t_enqueue = time.perf_counter()
-                self._deliver_replays(self._watch_queues.pending_replays(sweep.paths))
-                watch_events.append_reindex_event({
-                    'kind': 'watcher_sweep',
-                    'pid': os.getpid(),
-                    'workspace_count': sweep.workspace_count,
-                    'skipped': sweep.skipped,
-                    'degraded': sweep.degraded,
-                    'enumerated': sweep.enumerated,
-                    'replay_count': len(sweep.paths),
-                    'substages': {
-                        **sweep.substages,
-                        'enqueue_ms': round(
-                            (time.perf_counter() - t_enqueue) * 1000.0, 3,
-                        ),
-                    },
-                })
+                self._deliver_sweep(sweep)
         except ServingClosed:
             return  # Shutdown owns the already-published observer.
         except Exception as e:  # noqa: BLE001 - the next sweep retries
             stderr_note(f"daecore: synthetic mtime sweep skipped ({e})")
+
+
+    def _deliver_sweep(self, sweep: watch_routing._StartupSweep) -> None:
+        """Queue a sweep's paths as replays and record its receipt."""
+        t_enqueue = time.perf_counter()
+        self._deliver_replays(self._watch_queues.pending_replays(sweep.paths))
+        watch_events.append_reindex_event({
+            'kind': 'watcher_sweep',
+            'pid': os.getpid(),
+            'workspace_count': sweep.workspace_count,
+            'skipped': sweep.skipped,
+            'degraded': sweep.degraded,
+            'enumerated': sweep.enumerated,
+            'replay_count': len(sweep.paths),
+            'substages': {
+                **sweep.substages,
+                'enqueue_ms': round((time.perf_counter() - t_enqueue) * 1000.0, 3),
+            },
+        })
 
 
     def _watcher_supervisor(self, observer) -> None:

@@ -273,32 +273,15 @@ def _apply_refresh_install_plan(
         term.step('skip', 'Workspace repair', detail=plan.detail, stream=sys.stdout)
         return 0
     if plan.frozen_inputs is not None:
-        from daecore.retrieval.build.discovery import (
-            DiscoveryInputsDriftedError,
-            validated_build_source_plan,
-        )
+        from daecore.retrieval.build.discovery import validated_source_snapshots
+
         try:
+            # The approved snapshot is indexed. Host files written into a
+            # workspace after planning are later changes for the next sync.
             plan.frozen_inputs.validate()
             for _workspace_id, workspace_config in plan.workspace_configs:
                 if workspace_config is not None:
-                    validated_build_source_plan(workspace_config)
-        except DiscoveryInputsDriftedError as exc:
-            # The same check the build runs at its own entry, only earlier and
-            # under a message that names install. Rerunning install repeats the
-            # sequence that caused this -- the snapshot is resolved during
-            # planning, and the approved host files are written into the same
-            # workspace afterwards -- so the next action is the refresh, which
-            # resolves a fresh snapshot against a tree nothing is still writing.
-            term.step(
-                'fail',
-                'Workspace sources changed after install approval',
-                detail=(
-                    f'{exc}; review the changed sources before retrying'
-                ),
-                stream=sys.stderr,
-            )
-            term.fix_hint('daecore refresh', stream=sys.stderr)
-            return 1
+                    validated_source_snapshots(workspace_config)
         except Exception as exc:  # noqa: BLE001 - uncertain approval inputs fail closed
             term.step(
                 'fail',

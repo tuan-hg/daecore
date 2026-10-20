@@ -248,3 +248,35 @@ def test_long_source_snapshot_manifest_keeps_prefix_free_logical_paths(tmp_path)
         store.close()
         if os.name == 'nt':
             shutil.rmtree(Path(f'\\\\?\\{tmp_path}'), ignore_errors=True)
+
+
+@pytest.mark.parametrize('persistent', [False, True])
+def test_a_document_changing_while_it_is_read_never_stops_admission(tmp_path, monkeypatch, persistent):
+    """One more read follows a change; a file still changing is left to the next sync."""
+    from daecore import source_capture
+    from daecore.file_read import FileChangedError
+
+    _write_documents(tmp_path, 2)
+    capture = source_capture.capture_source
+    reads = []
+
+    def changing(path, **kwargs):
+        if Path(path).name == 'document-0.md':
+            reads.append(path)
+            if persistent or len(reads) == 1:
+                raise FileChangedError('input changed while it was read')
+        return capture(path, **kwargs)
+
+    monkeypatch.setattr(source_capture, 'capture_source', changing)
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS, capture_content_snapshot=True)
+    store = report.content_snapshot_store
+    try:
+        inventory = report.discovery_inventory
+        assert inventory.complete and inventory.error is None
+        assert len(reads) == 2
+        expected = {'document-1.md'} if persistent else {'document-0.md', 'document-1.md'}
+        assert {item.rel_path for item in inventory.candidates} == expected
+        assert set(report.admitted_paths) == expected
+        assert (store.snapshot_for(tmp_path, tmp_path / 'document-0.md') is None) is persistent
+    finally:
+        store.close()

@@ -53,7 +53,7 @@ def _report_publication_drift(notes: list[str]) -> None:
         return
     term.step(
         'warn',
-        'Workspace sources changed during refresh',
+        'Workspace sources changed during indexing',
         detail=(
             f'{term.count(len(notes), "source change")}; publishing the admitted snapshot; '
             'changed files are picked up by the next sync'
