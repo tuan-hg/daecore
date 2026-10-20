@@ -102,7 +102,7 @@ def test_fresh_cpu_requires_a_managed_runtime_without_probing_the_seed(install_p
 
 
 @pytest.mark.parametrize("profile_id", ["vulkan.r1", "cpu.r3"])
-def test_activation_uses_same_package_owner_after_base_work(
+def test_empty_install_prepares_models_only_in_the_selected_runtime(
     apply_install_plan, install_project, install_commands, monkeypatch, profile_id,
 ):
     from daecore.operations.context import current_operation_context
@@ -117,9 +117,15 @@ def test_activation_uses_same_package_owner_after_base_work(
         calls.append((mode, kwargs))
         assert not parent.has_admission_lease
         assert current_operation_context().descriptor.operation_type == 'daecore.cli.setup.accelerator'
-        assert [call[0] for call in install_commands['calls']] == ['models']
+        assert install_commands['calls'] == []
         assert load_registry().workspaces == ()
-        assert (install_project.parent / 'user' / '.codex' / 'AGENTS.md').exists()
+        assert not (install_project.parent / 'user' / '.codex' / 'AGENTS.md').exists()
+        # Runtime activation publishes the stable relay before host setup.
+        from daecore.daemon import runtime
+        from daecore.paths import relay_script_path
+        destination = relay_script_path()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(runtime.running_relay_source().read_bytes())
         record(selected)
         return 0
     monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
@@ -128,6 +134,130 @@ def test_activation_uses_same_package_owner_after_base_work(
     assert calls == [('auto', {'expected_profile': profile_id, 'requested_source': 'auto'})]
     assert profile.active_profile().profile == selected
     assert install_commands['calls'][-1][0] == 'doctor'
+    assert 'models' not in [call[0] for call in install_commands['calls']]
+
+
+@pytest.mark.parametrize('weak_test_key', [False, True])
+def test_first_runtime_checkpoint_uses_the_durable_setup_key(
+    apply_install_plan, install_commands, monkeypatch, weak_test_key,
+):
+    from types import SimpleNamespace
+
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.verify import authenticate_manifest, load_manifest
+    from daecore.security import key_material
+
+    selected = select(monkeypatch, 'cpu.r3')
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_a, **_kw: (False, 'replacement required'))
+    monkeypatch.setenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', '1' if weak_test_key else '')
+    stored = {}
+    provider = key_material.ProviderId.OS_KEYCHAIN
+    adapter = SimpleNamespace(
+        available=lambda: True,
+        get=lambda *, home_id, home: stored.get(home_id),
+        create=lambda *, home_id, home: stored.setdefault(home_id, b'k' * 32),
+    )
+    monkeypatch.setattr(key_material, 'provisioning_order', lambda: (provider,))
+    monkeypatch.setattr(key_material, 'adapter', lambda _provider: adapter)
+    checked = []
+
+    def configure(*_args, **_kwargs):
+        # The production transaction resolves before it seals the predecessor.
+        master = key_material.resolve_master(home=home())
+        assert bool(master.provider == provider), 'checkpoint must use the provisioned provider'
+        checkpoint = CanonicalCheckpointEngine(home(), master.key).ensure_pre_mutation()
+        # The daemon's later bootstrap must resolve the same key, even when a
+        # development override was admitted by the surrounding test runner.
+        restarted = key_material.bootstrap_master(home=home())
+        manifest, _ = load_manifest(checkpoint.path)
+        authenticate_manifest(manifest, restarted.key)
+        checked.append(checkpoint.checkpoint_id)
+        record(selected)
+        return 0
+
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
+    _, result = apply_install_plan()
+    assert result.exit_code == 0
+    assert len(checked) == 1
+
+
+def test_early_activation_rechecks_the_approved_configuration_after_provisioning(
+    apply_install_plan, install_commands, monkeypatch,
+):
+    from daecore.config import authority_config_path
+
+    select(monkeypatch, 'cpu.r3')
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_a, **_kw: (False, 'replacement required'))
+    def changed_after_preflight(label, step=None):
+        if label != 'Local storage':
+            return
+        path = authority_config_path()
+        with path.open('a', encoding='utf-8') as output:
+            output.write('\n# changed after approval\n')
+    activations = []
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
+                        lambda *args, **kwargs: activations.append((args, kwargs)))
+    _, result = apply_install_plan(on_step=changed_after_preflight)
+    assert result.exit_code == 1
+    assert activations == []
+    assert 'models' not in [call[0] for call in install_commands['calls']]
+
+
+@pytest.mark.parametrize('changed', ['relay', 'host'])
+def test_early_activation_does_not_accept_unapproved_host_or_relay_changes(
+    apply_install_plan, install_project, install_commands, monkeypatch, changed,
+):
+    from daecore.daemon import runtime
+    from daecore.paths import relay_script_path
+
+    selected = select(monkeypatch, 'cpu.r3')
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_a, **_kw: (False, 'replacement required'))
+
+    def configure(*_args, **_kwargs):
+        relay = relay_script_path()
+        relay.parent.mkdir(parents=True, exist_ok=True)
+        relay.write_bytes(runtime.running_relay_source().read_bytes())
+        target = relay if changed == 'relay' else install_project.parent / 'user' / '.codex' / 'AGENTS.md'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text('Changed outside the approved plan', encoding='utf-8')
+        record(selected)
+        return 0
+
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
+    _, result = apply_install_plan()
+    assert result.exit_code == 1
+    assert any(step.name == 'setup' and step.status == 'failed' for step in result.steps)
+
+
+@pytest.mark.parametrize('change', ['registered', 'unreadable'])
+def test_early_activation_rechecks_the_frozen_registry_after_provisioning(
+    apply_install_plan, install_project, install_commands, monkeypatch, change,
+):
+    from daecore.workspace import registry
+
+    select(monkeypatch, 'cpu.r3')
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_a, **_kw: (False, 'replacement required'))
+    def changed_after_preflight(label, step=None):
+        if label != 'Local storage':
+            return
+        if change == 'registered':
+            registry.register_workspace(registry.WorkspaceEntry(
+                workspace_id='not-approved', display_name='Not approved', root_path=str(install_project)))
+        else:
+            def unreadable():
+                raise OSError('registry became unreadable')
+            monkeypatch.setattr(registry, 'load_registry', unreadable)
+    activations = []
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
+                        lambda *args, **kwargs: activations.append((args, kwargs)))
+    _, result = apply_install_plan(on_step=changed_after_preflight)
+    assert result.exit_code == 1
+    assert activations == []
+    assert 'models' not in [call[0] for call in install_commands['calls']]
 
 
 @pytest.mark.parametrize('mode', ['failed-change', 'unrecorded-success', 'dead-daemon'])
@@ -144,6 +274,7 @@ def test_unfinished_acceleration_keeps_cpu_and_still_runs_independent_doctor(
         monkeypatch.setattr('daecore.relay_support.identity.tcp_alive', lambda *_a: False)
         monkeypatch.setattr('daecore.daemon.process_control.spawn_and_wait', lambda *_a, **_kw: False)
     plan, result = apply_install_plan()
+    assert [call[0] for call in install_commands['calls']].count('models') == 1
     active = profile.active_profile()
     assert active.profile.profile_id == 'cpu.r3'
     assert active.record.acceleration_unfinished['profile'] == 'vulkan.r1'

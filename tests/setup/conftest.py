@@ -209,7 +209,7 @@ def apply_install_plan(install_project, request):
     from daecore.setup import bootstrap as install
     from daecore.setup.bootstrap.types import InstallOptions
 
-    def run(**changes):
+    def run(*, on_step=None, **changes):
         # Resolved at the first run, so a test may restore real transports
         # after the command fakes are installed and before planning.
         commands = request.getfixturevalue("install_commands")["commands"]
@@ -227,7 +227,7 @@ def apply_install_plan(install_project, request):
         with term.lifecycle("install test", stream=io.StringIO()) as flow:
             plan = install.prepare_install(options, flow=flow)
             try:
-                return plan, install.apply_install(plan, flow=flow)
+                return plan, install.apply_install(plan, flow=flow, on_step=on_step)
             finally:
                 plan.close()
 

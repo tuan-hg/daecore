@@ -179,8 +179,9 @@ class AcceleratorInstallPlan:
 
     New installations default to automatic acceleration, headless included:
     resolution picks the supported release profile for this machine and the
-    models step prepares the safe current profile; any runtime replacement
-    runs after the approved base work and before readiness. The
+    models step prepares directly in the selected runtime when no workspace
+    repair or selected import needs inference first. Otherwise the current
+    profile supports that approved work before runtime replacement. The
     runtime change itself still runs through the one update-owned transition
     (candidate staged, provider-verified, models prepared, then activated),
     so a failed accelerated setup keeps the safe active profile and

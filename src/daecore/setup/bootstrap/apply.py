@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from dataclasses import replace
 from typing import Any
@@ -443,22 +444,53 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
     approved_opts = replace(plan.options, yes=True)
     from daecore import exit_codes
 
+    prepare_in_candidate = (
+        plan.accelerator.action == 'activate'
+        and not plan.native_memory.selected
+        and (plan.refresh is None or plan.refresh.action == 'no-work')
+    )
+    activated_during_models = False
+
     def execute_step(name: str) -> StepResult:
+        nonlocal activated_during_models
         if on_step is not None:
             on_step(f'{"Verifying" if name == "doctor" else "Preparing"} {STEP_LABELS[name].lower()}')
         _print_step_header(name)
         acceleration_note: str | None = None
         try:
             if name == 'models':
-                # A runtime replacement cannot change this already-running
-                # Python process. Prepare the safe current profile first, then
-                # perform any required side-by-side acceleration after setup,
-                # intake, and refresh have finished. The candidate prepares
-                # its own exact models before it can activate. A record-only
-                # profile is published only after this preparation returns an
-                # accepted ready/degraded verdict; a hard model failure must
-                # not leave a success-shaped profile record behind.
-                rc = _apply_models_install_plan(plan.runtime_config, opts.commands)
+                # An empty first install needs no inference in this interpreter.
+                # The transaction proves models in the runtime that will serve
+                # agents. Source work and selected imports still need the seed's
+                # models: activation cannot replace this running Python process.
+                if prepare_in_candidate:
+                    stale = planning._validate_runtime_config_plan(plan.runtime_config)
+                    if stale:
+                        raise ValueError(f'Approved runtime configuration changed: {stale}')
+                    if plan.refresh is not None:
+                        from daecore.workspace.registry import load_registry
+                        if load_registry() != plan.refresh.registry:
+                            raise ValueError('Workspace registry changed after install approval')
+                    if plan.setup is not None:
+                        from daecore.setup.cli import validate_setup_plan
+                        stale = validate_setup_plan(plan.setup)
+                        if stale:
+                            raise ValueError(f'Approved host configuration changed: {stale}')
+                    # The runtime transaction seals a recovery checkpoint before
+                    # the daemon starts. Establish durable key custody first;
+                    # later daemon bootstrap must resolve that same key.
+                    from daecore.security.key_material import bootstrap_master
+                    bootstrap_master(config=plan.runtime_config.config)
+                    activated_during_models = True
+                    acceleration_note = _apply_acceleration_install_plan(plan.accelerator)
+                if prepare_in_candidate and (
+                    acceleration_note is None or _acceleration_profile_settled(plan.accelerator.profile_id)
+                ):
+                    rc = 0
+                else:
+                    # A failed activation retains the existing safe profile.
+                    # Its models must actually prepare before readiness proceeds.
+                    rc = _apply_models_install_plan(plan.runtime_config, opts.commands)
                 if (
                     plan.accelerator.action not in ('activate', 'unfinished')
                     and rc in (0, exit_codes.PARTIAL)
@@ -467,8 +499,24 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
                         plan.accelerator,
                     )
             elif name == 'setup':
+                setup_plan = plan.setup
+                if activated_during_models and setup_plan is not None and setup_plan.relay is not None:
+                    relay = setup_plan.relay
+                    # Activation can publish the exact relay already approved
+                    # for host setup. Accept only those bytes as its completed
+                    # action; keep every host preimage and any differing relay
+                    # subject to the original frozen-plan guards.
+                    if relay.payload is not None:
+                        try:
+                            published = relay.destination.read_bytes() == relay.payload
+                        except FileNotFoundError:
+                            published = False
+                        if published:
+                            setup_plan = replace(setup_plan, relay=replace(
+                                relay, needs_write=False, destination_exists=True,
+                                destination_hash=hashlib.sha256(relay.payload).hexdigest()))
                 rc = _apply_resolved_setup_plan(
-                    plan.setup,
+                    setup_plan,
                     allow_completed_uninstall=True,
                 )
             elif name == 'refresh':
@@ -576,6 +624,7 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
 
     if (
         'models' not in opts.skip
+        and not activated_during_models
         and plan.accelerator.action in ('activate', 'unfinished')
         and not any(result.status in {'failed', 'blocked'} for result in results)
     ):
