@@ -344,6 +344,11 @@ def _commit_correction_under_lock(
 # Supersede (SAC entry point)
 # --------------------------------------------------------------------------
 
+def _notes_left(retired: list[MemoryRecord]) -> dict[str, int]:
+    """Active notes each retired memory keeps; they describe its wording, so none moves to a replacement."""
+    return {record.id: len(notes) for record in retired if (notes := active_annotations(record))}
+
+
 def _require_correction_winner(
     expected: MemoryRecord,
     fresh: MemoryRecord | None,
@@ -403,8 +408,8 @@ def supersede_record(
     Emits one rich ``SUPERSEDED`` event carrying ``correction_id`` and the revert
     snapshot.
 
-    Returns ``{correction_id, target_id, winner_id, mode}`` where mode is
-    ``retire`` or ``replace``.
+    Returns ``{correction_id, target_id, winner_id, mode, notes_left}`` where mode is
+    ``retire`` or ``replace`` and ``notes_left`` counts the target's active notes.
     """
     reason = (reason or '').strip()
     if not reason:
@@ -520,6 +525,7 @@ def supersede_record(
             'target_id': target.id,
             'winner_id': winner_id,
             'mode': 'replace' if winner_id is not None else 'retire',
+            'notes_left': _notes_left([target]),
         }
         # A replacement carries the back-links and activation change; a pure
         # retirement changes only its target.
@@ -571,7 +577,8 @@ def merge_records(
     Refuses missing / already-retired / source-anchored targets. Emits one
     ``SUPERSEDED`` event per target (all sharing ``correction_id`` and carrying
     ``merge=True`` + the shared correction id + that target's revert
-    snapshot). Returns ``{correction_id, target_ids, winner_id, mode='merge'}``.
+    snapshot). Returns ``{correction_id, target_ids, winner_id, mode='merge', notes_left}``,
+    with each target's active-note count in ``notes_left``.
     """
     reason = (reason or '').strip()
     if not reason:
@@ -699,6 +706,7 @@ def merge_records(
             'target_ids': list(targets),
             'winner_id': winner_id,
             'mode': 'merge',
+            'notes_left': _notes_left(resolved),
         }
         changed = [*resolved, fresh_winner]
         return events, result, changed

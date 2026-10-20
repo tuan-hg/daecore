@@ -41,12 +41,15 @@ def _blocks(packet) -> list[dict]:
 def test_at_most_two_whole_notes_per_memory_in_latest_change_order_with_an_exact_total():
     packet = packaged(_bundle([_item(1, ['first', 'second', 'third'])]))
     (block,) = _blocks(packet)
-    assert block == {'total': 3, 'items': [{'content': 'third'}, {'content': 'second'}], 'hint': MORE_NOTES_HINT}
+    assert block == {'total': 3, 'items': [{'content': 'third', 'at': '2026-09-03T00:00:00Z'},
+                                           {'content': 'second', 'at': '2026-09-02T00:00:00Z'}],
+                     'hint': MORE_NOTES_HINT}
     assert len(block['items']) <= NOTES_PER_MEMORY_MAX
 
     packet = packaged(_bundle([_item(1, ['only one'])]))
     (block,) = _blocks(packet)
-    assert block == {'total': 1, 'items': [{'content': 'only one'}]}, 'nothing omitted, no hint'
+    assert block == {'total': 1, 'items': [{'content': 'only one', 'at': '2026-09-01T00:00:00Z'}]}, \
+        'nothing omitted, no hint'
     assert 'annotations' not in packaged(_bundle([_item(1, [])]))['items'][0]
 
 
@@ -54,7 +57,8 @@ def test_note_text_per_memory_is_bounded_by_whole_notes_never_fragments():
     long_note = 'x' * (NOTE_TEXT_PER_MEMORY_MAX - 10)
     packet = packaged(_bundle([_item(1, ['a short earlier note', long_note])]))
     (block,) = _blocks(packet)
-    assert block['items'] == [{'content': long_note}], 'the second whole note would exceed 512 characters'
+    assert block['items'] == [{'content': long_note, 'at': '2026-09-02T00:00:00Z'}], \
+        'the second whole note would exceed 512 characters'
     assert block['total'] == 2 and block['hint'] == MORE_NOTES_HINT
 
     packet = packaged(_bundle([_item(1, ['y' * (NOTE_TEXT_PER_MEMORY_MAX + 1)])]))

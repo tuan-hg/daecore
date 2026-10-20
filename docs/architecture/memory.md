@@ -162,6 +162,10 @@ memory; a document passage must be corrected at its source. Notes have a bounded
 active set, and editing or withdrawing an existing note uses its revision
 information so another writer's change is not silently overwritten. Citation
 edits likewise use their own revision token and leave the body unchanged.
+A note describes the wording it was written against, so superseding or merging
+a memory leaves its notes on the retired memory, where inspection still shows
+them. The correction reply counts them in `notes_left`; fold what still holds
+into the replacement or add it to the replacement as a new note.
 
 ## Understand lifecycle without treating it as a score
 

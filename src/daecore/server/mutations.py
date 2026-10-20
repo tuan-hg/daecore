@@ -29,6 +29,7 @@ from daecore.server.scoping import resolve_request_workspace
 _OUTCOME_FIELDS = frozenset({
     'tool', 'ok', 'outcome', 'id', 'citations_revision', 'added', 'removed', 'reasserted',
     'correction_id', 'retired', 'restored', 'citations_removed', 'annotation_event_id', 'annotation_revision',
+    'active_notes', 'notes_left',
 })
 
 

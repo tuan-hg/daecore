@@ -104,8 +104,8 @@ _REFERENCE_FIELDS = frozenset({
     'targets', 'retired', 'restored', 'citations_removed', 'added', 'removed', 'reasserted',
     'root', 'via', 'from', 'to', 'item', 'owner', 'passage',
 })
-# Maps keyed by the ids of the bodies they hold.
-_REFERENCE_KEYED_FIELDS = frozenset({'expanded_bodies', 'bodies'})
+# Maps keyed by the ids of the records they describe.
+_REFERENCE_KEYED_FIELDS = frozenset({'expanded_bodies', 'bodies', 'notes_left'})
 # These are retained data, including arbitrary user metadata. Their keys and
 # values stay exact even when they reuse a navigation field's name.
 _RETAINED_FIELDS = frozenset({'metadata', 'provenance', 'target_binding', 'revision_identity'})
@@ -493,6 +493,8 @@ def _admit_notes(annotated) -> bool:
     nothing stood between the notes it shows. Returns
     whether any memory's notes were left out.
     """
+    from daecore.time_utils import format_seconds, parse_time
+
     for item, _notes in annotated:
         _disclose(item)
     # Only the memory that just took a note changes size, so the response-wide
@@ -508,7 +510,9 @@ def _admit_notes(annotated) -> bool:
             shown = block['items']
             if len(shown) >= NOTES_PER_MEMORY_MAX or len(shown) >= len(notes):
                 continue
-            candidate = {'content': str(notes[len(shown)].get('content') or '')}
+            note = notes[len(shown)]
+            # The date tells a later note from the memory's own recorded date.
+            candidate = {'content': str(note.get('content') or ''), 'at': format_seconds(parse_time(note['at']))}
             if sum(len(note['content']) for note in shown) + len(candidate['content']) > NOTE_TEXT_PER_MEMORY_MAX:
                 continue
             shown.append(candidate)
@@ -1010,6 +1014,7 @@ class CorrectionPacket(MutationPacket):
     id: NotRequired[str]
     correction_id: NotRequired[str]
     retired: NotRequired[list[str]]
+    notes_left: NotRequired[dict[str, int]]
     restored: NotRequired[list[str]]
     citations_removed: NotRequired[list[str]]
     targets: NotRequired[list[str]]
@@ -1019,6 +1024,7 @@ class AnnotationPacket(MutationPacket):
     id: NotRequired[str]
     annotation_event_id: NotRequired[str]
     annotation_revision: NotRequired[str]
+    active_notes: NotRequired[int]
 
 
 def remember_packet(*, memory_id: str | None = None, citations_revision: str | None = None,
@@ -1059,7 +1065,7 @@ def memory_neighbors(records) -> list[MemoryNeighbor]:
 
 def correction_packet(tool: str, *, correction_id: str | None = None, target_ids=(),
                       memory_id: str | None = None, restored=(), retired=(), citations_removed=(),
-                      notices=(), **status) -> CorrectionPacket:
+                      notes_left=None, notices=(), **status) -> CorrectionPacket:
     packet = envelope(tool, **status)
     if correction_id is not None:
         packet['correction_id'] = correction_id
@@ -1067,6 +1073,8 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
         packet['id'] = memory_id
     if packet['ok'] and packet['outcome'] in {'retired', 'replaced', 'merged'}:
         packet['retired'] = list(target_ids)
+        if notes_left:
+            packet['notes_left'] = dict(notes_left)
     elif target_ids and not packet['ok']:
         packet['targets'] = list(target_ids)
     if restored:
@@ -1097,7 +1105,8 @@ def citations_packet(*, memory_id: str | None = None, citations_revision: str | 
 
 
 def annotation_packet(*, memory_id: str | None = None, annotation_event_id: str | None = None,
-                      annotation_revision: str | None = None, **status) -> AnnotationPacket:
+                      annotation_revision: str | None = None, active_notes: int | None = None,
+                      **status) -> AnnotationPacket:
     packet = envelope('annotate_memory', **status)
     if memory_id is not None:
         packet['id'] = memory_id
@@ -1105,6 +1114,8 @@ def annotation_packet(*, memory_id: str | None = None, annotation_event_id: str 
         packet['annotation_event_id'] = annotation_event_id
     if annotation_revision is not None:
         packet['annotation_revision'] = annotation_revision
+    if active_notes is not None:
+        packet['active_notes'] = active_notes
     return packet
 
 

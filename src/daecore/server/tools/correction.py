@@ -141,6 +141,9 @@ def supersede_memory(
     if existing memory is reused, its own citations remain too.
     Nothing is erased: the target stays retained for inspection
     and history. Every correction is audited with a correction id.
+    The target's notes stay with it and never move to a replacement:
+    `notes_left` counts them, so fold what still holds into
+    `new_content` or add it as a note.
 
     Returns `outcome` `retired` or `replaced`, `correction_id` (the id
     `revert_correction` needs to undo it), `retired` (the target) and, when
@@ -349,7 +352,7 @@ def supersede_memory(
     return _finish(packet,
                    outcome='replaced' if result['mode'] == 'replace' else 'retired',
                    correction_id=result['correction_id'], target_ids=[result['target_id']],
-                   memory_id=result.get('winner_id'))
+                   memory_id=result.get('winner_id'), notes_left=result['notes_left'])
 
 
 @mcp_tool_guard('merge_memories')
@@ -386,7 +389,9 @@ def merge_memories(
     replacement. A new record gets only the `citations` given; an existing
     memory reused as the replacement keeps its own citations too. Nothing
     is erased, and each target's retirement is audited under the shared
-    correction id.
+    correction id. Each target keeps its notes, which never move to the
+    replacement: `notes_left` counts them per target, so fold what still
+    holds into `new_content` or add it as a note.
 
     Returns `outcome` `merged`, `correction_id` (what `revert_correction`
     needs), the new memory's short `id` and the `retired` targets. An
@@ -610,7 +615,8 @@ def merge_memories(
                        retryable=isinstance(e, StoreAccessBusyError))
 
     return _finish(packet, outcome='merged', correction_id=result['correction_id'],
-                   target_ids=list(result['target_ids']), memory_id=result['winner_id'])
+                   target_ids=list(result['target_ids']), memory_id=result['winner_id'],
+                   notes_left=result['notes_left'])
 
 
 @mcp_tool_guard('revert_correction')
@@ -745,8 +751,9 @@ def annotate_memory(
 
     Returns `outcome` `annotated`, `edited`, `withdrawn` or `unchanged` (an
     identical active note, or no change), the memory's short `id`, the
-    note's `annotation_event_id` and, unless withdrawn, its new
-    `annotation_revision`. An identical retry within an hour replays the
+    note's `annotation_event_id`, unless withdrawn its new
+    `annotation_revision`, and `active_notes`, how many notes the memory
+    now holds. An identical retry within an hour replays the
     committed result (`retry.replayed`); errors and refusals say whether to
     retry or what to fix.
     """
@@ -851,4 +858,5 @@ def annotate_memory(
 
     return _finish(packet, outcome=result['outcome'],
                    annotation_event_id=result['annotation_event_id'],
-                   annotation_revision=result['annotation_revision'])
+                   annotation_revision=result['annotation_revision'],
+                   active_notes=result['annotation_count'])

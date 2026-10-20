@@ -449,7 +449,8 @@ def test_annotation_packets_on_every_branch(harness):
         target_memory_id=record.id, content='Verified against the cluster inventory on 2026-09-09.'),
         tool='annotate_memory')
     assert noted['outcome'] == 'annotated' and noted['id'] == shown(record.id)
-    assert set(noted) == ENVELOPE | {'id', 'annotation_event_id', 'annotation_revision', 'retry'}
+    assert set(noted) == ENVELOPE | {'id', 'annotation_event_id', 'annotation_revision', 'active_notes', 'retry'}
+    assert noted['active_notes'] == 1
     notes = serving_context().memory_store().get(record.id).metadata['annotations']
     assert len(notes) == 1 and notes[0]['content'] == 'Verified against the cluster inventory on 2026-09-09.'
     assert (shown(notes[0]['event_id']), notes[0]['revision']) == (noted['annotation_event_id'], noted['annotation_revision'])
@@ -458,6 +459,7 @@ def test_annotation_packets_on_every_branch(harness):
         target_memory_id=record.id, content='Verified against the cluster inventory on 2026-09-09.'),
         tool='annotate_memory')
     assert again['outcome'] == 'unchanged' and again['annotation_event_id'] == noted['annotation_event_id']
+    assert again['active_notes'] == 1
 
     evidence = serving_context().memory_store().remember('the inventory lists no GPU nodes').record
     edited = _checked(harness['annotate_memory'], harness['annotate_memory'](
@@ -465,6 +467,7 @@ def test_annotation_packets_on_every_branch(harness):
         annotation_event_id=noted['annotation_event_id'], annotation_revision=noted['annotation_revision'],
         citations=[{'target_id': evidence.id, 'source_quote': 'inventory lists no GPU nodes'}]), tool='annotate_memory')
     assert edited['outcome'] == 'edited' and edited['annotation_revision'] != noted['annotation_revision']
+    assert edited['active_notes'] == 1, 'an edit reuses the note\'s slot'
     (note,) = serving_context().memory_store().get(record.id).metadata['annotations']
     assert note['content'] == 'Verified: the inventory lists no GPU nodes.' and note['citations'][0]['target_id'] == evidence.id
 
@@ -512,6 +515,7 @@ def test_annotation_packets_on_every_branch(harness):
         tool='annotate_memory')
     assert withdrawn['outcome'] == 'withdrawn' and withdrawn['annotation_event_id'] == noted['annotation_event_id']
     assert 'annotation_revision' not in withdrawn, 'a withdrawn note has no version to name'
+    assert withdrawn['active_notes'] == 0
     assert 'annotations' not in serving_context().memory_store().get(record.id).metadata
 
 
@@ -727,7 +731,11 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
     assert all(record.content not in json.dumps(packet) for record in originals)
     if winner is not None:
         presented = next(item for item in packet['items'] if item['id'] == shown(winner.id))
-        assert presented['annotations'] == {'total': 1, 'items': [{'content': note}]}
+        from daecore.time_utils import format_seconds, parse_time
+
+        (written,) = store.get(winner.id).metadata['annotations']
+        dated = {'content': note, 'at': format_seconds(parse_time(written['at']))}
+        assert presented['annotations'] == {'total': 1, 'items': [dated]}
         assert presented['correction'] == {'replaces': sorted(shown(record.id) for record in originals), 'reason': reason}
         assert 'replace earlier memories' in packet['inspection_hint']
     assert logged[-1]['inspection_hint_reasons'] == (['correction_lineage'] if winner else [])

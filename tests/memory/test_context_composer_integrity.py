@@ -123,8 +123,9 @@ def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
 @pytest.mark.parametrize('historical_correction', [False, True])
 @pytest.mark.parametrize('focus', ['general', 'trap'])
 def test_history_displays_only_the_returned_versions_notes_and_corrections(historical_correction, focus):
+    earlier_note = make_annotation('Note on the earlier words.')
     version = {'memory_id': mem_ref('historical'), 'text': 'Earlier exact words.',
-               'annotations_summary': [make_annotation('Note on the earlier words.')]}
+               'annotations_summary': [earlier_note]}
     if historical_correction:
         version['correction'] = {'corrected_memory_id': mem_ref('earliest'), 'reason': 'Earlier reason.'}
     bundle = _bundle([{
@@ -135,7 +136,9 @@ def test_history_displays_only_the_returned_versions_notes_and_corrections(histo
     packet = packaged(bundle)
     slot = packet['items'][0]
     assert 'annotations' not in slot and 'correction' not in slot
-    assert slot['versions'][0]['annotations'] == {'total': 1, 'items': [{'content': 'Note on the earlier words.'}]}
+    assert slot['versions'][0]['annotations'] == {
+        'total': 1, 'items': [{'content': 'Note on the earlier words.', 'at': earlier_note['at']}],
+    }
     assert ('replace earlier memories' in packet.get('inspection_hint', '')) is historical_correction
     assert ('inspection_hint' in packet) is historical_correction
     if historical_correction:

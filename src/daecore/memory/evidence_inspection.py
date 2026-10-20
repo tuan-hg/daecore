@@ -301,12 +301,16 @@ def _lineage_payload(
     ``priors`` is read once by the caller and shared with the body expansion,
     so a single inspection never queries the supersession edge twice.
     """
+    from daecore.memory.records.annotations import active_annotations
+
     metadata = record.metadata or {}
     predecessors = [
         {
             'id': prior.id,
             'revision_identity': prior.correction_revision_identity,
             'invalid_at': _time(prior.invalid_at),
+            # A predecessor keeps its notes; they never move to this record.
+            **({'active_notes': count} if (count := len(active_annotations(prior))) else {}),
         }
         for prior in priors[:_PREDECESSOR_LIMIT]
     ]

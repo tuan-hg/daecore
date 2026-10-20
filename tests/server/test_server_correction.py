@@ -143,6 +143,27 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         assert winner.is_current
         assert winner.metadata.get('_sac_corrects') == rec.id
         assert json.loads(result)['outcome'] == 'replaced'
+        assert 'notes_left' not in json.loads(result), 'a memory without notes leaves none behind'
+
+    def test_replace_reports_the_notes_its_target_keeps(self):
+        import daecore.server.tools.inspect as server_tools_inspect
+
+        rec = self._fresh_store().remember('Web portal is on port 3001.').record
+        for content in ('Checked on the staging host.', 'Applies to the internal portal only.'):
+            assert json.loads(_text(server_tools_correction.annotate_memory(
+                model='claude-test', target_memory_id=rec.id, content=content)))['outcome'] == 'annotated'
+
+        reply = json.loads(_text(server_tools_correction.supersede_memory(model='claude-test',
+            target_memory_id=rec.id, correction_reason='Web portal is 3000.',
+            new_content='The web portal runs on port 3000.')))
+
+        assert reply['notes_left'] == {shown(rec.id): 2}
+        store = self._fresh_store()
+        winner = store.get(store.get(rec.id).superseded_by)
+        assert len(store.get(rec.id).metadata['annotations']) == 2, 'the retired memory keeps its notes'
+        assert 'annotations' not in winner.metadata, 'no note moves to the replacement'
+        inspected = json.loads(_text(server_tools_inspect.inspect(id=winner.id, include=['lineage'])))
+        assert [prior.get('active_notes') for prior in inspected['lineage']['predecessors']] == [2]
 
     def test_projection_wakeup_failure_does_not_recast_a_committed_correction(self):
         from unittest import mock
@@ -751,6 +772,8 @@ class MergeToolTests(_CorrectionToolCase):
         store = self._fresh_store()
         a = store.remember('Logs ship to stdout.').record
         b = store.remember('Logs ship to a file.').record
+        assert json.loads(_text(server_tools_correction.annotate_memory(
+            model='claude-test', target_memory_id=a.id, content='Seen in the container logs.')))['active_notes'] == 1
 
         result = _text(server_tools_correction.merge_memories(model='claude-test',
             target_memory_ids=[a.id, b.id],
@@ -759,6 +782,7 @@ class MergeToolTests(_CorrectionToolCase):
         ))
 
         assert json.loads(result)['outcome'] == 'merged'
+        assert json.loads(result)['notes_left'] == {shown(a.id): 1}, 'only a target with notes is listed'
         assert 'corr_' in result
         after = self._fresh_store()
         assert not after.get(a.id).is_current

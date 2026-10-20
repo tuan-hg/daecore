@@ -182,7 +182,7 @@ def recall(
     recorded). `shortened` with `original_chars` marks a passage cut to fit
     (inspect reads it whole); `below_relevance_threshold` a weak match. Where
     they apply: `corrected` and optional `correction` (what a `mem_` replaced
-    and why), `annotations` (note count and preview), `support` (cited
+    and why), `annotations` (note count and dated preview), `support` (cited
     evidence `changed`, `gone` or probably `moved`: verify the source, then
     re-cite with update_citations or correct with supersede_memory), `links`
     (a memory's `cites` and `links_to`, by direction) and `file_links` (links

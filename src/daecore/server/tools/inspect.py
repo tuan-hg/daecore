@@ -34,7 +34,8 @@ def inspect(
         'Optional distinct section names; omitted sections are listed in more. Memory: events (this page\'s '
         'projected history, total and continuation); delivered_queries (recent completed response deliveries, '
         'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels, declarations and '
-        'classifier identities); lineage (revision references, correction, authors and archived notes); '
+        'classifier identities); lineage (revision references with each predecessor\'s active notes, correction, '
+        'authors and archived notes); '
         'lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
         'predecessor/successor wording, at most 32 predecessors); provenance (workspace, origin, stored metadata '
         'and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence '
@@ -66,7 +67,7 @@ def inspect(
     Memory (`mem_`, `imp_`) shows its whole body, known creator or import
     provider, dates, `roles`, citations and active `notes`. Each note's `event_id`
     and `revision` are annotate_memory's `annotation_event_id` and
-    `annotation_revision`; its creator wrote that note version.
+    `annotation_revision`; `written_by` wrote its current version.
     `citations_revision` is update_citations' concurrency token. Owned memory also
     shows its tier, attention and replacement ids. Imported content history belongs
     to its provider; local notes remain inspectable.

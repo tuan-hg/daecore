@@ -120,7 +120,8 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
     assert result['corrected'] is True and result['replaces'] == [mem_ref('prior')]
     note = result['notes'][0]
     assert note['event_id'] == evt_ref('note') and note['revision'] == annotation_revision(evt_ref('note'))
-    assert note['created_by'] == {'client': 'Claude Code'} and note['content'] == 'Exact note.'
+    assert note['written_by'] == {'client': 'Claude Code'} and note['content'] == 'Exact note.'
+    assert 'created_by' not in note
     assert 'target_binding' not in result['citations'][0] and 'source_quote' not in result['citations'][0]
     assert result['citations'][0]['target_span'] == [0, 7]
     assert result['citations'][0]['at'] and note['at']

@@ -227,9 +227,10 @@ def _note(note: dict) -> dict:
     shown = {key: note[key] for key in ('event_id', 'revision', 'content', 'at') if key in note}
     if note.get('citations'):
         shown['citations'] = [_citation(entry) for entry in note['citations']]
-    creator = _known_creator(note)
-    if creator:
-        shown['created_by'] = creator
+    # A note's attribution is its latest version's, so an edit names the editor.
+    writer = _known_creator(note)
+    if writer:
+        shown['written_by'] = writer
     return shown
 
 

@@ -66,6 +66,7 @@ class PresentedCorrection(TypedDict):
 
 class PresentedNote(TypedDict):
     content: str
+    at: str
 
 
 class PresentedAnnotations(TypedDict):

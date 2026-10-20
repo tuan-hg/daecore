@@ -39,8 +39,9 @@ replaces its citation set.
 
 Returns `outcome` `annotated`, `edited`, `withdrawn` or `unchanged` (an
 identical active note, or no change), the memory's short `id`, the
-note's `annotation_event_id` and, unless withdrawn, its new
-`annotation_revision`. An identical retry within an hour replays the
+note's `annotation_event_id`, unless withdrawn its new
+`annotation_revision`, and `active_notes`, how many notes the memory
+now holds. An identical retry within an hour replays the
 committed result (`retry.replayed`); errors and refusals say whether to
 retry or what to fix.
 ```
@@ -544,7 +545,7 @@ counts replaced memories since forgotten.
 Memory (`mem_`, `imp_`) shows its whole body, known creator or import
 provider, dates, `roles`, citations and active `notes`. Each note's `event_id`
 and `revision` are annotate_memory's `annotation_event_id` and
-`annotation_revision`; its creator wrote that note version.
+`annotation_revision`; `written_by` wrote its current version.
 `citations_revision` is update_citations' concurrency token. Owned memory also
 shows its tier, attention and replacement ids. Imported content history belongs
 to its provider; local notes remain inspectable.
@@ -607,7 +608,7 @@ Read-only: no lifecycle credit, model or generated summary.
         }
       ],
       "default": null,
-      "description": "Optional distinct section names; omitted sections are listed in more. Memory: events (this page's projected history, total and continuation); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels, declarations and classifier identities); lineage (revision references, correction, authors and archived notes); lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, at most 32 predecessors); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. more counts list entries, text characters or object fields; events and delivered_queries count rows, bodies counts available referenced bodies. Keep events included when continuing its page. With links: true omit include. Unknown names, duplicates or names from the other lane are invalid_request.",
+      "description": "Optional distinct section names; omitted sections are listed in more. Memory: events (this page's projected history, total and continuation); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels, declarations and classifier identities); lineage (revision references with each predecessor's active notes, correction, authors and archived notes); lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, at most 32 predecessors); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. more counts list entries, text characters or object fields; events and delivered_queries count rows, bodies counts available referenced bodies. Keep events included when continuing its page. With links: true omit include. Unknown names, duplicates or names from the other lane are invalid_request.",
       "title": "Include"
     },
     "links": {
@@ -662,7 +663,9 @@ Every target is retired from recall, retained on disk and linked to the
 replacement. A new record gets only the `citations` given; an existing
 memory reused as the replacement keeps its own citations too. Nothing
 is erased, and each target's retirement is audited under the shared
-correction id.
+correction id. Each target keeps its notes, which never move to the
+replacement: `notes_left` counts them per target, so fold what still
+holds into `new_content` or add it as a note.
 
 Returns `outcome` `merged`, `correction_id` (what `revert_correction`
 needs), the new memory's short `id` and the `retired` targets. An
@@ -778,7 +781,7 @@ and, as a replacement, `first_recorded_at` (when its claim was first
 recorded). `shortened` with `original_chars` marks a passage cut to fit
 (inspect reads it whole); `below_relevance_threshold` a weak match. Where
 they apply: `corrected` and optional `correction` (what a `mem_` replaced
-and why), `annotations` (note count and preview), `support` (cited
+and why), `annotations` (note count and dated preview), `support` (cited
 evidence `changed`, `gone` or probably `moved`: verify the source, then
 re-cite with update_citations or correct with supersede_memory), `links`
 (a memory's `cites` and `links_to`, by direction) and `file_links` (links
@@ -1147,6 +1150,9 @@ A new replacement starts with only the `citations` given, none inherited;
 if existing memory is reused, its own citations remain too.
 Nothing is erased: the target stays retained for inspection
 and history. Every correction is audited with a correction id.
+The target's notes stay with it and never move to a replacement:
+`notes_left` counts them, so fold what still holds into
+`new_content` or add it as a note.
 
 Returns `outcome` `retired` or `replaced`, `correction_id` (the id
 `revert_correction` needs to undo it), `retired` (the target) and, when
