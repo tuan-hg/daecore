@@ -50,7 +50,9 @@ def collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
         else None
     )
     retained = 0
-    with source_text_overrides(source_overrides):
+    with source_text_overrides(
+        source_overrides, extraction_session=snapshot_store.extraction_session if snapshot_store is not None else None,
+    ):
         for source in config.sources:
             for parsed in _parse_source_files(config, source, on_parsed=on_parsed):
                 retained += sum(len((chunk.get('content') or '').encode('utf-8')) for chunk in parsed)

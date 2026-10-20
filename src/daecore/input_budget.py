@@ -141,7 +141,7 @@ class CaptureBudget:
         self.deadline = time.monotonic() + CAPTURE_SECONDS
         self._lock = threading.Lock()
 
-    def reserve(self, size, source, *, copied):
+    def reserve(self, size, source, *, copied, timed=True):
         with self._lock:
             if size < 0 or size > self.remaining:
                 raise InputBudgetExceeded(f'{source}: snapshot read budget exhausted')
@@ -150,10 +150,12 @@ class CaptureBudget:
             self.remaining -= size
             if copied:
                 self.storage -= size
-        self.check(source)
+        self.check(source, timed=timed)
 
-    def check(self, source):
-        if time.monotonic() > self.deadline:
+    def check(self, source, *, timed=True):
+        # Capture is timed; files written later in the build, such as document
+        # extraction results, keep only the byte and disk limits.
+        if timed and time.monotonic() > self.deadline:
             raise InputBudgetExceeded(f'{source}: snapshot time budget exhausted')
         if self.directory is not None and shutil.disk_usage(self.directory).free < 256 * 1024 * 1024:
             raise InputBudgetExceeded(f'{source}: snapshot disk reserve exhausted')

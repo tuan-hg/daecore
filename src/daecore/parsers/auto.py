@@ -455,11 +455,9 @@ def _parse_inspected(
     document = None
     data = inspection.data
     if filepath.suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
-        from daecore.document_extraction import extract_document
+        from daecore.parsers import extract_source_document
 
-        document = extract_document(
-            resolve_source_path(filepath), suffix=filepath.suffix, sha256=inspection.sha256,
-        )
+        document = extract_source_document(filepath, sha256=inspection.sha256)
         verdict = ShapeVerdict('sections', 'CONFIDENT', score=1.0, evidence=('native_text_projection',))
         if document.disposition != 'parsed':
             return ParseOutcome([], verdict, document.disposition, document.reason, inspection.sha256,

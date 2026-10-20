@@ -182,8 +182,8 @@ def test_document_failure_does_not_replace_the_published_generation(document_wor
 def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_path, monkeypatch, declared, fault):
     from types import SimpleNamespace
 
-    from daecore import document_extraction
     from daecore.config import load_config
+    from daecore.document_extraction import session
     from daecore.retrieval import embedders, workspace_resolution
     from daecore.retrieval.build import global_build
     from daecore.workspace.registry import load_registry
@@ -218,18 +218,16 @@ def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_pat
             output.truncate(64 * 1024 * 1024 + 1)
         error, message = InputBudgetExceeded, 'input byte budget'
     else:
-        run_worker = document_extraction.run_captured
-
         def failed_worker(*_args, **_kwargs):
+            from daecore.subprocesses import python_command
+
             if fault == 'worker_io':
                 raise OSError('decoder launch unavailable')
             if fault == 'worker_output':
-                from daecore.subprocesses import python_command
+                return python_command('print("x" * 9000)')
+            return python_command('raise SystemExit(1)')
 
-                return run_worker(python_command('print("x" * 9000)'), timeout=10, max_output=8192)
-            return SimpleNamespace(returncode=1)
-
-        monkeypatch.setattr(document_extraction, 'run_captured', failed_worker)
+        monkeypatch.setattr(session, 'python_module_command', failed_worker)
         error, message = RuntimeError, 'document extraction'
     with pytest.raises(error, match=message):
         workspace_resolution.resolve_workspace_config(entry, embedder_model=config.embedder_model,

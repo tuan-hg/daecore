@@ -247,6 +247,7 @@ class DiscoveryContentSnapshotStore:
     """
 
     def __init__(self) -> None:
+        from daecore.document_extraction.session import ExtractionSession
         from daecore.paths import home
         from daecore.work import WorkArea
 
@@ -254,14 +255,16 @@ class DiscoveryContentSnapshotStore:
         work = context.__enter__()
         try:
             work.payload.mkdir(mode=0o700)
-            # Finalize before module teardown as well as on ordinary collection.
-            # A generator's finalizer alone can run after io has disappeared.
-            self._cleanup = weakref.finalize(self, context.__exit__, None, None, None)
+            self._root = work.payload
+            self.capture_budget = CaptureBudget(self._root)
+            self.extraction_session = ExtractionSession(
+                budget=self.capture_budget, on_close=lambda: context.__exit__(None, None, None))
         except BaseException:
             context.__exit__(None, None, None)
             raise
-        self._root = work.payload
-        self.capture_budget = CaptureBudget(self._root)
+        # The decoder owns the raw lease too: cleanup must not remove a file
+        # that a child still holds after a failed stop.
+        self._cleanup = weakref.finalize(self, self.extraction_session.close)
         self._paths: dict[str, Path] = {}
         self._hashes: dict[str, str] = {}
         self._original_paths: dict[str, Path] = {}
@@ -276,6 +279,9 @@ class DiscoveryContentSnapshotStore:
         store._cleanup = None  # The frozen install plan owns these copies.
         store._root = Path(root)
         store.capture_budget = CaptureBudget(store._root)
+        from daecore.document_extraction.session import ExtractionSession
+
+        store.extraction_session = ExtractionSession(budget=store.capture_budget)
         store._paths = {
             str(item['key']): store._root / str(item['snapshot'])
             for item in manifest['files']
@@ -493,6 +499,7 @@ class DiscoveryContentSnapshotStore:
         """Delete every candidate copy. Safe to call more than once."""
         if self._closed:
             return
+        self.extraction_session.close()
         self._closed = True
         self._paths.clear()
         self._hashes.clear()

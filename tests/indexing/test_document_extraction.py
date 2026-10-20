@@ -12,6 +12,20 @@ from tests._helpers import extracted_documents as fixtures
 pytestmark = pytest.mark.ci
 
 
+@pytest.mark.parametrize('suffix,unused_module', [('html', 'pypdf.errors'), ('pdf', 'lxml.etree')])
+def test_worker_imports_only_the_required_decoder(tmp_path, monkeypatch, suffix, unused_module):
+    import sys
+
+    from daecore.document_extraction import worker
+
+    source = getattr(fixtures, suffix)(tmp_path / f'guide.{suffix}')
+    output = tmp_path / 'result.json'
+    monkeypatch.setattr(worker.logging, 'disable', lambda *_: None)
+    monkeypatch.setitem(sys.modules, unused_module, None)
+    worker.extract(str(source), f'.{suffix}', hashlib.sha256(source.read_bytes()).hexdigest(), str(output))
+    assert json.loads(output.read_text(encoding='utf-8'))['disposition'] == 'parsed'
+
+
 @pytest.mark.parametrize('suffix', ['pdf', 'html', 'htm', 'docx', 'pptx'])
 def test_document_text_keeps_original_identity_and_locations(tmp_path, suffix):
     factory = getattr(fixtures, 'html' if suffix == 'htm' else suffix)
@@ -197,7 +211,7 @@ def test_document_outcome_diagnostics_do_not_include_document_text(tmp_path):
 
 
 def test_input_size_and_worker_timeout_refuse_incomplete_extraction(tmp_path, monkeypatch):
-    from daecore import document_extraction
+    from daecore.document_extraction import limits
     from daecore.input_budget import InputBudgetExceeded
 
     path = tmp_path / 'large.pdf'
@@ -206,7 +220,7 @@ def test_input_size_and_worker_timeout_refuse_incomplete_extraction(tmp_path, mo
     with pytest.raises(InputBudgetExceeded, match='input byte budget'):
         parse_auto_outcome(path, 'docs', {}, tmp_path)
     path = fixtures.pdf(tmp_path / 'slow.pdf')
-    monkeypatch.setattr(document_extraction, 'WORKER_SECONDS', .001)
+    monkeypatch.setattr(limits, 'WORKER_SECONDS', .001)
     with pytest.raises(InputBudgetExceeded, match='time limit'):
         parse_auto_outcome(path, 'docs', {}, tmp_path)
 

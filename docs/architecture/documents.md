@@ -114,6 +114,14 @@ the captured inputs, not an unrelated later version fetched by filename. Missing
 incomplete or unverifiable captured inputs refuse the build. A source plan is
 not safely reusable after its owned copies have been released.
 
+PDF, HTML, DOCX and PPTX extraction shares one bounded decoder within a build.
+Admission and parsing reuse a disk-backed result only for matching source bytes
+and format. Each document keeps its own 30-second deadline. The memory limit
+belongs to the decoder process, which is recycled after 32 inputs; a memory
+limit or failure in a reused decoder counts only after a fresh decoder repeats
+it. Exported setup plans retain raw copies and rederive their projections in
+the receiving process.
+
 Files can still change while a long build runs. The code distinguishes
 untrustworthy capture from ordinary drift in the live source tree: a verified
 candidate built from frozen, admitted bytes can remain safe but need catch-up.

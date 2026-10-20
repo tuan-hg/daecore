@@ -53,18 +53,47 @@ _HELD_SOURCE_TEXT: ContextVar[tuple[Path, str] | None] = ContextVar(
     'daecore_held_source_text',
     default=None,
 )
+_EXTRACTION_SESSION: ContextVar = ContextVar('daecore_extraction_session', default=None)
 
 
 @contextmanager
-def source_text_overrides(mapping: Mapping[Path, Path] | None):
+def source_text_overrides(mapping: Mapping[Path, Path] | None, *, extraction_session=None):
     """Make disk-backed discovery copies authoritative for one parse pass."""
+    from daecore.document_extraction.session import ExtractionSession
+
+    inherited = _EXTRACTION_SESSION.get() if extraction_session is None else None
+    session = extraction_session or inherited or ExtractionSession()
+    extraction_token = _EXTRACTION_SESSION.set(session)
     token = _SOURCE_PATH_OVERRIDES.set(
         {lexical_path(key): value for key, value in mapping.items()} if mapping is not None else None
     )
+    primary: BaseException | None = None
     try:
         yield
+    except BaseException as exc:
+        primary = exc
+        raise
     finally:
         _SOURCE_PATH_OVERRIDES.reset(token)
+        _EXTRACTION_SESSION.reset(extraction_token)
+        try:
+            if extraction_session is None and inherited is None:
+                session.close()
+            elif inherited is None:
+                session.stop_worker()
+        except Exception as cleanup:  # noqa: BLE001 - preserve a failed parse
+            if primary is None:
+                raise
+            primary.add_note(f'document extraction cleanup failed: {cleanup}')
+
+
+def extract_source_document(filepath: Path, *, sha256: str):
+    """Decode the frozen bytes, reusing this parse pass's verified projection."""
+    from daecore.document_extraction import extract_document
+
+    session = _EXTRACTION_SESSION.get()
+    extract = session.extract if session is not None else extract_document
+    return extract(resolve_source_path(filepath), suffix=filepath.suffix, sha256=sha256)
 
 
 @dataclass(frozen=True)

@@ -70,7 +70,9 @@ def iter_workspace_chunk_windows(
         else None
     )
     plan = source_plan or plan_workspace_source_files(config)
-    with source_text_overrides(source_overrides):
+    with source_text_overrides(
+        source_overrides, extraction_session=snapshot_store.extraction_session if snapshot_store is not None else None,
+    ):
         for source, planned_paths in plan:
             for path in planned_paths:
                 if on_started is not None:

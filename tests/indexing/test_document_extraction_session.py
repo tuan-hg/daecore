@@ -1,0 +1,274 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from daecore.document_extraction import DocumentExtractionError, extract_document
+from daecore.document_extraction import session as extraction
+from daecore.file_hash import sha256_file
+from daecore.input_budget import InputBudgetExceeded
+from daecore.parsers import source_text_overrides
+from daecore.parsers.auto import parse_auto_outcome
+from tests._helpers import extracted_documents as fixtures
+
+
+def test_session_reuses_decoder_and_results_without_merging_source_identity(tmp_path):
+    first = fixtures.html(tmp_path / 'first.html')
+    second = tmp_path / 'second.html'
+    second.write_bytes(first.read_bytes())
+    third = fixtures.pdf(tmp_path / 'third.pdf')
+    with extraction.ExtractionSession() as session:
+        expected = extract_document(first, suffix='.html', sha256=sha256_file(first))
+        assert session.extract(first, suffix='.html', sha256=sha256_file(first)) == expected
+        child = session._resources.worker.child
+        with source_text_overrides(None, extraction_session=session):
+            one = parse_auto_outcome(first, 'docs', {}, tmp_path)
+            two = parse_auto_outcome(second, 'docs', {}, tmp_path)
+            assert one.input_text == two.input_text
+            assert one.chunks[0]['source_path'] != two.chunks[0]['source_path']
+            assert session._resources.worker.completed == 1
+            result = parse_auto_outcome(third, 'docs', {}, tmp_path)
+            assert result.disposition == 'parsed'
+            assert session._resources.worker.child is child
+            assert session._resources.worker.completed == 2
+        assert child.poll() == 0
+        root = session._root
+    assert not root.exists()
+
+
+@pytest.mark.parametrize('changed', ['input', 'result'])
+def test_session_rejects_modified_bytes_even_with_the_same_claimed_identity(tmp_path, changed):
+    path = fixtures.html(tmp_path / 'guide.html')
+    digest = sha256_file(path)
+    with extraction.ExtractionSession() as session:
+        session.extract(path, suffix='.html', sha256=digest)
+        if changed == 'input':
+            path.write_text('<html><body>Changed</body></html>', encoding='utf-8')
+        else:
+            output, _ = session._results[('.html', digest)]
+            data = json.loads(output.read_text(encoding='utf-8'))
+            data['text'] = 'Changed'
+            output.write_text(json.dumps(data), encoding='utf-8')
+        with pytest.raises(DocumentExtractionError, match='changed'):
+            session.extract(path, suffix='.html', sha256=digest)
+
+
+def test_session_recycles_decoders_and_deadline_applies_to_each_new_document(tmp_path, monkeypatch):
+    monkeypatch.setattr(extraction, '_DOCUMENTS_PER_WORKER', 2)
+    paths = [fixtures.html(tmp_path / f'guide-{i}.html') for i in range(3)]
+    for i, path in enumerate(paths):
+        path.write_bytes(path.read_bytes() + f'<!-- {i} -->'.encode())
+    with extraction.ExtractionSession() as session:
+        session.extract(paths[0], suffix='.html', sha256=sha256_file(paths[0]))
+        child = session._resources.worker.child
+        session.extract(paths[1], suffix='.html', sha256=sha256_file(paths[1]))
+        assert child.poll() == 0
+        session.extract(paths[2], suffix='.html', sha256=sha256_file(paths[2]))
+        assert session._resources.worker.child.pid != child.pid
+        child = session._resources.worker.child
+        path = fixtures.pdf(tmp_path / 'slow.pdf')
+        monkeypatch.setattr(extraction.limits, 'WORKER_SECONDS', .00001)
+        with pytest.raises(InputBudgetExceeded, match='time limit'):
+            session.extract(path, suffix='.pdf', sha256=sha256_file(path))
+        assert child.poll() is not None
+
+
+_LIMIT_AFTER = '''
+import json, sys
+from daecore.document_extraction import worker
+from daecore.document_extraction.result import EXTRACTION_CONTRACT_VERSION
+request, limit_from, served = sys.argv[1], int(sys.argv[2]), 0
+while sys.stdin.buffer.read(1) == b'.':
+    path, suffix, digest, output = json.loads(open(request, 'rb').read())
+    if served >= limit_from:
+        with open(output, 'x', encoding='utf-8') as result:
+            json.dump({'contract': EXTRACTION_CONTRACT_VERSION, 'input_sha256': digest, 'text': '',
+                       'extraction': {}, 'disposition': 'limit',
+                       'reason': 'document extraction memory limit exceeded'}, result)
+    else:
+        worker.extract(path, suffix, digest, output)
+    served += 1
+    sys.stdout.buffer.write(b'.')
+    sys.stdout.buffer.flush()
+'''
+
+
+def test_only_a_fresh_decoder_reports_a_memory_limit(tmp_path, monkeypatch):
+    from daecore.subprocesses import python_command
+
+    first, second = (fixtures.html(tmp_path / f'guide-{index}.html') for index in range(2))
+    second.write_bytes(second.read_bytes() + b'<!-- second -->')
+    # Each fake decoder reports a memory limit after serving one document.
+    monkeypatch.setattr(extraction, 'python_module_command',
+                        lambda _module, request: [*python_command(_LIMIT_AFTER), request, '1'])
+    with extraction.ExtractionSession() as session:
+        session.extract(first, suffix='.html', sha256=sha256_file(first))
+        reused = session._resources.worker.child
+        result = session.extract(second, suffix='.html', sha256=sha256_file(second))
+        assert result.disposition == 'parsed'
+        assert reused.poll() is not None
+        assert session._resources.worker.child.pid != reused.pid
+    monkeypatch.setattr(extraction, 'python_module_command',
+                        lambda _module, request: [*python_command(_LIMIT_AFTER), request, '0'])
+    with extraction.ExtractionSession() as session, pytest.raises(InputBudgetExceeded, match='memory limit'):
+        session.extract(first, suffix='.html', sha256=sha256_file(first))
+
+
+def test_admission_inside_an_exception_handler_keeps_its_snapshots(tmp_path):
+    from daecore.admission.cascade import classify_workspace
+    from daecore.admission.prototypes import RELEASE_BANDS
+
+    path = fixtures.pdf(tmp_path / 'guide.pdf')
+    try:
+        raise RuntimeError('an unrelated failure the caller is handling')
+    except RuntimeError:
+        report = classify_workspace(tmp_path, bands=RELEASE_BANDS, capture_content_snapshot=True)
+    store = report.content_snapshot_store
+    try:
+        assert not store.closed
+        assert store.snapshot_for(tmp_path, path).is_file()
+    finally:
+        store.close()
+
+
+def test_parse_cleanup_failure_is_not_hidden_by_a_handled_exception(monkeypatch):
+    session = extraction.ExtractionSession()
+    monkeypatch.setattr(session, 'stop_worker', lambda: (_ for _ in ()).throw(
+        DocumentExtractionError('injected stop refusal')))
+    try:
+        try:
+            raise RuntimeError('an unrelated failure the caller is handling')
+        except RuntimeError:
+            with pytest.raises(DocumentExtractionError, match='stop refusal'):
+                with source_text_overrides(None, extraction_session=session):
+                    pass
+    finally:
+        session.close()
+
+
+def test_distinct_sessions_never_keep_two_decoder_heaps_alive(tmp_path):
+    path = fixtures.html(tmp_path / 'guide.html')
+    with extraction.ExtractionSession() as first, extraction.ExtractionSession() as second:
+        first.extract(path, suffix='.html', sha256=sha256_file(path))
+        child = first._resources.worker.child
+        second.extract(path, suffix='.html', sha256=sha256_file(path))
+        assert child.poll() == 0
+        assert second._resources.worker.child.poll() is None
+
+
+def test_failed_stop_keeps_the_worker_owned_for_cleanup_retry(tmp_path, monkeypatch):
+    from daecore.subprocesses import python_command
+
+    path = fixtures.html(tmp_path / 'guide.html')
+    session = extraction.ExtractionSession()
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(extraction, 'python_module_command', lambda *_: python_command(
+                'import sys,time; sys.stdin.buffer.read(1); time.sleep(60)'))
+            fault.setattr(extraction.limits, 'WORKER_SECONDS', .01)
+            fault.setattr(extraction, 'stop_process_tree',
+                          lambda child, failure: failure.add_note('injected cleanup refusal'))
+            with pytest.raises(InputBudgetExceeded, match='time limit') as caught, session:
+                session.extract(path, suffix='.html', sha256=sha256_file(path))
+            child = session._resources.worker.child
+            assert child is not None and child.poll() is None
+            assert any('cleanup failed' in note for note in caught.value.__notes__)
+            assert session._root.is_dir()
+            assert session._cleanup.alive
+    finally:
+        session.close()
+    assert child.poll() is not None
+    assert not session._root.exists()
+
+
+def test_snapshot_owner_retries_cleanup_before_releasing_raw_inputs(tmp_path, monkeypatch):
+    from daecore.admission.discovery import DiscoveryContentSnapshotStore
+
+    path = fixtures.html(tmp_path / 'guide.html')
+    store = DiscoveryContentSnapshotStore()
+    store.freeze_source_plan(tmp_path, {'docs': (path,)})
+    snapshot = store.snapshot_for(tmp_path, path)
+    session = store.extraction_session
+    session.extract(snapshot, suffix='.html', sha256=sha256_file(snapshot))
+    close = session._resources.worker.close
+    with monkeypatch.context() as fault:
+        fault.setattr(session._resources.worker, 'close', lambda: (_ for _ in ()).throw(
+            DocumentExtractionError('injected stop refusal')))
+        with pytest.raises(DocumentExtractionError, match='stop refusal'):
+            store.close()
+        assert not store.closed
+        assert snapshot.is_file()
+        assert session._root.is_dir()
+    close()
+    store.close()
+    assert store.closed
+    assert not snapshot.exists()
+    assert not session._root.exists()
+
+
+def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_path, monkeypatch):
+    path = fixtures.html(tmp_path / 'guide.html')
+    session = extraction.ExtractionSession()
+    session.extract(path, suffix='.html', sha256=sha256_file(path))
+    root = session._root
+    worker = session._resources.worker
+    child = worker.child
+    try:
+        with monkeypatch.context() as fault:
+            def refuse():
+                raise DocumentExtractionError('injected stop refusal')
+            fault.setattr(worker, 'close', refuse)
+            with pytest.raises(DocumentExtractionError, match='stop refusal'):
+                session._cleanup()
+            assert not session._cleanup.alive
+            del session
+            assert root.is_dir()
+            with extraction.ExtractionSession() as blocked:
+                with pytest.raises(DocumentExtractionError, match='stop refusal'):
+                    blocked.extract(path, suffix='.html', sha256=sha256_file(path))
+                assert blocked._resources.worker is None
+        with extraction.ExtractionSession() as next_session:
+            next_session.extract(path, suffix='.html', sha256=sha256_file(path))
+            assert child.poll() is not None
+            assert not root.exists()
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize('failed_stop', [False, True])
+def test_read_only_admission_keeps_raw_input_until_its_decoder_finishes(tmp_path, monkeypatch, failed_stop):
+    from daecore.admission.cascade import classify_workspace
+    from daecore.admission.discovery import consider_discovery_file
+    from daecore.admission.prototypes import RELEASE_BANDS
+    from daecore.subprocesses import python_command
+
+    path = fixtures.pdf(tmp_path / 'guide.pdf')
+    candidate, exclusion = consider_discovery_file(tmp_path, path)
+    assert candidate is not None and exclusion is None
+    raw = []
+    extract = extraction.ExtractionSession.extract
+
+    def observe(self, path, **kwargs):
+        raw.append(path)
+        return extract(self, path, **kwargs)
+
+    monkeypatch.setattr(extraction.ExtractionSession, 'extract', observe)
+    try:
+        with monkeypatch.context() as fault:
+            if failed_stop:
+                fault.setattr(extraction, 'python_module_command', lambda *_: python_command(
+                    'import sys,time; sys.stdin.buffer.read(1); time.sleep(60)'))
+                fault.setattr(extraction.limits, 'WORKER_SECONDS', .01)
+                fault.setattr(extraction, 'stop_process_tree',
+                              lambda child, failure: failure.add_note('injected cleanup refusal'))
+                with pytest.raises(InputBudgetExceeded, match='time limit'):
+                    classify_workspace(tmp_path, bands=RELEASE_BANDS, capture_content_snapshot=False)
+                assert raw[0].is_file()
+                assert extraction._ACTIVE_RESOURCES.worker.child.poll() is None
+            else:
+                classify_workspace(tmp_path, bands=RELEASE_BANDS, capture_content_snapshot=False)
+                assert not raw[0].exists()
+    finally:
+        extraction._ACTIVE_RESOURCES.close()
+    assert not raw[0].exists()

@@ -291,7 +291,7 @@ def _assemble_admission_sample(parts: Iterable[str | None], max_chars: int) -> s
     return '\n[...]\n'.join([head, *(sample for sample in samples if sample)])[:max_chars]
 
 
-def _snapshot_candidate(candidate: Candidate, destination: Path | None, root: Path, budget) -> Candidate:
+def _snapshot_candidate(candidate: Candidate, destination: Path | None, root: Path, budget, extraction) -> Candidate:
     """Take samples and the parser copy from the one authorized capture."""
     from contextlib import nullcontext
 
@@ -299,7 +299,7 @@ def _snapshot_candidate(candidate: Candidate, destination: Path | None, root: Pa
     from daecore.source_capture import capture_source
 
     if candidate.path.suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
-        return _snapshot_extracted_candidate(candidate, destination, root, budget)
+        return _snapshot_extracted_candidate(candidate, destination, root, budget, extraction)
 
     max_chars = ADMISSION_SAMPLE_MAX_CHARS
     captured = {}
@@ -336,24 +336,17 @@ def _snapshot_candidate(candidate: Candidate, destination: Path | None, root: Pa
     )
 
 
-def _snapshot_extracted_candidate(candidate, destination, root, budget):
-    from contextlib import ExitStack
+def _snapshot_extracted_candidate(candidate, destination, root, budget, extraction):
+    from contextlib import nullcontext
 
-    from daecore.document_extraction import extract_document
     from daecore.input_budget import document_input_limit
-    from daecore.paths import home
     from daecore.source_capture import capture_source
-    from daecore.work import WorkArea
 
-    with ExitStack() as stack:
-        if destination is None:
-            work = stack.enter_context(WorkArea(home()).allocate(
-                'document-admission', reason='document admission input is no longer in use'))
-            destination = work.payload
+    with extraction.source_snapshot() if destination is None else nullcontext(destination) as destination:
         with destination.open('xb') as output:
             capture = capture_source(candidate.path, root=root, budget=budget, destination=output,
                                      max_bytes=document_input_limit(candidate.path.suffix))
-        extracted = extract_document(destination, suffix=candidate.path.suffix, sha256=capture.sha256)
+        extracted = extraction.extract(destination, suffix=candidate.path.suffix, sha256=capture.sha256)
         data = extracted.text.encode('utf-8')
         windows = _admission_windows(len(data), ADMISSION_SAMPLE_MAX_CHARS)
         sample = _assemble_admission_sample(
@@ -375,9 +368,9 @@ def _snapshot_worker_count(candidate_count: int) -> int:
 
 
 def _capture_snapshot_job(job):
-    candidate, destination, root, budget = job
+    candidate, destination, root, budget, extraction = job
     try:
-        return candidate, destination, _snapshot_candidate(candidate, destination, root, budget), None
+        return candidate, destination, _snapshot_candidate(candidate, destination, root, budget, extraction), None
     except OSError as exc:
         return candidate, destination, None, exc
 
@@ -387,6 +380,7 @@ def _snapshot_job_windows(
     content_store: DiscoveryContentSnapshotStore | None,
     root: Path,
     budget,
+    extraction,
 ):
     iterator = iter(candidates)
     while batch := tuple(islice(iterator, _SNAPSHOT_TASK_WINDOW)):
@@ -400,6 +394,7 @@ def _snapshot_job_windows(
                 ),
                 root,
                 budget,
+                extraction,
             )
             for candidate in batch
         )
@@ -437,7 +432,10 @@ def _snapshot_admission_inputs(
     from daecore.input_budget import CaptureBudget
 
     budget = content_store.capture_budget if content_store is not None else CaptureBudget()
-    job_windows = _snapshot_job_windows(candidates, content_store, root, budget)
+    from daecore.document_extraction.session import ExtractionSession
+
+    extraction = content_store.extraction_session if content_store is not None else ExtractionSession()
+    job_windows = _snapshot_job_windows(candidates, content_store, root, budget, extraction)
     workers = _snapshot_worker_count(len(candidates))
     executor: ThreadPoolExecutor | None = None
     if workers == 1:
@@ -456,6 +454,7 @@ def _snapshot_admission_inputs(
             for window in job_windows
             for result in executor.map(_capture_snapshot_job, window)
         )
+    primary: BaseException | None = None
     try:
         for candidate, destination, captured, exc in results:
             if exc is None:
@@ -483,15 +482,23 @@ def _snapshot_admission_inputs(
                     rel_path=snapshot.rel_path,
                     sha256=snapshot.snapshot_sha256,
                 ))
-    except BaseException:
-        if executor is not None:
-            executor.shutdown(wait=True, cancel_futures=True)
-        if content_store is not None:
-            content_store.close()
+    except BaseException as exc:
+        primary = exc
         raise
     finally:
         if executor is not None:
-            executor.shutdown(wait=True)
+            executor.shutdown(wait=True, cancel_futures=primary is not None)
+        try:
+            if content_store is None:
+                extraction.close()
+            elif primary is not None:
+                content_store.close()
+            else:
+                extraction.stop_worker()
+        except Exception as cleanup:  # noqa: BLE001 - preserve the admission failure
+            if primary is None:
+                raise
+            primary.add_note(f'document extraction cleanup failed: {cleanup}')
 
     inventory = DiscoveryInventory(
         candidates=tuple(sorted(fingerprints, key=lambda item: item.rel_path)),

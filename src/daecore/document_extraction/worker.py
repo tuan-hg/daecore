@@ -38,11 +38,16 @@ def limit_memory():
     return None
 
 
-def main() -> None:
-    path, suffix, expected, output = sys.argv[1:]
-    _memory_owner = limit_memory()
-    from lxml.etree import XMLSyntaxError
-    from pypdf.errors import PdfReadError
+def extract(path, suffix, expected, output) -> None:
+    decoder_errors = (ValueError, KeyError, IndexError, TypeError, RecursionError, OSError, BadZipFile)
+    if suffix == '.pdf':
+        from pypdf.errors import PdfReadError
+
+        decoder_errors += (PdfReadError,)
+    else:
+        from lxml.etree import XMLSyntaxError
+
+        decoder_errors += (XMLSyntaxError,)
     # Strict parsing and explicit coverage carry diagnostics. Decoder warning
     # loops must not fill a parent's diagnostic file with document content.
     logging.disable(logging.CRITICAL)
@@ -76,8 +81,7 @@ def main() -> None:
         payload.update(disposition='limit', reason=str(exc) or 'document extraction memory limit exceeded')
     except ImportError:
         raise  # Installation faults must not be reported as malformed documents.
-    except (ValueError, KeyError, IndexError, TypeError, RecursionError, OSError,
-            BadZipFile, XMLSyntaxError, PdfReadError):
+    except decoder_errors:
         payload.update(disposition='malformed', reason='malformed_document')
     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     if len(encoded.encode('utf-8')) > RESULT_BYTES:
@@ -85,6 +89,25 @@ def main() -> None:
                               'disposition': 'limit', 'reason': 'document result byte limit exceeded'})
     with open(output, 'x', encoding='utf-8', newline='\n') as result:
         result.write(encoded)
+
+
+def main() -> None:
+    """Serve one session's requests: a ``.`` on stdin announces each one."""
+    _memory_owner = limit_memory()
+    from contextlib import redirect_stdout
+    from pathlib import Path
+
+    request = Path(sys.argv[1])
+    with open(os.devnull, 'w') as quiet:
+        while sys.stdin.buffer.read(1) == b'.':
+            with request.open('rb') as source:
+                data = source.read(128 * 1024 + 1)
+            if len(data) > 128 * 1024:
+                raise ValueError('extraction request exceeds its limit')
+            with redirect_stdout(quiet):
+                extract(*json.loads(data))
+            sys.stdout.buffer.write(b'.')
+            sys.stdout.buffer.flush()
 
 
 if __name__ == '__main__':
