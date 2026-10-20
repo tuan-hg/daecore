@@ -106,6 +106,15 @@ it is not a model-name override. If the profile record itself is unreadable or
 inconsistent, preserve it and follow Doctor's evidence. Deleting it to force a
 new profile can discard the state needed for recovery.
 
+### Update progress and duration
+
+Update reports package building, installation, model work and verification as
+separate steps. Each time estimate applies to its current phase.
+
+A source update can compile the core when its build inputs change. A verified
+cached core can handle a README-only change by refreshing wheel metadata. Missing
+or incompatible cache evidence requires a build; it does not bypass validation.
+
 ### Configuration or a stored format is refused
 
 Fix the file and key named by the command using [settings](configuring.md).

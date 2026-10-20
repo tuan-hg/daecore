@@ -19,6 +19,7 @@ import subprocess
 import sys
 import sysconfig
 import tarfile
+import time
 import urllib.request
 from contextlib import ExitStack, chdir, contextmanager
 from pathlib import Path
@@ -37,6 +38,16 @@ CIPHER = (
     '0263d97b99b679d1c538c5ed07397979627bef67441bc0a384729e645d882a65',
 )
 OPENSSL = 'openssl/3.5.8#19f279813c32a9d544795e4a7853cf09'
+JOM = 'jom/1.1.4'
+
+
+@contextmanager
+def _measure(timings, name):
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        timings[name] = round((time.perf_counter() - started) * 1000, 3)
 
 
 def _run(command, *, cwd=None, capture=False):
@@ -151,9 +162,23 @@ def _crypto(root):
     # profile, because overwriting one they maintain is not ours to do.
     _run([*conan, 'profile', 'detect', '--exist-ok' if supplied else '--force'])
     output = root / 'crypto'
+    # OpenSSL's default nmake build is serial. JOM runs the same recipe and
+    # options with bounded concurrency; it does not change the package identity.
+    # The recipe accepts any JOM version. Conan applies tool replacements from
+    # the host profile, so the default host profile is extended with the pin.
+    parallel = []
+    if sys.platform == 'win32':
+        pin = root / 'jom.profile'
+        pin.write_text(f'[replace_tool_requires]\njom/*: {JOM}\n', encoding='utf-8')
+        parallel = [
+            '--conf=user.openssl:windows_use_jom=True',
+            f'--conf=tools.build:jobs={min(4, os.cpu_count() or 1)}',
+            '--profile:host=default', f'--profile:host={pin}',
+        ]
     graph = json.loads(_run([
         *conan, 'install', f'--requires={OPENSSL}', '--build=missing', '--format=json',
         '--options=openssl/*:shared=False', '--options=openssl/*:no_zlib=True',
+        *parallel,
         '--output-folder', str(output),
     ], capture=True))
     packages = [Path(node['package_folder']) for node in graph['graph']['nodes'].values()
@@ -436,8 +461,10 @@ def _build_stage(root):
 
 
 @contextmanager
-def _prepare():
-    _rust_environment()
+def _prepare(timings=None):
+    timings = timings if timings is not None else {}
+    with _measure(timings, 'toolchain'):
+        _rust_environment()
     names = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'build_backend.py', 'LICENSE', 'NOTICE', 'README.md',
              'python/daecore_core/__init__.py']
     names.extend(path.relative_to(ROOT).as_posix() for path in (ROOT / 'src').rglob('*') if path.is_file())
@@ -459,11 +486,17 @@ def _prepare():
             target.write_bytes(body)
         package = stage / 'python' / 'daecore_core'
         package.mkdir(parents=True, exist_ok=True)
-        wrapper, cipher = _source(root, 'wrapper', WRAPPER), _source(root, 'cipher', CIPHER)
-        _compiler_environment()
-        crypto = _crypto(root)
-        native = _driver(root, wrapper, _amalgamation(root, cipher), crypto, package)
-        _licenses(wrapper, cipher, crypto, package)
+        with _measure(timings, 'source_downloads'):
+            wrapper, cipher = _source(root, 'wrapper', WRAPPER), _source(root, 'cipher', CIPHER)
+        with _measure(timings, 'compiler_environment'):
+            _compiler_environment()
+        with _measure(timings, 'openssl'):
+            crypto = _crypto(root)
+        with _measure(timings, 'sqlcipher_generation'):
+            amalgamation = _amalgamation(root, cipher)
+        with _measure(timings, 'storage_driver'):
+            native = _driver(root, wrapper, amalgamation, crypto, package)
+            _licenses(wrapper, cipher, crypto, package)
         env = dict(os.environ, PYTHONPATH=str(stage / 'python'))
         probe = (
             'from daecore_core import sqlcipher; '
@@ -478,20 +511,33 @@ def _prepare():
         yield stage
 
 
-def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
-    with _prepare() as stage:
+def _build_wheel(wheel_directory, config_settings, metadata_directory, timings):
+    with _prepare(timings) as stage:
         previous = os.environ.get('CARGO_TARGET_DIR')
         # Cargo can reuse a same-named crate's artifact from a different staging
         # path. Bind its output directory to these exact inputs and interpreter.
         os.environ['CARGO_TARGET_DIR'] = str(stage.parent / 'rust-target')
         try:
-            with chdir(stage):
+            with chdir(stage), _measure(timings, 'rust_and_packaging'):
                 return maturin.build_wheel(wheel_directory, config_settings, metadata_directory)
         finally:
             if previous is None:
                 os.environ.pop('CARGO_TARGET_DIR', None)
             else:
                 os.environ['CARGO_TARGET_DIR'] = previous
+
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    timings = {}
+    try:
+        return _build_wheel(wheel_directory, config_settings, metadata_directory, timings)
+    finally:
+        destination = os.environ.get('DAECORE_BUILD_TIMINGS')
+        if destination:
+            try:
+                Path(destination).write_text(json.dumps({'schema': 1, 'durations_ms': timings}), encoding='utf-8')
+            except OSError as exc:
+                print(f'Could not record native build timings: {exc}', file=sys.stderr)
 
 
 def build_sdist(sdist_directory, config_settings=None):

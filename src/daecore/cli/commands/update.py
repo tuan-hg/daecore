@@ -497,7 +497,7 @@ def _build_source_wheels(install_spec: str):
 
     from packaging.utils import parse_wheel_filename
 
-    from daecore.daemon.maintenance.events import measure_update_phases
+    from daecore.daemon.maintenance.events import emit_maintenance_event, measure_update_phases
     from daecore.package_install import private_uv_project, require_uv
     from daecore.paths import home
     from daecore.work import WorkArea
@@ -507,11 +507,13 @@ def _build_source_wheels(install_spec: str):
     projects = [('daecore', source, 'Building the Python package')]
     native = source / 'native'
     core_identity = None
+    binary_identity = None
     if native.exists():
         if not (native / 'pyproject.toml').is_file():
             raise RuntimeError(f'compiled source is incomplete: {native / "pyproject.toml"} is missing')
         projects.insert(0, ('daecore-core', native, 'Building the compiled core'))
         core_identity = package_build.native_core_identity(native)
+        binary_identity = package_build.native_binary_identity(native)
     with WorkArea(home()).allocate('source-wheels', reason='local package installation finished') as work:
         wheel_dir = work.payload
         wheel_dir.mkdir(mode=0o700)
@@ -526,21 +528,32 @@ def _build_source_wheels(install_spec: str):
                 else:
                     progress.set_note('the published wheel could not be copied; rebuilding')
                     cached = None
+        refreshed = (package_build.refresh_core_readme(native, binary_identity, wheel_dir)
+                     if core_identity is not None and cached is None else None)
+        if refreshed is not None:
+            term.step('ok', 'Compiled core metadata refreshed', detail='verified binaries reused', stream=sys.stdout)
+        if core_identity is not None:
+            emit_maintenance_event('update.core_reuse', disposition=(
+                'cached' if cached is not None else 'readme_only' if refreshed is not None else 'build_required'))
         for name, project, label in projects:
-            if name == 'daecore-core' and cached is not None:
+            if name == 'daecore-core' and (cached is not None or refreshed is not None):
                 continue
             # uv builds in a private folder, so nothing but this process, which
             # holds the work allocation, ever writes into the shared work group.
             # The build runs on this runtime's interpreter, as the compiled
             # core's tags must match it, never on whichever Python uv finds, and
             # reads no uv settings from the folder the operator runs it in.
-            with (term.task(label, stream=sys.stdout), measure_update_phases('source_build'),
+            with (term.task(label, stream=sys.stdout), measure_update_phases(
+                    'source_build_core' if name == 'daecore-core' else 'source_build_python'),
                   TemporaryDirectory(prefix='daecore-build-', ignore_cleanup_errors=True) as staging,
                   private_uv_project() as uv_project):
                 rc = _run(
                     [uv, 'build', '--wheel', '--python', sys.executable, '--out-dir', staging, str(project)],
-                    check=False, quiet=True, env={'UV_PROJECT': str(uv_project)},
+                    check=False, quiet=True, env={'UV_PROJECT': str(uv_project),
+                                                 'DAECORE_BUILD_TIMINGS': str(Path(staging) / 'components.json')},
                 )
+                if name == 'daecore-core':
+                    _report_core_build_timings(Path(staging) / 'components.json')
                 if rc == 0:
                     for wheel in Path(staging).glob('*.whl'):
                         shutil.move(wheel, wheel_dir / wheel.name)
@@ -556,11 +569,32 @@ def _build_source_wheels(install_spec: str):
         version = next(str(item[1]) for item in identities if item[0] == 'daecore')
         core = None
         if core_identity is not None:
+            if package_build.native_core_identity(native) != core_identity:
+                raise RuntimeError('compiled source changed during its build; retry from stable inputs')
             built = None if cached is not None else next(
                 path for path, item in zip(wheels, identities, strict=True) if item[0] == 'daecore-core'
             )
-            core = package_build.CompiledCore(core_identity, built)
+            core = package_build.CompiledCore(core_identity, built, binary_identity)
         yield tuple(str(path) for path in wheels), version, core
+
+
+def _report_core_build_timings(path: Path) -> None:
+    """Retain content-free component durations after disposable build logs close."""
+    import math
+
+    from daecore.daemon.maintenance.events import emit_maintenance_event
+
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+        if payload.get('schema') != 1:
+            return
+        for component, duration in payload['durations_ms'].items():
+            if (component in {'toolchain', 'source_downloads', 'compiler_environment', 'openssl',
+                              'sqlcipher_generation', 'storage_driver', 'rust_and_packaging'}
+                    and type(duration) in (int, float) and math.isfinite(duration) and duration >= 0):
+                emit_maintenance_event('update.build_component', component=component, duration_ms=duration)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        pass  # Optional diagnostics never replace the build's own outcome.
 
 
 def _runtime_pip_install(artifacts: tuple[str, ...], *, core_identity: str | None = None):
@@ -1409,7 +1443,7 @@ def _cmd_update(
         # Only now has a runtime carrying this core been validated and selected.
         # The runtime's own record says so, whether this run installed it, a
         # retry adopted it, or a recovered transition selected it.
-        failure = package_build.store_core_wheel(core.identity, core.built)
+        failure = package_build.store_core_wheel(core.identity, core.built, binary_identity=core.binary_identity)
         if failure is not None:
             term.step('warn', 'Compiled core not kept for reuse', detail=failure, stream=sys.stdout)
 

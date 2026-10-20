@@ -111,6 +111,7 @@ class CompiledCore:
 
     identity: str
     built: Path | None
+    binary_identity: str | None = None
 
 
 def native_core_identity(native: Path) -> str:
@@ -128,6 +129,21 @@ def native_core_identity(native: Path) -> str:
     """
     seed = f'{sys.implementation.cache_tag}\0{platform.machine()}\0'.encode()
     return digest_inputs(build_inputs(native, output=native / 'target'), root=native, seed=seed)
+
+
+def native_binary_identity(native: Path) -> str | None:
+    """Qualify the one metadata-only change the backend supports: README text."""
+    import tomllib
+
+    try:
+        project = tomllib.loads((native / 'pyproject.toml').read_text(encoding='utf-8'))
+        if project['project']['readme'] != 'README.md' or not (native / 'README.md').is_file():
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    files = [path for path in build_inputs(native, output=native / 'target') if path != native / 'README.md']
+    seed = f'{sys.implementation.cache_tag}\0{platform.machine()}\0'.encode()
+    return digest_inputs(files, root=native, seed=seed)
 
 
 def _cache_root() -> Path:
@@ -160,7 +176,7 @@ def cached_core_wheel(identity: str) -> Path | None:
     return wheels[0] if name == 'daecore-core' else None
 
 
-def store_core_wheel(identity: str, wheel: Path) -> str | None:
+def store_core_wheel(identity: str, wheel: Path, *, binary_identity: str | None = None) -> str | None:
     """Publish one core wheel for reuse; the reason when it could not be.
 
     The entry is assembled under a private temporary name and renamed into
@@ -178,6 +194,13 @@ def store_core_wheel(identity: str, wheel: Path) -> str | None:
         staging = Path(tempfile.mkdtemp(prefix=f'.{identity}.', dir=cache))
         if not atomic_copy_file(wheel, staging / wheel.name):
             return f'could not copy {wheel.name} into {cache}'
+        if binary_identity is not None:
+            from daecore.file_hash import sha256_file
+
+            (staging / 'build-inputs.json').write_text(json.dumps({
+                'schema': 1, 'binary_identity': binary_identity,
+                'wheel_sha256': sha256_file(staging / wheel.name),
+            }), encoding='utf-8')
         staging.replace(entry)
         staging = None
         _prune(cache, keep=_KEEP)
@@ -187,6 +210,38 @@ def store_core_wheel(identity: str, wheel: Path) -> str | None:
     finally:
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
+
+
+def refresh_core_readme(native: Path, binary_identity: str | None, destination: Path) -> Path | None:
+    """Repackage a qualified core when only its README changed, or rebuild.
+
+    No binary is taken from compiler staging. The source key and wheel digest
+    were published together after runtime validation; legacy entries without
+    that evidence cannot take this path. Signed or unfamiliar wheels rebuild.
+    """
+    if binary_identity is None:
+        return None
+    try:
+        entries = sorted(_cache_root().iterdir(), key=lambda path: path.stat().st_mtime, reverse=True)
+    except OSError:
+        return None
+    for entry in entries[:_KEEP]:
+        try:
+            manifest = json.loads((entry / 'build-inputs.json').read_text(encoding='utf-8'))
+            if manifest.get('schema') != 1 or manifest.get('binary_identity') != binary_identity:
+                continue
+            wheel = cached_core_wheel(entry.name)
+            if wheel is None:
+                continue
+            from daecore.core_wheel_metadata import replace_readme
+
+            target = destination / wheel.name
+            replace_readme(wheel, target, (native / 'README.md').read_text(encoding='utf-8'),
+                           expected_sha256=manifest.get('wheel_sha256'))
+            return target
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue  # Unverifiable cache evidence means a normal source build.
+    return None
 
 
 def _prune(cache: Path, *, keep: int):

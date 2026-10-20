@@ -501,7 +501,7 @@ class CmdUpdateFlowTests:
     def _assert_core_publication(self, status, *, recorded, reused, published):
         work = Path('C:/fake/work/source-wheels-' + 'a' * 32)
         wheel = work / 'payload' / 'daecore_core-9.9.9-cp312-cp312-win_amd64.whl'
-        core = package_build.CompiledCore('f' * 64, wheel)
+        core = package_build.CompiledCore('f' * 64, wheel, 'b' * 64)
         built = ((str(work / 'payload' / 'daecore-9.9.9-py3-none-any.whl'), str(wheel)), '9.9.9', core)
         promoted = [None]
 
@@ -536,7 +536,7 @@ class CmdUpdateFlowTests:
                  mock.patch.object(up, '_run', return_value=0):
                 rc = up.cmd_update(self._args(source=str(src), no_restart=True))
         assert (rc == 0) == (status == 'committed')
-        assert store.call_args_list == ([mock.call('f' * 64, wheel)] if published else [])
+        assert store.call_args_list == ([mock.call('f' * 64, wheel, binary_identity='b' * 64)] if published else [])
 
     def test_published_spec_never_builds_a_wheel_and_passes_no_pip_install_override(self):
         # No --source, no recorded source receipt -> the published `daecore`

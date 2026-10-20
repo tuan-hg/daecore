@@ -99,6 +99,7 @@ def _resolve_crypto(backend, monkeypatch, root, package_folder):
         return ''
 
     monkeypatch.setattr(backend, '_run', run)
+    root.mkdir(parents=True, exist_ok=True)  # _prepare creates the build root first
     return commands, backend._crypto(root)
 
 
@@ -129,6 +130,27 @@ def test_supplied_openssl_cache_keeps_its_own_profile(backend, monkeypatch, tmp_
     commands, _ = _resolve_crypto(backend, monkeypatch, identity, tmp_path / 'openssl')
     assert Path(os.environ['CONAN_HOME']) == supplied
     assert commands[0][-3:] == ['profile', 'detect', '--exist-ok']
+
+
+@pytest.mark.parametrize('platform_name', ['win32', 'linux'])
+def test_openssl_parallel_build_is_bounded_and_windows_only(backend, monkeypatch, tmp_path, platform_name):
+    monkeypatch.setattr(backend.sys, 'platform', platform_name)
+    monkeypatch.setattr(backend.os, 'cpu_count', lambda: 32)
+    monkeypatch.setenv('CONAN_HOME', str(tmp_path / 'conan'))
+    commands, _ = _resolve_crypto(backend, monkeypatch, tmp_path / 'stage', tmp_path / 'openssl')
+    command = commands[1]
+    windows = platform_name == 'win32'
+    assert ('--conf=user.openssl:windows_use_jom=True' in command) == windows
+    assert ('--conf=tools.build:jobs=4' in command) == windows
+    assert '--options=openssl/*:shared=False' in command
+    assert '--options=openssl/*:no_zlib=True' in command
+    # Conan applies tool replacements from the host profile; the recipe itself
+    # accepts any JOM version.
+    pins = [argument.split('=', 1)[1] for argument in command if argument.startswith('--profile:host=')]
+    assert bool(pins) == windows
+    if windows:
+        assert pins[0] == 'default'
+        assert Path(pins[1]).read_text(encoding='utf-8') == '[replace_tool_requires]\njom/*: jom/1.1.4\n'
 
 
 @pytest.fixture

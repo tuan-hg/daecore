@@ -42,6 +42,10 @@ by every source revision so an ordinary change never recompiles OpenSSL. No buil
 downloaded source trees are shipped in the wheel. License notices accompany both
 compiled components and their dependencies.
 
+Cold Windows OpenSSL builds use JOM 1.1.4, a pinned Conan Center build tool, with
+at most four compiler jobs. Only build scheduling changes; the pinned OpenSSL
+recipe, crypto options and qualification checks stay the same.
+
 Run storage and retrieval tests from the Daecore source tree after installing the
 wheel. The companion smoke checks encryption, keyed reopen, refusal without a key,
 the keyword tokenizer, keyword write/read/rank, and serial and parallel Hamming
@@ -62,7 +66,10 @@ The standalone Daecore source archive contains only the Python package; updating
 from that archive resolves the separately distributed core dependency normally.
 A source update keeps the last three cores it selected under `core-wheels/` in
 the Daecore home, keyed by the core build inputs they were built from; deleting an
-entry forces a rebuild.
+entry forces a rebuild. When only `native/README.md` changes, a qualified cache
+entry can retain its compiled members and refresh the wheel description and
+file hashes. This requires a recorded source identity and wheel digest from a
+successful runtime selection. Older entries without that evidence rebuild.
 
 ## Release
 
