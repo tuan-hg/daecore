@@ -111,6 +111,13 @@ new profile can discard the state needed for recovery.
 Update reports package building, installation, model work and verification as
 separate steps. Each time estimate applies to its current phase.
 
+- **Classifying sections** counts logical source sections, estimated from completed
+  model passes until the results are stored. A long section can produce several
+  passages, which inherit its classification. Saved and imported memories keep
+  their existing classifications unless reclassification is required.
+- **Embedding texts** counts distinct texts that need new vectors. Reused vectors
+  are reported separately, so this total can be smaller than the passage count.
+
 A source update can compile the core when its build inputs change. A verified
 cached core can handle a README-only change by refreshing wheel metadata. Missing
 or incompatible cache evidence requires a build; it does not bypass validation.

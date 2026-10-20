@@ -879,9 +879,6 @@ def run_candidate_pipeline(
                     cancel_requested=cancel_requested,
                 )
         metrics.facets_reused += facet_prepare.reused
-        classify_units = build_residency.estimate_classify_progress_units(
-            facet_prepare.model_sections
-        )
         reuse_activity.stop(
             detail=(
                 f"{term.count(sum(workspace_counts.values()), 'corpus chunk')} · "
@@ -895,10 +892,9 @@ def run_candidate_pipeline(
         embed_seconds = 0.0
         classify_seconds = 0.0
         embedded_classifications = 0
-        ingest_total = classify_units + embed_units
         with Progress(
-            "Ingesting sources",
-            ingest_total,
+            "Classifying sections",
+            facet_prepare.model_sections,
             stream=sys.stderr,
         ) as ingest_progress:
             note_sink["write"] = ingest_progress.set_note
@@ -908,19 +904,12 @@ def run_candidate_pipeline(
                 batch_sections = len(plan["clf_idx"])
                 if not batch_sections:
                     return
-                base = build_residency.estimate_classify_progress_units(
-                    embedded_classifications
-                )
-                span = build_residency.estimate_classify_progress_units(
-                    embedded_classifications + batch_sections
-                ) - base
                 classify_started = time.perf_counter()
                 facets._run_classify(
                     classifier,
                     [plan],
                     progress=ingest_progress,
-                    progress_base=base,
-                    progress_span=span,
+                    progress_base=embedded_classifications,
                     governor=governor,
                 )
                 classify_seconds += time.perf_counter() - classify_started
@@ -943,7 +932,11 @@ def run_candidate_pipeline(
                         run_classify=_run_batch_classify,
                         cancel_requested=cancel_requested,
                     )
-            ingest_progress.update(classify_units)
+            ingest_progress.update(embedded_classifications)
+        with Progress(
+            "Embedding texts", missing, work_total=embed_units, stream=sys.stderr,
+        ) as ingest_progress:
+            note_sink["write"] = ingest_progress.set_note
             # Classify->embed boundary. SEQUENTIAL: the classify pass has run,
             # so release the classifier session BEFORE the embedder session is
             # created, and re-probe between so the embedder loads against a
@@ -970,22 +963,20 @@ def run_candidate_pipeline(
                     providers=embedders.embedder_providers(),
                     model_id=contract.embedder_model,
                 )
-            # One bar spans two different kinds of work at two different rates.
-            # The classify-era estimate cannot describe the embed tail, and the
-            # model load just above belongs to neither — so the ETA re-measures
-            # from here rather than counting down a spent classify projection.
+            # Model loading is not part of the steady-state inference rate.
             ingest_progress.rebaseline_eta()
             metrics.mark_embed_started()
             embed_started = time.perf_counter()
 
-            def _embed_progress(done: int, total: int) -> None:
-                if not total:
-                    ingest_progress.update(classify_units + embed_units)
-                    return
-                ingest_progress.update(
-                    classify_units
-                    + min(embed_units, round(done * embed_units / total))
+            completed_units = 0
+
+            def _embed_progress(done: int, total: int, lengths) -> None:
+                nonlocal completed_units
+                completed_units += sum(
+                    build_residency._estimate_embed_progress_units_from_len(length, contract.embedder_model)
+                    for length in lengths
                 )
+                ingest_progress.update(done, work_done=completed_units)
 
             with defer_first_sigint() as cancel_requested:
                 cancel_requested = _compose_preemption(
@@ -1002,7 +993,7 @@ def run_candidate_pipeline(
                         on_progress=_embed_progress,
                         cancel_requested=cancel_requested,
                     )
-            ingest_progress.update(ingest_total)
+            ingest_progress.update(missing, work_done=embed_units)
         embed_seconds = time.perf_counter() - embed_started
         metrics.vectors_embedded += vector_metrics.embedded
         if (

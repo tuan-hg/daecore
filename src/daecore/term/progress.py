@@ -330,6 +330,7 @@ class Progress:
         eta_min_elapsed: float = 8.0,
         eta_min_updates: int = 3,
         show_eta: bool = True,
+        work_total: int | None = None,
         gradient: tuple[str, str] | None = None,
     ) -> None:
         # Call sites disagree on whether to pre-indent the label; the register
@@ -337,6 +338,9 @@ class Progress:
         # label.
         self.label = safe_text(label).strip()
         self.total = max(0, int(total))
+        # Display physical items; optionally estimate time from their unequal costs.
+        self._work_total = self.total if work_total is None else max(0, int(work_total))
+        self._work_done = 0
         self.stream = stream if stream is not None else sys.stderr
         # Fit the bar to the terminal so the whole row (label, bar, count,
         # percent, ETA, elapsed) never wraps on a narrow terminal — a wrapped
@@ -404,7 +408,7 @@ class Progress:
     def _rebaseline_eta(self, elapsed: float) -> None:
         """Start a new estimation epoch at (``elapsed``, current ``done``)."""
         self._eta_epoch_elapsed = elapsed
-        self._eta_epoch_done = self._done
+        self._eta_epoch_done = self._work_done
         self._eta_updates = 0
         self._eta_predictions.clear()
         self._eta_finish_elapsed = None
@@ -435,21 +439,21 @@ class Progress:
         if not self.show_eta:
             self._eta_seconds = None
             return ''
-        advanced = self._done > self._eta_last_done
+        advanced = self._work_done > self._eta_last_done
         if advanced:
             self._eta_updates += 1
-            self._eta_last_done = self._done
+            self._eta_last_done = self._work_done
         if self._done >= self.total:
             self._eta_seconds = None
             return ''
         epoch_elapsed = elapsed - self._eta_epoch_elapsed
-        epoch_done = self._done - self._eta_epoch_done
+        epoch_done = self._work_done - self._eta_epoch_done
         if advanced and epoch_elapsed > 0 and epoch_done > 0:
             # Rate measured inside the epoch, applied to the work the epoch
             # still owes. At the (0.0, 0) origin this is the lifetime
             # projection ``elapsed * total / done`` exactly.
             projected_finish = self._eta_epoch_elapsed + epoch_elapsed * (
-                (self.total - self._eta_epoch_done) / epoch_done
+                (self._work_total - self._eta_epoch_done) / epoch_done
             )
             self._eta_predictions.append(projected_finish)
             # Only the recent settling window matters; keep one extra sample so
@@ -605,10 +609,11 @@ class Progress:
                 pass
             return
 
-    def update(self, done: int) -> None:
+    def update(self, done: int, *, work_done: int | None = None) -> None:
         if self._closed or self.total <= 0:
             return
         self._done = min(int(done), self.total)
+        self._work_done = min(self._work_total, self._done if work_done is None else int(work_done))
         now = time.monotonic()
         eta = self._eta(now - self._start)
         if self._rail is not None and self._rail._update_progress(

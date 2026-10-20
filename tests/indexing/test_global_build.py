@@ -1116,9 +1116,10 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     assert "preparing source files" in captured
     assert "matching reusable vectors" in captured
     assert "2 corpus chunks" in captured
-    # One umbrella bar covers the classify and embed segments in sequence;
-    # its total is cost-weighted units, so pin the label and completion only.
-    assert re.search(r"ingesting sources \S ([\d,]+) / \1\b", captured), captured
+    # Physical section/text counts are separate; internal ETA weights must
+    # never become the user-facing count again.
+    assert re.search(r"classifying sections \S 2 / 2\b", captured), captured
+    assert re.search(r"embedding texts \S 2 / 2\b", captured), captured
     assert "embedding vectors" not in captured
     assert "sections to classify" in captured
 

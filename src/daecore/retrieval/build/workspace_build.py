@@ -358,14 +358,19 @@ def _build_workspace_rows_into(
             for i in needs
         }
         embed_progress_total = sum(embed_progress_units.values())
-        classify_progress_total = build_residency.estimate_classify_progress_units(clf_total)
         new_emb: dict[str, bytes] = {}
         embedder = None
-        ingest_total = embed_progress_total + classify_progress_total
+        # One governor keeps its learned batch size across both phases; its
+        # notes follow whichever progress row is live.
+        note_sink = {}
+        gov = ingest_governor.IngestRamGovernor(
+            embedders.EMBED_BATCH_SIZE, note_fn=lambda text: note_sink['write'](text),
+        )
         with Progress(
-            'Ingesting sources', ingest_total, stream=sys.stderr,
+            'Classifying sections', clf_total, stream=sys.stderr,
         ) as ingest:
-            if ingest_total > 0:
+            note_sink['write'] = ingest.set_note
+            if needs or clf_total:
                 embedder = _load_ingest_models(
                     embed=bool(needs),
                     classify=bool(clf_total),
@@ -373,14 +378,12 @@ def _build_workspace_rows_into(
                     effective_embedder=effective_embedder,
                 )
 
-            gov = ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE, note_fn=ingest.set_note)
-            # Classify first, then embed — the same sequential segment order
-            # the global candidate pipeline renders under "ingesting sources".
+            ingest.rebaseline_eta()
             t_classify = time.perf_counter()
             facets._run_classify(
                 ws_classifier, plans, progress=ingest,
                 progress_base=0,
-                progress_span=classify_progress_total, governor=gov,
+                governor=gov,
             )
             perf_classify_s = time.perf_counter() - t_classify
             for p in plans:
@@ -391,7 +394,10 @@ def _build_workspace_rows_into(
                 raise AssertionError("facet stamping changed passage identity")
             ded_chunks = final_chunks
             overflow_parents = final_projection.overflow_parents
-
+        with Progress(
+            'Embedding texts', len(needs), work_total=embed_progress_total, stream=sys.stderr,
+        ) as ingest:
+            note_sink['write'] = ingest.set_note
             perf_embed_s = _embed_missing_vectors(
                 embedder,
                 gov,
@@ -401,7 +407,6 @@ def _build_workspace_rows_into(
                 ded_ids=ded_ids,
                 new_emb=new_emb,
                 embed_progress_units=embed_progress_units,
-                classify_progress_total=classify_progress_total,
             )
 
             now_epoch = (
@@ -599,7 +604,6 @@ def _embed_missing_vectors(
     ded_ids: list[str],
     new_emb: dict[str, bytes],
     embed_progress_units: dict[int, int],
-    classify_progress_total: int,
 ) -> float:
     """Embed the passages without a cached vector into ``new_emb``; return the seconds it took."""
     perf_embed_s = 0.0
@@ -612,9 +616,6 @@ def _embed_missing_vectors(
         )
         done_embed_units = 0
         pos = 0
-        # Same shared bar, same boundary as the global build: the
-        # classify segment's rate does not describe the embed segment.
-        ingest.rebaseline_eta()
         t_embed = time.perf_counter()
         while pos < len(needs):
             bs = gov.before_batch()
@@ -625,7 +626,7 @@ def _embed_missing_vectors(
             ):
                 new_emb[ded_ids[window[off]]] = vector_encoding.pack_embedding(emb)
                 done_embed_units += embed_progress_units.get(window[off], 1)
-                ingest.update(classify_progress_total + done_embed_units)
+                ingest.update(pos + off + 1, work_done=done_embed_units)
             pos += len(window)
         perf_embed_s = time.perf_counter() - t_embed
     return perf_embed_s

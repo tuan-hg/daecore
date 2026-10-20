@@ -1,10 +1,8 @@
-"""Cost-weighted ingest progress keeps ETA honest on longest-first rebuilds.
+"""Time estimates account for text length; visible progress counts real texts."""
 
-The embed pass intentionally runs longest chunks first so Vulkan sees
-homogeneous batches. A raw item-count bar then samples the most expensive 4% of
-the corpus first and extrapolates a pessimistic whole-run ETA. These tests pin
-the progress accounting to estimated compute cost rather than raw item count.
-"""
+import io
+
+import pytest
 
 from daecore.retrieval.build import residency as build_residency
 
@@ -24,8 +22,19 @@ def test_long_first_embed_slice_advances_more_than_raw_item_fraction():
     assert weighted_fraction > 0.12
 
 
-def test_classifier_work_counts_more_than_a_short_embed_chunk():
-    short_embed = build_residency.estimate_embed_progress_units('short text')
-    one_classifier_text = build_residency.estimate_classify_progress_units(1)
+def test_weighted_eta_does_not_expose_compute_units(monkeypatch):
+    from daecore.term.progress import Progress
 
-    assert one_classifier_text > short_embed
+    clock = [0.0]
+    monkeypatch.setattr('daecore.term.progress.time.monotonic', lambda: clock[0])
+    output = io.StringIO()
+    with Progress('Embedding texts', 10, work_total=1000, stream=output) as progress:
+        for elapsed, done, work in [(10, 2, 200), (20, 3, 400), (30, 4, 600), (40, 5, 800)]:
+            clock[0] = elapsed
+            progress.update(done, work_done=work)
+        assert progress._eta_seconds == pytest.approx(10)
+        row = progress._render_line(50, '~10s')
+        assert '5 / 10' in row
+        assert '50%' in row
+        assert '800' not in row and '1,000' not in row
+    assert '5 / 10' in output.getvalue()

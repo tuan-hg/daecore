@@ -128,6 +128,36 @@ def test_independent_records_do_not_expand_a_batch_to_the_whole_file(candidate, 
     assert facets.count_unprocessed_rows(candidate) == 0
 
 
+def test_section_progress_moves_during_one_pass_but_finishes_only_with_results(tmp_path, monkeypatch):
+    updates = []
+
+    class Recording:
+        def __init__(self, _label, total, **_options):
+            self.total = total
+
+        def __enter__(self):
+            return self
+
+        def update(self, done, **_options):
+            updates.append((done, self.total))
+
+        def close(self, status="ok"):
+            pass
+
+    class Stepped(_Classifier):
+        def classify_batch(self, texts, *, on_progress=None):
+            for done in range(1, 5):
+                on_progress(done, 4)
+            return [self.classify(text) for text in texts]
+
+    monkeypatch.setattr(facets, "Progress", Recording)
+    chunks = [_chunk(f"Independent record {index}") for index in range(4)]
+    project_chunks(chunks, source_name="docs")
+    facets.classify_and_stamp_facets(_options(tmp_path, None)["root_config"], chunks,
+                                     classifier=Stepped(), workspace_id="ws-a")
+    assert updates == [(1, 4), (2, 4), (3, 4), (3, 4), (4, 4)]
+
+
 def test_sections_and_parent_passages_remain_atomic(candidate, tmp_path, monkeypatch):
     monkeypatch.setattr(facets, "FACET_BATCH_ROW_BUDGET", 2)
     chunks = [_chunk("last", section_path="Heading (part 3/3)"),

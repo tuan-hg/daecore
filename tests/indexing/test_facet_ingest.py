@@ -60,6 +60,45 @@ def test_frontmatter_reads_a_bounded_head_of_a_large_file(tmp_path):
 FACETS = ("trap", "decision", "constraint", "mechanism", "procedure")
 
 
+@pytest.mark.parametrize('fail', [False, True])
+def test_classification_counts_only_completed_sections(tmp_path, monkeypatch, fail):
+    import io
+
+    from daecore.term import Progress
+
+    updates = []
+
+    class ObservedProgress(Progress):
+        def update(self, done, **kwargs):
+            updates.append(done)
+            return super().update(done, **kwargs)
+
+    progress = ObservedProgress('Classifying sections', 1, stream=io.StringIO())
+    monkeypatch.setattr(facets, 'Progress', lambda *_args, **_kwargs: progress)
+
+    class Classifier(_Classifier):
+        def classify_batch(self, texts, on_progress):
+            assert len(texts) == 1
+            for forward_pass in range(1, 6):
+                on_progress(forward_pass, 5)
+                assert updates[-1] == 0
+                if fail and forward_pass == 4:
+                    raise RuntimeError('fourth pass failed')
+            return [_stamps('decision')]
+
+    chunk = _chunk('docs', 'guide.md', 'A complete section.')
+    classifier = Classifier(_stamps('decision'))
+    if fail:
+        with pytest.raises(RuntimeError, match='fourth pass failed'):
+            facets.classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=classifier)
+        assert not chunk.get('classifier_version')
+        assert max(updates) == 0
+    else:
+        facets.classify_and_stamp_facets(_config(tmp_path), [chunk], classifier=classifier)
+        assert chunk['content_types'] == ['decision']
+        assert updates[-1] == 1
+
+
 def _stamps(*labels: str, version: str = "classifier-current") -> FacetStamps:
     """A complete stamp: every facet scored, the named ones above threshold."""
     return FacetStamps(

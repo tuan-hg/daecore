@@ -196,7 +196,7 @@ def embed_missing_texts(
     embedded = 0
     pending_count = _prepare_missing_vector_order(candidate, include_memory=include_memory)
     if on_progress is not None:
-        on_progress(0, pending_count)
+        on_progress(0, pending_count, ())
     try:
         sequence = 0
         while sequence < pending_count:
@@ -250,7 +250,7 @@ def embed_missing_texts(
                 checkpoint_cadence.after_batch(candidate)
             embedded += len(window)
             if on_progress is not None:
-                on_progress(embedded, pending_count)
+                on_progress(embedded, pending_count, tuple(len(text) for text in texts))
             if cancel_requested is not None and cancel_requested():
                 raise BuildCancelled("build cancelled; candidate remains resumable")
     finally:

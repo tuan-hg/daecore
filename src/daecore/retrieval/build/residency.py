@@ -76,17 +76,16 @@ def record_ingest_perf(
         pass
 
 
-# Progress is cost-weighted, not item-count-weighted. The embed pass runs
+# Embedding ETA is cost-weighted; the visible counter counts texts. The pass runs
 # longest chunks first for bounded batching; a raw chunk counter samples the most
 # expensive bucket first and badly overstates ETA. These constants are rough
 # steady-state timing weights, not telemetry: they only need to preserve the
-# order of magnitude between short embeds, full-window embeds, and classifier
+# order of magnitude between short embeds and full-window embeds
 # texts so ETA extrapolates from comparable work units.
 _INGEST_EST_CHARS_PER_TOKEN = 3.0
 _INGEST_PROGRESS_UNIT_SCALE = 10
 _INGEST_PROGRESS_EMBED_MIN_MS = 16.0
 _INGEST_PROGRESS_EMBED_MAX_MS = 120.0
-_INGEST_PROGRESS_CLASSIFY_MS = 90.0
 
 
 def estimate_embed_progress_units(
@@ -118,13 +117,6 @@ def _estimate_embed_progress_units_from_len(
         (_INGEST_PROGRESS_EMBED_MAX_MS - _INGEST_PROGRESS_EMBED_MIN_MS) * frac
     )
     return max(1, int(round(ms * _INGEST_PROGRESS_UNIT_SCALE)))
-
-
-def estimate_classify_progress_units(n_texts: int) -> int:
-    """Estimated progress cost for classifying ``n_texts`` logical sections."""
-    return max(0, int(n_texts)) * int(
-        round(_INGEST_PROGRESS_CLASSIFY_MS * _INGEST_PROGRESS_UNIT_SCALE)
-    )
 
 
 def capture_build_memory(model_id: str, *, embedder_providers=None, classifier_cpu=False):

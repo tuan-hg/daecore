@@ -864,7 +864,6 @@ def _run_classify(
     *,
     progress=None,
     progress_base: int = 0,
-    progress_span: int | None = None,
     governor=None,
     show_progress: bool = True,
 ) -> None:
@@ -874,9 +873,8 @@ def _run_classify(
     `plans` is a list of `_plan_facets` results (one per workspace) — the
     classifier is a global singleton, so all workspaces' pending sections
     classify together in a single model pass. With `progress` given, advance
-    that SHARED bar across `[progress_base, progress_base + progress_span]`
-    (the global core's unified `ingesting` bar); otherwise own a private
-    `ingesting (classify)` bar (the single-doc delta path). A caller already
+    that shared section counter after complete results are available; otherwise
+    own a private section counter (the single-doc delta path). A caller already
     showing an indeterminate preparation phase can set ``show_progress=False``
     to avoid manufacturing a percentage across dynamic parse windows. No-op
     when nothing needs classifying or `classifier` is None.
@@ -891,7 +889,6 @@ def _run_classify(
             scatter.append((plan, gi))
     if not texts:
         return
-    span = progress_span if progress_span is not None else len(texts)
 
     if progress is None and show_progress:
         # Delta path: surface the classifier identity and own the bar. version
@@ -899,8 +896,8 @@ def _run_classify(
         _clf_ver = getattr(classifier, 'version', None)
         with _term_task('loading classifier', stream=sys.stderr) as _ct:
             _ct.stop(detail=str(_clf_ver) if _clf_ver else 'comprehension')
-    # Self-bar is lazily constructed on the first callback because the unit
-    # total ((facet x batch) forward passes) is the classifier's to compute.
+    # Completed forward passes estimate the share of sections done. The count
+    # reaches its total only after every section's results are stored.
     _bar: list[Progress] = []
 
     def _on_progress(done: int, total: int) -> None:
@@ -908,25 +905,30 @@ def _run_classify(
         # passes when RAM is tight (no batch resize -> identical facet stamps).
         if governor is not None:
             governor.pace()
+        estimate = min(len(texts) - 1, len(texts) * done // total) if total else 0
         if progress is not None:
-            # Map forward-pass fraction onto this segment of the shared bar.
-            # done/total is monotonic, so the mapped position never regresses.
-            frac = (done / total) if total else 1.0
-            progress.update(progress_base + min(span, round(frac * span)))
+            progress.update(progress_base + estimate)
             return
         if show_progress and not _bar:
             # Enter the renderer so it can borrow an enclosing lifecycle rail.
             # Constructing Progress without entering it bypasses that ownership
             # handshake and makes every bounded classify window emit a separate
             # captured progress record.
-            owned = Progress('Classifying source sections', total)
+            owned = Progress('Classifying source sections', len(texts))
             owned.__enter__()
             _bar.append(owned)
         if _bar:
-            _bar[0].update(done)
+            _bar[0].update(estimate)
 
     try:
         results = classifier.classify_batch(texts, on_progress=_on_progress)
+        # A short result list is a failed operation, never completed progress.
+        for (plan, gi), res in zip(scatter, results, strict=True):
+            plan['clf_stamps'][gi] = res
+        if progress is not None:
+            progress.update(progress_base + len(texts))
+        if _bar:
+            _bar[0].update(len(texts))
     except BaseException:
         # A failed classify pass must render the bar as failed, not green — the
         # direct close() (no context manager here) needs the status. The shared
@@ -939,14 +941,6 @@ def _run_classify(
     else:
         if _bar:
             _bar[0].close()
-    # strict: results come from classify_batch over exactly scatter's texts; a
-    # short result list means stamps landing on the wrong groups, never "less work".
-    for (plan, gi), res in zip(scatter, results, strict=True):
-        plan['clf_stamps'][gi] = res
-    if progress is not None:
-        # Land the segment exactly on its boundary (rounding may have stopped a
-        # unit short) so the embed/memory segments start from the right base.
-        progress.update(progress_base + span)
 
 
 def _well_formed_stamp(stamp, facets) -> bool:

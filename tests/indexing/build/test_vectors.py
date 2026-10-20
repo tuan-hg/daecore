@@ -333,17 +333,17 @@ def test_embed_missing_vectors_reports_only_durable_progress(tmp_path: Path) -> 
         for text in ("a", "bb", "ccc", "dddd", "eeeee"):
             chunk_projection.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
         candidate.commit()
-        progress: list[tuple[int, int]] = []
+        progress = []
 
         metrics = embed_missing_vectors(
             candidate,
             _Embedder(),
             batch_size=2,
-            on_progress=lambda done, total: progress.append((done, total)),
+            on_progress=lambda done, total, lengths: progress.append((done, total, lengths)),
         )
 
         assert metrics.embedded == 5
-        assert progress == [(0, 5), (2, 5), (4, 5), (5, 5)]
+        assert progress == [(0, 5, ()), (2, 5, (5, 4)), (4, 5, (3, 2)), (5, 5, (1,))]
     finally:
         candidate.close()
 
@@ -358,7 +358,7 @@ def test_embed_cancellation_stops_after_committed_batch_and_remains_resumable(
         candidate.commit()
         cancelled = False
 
-        def _progress(done: int, _total: int) -> None:
+        def _progress(done: int, _total: int, _lengths) -> None:
             nonlocal cancelled
             cancelled = done >= 2
 
