@@ -13,10 +13,10 @@ from tests.admission._support import _AbstainingStudent, _inject_stub_prototypes
 pytestmark = pytest.mark.ci
 
 
-@pytest.mark.parametrize('suffix', ['pdf', 'html', 'htm', 'docx', 'pptx'])
+@pytest.mark.parametrize('suffix', ['pdf', 'docx', 'pptx'])
 def test_extracted_documents_reach_admission_as_text_and_keep_the_frozen_bytes(tmp_path, monkeypatch, suffix):
     _inject_stub_prototypes(monkeypatch)
-    factory = getattr(fixtures, 'html' if suffix == 'htm' else suffix)
+    factory = getattr(fixtures, suffix)
     path = factory(tmp_path / f'guide.{suffix}')
     embed = _MarkerEmbedder({'JUNKMARK': [0., 1.]}, [1., 0.])
     report = classify_workspace(tmp_path, embed_fn=embed, student_model=_AbstainingStudent(),

@@ -26,9 +26,8 @@ available; do not conceal the notice when comparing results.
 
 ## Documents and synchronization
 
-Automatic discovery supports Markdown, plain text, PDF, local HTML,
-DOCX and PPTX. Structured
-CSV, JSON, JSONL and NDJSON files require explicit sources. Narrative logs have a
+Automatic discovery supports Markdown, plain text, PDF, DOCX and PPTX.
+Local HTML, CSV, JSON, JSONL and NDJSON files require explicit sources. Narrative logs have a
 restricted discovery path inside evaluation folders; declare other logs explicitly.
 Document extraction reads existing text with explicit coverage and resource limits.
 OCR, protected files, legacy Office formats and embedded active content are

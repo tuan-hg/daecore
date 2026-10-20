@@ -90,18 +90,30 @@ glob = "*.md"
 exclude_globs = ["docs/notes/drafts/*"]
 ```
 
-Automatic discovery covers Markdown, plain text, PDF, local HTML,
-DOCX and PPTX. The [format reference](reference/document-formats.md) lists exact
+Automatic discovery covers Markdown, plain text, PDF, DOCX and PPTX.
+The [format reference](reference/document-formats.md) lists exact
 extensions, extracted content and limits.
-CSV, JSON, JSONL and NDJSON require explicit source declarations. Narrative
-`.log` files can be discovered inside evaluation folders; other logs must be
-declared. For structured records, declare the file, for example:
+Local HTML (`.html` and `.htm`), CSV, JSON, JSONL and NDJSON require explicit
+source declarations. Narrative `.log` files can be discovered inside evaluation
+folders; other logs must be declared. Declare a file or a selected directory,
+for example:
 
 ```toml
 [[workspace."ws-example".sources]]
 name = "build_records"
 path = "records/builds.jsonl"
+
+[[workspace."ws-example".sources]]
+name = "handbook"
+path = "handbook"
+glob = "*.html"
+recursive = true
 ```
+
+HTML stays explicit because generated sites and coverage reports often contain
+large amounts of repeated content. Declared HTML retains text extraction, links
+and automatic refresh. Use `glob = "*.htm"` for that extension, or omit `glob`
+to include all supported formats in the selected directory.
 
 | Field | Type | Meaning |
 |---|---|---|

@@ -20,18 +20,24 @@ def test_document_formats_are_discoverable_and_parseable(tmp_path, suffix):
     assert suffix in PARSER_DOCUMENT_SUFFIXES
 
 
-@pytest.mark.parametrize("suffix", [".jsonl", ".JSONL", ".ndjson", ".json", ".csv"])
-def test_structured_records_require_a_declared_source(tmp_path, suffix):
+@pytest.mark.parametrize("suffix", [".jsonl", ".JSONL", ".ndjson", ".json", ".csv", ".html", ".HTM"])
+@pytest.mark.parametrize("folder", ["docs", "eval/reports"])
+def test_declaration_only_formats_never_reach_discovery_admission(tmp_path, suffix, folder):
     from daecore.admission.cascade import classify_workspace
     from daecore.admission.prototypes import RELEASE_BANDS
 
-    path = tmp_path / f"records{suffix}"
-    path.write_text('{"decision": "Retain the rollback package."}\n', encoding="utf-8")
+    path = tmp_path / folder / f"records{suffix}"
+    path.parent.mkdir(parents=True)
+    content = ('<html><body><h1>Release</h1><p>Retain the rollback package.</p></body></html>'
+               if suffix.lower() in {".html", ".htm"}
+               else '{"decision": "Retain the rollback package."}\n')
+    path.write_text(content, encoding="utf-8")
 
     candidate, exclusion = consider_discovery_file(tmp_path, path)
 
     assert candidate is None
-    assert "unsupported discovery suffix" in exclusion.reason
+    scope = "evaluation report" if folder.startswith("eval/") else "discovery"
+    assert exclusion.reason == f"unsupported {scope} suffix {suffix.lower()!r}"
     assert suffix.lower() in PARSER_DOCUMENT_SUFFIXES
 
     def unexpected_embed(_texts):

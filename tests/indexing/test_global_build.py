@@ -266,8 +266,9 @@ def test_a_dead_stderr_never_hides_a_stale_index(tmp_path, monkeypatch, stream_e
 
 
 @pytest.mark.parametrize("declared,keep_guide", [(False, False), (False, True), (True, True)])
-def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
-    tmp_path, monkeypatch, declared, keep_guide,
+@pytest.mark.parametrize("suffix", [".jsonl", ".html", ".htm"])
+def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
+    tmp_path, monkeypatch, declared, keep_guide, suffix,
 ):
     from daecore import document_formats
     from daecore.admission import discovery
@@ -277,8 +278,10 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
     repo = tmp_path / "repo"
     repo.mkdir()
     record = '{"decision": "Keep the verified rollback package until the release is healthy."}\n'
-    discovered = repo / "automatic.jsonl"
-    configured = repo / "configured.JSONL"
+    if suffix in {".html", ".htm"}:
+        record = '<html><body><h1>Decision</h1><p>Keep the verified rollback package until the release is healthy.</p></body></html>'
+    discovered = repo / f"automatic{suffix}"
+    configured = repo / f"configured{suffix.upper()}"
     discovered.write_text(record, encoding="utf-8")
     configured.write_text(record, encoding="utf-8")
     if keep_guide:
@@ -289,7 +292,7 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
     entry = _entry("ws-records", repo, "records")
     register_workspace(entry)
     sync_authority_with_registry({"ws-records": (
-        '[[workspace."ws-records".sources]]\nname = "records"\npath = "configured.JSONL"\n'
+        f'[[workspace."ws-records".sources]]\nname = "records"\npath = "{configured.name}"\n'
         if declared else ""
     )})
 
@@ -305,16 +308,16 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
         finally:
             conn.close()
 
-    # Build a genuine generation selected by the former JSONL discovery rule.
+    # Build a genuine generation selected by the former discovery rule.
     with monkeypatch.context() as previous_policy:
-        old_suffixes = document_formats.CONVENTION_DOCUMENT_SUFFIXES | {".jsonl"}
+        old_suffixes = document_formats.CONVENTION_DOCUMENT_SUFFIXES | {suffix}
         previous_policy.setattr(document_formats, "CONVENTION_DOCUMENT_SUFFIXES", old_suffixes)
         previous_policy.setattr(discovery, "INDEXABLE_SUFFIXES", old_suffixes)
         old_config = load_config(repo_root=repo)
         _build_global(old_config, load_registry())
         before = indexed_rows(old_config)
-        assert ("automatic.jsonl", "discovered") in before
-        assert ("configured.JSONL", "declared" if declared else "discovered") in before
+        assert (discovered.name, "discovered") in before
+        assert (configured.name, "declared" if declared else "discovered") in before
 
     config = load_config(repo_root=repo)
     assert config.registry_signature != old_config.registry_signature
@@ -338,7 +341,7 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
     _build_global(config, load_registry())
     after = indexed_rows(config)
     retained_paths = ({"guide.md"} if keep_guide else set()) | (
-        {"configured.JSONL"} if declared else set()
+        {configured.name} if declared else set()
     )
     assert after == {key: value for key, value in before.items() if key[0] in retained_paths}
     assert discovered.is_file() and configured.is_file()
@@ -347,7 +350,7 @@ def test_jsonl_policy_change_withdraws_discovery_but_keeps_declared_records(
     if declared:
         configured.unlink()
         # After a deletion, the sealed parser receipt still routes the event
-        # even though JSONL no longer belongs to the discovery suffix set.
+        # even though this format no longer belongs to the discovery suffix set.
         assert corpus_event_route(resolved, configured) == "declared"
 
 

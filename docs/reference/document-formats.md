@@ -6,8 +6,8 @@ the source application; Daecore keeps the current indexed projection.
 
 ## Supported inputs
 
-Automatic discovery considers the formats below, subject to ignore rules,
-protected directories and content admission. A supported extension does not
+The table distinguishes automatic discovery from explicitly declared sources.
+Discovery applies ignore rules, protected directories and content admission. A supported extension does not
 guarantee that a file is readable or useful to index.
 
 For file exclusions, see [ignore rules and declared-source exclusions](../configuring.md#ignore-policy).
@@ -17,7 +17,7 @@ For file exclusions, see [ignore rules and declared-source exclusions](../config
 | Markdown | `.md`, `.markdown`, `.mdx` | Automatic | Text, headings, lists, tables and written links |
 | Plain text and text markup | `.txt`, `.rst`, `.adoc`, `.org` | Automatic | Text; markup-specific rendering is not performed |
 | PDF | `.pdf` | Automatic | Existing text, with page locations |
-| Local HTML | `.html`, `.htm` | Automatic | Static text, headings, lists, tables and written links |
+| Local HTML | `.html`, `.htm` | Declared sources | Static text, headings, lists, tables and written links |
 | Word | `.docx` | Automatic | Current paragraphs, tables, list text, headers and footers |
 | PowerPoint | `.pptx` | Automatic | Slide text, grouped text, tables and speaker notes |
 | Structured records | `.csv`, `.json`, `.jsonl`, `.ndjson` | Declared sources | Records handled by the existing record parsers |
@@ -28,10 +28,14 @@ Office and a browser are not required. Files are checked against their actual
 format before extraction. Local HTML never fetches linked resources or runs
 scripts.
 
-PDF, HTML, Word and PowerPoint reports are also eligible inside evaluation
+PDF, Word and PowerPoint reports are also eligible inside evaluation
 directories. Private material, raw datasets, training inputs and other protected
 evaluation subtrees retain their existing exclusions. See
 [source settings](../configuring.md#workspace-sources-and-discovery).
+
+HTML requires a declaration even in evaluation directories. This keeps generated
+sites and coverage output out of discovery; selected HTML files and directories
+still support extraction, links, refresh and removal.
 
 ## Coverage and omissions
 
