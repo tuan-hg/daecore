@@ -84,5 +84,5 @@ def test_settings_examples_are_accepted_without_ignored_keys():
     assert document.unknown_keys == ()
     assert document.stanzas['ws-example'].cascade is False
     assert {source.name for source in document.stanzas['ws-example'].sources} == {
-        'site_notes', 'build_records',
+        'site_notes', 'build_records', 'handbook',
     }
