@@ -29,7 +29,7 @@ _QUEUE_SCHEMA = 1
 
 
 def _release(mappings, descriptors):
-    # A finalizer, unlike __del__, runs at exit while modules are intact.
+    # Ordinary collection releases handles once no dispatcher owns the state.
     for mapping in mappings:
         mapping.close()
     for descriptor in descriptors:
@@ -86,6 +86,10 @@ class ExecutionState:
         self._descriptors = []
         self._mappings = []
         cleanup = weakref.finalize(self, _release, self._mappings, self._descriptors)
+        # Exit finalizers can run before pending model-release threads finish
+        # their tickets. Keep live queue handles until OS process teardown;
+        # normal object collection still closes them through this finalizer.
+        cleanup.atexit = False
         try:
             self._control_lock, self._control_unlock = lock_operations(exclusive=True)
             self._control_wait, _ = lock_operations(exclusive=True, blocking=True)

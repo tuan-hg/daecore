@@ -322,6 +322,10 @@ FAULT_TEST_INTERNALS = {
         'tests/inference/test_vulkan.py':
             'synthetic native adapters, ambiguous enumeration, enumeration failure and handle release',
     },
+    'daecore.inference._execution_state': {
+        'tests/inference/test_execution_state.py':
+            'an abandoned queue state whose handles only garbage collection can release',
+    },
     'daecore.inference.model._file_identity': {
         'tests/inference/test_model_cache_integrity.py': 'a file whose identity changes between verification and adoption',
     },

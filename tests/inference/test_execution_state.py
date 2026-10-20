@@ -5,6 +5,8 @@ import json
 import mmap
 import os
 import struct
+import subprocess
+import sys
 import time
 import zlib
 
@@ -13,6 +15,48 @@ import pytest
 
 from daecore.inference.execution import MODEL_SCHEDULER
 from daecore.lifecycle_gate import lifecycle_control_dir
+
+
+def test_exit_finalizers_leave_queue_handles_alive_for_pending_cleanup():
+    # At process exit a model-release thread may still be completing its ticket.
+    # Run weakref finalizers before that release, as in the failing CLI exit.
+    # The child inherits this test's isolated lifecycle directories.
+    code = '''
+import atexit, threading, weakref
+from daecore.inference.execution import MODEL_SCHEDULER
+entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+def run():
+    with MODEL_SCHEDULER.hold():
+        entered.set()
+        release.wait()
+    assert MODEL_SCHEDULER.snapshot()['active'] is None
+    print('cleanup completed', flush=True)
+    finished.set()
+threading.Thread(target=run, daemon=True).start()
+assert entered.wait(10)
+def finish_cleanup():
+    release.set()
+    assert finished.wait(5), 'pending model cleanup lost its queue handles'
+atexit.register(finish_cleanup)
+atexit.unregister(weakref.finalize._exitfunc)
+atexit.register(weakref.finalize._exitfunc)
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and not result.stderr, result.stderr
+    assert result.stdout.strip() == 'cleanup completed'
+
+
+def test_unreferenced_queue_state_still_releases_its_handles(tmp_path):
+    import gc
+    import weakref
+
+    from daecore.inference._execution_state import ExecutionState
+
+    state = ExecutionState(tmp_path / 'queue')
+    reference, mapping = weakref.ref(state), state._mapping
+    del state
+    gc.collect()
+    assert reference() is None and mapping.closed
 
 
 def publish_queue_record(state, *, torn=False):
