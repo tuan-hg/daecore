@@ -128,45 +128,38 @@ def test_serving_vector_cache_requires_exact_embedding_semantics(tmp_path: Path)
     assert pipeline._serving_vectors_compatible(serving, _contract()) is True
 
 
-@pytest.mark.parametrize('schema', ['19', '20', '25', '99', ''])
-def test_incompatible_schema_is_not_admitted_for_vector_reuse(tmp_path, schema):
-    serving = connections.open_db(tmp_path / 'serving.db')
-    try:
-        chunk_projection.init_schema(serving, embed_dim=3)
-        for key, value in {'embedder_model': 'model', 'embedder_dim': '3',
-                           'embedder_max_seq': '16', 'embedding_semantic_sha256': 'a' * 64,
-                           'schema_version': schema}.items():
-            metadata.set_meta(serving, key, value)
-        serving.commit()
-        assert pipeline._serving_vectors_compatible(serving, _contract()) is False
-    finally:
-        serving.close()
+def _prior_index(path: Path, schema: str):
+    serving = connections.open_db(path)
+    chunk_projection.init_schema(serving, embed_dim=3)
+    for key, value in {'embedder_model': 'model', 'embedder_dim': '3',
+                       'embedder_max_seq': '16', 'embedding_semantic_sha256': 'a' * 64,
+                       'schema_version': schema}.items():
+        metadata.set_meta(serving, key, value)
+    serving.commit()
+    return serving
 
 
-@pytest.mark.parametrize('damage', [None, 'chunk-layout', 'search-layout', 'embedding-contract', 'later-schema'])
-def test_prior_inference_layout_is_checked_without_admitting_old_serving_state(tmp_path, monkeypatch, damage):
-    from daecore import schema_versions
-    from daecore.storage.index.errors import SchemaMismatchError
+@pytest.mark.parametrize('schema', ['19', '26', '99', ''])
+def test_any_schema_number_with_the_verified_layout_lends_its_vectors(tmp_path, schema):
     from daecore.storage.index.search_atoms import chunk_vector_relation
 
-    with closing(connections.open_db(tmp_path / 'prior.db')) as serving:
-        chunk_projection.init_schema(serving, embed_dim=3)
-        for key, value in {'embedder_model': 'model', 'embedder_dim': '3',
-                           'embedder_max_seq': '16', 'embedding_semantic_sha256': 'a' * 64,
-                           'schema_version': '26'}.items():
-            metadata.set_meta(serving, key, value)
+    with closing(_prior_index(tmp_path / 'prior.db', schema)) as serving:
+        assert pipeline._serving_vectors_compatible(serving, _contract()) is True
+        with pytest.raises(errors.SchemaMismatchError):
+            chunk_vector_relation(serving)  # Serving readers still reject it.
+
+
+@pytest.mark.parametrize('damage', ['chunk-layout', 'search-layout', 'embedding-contract'])
+def test_a_changed_inference_layout_or_contract_refuses_vector_reuse(tmp_path, damage):
+    with closing(_prior_index(tmp_path / 'prior.db', '26')) as serving:
         if damage == 'chunk-layout':
             serving.execute('ALTER TABLE chunks ADD COLUMN unknown_layout TEXT')
         elif damage == 'search-layout':
             serving.execute('DROP TABLE search_atoms')
-        elif damage == 'embedding-contract':
+        else:
             metadata.set_meta(serving, 'embedding_semantic_sha256', 'b' * 64)
-        elif damage == 'later-schema':
-            monkeypatch.setattr(schema_versions, 'INDEX_SCHEMA_VERSION', 28)
         serving.commit()
-        assert pipeline._serving_vectors_compatible(serving, _contract()) is (damage is None)
-        with pytest.raises(SchemaMismatchError):
-            chunk_vector_relation(serving)
+        assert pipeline._serving_vectors_compatible(serving, _contract()) is False
 
 
 def test_memory_store_open_failure_clears_resumed_candidate_rows(

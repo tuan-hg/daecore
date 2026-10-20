@@ -86,12 +86,14 @@ There is no automatic version incrementer and no general ladder of historical
 layouts. Opaque equality tokens do not encode an upgrade sequence; identical
 numbers on different contracts have no relationship.
 
-A new index layout can reuse earlier inference only through an explicitly
-qualified reader. The schema 26 → 27 transition retains vectors when their stored
-layout, exact text and model contracts match; facet stamps also need the current
-facet contract. It still builds and verifies a new index; ordinary serving readers
-reject schema 26. Unknown or incompatible layouts recompute. Another schema change
-must qualify its own reuse boundary rather than inherit this exception.
+A rebuild under a new index schema reuses earlier inference by what it reads,
+not by the schema number. Vectors are kept when the earlier index's chunk, search
+and vector definitions match the current ones exactly and the text and
+embedding contract are unchanged; facet stamps also need the current facet
+contract. A change to how stored vectors, text digests or facet stamps are
+encoded must therefore change the embedding or facet contract. The rebuild
+still writes and verifies a new index, ordinary serving readers reject the
+earlier schema, and anything that fails a check is recomputed.
 
 One-time conversion tools and their data stay outside the tracked product.
 External preparation must bind the source and target formats, hold the

@@ -1,4 +1,4 @@
-"""Schema upgrades retain only explicitly compatible inference and source history."""
+"""Schema changes reuse only verified inference and keep source history."""
 from __future__ import annotations
 
 import os
@@ -31,19 +31,17 @@ pytestmark = pytest.mark.usefixtures(
 )
 
 
-@pytest.mark.parametrize('previous_schema,older_facets,reuse_facets,reuse_vectors', [
-    (26, False, True, True), (25, False, False, False), (schema.SCHEMA_VERSION, True, False, True),
-])
-def test_a_rebuild_reuses_only_compatible_inference(tmp_path, previous_schema,
-                                                 older_facets, reuse_facets, reuse_vectors):
-    """Schema 26 has the same inference layout as 27; other old layouts do not
-    have an admitted reuse contract. Neither old descriptor is seeded, and
-    unchanged sources retain their revision occurrence and first-observed time.
+@pytest.mark.parametrize('case', ['earlier-schema', 'changed-layout', 'older-facets'])
+def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
+    """An earlier schema number lends its vectors and facet stamps when their
+    layout verifies; a changed chunk layout recomputes both. Neither old
+    descriptor is seeded, and unchanged sources retain their revision
+    occurrence and first-observed time.
 
-    Only the stored version stamps are rewound; the generation keeps the current
-    column layout, so this proves the version gates of facet and vector reuse.
-    A previous facet contract requires reclassification but keeps compatible
-    vectors. Reading revisions out of the previous layout itself is covered by
+    The stamps are rewound in place, so the earlier generation keeps the
+    current layout unless the case changes it. A previous facet contract
+    requires reclassification but keeps compatible vectors. Reading revisions
+    out of the previous layout itself is covered by
     tests/indexing/build/test_previous_revisions.py.
     """
     from daecore.inference.roles.classifier import FacetStamps
@@ -93,11 +91,14 @@ def test_a_rebuild_reuses_only_compatible_inference(tmp_path, previous_schema,
             f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
         counts = _chunks_by_workspace(cfg.index_path)
         current_facets = metadata.get_meta(conn, "facet_contract_version")
-        metadata.set_meta(conn, "schema_version", str(previous_schema))
-        if older_facets:
+        if case == "older-facets":
             # An index stamped under the previous grouping rules.
             metadata.set_meta(conn, "facet_contract_version", str(int(current_facets) - 1))
             metadata.set_meta(conn, "facet_semantic_sha256", "0" * 64)
+        else:
+            metadata.set_meta(conn, "schema_version", str(schema.SCHEMA_VERSION - 1))
+        if case == "changed-layout":
+            conn.execute("ALTER TABLE chunks ADD COLUMN unknown_layout TEXT")
         conn.commit()
     finally:
         conn.close()
@@ -106,13 +107,13 @@ def test_a_rebuild_reuses_only_compatible_inference(tmp_path, previous_schema,
     calls["n"] = 0
     seen.clear()
     result = _build()
-    if reuse_facets:
-        assert calls["n"] == 0, "unchanged compatible facet stamps must be reused"
+    if case == "earlier-schema":
+        assert calls["n"] == 0, "unchanged verified facet stamps must be reused"
         assert result['metrics']['facets_reused'] > 0
     else:
         assert calls["n"] > 0
-    if reuse_vectors:
-        assert not seen, "unchanged compatible vectors must be reused"
+    if case != "changed-layout":
+        assert not seen, "unchanged verified vectors must be reused"
         metrics = result['metrics']
         assert metrics['vectors_reused_candidate'] + metrics['vectors_reused_serving'] > 0
     else:

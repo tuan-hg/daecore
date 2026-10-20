@@ -493,12 +493,14 @@ def withdrawal_revision(conn, *, workspace_ids=None, include_memory=True) -> int
 
 
 def inference_reuse_compatible(conn) -> bool:
-    """Admit only a known inference layout, without admitting it for serving.
+    """Admit earlier inference by its verified layout, without admitting it for serving.
 
-    The 26-to-27 upgrade changes document extraction metadata, not chunk,
-    facet or vector ownership. Its old descriptor remains read-only and is
-    never seeded. This exception expires when the current schema advances;
-    another upgrade must qualify its own reader instead of inheriting it.
+    The schema number does not decide. Reuse reads only chunk, search and
+    vector storage, so an index whose definitions for them match exactly can
+    lend its inference whatever else its schema changed. Callers still require
+    identical text and the embedding or facet contract, which a change to the
+    stored encoding must bump. The old descriptor stays read-only and is never
+    seeded; anything that fails a check is recomputed.
     """
     from daecore.schema_versions import INDEX_SCHEMA_VERSION
     from daecore.storage.database import DB_ERRORS
@@ -506,11 +508,8 @@ def inference_reuse_compatible(conn) -> bool:
 
     try:
         row = conn.execute("SELECT value FROM daecore_meta WHERE key='schema_version'").fetchone()
-        version = str(row[0]) if row is not None else None
-        if version == str(INDEX_SCHEMA_VERSION):
+        if row is not None and str(row[0]) == str(INDEX_SCHEMA_VERSION):
             return True
-        if (INDEX_SCHEMA_VERSION, version) != (27, '26'):
-            return False
         return not search_schema_faults(conn) and all(
             not any(chunk_column_diff(conn, table)) for table in ('chunks', 'chunk_parents')
         )
