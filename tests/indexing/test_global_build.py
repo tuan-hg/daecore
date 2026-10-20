@@ -1121,8 +1121,8 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     assert "2 corpus chunks" in captured
     # Physical section/text counts are separate; internal ETA weights must
     # never become the user-facing count again.
-    assert re.search(r"classifying sections \S 2 / 2\b", captured), captured
-    assert re.search(r"embedding texts \S 2 / 2\b", captured), captured
+    assert re.search(r"classifying sections \S \d+\.\d+s \S 2 / 2\b", captured), captured
+    assert re.search(r"embedding texts \S \d+\.\d+s \S 2 / 2\b", captured), captured
     assert "embedding vectors" not in captured
     assert "sections to classify" in captured
 

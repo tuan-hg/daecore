@@ -64,7 +64,7 @@ def shape(text: str) -> list[str]:
 
 def closing_verdicts(text: str, *, standalone: bool = False) -> list[str]:
     """Verdict text from each lifecycle close row (``└  ✓ Ready — detail``),
-    without the rail glyph, the outcome mark, or the trailing elapsed time.
+    without the rail glyph, the outcome mark, or inline elapsed time.
 
     ``standalone`` also reads the close of an untitled rail that never opened:
     an unindented ``✓ Ready — detail`` line.
@@ -79,7 +79,7 @@ def closing_verdicts(text: str, *, standalone: bool = False) -> list[str]:
             body = raw[2:].strip()
         else:
             continue
-        verdict = re.sub(rf'\s+(?:{_ELAPSED_RE.pattern})$', '', body)
+        verdict = re.sub(rf' [·-] (?:{_ELAPSED_RE.pattern})', '', body)
         verdicts.append(_SPACES_RE.sub('  ', verdict).strip())
     return verdicts
 

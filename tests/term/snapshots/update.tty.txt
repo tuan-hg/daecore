@@ -1,14 +1,14 @@
 ┌  Updating from C:\Users\person\daecore
-│  New version installed and verified                                      <t>
+│  New version installed and verified · <t>
 │
 │    D A E C ◈ R E
 │    Version  0.2.0 · local source refreshed
 │    Daecore  online · open agent sessions reconnect on their next request
-└  ✓ Updated                                                               <t>
+└  ✓ Updated · <t>
 ┌  Updating from C:\Users\person\daecore
-│  New version installed and verified                                      <t>
+│  New version installed and verified · <t>
 │
 │    D A E C ◈ R E
 │    Version  0.2.0 · local source refreshed
 │    Daecore  disabled · run daecore enable when ready
-└  ✓ Updated                                                               <t>
+└  ✓ Updated · <t>

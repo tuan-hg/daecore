@@ -87,7 +87,8 @@ def test_disallowed_relocation_never_enters_apply_stage(
     assert rc == 1
     assert "Relocation preflight refused" in captured.err
     assert "apply:" not in captured.out
-    assert "Failed — target filesystem refused" in captured.out
+    from tests.term.shape import closing_verdicts
+    assert any(row.startswith('Failed — target filesystem refused') for row in closing_verdicts(captured.out))
 
 
 def test_relocate_dry_run_has_one_connected_lifecycle_verdict(

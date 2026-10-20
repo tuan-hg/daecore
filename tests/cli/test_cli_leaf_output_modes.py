@@ -106,7 +106,8 @@ def test_lifecycle_real_handler_captured():
     assert "Checking the local models" in rendered
     assert "resolved: Resolving model bundles" not in rendered
     assert "preflight: Verifying registered artifacts" not in rendered
-    assert "Complete — models verified in" in rendered
+    from tests.term.shape import closing_verdicts
+    assert any(row.startswith('Complete — models verified in') for row in closing_verdicts(rendered))
     assert "\x1b[" not in rendered
 
 

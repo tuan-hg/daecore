@@ -1,6 +1,6 @@
 """Lifecycle rails: the connected staged-flow register for foreground verbs.
 
-One spinner row per stream carries work; selected completed stages, anomalies
+One live region per stream carries work; selected completed stages, anomalies
 and granted approvals persist above the closing verdict. Region ownership
 and the rail registry live in :mod:`daecore.term.live_region`; this module
 renders through them.
@@ -34,14 +34,14 @@ from daecore.term.live_region import (
     _suspend_lifecycle_rail,
 )
 from daecore.term.rendering import (
-    _align_right,
     _emit_text,
     _flush_terminal,
     _fmt_secs,
     _marked,
     _row_width,
-    _truncate,
+    _timed,
     _visible_len,
+    _wrap_row,
     _wrap_text,
     step,
 )
@@ -91,66 +91,37 @@ def _consume_interrupt_receipt() -> bool:
     return rendered
 
 def _start_state_line(stream, *, prefix=' ', label: str = ''):
-    """The shared loader row: ``◓ <state>...`` with elapsed at the right edge.
-
-    One live row for a whole phase group — the description and the per-state
-    clock (``t0`` task field) are updated as states change, so operations
-    flow through a single terminal line instead of stacking settled lines.
-    ``prefix`` is the row's margin (the rail connector inside a lifecycle) so
-    the spinner sits in the same column as the marks of static rows; a
-    callable is read on every frame, for a rail that opens while it runs.
-    """
+    """One owned loader region with inline time and complete wrapped detail."""
     margin = prefix if callable(prefix) else (lambda: prefix)
-    from rich.progress import ProgressColumn, SpinnerColumn
-    from rich.table import Column
+    from rich.progress import ProgressColumn
+    from rich.spinner import Spinner
     from rich.text import Text
 
     from ._console import progress_for
 
-    class _Desc(ProgressColumn):
-        def __init__(self):
-            super().__init__(table_column=Column(ratio=1, no_wrap=True))
-            self._description = None
-            self._text = Text()
+    spinner = Spinner('circleHalves' if use_unicode(stream) else 'line', speed=0.4)
 
-        def render(self, task):  # plain Text: labels may contain '[' (paths)
-            # Width is cached by the renderer, never probed per column/frame.
-            label_width = max(1, rp.console.width - len(margin()) - 2 - 3 - 3 - 9)
-            key = task.description, label_width
-            if key != self._description:
-                self._description = key
-                shown = _truncate(str(task.description), label_width)
-                self._text = Text(shown + '...', overflow='ellipsis', no_wrap=True)
-            return self._text
-
-    class _StateElapsed(ProgressColumn):
-        def __init__(self):
-            super().__init__(table_column=Column(justify='right', no_wrap=True))
-
+    class _Row(ProgressColumn):
         def render(self, task):
             t0 = task.fields.get('t0')
-            return Text(_fmt_secs(time.monotonic() - t0) if t0 else '', style='dim')
+            elapsed = _fmt_secs(max(0.0, time.monotonic() - t0)) if t0 is not None else ''
+            body = _timed(str(task.description), f'{elapsed} elapsed' if elapsed else '', stream)
+            detail = task.fields.get('detail')
+            if detail:
+                body += style(f' {glyph("—", stream)} {detail}', 'dim', stream=stream)
+            lead = style(margin(), 'dim', stream=stream)
+            mark = style(spinner.render(task.get_time()).plain, 'cyan', stream=stream)
+            row = _wrap_row(body, rp.console.width, prefix=lead + mark + ' ', hang=lead + '  ')
+            return Text.from_ansi(row, no_wrap=True)
 
-    class _Prefix(ProgressColumn):
-        def render(self, task):
-            return Text(margin(), style='dim')
-
-    columns = [
-        _Prefix(),
-        SpinnerColumn('circleHalves' if use_unicode(stream) else 'line', style='cyan', speed=0.4),
-        _Desc(),
-        _StateElapsed(),
-    ]
-    # One physical row at the live-row width (see ``live_width``), so a repaint
-    # never wraps into another visible row.
-    rp = progress_for(stream, *columns, refresh_per_second=10, expand=True)
-    return _start_renderer(stream, rp, label, total=None, t0=time.monotonic())
+    rp = progress_for(stream, _Row(), refresh_per_second=10)
+    return _start_renderer(stream, rp, label, total=None, t0=time.monotonic(), detail=None)
 
 
 class LifecycleRail:
     """Connected lifecycle register for staged or mutating foreground verbs.
 
-    A color UTF-8 TTY gets one spinner row that morphs through routine stages.
+    A color UTF-8 TTY gets one live region that morphs through routine stages.
     Selected completed stages and granted approvals persist above the closing
     verdict. Captured and legacy tiers keep the same compact semantic record
     without cursor movement: start, persistent receipts, final state.
@@ -174,7 +145,6 @@ class LifecycleRail:
         self._suspended = False
         self._owns_live = False
         self._rich = None
-        self._manual_row = False
         self._activities: list[tuple[str, str | None]] = []
         self._transient: tuple[str, str | None] | None = None
         self._t0 = 0.0
@@ -285,24 +255,23 @@ class LifecycleRail:
 
     def _active_line(self) -> str:
         body = self._display_text()
-        width = max(12, live_width(self._s))
-        return _truncate(body, width)
+        return _wrap_row(body, live_width(self._s), prefix=self._live_prefix(), hang=self._live_prefix())
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
         if not self._live or self._display_state() is None or self._suspended:
             return
-        description = self._display_text()
+        description, detail = self._display_state()
         if self._rich is None:
             try:
                 self._rich = _start_state_line(self._s, prefix=self._live_prefix)
             except Exception:  # noqa: BLE001 - display failure must not break command work
                 self._rich = None
-                self._manual_row = True
-                self._s.write(self._active_line())
+                self._live = False
+                self._s.write(self._active_line() + '\n')
                 _flush_terminal(self._s)
                 return
         rp, task_id = self._rich
-        fields = {'description': description}
+        fields = {'description': description, 'detail': detail}
         if reset_clock:
             fields['t0'] = time.monotonic()
         try:
@@ -310,21 +279,15 @@ class LifecycleRail:
             rp.refresh()
         except Exception:  # noqa: BLE001 - preserve work if the animation breaks
             self._stop_live_row()
-            self._manual_row = True
-            self._s.write(self._active_line())
+            self._live = False
+            self._s.write(self._active_line() + '\n')
             _flush_terminal(self._s)
-
-    def _erase_active(self) -> None:
-        if self._manual_row and not self._suspended:
-            self._s.write('\r\x1b[2K')
-            self._manual_row = False
 
     def _stop_live_row(self) -> None:
         if self._rich is not None:
             rp, _ = self._rich
             self._rich = None
             _stop_renderer(self._s, rp)
-        self._erase_active()
 
     def _persist_active(self) -> None:
         """Record the active stage as one row inside the rail, through the
@@ -443,21 +406,21 @@ class LifecycleRail:
             opened = self._opened
             if opened:
                 body = style(glyph('└', self._s), *codes, stream=self._s) + '  ' + body
-            elapsed_text = style(elapsed, 'dim', stream=self._s)
+            body = _timed(body, elapsed, self._s)
             width = _row_width(self._s)
             if detail:
                 inline = (body + ' ' + style(f'{glyph("—", self._s)} ', 'dim', stream=self._s)
                           + _marked(detail, ('dim',), self._s))
                 # Captured output keeps the verdict one complete line, as on a
                 # wide terminal; a terminal moves a long receipt above it.
-                if not self._tty or _visible_len(inline) + 2 + _visible_len(elapsed_text) <= width:
+                if not self._tty or _visible_len(inline) <= width:
                     body = inline
                 else:
                     connector = (style(glyph('│', self._s), 'dim', stream=self._s) if opened else ' ') + '  '
                     for chunk in _wrap_text(str(detail), max(8, width - _visible_len(connector))):
                         self._s.write(connector + _marked(chunk, (), self._s) + '\n')
             # Titles may be outcome-specific; wrap under the verdict, never drop words.
-            self._s.write(_align_right(body, elapsed_text, self._s, width=width, hang='   ') + '\n')
+            self._s.write((_wrap_row(body, width, hang='   ') if self._tty else body) + '\n')
             _flush_terminal(self._s)
         finally:
             self._release()
@@ -585,7 +548,6 @@ class ChildFlow:
         if not self._live or state is None or self._suspended:
             return
         label, detail = state
-        description = label + (f' {glyph("—", self._s)} {detail}' if detail else '')
         if self._rich is None:
             if not self._owns_live:
                 if not _acquire_live(self._s):
@@ -602,7 +564,7 @@ class ChildFlow:
                 self._live = False
                 return
         rp, task_id = self._rich
-        fields = {'description': description}
+        fields = {'description': label, 'detail': detail}
         if reset_clock:
             fields['t0'] = time.monotonic()
         try:

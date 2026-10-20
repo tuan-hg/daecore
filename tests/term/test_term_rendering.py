@@ -116,18 +116,6 @@ class TermWidthTests(unittest.TestCase):
             self.assertEqual(term.term_width(_Plain(), default=77), 77)
 
 
-class TruncateTests(unittest.TestCase):
-    def test_no_clip_when_fits(self):
-        self.assertEqual(term._truncate('abc', 5), 'abc')
-
-    def test_ellipsizes_unicode_and_ascii(self):
-        self.assertEqual(term._truncate('abcdef', 4), 'abc…')
-        self.assertEqual(term._truncate('abcdef', 4, '...'), 'a...')
-
-    def test_zero_width_is_empty(self):
-        self.assertEqual(term._truncate('abc', 0), '')
-
-
 class StatusVocabTests(unittest.TestCase):
     def test_warn_is_distinct_from_skip_and_info(self):
         self.assertIn('warn', term._STATUS)
@@ -239,7 +227,7 @@ def test_piped_summary_remains_a_complete_single_row_at_narrow_width(monkeypatch
     stream = _Plain()
     text = '12 passed · 1 unavailable · diagnosis partial'
     term.summary(text, elapsed='10.0s', stream=stream)
-    assert stream.getvalue().splitlines() == ['', f'+ {text}  10.0s']
+    assert stream.getvalue().splitlines() == ['', f'+ {text} - 10.0s']
 
 
 @pytest.mark.parametrize('suffix', ['', 'x' * 30])
@@ -278,7 +266,7 @@ def _render_live_row(rp) -> str:
 
 
 class LifecycleRowWidthTests(unittest.TestCase):
-    def test_long_update_stage_stays_one_row_with_right_edge_slack(self):
+    def test_long_update_stage_wraps_with_right_edge_slack(self):
         label = 'Installing runtime daecore-0.1.0+srcf65cf46f'
         detail = 'side-by-side install + atomic current-pointer flip'
 
@@ -296,16 +284,17 @@ class LifecycleRowWidthTests(unittest.TestCase):
                     rendered = term._ANSI_RE.sub('', _render_live_row(rich_progress))
                     rows = rendered.splitlines()
 
-                    self.assertEqual(len(rows), 1)
-                    self.assertLessEqual(len(rows[0]), width - 1)
+                    self.assertTrue(all(len(row) <= width - 2 for row in rows))
+                    compact = ''.join(rendered.replace('│', '').split())
+                    self.assertIn(''.join(label.split()), compact)
+                    self.assertIn(''.join(detail.split()), compact)
                     flow.finish('complete')
 
 
 class ProgressNoteTests(unittest.TestCase):
-    """A transient note (e.g. a RAM-throttle notice) must ride the SAME bar line,
-    never break it onto a new one — the bug this channel exists to fix."""
+    """Notes share the bar's owned region and remain complete at narrow widths."""
 
-    def test_note_rides_the_live_line_without_a_newline(self):
+    def test_note_is_complete_in_the_owned_region(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             p = term.Progress('ingesting', 100, stream=_ColorTTY())
             try:
@@ -313,13 +302,12 @@ class ProgressNoteTests(unittest.TestCase):
                 p.set_note('throttling · RAM 81% · batch 32')
                 self.assertIsNotNone(p._rich)
                 rp, _ = p._rich
-                # The note must be a column of the SAME row, never its own line.
                 row = _render_live_row(rp)
             finally:
                 p.close()
         self.assertIn('throttling', row)
         self.assertIn('81%', row)
-        self.assertEqual(row.strip('\n').count('\n'), 0)  # one row, never two
+        self.assertIn('batch 32', row)
 
     def test_clearing_note_drops_it_from_the_line(self):
         p = term.Progress('ingesting', 100, stream=_Plain())
@@ -339,13 +327,14 @@ class ProgressNoteTests(unittest.TestCase):
         self.assertNotIn('throttling', s.getvalue())
         self.assertEqual(len(s.getvalue().splitlines()), 1)
 
-    def test_note_is_truncated_to_terminal_width(self):
+    def test_note_wraps_to_terminal_width_without_loss(self):
         with mock.patch.dict(os.environ, {'COLUMNS': '40', 'NO_COLOR': '1'}, clear=False):
             p = term.Progress('ingesting', 100, stream=_Plain())
             p._done = 20
             p.set_note('x' * 200)
             line = p._render_line(20, '~5 min')
-        self.assertLessEqual(len(line), 40, f'note must not overflow 40 cols: {line!r}')
+        self.assertTrue(all(len(row) <= 38 for row in line.splitlines()))
+        self.assertEqual(line.count('x'), 200)
 
 
 if __name__ == '__main__':  # pragma: no cover

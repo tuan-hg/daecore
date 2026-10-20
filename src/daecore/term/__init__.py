@@ -39,7 +39,6 @@ from daecore.term.rendering import (  # noqa: F401
     _STATUS,
     _fmt_eta_coarse,
     _fmt_secs,
-    _truncate,
     _visible_len,
     _wrap_text,
     block,

@@ -14,7 +14,7 @@ from tests.term.streams import ColorTTY
 
 
 @pytest.mark.parametrize('kind', ['task', 'lifecycle', 'child', 'bar'])
-def test_live_row_shrinks_and_recovers_full_label(monkeypatch, kind):
+def test_live_region_wraps_and_recovers_one_row(monkeypatch, kind):
     monkeypatch.setenv('FORCE_COLOR', '1')
     monkeypatch.delenv('NO_COLOR', raising=False)
     monkeypatch.setenv('COLUMNS', '120')
@@ -40,12 +40,14 @@ def test_live_row_shrinks_and_recovers_full_label(monkeypatch, kind):
             capture = io.StringIO()
             Console(file=capture, width=renderer.console.width, force_terminal=False).print(renderable)
             rows = strip_ansi(capture.getvalue()).splitlines()
-            assert len(rows) == 1, rows
-            assert len(rows[0]) < width, rows
+            assert all(cell_len(row) <= width - 2 for row in rows), rows
+            compact = ''.join(''.join(rows).replace('│', '').split())
+            assert ''.join(label.split()) in compact
             if kind == 'bar':
-                assert '42%' in rows[0]
+                assert '42%' in '\n'.join(rows)
             if width == 120:
                 assert label in rows[0]
+                assert len(rows) == 1
 
 
 @pytest.mark.parametrize('plain', [False, True])
@@ -81,7 +83,7 @@ def test_width_probes_are_bounded_between_progress_updates(monkeypatch, plain):
     ('utf-8', '東京資料更新中'),
     ('utf-8', 'e\u0301' * 24),
 ])
-def test_plain_tty_resize_keeps_each_new_frame_on_one_row(monkeypatch, encoding, label):
+def test_plain_tty_resize_preserves_every_field_without_cursor_controls(monkeypatch, encoding, label):
     monkeypatch.setenv('NO_COLOR', '1')
     monkeypatch.setenv('COLUMNS', '120')
     now = time.monotonic()
@@ -103,13 +105,10 @@ def test_plain_tty_resize_keeps_each_new_frame_on_one_row(monkeypatch, encoding,
             frame = stream.getvalue()[start:]
             assert frame
             assert '\x1b[' not in frame
-            assert max(map(cell_len, frame.split('\r'))) < width
+            assert max(map(cell_len, frame.splitlines())) <= width - 2
             assert '42%' in frame
-            if width == 120:
-                # A wide terminal keeps the 80-column design width; a long
-                # label shortens before any other part of the row drops.
-                assert max(map(cell_len, frame.split('\r'))) <= 79
-                assert label[:16] in frame
+            assert ''.join(label.split()) in ''.join(frame.split())
+            assert '42 / 100' in frame
         assert '42%' in '\n'.join(terminal_screen(stream.getvalue()))
 
 
@@ -128,7 +127,7 @@ def test_spinner_column_and_frames_do_not_bypass_width_probe_limit(monkeypatch):
     monkeypatch.setattr(os, 'get_terminal_size', size)
     with term.task('Working', stream=ColorTTY()) as task:
         renderer, task_id = task._rich
-        column = next(column for column in renderer.columns if type(column).__name__ == '_Desc')
+        column = renderer.columns[0]
         before = len(calls)
         for _ in range(50):
             column.render(renderer.tasks[task_id])
@@ -136,4 +135,4 @@ def test_spinner_column_and_frames_do_not_bypass_width_probe_limit(monkeypatch):
         assert len(calls) == before
         now += 0.25
         renderer.refresh()
-        assert len(calls) == before + 1
+        assert len(calls) == before + 2  # one width and one height measurement

@@ -1,11 +1,4 @@
-"""The live state row must always fit ONE physical terminal row.
-
-A description sized without reserving the row's own chrome (`│` prefix,
-spinner, inter-column spaces, elapsed clock) overflows the real width. The
-terminal soft-wraps it, a one-row live region then erases only the row it
-believes it drew, and every repaint lands on a NEW line — the spinner scrolls
-the screen instead of animating in place.
-"""
+"""Wrapped live regions preserve content and erase every owned physical row."""
 from __future__ import annotations
 
 import os
@@ -46,22 +39,25 @@ class LiveRowWidthTests(unittest.TestCase):
                 self.assertEqual([line for line in visible if 'Preparing models' in line],
                                  ['  Preparing models'])
 
-    def test_clipped_labels_keep_their_truncation_marker_before_loading_dots(self):
+    def test_wrapped_labels_and_detail_keep_every_word(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
              mock.patch.dict(os.environ, {'COLUMNS': '45'}):
             stream = ColorTTY()
             with term.ChildFlow(stream=stream) as flow:
                 flow.stage('apply', LABEL, detail=DETAIL)
                 progress, task_id = flow._rich
-                column = next(column for column in progress.columns if type(column).__name__ == '_Desc')
-                self.assertTrue(column.render(progress.tasks[task_id]).plain.endswith('…...'))
+                rendered = progress.columns[0].render(progress.tasks[task_id]).plain
+                compact = ''.join(rendered.replace('│', '').split())
+                self.assertIn(''.join(LABEL.split()), compact)
+                self.assertIn(''.join(DETAIL.split()), compact)
+                self.assertNotIn('…', rendered)
 
     def test_spinner_frames_do_not_repeat_terminal_size_probes(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
              mock.patch('daecore.term.capabilities.term_width', return_value=60) as width:
             with term.task(LABEL, stream=ColorTTY()) as task:
                 progress, task_id = task._rich
-                column = next(column for column in progress.columns if type(column).__name__ == '_Desc')
+                column = progress.columns[0]
                 column.render(progress.tasks[task_id])
                 before = width.call_count
                 self.assertGreater(before, 0)
@@ -69,7 +65,7 @@ class LiveRowWidthTests(unittest.TestCase):
                     column.render(progress.tasks[task_id])
                 self.assertEqual(width.call_count, before)
 
-    def test_loading_dots_precede_elapsed_time_without_repeating(self):
+    def test_elapsed_time_follows_the_operation_without_loading_dots(self):
         label = 'Backing up memories and settings'
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}):
             for kind in ('child', 'task'):
@@ -80,8 +76,8 @@ class LiveRowWidthTests(unittest.TestCase):
                         if kind == 'child':
                             active.stage('apply', label)
                         active._rich[0].refresh()
-                        self.assertRegex(strip_ansi(stream.getvalue()), r'Backing up memories and settings\.{3} +\d')
-                        self.assertNotIn('settings....', strip_ansi(stream.getvalue()))
+                        self.assertRegex(strip_ansi(stream.getvalue()), r'Backing up memories and settings · \d')
+                        self.assertNotIn('settings...', strip_ansi(stream.getvalue()))
 
     def test_child_flow_reserves_chrome_and_returns_the_row_after_a_bar(self):
         for width in (24, 60, 91):
@@ -121,11 +117,10 @@ class LiveRowWidthTests(unittest.TestCase):
         live = next(line for line in screen if 'Saving the previous index' in line)
         return settled, live
 
-    def test_live_timer_ends_in_the_finished_rows_column(self):
-        """A wide terminal keeps the live row's elapsed time where finished rows end."""
+    def test_live_and_completed_timers_stay_beside_the_operation(self):
         settled, live = self._live_frame(120)
-        self.assertEqual(cell_len(settled), 79)
-        self.assertEqual(cell_len(live), cell_len(settled))
+        self.assertRegex(settled, r'Update prepared · \d')
+        self.assertRegex(live, r'Saving the previous index for recovery · \d')
 
     def test_live_row_leaves_two_cells_on_a_narrow_terminal(self):
         """One miscounted wide character still cannot reach the final column."""

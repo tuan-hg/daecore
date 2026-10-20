@@ -623,7 +623,8 @@ class CmdUpdateFlowTests:
         assert self._marker_writes == 0
         assert calls == []
         rendered = capsys.readouterr().out
-        assert 'Update failed \u2014 Previous version restored' in rendered
+        from tests.term.shape import closing_verdicts
+        assert any(row.startswith('Update failed \u2014 Previous version restored') for row in closing_verdicts(rendered))
         assert 'Installation verified' not in rendered
 
     def test_restoration_failure_is_not_rendered_as_an_ordinary_failure(self):

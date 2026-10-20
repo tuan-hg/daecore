@@ -3,7 +3,7 @@
 │    D A E C ◈ R E
 │    one local-first memory shared across your AI agents
 │    Version  0.2.0
-└  ✓ Ready on this device                                                  <t>
+└  ✓ Ready on this device · <t>
 
   Next
     Open a new session in your configured AI agent
@@ -12,4 +12,4 @@
 │
 │    D A E C ◈ R E
 │    Version  0.2.0
-└  ✓ Ready on this device                                                  <t>
+└  ✓ Ready on this device · <t>

@@ -9,4 +9,4 @@ Agent memory
   · codex:notes@example — needs your approval · 0 mirrored at last sync
     fix: daecore sync connect codex:notes@example
 
-▲ 2 sources · needs attention                                              <t>
+▲ 2 sources · needs attention · <t>

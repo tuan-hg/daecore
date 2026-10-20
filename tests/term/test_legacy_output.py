@@ -13,7 +13,7 @@ class EncodedTTY(io.TextIOWrapper):
 
 
 @pytest.mark.parametrize('encoding', ['ascii', 'cp437', 'utf-8'])
-def test_report_and_clipped_progress_note_obey_stream_encoding(monkeypatch, encoding):
+def test_report_and_wrapped_progress_note_obey_stream_encoding(monkeypatch, encoding):
     monkeypatch.setenv('NO_COLOR', '1')
     monkeypatch.setenv('COLUMNS', '48')
     output = io.BytesIO()
@@ -26,7 +26,7 @@ def test_report_and_clipped_progress_note_obey_stream_encoding(monkeypatch, enco
         assert 'Required action stays complete' in text
         assert 'Long label' in text
         assert 'A long' in text
-        assert ('…' if encoding == 'utf-8' else '.') in text
+        assert text.count('temporary') == 5
         assert '\x1b[' not in text
 
 

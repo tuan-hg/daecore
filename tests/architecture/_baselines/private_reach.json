@@ -260,8 +260,7 @@
  ],
  "daecore.term": [
   "_bar",
-  "_fmt_eta_coarse",
-  "_truncate"
+  "_fmt_eta_coarse"
  ],
  "daecore.term.live_region": [
   "_acquire_live",

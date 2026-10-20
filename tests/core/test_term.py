@@ -82,12 +82,10 @@ class TestStatusHelpers:
         out = io.StringIO()
         term.step("ok", "did a thing", detail="note", elapsed="1.2s", stream=out)
         text = out.getvalue()
-        # B′ register: settled success carries no glyph; the reason joins
-        # with an em-dash ('--' on a plain stream); elapsed sits at the edge.
-        assert "+ did a thing" not in text
-        assert "did a thing -- note" in text
-        assert text.rstrip().endswith("1.2s")
-        assert "\x1b[" not in text
+        # B′ register: settled success carries no glyph; elapsed follows the
+        # operation ('-' for '·' on a plain stream), then the reason joins
+        # with an em-dash ('--').
+        assert text == "  did a thing - 1.2s -- note\n"
 
     def test_step_skip_glyph(self):
         out = io.StringIO()
@@ -164,7 +162,7 @@ class TestLifecycleRail:
         text = out.getvalue()
         assert text.splitlines() == [
             "+  uninstall",
-            "+  + Complete".ljust(75) + "0.0s",
+            "+  + Complete - 0.0s",
         ]
         text.encode("ascii")
 
@@ -176,9 +174,9 @@ class TestLifecycleRail:
             flow.stage("resolved", "Resolved plan", detail="6 actions")
             flow.finish("partial", detail="warm skipped")
 
-        assert [re.sub(" {2,}", "  ", line) for line in out.getvalue().splitlines()] == [
+        assert out.getvalue().splitlines() == [
             "+  install",
-            "+  ! Needs attention -- warm skipped  0.0s",
+            "+  ! Needs attention - 0.0s -- warm skipped",
         ]
         assert "\x1b[" not in out.getvalue()
         assert "\r" not in out.getvalue()
@@ -205,7 +203,7 @@ class TestLifecycleRail:
                 flow.finish("complete", detail="Daecore is updated")
 
         assert flow.finished is True
-        assert "Complete -- Daecore is updated" in out.getvalue()
+        assert "Complete - 0.0s -- Daecore is updated" in out.getvalue()
 
     def test_static_render_final_flush_cannot_replace_the_command_result(self, monkeypatch):
         class FlushFails(io.StringIO):
@@ -237,7 +235,7 @@ class TestLifecycleRail:
         with term.lifecycle("install", stream=out):
             pass
 
-        assert out.getvalue().splitlines()[-1] == "└  ‒ Cancelled".ljust(75) + "0.0s"
+        assert out.getvalue().splitlines()[-1] == "└  ‒ Cancelled · 0.0s"
 
     def test_keyboard_interrupt_closes_as_interrupted(self, monkeypatch):
         monkeypatch.setenv("COLUMNS", "80")
@@ -249,7 +247,7 @@ class TestLifecycleRail:
             with term.lifecycle("install", stream=out):
                 raise KeyboardInterrupt
 
-        assert out.getvalue().splitlines()[-1] == "└  ‒ Cancelled".ljust(75) + "0.0s"
+        assert out.getvalue().splitlines()[-1] == "└  ‒ Cancelled · 0.0s"
 
     def test_narrow_tty_wraps_detail_inside_the_rail(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
@@ -286,7 +284,7 @@ class TestLifecycleRail:
         with term.lifecycle("install", stream=out) as flow:
             flow.finish("ready")
 
-        assert out.getvalue().splitlines()[-1] == "└  ✓ Ready".ljust(75) + "2.5s"
+        assert out.getvalue().splitlines()[-1] == "└  ✓ Ready · 2.5s"
 
     def test_failure_close_uses_red_failure_glyph(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
@@ -298,7 +296,7 @@ class TestLifecycleRail:
             flow.finish("failed", detail="MCP health failed")
 
         plain = term._ANSI_RE.sub('', out.getvalue())
-        assert "└  ✗ Failed — MCP health failed" in plain
+        assert "└  ✗ Failed · " in plain and "s — MCP health failed" in plain
 
     def test_inherited_child_output_suspends_and_redraws_active_row(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
@@ -516,10 +514,8 @@ class TestTask:
         with term.task("loading thing", stream=out) as t:
             t.stop("ok", detail="ready")
         text = out.getvalue()
-        assert "loading thing ..." not in text  # no announce line in a log
-        assert len(text.splitlines()) == 1
-        assert "loading thing -- ready" in text  # the quiet settled row
-        assert "+ loading thing" not in text  # no ok-glyph on settled success
+        # One quiet settled row: no announce line in a log and no ok-glyph.
+        assert re.fullmatch(r"  loading thing - \d+\.\ds -- ready\n", text), text
 
     def test_no_live_region_off_tty(self):
         # Off a TTY there must be no live region (no hang, no repaint spam).

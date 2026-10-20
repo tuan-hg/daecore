@@ -1005,7 +1005,8 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
 
     captured = capsys.readouterr()
     assert calls == ["full"]
-    assert "Needs attention — indexed 0 chunks" in captured.out
+    from tests.term.shape import closing_verdicts
+    assert 'Needs attention — indexed 0 chunks' in closing_verdicts(captured.out)
     # The retired incremental detail fields must not surface.
     assert "updated_files" not in captured.out
 

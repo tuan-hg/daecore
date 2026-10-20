@@ -1,5 +1,5 @@
 ┌  Updating from C:\Users\person\daecore
-│  ✗ Verifying the new version, models and stored data                    <t>
+│  ✗ Verifying the new version, models and stored data · <t>
 │    the new version did not answer its health check
 │  Previous version restored · Daecore is running it again
-└  ✗ Update failed                                                         <t>
+└  ✗ Update failed · <t>

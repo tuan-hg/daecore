@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from daecore.term.capabilities import DESIGN_WIDTH, _resolve, glyph, style, term_width, use_color
+from daecore.term.capabilities import _resolve, glyph, live_width, style, term_width, use_color
 from daecore.term.live_region import (
     _active_lifecycle_rail,
     _resume_lifecycle_rail,
@@ -56,14 +56,24 @@ def command_timing():
 
 
 def _row_width(stream) -> int:
-    """The one row edge that elapsed time and context align to.
+    """Share the live region's terminal margin with completed rows."""
+    return live_width(stream)
 
-    It is capped so a wide terminal does not strand the right column far from
-    its line, and the terminal's final cell stays unused because filling it
-    can trigger Windows' implicit auto-wrap. ``term_width`` already floors a
-    garbage width at 24 columns; a genuinely narrow terminal is never widened.
-    """
-    return min(term_width(stream), DESIGN_WIDTH) - 1
+
+def _timed(text: str, elapsed: str, stream) -> str:
+    """Put dim timing beside the operation, before its optional detail."""
+    if not elapsed:
+        return text
+    if not text:
+        return style(elapsed, 'dim', stream=stream)
+    return text + style(f' {glyph("·", stream)} {elapsed}', 'dim', stream=stream)
+
+
+def _wrap_row(text: str, width: int, *, prefix: str = '', hang: str = '') -> str:
+    """Wrap one complete styled row, keeping its continuation indentation."""
+    room = max(1, width - max(_visible_len(prefix), _visible_len(hang)))
+    chunks = [chunk for line in text.split('\n') for chunk in _wrap_text(line, room)]
+    return '\n'.join([prefix + chunks[0], *(hang + chunk for chunk in chunks[1:])])
 
 
 def _cell_width(char: str) -> int:
@@ -100,21 +110,12 @@ def _flush_terminal(stream) -> None:
             raise
 
 
-def _align_right(
-    left: str,
-    right_part: str,
-    stream,
-    *,
-    width: int | None = None,
-    hang: str | None = None,
-) -> str:
+def _align_right(left: str, right_part: str, stream, *, width: int) -> str:
     """Keep complete text and metadata inside a terminal; preserve piped rows.
 
-    A row too long for the terminal wraps under its own text: the first row
-    keeps ``left``'s indent and continuation rows start with ``hang``
-    (default: that same indent), so a wrapped problem never falls to column 0.
+    A row too long for the terminal wraps under its own text: continuation
+    rows keep ``left``'s indent, so a wrapped title never falls to column 0.
     """
-    width = _row_width(stream) if width is None else width
     gap = width - _visible_len(left) - _visible_len(right_part)
     try:
         is_tty = bool(stream.isatty())
@@ -124,9 +125,8 @@ def _align_right(
         return f'{left}{" " * max(2, gap)}{right_part}'
     body = left.lstrip(' ')
     lead = left[:len(left) - len(body)]
-    hang = lead if hang is None else hang
-    chunks = _wrap_text(body, max(8, width - max(_visible_len(lead), _visible_len(hang))))
-    rows = [lead + chunks[0], *(hang + chunk for chunk in chunks[1:])]
+    chunks = _wrap_text(body, max(8, width - _visible_len(lead)))
+    rows = [lead + chunks[0], *(lead + chunk for chunk in chunks[1:])]
     gap = width - _visible_len(rows[-1]) - _visible_len(right_part)
     if gap >= 2:
         rows[-1] += ' ' * gap + right_part
@@ -220,7 +220,9 @@ def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
     s = _resolve(stream)
     left = style(safe_text(title), 'bold', stream=s)
     if subtitle:
-        line = _align_right(left, style(safe_text(subtitle), 'dim', stream=s), s)
+        # A subtitle stays near its title on wide terminals and in captured logs.
+        line = _align_right(left, style(safe_text(subtitle), 'dim', stream=s), s,
+                            width=min(term_width(s), 80) - 1)
     else:
         line = left
     _emit_text(s, '\n' + line + '\n')
@@ -387,18 +389,18 @@ def step(
         tty = bool(s.isatty())
     except Exception:  # noqa: BLE001 - unknown streams keep complete rows
         tty = False
+    head = _timed(head, elapsed or '', s)
     beneath: list[str] = []
     if detail:
         inline = head + ' ' + style(f'{glyph("—", s)} ', 'dim', stream=s) + _marked(detail, ('dim',), s)
-        room = width - (_visible_len(elapsed) + 2 if elapsed else 0)
         # Captured rows stay complete lines, as on a wide terminal; only a
         # terminal moves a long reason beneath its label.
-        if not tty or _visible_len(inline) <= room:
+        if not tty or _visible_len(inline) <= width:
             head = inline
         else:
             avail = max(8, width - _visible_len(indent))
             beneath.extend(indent + _marked(chunk, (), s) for chunk in _wrap_text(detail, avail))
-    rows = [_align_right(head, style(elapsed, 'dim', stream=s), s, width=width, hang=indent) if elapsed else head]
+    rows = [_wrap_row(head, width, hang=indent) if tty else head]
     rows.extend(beneath)
     if path:
         rows.append(indent + style(safe_text(path), 'dim', stream=s))
@@ -585,7 +587,7 @@ def summary(
     ok: bool | None = True,
     stream=None,
 ) -> None:
-    """Render one terminal verdict with a right-aligned elapsed time.
+    """Render one terminal verdict with elapsed time beside the outcome.
 
     ``True`` is success, ``False`` is failure, and ``None`` is attention. The
     tri-state keeps a warning-only command from ending with a contradictory
@@ -605,24 +607,14 @@ def summary(
         mark = glyph('✗', s)
         codes = ('red', 'bold')
     body = style(f'{mark} ', *codes, stream=s) + _marked(safe_text(text), codes, s)
-    line = _align_right(body, style(safe_text(elapsed), 'dim', stream=s), s)
+    line = _timed(body, safe_text(elapsed), s)
+    try:
+        tty = bool(s.isatty())
+    except Exception:  # noqa: BLE001 - preserve receipts on streams without a usable probe
+        tty = False
+    if tty:
+        line = _wrap_row(line, _row_width(s), hang='  ')
     _emit_text(s, '\n' + line + '\n')
-
-
-def _truncate(text: str, width: int, ell: str = '…') -> str:
-    """Clip plain text by terminal cells, retaining combining marks with their base."""
-    if width <= 0:
-        return ''
-    if _visible_len(text) <= width:
-        return text
-    suffix = ell if width > _visible_len(ell) else ''
-    budget = width - _visible_len(suffix)
-    cells = 0
-    for index, char in enumerate(text):
-        cells += _cell_width(char)
-        if cells > budget:
-            return text[:index] + suffix
-    return text
 
 
 def panel(

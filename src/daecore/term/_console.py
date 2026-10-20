@@ -12,7 +12,7 @@ and hook stdout free of the import tax (pinned by test).
 """
 from __future__ import annotations
 
-from .capabilities import LiveWidth, term_width, use_color, use_unicode
+from .capabilities import LiveDimensions, term_width, use_color, use_unicode
 
 
 def console_for(stream, *, width: int | None = None, height: int | None = None, interactive: bool | None = None):
@@ -41,21 +41,56 @@ def progress_for(stream, *columns, **options):
     per second. Capability detection stays here; static and piped rendering
     are unchanged.
     """
+    from rich.live import Live
     from rich.progress import Progress
 
-    width = LiveWidth(stream)
+    viewport = LiveDimensions(stream)
     # Rich probes the OS if either dimension is absent, even for .width reads.
-    console = console_for(stream, width=width.read(), height=1)
+    console = console_for(stream, width=viewport.read(), height=viewport.height)
 
     class ResponsiveProgress(Progress):
         def get_renderable(self):
-            console.width = width.read()
+            console.width = viewport.read()
+            console.height = viewport.height
             return super().get_renderable()
 
-    return ResponsiveProgress(
+    class ResponsiveLive(Live):
+        _last_snapshot = None
+
+        def refresh(self):
+            with self._lock:
+                frame = progress.get_renderable()
+                if len(console.render_lines(frame, pad=False)) >= console.height:
+                    # A terminal cannot erase scrollback. Retain the complete
+                    # frame once per real change, with an empty owned region
+                    # beneath it, until the next state fits the viewport.
+                    # Bars count in 10% steps, as plain terminals do.
+                    key = (console.width, tuple(
+                        (task.description, int(task.percentage) // 10 if task.total else task.completed,
+                         task.total, task.fields.get('detail'), task.fields.get('note'))
+                        for task in progress.tasks
+                    ))
+                    self.update('', refresh=False)
+                    super().refresh()
+                    if key != self._last_snapshot:
+                        console.print(frame)
+                        self._last_snapshot = key
+                    return
+                self._last_snapshot = None
+                self.update(frame, refresh=False)
+                super().refresh()
+
+    progress = ResponsiveProgress(
         *columns, console=console, transient=True,
         redirect_stdout=False, redirect_stderr=False, **options,
     )
+    progress.live = ResponsiveLive(
+        console=console, auto_refresh=options.get('auto_refresh', True),
+        refresh_per_second=options.get('refresh_per_second', 10),
+        transient=True, redirect_stdout=False, redirect_stderr=False,
+        vertical_overflow='visible',
+    )
+    return progress
 
 
 __all__ = ['console_for', 'progress_for']

@@ -340,7 +340,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertIn('daecore update', visible)
         self.assertIn('Approval — --yes', visible)
         self.assertIn('runtime restart deferred', visible)
-        self.assertIn('Complete — runtime current', visible)
+        self.assertRegex(visible, r'Complete · [\d.]+s — runtime current')
         self.assertNotIn('Resolve update plan', visible)
         self.assertNotIn('Acquire update lock', visible)
         self.assertNotIn('Installing runtime', visible)
@@ -384,7 +384,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             [
                 '+  daecore update',
                 '|  - Approval -- --yes',
-                '+  + Complete -- runtime current  0.0s',
+                '+  + Complete - 0.0s -- runtime current',
             ],
         )
 
@@ -415,7 +415,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             '|  - Approval -- interactive approval granted',
             rendered,
         )
-        self.assertIn('+  x Failed -- approved plan became stale', rendered)
+        self.assertRegex(rendered, r'\+  x Failed - [\d.]+s -- approved plan became stale')
 
     def test_explicit_receipt_persists_while_routine_info_remains_transient(self):
         s = Plain()
@@ -435,7 +435,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         rendered = s.getvalue()
         self.assertNotIn('routine event', rendered)
         self.assertIn('approval recorded -- --yes', rendered)
-        self.assertIn('Ready -- tools verified', rendered)
+        self.assertIn('Ready - 0.0s -- tools verified', rendered)
 
     def test_refused_approval_never_becomes_an_approval_receipt(self):
         s = Plain()
@@ -448,7 +448,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         rendered = s.getvalue()
         self.assertNotIn('approval:', rendered)
         self.assertNotIn('Destructive intent', rendered)
-        self.assertIn('Cancelled -- approval not granted', rendered)
+        self.assertIn('Cancelled - 0.0s -- approval not granted', rendered)
 
     def test_nested_task_uses_lifecycle_loader_without_success_rows(self):
         with self._color_env():
@@ -476,7 +476,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             flow.finish('failed')
 
         rendered = s.getvalue()
-        self.assertIn('Warming runtime models -- model download failed', rendered)
+        self.assertRegex(rendered, r'Warming runtime models - [\d.]+s -- model download failed')
         self.assertNotIn('Prepare runtime', rendered)
 
     def test_nested_progress_borrows_row_and_suppresses_milestones(self):
@@ -507,7 +507,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             flow.finish('failed')
 
         rendered = s.getvalue()
-        self.assertIn('Embedding files -- failed', rendered)
+        self.assertRegex(rendered, r'Embedding files - [\d.]+s -- failed')
         self.assertNotIn('Embedding files: 30%', rendered)
 
     def test_nested_progress_bar_is_visible_only_while_work_is_active(self):

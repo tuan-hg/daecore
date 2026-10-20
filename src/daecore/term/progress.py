@@ -1,6 +1,6 @@
 """Live work indicators: the shared loader and the shared progress bar.
 
-Each renders on a capable TTY as one transient Rich row. Captured output
+Each renders on a capable TTY as one transient Rich region. Captured output
 receives only the settled row, so a log reads like the finished screen.
 Region ownership comes from :mod:`daecore.term.live_region`; settled rows
 render through ``step``.
@@ -11,7 +11,7 @@ import sys
 import time
 from contextlib import suppress
 
-from daecore.term.capabilities import LiveWidth, _resolve, glyph, style, use_color, use_unicode
+from daecore.term.capabilities import LiveDimensions, _resolve, glyph, style, use_color, use_unicode
 from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
 from daecore.term.live_region import (
     _LIVE_RENDERERS,
@@ -25,8 +25,9 @@ from daecore.term.rendering import (
     _emit_text,
     _fmt_eta_coarse,
     _fmt_secs,
-    _truncate,
+    _timed,
     _visible_len,
+    _wrap_row,
     step,
 )
 from daecore.term.safety import safe_text
@@ -35,7 +36,7 @@ from daecore.term.safety import safe_text
 class _Task:
     """The shared loader for one blocking step, then a result row.
 
-    On a capable terminal a transient Rich spinner animates ``◓ label...``
+    On a capable terminal a transient Rich spinner animates beside the label
     in place until the work finishes; an interactive terminal without
     animation prints ``label …`` once, and captured output prints nothing
     until the result. On exit (or an explicit ``stop``) the loader is
@@ -114,7 +115,7 @@ class _Task:
             _mark_interrupt_receipt()
 
     def set_note(self, text: str) -> None:
-        """Update transient activity detail without creating another line."""
+        """Update transient detail within the existing live region."""
         text = safe_text(text or '').strip()
         if text == self._note or self._done:
             return
@@ -124,10 +125,7 @@ class _Task:
         elif self._rich is not None:
             rp, task_id = self._rich
             try:
-                description = self.label + (
-                    f' {glyph("—", self._s)} {text}' if text else ''
-                )
-                rp.update(task_id, description=description)
+                rp.update(task_id, detail=text or None)
                 rp.refresh()
             except Exception:  # noqa: BLE001 - a note cannot break the work
                 pass
@@ -160,9 +158,6 @@ def _is_tty(stream) -> bool:
     except Exception:  # noqa: BLE001 - a stream without isatty is captured
         return False
 
-
-# Cells a bar row reserves beside its label: count, percent, ETA and elapsed.
-_ROW_RESERVE = 44
 
 # Progress-bar cells — statusline-matched: binary ▮/▯ cells, no partials,
 # no caps. Fill carries the cyan accent (green is outcomes-only); the
@@ -220,52 +215,32 @@ def _bar_row(
     stream=None,
     gradient=None,
 ) -> str:
-    """The shared bar row, fitted to ``width`` cells on one physical line:
-    ``label  ▮▮▮▯▯▯  1,204 / 2,000 · 60% · ~1 min  note`` with elapsed time at
-    the right edge.
-
-    When space runs out, parts drop in a fixed order — elapsed, ETA, count —
-    then the bar narrows to 6 cells and the label truncates. A note fills only
-    the room left over, clipped, so a narrow terminal never wraps a bar into a
-    broken-looking second row.
-    """
+    """Operation and timing first; measured work and notes wrap without loss."""
     dot = glyph('·', stream)
     pct = f'{done * 100 // total if total > 0 else 0}%'
     count = f'{done:,} / {total:,}'
-    # Cells each optional part costs; a dropped part costs nothing.
-    optional = {
-        'count': len(count) + 3,
-        'eta': len(eta) + 3 if eta else 0,
-        'elapsed': len(elapsed) + 2 if elapsed else 0,
-    }
-    label_floor = min(_visible_len(label), 8)
-    # The ASCII bar adds its two brackets to the cell count.
-    margin = _visible_len(prefix) + (0 if use_unicode(stream) else 2)
+    header = _timed(label, f'{elapsed} elapsed' if elapsed else '', stream)
+    header = _timed(header, f'{eta} left' if eta else '', stream)
+    meta = f'{count} {dot} {pct}'
+    room = width - _visible_len(prefix)
+    extra = 0 if use_unicode(stream) else 2
+    inline_cells = room - _visible_len(header) - len(meta) - 4 - extra
+    inline = inline_cells >= 6
+    cells = max(6, min(cells, inline_cells if inline else room - len(meta) - 2 - extra))
+    measured = (_cells(done, total, cells, stream=stream, gradient=gradient)
+                + '  ' + style(meta, 'dim', stream=stream))
+    lead = style(prefix, 'dim', stream=stream)
 
-    def size(bar_cells: int) -> int:
-        return margin + 2 + bar_cells + 2 + len(pct) + sum(optional.values())
+    def wrapped(text):
+        return _wrap_row(text, width, prefix=lead, hang=lead)
 
-    for name in ('elapsed', 'eta', 'count'):
-        if label_floor + size(cells) <= width:
-            break
-        optional[name] = 0
-    cells = max(6, min(cells, width - label_floor - size(0)))
-    shown = _truncate(label, max(1, width - size(cells)), ell=glyph('…', stream))
-    room = width - size(cells) - _visible_len(shown) - 2
-    if note and room < _visible_len(note) and cells > 12:
-        # A note is rare and matters: the bar narrows before the note clips.
-        give = min(cells - 12, _visible_len(note) - room)
-        cells, room = cells - give, room + give
-    clipped = _truncate(note, room, ell=glyph('…', stream)) if note and room >= 4 else ''
-    meta = pct + (f' {dot} {eta}' if optional['eta'] else '') + (f'  {clipped}' if clipped else '')
-    left = (style(prefix, 'dim', stream=stream) + shown + '  '
-            + _cells(done, total, cells, stream=stream, gradient=gradient) + '  '
-            + (count + style(f' {dot} ', 'dim', stream=stream) if optional['count'] else '')
-            + style(meta, 'dim', stream=stream))
-    if not optional['elapsed']:
-        return left
-    gap = max(2, width - _visible_len(left) - len(elapsed))
-    return left + ' ' * gap + style(elapsed, 'dim', stream=stream)
+    rows = [wrapped(header + '  ' + measured)] if inline else [wrapped(header), wrapped(measured)]
+    if note:
+        if _visible_len(rows[-1].split('\n')[-1]) + 2 + _visible_len(note) <= width:
+            rows[-1] += '  ' + style(note, 'dim', stream=stream)
+        else:
+            rows.append(wrapped(style(note, 'dim', stream=stream)))
+    return '\n'.join(rows)
 
 
 def _start_rich_bar(
@@ -277,7 +252,7 @@ def _start_rich_bar(
     prefix: str = ' ',
     gradient: tuple[str, str] | None = None,
 ):
-    """A transient Rich row drawing :func:`_bar_row`.
+    """A transient Rich region drawing :func:`_bar_row`.
 
     Determinate rows repaint only when durable progress or their note changes;
     indeterminate work uses :func:`task`. ``prefix`` is the row margin — the
@@ -298,7 +273,7 @@ def _start_rich_bar(
                 eta=str(task.fields.get('eta') or ''), note=str(task.fields.get('note') or ''),
                 elapsed=_fmt_secs(task.elapsed or 0.0), stream=stream, gradient=gradient,
             )
-            return Text.from_ansi(row, no_wrap=True, overflow='ellipsis')
+            return Text.from_ansi(row, no_wrap=True)
 
     rp = progress_for(stream, _Row(), auto_refresh=False)
     return _start_renderer(stream, rp, label, total=total, note='', eta='')
@@ -307,12 +282,12 @@ def _start_rich_bar(
 class Progress:
     """Render the shared progress bar on ``stream``.
 
-    A color-capable UTF-8 TTY gets one transient row —
-    ``label ▮▮▮▯▯▯ 1,204 / 2,000 · 62% · ~2 min`` with elapsed time at the
-    right edge. It repaints only when durable work advances, avoiding flicker
+    A color-capable UTF-8 TTY gets one transient region: operation, elapsed
+    time and stable ETA, followed by a bar and physical counts. It wraps when
+    needed and repaints only when durable work advances, avoiding flicker
     on long batches. Bar and ETA reflect real progress fed through ``update``.
-    A plain TTY gets an in-place bar refreshed on change (throttled by
-    ``min_interval``). Captured output receives nothing while work runs.
+    A plain TTY gets complete snapshots at coarse progress boundaries,
+    throttled by ``min_interval``. Captured output receives nothing while work runs.
     ``close()`` prints one settled row, the same on every tier.
 
     A zero ``total`` renders nothing — callers may construct unconditionally
@@ -342,13 +317,10 @@ class Progress:
         self._work_total = self.total if work_total is None else max(0, int(work_total))
         self._work_done = 0
         self.stream = stream if stream is not None else sys.stderr
-        # Fit the bar to the terminal so the whole row (label, bar, count,
-        # percent, ETA, elapsed) never wraps on a narrow terminal — a wrapped
-        # bar reads as broken. Floor at 6 cells so it stays a recognizable
-        # bar; never widen past the request.
-        self._width = LiveWidth(self.stream)
+        # Each frame fits the current width; all text remains available on resize.
+        self._width = LiveDimensions(self.stream)
         self._requested_width = width
-        self.width = max(6, min(width, self._width.read() - (_visible_len(self.label) + _ROW_RESERVE)))
+        self.width = max(6, width)
         self.min_interval = min_interval
         self.eta_min_elapsed = max(0.0, float(eta_min_elapsed))
         self.eta_min_updates = max(1, int(eta_min_updates))
@@ -368,8 +340,7 @@ class Progress:
         self.gradient = gradient
         self._start = time.monotonic()
         self._last_render = 0.0
-        self._last_line_len = 0
-        self._last_frame_key: tuple[int, str, str, int] | None = None
+        self._last_frame_key: tuple[int, str, int] | None = None
         self._done = 0
         self._eta_last_done = 0
         self._eta_updates = 0
@@ -646,7 +617,7 @@ class Progress:
         pct = self._done * 100 // self.total
         if self._tty:
             columns = self._width.read()
-            frame_key = (pct, eta, self._note, columns)
+            frame_key = (pct // 10, self._note, columns)
             is_final = self._done == self.total
             if (
                 not is_final
@@ -659,10 +630,9 @@ class Progress:
             self._last_render = now
             self._last_frame_key = frame_key
             line = self._render_line(pct, eta)
-            visible = _visible_len(line)
-            pad = ' ' * max(0, min(self._last_line_len, columns) - visible)
-            self._last_line_len = visible
-            self.stream.write(f'\r{line}{pad}')
+            # Without cursor control a wrapped frame cannot be erased safely.
+            # Keep complete, sparse snapshots instead of overwriting one row.
+            self.stream.write(line + '\n')
             self.stream.flush()
 
     def close(self, status: str = 'ok') -> None:
@@ -702,10 +672,6 @@ class Progress:
                     stream=self.stream,
                 )
             return
-        if self._tty and not self._color_tty and self._last_line_len:
-            clear_width = min(self._last_line_len, self._width.read())
-            self.stream.write('\r' + (' ' * clear_width) + '\r')
-            self.stream.flush()
         # One settled row, identical on a terminal and in captured output.
         step('skip' if interrupted else status, self.label.strip(),
              detail=(

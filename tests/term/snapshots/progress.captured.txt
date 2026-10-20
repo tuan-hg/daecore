@@ -1,5 +1,5 @@
 ┌  Adding C:\Users\person\atlas
-│  Workspace files indexed                                                 <t>
-└  ✓ Workspace ready — 2,000 files indexed                                 <t>
-  Loading classifier                                                       <t>
-  Reclassifying memory — 4 / 4                                             <t>
+│  Workspace files indexed · <t>
+└  ✓ Workspace ready · <t> — 2,000 files indexed
+  Loading classifier · <t>
+  Reclassifying memory · <t> — 4 / 4

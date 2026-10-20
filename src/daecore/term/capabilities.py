@@ -13,30 +13,25 @@ import time
 
 _TRUTHY = {'1', 'true', 'yes', 'on'}
 
-# Rows never grow past this width, however wide the terminal is.
-DESIGN_WIDTH = 80
-
-
 def live_width(stream=None) -> int:
-    """Cells a repainted row may fill: the finished rows' width, and two cells
-    short of a narrower terminal's edge. A row that reaches the final column
-    wraps when any character renders wider than counted, and every repaint
-    then lands on a new line."""
-    return min(term_width(stream) - 2, DESIGN_WIDTH - 1)
+    """Use the terminal width with two spare cells against implicit wrapping."""
+    return term_width(stream) - 2
 
 
-class LiveWidth:
-    """Share the live-row width policy across Rich and plain live rows."""
+class LiveDimensions:
+    """Cache the viewport for wrapping and safe repainting, at most 4 Hz."""
 
     def __init__(self, stream) -> None:
         self._stream = stream
         self._width = live_width(stream)
+        self.height = term_height(stream)
         self._next_probe = time.monotonic() + 0.25
 
     def read(self) -> int:
         now = time.monotonic()
         if now >= self._next_probe:
             self._width = live_width(self._stream)
+            self.height = term_height(self._stream)
             self._next_probe = now + 0.25
         return self._width
 
@@ -97,6 +92,23 @@ def term_width(stream=None, *, default: int = 80) -> int:
         except Exception:  # noqa: BLE001 — no fd / not a tty / bad COLUMNS: try next source
             continue
     return default
+
+
+def term_height(stream=None) -> int:
+    """Viewport rows; a live region taller than this must become scrollback."""
+    s = _resolve(stream)
+    for getter in (
+        lambda: os.get_terminal_size(s.fileno()).lines,
+        lambda: int(os.environ['LINES']),
+        lambda: os.get_terminal_size().lines,
+    ):
+        try:
+            rows = getter()
+            if rows > 0:
+                return int(rows)
+        except Exception:  # noqa: BLE001 - missing fd or dimension uses the next source
+            continue
+    return 25
 
 
 _vt_enabled = False

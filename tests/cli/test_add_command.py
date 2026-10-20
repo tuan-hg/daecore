@@ -462,7 +462,8 @@ def test_add_emits_loading_states(tmp_path, capsys):
     assert "ingesting" not in err
     assert "registered workspace" not in err
     assert "index updated" not in err
-    assert "Workspace ready —" in err
+    from tests.term.shape import closing_verdicts
+    assert any(row.startswith('Workspace ready —') for row in closing_verdicts(err))
     assert err.index('Workspace registered') < err.index('Workspace files indexed') < err.index('Workspace ready')
     # capsys is not a TTY -> the plain/ASCII term tier; never raw ANSI.
     assert "\x1b[" not in err

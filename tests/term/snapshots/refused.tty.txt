@@ -3,4 +3,4 @@
 │    Daecore could not be paused safely: it did not confirm the pause and is
 │    accepting work again
 │    fix: daecore disable, then daecore update
-└  ✗ Update not applied — nothing changed                                  <t>
+└  ✗ Update not applied · <t> — nothing changed

@@ -82,32 +82,34 @@ class TtyTests(unittest.TestCase):
         self.assertIn('failed', text)
         self.assertNotIn('+ embedding', text)   # never a green ok line on failure
 
-    def test_inplace_updates_use_carriage_return_and_final_newline(self):
+    def test_plain_tty_prints_complete_snapshots_then_one_settled_row(self):
+        # Without cursor control a wrapped row cannot be erased, so each 10%
+        # step prints a complete snapshot and the result follows on its own row.
         out = _Stream(tty=True)
-        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
+                mock.patch('daecore.term.progress.time.monotonic', return_value=100.0):
             with Progress('embedding', 4, stream=out, min_interval=0.0) as p:
                 for i in range(1, 5):
                     p.update(i)
-        text = out.getvalue()
-        self.assertIn('\r', text)
-        self.assertIn('[########################]', text)
-        self.assertIn('100%', text)
-        self.assertNotIn('4/4', text)
-        self.assertNotIn('/s', text)
-        self.assertTrue(text.endswith('\n'))
-        # B′ register: the settled result line is quiet (no ok-glyph) — the
-        # cleared bar is replaced by the indented step line.
-        self.assertIn('\r  embedding', text)
+        self.assertEqual(out.getvalue().splitlines(), [
+            ' embedding - 0.0s elapsed  [######..................]  1 / 4 - 25%',
+            ' embedding - 0.0s elapsed  [############............]  2 / 4 - 50%',
+            ' embedding - 0.0s elapsed  [##################......]  3 / 4 - 75%',
+            ' embedding - 0.0s elapsed  [########################]  4 / 4 - 100%',
+            '  embedding - 0.0s -- 4 / 4',  # B′: quiet settled row, no ok-glyph
+        ])
 
     def test_done_never_exceeds_total(self):
         out = _Stream(tty=True)
-        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
+                mock.patch('daecore.term.progress.time.monotonic', return_value=100.0):
             p = Progress('x', 3, stream=out, min_interval=0.0)
             p.update(99)
             p.close()
-        text = out.getvalue()
-        self.assertIn('100%', text)
-        self.assertIn('\r  x', text)  # B′: quiet settled line, no ok-glyph
+        self.assertEqual(out.getvalue().splitlines(), [
+            ' x - 0.0s elapsed  [########################]  3 / 3 - 100%',
+            '  x - 0.0s -- 3 / 3',
+        ])
 
     def test_update_after_close_is_ignored(self):
         out = _Stream(tty=True)
