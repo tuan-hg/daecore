@@ -112,9 +112,10 @@ def _options(tmp_path, classifier):
     )
 
 
-def test_independent_records_do_not_expand_a_batch_to_the_whole_file(candidate, tmp_path):
+@pytest.mark.parametrize("section_path", [None, "Repeated heading"])
+def test_independent_records_do_not_expand_a_batch_to_the_whole_file(candidate, tmp_path, section_path):
     count = facets.FACET_BATCH_ROW_BUDGET * 3 + 1
-    _stage(candidate, [_chunk(f"Independent record {i}") for i in range(count)])
+    _stage(candidate, [_chunk(f"Independent record {i}", section_path=section_path) for i in range(count)])
     options = _options(tmp_path, None)
     cadence = _CommittedBatches()
     options["checkpoint_cadence"] = cadence
@@ -125,6 +126,21 @@ def test_independent_records_do_not_expand_a_batch_to_the_whole_file(candidate, 
     assert [len(batch) for batch in cadence.batches] == [480, 480, 480, 1]
     assert len(observed) == len(set(observed)) == count
     assert result.deterministic == count
+    assert facets.count_unprocessed_rows(candidate) == 0
+
+
+@pytest.mark.parametrize("workspace_id,reverse", [("workspace-a", False), ("workspace-b", True)])
+def test_repeated_headings_classify_each_record_independently(candidate, tmp_path, monkeypatch,
+                                                            workspace_id, reverse):
+    monkeypatch.setattr(facets, "FACET_BATCH_ROW_BUDGET", 2)
+    texts = ["Keep rollback evidence.", "Run deployment checks.", "Retain the prior package."]
+    chunks = [_chunk(text, section_path="Release :: Issue", workspace_id=workspace_id)
+              for text in texts]
+    _stage(candidate, chunks[::-1] if reverse else chunks)
+    classifier = _Classifier()
+    facets.classify_missing_facets(candidate, run_classify=classifier.run_plan,
+                                   **_options(tmp_path, classifier))
+    assert sorted(classifier.calls) == sorted(texts)
     assert facets.count_unprocessed_rows(candidate) == 0
 
 
@@ -165,6 +181,8 @@ def test_sections_and_parent_passages_remain_atomic(candidate, tmp_path, monkeyp
               _chunk("middle", section_path="Heading (part 2/3)"),
               _chunk("long parent body that splits into several passages"),
               _chunk("solo"), _chunk("other", workspace_id="ws-other")]
+    for chunk in chunks[:3]:
+        chunk['metadata'] = {'classification_group': 'generated-heading'}
     projected = _stage(candidate, chunks, limit=18)
     classifier = _Classifier()
     options = _options(tmp_path, classifier)
@@ -184,6 +202,71 @@ def test_sections_and_parent_passages_remain_atomic(candidate, tmp_path, monkeyp
              if (row["section_path"] or "").startswith("Heading")]
     assert len({location[row["row_table"], row["id"]] for row in parts}) == 1
     assert classifier.calls.count("first\n\nmiddle\n\nlast") == 1
+
+
+@pytest.mark.parametrize("cache_reader", ["window", "scoped", "resumed_candidate"])
+def test_split_records_keep_identity_through_storage_and_partial_edits(candidate, tmp_path, cache_reader):
+    from daecore.parsers.builtin import parse_dated_incidents
+    from daecore.retrieval import freshness
+    from daecore.storage.index import metadata
+
+    path = tmp_path / 'records.md'
+    body_a = 'First record retains the rollback evidence. ' * 240
+    body_b = 'Second record checks the deployment settings. ' * 240
+    text = f'## 2026-10-19 Release\n- **Issue:** {body_a}\n- **Issue:** {body_b}\n'
+    path.write_text(text, encoding='utf-8')
+
+    def parse():
+        chunks = parse_dated_incidents(path, 'docs', {}, tmp_path)
+        for chunk in chunks:
+            chunk['workspace_id'] = 'ws-a'
+        return chunks
+
+    chunks = parse()
+    starts = [i for i, c in enumerate(chunks) if '(part 1/' in c['section_path']]
+    assert len(starts) == 2
+    expected = ['\n\n'.join(c['content'] for c in group)
+                for group in (chunks[:starts[1]], chunks[starts[1]:])]
+    _stage(candidate, chunks)
+    classifier = _Classifier()
+    options = _options(tmp_path, classifier)
+    facets.classify_missing_facets(candidate, run_classify=classifier.run_plan, **options)
+    assert sorted(classifier.calls) == sorted(expected)
+    metadata.set_meta(candidate, 'facet_contract_version',
+                      freshness.build_contract_meta_values(character_geometry())['facet_contract_version'])
+    metadata.set_meta(candidate, 'facet_semantic_sha256', options['contract'].facet_sha256)
+    candidate.commit()
+
+    def stamp(chunks):
+        project_chunks(chunks, source_name='docs')
+        cache = (freshness.read_existing_facets(candidate)
+                 if cache_reader == 'scoped' else facets.facet_cache_for_window(
+                     candidate, chunks, 'ws-a', options['contract'], reuse_inference_artifacts=True))
+        classifier.calls.clear()
+        facets.classify_and_stamp_facets(options['root_config'], chunks, classifier=classifier,
+                                         facet_cache=cache, workspace_id='ws-a')
+        return classifier.calls
+
+    assert stamp(parse()) == []
+    path.write_text(text.replace(body_a, body_a[:-80] + 'Changed ending.'), encoding='utf-8')
+    changed = parse()
+    assert changed[0]['content'] == chunks[0]['content']  # Its leading fragment did not change.
+    if cache_reader == 'resumed_candidate':
+        from daecore.retrieval.build.rows import finalize_row_staging
+        from daecore.retrieval.build.state import rebase_source_revision
+
+        rebase_source_revision(candidate, SourceRevision.from_items([]))
+        candidate.commit()
+        begin_row_staging(candidate)
+        _stage(candidate, changed)
+        finalize_row_staging(candidate)
+        classifier.calls.clear()
+        facets.classify_missing_facets(candidate, run_classify=classifier.run_plan, **options)
+        expected_changed = '\n\n'.join(c['content'] for c in changed[:starts[1]])
+        assert classifier.calls == [expected_changed]
+        return
+    calls = stamp(changed)
+    assert len(calls) == 1 and 'Changed ending.' in calls[0]
 
 
 def test_independent_records_keep_file_locality_and_workspace_groups(candidate, tmp_path, monkeypatch):

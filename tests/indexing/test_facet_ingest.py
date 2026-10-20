@@ -398,6 +398,7 @@ def test_one_section_in_parts_is_classified_once_and_every_part_shares_it(tmp_pa
     parts = [_chunk("docs", "docs/choice.md", f"Part {number} of the long choice.") for number in (1, 2)]
     for number, part in enumerate(parts, 1):
         part["section_path"] = f"## Section (part {number}/2)"
+        part["metadata"] = {"classification_group": "generated-section"}
     classifier = _Classifier(_stamps("procedure"))
 
     facets.classify_and_stamp_facets(_config(tmp_path), list(reversed(parts)), classifier=classifier)

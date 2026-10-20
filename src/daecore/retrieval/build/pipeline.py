@@ -1124,6 +1124,7 @@ def run_candidate_pipeline(
                 str(contract.resolver_contract_version),
             )
             metadata.set_meta(conn, "facet_semantic_sha256", contract.facet_sha256)
+            metadata.set_meta(conn, "facet_contract_version", str(contract.facet_contract_version))
             _carry_classifier_anchor(conn, serving)
             metadata.set_meta(
                 conn,

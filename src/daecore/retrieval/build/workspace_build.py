@@ -294,7 +294,7 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
         return True
     if indexed_embedding_semantics != expected_embedding_semantics:
         return True
-    expected_geometry_meta = freshness._build_contract_meta_values(expected_geometry)
+    expected_geometry_meta = freshness.build_contract_meta_values(expected_geometry)
     try:
         probe = connections.open_db(str(serving))
         try:

@@ -624,6 +624,11 @@ def test_reclassification_keeps_stamps_the_live_classifier_wrote_and_an_anchored
         conn.execute("UPDATE chunks SET facet_posteriors = '{}' WHERE id = ?", (damaged_chunk,))
         metadata.set_meta(conn, 'classifier_version', (
             CLASSIFIER_BUNDLE.classifier_version if index_anchor == 'packaged' else 'older-classifier'))
+        from daecore.retrieval.freshness import build_contract_meta_values
+        from tests._helpers.chunk_geometry import character_geometry
+
+        facet_contract = build_contract_meta_values(character_geometry())['facet_contract_version']
+        metadata.set_meta(conn, 'facet_contract_version', facet_contract)
         conn.commit()
     finally:
         conn.close()

@@ -437,9 +437,10 @@ def _upsert_chunk_row(
     )
     if deferred_facets:
         # An unstamped incoming row (content_type NULL) preserves the target
-        # row's ENTIRE facet stamp: a chunk id binds the exact content/path/
-        # section/workspace, so on a resumed re-walk the existing stamp is
-        # still valid for the unchanged build contract — overwriting it with
+        # row's ENTIRE facet stamp only when its classification group still
+        # matches. A fragment id binds its own text, but a changed later part
+        # changes the complete classifier input during a resumed re-walk.
+        # For an unchanged group, overwriting its completed stamp with
         # the incoming NULLs would erase durable inference work and re-run the
         # model for every previously classified section. A stamped incoming
         # row replaces the whole stamp; the CASE keys every facet column on
@@ -448,10 +449,15 @@ def _upsert_chunk_row(
         # so the chunk id — unchanged keeps its prior deterministic stamp
         # until the next fresh build or single-file delta re-stamps it.)
         facet_columns = set(FACET_STAMP_COLUMNS)
+        retain_stamp = (
+            "excluded.content_type IS NULL AND "
+            f"json_extract({table}.metadata, '$.classification_group') IS "
+            "json_extract(excluded.metadata, '$.classification_group')"
+        )
         # The declaration and the date's basis travel with the stamp they
         # were recorded beside.
         kept_declaration = (
-            f"CASE WHEN excluded.content_type IS NULL "
+            f"CASE WHEN {retain_stamp} "
             f"AND json_type({table}.metadata, '$.declared_types') IS NOT NULL "
             f"THEN json_set(COALESCE(excluded.metadata, '{{}}'), "
             f"'$.declared_types', json(json_extract({table}.metadata, '$.declared_types')), "
@@ -459,7 +465,7 @@ def _upsert_chunk_row(
             "ELSE excluded.metadata END"
         )
         kept_metadata = (
-            f"CASE WHEN excluded.content_type IS NULL "
+            f"CASE WHEN {retain_stamp} "
             f"AND json_type({table}.metadata, '$.{CORPUS_DATE_BASIS_KEY}') IS NOT NULL "
             f"THEN json_set(COALESCE({kept_declaration}, '{{}}'), '$.{CORPUS_DATE_BASIS_KEY}', "
             f"json_extract({table}.metadata, '$.{CORPUS_DATE_BASIS_KEY}')) "
@@ -467,7 +473,7 @@ def _upsert_chunk_row(
         )
         assignments = ", ".join(
             (
-                f"{column}=CASE WHEN excluded.content_type IS NULL "
+                f"{column}=CASE WHEN {retain_stamp} "
                 f"THEN {column} ELSE excluded.{column} END"
             )
             if column in facet_columns

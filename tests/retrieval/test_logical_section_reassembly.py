@@ -5,7 +5,73 @@ from daecore.retrieval.build.source import group_logical_sections
 
 
 def _c(source_path, section_path, content='x'):
-    return {'source_path': source_path, 'section_path': section_path, 'content': content}
+    chunk = {'source_path': source_path, 'section_path': section_path, 'content': content}
+    if 'part ' in (section_path or ''):
+        chunk['metadata'] = {'classification_group': 'test-generated-section'}
+    return chunk
+
+
+def test_two_split_incident_records_under_one_heading_stay_independent(tmp_path):
+    from daecore.parsers.builtin import parse_dated_incidents
+
+    path = tmp_path / 'incidents.md'
+    body_a = 'First record retains the rollback evidence. ' * 240
+    body_b = 'Second record checks the deployment settings. ' * 240
+    path.write_text(f'## 2026-10-19 Release\n- **Issue:** {body_a}\n- **Issue:** {body_b}\n', encoding='utf-8')
+    chunks = parse_dated_incidents(path, 'docs', {}, tmp_path)
+    starts = [i for i, c in enumerate(chunks) if '(part 1/' in (c.get('section_path') or '')]
+    assert len(starts) == 2
+    expected = [chunks[starts[0]:starts[1]], chunks[starts[1]:]]
+    assert all(len(group) > 1 for group in expected)
+    for ordering in (chunks, chunks[::-1]):
+        groups = group_logical_sections(ordering)
+        assert sorted([[c['content'] for c in group] for group in groups]) == sorted(
+            [[c['content'] for c in group] for group in expected])
+
+
+def test_split_record_identity_survives_edits_elsewhere_and_repeats_classify_once(tmp_path):
+    from daecore.parsers.builtin import parse_dated_incidents
+    from daecore.retrieval.build.facets import classify_and_stamp_facets
+    from tests._helpers.classification import FakeClassifier
+
+    path = tmp_path / 'incidents.md'
+    body = 'This record retains the rollback evidence. ' * 240
+    record = f'## 2026-10-19 Release\n- **Issue:** {body}\n'
+    path.write_text(record, encoding='utf-8')
+
+    def groups():
+        return {(c.get('metadata') or {}).get('classification_group')
+                for c in parse_dated_incidents(path, 'docs', {}, tmp_path)} - {None}
+
+    before = groups()
+    assert len(before) == 1
+    path.write_text('## 2026-10-18 Earlier\n- **Issue:** Short note.\n' + record, encoding='utf-8')
+    assert groups() == before  # an earlier insertion does not reclassify the record
+    path.write_text(record + record, encoding='utf-8')
+    repeated = parse_dated_incidents(path, 'docs', {}, tmp_path)
+    assert groups() == before
+
+    class Recording(FakeClassifier):
+        version, tau_version = 'clf-test', 'tau-test'
+
+        def classify_batch(self, texts, *, on_progress=None):
+            return [self.classify(text) for text in texts]
+
+    classifier = Recording()
+    from daecore.config import Config, SourceConfig
+
+    config = Config(repo_root=tmp_path, config_path=None, index_path=tmp_path / 'index.db',
+                    embedder_model='test', reranker_model='test',
+                    sources=(SourceConfig(name='docs', path='incidents.md'),))
+    classify_and_stamp_facets(config, repeated, classifier=classifier, workspace_id='ws-a')
+    single = '\n\n'.join(c['content'] for c in repeated[:len(repeated) // 2])
+    assert classifier.calls == [single]  # identical records share one classifier input
+
+
+def test_authored_part_labels_without_parser_identity_do_not_merge():
+    chunks = [{'source_path': 'note.md', 'section_path': f'Heading (part {i}/2)', 'content': str(i)}
+              for i in (1, 2)]
+    assert group_logical_sections(chunks) == [[chunk] for chunk in chunks]
 
 
 class GroupLogicalSectionsTests:
@@ -23,6 +89,20 @@ class GroupLogicalSectionsTests:
         chunks = [_c('docs/a.md', '## A'), _c('docs/a.md', '## B')]
         groups = group_logical_sections(chunks)
         assert len(groups) == 2
+
+    def test_named_records_with_the_same_heading_remain_independent(self):
+        records = [_c('log.md', 'Release :: Issue', 'Keep rollback evidence.'),
+                   _c('log.md', 'Release :: Issue', 'Run the deployment checks.')]
+        for chunks in (records, records[::-1]):
+            groups = group_logical_sections(chunks)
+            assert groups == [[chunk] for chunk in chunks]
+
+    def test_unsplit_heading_does_not_join_a_different_split_section(self):
+        chunks = [_c('guide.md', '## Setup', 'An independent introduction.'),
+                  _c('guide.md', '## Setup (part 2/2)', 'Second half.'),
+                  _c('guide.md', '## Setup (part 1/2)', 'First half.')]
+        groups = group_logical_sections(chunks)
+        assert groups == [[chunks[0]], [chunks[2], chunks[1]]]
 
     def test_distinct_sections_not_merged_even_when_one_is_split(self):
         chunks = [

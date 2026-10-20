@@ -98,20 +98,33 @@ def iter_workspace_chunk_windows(
                     on_completed(source, path, outcome, chunks)
 
 
-# Reverses `parsers.builtin._build_section_chunks`'s `(part N/M)` split so the
-# facet classifier can operate on a whole logical section instead of a fragment.
+# Generated part labels provide ordering; the parser's identity distinguishes
+# separate records even when their headings and leading fragments are identical.
 _PART_SUFFIX_RE = re.compile(r'\s*\(part \d+/\d+\)\s*$')
 _BARE_PART_RE = re.compile(r'^part \d+/\d+$')
 
 
-def logical_section_key(source_path, section_path, unique_id) -> tuple:
-    """Identity shared by in-memory grouping and the durable facet work order."""
+def _split_group(section_path, group_id) -> str | None:
     section = (section_path or '').strip()
-    if not section:
-        return ('\x00solo', unique_id)
-    if _BARE_PART_RE.match(section):
-        return (source_path, '\x00preamble')
-    return (source_path, _PART_SUFFIX_RE.sub('', section))
+    if isinstance(group_id, str) and group_id and (
+        _BARE_PART_RE.match(section) or _PART_SUFFIX_RE.search(section)
+    ):
+        return group_id
+    return None
+
+
+def facet_cache_key(chunk_id, section_path, group_id) -> str:
+    """A split record's cache entry binds all its fragments, not just the first."""
+    group = _split_group(section_path, group_id)
+    return f'{chunk_id}:{group}' if group is not None else chunk_id
+
+
+def logical_section_key(source_path, section_path, unique_id, group_id=None) -> tuple:
+    """Identity shared by in-memory grouping and the durable facet work order."""
+    group = _split_group(section_path, group_id)
+    if group is not None:
+        return (source_path, group)
+    return ('\x00solo', unique_id)
 
 
 def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
@@ -131,17 +144,15 @@ def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
     while the unchanged part keeps its old, lower one). Sorting here keeps
     reassembled section text identical regardless of how chunks were fed in.
 
-    ONLY genuine multi-part splits reassemble. A chunk with no `section_path`
-    (bullet entries, JSONL records, an unsplit preamble) is its own logical
-    unit, keyed uniquely so distinct bullets are never merged — the
-    `dated_entries` shape emits no section_path, so empty-base grouping would
-    otherwise collapse a whole lessons.md into one unit. Returns groups in first-encounter order;
-    each group is a non-empty list.
+    Only parser-marked multi-part splits reassemble. Unsplit records remain
+    independent even when they share a heading: structured logs can emit several
+    records under one section path. Returns non-empty groups in first-encounter order.
     """
     groups: dict[object, list[dict]] = {}
     order: list[object] = []
     for i, chunk in enumerate(chunks):
-        key = logical_section_key(chunk.get('source_path'), chunk.get('section_path'), i)
+        key = logical_section_key(chunk.get('source_path'), chunk.get('section_path'), i,
+                                  (chunk.get('metadata') or {}).get('classification_group'))
         if key not in groups:
             groups[key] = []
             order.append(key)
@@ -232,6 +243,7 @@ __all__ = [
     "logical_windows",
     "plan_workspace_source_files",
     "group_logical_sections",
+    "facet_cache_key",
     "logical_section_key",
     "normalize_source_path",
     "parse_source_path",

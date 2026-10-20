@@ -11,10 +11,9 @@ classification.
 """
 from __future__ import annotations
 
-# Increment when corpus-facet stamping semantics change. 2: a declared type
-# (frontmatter `type`, a facet source name) is provenance, and the classifier
-# labels declared sections too; a detected trap log shape no longer stamps.
-FACET_CONTRACT_VERSION = 2
+# Increment when corpus-facet stamping semantics change. 3: unsplit records
+# sharing a heading classify independently; only explicit parts reassemble.
+FACET_CONTRACT_VERSION = 3
 
 # The facet a source NAME declares, for the shapeless facets. Source names stay
 # the conventional directory/log names (`rules`, `design`); their VALUES are

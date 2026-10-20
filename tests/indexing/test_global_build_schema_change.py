@@ -31,15 +31,19 @@ pytestmark = pytest.mark.usefixtures(
 )
 
 
-@pytest.mark.parametrize('previous_schema,reuse_facets,reuse_vectors', [(26, True, True), (25, False, False)])
-def test_a_rebuild_reuses_only_compatible_inference(tmp_path, previous_schema, reuse_facets, reuse_vectors):
+@pytest.mark.parametrize('previous_schema,older_facets,reuse_facets,reuse_vectors', [
+    (26, False, True, True), (25, False, False, False), (schema.SCHEMA_VERSION, True, False, True),
+])
+def test_a_rebuild_reuses_only_compatible_inference(tmp_path, previous_schema,
+                                                 older_facets, reuse_facets, reuse_vectors):
     """Schema 26 has the same inference layout as 27; other old layouts do not
     have an admitted reuse contract. Neither old descriptor is seeded, and
     unchanged sources retain their revision occurrence and first-observed time.
 
-    Only the stored version stamp is rewound; the generation keeps the current
+    Only the stored version stamps are rewound; the generation keeps the current
     column layout, so this proves the version gates of facet and vector reuse.
-    Reading revisions out of the previous layout itself is covered by
+    A previous facet contract requires reclassification but keeps compatible
+    vectors. Reading revisions out of the previous layout itself is covered by
     tests/indexing/build/test_previous_revisions.py.
     """
     from daecore.inference.roles.classifier import FacetStamps
@@ -88,7 +92,12 @@ def test_a_rebuild_reuses_only_compatible_inference(tmp_path, previous_schema, r
         previous = {tuple(row) for row in conn.execute(
             f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
         counts = _chunks_by_workspace(cfg.index_path)
+        current_facets = metadata.get_meta(conn, "facet_contract_version")
         metadata.set_meta(conn, "schema_version", str(previous_schema))
+        if older_facets:
+            # An index stamped under the previous grouping rules.
+            metadata.set_meta(conn, "facet_contract_version", str(int(current_facets) - 1))
+            metadata.set_meta(conn, "facet_semantic_sha256", "0" * 64)
         conn.commit()
     finally:
         conn.close()
@@ -114,6 +123,7 @@ def test_a_rebuild_reuses_only_compatible_inference(tmp_path, previous_schema, r
     conn = connections.open_db(cfg.index_path)
     try:
         assert metadata.get_meta(conn, "schema_version") == str(schema.SCHEMA_VERSION)
+        assert metadata.get_meta(conn, "facet_contract_version") == current_facets
         current = {tuple(row) for row in conn.execute(
             f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
     finally:

@@ -181,25 +181,33 @@ def test_a_filename_with_leading_spaces_keeps_its_identity_on_every_build_path(w
     assert _documents(cfg) == changed
 
 
-def test_a_changed_resolver_contract_recomputes_every_document(workspace) -> None:
+@pytest.mark.parametrize('contract_key,old_value', [('resolver_contract_version', '1'),
+                                                  ('facet_contract_version', '2')])
+def test_changed_document_rules_require_a_whole_rebuild(workspace, contract_key, old_value) -> None:
+    from daecore.retrieval.freshness import index_contracts_current
+
     cfg = _config(workspace)
     _build(cfg)
+    assert index_contracts_current(cfg)
     built = _documents(cfg)
-    # Documents computed under an earlier resolver contract: their inputs are
-    # unchanged, but the stored outline is not what today's rules compute.
+    # The inputs are unchanged, but a runtime rule change requires a complete
+    # build. Only a resolver change invalidates an otherwise reusable outline.
     conn = connections.open_db(cfg.index_path)
     try:
-        conn.execute("UPDATE document_outline SET title = 'Stale' WHERE ordinal = 1")
-        metadata.set_meta(conn, 'resolver_contract_version', '1')
+        if contract_key == 'resolver_contract_version':
+            conn.execute("UPDATE document_outline SET title = 'Stale' WHERE ordinal = 1")
+        metadata.set_meta(conn, contract_key, old_value)
         conn.commit()
     finally:
         conn.close()
 
-    with pytest.raises(errors.PassageGeometryMismatchError, match='document rules'):
+    assert not index_contracts_current(cfg)
+    with pytest.raises(errors.PassageGeometryMismatchError, match=contract_key):
         delta.delta_update_for_file(cfg, workspace / 'docs' / 'guide.md')
     _build(cfg)
 
     assert _documents(cfg) == built
+    assert index_contracts_current(cfg)
 
 
 @pytest.mark.parametrize('mode', ['delta', 'full'])

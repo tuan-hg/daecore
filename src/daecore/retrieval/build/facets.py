@@ -142,7 +142,8 @@ def facet_cache_for_window(
         try:
             rows = source.execute(
                 "SELECT id, content_types, facet_posteriors, classifier_version, "
-                "tau_version FROM chunks WHERE classifier_version IS NOT NULL "
+                "tau_version, section_path, json_extract(metadata, '$.classification_group') "
+                "FROM chunks WHERE classifier_version IS NOT NULL "
                 f"AND id IN ({placeholders})",
                 ids,
             ).fetchall()
@@ -154,7 +155,8 @@ def facet_cache_for_window(
             try:
                 fitting_rows = source.execute(
                     "SELECT id, content_types, facet_posteriors, classifier_version, "
-                    "tau_version, content_ref, source_path, section_path, workspace_id "
+                    "tau_version, content_ref, source_path, section_path, workspace_id, "
+                    "json_extract(metadata, '$.classification_group') "
                     "FROM chunks WHERE classifier_version IS NOT NULL "
                     "AND workspace_id = ? AND passage_count = 1 "
                     f"AND parent_content_hash_bytes IN ({parent_placeholders})",
@@ -162,7 +164,8 @@ def facet_cache_for_window(
                 ).fetchall()
                 parent_rows = source.execute(
                     "SELECT id, content_types, facet_posteriors, classifier_version, "
-                    "tau_version, content_ref, source_path, section_path, workspace_id "
+                    "tau_version, content_ref, source_path, section_path, workspace_id, "
+                    "json_extract(metadata, '$.classification_group') "
                     "FROM chunk_parents WHERE classifier_version IS NOT NULL "
                     "AND workspace_id = ? "
                     f"AND parent_content_hash_bytes IN ({parent_placeholders})",
@@ -171,7 +174,7 @@ def facet_cache_for_window(
             except DB_ERRORS:
                 fitting_rows = parent_rows = ()
         for row in rows:
-            out[str(row[0])] = FacetStamps(
+            out[build_source.facet_cache_key(str(row[0]), row[5], row[6])] = FacetStamps(
                 content_types=tuple(chunk_projection.decode_content_types(row[1])),
                 posteriors=chunk_projection.decode_posteriors(row[2]),
                 classifier_version=row[3],
@@ -188,7 +191,7 @@ def facet_cache_for_window(
                 row[7],
                 workspace_id=row[8],
             )
-            out[key] = FacetStamps(
+            out[build_source.facet_cache_key(key, row[7], row[9])] = FacetStamps(
                 content_types=tuple(chunk_projection.decode_content_types(row[1])),
                 posteriors=chunk_projection.decode_posteriors(row[2]),
                 classifier_version=row[3],
@@ -263,28 +266,30 @@ def _prepare_facet_order(conn) -> None:
     """
     from daecore.retrieval.build.source import logical_section_key
 
-    def group_key(workspace, path, section, identity):
+    def group_key(workspace, path, section, identity, group_id):
         # File locality keeps per-window frontmatter/date caches useful even
         # for standalone records, whose logical key intentionally omits a path.
-        return json.dumps((workspace, path, logical_section_key(path, section, identity)))
+        return json.dumps((workspace, path, logical_section_key(path, section, identity, group_id)))
 
     if conn.in_transaction:
         raise BuildStateIntegrityError("facet planning requires a committed candidate")
     conn.execute(f"CREATE TEMP TABLE {_FACET_ORDER_TABLE} ("
                  "sequence INTEGER PRIMARY KEY, row_table TEXT NOT NULL, "
                  "row_id TEXT NOT NULL, group_key TEXT NOT NULL)")
-    conn.create_function("daecore_facet_group", 4, group_key, deterministic=True)
+    conn.create_function("daecore_facet_group", 5, group_key, deterministic=True)
     try:
         conn.execute(
             f"INSERT INTO {_FACET_ORDER_TABLE} (row_table, row_id, group_key) "
             "SELECT 'chunks', c.id, daecore_facet_group(c.workspace_id, "
             "CASE WHEN p.id IS NULL THEN c.source_path ELSE p.source_path END, "
             "CASE WHEN p.id IS NULL THEN c.section_path ELSE p.section_path END, "
-            "COALESCE(p.id, c.id)) FROM chunks c "
+            "COALESCE(p.id, c.id), json_extract(CASE WHEN p.id IS NULL THEN c.metadata "
+            "ELSE p.metadata END, '$.classification_group')) FROM chunks c "
             "LEFT JOIN chunk_parents p ON p.id=c.parent_id "
             "WHERE c.memory_id IS NULL AND c.content_type IS NULL UNION ALL "
             "SELECT 'chunk_parents', id, "
-            "daecore_facet_group(workspace_id, source_path, section_path, id) "
+            "daecore_facet_group(workspace_id, source_path, section_path, id, "
+            "json_extract(metadata, '$.classification_group')) "
             "FROM chunk_parents WHERE content_type IS NULL ORDER BY 3, 1, 2"
         )
         conn.commit()
@@ -292,7 +297,7 @@ def _prepare_facet_order(conn) -> None:
         conn.rollback()
         raise
     finally:
-        conn.create_function("daecore_facet_group", 4, None)
+        conn.create_function("daecore_facet_group", 5, None)
 
 
 def _iter_unprocessed_batches(conn: sqlite3.Connection):
@@ -709,8 +714,10 @@ def classify_missing_facets(
 
 def _section_text(group: list[dict]) -> str:
     """Reassembled text of one logical section (fragments joined in part
-    order — `group_logical_sections` already sorted them)."""
-    return "\n\n".join((c.get('content') or '') for c in group)
+    order — `group_logical_sections` already sorted them). An identical
+    repeated record shares the group and contributes its fragments once."""
+    fragments = dict.fromkeys((c.get('section_path'), c.get('content') or '') for c in group)
+    return "\n\n".join(content for _section, content in fragments)
 
 
 def _load_ingest_classifier(config: Config, *, providers=None, resident=False):
@@ -758,8 +765,8 @@ def _plan_facets(
     provenance and never stands in for classification. Every section of a
     configured source goes to `clf_idx` (the classifier, run
     later), declared or not; a warm `facet_cache` hit reuses a well-formed
-    prior stamp verbatim (keyed by the workspace-scoped chunk id, invalidated
-    on a classifier/tau version change). A section no classifier stamps keeps
+    prior stamp verbatim (keyed by the workspace-scoped chunk id and, for a
+    split record, its complete input identity). A section no classifier stamps keeps
     the unclassified ``observation`` residual with NULL
     posteriors/versions/confidence, whatever it declares.
 
@@ -815,10 +822,10 @@ def _plan_facets(
     # Batch the classifier over every section that needs it — one model pass
     # per facet for the whole file/corpus instead of one per section. A
     # warm-rebuild cache (`facet_cache`, keyed by chunk_id) reuses a prior
-    # stamp verbatim for an unchanged section, so unchanged corpus is never
-    # re-run on the GPU. Invalidation keys are the classifier identity
-    # (classifier_version + tau_version): a model or threshold update leaves
-    # the cached version mismatched, so those sections re-classify.
+    # stamp verbatim for an unchanged section. Split-record identity binds every
+    # fragment, so changing a later part cannot reuse the first part's old stamp.
+    # Model and threshold versions are checked after the cache reader has gated
+    # the generation's facet contract.
     clf_idx: list[int] = []
     clf_stamps: dict[int, object] = {}
     if classifier is not None and source_names:
@@ -841,7 +848,10 @@ def _plan_facets(
                 first.get('section_path'),
                 workspace_id=workspace_id,
             )
-            hit = cache.get(cid)
+            cache_key = build_source.facet_cache_key(
+                cid, first.get('section_path'), (first.get('metadata') or {}).get('classification_group'),
+            )
+            hit = cache.get(cache_key)
             if (hit is not None
                     and getattr(hit, 'classifier_version', None) == cur_ver
                     and getattr(hit, 'tau_version', None) == cur_tau

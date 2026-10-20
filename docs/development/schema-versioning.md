@@ -61,6 +61,12 @@ policy identities must be derived from their actual artifacts or text and tested
 at their consumers. Evaluation-file versions belong to the tools that produce
 and read them; product startup must not depend on private evaluation results.
 
+Corpus classification has its own `FACET_CONTRACT_VERSION` in
+[recall_policy.py](../../src/daecore/retrieval/recall_policy.py). Changes to which
+records classify together require new facet stamps, while compatible text vectors
+remain reusable. A full rebuild records the new contract; scoped and per-file
+updates must not mix classification rules within one index.
+
 ## Changing a contract
 
 Before changing a registered contract:

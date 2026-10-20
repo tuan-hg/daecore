@@ -42,7 +42,7 @@ from daecore.input_budget import bounded_text_lines, charge
 ChunkDict = dict[str, Any]
 ParseDisposition = Literal['parsed', 'empty', 'unreadable', 'malformed', 'unsupported']
 Parser = Callable[[Path, str, dict[str, Any], Path], Any]
-PARSER_CONTRACT_VERSION = 9
+PARSER_CONTRACT_VERSION = 10
 
 _REGISTRY: dict[str, Parser] = {}
 _SOURCE_PATH_OVERRIDES: ContextVar[Mapping[Path, Path] | None] = ContextVar(

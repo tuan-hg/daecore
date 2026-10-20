@@ -323,12 +323,13 @@ def index_contracts_current(config: Config) -> bool:
     """Whether the served index exists, is not stale, and was cut by this runtime's document rules.
 
     Passage geometry belongs to the configuration's hard boundary; these are
-    the parser, chunking and resolver rules a release can change. An index
+    the parser, chunking, resolver and facet rules a release can change. An index
     from before a rule change stays behind until a whole rebuild stamps it.
     """
     from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION
     from daecore.documents.text import RESOLVER_CONTRACT_VERSION
     from daecore.parsers import PARSER_CONTRACT_VERSION
+    from daecore.retrieval.recall_policy import FACET_CONTRACT_VERSION
     from daecore.storage.index.pointer import resolve_index_path
 
     if not resolve_index_path(Path(config.index_path)).exists() or index_is_stale(config):
@@ -337,6 +338,7 @@ def index_contracts_current(config: Config) -> bool:
         'chunking_contract_version': str(CHUNKING_CONTRACT_VERSION),
         'parser_contract_version': str(PARSER_CONTRACT_VERSION),
         'resolver_contract_version': str(RESOLVER_CONTRACT_VERSION),
+        'facet_contract_version': str(FACET_CONTRACT_VERSION),
     }
     conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
     try:
@@ -436,15 +438,17 @@ def _indexed_source_fingerprints(conn, *, workspace_id: str | None) -> dict[str,
     return paths
 
 
-def _build_contract_meta_values(geometry) -> dict[str, str]:
+def build_contract_meta_values(geometry) -> dict[str, str]:
     """Contracts a per-file update must share with the index it writes into.
 
     Passage geometry decides where passages are cut; the resolver contract
-    decides what a document's outline and anchors are. Neither can be mixed
-    within one generation, so a mismatch needs a whole-index rebuild.
+    decides what a document's outline and anchors are. Facet rules decide which
+    records classify together. These cannot be mixed within one generation,
+    so a mismatch needs a whole-index rebuild.
     """
     from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
     from daecore.documents.text import RESOLVER_CONTRACT_VERSION
+    from daecore.retrieval.recall_policy import FACET_CONTRACT_VERSION
 
     return {
         "chunking_contract_version": str(CHUNKING_CONTRACT_VERSION),
@@ -452,11 +456,12 @@ def _build_contract_meta_values(geometry) -> dict[str, str]:
         "passage_counter_sha256": geometry.counter.identity,
         "passage_total_tokens": str(geometry.max_total_tokens),
         "resolver_contract_version": str(RESOLVER_CONTRACT_VERSION),
+        "facet_contract_version": str(FACET_CONTRACT_VERSION),
     }
 
 
 def _build_contract_meta_mismatches(conn, geometry) -> dict[str, tuple[str | None, str]]:
-    expected = _build_contract_meta_values(geometry)
+    expected = build_contract_meta_values(geometry)
     return {
         key: (metadata.get_meta(conn, key), value)
         for key, value in expected.items()
@@ -539,7 +544,8 @@ def read_existing_facets(
 
     Only classifier-derived rows are cached (``classifier_version`` NOT NULL);
     deterministic frontmatter stamps are cheap to
-    recompute and carry no classifier_version. Reuse is gated downstream on the
+    recompute and carry no classifier_version. A different or missing facet
+    contract discards the cache. Reuse is also gated downstream on the
     cached (classifier_version, tau_version) matching the live classifier, so a
     model or threshold update invalidates every entry. A full rebuild reads the
     whole index; a single-file delta narrows the read to its own workspace and
@@ -548,6 +554,7 @@ def read_existing_facets(
     re-classifies.
     """
     from daecore.inference.roles.classifier import FacetStamps
+    from daecore.retrieval.recall_policy import FACET_CONTRACT_VERSION
     where = "classifier_version IS NOT NULL"
     params: list[str] = []
     if source_path is not None:
@@ -557,12 +564,16 @@ def read_existing_facets(
         where += " AND workspace_id = ?"
         params.append(workspace_id)
     try:
+        if metadata.get_meta(conn, 'facet_contract_version') != str(FACET_CONTRACT_VERSION):
+            return {}
         rows = conn.execute(
             "SELECT id, content_types, facet_posteriors, classifier_version, "
-            "tau_version, content_ref, source_path, section_path, workspace_id "
+            "tau_version, content_ref, source_path, section_path, workspace_id, "
+            "json_extract(metadata, '$.classification_group') AS classification_group "
             f"FROM chunks WHERE {where} UNION ALL "
             "SELECT id, content_types, facet_posteriors, classifier_version, "
-            "tau_version, content_ref, source_path, section_path, workspace_id "
+            "tau_version, content_ref, source_path, section_path, workspace_id, "
+            "json_extract(metadata, '$.classification_group') AS classification_group "
             f"FROM chunk_parents WHERE {where}",
             [*params, *params],
         ).fetchall()
@@ -578,14 +589,15 @@ def read_existing_facets(
             classifier_version=r['classifier_version'],
             tau_version=r['tau_version'],
         )
-        out[r['id']] = stamp
+        out[build_source.facet_cache_key(r['id'], r['section_path'], r['classification_group'])] = stamp
         # Overflow storage ids bind logical atom identity. Facet planning runs
         # on canonical units before passage projection, so the stamp is also
         # keyed by the canonical unit's content id for that boundary.
-        out[chunk_projection.chunk_id(
+        canonical_id = chunk_projection.chunk_id(
             r['content'],
             r['source_path'] or '',
             r['section_path'],
             workspace_id=r['workspace_id'],
-        )] = stamp
+        )
+        out[build_source.facet_cache_key(canonical_id, r['section_path'], r['classification_group'])] = stamp
     return out

@@ -19,6 +19,7 @@ names; it detects the shape per file and calls the matching extractor here:
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import re
@@ -80,6 +81,27 @@ def _to_chunk(*, source: str, source_path: str, content: str, **extra) -> ChunkD
     }
     out.update({k: v for k, v in extra.items() if v is not None})
     return out
+
+
+def _mark_split_group(chunks: list[ChunkDict], start: int) -> None:
+    """Bind generated fragments to their record and complete classifier input.
+
+    The identity covers each fragment's section path and text, never its
+    position, so an edit elsewhere in the file keeps this record's stamp.
+    Identical repeated records share one identity and one classification.
+    """
+    if len(chunks) - start < 2:
+        return
+    digest = hashlib.sha256()
+    for index in range(start, len(chunks)):
+        for field in (chunks[index].get('section_path') or '', chunks[index]['content']):
+            text = field.encode('utf-8')
+            digest.update(len(text).to_bytes(8, 'big'))
+            digest.update(text)
+    group = digest.hexdigest()
+    for index in range(start, len(chunks)):
+        charge(allocation=256, output=len(group), objects=1)
+        chunks[index]['metadata'] = {**(chunks[index].get('metadata') or {}), 'classification_group': group}
 
 
 # ATX heading matchers per level (## = 2 … ###### = 6). The trailing space makes
@@ -162,6 +184,7 @@ def _append_sized_chunks(
             section_path=section_path, header_length=header_length, **extra))
         return
     parts = split_body_parts(TextPart(content, header_length))
+    start = len(chunks)
     for idx, part in enumerate(parts):
         if len(parts) > 1:
             sp = (
@@ -178,6 +201,7 @@ def _append_sized_chunks(
             section_path=sp,
             header_length=part.header_length,
             **extra))
+    _mark_split_group(chunks, start)
 
 
 _PARAGRAPH_BREAK_RE = re.compile(r'\r?\n[ \t]*\r?\n')
@@ -328,6 +352,7 @@ def _build_section_chunks(
                 bodies = _split(TextPart(f'{prefix}\n\n{body}', len(prefix) + 2), MAX_SECTION_CHARS)
                 prefix = ''
                 prefix_parts = []
+        start = len(chunks)
         for part_idx, body_part in enumerate(bodies):
             text_parts = list(prefix_parts)
             text_parts.append(body_part.text)
@@ -354,6 +379,7 @@ def _build_section_chunks(
                 section_path=section_path,
                 header_length=header_length,
             ))
+        _mark_split_group(chunks, start)
     if not chunks and strip_document_head:
         # Stripping the head left no section body. Rebuild from
         # the unstripped text so the parser still bounds the output: the
@@ -1341,6 +1367,7 @@ def parse_json_document_outcome(
         date = _written_date(_jsonl_extract(record, _JSONL_DATE_KEYS))
         title = _jsonl_extract(record, _JSON_DOCUMENT_TITLE_KEYS) or Path(filepath).stem
         entry_type = _jsonl_extract(record, _JSONL_TYPE_KEYS)
+        start = len(chunks)
         for index, rendered in enumerate(parts, start=1):
             section_path = f'json {pointer}'
             if len(parts) > 1:
@@ -1354,6 +1381,7 @@ def parse_json_document_outcome(
                 title=title,
                 type=entry_type,
             ))
+        _mark_split_group(chunks, start)
         records_emitted += 1
     if not chunks:
         return ExtractionOutcome([], 'empty', 'json_no_renderable_values')

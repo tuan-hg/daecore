@@ -572,6 +572,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='semantic-identity', compatibility='exact', disposition='current',
+        test_owner='tests/indexing/test_global_build_schema_change.py', rows={
+            'src/daecore/retrieval/recall_policy.py:FACET_CONTRACT_VERSION':
+                'retrieval.facet-contract',
+        },
+    ),
+    **_group(
         kind='evaluation-artifact', compatibility='frozen-artifact',
         disposition='retrieval-evaluation', test_owner=None, rows={
             'src/daecore/admission/cache.py:_SCHEMA':
@@ -591,8 +598,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'classifier.contract-threshold',
             'src/daecore/retrieval/build/metrics.py:BUILD_METRICS_SCHEMA_VERSION':
                 'evaluation.candidate-build-metrics',
-            'src/daecore/retrieval/recall_policy.py:FACET_CONTRACT_VERSION':
-                'retrieval.facet-contract',
         },
     ),
     **_group(

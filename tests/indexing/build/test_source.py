@@ -14,11 +14,13 @@ def test_logical_windows_never_split_section_fragments():
             "source_path": "docs/a.md",
             "section_path": "Large (part 2/2)",
             "content": "second",
+            "metadata": {"classification_group": "generated-section"},
         },
         {
             "source_path": "docs/a.md",
             "section_path": "Large (part 1/2)",
             "content": "first",
+            "metadata": {"classification_group": "generated-section"},
         },
         {
             "source_path": "docs/a.md",
