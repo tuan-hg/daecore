@@ -212,6 +212,7 @@ def _reconcile_candidate_before_flip(
         conn.commit()
         conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         result['chunk_count'] = profiles.get_chunk_count(conn)
+        result['workspace_chunks'] = profiles.get_workspace_chunk_counts(conn)
         return outcome
     finally:
         conn.close()
@@ -323,6 +324,7 @@ def _complete_publication_after_flip(
             conn.commit()
             if result is not None:
                 result['chunk_count'] = profiles.get_chunk_count(conn)
+                result['workspace_chunks'] = profiles.get_workspace_chunk_counts(conn)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 - a served generation is never unwound

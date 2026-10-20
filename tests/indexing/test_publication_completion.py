@@ -42,7 +42,7 @@ from daecore.retrieval.build.state import (
     read_publication_evidence,
     read_publication_state,
 )
-from daecore.storage.index import connections, metadata
+from daecore.storage.index import connections, metadata, profiles
 from daecore.storage.index import generations as gens_mod
 from daecore.storage.index.pointer import generation_path, read_pointer
 from daecore.workspace.registry import (
@@ -428,7 +428,7 @@ def test_a_file_created_after_the_flip_is_published(tmp_path):
     # identities would carry a changed file across but never notice a new one.
     root, cfg = _one_workspace(tmp_path)
 
-    _build(
+    result = _build(
         cfg,
         after_flip=lambda: _write_doc(
             root,
@@ -440,6 +440,13 @@ def test_a_file_created_after_the_flip_is_published(tmp_path):
 
     assert any(s.endswith("later.md") for s in _published_sources(cfg.index_path))
     assert _state(cfg).phase == "complete"
+    # `add` reports these counts, so they describe what was published.
+    conn = connections.open_db(cfg.index_path)
+    try:
+        assert result["workspace_chunks"] == profiles.get_workspace_chunk_counts(conn)
+        assert result["chunk_count"] == profiles.get_chunk_count(conn)
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------

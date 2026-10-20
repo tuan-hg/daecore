@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sys
+import zlib
 from zipfile import BadZipFile
 
 from daecore.document_extraction import EXTRACTION_CONTRACT_VERSION
@@ -39,7 +40,9 @@ def limit_memory():
 
 
 def extract(path, suffix, expected, output) -> None:
-    decoder_errors = (ValueError, KeyError, IndexError, TypeError, RecursionError, OSError, BadZipFile)
+    # Damaged compressed data and an unknown compression method are malformed input, not decoder faults.
+    decoder_errors = (ValueError, KeyError, IndexError, TypeError, RecursionError, OSError, BadZipFile,
+                      zlib.error, NotImplementedError)
     if suffix == '.pdf':
         from pypdf.errors import PdfReadError
 

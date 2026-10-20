@@ -27,7 +27,7 @@ from daecore.retrieval.build import discovery, global_build, workspace_build
 from daecore.retrieval.build import pipeline as pipeline_mod
 from daecore.retrieval.build import reconcile as reconcile_mod
 from daecore.retrieval.build.state import read_publication_state
-from daecore.storage.index import connections, metadata
+from daecore.storage.index import connections, metadata, profiles
 from daecore.storage.index.pointer import generation_path, read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
@@ -160,7 +160,7 @@ def test_a_file_created_before_the_flip_is_published(tmp_path):
     # ship an index missing a file that existed at flip time.
     root, cfg = _one_workspace(tmp_path)
 
-    _build(
+    result = _build(
         cfg,
         after_pipeline=lambda: _write_doc(
             root,
@@ -173,6 +173,13 @@ def test_a_file_created_before_the_flip_is_published(tmp_path):
     sources = _published_sources(cfg.index_path)
     assert any(s.endswith("late.md") for s in sources), sources
     assert any(s.endswith("a.md") for s in sources)
+    # `add` reports these counts, so they describe what was published.
+    conn = connections.open_db(cfg.index_path)
+    try:
+        assert result["workspace_chunks"] == profiles.get_workspace_chunk_counts(conn)
+        assert result["chunk_count"] == profiles.get_chunk_count(conn)
+    finally:
+        conn.close()
 
 
 def test_a_file_deleted_before_the_flip_does_not_reach_the_index(tmp_path):

@@ -57,6 +57,25 @@ def test_opencode_preserves_rules_and_jsonc_through_refresh_and_removal(tmp_path
     assert not any(item.target_path.name == 'AGENTS.md' for item in host.items)
 
 
+def test_opencode_removal_keeps_an_instruction_the_user_already_listed(tmp_path, params):
+    root = tmp_path / '.config' / 'opencode'
+    root.mkdir(parents=True)
+    path = root / 'opencode.json'
+    original = json.dumps({'instructions': [root.as_posix() + '/daecore-continuity.md', 'personal.md']})
+    path.write_text(original)
+    host = next(plan for plan in build_plan(enabled_hosts={'opencode': True}, render_params=params)
+                if plan.host == 'opencode')
+    payload = next(item for item in host.items if item.target_path == path).merge_plan.payload
+    assert jsonc.loads(payload)['instructions'] == jsonc.loads(original)['instructions']
+    path.write_text(payload)
+    again = build_plan(enabled_hosts={'opencode': True}, render_params=params)
+    assert next(i for p in again if p.host == 'opencode' for i in p.items if i.target_path == path).merge_plan.action == MergeAction.NOOP
+    removal = host_integration('opencode').artifacts[1].removal
+    [removed] = resolve_uninstall_plan([UninstallItem(target_path=path, kind=removal.kind,
+        sentinels=list(removal.sentinels), json_paths=list(removal.json_paths))])
+    assert jsonc.loads(removed.payload.decode())['instructions'] == jsonc.loads(original)['instructions']
+
+
 def test_antigravity_rule_frontmatter_survives_rendering(params):
     host = next(p for p in build_plan(enabled_hosts={'antigravity': True}, render_params=params) if p.host == 'antigravity')
     assert host.planning_error is None

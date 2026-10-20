@@ -167,6 +167,27 @@ def test_office_container_boundaries(tmp_path, case):
         assert result.reason == ('Office_DTD_or_entities' if case == 'entity' else 'unsafe_Office_part_path')
 
 
+@pytest.mark.parametrize('damage', ['compressed_data', 'compression_method'])
+def test_damaged_office_compression_is_malformed(tmp_path, damage):
+    path = fixtures.docx(tmp_path / 'damaged.docx')
+    name = b'word/document.xml'
+    data = bytearray(path.read_bytes())
+    if damage == 'compressed_data':
+        local = data.find(b'PK\x03\x04')
+        while data[local + 30:local + 30 + len(name)] != name:
+            local = data.find(b'PK\x03\x04', local + 4)
+        start = local + 30 + len(name) + int.from_bytes(data[local + 28:local + 30], 'little')
+        data[start] = 0xFF  # an invalid deflate block type
+    else:
+        central = data.find(b'PK\x01\x02')
+        while data[central + 46:central + 46 + len(name)] != name:
+            central = data.find(b'PK\x01\x02', central + 4)
+        data[central + 10:central + 12] = (99).to_bytes(2, 'little')
+    path.write_bytes(bytes(data))
+    outcome = parse_auto_outcome(path, 'docs', {}, tmp_path)
+    assert (outcome.disposition, outcome.reason, outcome.chunks) == ('malformed', 'malformed_document', [])
+
+
 def test_html_keeps_written_links_without_loading_resources(tmp_path):
     secret = tmp_path / 'secret.txt'
     secret.write_text('DO_NOT_READ_EXTERNAL_RESOURCE', encoding='utf-8')

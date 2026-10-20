@@ -115,6 +115,20 @@ def test_only_a_fresh_decoder_reports_a_memory_limit(tmp_path, monkeypatch):
         session.extract(first, suffix='.html', sha256=sha256_file(first))
 
 
+def test_a_reused_decoder_that_died_while_idle_is_replaced(tmp_path):
+    first = fixtures.html(tmp_path / 'first.html')
+    second = tmp_path / 'second.html'
+    second.write_bytes(first.read_bytes() + b'<!-- second -->')
+    with extraction.ExtractionSession() as session:
+        session.extract(first, suffix='.html', sha256=sha256_file(first))
+        idle = session._resources.worker.child
+        idle.kill()
+        idle.wait()
+        result = session.extract(second, suffix='.html', sha256=sha256_file(second))
+        assert result.disposition == 'parsed'
+        assert session._resources.worker.child.pid != idle.pid
+
+
 _OVER_LIMIT_BY_NAME = '''
 import json, sys, time
 from daecore.document_extraction import worker

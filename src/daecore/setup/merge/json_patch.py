@@ -317,9 +317,12 @@ class JsonPatchEngine:
             if not isinstance(array, list) or not all(isinstance(item, str) for item in array):
                 raise SetupError(f'JSON pointer {pointer} must be an array of strings.')
             records = _string_records(doc)
+            row = {'path': pointer, 'value': value}
             if value not in array:
                 array.append(value)
-            records[sentinel] = {'path': pointer, 'value': value}
+            elif records.get(sentinel) != row:
+                return  # The user already listed it; without a receipt, removal keeps it.
+            records[sentinel] = row
             doc[SETUP_STRINGS_KEY] = records
             return
 

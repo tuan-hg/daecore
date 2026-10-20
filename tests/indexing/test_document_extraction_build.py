@@ -180,8 +180,8 @@ def test_document_failure_does_not_replace_the_published_generation(document_wor
 _NOTES_SOURCE = '[[workspace."ws-discovery".sources]]\nname = "notes"\npath = "notes.md"\n'
 
 
-def _built_document_workspace(tmp_path, monkeypatch, stanza):
-    """A guide PDF and Markdown notes, already published under ``stanza``."""
+def _built_document_workspace(tmp_path, monkeypatch, stanza, *, notes=True):
+    """A guide PDF and, unless ``notes`` is false, Markdown notes, already published under ``stanza``."""
     from types import SimpleNamespace
 
     from daecore.config import load_config
@@ -194,7 +194,8 @@ def _built_document_workspace(tmp_path, monkeypatch, stanza):
     root = tmp_path / 'repo'
     root.mkdir()
     path = fixtures.pdf(root / 'guide.pdf')
-    (root / 'notes.md').write_text('# Notes\n\n' + fixtures.TEXT, encoding='utf-8')
+    if notes:
+        (root / 'notes.md').write_text('# Notes\n\n' + fixtures.TEXT, encoding='utf-8')
     entry = WorkspaceEntry(workspace_id='ws-discovery', display_name='Discovery', root_path=str(root),
                            added_at='2026-10-19T00:00:00Z')
     register_workspace(entry)
@@ -205,7 +206,7 @@ def _built_document_workspace(tmp_path, monkeypatch, stanza):
                         lambda **_kwargs: SimpleNamespace(embed=lambda texts, **_options: embed(texts)))
     config = load_config(repo_root=root)
     global_build.build_global_index(config, load_registry())
-    assert set(_documents(config)) == {'guide.pdf', 'notes.md'}
+    assert set(_documents(config)) == ({'guide.pdf', 'notes.md'} if notes else {'guide.pdf'})
     return entry, config, path
 
 
@@ -277,3 +278,21 @@ def test_an_oversized_document_is_left_out_of_a_full_build(tmp_path, monkeypatch
         assert (entry.entry_kind, entry.parser_disposition) == ('parser', 'unsupported')
     else:
         assert (entry.entry_kind, entry.stage) == ('admission', 'extraction')
+
+
+@pytest.mark.parametrize('origin', ['discovered', 'declared'])
+def test_a_workspace_whose_only_document_is_left_out_is_emptied_by_a_scoped_refresh(tmp_path, monkeypatch, origin):
+    from daecore.retrieval.build import workspace_build
+    from daecore.workspace.registry import load_registry
+
+    stanza = '' if origin == 'discovered' else (
+        '[[workspace."ws-discovery".sources]]\nname = "guide"\npath = "guide.pdf"\n'
+        '[workspace."ws-discovery".discovery]\ncascade = false\n')
+    _entry, config, path = _built_document_workspace(tmp_path, monkeypatch, stanza, notes=False)
+    with path.open('wb') as output:
+        output.truncate(64 * 1024 * 1024 + 1)
+    workspace_build.build_workspace_index(config, load_registry(), 'ws-discovery')
+    # Unlike a moved root, the file is still there: its older copy goes and the reason is recorded.
+    assert not _documents(config)
+    assert not _passages(config, 'guide.pdf')
+    assert _attention_entry(config, 'guide.pdf').reason == 'input byte limit exceeded (64 MiB)'

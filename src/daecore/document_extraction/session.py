@@ -46,14 +46,18 @@ class _Worker:
         response = queue.Queue(maxsize=1)
         self.reader = threading.Thread(target=lambda: response.put(child.stdout.read(1)), daemon=True)
         self.reader.start()
-        child.stdin.write(b'.')
-        child.stdin.flush()
         try:
-            reply = response.get(timeout=limits.WORKER_SECONDS)
-        except queue.Empty:
-            self.timed_out = True
-            raise DocumentLimitExceeded(
-                path, f'document extraction time limit exceeded ({limits.WORKER_SECONDS:g} seconds)') from None
+            child.stdin.write(b'.')
+            child.stdin.flush()
+        except OSError:
+            reply = None  # A decoder that died while idle fails like one that died while decoding.
+        else:
+            try:
+                reply = response.get(timeout=limits.WORKER_SECONDS)
+            except queue.Empty:
+                self.timed_out = True
+                raise DocumentLimitExceeded(
+                    path, f'document extraction time limit exceeded ({limits.WORKER_SECONDS:g} seconds)') from None
         if reply != b'.':
             raise DocumentExtractionError(f'{path}: document extraction worker failed; '
                                           'check provider installation and worker resource limits')

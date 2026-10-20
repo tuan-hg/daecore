@@ -406,11 +406,8 @@ def _build_workspace_rows_into(
                     conn,
                     **build_ingest.ingestion_report_header(pcfg),
                 )
-                ingestion_reports.upsert_ingestion_entries(
-                    conn,
-                    tuple(build_ingest.ingestion_report_seed_entries(pcfg))
-                    + tuple(ingestion_entries),
-                )
+                entries = tuple(build_ingest.ingestion_report_seed_entries(pcfg)) + tuple(ingestion_entries)
+                ingestion_reports.upsert_ingestion_entries(conn, entries)
                 withdrawn_corpus_result_ids = _replace_workspace_rows(
                     conn,
                     cur,
@@ -423,6 +420,7 @@ def _build_workspace_rows_into(
                     overflow_parents=overflow_parents,
                     documents=documents,
                     allow_empty=allow_empty,
+                    left_out=any(entry.needs_attention for entry in entries),
                     now_epoch=now_epoch,
                 )
                 _write_workspace_index_meta(
@@ -630,10 +628,11 @@ def _replace_workspace_rows(
     overflow_parents: list[dict],
     documents: dict,
     allow_empty: bool,
+    left_out: bool,
     now_epoch: int,
 ) -> list[str]:
     """Replace the workspace's corpus rows, overflow parents and documents inside the open transaction; return
-    the ids of the corpus results withdrawn.
+    the ids of the corpus results withdrawn. ``left_out`` says this build recorded files it could not use.
 
     CORPUS rows only. Memory records are projected into `chunks`
     carrying their ORIGIN workspace_id (memory/index_projection.py),
@@ -677,8 +676,10 @@ def _replace_workspace_rows(
     # refuse only populated→empty; a legitimately-new empty
     # workspace (old empty) still indexes to 0. Mirrors the global
     # core's whole-index guard. Roll the (empty) tx back and
-    # raise before any delete.
-    if not ded_chunks and old and not allow_empty:
+    # raise before any delete. Files this build saw and recorded as
+    # unusable, such as a document over its own limit, are not that
+    # case: their earlier copies go so the index matches the files.
+    if not ded_chunks and old and not allow_empty and not left_out:
         conn.rollback()
         raise discovery.EmptyRebuildError(
             f"scoped re-index of workspace '{workspace_id}' produced "
