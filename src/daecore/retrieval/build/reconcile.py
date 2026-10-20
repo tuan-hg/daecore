@@ -1,12 +1,12 @@
 """Source reconciliation around the pointer flip: converge onto current bytes.
 
 Publication spans two windows, and this module owns both. Before the flip a
-candidate is converged onto the current bytes or refused; after the flip the
-now-SERVED generation is converged once more and only then attested complete.
-A build parses from a snapshot frozen at admission, so by the time a candidate
-is ready the sources may have moved. Publishing the admitted snapshot ships an
-index that is knowably behind disk; this module instead brings the candidate to
-the CURRENT bytes, or refuses to publish.
+candidate is converged onto the current bytes; after the flip the now-SERVED
+generation is converged once more and only then attested complete. A build
+parses from a snapshot frozen at admission, so by the time a candidate is ready
+the sources may have moved. Publishing the admitted snapshot ships an index
+that is knowably behind disk; this module instead brings the candidate to the
+CURRENT bytes as far as a bounded number of rounds allows.
 
 The authority is a complete normalized inventory re-hashed from disk. File
 events are never consulted to decide what to read: only their counts and
@@ -28,8 +28,11 @@ baseline advances only over rounds whose every item landed exactly as
 captured. An unsettled item costs another round; a delta that cannot reach the
 index at all refuses publication outright.
 
-Anything else aborts BEFORE the pointer flip: a bounded non-quiescent verdict,
-or a fail-closed capture error. Neither destroys the candidate -- the completed
+Files edited during a build never stop it (user decision, 2026-10-20): when
+changes are still arriving after the last round, publication settles on the
+last inventory that verifiably landed and reports the drift for the next sync.
+A fail-closed capture error, such as a missing workspace root, aborts BEFORE
+the pointer flip without destroying the candidate -- the completed
 parse/classify/embed work stays adoptable.
 
 After the flip the asymmetry inverts. The served generation is strictly fresher
@@ -104,7 +107,11 @@ class DeltaApplicationFailedError(Exception):
 
 @dataclass(frozen=True)
 class ReconcileOutcome:
-    """What the reconcile loop observed and did before the flip."""
+    """What the reconcile loop observed and did before the flip.
+
+    ``drift`` describes sources still changing when the loop settled, which
+    belong to the next sync; ``None`` means the candidate matched disk.
+    """
 
     rounds: int
     quiescent: bool
@@ -114,6 +121,7 @@ class ReconcileOutcome:
     applied_deleted: int
     hints_observed: int
     hint_coverage: bool
+    drift: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,7 +130,7 @@ class PublicationOutcome:
 
     Non-success is a value, not an exception: the generation is already served
     and must stay served, so the caller reports ``reason`` rather than acting
-    on a raise.
+    on a raise. A completion can carry ``drift``, as before the flip.
     """
 
     complete: bool
@@ -135,6 +143,7 @@ class PublicationOutcome:
     hints_observed: int = 0
     hint_coverage: bool = False
     requires_rebuild: bool = False
+    drift: str | None = None
 
     @property
     def summary(self) -> str:
@@ -146,25 +155,6 @@ class PublicationOutcome:
             f'({self.applied_created} created, {self.applied_changed} '
             f'changed, {self.applied_deleted} deleted)'
         )
-
-
-class NonQuiescentSourcesError(Exception):
-    """Sources kept changing past the bounded reconcile budget."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        rounds: int,
-        created: int,
-        changed: int,
-        deleted: int,
-    ) -> None:
-        super().__init__(message)
-        self.rounds = rounds
-        self.created = created
-        self.changed = changed
-        self.deleted = deleted
 
 
 def _sealed_inventory(conn) -> tuple[SourceInventory, SourceRevision]:
@@ -245,6 +235,7 @@ class _RoundLoopOutcome:
     last_diff: tuple[int, int, int] = (0, 0, 0)
     failure: str | None = None
     capture_error: InventoryCaptureError | None = None
+    drift: str | None = None
 
 
 def _apply_diff(diff, apply_delta) -> _AppliedRound:
@@ -385,6 +376,14 @@ def _run_reconcile_rounds(
     incomplete-publication value and the settled inventory records completion.
     Keeping the mechanics here prevents those policies from drifting into two
     subtly different reconciliation algorithms.
+
+    Files edited during a build never stop it (user decision, 2026-10-20). A
+    file still changing when captured keeps its settled state, and changes
+    still arriving after the last round settle on the last inventory that
+    verifiably landed (status ``drifted``); ``drift`` names both for the
+    caller, and the next sync picks the changes up. Either way the settled
+    inventory leaves out every file an unsettled round touched, so a later
+    comparison applies it again rather than trusting content no capture saw.
     """
     if max_rounds < 1:
         raise ValueError("reconcile requires at least one round")
@@ -393,6 +392,15 @@ def _run_reconcile_rounds(
     hints = 0
     mutation_window_open = False
     last_diff = (0, 0, 0)
+    unsettled: set[str] = set()
+    # Applied without verifiably landing and not reapplied as captured since:
+    # what the index holds for them is unknown, so no attestation may claim them.
+    touched: set[tuple[str, str, str]] = set()
+
+    def _verified(inventory: SourceInventory) -> SourceInventory:
+        return SourceInventory.from_items(
+            (item for item in inventory.items if item.identity not in touched), unsettled=inventory.unsettled,
+        )
 
     def _outcome(
         status: str,
@@ -402,6 +410,10 @@ def _run_reconcile_rounds(
         failure: str | None = None,
         capture_error: InventoryCaptureError | None = None,
     ) -> _RoundLoopOutcome:
+        notes = [f'{term.count(len(unsettled), "file")} kept changing while read'] if unsettled else []
+        if status == "drifted":
+            notes.insert(0, f'sources kept changing across {term.count(round_number, "catch-up round")} '
+                            f'(last: {last_diff[0]} created, {last_diff[1]} changed, {last_diff[2]} deleted)')
         return _RoundLoopOutcome(
             status=status,
             rounds=round_number,
@@ -414,6 +426,7 @@ def _run_reconcile_rounds(
             last_diff=last_diff,
             failure=failure,
             capture_error=capture_error,
+            drift='; '.join(notes) or None,
         )
 
     for round_number in range(1, max_rounds + 1):
@@ -424,19 +437,21 @@ def _run_reconcile_rounds(
 
         try:
             current = capture_current_inventory(
-                configs, allow_missing_roots=allow_empty,
+                configs, allow_missing_roots=allow_empty, previous=previous,
             )
         except InventoryCaptureError as exc:
             return _outcome(
                 "capture-failed", round_number, capture_error=exc,
             )
+        unsettled.update(current.unsettled)
         diff = diff_inventories(previous, current)
 
         if diff.is_empty:
-            on_quiescent(current, mutation_window_open)
+            landed = _verified(current)
+            on_quiescent(landed, mutation_window_open)
             hints += session.drain_count()
             conn.commit()
-            return _outcome("quiescent", round_number, current=current)
+            return _outcome("quiescent", round_number, current=landed)
 
         if refuse_empty_reduction and current.is_empty and not previous.is_empty:
             return _outcome("empty-refused", round_number, current=current)
@@ -459,12 +474,18 @@ def _run_reconcile_rounds(
                 "apply-failed", round_number, current=current,
                 failure=applied.failure,
             )
+        identities = {item.identity for item in (*diff.created, *diff.changed, *diff.deleted)}
         if applied.settled:
             previous = current
+            touched -= identities
+        else:
+            touched |= identities
 
+    landed = _verified(previous)
+    on_quiescent(landed, mutation_window_open)
     hints += session.drain_count()
     conn.commit()
-    return _outcome("exhausted", max_rounds)
+    return _outcome("drifted", max_rounds, current=landed)
 
 
 def reconcile_before_flip(
@@ -479,7 +500,7 @@ def reconcile_before_flip(
     allow_empty: bool = False,
     now: Callable[[], float] = time.time,
 ) -> ReconcileOutcome:
-    """Converge the candidate onto the current sources, or refuse to publish.
+    """Converge the candidate onto the current sources before it is published.
 
     ``configs`` is the resolved-workspace iterable the sealed source revision
     was built from. ``generation`` is the number the candidate will be installed
@@ -491,13 +512,14 @@ def reconcile_before_flip(
     the bytes it parsed. The baseline advances only over a round whose every
     item verifiably landed as captured; anything else costs another round.
 
-    Returns a quiescent :class:`ReconcileOutcome` with the publication phase
-    recorded. Raises :class:`NonQuiescentSourcesError` when the budget is spent
-    with changes still arriving (or with applies that never settled),
+    Returns a :class:`ReconcileOutcome` with the publication phase recorded;
+    when the budget is spent with changes still arriving, it is not
+    ``quiescent`` and the candidate seals the last inventory that verifiably
+    landed, with ``drift`` saying what moved. Raises
     :class:`DeltaApplicationFailedError` when a delta reports it cannot update
     the candidate at all, or propagates ``InventoryCaptureError`` when the
-    tree cannot be read completely. All of these leave the candidate resumable
-    and the pointer untouched.
+    tree cannot be read completely. Both leave the candidate resumable and the
+    pointer untouched.
 
     ``allow_empty`` is the caller's explicit destructive authorization, the
     same one the post-flip loop takes: it authorizes capturing past a missing
@@ -530,18 +552,6 @@ def reconcile_before_flip(
         ),
         after_apply=lambda: None,
     )
-    if loop.status == "quiescent":
-        assert loop.inventory_sha256 is not None
-        return ReconcileOutcome(
-            rounds=loop.rounds,
-            quiescent=True,
-            inventory_sha256=loop.inventory_sha256,
-            applied_created=loop.applied_created,
-            applied_changed=loop.applied_changed,
-            applied_deleted=loop.applied_deleted,
-            hints_observed=loop.hints_observed,
-            hint_coverage=loop.hint_coverage,
-        )
     if loop.status == "capture-failed":
         assert loop.capture_error is not None
         raise loop.capture_error
@@ -550,17 +560,17 @@ def reconcile_before_flip(
             f"reconciliation could not update the candidate: {loop.failure}. "
             "The candidate is retained and resumable."
         )
-    assert loop.status == "exhausted"
-    raise NonQuiescentSourcesError(
-        f"sources kept changing across {max_rounds} reconcile rounds "
-        f"(last round: {loop.last_diff[0]} created, "
-        f"{loop.last_diff[1]} changed, {loop.last_diff[2]} deleted); "
-        "refusing to publish a generation that is "
-        "already behind disk. The candidate is retained and resumable.",
-        rounds=max_rounds,
-        created=loop.last_diff[0],
-        changed=loop.last_diff[1],
-        deleted=loop.last_diff[2],
+    assert loop.status in {"quiescent", "drifted"} and loop.inventory_sha256 is not None
+    return ReconcileOutcome(
+        rounds=loop.rounds,
+        quiescent=loop.status == "quiescent",
+        inventory_sha256=loop.inventory_sha256,
+        applied_created=loop.applied_created,
+        applied_changed=loop.applied_changed,
+        applied_deleted=loop.applied_deleted,
+        hints_observed=loop.hints_observed,
+        hint_coverage=loop.hint_coverage,
+        drift=loop.drift,
     )
 
 
@@ -581,7 +591,10 @@ def reconcile_after_flip(
     The candidate was complete as of the pre-flip cutoff, so everything that
     landed afterwards is an ordinary delta -- the same loop, run against the
     served generation and diffed from the inventory that generation attested.
-    Convergence records ``complete``; nothing else does.
+    Convergence records ``complete``, and so do changes still arriving after
+    the last round: completion then attests the last inventory that verifiably
+    landed and carries ``drift``, because files edited during a build never
+    stop it; nothing else records completion.
 
     ``generation`` is the number being served, and no work starts until the
     stored attestation proves it belongs to it: an inherited row (a copied
@@ -595,10 +608,10 @@ def reconcile_after_flip(
     fails the capture closed. The caller owns how the authorization is
     obtained, so this stays a pure function of its arguments.
 
-    Returns a :class:`PublicationOutcome`. A non-quiescent tree, an unreadable
-    capture, a missing baseline, an unauthorized total emptying, an apply that
-    never settles, and a delta that reports it could not update the served
-    generation at all -- every one of these returns ``complete=False`` with a
+    Returns a :class:`PublicationOutcome`. An unreadable capture, a missing
+    baseline, an unauthorized total emptying, and a delta that reports it could
+    not update the served generation at all -- every one of these returns
+    ``complete=False`` with a
     reason and changes nothing about what is served. Nothing raises: the
     pointer already moved, the served generation is strictly fresher than its
     predecessor, and rollback heals corruption rather than staleness -- so the
@@ -675,10 +688,11 @@ def reconcile_after_flip(
         hints_observed=loop.hints_observed,
         hint_coverage=loop.hint_coverage,
     )
-    if loop.status == "quiescent":
+    if loop.status in {"quiescent", "drifted"}:
         return PublicationOutcome(
             complete=True,
             inventory_sha256=loop.inventory_sha256,
+            drift=loop.drift,
             **common,
         )
     if loop.status == "capture-failed":
@@ -701,22 +715,10 @@ def reconcile_after_flip(
             ),
             **common,
         )
-    if loop.status == "apply-failed":
-        return PublicationOutcome(
-            complete=False,
-            reason=f"a post-flip delta could not be applied: {loop.failure}",
-            **common,
-        )
-    assert loop.status == "exhausted"
+    assert loop.status == "apply-failed"
     return PublicationOutcome(
         complete=False,
-        reason=(
-            f"sources kept changing across {max_rounds} post-flip reconcile "
-            f"rounds (last round: {loop.last_diff[0]} created, "
-            f"{loop.last_diff[1]} changed, {loop.last_diff[2]} deleted); "
-            "the generation stays served and its publication is recorded as "
-            "incomplete until a later reconcile settles it"
-        ),
+        reason=f"a post-flip delta could not be applied: {loop.failure}",
         **common,
     )
 
@@ -725,7 +727,6 @@ __all__ = [
     "DEFAULT_MAX_ROUNDS",
     "DeltaApplication",
     "DeltaApplicationFailedError",
-    "NonQuiescentSourcesError",
     "PRE_FLIP_COMPLETE",
     "PUBLICATION_COMPLETE",
     "PublicationOutcome",

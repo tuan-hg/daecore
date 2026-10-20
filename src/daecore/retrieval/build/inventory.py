@@ -15,15 +15,21 @@ admission snapshot used -- only re-read from disk NOW rather than from the
 admission-time snapshot. Diffing a sealed inventory against a fresh capture is
 therefore exact.
 
-Failures are fail-closed: a missing or unreadable workspace root or declared
-source anchor, an unreadable file, or a file that keeps changing while it is
-being hashed, raises a typed error naming the path so a later reconcile loop
-can abort rather than silently omit an input. Absence is never authorization:
-a root that expands to nothing because it is GONE would otherwise read as an
-authorized deletion of everything under it, while a present anchor that
-legitimately matches zero files is an ordinary empty capture. Reducing past a
-missing root requires the caller's explicit destructive authorization
-(``allow_missing_roots``); this module never reads the environment for it.
+A missing or unreadable workspace root or declared source directory, or an
+unreadable file, raises a typed error naming the path so a later reconcile loop
+can abort rather than silently omit an input. Absence of a root is never
+authorization: a root that expands to nothing because it is GONE would
+otherwise read as an authorized deletion of everything under it, while a
+present anchor that legitimately matches zero files is an ordinary empty
+capture. Reducing past a missing root requires the caller's explicit
+destructive authorization (``allow_missing_roots``); this module never reads
+the environment for it.
+
+Ordinary file activity never fails a capture (user decision, 2026-10-20): a
+file removed after it was listed, including a declared single-file source the
+caller last settled, is absent as any deleted file is, and a file that keeps
+changing while it is hashed keeps the state the caller last settled and is
+named in ``unsettled`` for the next sync.
 """
 from __future__ import annotations
 
@@ -50,10 +56,6 @@ class InventoryUnreadableError(InventoryCaptureError):
     """A declared source root or file could not be read."""
 
 
-class InventoryUnstableError(InventoryCaptureError):
-    """A source file kept changing while it was being hashed."""
-
-
 @dataclass(frozen=True, order=True)
 class InventoryItem:
     """Current bytes for one stable source identity, captured from disk."""
@@ -70,16 +72,21 @@ class InventoryItem:
 
 @dataclass(frozen=True)
 class SourceInventory:
-    """The complete captured source membership for one or more workspaces."""
+    """The complete captured source membership for one or more workspaces.
+
+    ``unsettled`` names files that kept changing while captured; ``items``
+    holds their previously settled state, or omits them when there is none.
+    """
 
     items: tuple[InventoryItem, ...]
+    unsettled: tuple[str, ...] = ()
 
     @classmethod
-    def from_items(cls, items: Iterable[InventoryItem]) -> SourceInventory:
+    def from_items(cls, items: Iterable[InventoryItem], *, unsettled: Iterable[str] = ()) -> SourceInventory:
         by_identity: dict[tuple[str, str, str], InventoryItem] = {}
         for item in items:
             by_identity[item.identity] = item
-        return cls(items=tuple(sorted(by_identity.values())))
+        return cls(items=tuple(sorted(by_identity.values())), unsettled=tuple(sorted(set(unsettled))))
 
     @property
     def sha256(self) -> str:
@@ -121,32 +128,36 @@ class InventoryDiff:
         return not (self.created or self.changed or self.deleted)
 
 
-def _stable_file_sha256(path: Path, *, root: Path, budget) -> str:
+def _stable_file_sha256(path: Path, *, root: Path, budget) -> str | None:
     """Stream a raw-bytes SHA-256, re-checking the file did not move mid-hash.
 
     Mirrors the admission snapshot's stability guard (size + mtime observed on
     the open handle before and after the read) so an unchanged file hashes to
-    the exact value ``build_sources`` sealed. A file that keeps changing across
-    bounded retries fails closed rather than sealing a torn read.
+    the exact value ``build_sources`` sealed. Returns ``None`` for a file
+    removed since it was listed. A file that keeps changing across bounded
+    retries raises ``FileChangedError`` rather than sealing a torn read.
     """
-    for _attempt in range(_STABILITY_RETRIES + 1):
+    retries = _STABILITY_RETRIES
+    while True:
         try:
             return capture_source(path, root=root, budget=budget).sha256
         except FileChangedError:
-            continue
+            if not retries:
+                raise
+            retries -= 1
+        except FileNotFoundError:
+            return None
         except OSError as exc:
             raise InventoryUnreadableError(
                 f"source file is not readable: {path}: {exc}"
             ) from exc
-    raise InventoryUnstableError(
-        f"source file kept changing while being hashed: {path}"
-    )
 
 
 def capture_current_inventory(
     configs: Iterable[object],
     *,
     allow_missing_roots: bool = False,
+    previous: SourceInventory | None = None,
 ) -> SourceInventory:
     """Re-walk and re-hash the CURRENT on-disk inventory for each config.
 
@@ -157,22 +168,27 @@ def capture_current_inventory(
     the same ``expand_paths`` expansion the build froze, so the capture is
     byte-for-byte comparable to the sealed ``build_sources`` rows.
 
-    Fail-closed: an unreadable source root/file or a file that will not settle
-    while hashing raises a typed error naming the path. Every declared
-    workspace root, and every concrete ``path`` anchor a source declares, must
-    exist: ``expand_paths`` expands an absent one to NOTHING, and an empty
-    expansion for a tree that is merely unavailable would read downstream as
-    an authorized deletion of all of it. A present root or anchor that
-    matches zero files is a legitimate empty capture. ``allow_missing_roots``
-    is the caller-supplied destructive authorization: with it, a missing root
-    or anchor contributes nothing instead of raising.
+    Fail-closed: an unreadable source root or file raises a typed error naming
+    the path. Every declared workspace root, and every concrete ``path`` anchor
+    a source declares, must exist: ``expand_paths`` expands an absent one to
+    NOTHING, and an empty expansion for a tree that is merely unavailable would
+    read downstream as an authorized deletion of all of it. A present root or
+    anchor that matches zero files is a legitimate empty capture.
+    ``allow_missing_roots`` is the caller-supplied destructive authorization:
+    with it, a missing root or anchor contributes nothing instead of raising.
+
+    ``previous`` is the inventory the caller last settled. A file that keeps
+    changing keeps its item from it, and a missing anchor that ``previous``
+    held as the source's single file was deleted like any other file.
     """
     # Lazy import: keep the module-level package-layering graph free of a
     # retrieval -> admission discovery edge (matching how the indexer reaches the walker).
     from daecore.admission.discovery import DiscoveryContentSnapshotStore
 
     source_key = DiscoveryContentSnapshotStore.source_key
+    settled = {item.identity: item for item in (previous.items if previous is not None else ())}
     items: list[InventoryItem] = []
+    unsettled: list[str] = []
     budget = CaptureBudget()
     for config in configs:
         workspace_id = str(getattr(config, "workspace_id", "") or "")
@@ -203,7 +219,9 @@ def capture_current_inventory(
                 if not anchor.is_absolute():
                     anchor = repo_root / anchor
                 if not anchor.exists():
-                    if allow_missing_roots:
+                    if allow_missing_roots or _settled_single_file(
+                        settled, workspace_id, source_name, repo_root, anchor, source_key,
+                    ):
                         continue
                     raise InventoryUnreadableError(
                         f"declared source anchor is missing or unreadable: "
@@ -219,15 +237,26 @@ def capture_current_inventory(
                 ) from exc
             for path in paths:
                 normalized_path = source_key(repo_root, Path(path)).replace("\\", "/")
-                items.append(
-                    InventoryItem(
-                        workspace_id=workspace_id,
-                        source_name=source_name,
-                        normalized_path=normalized_path,
-                        content_sha256=_stable_file_sha256(Path(path), root=repo_root, budget=budget),
-                    )
-                )
-    return SourceInventory.from_items(items)
+                identity = (workspace_id, source_name, normalized_path)
+                try:
+                    digest = _stable_file_sha256(Path(path), root=repo_root, budget=budget)
+                except FileChangedError:
+                    unsettled.append(normalized_path)
+                    if identity in settled:
+                        items.append(settled[identity])
+                    continue
+                if digest is not None:
+                    items.append(InventoryItem(*identity, content_sha256=digest))
+    return SourceInventory.from_items(items, unsettled=unsettled)
+
+
+def _settled_single_file(settled, workspace_id, source_name, repo_root, anchor, source_key) -> bool:
+    """Whether a missing anchor was the source's one settled file, so its removal is a deletion."""
+    try:
+        anchor_key = source_key(repo_root, anchor).replace("\\", "/")
+    except OSError:
+        return False
+    return [key[2] for key in settled if key[:2] == (workspace_id, source_name)] == [anchor_key]
 
 
 def diff_inventories(
@@ -263,7 +292,6 @@ __all__ = [
     "InventoryDiff",
     "InventoryItem",
     "InventoryUnreadableError",
-    "InventoryUnstableError",
     "SourceInventory",
     "capture_current_inventory",
     "diff_inventories",

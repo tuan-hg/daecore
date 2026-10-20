@@ -34,7 +34,6 @@ from daecore.retrieval.build.discovery import freeze_build_source_plan
 from daecore.retrieval.build.identity import source_revision_from_configs
 from daecore.retrieval.build.inventory import (
     InventoryUnreadableError,
-    InventoryUnstableError,
     capture_current_inventory,
     diff_inventories,
 )
@@ -182,30 +181,42 @@ def test_diff_of_unchanged_tree_is_empty(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Fail-closed: unreadable / unstable
+# Ordinary file activity never fails a capture; an unreadable file does
 # ---------------------------------------------------------------------------
 
-def test_capture_fails_closed_on_unreadable_file(tmp_path, monkeypatch):
-    # A source file that vanishes between expansion and hashing must abort with
-    # a typed error naming the path -- never be silently omitted.
+def test_a_file_removed_after_it_was_listed_is_absent_like_any_deleted_file(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     (repo / "docs").mkdir(parents=True)
     config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
     ghost = repo / "docs" / "ghost.md"
     monkeypatch.setattr(inv_mod, "paths_for_source", lambda *a, **k: [ghost])
 
-    with pytest.raises(InventoryUnreadableError, match="ghost.md"):
+    assert capture_current_inventory([config]).items == ()
+
+
+def test_capture_fails_closed_on_a_file_that_cannot_be_read(tmp_path, monkeypatch):
+    # Unlike a removed file, one that exists but cannot be read must abort with
+    # a typed error naming the path -- never be silently omitted.
+    repo = tmp_path / "repo"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "docs" / "locked.md").write_text("locked", encoding="utf-8")
+    config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
+
+    def denied(path, **_kwargs):
+        raise PermissionError(13, "access denied", str(path))
+
+    monkeypatch.setattr(inv_mod, "capture_source", denied)
+    with pytest.raises(InventoryUnreadableError, match="locked.md"):
         capture_current_inventory([config])
 
 
-def test_capture_errors_after_bounded_retries_on_persistently_unstable_file(
-    tmp_path, monkeypatch
-):
+def test_a_file_that_keeps_changing_keeps_its_settled_state(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     docs = repo / "docs"
     docs.mkdir(parents=True)
     (docs / "churny.md").write_text("in flux", encoding="utf-8")
     config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
+    settled = capture_current_inventory([config])
 
     from daecore import source_capture
 
@@ -220,9 +231,12 @@ def test_capture_errors_after_bounded_retries_on_persistently_unstable_file(
         return block
 
     monkeypatch.setattr(source_capture.os, 'read', changing_read)
-    with pytest.raises(InventoryUnstableError, match="churny.md"):
-        capture_current_inventory([config])
+    current = capture_current_inventory([config], previous=settled)
     assert calls['n'] == inv_mod._STABILITY_RETRIES + 1
+    assert current.items == settled.items and current.unsettled == ("docs/churny.md",)
+    # Never settled before: nothing to keep, so the file waits for the next sync.
+    fresh = capture_current_inventory([config])
+    assert fresh.items == () and fresh.unsettled == ("docs/churny.md",)
 
 
 def test_capture_retries_then_succeeds_when_file_settles(tmp_path, monkeypatch):
@@ -289,6 +303,27 @@ def test_a_missing_declared_anchor_fails_closed_naming_the_path(tmp_path):
 
     with pytest.raises(InventoryUnreadableError, match="notes-dir"):
         capture_current_inventory([config])
+
+
+def test_a_removed_single_file_source_is_a_deletion_but_a_removed_directory_still_refuses(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "docs" / "a.md").write_text("alpha", encoding="utf-8")
+    (repo / "guide.md").write_text("guide", encoding="utf-8")
+    config = _config(
+        "ws", repo, (_source("docs", path="docs", recursive=True), _source("guide", path="guide.md")),
+    )
+    settled = capture_current_inventory([config])
+    assert {item.normalized_path for item in settled.items} == {"docs/a.md", "guide.md"}
+
+    (repo / "guide.md").unlink()
+    current = capture_current_inventory([config], previous=settled)
+    assert [item.normalized_path for item in current.items] == ["docs/a.md"]
+
+    (repo / "docs" / "a.md").unlink()
+    (repo / "docs").rmdir()
+    with pytest.raises(InventoryUnreadableError, match="docs"):
+        capture_current_inventory([config], previous=settled)
 
 
 def test_partial_workspace_loss_fails_closed_despite_live_content_elsewhere(

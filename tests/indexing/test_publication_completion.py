@@ -453,11 +453,9 @@ def test_a_file_created_after_the_flip_is_published(tmp_path):
 # Post-flip failure never rolls back
 # ---------------------------------------------------------------------------
 
-def test_never_settling_sources_after_the_flip_keep_the_generation_served(tmp_path):
-    # Post-flip non-quiescence must NOT behave like the pre-flip abort: the
-    # generation is already visible and strictly fresher than its predecessor,
-    # so rolling the pointer back would restore a STALER index. The build
-    # returns, the pointer stays, and the outcome is explicitly non-success.
+def test_never_settling_sources_after_the_flip_complete_with_drift(tmp_path):
+    # Edits never stop a build: post-flip churn completes the publication over
+    # what landed instead of leaving it incomplete, and the pointer stays.
     root, cfg = _one_workspace(tmp_path)
     _build(cfg)
     before = _served(cfg)
@@ -486,16 +484,10 @@ def test_never_settling_sources_after_the_flip_keep_the_generation_served(tmp_pa
         )
 
     after = _served(cfg)
-    assert after.generation == before.generation + 1, (
-        "the flip happened and must not be undone by a post-flip failure"
-    )
-    assert result["publication_incomplete"]
-    assert "settle" in result["publication_incomplete"].lower()
+    assert after.generation == before.generation + 1, "the flip happened and stays"
+    assert "publication_incomplete" not in result
     state = _state(cfg)
-    assert state.phase == "pre-flip-complete"
-    assert state.completed_at is None
-    # Still a readable, serving index -- a withheld completion is not a broken
-    # generation.
+    assert state.phase == "complete" and state.completed_at is not None
     assert _published_sources(cfg.index_path)
 
 

@@ -339,11 +339,9 @@ def test_publication_evidence_tolerates_an_unavailable_memory_watermark(tmp_path
 # Abort before the flip, candidate retained
 # ---------------------------------------------------------------------------
 
-def test_never_settling_sources_abort_the_flip_and_keep_an_adoptable_candidate(
-    tmp_path,
-):
-    # Non-quiescence must never destroy the candidate: the completed parse /
-    # classify / embed work has to survive for the next build to adopt.
+def test_never_settling_sources_publish_with_drift_instead_of_aborting(tmp_path, capsys):
+    # Edits never stop a build: a tree that keeps changing publishes what
+    # landed, completes, and names the drift for the next sync.
     root, cfg = _one_workspace(tmp_path)
     _build(cfg)
     pointer_before = read_pointer(cfg.index_path)
@@ -363,25 +361,22 @@ def test_never_settling_sources_abort_the_flip_and_keep_an_adoptable_candidate(
         )
         return real_capture(configs, **kwargs)
 
+    capsys.readouterr()
     with mock.patch.object(
         reconcile_mod, "capture_current_inventory", _churning_capture
     ):
-        with pytest.raises(reconcile_mod.NonQuiescentSourcesError):
-            _build(cfg)
+        result = _build(cfg)
 
-    # The flip never happened.
-    pointer_after = read_pointer(cfg.index_path)
-    assert pointer_after is not None
-    assert pointer_after.generation == pointer_before.generation
-
-    # The candidate survives and the next build adopts it rather than paying
-    # for the completed work again.
-    candidate = generation_path(cfg.index_path, pointer_before.generation + 1)
-    assert candidate.exists(), "non-quiescence must never discard the candidate"
-
-    resumed = _build(cfg)
-    assert resumed["metrics"]["candidate_adopted"] is True
     assert read_pointer(cfg.index_path).generation == pointer_before.generation + 1
+    assert "publication_incomplete" not in result
+    conn = connections.open_db(cfg.index_path)
+    try:
+        assert read_publication_state(conn).phase == "complete"
+    finally:
+        conn.close()
+    sources = _published_sources(cfg.index_path)
+    assert any(s.endswith("a.md") for s in sources) and any(s.endswith("churn-1.md") for s in sources)
+    assert "changed files are picked up by the next sync" in capsys.readouterr().err
 
 
 def test_reconciling_away_every_chunk_still_refuses_to_wipe_the_index(tmp_path):

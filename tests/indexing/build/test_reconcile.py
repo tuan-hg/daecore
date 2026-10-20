@@ -8,8 +8,10 @@ generation becomes visible. Its contract:
     and can never suppress or shortcut a capture;
   - publication is claimed only after TWO CONSECUTIVE inventories agree (round
     one agrees against the state the build sealed);
-  - anything else aborts BEFORE the pointer flip while leaving the candidate
-    resumable -- a bounded non-quiescent verdict, or a fail-closed capture error.
+  - sources still changing after the last round publish the inventory that
+    verifiably landed, with drift, because edits never stop a build;
+  - a fail-closed capture error or a structural delta failure aborts BEFORE the
+    pointer flip while leaving the candidate resumable.
 
 These exercise the loop against real sealed candidate databases and a real
 on-disk tree; the single-file delta machinery is injected so the loop's own
@@ -33,6 +35,7 @@ from daecore.retrieval.build.contract import (
     ArtifactDigest,
     BuildSemanticContract,
     SourceRevision,
+    SourceSnapshotItem,
 )
 from daecore.retrieval.build.inventory import (
     InventoryUnreadableError,
@@ -41,7 +44,6 @@ from daecore.retrieval.build.inventory import (
 from daecore.retrieval.build.reconcile import (
     DeltaApplication,
     DeltaApplicationFailedError,
-    NonQuiescentSourcesError,
     _run_reconcile_rounds,
     reconcile_after_flip,
     reconcile_before_flip,
@@ -421,15 +423,17 @@ def test_a_change_landing_during_apply_is_never_published_unconfirmed(
 
 
 # ---------------------------------------------------------------------------
-# Aborts before the flip
+# Sources that never settle publish what landed, with drift
 # ---------------------------------------------------------------------------
 
-def test_never_settling_sources_abort_after_max_rounds_without_publishing(
-    tmp_path, repo,
-):
-    # Bounded verdict: sources that keep moving must abort BEFORE the flip and
-    # must NOT record a publication phase (mutation: recording the phase before
-    # the loop, or on the abort path, fails here).
+def _attested_paths(conn) -> set[str]:
+    return {entry["normalized_path"] for entry in json.loads(read_publication_inventory_json(conn))}
+
+
+def test_never_settling_sources_publish_what_landed_with_drift(tmp_path, repo):
+    # Edits never stop a build: after the last round the candidate seals the
+    # last inventory that verifiably landed and names the drift, instead of
+    # refusing. The file still arriving belongs to the next sync.
     cfg = _config("ws-a", repo)
     conn = _seal(tmp_path / "index.db.gen-0001", cfg)
     churn = {"n": 0}
@@ -441,29 +445,27 @@ def test_never_settling_sources_abort_after_max_rounds_without_publishing(
     try:
         _write(repo, "seed.md", "# Seed\n\nStarts the churn.\n")
 
-        with pytest.raises(NonQuiescentSourcesError) as excinfo:
-            reconcile_before_flip(
-                conn,
-                [cfg],
-                generation=1,
-                session=_NullSession(),
-                apply_delta=_Recorder(on_apply=_keep_changing),
-                max_rounds=3,
-            )
+        outcome = reconcile_before_flip(
+            conn,
+            [cfg],
+            generation=1,
+            session=_NullSession(),
+            apply_delta=_Recorder(on_apply=_keep_changing),
+            max_rounds=3,
+        )
 
-        assert "3" in str(excinfo.value)
-        assert read_publication_state(conn) is None
+        assert outcome.quiescent is False and "across 3 catch-up rounds" in outcome.drift
+        assert read_publication_state(conn).phase == "pre-flip-complete"
+        attested = _attested_paths(conn)
+        assert {"docs/seed.md", "docs/churn-2.md"} <= attested and "docs/churn-3.md" not in attested
+        assert outcome.inventory_sha256 != capture_current_inventory([cfg]).sha256
     finally:
         conn.close()
 
 
-def test_a_non_quiescent_abort_leaves_a_consistent_resumable_candidate(
-    tmp_path, repo,
-):
-    # Never destroy the candidate for non-quiescence. After the abort the sealed
-    # manifest and its source rows must still agree, and the stage seals must
-    # NOT contradict the corpus the applies mutated -- otherwise the next build
-    # quarantines the candidate and every completed inference is thrown away.
+def test_a_drifted_candidate_is_sealed_consistently(tmp_path, repo):
+    # The seal after drift must leave the manifest and the stage seals agreeing
+    # with the corpus the applies produced, or finalization refuses the candidate.
     cfg = _config("ws-a", repo)
     conn = _seal(tmp_path / "index.db.gen-0001", cfg)
     churn = {"n": 0}
@@ -474,23 +476,24 @@ def test_a_non_quiescent_abort_leaves_a_consistent_resumable_candidate(
 
     try:
         _write(repo, "seed.md", "# Seed\n\nStarts the churn.\n")
-        with pytest.raises(NonQuiescentSourcesError):
-            reconcile_before_flip(
-                conn,
-                [cfg],
-                generation=1,
-                session=_NullSession(),
-                apply_delta=_Recorder(on_apply=_keep_changing),
-                max_rounds=2,
-            )
+        outcome = reconcile_before_flip(
+            conn,
+            [cfg],
+            generation=1,
+            session=_NullSession(),
+            apply_delta=_Recorder(on_apply=_keep_changing),
+            max_rounds=2,
+        )
 
+        assert outcome.quiescent is False
         # read_source_revision re-derives and re-verifies against the manifest.
-        assert read_source_revision(conn) is not None
+        assert read_source_revision(conn).sha256 == SourceRevision.from_items(
+            SourceSnapshotItem(**entry) for entry in json.loads(read_publication_inventory_json(conn))
+        ).sha256
         from daecore.retrieval.build.state import read_completed_stages
 
-        assert read_completed_stages(conn) == (), (
-            "stage seals must be cleared for the mutation window so a candidate "
-            "abandoned mid-reconcile stays adoptable"
+        assert {stage.stage for stage in read_completed_stages(conn)} >= {"rows", "facets"}, (
+            "the seal recomputes the stages from the corpus the applies produced"
         )
     finally:
         conn.close()
@@ -504,7 +507,7 @@ def test_an_unreadable_source_root_aborts_before_the_flip(tmp_path, repo):
     try:
         (repo / "docs" / "a.md").write_text("changed\n", encoding="utf-8")
 
-        def _explode(_configs, *, allow_missing_roots=False):
+        def _explode(_configs, *, allow_missing_roots=False, previous=None):
             raise InventoryUnreadableError("source file is not readable: a.md")
 
         import daecore.retrieval.build.reconcile as reconcile_mod
@@ -814,14 +817,15 @@ def test_a_pre_flip_structural_delta_failure_aborts_without_attesting(
 # The two-inventory proof requires the applied bytes to be the captured bytes
 # ---------------------------------------------------------------------------
 
-def test_an_a_b_a_content_race_never_reaches_pre_flip_complete(tmp_path, repo):
+def test_an_a_b_a_content_race_is_never_attested_before_the_flip(tmp_path, repo):
     # THE A-B-A oracle. The capture reads bytes A, the delta engine reopens the
     # path and parses bytes B, and the file returns to A before the next
     # capture: the two inventories agree while the database holds B. The
     # engine reports the digest it actually parsed; when it never matches the
-    # captured item, the baseline must never advance and the bounded verdict
-    # must refuse publication — agreement between captures alone proves
-    # nothing about what was applied.
+    # captured item, the baseline must never advance, and once the rounds run
+    # out the attestation must leave the file out — agreement between captures
+    # alone proves nothing about what was applied, so a later comparison
+    # applies it again.
     cfg = _config("ws-a", repo)
     conn = _seal(tmp_path / "index.db.gen-0001", cfg)
     try:
@@ -830,30 +834,29 @@ def test_an_a_b_a_content_race_never_reaches_pre_flip_complete(tmp_path, repo):
         )
         divergent = hashlib.sha256(b"bytes B the engine really parsed").hexdigest()
 
-        with pytest.raises(NonQuiescentSourcesError):
-            reconcile_before_flip(
-                conn,
-                [cfg],
-                generation=1,
-                session=_NullSession(),
-                apply_delta=lambda _item, _kind: DeltaApplication(
-                    action="modified", content_sha256=divergent,
-                ),
-                max_rounds=3,
-            )
+        outcome = reconcile_before_flip(
+            conn,
+            [cfg],
+            generation=1,
+            session=_NullSession(),
+            apply_delta=lambda _item, _kind: DeltaApplication(
+                action="modified", content_sha256=divergent,
+            ),
+            max_rounds=3,
+        )
 
-        assert read_publication_state(conn) is None, (
-            "a candidate whose applied bytes never matched a capture must not "
-            "carry a publication phase"
+        assert outcome.quiescent is False and outcome.drift
+        assert "docs/a.md" not in _attested_paths(conn), (
+            "content no capture recorded must never be attested"
         )
     finally:
         conn.close()
 
 
-def test_an_a_b_a_content_race_withholds_post_flip_completion(tmp_path, repo):
-    # The post-flip twin: same race, but the pointer has already moved, so the
-    # honest outcome is a withheld completion (another reconcile finishes it),
-    # never `complete` over content no inventory attests.
+def test_an_a_b_a_content_race_completes_without_attesting_the_file_after_the_flip(tmp_path, repo):
+    # The post-flip twin: same race, but the pointer has already moved. Edits
+    # never stop a build, so completion is recorded with drift, yet never over
+    # content no inventory attests: the raced file stays out of the attestation.
     cfg = _config("ws-a", repo)
     conn = _post_flip_ready(tmp_path, cfg)
     try:
@@ -871,8 +874,40 @@ def test_an_a_b_a_content_race_withholds_post_flip_completion(tmp_path, repo):
             max_rounds=3,
         )
 
-        assert outcome.complete is False
-        assert read_publication_state(conn).phase == "pre-flip-complete"
+        assert outcome.complete is True and "across 3 catch-up rounds" in outcome.drift
+        assert read_publication_state(conn).phase == "complete"
+        assert "docs/late.md" not in _attested_paths(conn)
+    finally:
+        conn.close()
+
+
+def test_a_raced_file_stays_unattested_after_a_later_round_settles(tmp_path, repo):
+    # The raced file returns to its sealed bytes before the next capture while
+    # another file arrives: that round settles without reapplying the raced
+    # file, so the database still holds bytes no capture recorded and the
+    # attestation must keep leaving it out.
+    cfg = _config("ws-a", repo)
+    conn = _seal(tmp_path / "index.db.gen-0001", cfg)
+    sealed_bytes = (repo / "docs" / "a.md").read_bytes()
+    divergent = hashlib.sha256(b"bytes B the engine really parsed").hexdigest()
+
+    def _apply(item, kind):
+        if item.normalized_path != "docs/a.md":
+            return DeltaApplication(action=_ACTION_FOR_KIND[kind], content_sha256=item.content_sha256)
+        (repo / "docs" / "a.md").write_bytes(sealed_bytes)
+        _write(repo, "c.md", "# Charlie\n\nArrived during the race.\n")
+        return DeltaApplication(action="modified", content_sha256=divergent)
+
+    try:
+        (repo / "docs" / "a.md").write_text("# Alpha\n\nRewritten after the seal.\n", encoding="utf-8")
+
+        outcome = reconcile_before_flip(
+            conn, [cfg], generation=1, session=_NullSession(), apply_delta=_apply, max_rounds=3,
+        )
+
+        assert outcome.quiescent is True
+        attested = _attested_paths(conn)
+        assert "docs/c.md" in attested and "docs/a.md" not in attested
     finally:
         conn.close()
 

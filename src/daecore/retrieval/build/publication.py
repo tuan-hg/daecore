@@ -136,6 +136,17 @@ def _apply_inventory_delta(
     )
 
 
+def _report_drift(drift: str | None) -> None:
+    """Name what a full build left to the next sync, as a scoped build does."""
+    if drift:
+        term.step(
+            'warn',
+            'Workspace sources changed during indexing',
+            detail=f'{drift}; changed files are picked up by the next sync',
+            stream=sys.stderr,
+        )
+
+
 def _reconcile_candidate_before_flip(
     config: Config,
     *,
@@ -198,6 +209,7 @@ def _reconcile_candidate_before_flip(
             apply_delta=_apply_delta,
             allow_empty=allow_empty,
         )
+        _report_drift(outcome.drift)
         record_publication_evidence(conn, {
             'rounds': outcome.rounds,
             'inventory_sha256': outcome.inventory_sha256,
@@ -322,6 +334,7 @@ def _complete_publication_after_flip(
                 key=PUBLICATION_COMPLETION_META,
             )
             conn.commit()
+            _report_drift(outcome.drift)
             if result is not None:
                 result['chunk_count'] = profiles.get_chunk_count(conn)
                 result['workspace_chunks'] = profiles.get_workspace_chunk_counts(conn)
