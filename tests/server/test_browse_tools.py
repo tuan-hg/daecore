@@ -915,6 +915,9 @@ def test_an_unresolved_workspace_is_a_lane_not_read_never_a_count_of_zero(tmp_pa
     (notice,) = [notice for notice in listed.get('notices') or [] if notice['code'] == 'corpus_workspace_unresolved']
     assert '; enabled workspaces: test;' in notice['message'], 'the names a request could select instead'
     assert listed['outcome'] == 'degraded'
+    passages = _call(tools['browse'], filters={'id_prefix': ['corp_']}, ctx=_ctx('Codex'))
+    assert passages['outcome'] == 'degraded' and not passages['items']
+    assert 'not proof of absence' in passages['next'], 'an unread lane is not an empty listing'
 
 
 def test_a_fresh_home_is_a_memory_only_setup_with_nothing_unresolved(tmp_path):

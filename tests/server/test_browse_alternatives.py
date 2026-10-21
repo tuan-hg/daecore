@@ -1,0 +1,47 @@
+"""Empty listings offer applicable changes without widening workspace scope."""
+from datetime import UTC, datetime, timedelta
+from functools import partial
+
+import pytest
+
+from tests._helpers.evidence_ids import shown
+from tests._helpers.replies import rendered
+from tests.server.test_recall_support import served as served
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+@pytest.mark.parametrize(('filters', 'expected', 'absent'), [
+    ({'contains': 'unseen blue heron', 'id_prefix': ['mem_']}, ('match', 'any', 'fewer', 'state'), ('archived', 'workspaces')),
+    ({'contains': 'unseen', 'id_prefix': ['corp_']}, ('spelling', 'archived'), ('state', 'workspaces')),
+    ({'contains': 'unseen heron', 'match': 'any', 'state': 'all', 'archived': True}, ('fewer',), ('"any"', '"all"', 'archived', 'workspaces')),
+    pytest.param({'contains': 'as_of', 'id_prefix': ['mem_']}, ('spelling', 'state'),
+                 ('"any"', 'fewer', 'archived', 'workspaces'), id='single_identifier'),
+])
+def test_empty_browse_suggests_only_applicable_filter_changes(served, filters, expected, absent):
+    tools, _base, _store = served
+    reply = rendered(tools['browse'](filters=filters, workspaces='all' if 'corp_' in filters.get('id_prefix', ['corp_']) else 'current'))
+    assert reply['outcome'] == 'empty', reply
+    hint = reply['next']
+    assert all(word in hint for word in expected), hint
+    assert not any(word in hint for word in absent), hint
+
+
+def test_an_empty_page_with_a_cursor_continues_before_suggesting_changed_filters(served, monkeypatch):
+    from daecore.server.reads import exact
+    from daecore.server.reads.exact import PageLimits
+
+    tools, _base, store = served
+    now = datetime(2026, 10, 20, tzinfo=UTC)
+    target = store.remember('The as_of identifier.', now=now).record
+    for index in range(4):
+        store.remember(f'As of release {index}, nothing changed.', now=now + timedelta(seconds=index + 1))
+    monkeypatch.setattr(exact, 'read_exact_page', partial(exact.read_exact_page,
+                                                       limits=PageLimits(ordinary_confirmations=2, identifier_confirmations=2)))
+    filters = {'id_prefix': ['mem_'], 'contains': 'as_of'}
+    page = rendered(tools['browse'](filters=filters))
+    assert not page.get('items') and page['cursor']
+    assert 'cursor' in page['next'] and 'same filters' in page['next'] and '"any"' not in page['next']
+    while page.get('cursor') and not page.get('items'):
+        page = rendered(tools['browse'](filters=filters, cursor=page['cursor']))
+    assert [item['id'] for item in page['items']] == [shown(target.id)]

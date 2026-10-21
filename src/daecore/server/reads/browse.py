@@ -22,6 +22,7 @@ class BrowseReadPage(TypedDict):
     population: dict
     degradations: list[str]
     totals: NotRequired[dict]
+    next: NotRequired[str]
 
 
 def browse_request(filters: Filters, *, order: str = 'newest_first') -> ExactRequest:
@@ -36,6 +37,30 @@ def _shown_time(value: str | None, precision: str) -> str | None:
         return value[:10]
     parsed = parse_time(value)
     return format_seconds(parsed) if parsed is not None else value
+
+
+def _empty_next(filters: Filters, *, cursor: str | None, degraded: bool) -> str:
+    if cursor:
+        return 'Continue browse with the returned cursor and the same filters; this page does not exhaust the listing.'
+    if degraded:
+        return 'The notices say what this listing could not read, so an empty page is not proof of absence.'
+    changes = []
+    if filters.query is not None:
+        # One identifier can contain several index words but remains one term;
+        # changing all to any cannot relax it.
+        if len(filters.query.parts) > 1:
+            if filters.query.mode != 'any':
+                changes.append('try filters.match: "any" for records containing any of those words')
+            changes.append('use fewer words in filters.contains')
+        else:
+            changes.append('try another spelling in filters.contains')
+    if filters.wants_memory and filters.state != 'all':
+        changes.append('if other memory revisions matter, set filters.state: "all"')
+    if filters.wants_corpus and not filters.archived:
+        changes.append('if archived documents matter, set filters.archived: true')
+    if not changes:
+        changes.append('review the filters and remove a restriction only if the task allows it')
+    return 'No records matched these filters. To change the listing, ' + '; '.join(changes) + '.'
 
 
 def browse_projection(prefix: ExactPrefix) -> BrowseReadPage:
@@ -73,4 +98,6 @@ def browse_projection(prefix: ExactPrefix) -> BrowseReadPage:
     }
     if prefix.totals is not None:
         page['totals'] = dict(prefix.totals)
+    if not items:
+        page['next'] = _empty_next(prefix.request.population, cursor=page['cursor'], degraded=bool(prefix.degradations))
     return page

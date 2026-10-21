@@ -186,6 +186,7 @@ class BrowseView(TypedDict, total=False):
     full_text: list[BrowseFullTextView]
     totals: dict[str, Any]
     more: dict[str, int]
+    next: str
 
 
 class StatsView(TypedDict, total=False):
@@ -509,6 +510,8 @@ def browse_view(packet: dict, *, include: frozenset[str]) -> dict:
             facts.append({'id': item['id'], **fact})
         items.append(shown)
     view = {'items': items, 'count': packet['count']}
+    if packet.get('next'):
+        view['next'] = packet['next']
     if packet.get('cursor') is not None:
         view['cursor'] = packet['cursor']
     if population := _population(packet):
