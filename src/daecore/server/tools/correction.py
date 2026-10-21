@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import functools
 from types import SimpleNamespace
-from typing import Annotated
+from typing import Annotated, get_args
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
@@ -29,7 +29,7 @@ from daecore.server.packets import (
     exception_outcome,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import Citations, Model
+from daecore.server.tools._arguments import AnnotationOperation, Citation, Citations, Model
 from daecore.server.tools._evidence import (
     corpus_citation_resolver,
 )
@@ -135,7 +135,7 @@ def supersede_memory(
         'The corrected body. Give it to replace the memory; omit it to retire a claim that is simply wrong.'
     ))] = None,
     citations: Citations = None,
-    reason_citations: Annotated[list[dict] | None, Field(description=(
+    reason_citations: Annotated[list[Citation] | None, Field(description=(
         'Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must '
         'occur once in the reason. Kept on the correction, never on the new body.'
     ))] = None,
@@ -384,7 +384,7 @@ def merge_memories(
     ))],
     model: Model,
     citations: Citations = None,
-    reason_citations: Annotated[list[dict] | None, Field(description=(
+    reason_citations: Annotated[list[Citation] | None, Field(description=(
         'Evidence for the correction reason itself, in the same shape as `citations`; kept on the correction, '
         'never on the new body.'
     ))] = None,
@@ -725,7 +725,7 @@ def annotate_memory(
         'The note, at most 512 characters, for add/edit. For withdrawal, set operation="withdraw" and content=null.'
     ))],
     model: Model,
-    operation: Annotated[str, Field(description='`add` (default), `edit` or `withdraw`.')] = 'add',
+    operation: Annotated[AnnotationOperation, Field(description='`add` (default), `edit` or `withdraw`.')] = 'add',
     annotation_event_id: Annotated[str | None, Field(description=(
         "For edit and withdraw: the note's `annotation_event_id`, as inspect's `notes` or its last result "
         "shows it."
@@ -790,7 +790,7 @@ def annotate_memory(
     packet = annotation_packet
     if not id or not isinstance(id, str):
         return _failed(packet, 'invalid_request', "id must be a non-empty string.")
-    if operation not in {'add', 'edit', 'withdraw'}:
+    if operation not in get_args(AnnotationOperation):
         return _failed(packet, 'invalid_request', "operation must be 'add', 'edit', or 'withdraw'.")
     if operation != 'withdraw' and (not content or not isinstance(content, str)):
         return _failed(packet, 'invalid_request', "content must be a non-empty annotation.")

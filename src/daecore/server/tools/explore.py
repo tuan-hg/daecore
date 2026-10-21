@@ -16,6 +16,7 @@ from pydantic import Field
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import ExplorePacket, PendingToolResult, explore_packet
+from daecore.server.reads.link_walks import Direction
 from daecore.server.rendering import reply_view
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
@@ -55,7 +56,7 @@ def explore_link(
         'form shown or any unique prefix of at least 8 characters after the underscore), or an indexed '
         'workspace-relative file path, optionally `path#heading`.'
     ))],
-    direction: Annotated[str, Field(description='`both` (default), `outgoing` or `incoming`.')] = 'both',
+    direction: Annotated[Direction, Field(description='`both` (default), `outgoing` or `incoming`.')] = 'both',
     depth: Annotated[int, Field(description=(
         'Hops from the root, 1 (default) to 3; more hops also follow the links of the items reached.'
     ))] = 1,

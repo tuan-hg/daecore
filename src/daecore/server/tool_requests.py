@@ -168,6 +168,46 @@ class ToolRequestMiddleware:
                                 registered=_registered(audit.tool))
 
 
+# Keywords whose values are data rather than schemas, copied as they are.
+_DATA_KEYWORDS = frozenset({'default', 'enum', 'const', 'examples', 'required'})
+
+
+def _served_schema(schema: dict) -> dict:
+    """``schema`` as hosts receive it: each local ``$ref`` replaced by its
+    definition, and without the titles that only repeat a property's name.
+
+    Several hosts resolve references poorly or not at all, and every byte of
+    a tool list is sent with each model request. No argument type refers to
+    itself; one that did would have no finite inline form and fails
+    construction here.
+    """
+    definitions = schema.get('$defs', {})
+
+    def resolve(node, path: tuple[str, ...]):
+        if isinstance(node, list):
+            return [resolve(item, path) for item in node]
+        if not isinstance(node, dict):
+            return node
+        shown = {}
+        for key, value in node.items():
+            if key in ('$defs', '$ref', 'title'):
+                continue
+            if key == 'properties':
+                shown[key] = {name: resolve(child, path) for name, child in value.items()}
+            else:
+                shown[key] = value if key in _DATA_KEYWORDS else resolve(value, path)
+        reference = node.get('$ref')
+        if reference is None:
+            return shown
+        name = reference.removeprefix('#/$defs/')
+        if name == reference or name not in definitions or name in path:
+            raise RuntimeError(f'argument schema reference {reference!r} cannot be inlined')
+        # Keys beside the reference, such as its description, describe this use.
+        return {**resolve(definitions[name], (*path, name)), **shown}
+
+    return resolve(schema, ())
+
+
 def harden_registered_tool_arguments(fastmcp: Any) -> None:
     """Make every registered MCPServer argument model reject unknown fields,
     and serve each description without its source indentation: hosts cut
@@ -189,7 +229,7 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
             raise RuntimeError(f'MCPServer tool {name!r} has no argument model')
         model.model_config['extra'] = 'forbid'
         model.model_rebuild(force=True)
-        parameters = model.model_json_schema(by_alias=True)
+        parameters = _served_schema(model.model_json_schema(by_alias=True))
         if parameters.get('additionalProperties') is not False:
             raise RuntimeError(
                 f'MCPServer tool {name!r} did not reject unknown arguments'

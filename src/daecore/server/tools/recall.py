@@ -26,7 +26,7 @@ from daecore.server.reads.clamps import validate_query
 from daecore.server.rendering import reply_view
 from daecore.server.scoping import resolve_request_workspace
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import Workspaces
+from daecore.server.tools._arguments import Focus, IdPrefix, Workspaces
 
 # Codes a caller can act on by retrying (after restarting without a cursor,
 # or once the busy reader frees up); validation and refusals are final.
@@ -135,7 +135,7 @@ def recall(
         'limit chosen?"; a longer one is refused. Include a known condition when it changes the answer; avoid '
         'speculative alternatives or long lists of terms.'
     ))],
-    focus: Annotated[str | None, Field(description=(
+    focus: Annotated[Focus | None, Field(description=(
         'Presentation only: changes neither the ranking nor source wording, so do not repeat a '
         'query under other focuses. Omit for `general`, or one of `decision`, `constraint`, `mechanism`, '
         "`procedure`, `trap`. Each item's `roles` are the classifier's labels, strongest first: "
@@ -146,7 +146,7 @@ def recall(
         + ' '.join(f'`{name}`: {profile["guide"]}' for name, profile in FOCUS_PROFILES.items())
     ))] = None,
     workspaces: Workspaces = 'current',
-    id_prefix: Annotated[list[str] | None, Field(description=(
+    id_prefix: Annotated[list[IdPrefix] | None, Field(description=(
         'Omit for every kind. Distinct kinds to search and rank, by the id prefix items carry: `mem_` owned '
         'memory, `imp_` imported memory, `corp_` source passages; without `corp_` leave workspaces at '
         '`current`.'

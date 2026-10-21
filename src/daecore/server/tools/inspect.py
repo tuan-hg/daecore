@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
@@ -17,6 +17,7 @@ from daecore.server.notices import tool_notices
 from daecore.server.packets import InspectionPacket, inspection_result
 from daecore.server.rendering import ReplyView, reply_view
 from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tools._arguments import InspectSection
 
 logger = logging.getLogger(__name__)
 # A prefix several visible records share: the error names each exactly.
@@ -31,7 +32,7 @@ def inspect(
         'An id a read tool returned: `mem_`, `imp_` or `corp_`, or with links also `doc_`. The short form shown '
         'works, as does any unique prefix of at least 8 characters after the underscore.'
     ))],
-    include: Annotated[list[str] | None, Field(description=(
+    include: Annotated[list[InspectSection] | None, Field(description=(
         'Optional distinct section names; omitted sections are listed in more. Memory: events (this page\'s '
         'projected history, total and continuation); delivered_queries (recent completed response deliveries, '
         'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels, declarations and '
@@ -42,8 +43,8 @@ def inspect(
         'and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence '
         '(source occurrence details), scores. more counts list entries, text characters or object fields; '
         'events and delivered_queries count rows, bodies counts available referenced bodies. Keep events '
-        'included when continuing its page. With links: true omit include. Unknown names, duplicates or names '
-        'from the other lane are invalid_request.'
+        'included when continuing its page. With links: true omit include. Duplicates or names from the other '
+        'lane are invalid_request.'
     ))] = None,
     cursor: Annotated[str | None, Field(description=(
         'With include: ["events"], the previous events.continuation; with links: true, links.continuation. Keep '
@@ -52,7 +53,7 @@ def inspect(
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
     ))] = False,
-    workspaces: Annotated[str | list[str], Field(description=(
+    workspaces: Annotated[Literal['current', 'all'] | list[str], Field(description=(
         'With links only: whose documents count, `current` (default: the request\'s own workspace, which the '
         'reply names in `workspace`), `all`, or a list of exact workspace names. Broaden only for a reason in '
         'the task; an empty result alone is not one.'

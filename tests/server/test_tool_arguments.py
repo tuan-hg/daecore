@@ -1,0 +1,171 @@
+"""Served argument schemas restate what the code reading the arguments accepts.
+
+Every closed value set a tool publishes, and every closed object's keys, must
+equal the constants and key sets of the code that reads the argument; that
+code still checks what a schema cannot say. A served schema is what hosts
+receive, so it leaves no reference to resolve and repeats no titles.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from typing import NotRequired, TypedDict
+
+import pytest
+from mcp.server.mcpserver import MCPServer
+from pydantic import ConfigDict, with_config
+
+from daecore.memory import filtering
+from daecore.memory.records.citations import _CITATION_INPUT_FIELDS
+from daecore.retrieval.presentation import FOCUS_VALUES
+from daecore.server import reply_views, tool_requests
+from daecore.server.reads import exact
+
+
+@with_config(ConfigDict(extra='forbid'))
+class Part(TypedDict):
+    name: str
+    label: NotRequired[str | None]
+
+
+@with_config(ConfigDict(extra='forbid'))
+class Node(TypedDict):
+    children: list[Node]
+
+
+@pytest.fixture(scope='module')
+def served() -> dict[str, dict]:
+    import daecore.server.application as srv
+
+    return {tool.name: tool.input_schema for tool in asyncio.run(srv.mcp.list_tools())}
+
+
+@pytest.fixture
+def fresh_registry(monkeypatch):
+    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_NAMES', {})
+    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_VALIDATION', {})
+    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', set())
+
+
+def _branch(schema: dict, kind: str) -> dict:
+    """The branch of a possibly nullable schema that has this JSON type."""
+    for branch in schema.get('anyOf', [schema]):
+        if branch.get('type') == kind:
+            return branch
+    raise AssertionError((kind, schema))
+
+
+def _values(schema: dict) -> tuple:
+    """The enum a schema, or the items of its array, accepts."""
+    for branch in schema.get('anyOf', [schema]):
+        if 'enum' in branch:
+            return tuple(branch['enum'])
+        if branch.get('type') == 'array':
+            return _values(branch['items'])
+    raise AssertionError(schema)
+
+
+def test_a_published_value_set_is_the_one_its_reader_accepts(served):
+    filters = _branch(served['browse']['properties']['filters'], 'object')['properties']
+    links = _branch(filters['links'], 'object')['properties']
+    contribution = _branch(filters['contributed_by'], 'object')['properties']
+    for schema, owner in (
+        (served['recall']['properties']['focus'], FOCUS_VALUES),
+        (served['recall']['properties']['id_prefix'], filtering.ID_PREFIXES),
+        (served['browse']['properties']['order'], exact.ORDERS),
+        (served['browse']['properties']['include'], reply_views.include_sections('browse')),
+        (served['fetch_stats']['properties']['include'], reply_views.include_sections('fetch_stats')),
+        (served['fetch_stats']['properties']['group_by'], exact.GROUP_DIMENSIONS),
+        (filters['id_prefix'], filtering.ID_PREFIXES),
+        (filters['state'], filtering.STATES),
+        (filters['facet'], filtering.FACETS),
+        (filters['lifecycle'], filtering.LIFECYCLES),
+        (filters['tier'], filtering.TIERS),
+        (filters['match'], filtering.MATCH_MODES),
+        (contribution['action'], tuple(filtering.ACTIONS)),
+        (links['type'], filtering.LINK_TYPES),
+        (links['direction'], filtering.LINK_DIRECTIONS),
+        (links['status'], filtering.CITATION_STATUSES),
+    ):
+        assert _values(schema) == tuple(owner), schema
+    # Inspect publishes both lanes' sections and refuses a name from the other one.
+    lanes = {*reply_views.include_sections('inspect', 'mem_'), *reply_views.include_sections('inspect', 'corp_')}
+    assert set(_values(served['inspect']['properties']['include'])) == lanes
+
+
+def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
+    filters = _branch(served['browse']['properties']['filters'], 'object')
+    assert filters['additionalProperties'] is False and set(filters['properties']) == filtering._FILTER_KEYS
+    for name, owner in (('created_by', filtering._ATTRIBUTION_KEYS),
+                        ('contributed_by', filtering._CONTRIBUTION_KEYS), ('links', filtering._LINK_KEYS)):
+        nested = _branch(filters['properties'][name], 'object')
+        assert nested['additionalProperties'] is False and set(nested['properties']) == owner, name
+    assert _branch(served['fetch_stats']['properties']['filters'], 'object') == filters
+    for tool, argument in (('remember', 'citations'), ('supersede_memory', 'citations'),
+                           ('supersede_memory', 'reason_citations'), ('merge_memories', 'citations'),
+                           ('merge_memories', 'reason_citations'), ('annotate_memory', 'citations'),
+                           ('update_citations', 'add')):
+        citation = _branch(served[tool]['properties'][argument], 'array')['items']
+        assert citation['additionalProperties'] is False, (tool, argument)
+        assert set(citation['properties']) == _CITATION_INPUT_FIELDS, (tool, argument)
+
+
+def test_a_served_schema_leaves_nothing_for_the_host_to_resolve(served):
+    for name, schema in served.items():
+        text = json.dumps(schema)
+        assert '$ref' not in text and '$defs' not in text and '"title"' not in text, name
+
+
+def test_hardening_inlines_each_type_and_keeps_a_property_called_title(fresh_registry):
+    app = MCPServer('schema-probe')
+
+    @app.tool()
+    def probe(title: str, part: Part | None = None) -> dict:
+        return {'title': title, 'part': part}
+
+    tool_requests.harden_registered_tool_arguments(app)
+    (tool,) = asyncio.run(app.list_tools())
+    schema = tool.input_schema
+    assert set(schema['properties']) == {'title', 'part'} and schema['required'] == ['title']
+    assert schema['properties']['title'] == {'type': 'string'}
+    part = _branch(schema['properties']['part'], 'object')
+    assert part['additionalProperties'] is False and part['required'] == ['name']
+    assert '$ref' not in json.dumps(schema)
+
+
+def test_a_self_referring_argument_type_fails_construction(fresh_registry):
+    app = MCPServer('recursive-probe')
+
+    @app.tool()
+    def probe(node: Node) -> dict:
+        return {'node': node}
+
+    with pytest.raises(RuntimeError, match='cannot be inlined'):
+        tool_requests.harden_registered_tool_arguments(app)
+
+
+@pytest.mark.parametrize(('tool', 'sent', 'message'), [
+    ('browse', {'filters': {'state': 'gone'}}, "filters.state: Input should be 'current', 'retired' or 'all'"),
+    ('browse', {'filters': {'stat': 'current'}}, 'filters.stat: Extra inputs are not permitted'),
+    ('fetch_stats', {'group_by': ['creator']}, 'group_by.0: Input should be '),
+    ('remember', {'content': 'A note.', 'model': None, 'citations': [{'target_id': 'mem_1', 'note': 'x'}]},
+     'citations.0.note: Extra inputs are not permitted'),
+    ('annotate_memory', {'id': 'mem_1', 'content': None, 'model': None, 'operation': 'remove'},
+     "operation: Input should be 'add', 'edit' or 'withdraw'"),
+])
+def test_a_closed_value_or_object_is_refused_at_the_boundary(monkeypatch, tmp_path, fresh_registry,
+                                                              tool, sent, message):
+    import daecore.server.application as srv
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    tool_requests.harden_registered_tool_arguments(srv.mcp)
+
+    async def call_next(_ctx):  # pragma: no cover - a refusal never dispatches
+        raise AssertionError('a refused call reached its tool')
+
+    ctx = SimpleNamespace(method='tools/call', params={'name': tool, 'arguments': sent})
+    result = asyncio.run(tool_requests.ToolRequestMiddleware()(ctx, call_next))
+    error = json.loads(result.content[0].text)['error']
+    # Named by field with the values that would work, never the value sent.
+    assert error['code'] == 'invalid_arguments' and error['message'].startswith(message), error

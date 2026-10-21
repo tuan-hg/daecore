@@ -27,7 +27,14 @@ from daecore.server.packets import (
 from daecore.server.rendering import reply_view
 from daecore.server.scoping import resolve_workspace_selection
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import Workspaces
+from daecore.server.tools._arguments import (
+    BrowseSection,
+    Filters,
+    GroupDimension,
+    Order,
+    StatsSection,
+    Workspaces,
+)
 
 _RETRYABLE_CODES = frozenset({'retrieval_busy', 'snapshot_changed', 'cursor_stale', 'links_unavailable'})
 logger = logging.getLogger(__name__)
@@ -114,45 +121,36 @@ def _lanes(filters, *, links: bool):
 
 @mcp_tool_guard('browse', breach_check=True)
 def browse(
-    filters: Annotated[dict | None, Field(description=(
-        'Optional closed object; an omitted key restricts nothing. `id_prefix`: a nonempty subset of `mem_`, '
-        '`imp_`, `corp_`. `state`: `current` (default), `retired` or `all`. `created_by` and `contributed_by`: '
-        'objects with `client` and/or `model`, where null matches unknown attribution; `contributed_by` also '
-        'takes `action` (created, reaffirmed, reinforced, annotated, superseded, reverted, cited) and `from` / '
-        '`to` dates, all matching one and the same retained event. `source_provider`: an exact provider string '
-        'such as `codex`, for imported memory. `recorded_from` / '
-        "`recorded_to`: inclusive YYYY-MM-DD dates; for memory the day it was recorded, for a source passage its "
-        "document's own date (undated passages sort last and fall outside these bounds). `facet`: trap, "
-        "decision, constraint, mechanism, "
-        "procedure or observation, with `strict` (default true: the current classifier's contract cut over "
-        'stored scores, which only '
-        'records it scored can pass; false: the broader stored labels). `scored`: true for records the current '
-        'classifier scored, false for the rest, stamped by an older or foreign classifier or by none; with a '
-        '`facet`, false needs `strict: false`. `lifecycle` (`active`, `dormant`: outside the active working set, '
-        'not wrong or erased) and `tier` (`short`, `long`): owned memory only. `origin_workspace`: a workspace '
-        'name, meaning memory attribution and corpus '
-        'membership. `contains`: words a record\'s own text holds, up to 2,000 characters and 32 distinct '
-        'words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that '
-        'whole identifier, ignoring case; null or blank adds no word filter. `match`, with `contains`: `all` '
-        '(default: every word, in any order), `any` (at least one) or `phrase` (the words in that order). `links` '
-        '(memory only): `type` cites, links_to, replaced_by or any (default); `direction` out (default), in or '
-        'both; for citations a memory makes (cites, out) `status` current, modified, stale or unresolved as '
-        'the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. '
-        '`archived` (source passages only): true also lists passages of archived documents (in an `archive` or '
-        '`archived` folder, sealed by configuration, or marked Archived, Superseded and the like in their '
-        'opening status), each marked `archived: true`.'
+    filters: Annotated[Filters | None, Field(description=(
+        'An omitted key restricts nothing. `id_prefix`: a nonempty subset. `state`: default `current`. '
+        '`created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; '
+        '`contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. '
+        '`source_provider`: an exact provider such as `codex`, for imported memory. `recorded_from` / '
+        '`recorded_to`: inclusive YYYY-MM-DD dates; for memory the day it was recorded, for a source passage '
+        "its document's own date (an undated passage falls outside them). `facet`, with `strict` (default "
+        "true: the current classifier's contract cut, which only records it scored can pass; false: the "
+        'broader stored labels). `scored`: whether the current classifier scored the record; with a `facet`, '
+        'false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or '
+        'erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory '
+        "attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 "
+        'characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` '
+        'or `-` matches only that whole identifier; null or blank adds no word filter. `match`, with '
+        '`contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in '
+        'order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a '
+        'memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` '
+        'lists memory without such a link. `archived` (source passages only): true adds passages of archived '
+        'documents (an `archive` or `archived` folder, configuration, or an opening status such as '
+        'Superseded), each marked `archived: true`.'
     ))] = None,
     workspaces: Workspaces = 'current',
-    order: Annotated[str, Field(description=(
-        '`newest_first` (default) or `oldest_first` by `recorded_at`; equal times go by id the same way, and '
-        'undated passages come last either way.'
+    order: Annotated[Order, Field(description=(
+        'By `recorded_at`; equal times go by id the same way, and undated passages come last either way.'
     ))] = 'newest_first',
-    include: Annotated[list[str] | None, Field(description=(
-        'Optional distinct names. `record_facts` adds a list in item order, keyed by id, with each applicable '
-        'classification state, citation count, lifecycle and tier at read time; `more.record_facts` counts its '
-        'rows, and items without such facts add none. A complete classification is a stored stamp, not a claim '
-        'about truth or currency. `full_text` adds each item\'s whole body in place of its preview, so a page '
-        'may hold fewer items. Unknown names and duplicates are invalid_request.'
+    include: Annotated[list[BrowseSection] | None, Field(description=(
+        'Distinct names. `record_facts` adds, by item id in item order, each applicable classification state, '
+        'citation count, lifecycle and tier at read time (`more.record_facts` counts the rows); a complete '
+        'classification is a stored stamp, not a claim about truth or currency. `full_text` adds each '
+        'item\'s whole body in place of its preview, so a page may hold fewer items.'
     ))] = None,
     cursor: Annotated[str | None, Field(description=(
         'The `cursor` the previous page returned, with every other argument unchanged. Omit to start.'
@@ -233,12 +231,12 @@ def browse(
 
 @mcp_tool_guard('fetch_stats', breach_check=True)
 def fetch_stats(
-    filters: Annotated[dict | None, Field(description=(
+    filters: Annotated[Filters | None, Field(description=(
         "The closed filter object `browse` takes. Its `strict` decides which records a `facet` filter "
         'selects; the report counts both cuts either way.'
     ))] = None,
     workspaces: Workspaces = 'current',
-    group_by: Annotated[list[str] | None, Field(description=(
+    group_by: Annotated[list[GroupDimension] | None, Field(description=(
         'At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, '
         'contributor_action, source_provider, facet (stored labels), strict_facet (contract cut), lifecycle, '
         'tier, origin_workspace. Contributor dimensions keep same-event correlation and can overlap, so their '
@@ -246,7 +244,7 @@ def fetch_stats(
         'classifier never scored, is an explicit null bucket; a value a record kind cannot carry is '
         '`inapplicable`.'
     ))] = None,
-    include: Annotated[list[str] | None, Field(description=(
+    include: Annotated[list[StatsSection] | None, Field(description=(
         'Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic '
         'host-agent fallback is unknown unless a retained event names the client); classification (owned '
         'revisions in any selected state carrying a complete stamp from any classifier); citations (current '
@@ -255,7 +253,7 @@ def fetch_stats(
         'by indexed status, including pending and probable moves, and written links in owned bodies, active '
         'notes and selected source files by what they resolve to for this reader); snapshot (the memory and '
         'index revisions read). Each report\'s `population` field is its denominator; `more` names omitted reports. '
-        'Unknown names and duplicates are invalid_request.'
+        'Duplicates are invalid_request.'
     ))] = None,
     ctx: Context | None = None,
 ) -> StatsPacket:

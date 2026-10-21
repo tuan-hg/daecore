@@ -1,19 +1,105 @@
-"""Argument descriptions that several tools publish in their input schemas.
+"""Argument types and descriptions that several tools publish in their input schemas.
 
 A tool's description says what it is for and what it returns; its schema says
 what each argument means and which values it takes. Hosts cut long tool
 descriptions (Claude Code at 2,048 characters by default), so argument detail
 lives beside the argument instead of competing for that space.
+
+Every object argument is closed and every closed value set is an enum, so an
+agent reads the accepted shape instead of guessing it. The value sets restate
+the constants of the code that reads them, and the key sets the keys it reads;
+a contract test keeps each pair equal, and that code still checks what a
+schema cannot say, such as date order.
 """
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal, NotRequired, TypedDict
 
-from pydantic import Field
+from pydantic import ConfigDict, Field, with_config
 
-Workspaces = Annotated[str | list[str], Field(description=(
-    "Whose source documents count: `current` (default: the request's own workspace, which the reply names "
-    "in `workspace`), `all`, or a list of exact workspace names. Broaden only for a reason in the task; an "
+IdPrefix = Literal['mem_', 'imp_', 'corp_']
+RecordState = Literal['current', 'retired', 'all']
+Facet = Literal['trap', 'decision', 'constraint', 'mechanism', 'procedure', 'observation']
+Lifecycle = Literal['active', 'dormant']
+Tier = Literal['short', 'long']
+MatchMode = Literal['all', 'any', 'phrase']
+ContributionAction = Literal['created', 'reaffirmed', 'reinforced', 'annotated', 'superseded', 'reverted', 'cited']
+LinkType = Literal['cites', 'links_to', 'replaced_by', 'any']
+LinkDirection = Literal['out', 'in', 'both']
+CitationStatus = Literal['current', 'modified', 'stale', 'unresolved']
+Order = Literal['newest_first', 'oldest_first']
+GroupDimension = Literal[
+    'id_prefix', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',
+    'contributor_action', 'source_provider', 'facet', 'strict_facet', 'lifecycle', 'tier', 'origin_workspace',
+]
+Focus = Literal['general', 'decision', 'constraint', 'mechanism', 'procedure', 'trap']
+BrowseSection = Literal['record_facts', 'full_text']
+StatsSection = Literal['attribution', 'classification', 'citations', 'facets', 'links', 'snapshot']
+# Inspect's sections for either lane; the tool refuses a name from the other one.
+InspectSection = Literal[
+    'events', 'delivered_queries', 'scores', 'lineage', 'lifecycle', 'hashes', 'bodies', 'provenance',
+    'context', 'occurrence',
+]
+AnnotationOperation = Literal['add', 'edit', 'withdraw']
+
+
+@with_config(ConfigDict(extra='forbid'))
+class Citation(TypedDict):
+    target_id: str
+    source_quote: NotRequired[str | None]
+    target_quote: NotRequired[str | None]
+
+
+@with_config(ConfigDict(extra='forbid'))
+class AttributionFilter(TypedDict, total=False):
+    # A null matches unknown attribution.
+    client: str | None
+    model: str | None
+
+
+# `from` is a keyword, so this one is declared by its keys.
+ContributionFilter = with_config(ConfigDict(extra='forbid'))(TypedDict('ContributionFilter', {
+    'client': NotRequired[str | None],
+    'model': NotRequired[str | None],
+    'action': NotRequired[ContributionAction],
+    'from': NotRequired[str],
+    'to': NotRequired[str],
+}))
+
+
+@with_config(ConfigDict(extra='forbid'))
+class LinksFilter(TypedDict, total=False):
+    type: LinkType
+    direction: LinkDirection
+    status: CitationStatus
+    moved: Literal[True]
+    absent: bool
+
+
+@with_config(ConfigDict(extra='forbid'))
+class Filters(TypedDict, total=False):
+    id_prefix: list[IdPrefix]
+    state: RecordState
+    created_by: AttributionFilter
+    contributed_by: ContributionFilter
+    source_provider: str
+    recorded_from: str
+    recorded_to: str
+    facet: Facet
+    strict: bool
+    scored: bool
+    lifecycle: Lifecycle
+    tier: Tier
+    origin_workspace: str
+    contains: str | None
+    match: MatchMode
+    links: LinksFilter
+    archived: bool
+
+
+Workspaces = Annotated[Literal['current', 'all'] | list[str], Field(description=(
+    "Whose source documents count: `current` (default: the request's own workspace, named in the reply's "
+    "`workspace`), `all`, or a list of exact workspace names. Broaden only for a reason in the task; an "
     "empty result alone is not one. Saved and imported memory are installation-global whatever this says."
 ))]
 
@@ -24,7 +110,7 @@ Model = Annotated[str | None, Field(description=(
     'evidence; both are kept as provenance, never treated as verified identity.'
 ))]
 
-Citations = Annotated[list[dict] | None, Field(description=(
+Citations = Annotated[list[Citation] | None, Field(description=(
     'Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a '
     'read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional '
     '`target_quote` (unambiguous source words, without added display titles). Without a target quote, `mem_` '
@@ -33,4 +119,9 @@ Citations = Annotated[list[dict] | None, Field(description=(
     'link, never proof.'
 ))]
 
-__all__ = ['Citations', 'Model', 'Workspaces']
+__all__ = [
+    'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'Citation', 'CitationStatus', 'Citations',
+    'ContributionAction', 'ContributionFilter', 'Facet', 'Filters', 'Focus', 'GroupDimension', 'IdPrefix',
+    'InspectSection', 'Lifecycle', 'LinkDirection', 'LinkType', 'LinksFilter', 'MatchMode', 'Model', 'Order',
+    'RecordState', 'StatsSection', 'Tier', 'Workspaces',
+]
