@@ -42,7 +42,7 @@ def test_remember_is_registered_and_describes_the_current_contract(server):
     (served,) = [tool for tool in asyncio.run(server.mcp.list_tools()) if tool.name == 'remember']
     description = ' '.join(served.description.split())
     assert 'Recall preserves selected passages' in description
-    assert 'One decision or finding per call' in description
+    assert 'One fact or decision per call' in description
     assert '1,200' not in description
 
 

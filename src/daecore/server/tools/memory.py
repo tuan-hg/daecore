@@ -53,17 +53,18 @@ def remember(
     citations: CitationList = (),
     ctx: Context | None = None,
 ) -> RememberPacket:
-    """Save a settled decision or verified finding that future work would reuse.
+    """Save information worth retaining for future conversations: user facts and
+    preferences, events and plans, decisions, and verified findings. Preserve
+    who it concerns, when it applies, and its source. Distinguish what someone
+    reported from independently verified facts.
 
-    Save it once it settles: what is true or decided, why, and any condition
-    that limits it. Proposals still being weighed stay in the conversation;
-    save the conclusion, not drafts that would later need correcting. Act in
-    the same turn when the user asks to save something, when work must pass
-    to a later session, or when a point settles: a write deferred to the end
-    of a session is the one that never happens. Being in this conversation
-    does not make information unworthy of memory: the conversation ends.
-    Skip transient progress, guesses, and what memory or cited sources
-    already say.
+    Save it once it settles, with why and any condition that limits it;
+    proposals still being weighed stay in the conversation. Act in the same
+    turn when the user asks to save something, when work must pass to a later
+    session, or when a point settles: a write deferred to the session's end
+    never happens. Being in this conversation does not make information
+    unworthy of memory: the conversation ends. Skip transient progress,
+    guesses, and what memory or cited sources already say.
 
     If this changes something already saved, correct the old memory instead
     of adding beside it: `annotate_memory` (added context),
@@ -71,7 +72,7 @@ def remember(
     duplicates). An exact repeat reuses its ID (`reaffirmed`); other text is
     always saved.
 
-    One decision or finding per call: a bundle can only be corrected whole. A
+    One fact or decision per call: a bundle can only be corrected whole. A
     handoff records what a later session needs (state, open decisions, next
     step), not a session narrative. Free-form prose is sufficient: the server
     classifies it and manages its lifecycle, so add no type tags and make no
@@ -82,9 +83,8 @@ def remember(
     Returns `outcome` `created` or `reaffirmed`, the short `id`,
     `citations_revision` for update_citations, and `notices` only when
     something needs attention. A new memory lists up to three `neighbors`,
-    the closest current memories with closeness, dates and opening words:
-    candidates to compare, never detected duplicates; correct one whose
-    claim this changes.
+    the closest current memories: candidates to compare, never detected
+    duplicates; correct one whose claim this changes.
     A `similar_memory` notice marks a nearly identical one; it never merges
     claims. An identical retry within an hour replays the committed result
     (`retry.replayed`); errors and refusals say whether to retry or what to

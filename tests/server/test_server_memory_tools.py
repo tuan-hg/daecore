@@ -139,7 +139,7 @@ class RecallSurfaceTests(unittest.TestCase):
         remember_doc = ' '.join((server_tools_memory.remember.__doc__ or '').lower().split())
         recall_doc = ' '.join((server_tools_recall.recall.__doc__ or '').lower().split())
 
-        self.assertIn('save a settled decision or verified finding', remember_doc)
+        self.assertIn('save information worth retaining for future conversations', remember_doc)
         self.assertIn('free-form prose is sufficient', remember_doc)
         self.assertIn('recall saves no memory', recall_doc)
         self.assertIn('`remember` saves a settled insight', recall_doc)
