@@ -152,6 +152,8 @@ eval = [
 dev = [
     # Some tests use the subtests fixture built into pytest 9.
     "pytest>=9",
+    # Full-suite runs spread tests across worker processes.
+    "pytest-xdist>=3.8",
     # Package-selection tests exercise the actual release build backend.
     "hatchling>=1.27",
     # Cap on ruff to avoid CI red on unrelated PRs when ruff ships a new

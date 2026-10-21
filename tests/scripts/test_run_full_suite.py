@@ -1,0 +1,45 @@
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_runner():
+    spec = importlib.util.spec_from_file_location('run_full_suite', ROOT / 'scripts/run_full_suite.py')
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_phases_run_each_test_once() -> None:
+    """Evaluation tests stay out of the main phase, whose workers would otherwise
+    all import PyTorch, and perf tests run alone without workers."""
+    (main, main_args), (evaluation, eval_args), (perf, perf_args) = _load_runner().phases(8, 2)
+    assert (main, evaluation, perf) == ('main', 'eval', 'perf')
+    assert main_args[:2] == ['-n', '8'] and '--ignore=tests/eval' in main_args and main_args[-1] == 'tests'
+    assert eval_args[:2] == ['-n', '2'] and eval_args[-1] == 'tests/eval'
+    for args in (main_args, eval_args):
+        assert args[args.index('-m') + 1] == 'not perf'
+    assert perf_args[perf_args.index('-m') + 1] == 'perf' and 'no:xdist' in perf_args and perf_args[-1] == 'tests'
+
+
+def test_every_phase_runs_and_any_failure_fails_the_run(monkeypatch, tmp_path, capsys) -> None:
+    runner = _load_runner()
+    codes, commands = iter((1, 0, 0)), []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=next(codes))
+
+    monkeypatch.setattr(runner.subprocess, 'run', run)
+    base = tmp_path / 'new' / 'run'
+    assert runner.main(['--basetemp', str(base)]) == 1
+    # pytest creates each phase's directory, but only inside an existing parent.
+    assert base.is_dir()
+    assert [command[command.index('--basetemp') + 1] for command in commands] == [
+        str(base / name) for name in ('main', 'eval', 'perf')]
+    assert 'main: failed (exit 1)' in capsys.readouterr().out

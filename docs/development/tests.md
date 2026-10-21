@@ -104,8 +104,19 @@ For an implementation change:
    move;
 3. run the smoke gate (`pytest -m smoke`);
 4. run the full suite only for a release sweep or when the blast radius cannot
-   be bounded;
+   be bounded, with `python scripts/run_full_suite.py --basetemp <dir>`;
 5. run `ruff check src tests tools scripts` and `git diff --check`.
+
+### Full-suite runs
+
+`scripts/run_full_suite.py` spreads the suite over worker processes with
+pytest-xdist, in three phases. Each worker imports every test module it
+collects, and the evaluation tests import PyTorch and transformers, so they run
+in their own phase on fewer workers; the timing-sensitive `perf` tests run last
+in one process. The defaults suit a machine with 16 GB of memory; lower
+`--workers` when free memory runs short. Give `--basetemp` a short directory
+that no other run uses. A test that fails only in parallel has found shared
+state or a timing assumption: fix it rather than moving it to the serial phase.
 
 ### Continuous integration tiers
 
