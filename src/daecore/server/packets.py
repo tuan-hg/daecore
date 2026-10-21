@@ -263,10 +263,12 @@ _SELECTION_LABELS = {
 _DURATION_RESERVE_BYTES = 16
 
 
-def reply_body(packet: dict, view: ReplyView | None = None) -> str:
+def reply_body(packet: dict, view: ReplyView | None = None, *, fields: tuple[str, ...] | None = None) -> str:
     """The exact JSON text the agent receives: the rendering, references shortened."""
-    return json.dumps(shortened_references(render(packet, view)), ensure_ascii=False, separators=(',', ':'),
-                      allow_nan=False)
+    body = shortened_references(render(packet, view))
+    if fields is not None:
+        body = {key: body[key] for key in fields if key in body}
+    return json.dumps(body, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
 
 
 def _text_tool_result(body: str, *, ok: bool, meta: dict | None = None):
@@ -275,9 +277,9 @@ def _text_tool_result(body: str, *, ok: bool, meta: dict | None = None):
     return CallToolResult(content=[TextContent(type='text', text=body)], is_error=not ok, meta=meta)
 
 
-def serialized_size(packet: dict, view: ReplyView | None = None) -> int:
-    """UTF-8 bytes of the exact JSON body the tool guard sends, references shortened."""
-    return len(reply_body(packet, view).encode('utf-8'))
+def serialized_size(packet: dict, view: ReplyView | None = None, *, fields: tuple[str, ...] | None = None) -> int:
+    """UTF-8 bytes of the reply, or selected fields when only a section is bounded."""
+    return len(reply_body(packet, view, fields=fields).encode('utf-8'))
 
 
 @lru_cache(maxsize=2)
@@ -1184,6 +1186,7 @@ class InspectionPayload(TypedDict, total=False):
     lane: str
     record: dict[str, Any]
     occurrence: dict[str, Any]
+    document: dict[str, Any]
     events: dict[str, Any]
     annotations: dict[str, Any]
     lifecycle: dict[str, Any] | None
@@ -1192,6 +1195,7 @@ class InspectionPayload(TypedDict, total=False):
     lineage_note: str
     source_note: str
     expanded_bodies: dict[str, str]
+    continuation: str
     context: dict[str, Any]
     links: dict[str, Any]
 

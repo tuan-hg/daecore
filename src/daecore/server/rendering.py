@@ -151,7 +151,7 @@ def _evidence_line(packet: dict) -> str | None:
         # A record or passage read, not the connection view around one.
         if payload.get('kind') != 'evidence_inspection':
             return None
-        sources = payload.get('lane') == 'source_projection'
+        sources = payload.get('lane') in ('source_projection', 'source_document')
     else:
         rows = [row for field in _STORED_TEXT.get(packet['tool'], ()) for row in packet.get(field) or ()]
         if not rows:

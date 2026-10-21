@@ -76,6 +76,10 @@ class InvalidContinuation(ValueError):
     """The supplied continuation token is not one this surface issued."""
 
 
+class DocumentTextUnavailable(LookupError):
+    """An indexed records file has passages but keeps no document text."""
+
+
 def _encode_cursor(payload: dict[str, Any]) -> str:
     """One opaque continuation token — never a set of caller-tunable offsets."""
     raw = json.dumps(payload, sort_keys=True, separators=(',', ':'))
@@ -205,6 +209,7 @@ def _record_payload(record: MemoryRecord) -> dict[str, Any]:
     """Exact per-revision record evidence, typed by axis."""
     return {
         'id': record.id,
+        'incarnation_id': record.incarnation_id,
         'revision_identity': record.correction_revision_identity,
         'current': record.is_current,
         'content': record.content,
@@ -420,12 +425,10 @@ def _inspect_store_record(
         priors = sorted(store.predecessors_of(record.id), key=lambda r: r.id)
         payload['lineage'] = _lineage_payload(store, record, priors)
         if include_bodies:
-            # Bodies stay EXACT — this opt-in exists for correction and audit
-            # diffing, which truncation would defeat. The payload is bounded by
-            # COUNT instead (_PREDECESSOR_LIMIT), which caps a wide merge
-            # winner without corrupting the evidence it was asked for.
+            # Bodies stay exact for correction and audit diffing. The CLI reads
+            # them whole; the MCP adapter pages this fresh set by body identity.
             bodies: dict[str, str] = {}
-            for prior in priors[:_PREDECESSOR_LIMIT]:
+            for prior in priors:
                 bodies[prior.id] = prior.content
             successor_id = record.superseded_by
             if successor_id:
@@ -675,6 +678,35 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
     }
 
 
+def _inspect_document(conn, reference: str) -> dict[str, Any]:
+    """Read a file or heading subtree from one indexed text revision."""
+    from daecore.storage.index.document_state import read_document_by_id
+
+    placed = conn.execute('SELECT document_id FROM document_outline WHERE id = ?', (reference,)).fetchone()
+    file_id = str(placed[0]) if placed is not None else reference
+    stored = read_document_by_id(conn, file_id, include_text=True, include_navigation=False)
+    if stored is None:
+        raise StaleEvidenceReference('the indexed document is no longer available')
+    if stored.format == 'records':
+        raise DocumentTextUnavailable('records files keep indexed passages, not document text; inspect a returned passage')
+    if stored.text is None or reference not in stored.entry_ids:
+        raise StaleEvidenceReference('the indexed document or heading is no longer available')
+    entry = stored.entries[stored.entry_ids.index(reference)]
+    content = stored.text.encode('utf-8')[entry.start:entry.subtree_end].decode('utf-8')
+    document = {
+        'id': reference, 'workspace_id': stored.workspace_id, 'source_path': stored.source_path,
+        'section_path': ' > '.join(entry.path), 'corpus_state': stored.corpus_state,
+        'content': content, 'text_revision': stored.text_sha256,
+    }
+    if stored.extraction is not None:
+        document['source_document'] = {key: value for key, value in stored.extraction.items() if key != 'sections'}
+        if entry.ordinal:
+            document['source_document']['locations'] = [section['location'] for section in stored.extraction['sections']
+                                                       if section['heading'] == entry.title]
+    return {'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection',
+            'id': reference, 'lane': 'source_document', 'document': document}
+
+
 def inspect_evidence(
     reference: str,
     *,
@@ -732,6 +764,10 @@ def inspect_evidence(
                 now=at,
             )
     if index_conn is not None:
+        if reference.startswith('doc_'):
+            if page:
+                raise InvalidContinuation('an events cursor cannot continue document text')
+            return _inspect_document(index_conn, reference)
         row = _chunk_row(index_conn, reference)
         if row is not None:
             row_memory_id = _row_get(row, 'memory_id')
@@ -777,6 +813,7 @@ def _require_source_consent(record) -> None:
 
 __all__ = [
     'INSPECTION_SCHEMA_VERSION',
+    'DocumentTextUnavailable',
     'InvalidContinuation',
     'StaleEvidenceReference',
     'inspect_evidence',

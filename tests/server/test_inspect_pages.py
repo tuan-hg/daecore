@@ -1,0 +1,353 @@
+"""Exact indexed text and related memory bodies remain reachable across pages."""
+from __future__ import annotations
+
+import hashlib
+import json
+from contextlib import closing
+
+import pytest
+
+from daecore.documents.identity import document_id, heading_id
+from daecore.documents.outline import outline_document
+from daecore.memory.correction import merge_records
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.schema import MemoryEvent
+from daecore.storage.index import connections
+from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
+from tests._helpers.evidence_ids import shown
+from tests._helpers.memory_state import append_historical_events
+from tests._helpers.replies import rendered
+from tests.server.test_recall_support import served as served
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def _write(base, text, *, path='docs/read.md', state='live', records=False, scope='ws-test',
+           origin='corpus', markdown=True, extraction=None):
+    with closing(connections.open_db(base)) as conn:
+        write_document(conn, IndexedDocument(
+            workspace_id=scope, source_path=path, corpus_state=state, origin=origin, extraction=extraction,
+            input_sha256=hashlib.sha256(text.encode()).hexdigest(),
+            outline=None if records else outline_document(text, markdown=markdown),
+        ))
+        conn.commit()
+    return document_id(scope, path)
+
+
+def _pages(inspect, reference, **options):
+    cursor = None
+    for _ in range(100):
+        reply = inspect(id=reference, cursor=cursor, **options)
+        page = rendered(reply)
+        assert page['outcome'] == 'served', page
+        yield page, reply.content[0].text
+        cursor = page.get('continuation')
+        if cursor is None:
+            return
+    pytest.fail('inspection continuation did not finish')
+
+
+@pytest.mark.parametrize('heading', [False, True])
+@pytest.mark.parametrize('short', [False, True])
+def test_document_and_heading_pages_reassemble_the_indexed_text(served, heading, short):
+    tools, base, _store = served
+    selected = '# Selected\n' + ('quoted "words" \\ 日本語 😀\n' * 2200) + '## Child\nchild text\n'
+    text = 'file opening\n' + selected + '# Other\nnot selected\n'
+    reference = _write(base, text)
+    if heading:
+        reference = heading_id('ws-test', 'docs/read.md', ('Selected',), 0)
+    if short:
+        reference = reference[:20]
+    expected = selected if heading else text
+    # The indexed snapshot is sufficient: this path is not a file on disk.
+    pages = list(_pages(tools['inspect'], reference))
+    assert len(pages) > 1
+    offset = 0
+    for page, wire in pages:
+        assert len(wire.encode('utf-8')) <= 24_000
+        assert page['offset_chars'] == offset
+        assert page['original_chars'] == len(expected) and page['shortened'] is True
+        assert page['source_path'] == 'docs/read.md'
+        assert 'indexed snapshots' in page['evidence_policy']
+        offset += len(page['content'])
+    assert ''.join(page['content'] for page, _ in pages) == expected
+    assert offset == len(expected)
+
+
+def test_document_cursor_binds_text_but_survives_an_unchanged_rewrite(served):
+    tools, base, _store = served
+    text = '# Topic\n' + 'The original indexed text.\n' * 3000
+    reference = _write(base, text)
+    first = rendered(tools['inspect'](id=reference))
+    assert first['outcome'] == 'served', first
+    cursor = first['continuation']
+    with closing(connections.open_db(base)) as conn:
+        assert delete_document(conn, 'ws-test', 'docs/read.md')
+        conn.commit()
+    _write(base, text)
+    continued = rendered(tools['inspect'](id=reference, cursor=cursor))
+    assert continued['offset_chars'] == len(first['content'])
+    _write(base, text.replace('original', 'changed'))
+    stale = rendered(tools['inspect'](id=reference, cursor=cursor))
+    assert stale['outcome'] == 'refused' and stale['error']['code'] == 'cursor_stale'
+    assert 'content' not in stale
+
+
+@pytest.mark.parametrize('suffix', ['csv', 'json', 'jsonl', 'ndjson', 'log'])
+def test_records_files_refuse_document_text(served, suffix):
+    tools, base, _store = served
+    reference = _write(base, 'records have passages but no document text', path=f'rows.{suffix}', records=True)
+    page = rendered(tools['inspect'](id=reference))
+    assert page['outcome'] == 'refused'
+    assert page['error']['code'] == 'document_text_unavailable'
+
+
+def test_exact_document_lookup_admits_archives_and_ignores_search_scope(served):
+    tools, base, _store = served
+    reference = _write(base, '# Archived\nRetained indexed words.\n', state='sealed')
+    # Exact reads do not use the search selector, even if it would be invalid for links.
+    page = rendered(tools['inspect'](id=reference, workspaces=['not a registered workspace']))
+    assert page['outcome'] == 'served', page
+    assert page['archived'] is True and page['content'].endswith('Retained indexed words.\n')
+
+
+def _family(store, contents):
+    winner = store.remember('The consolidated statement for inspection.').record
+    targets = [store.remember(content).record for content in contents]
+    merge_records(store, [record.id for record in targets], winner=winner, reason='Consolidate related statements.')
+    return winner, targets
+
+
+def test_every_related_body_is_reachable_past_the_first_32(served):
+    tools, _base, store = served
+    winner, targets = _family(store, [f'Prior statement {index}.' for index in range(41)])
+    default = rendered(tools['inspect'](id=winner.id))
+    assert default['more']['bodies'] == 41
+    pages = list(_pages(tools['inspect'], winner.id, include=['bodies']))
+    assert len(pages) == 2
+    assert [len(page['bodies']) for page, _ in pages] == [32, 9]
+    bodies = {key: value for page, _ in pages for key, value in page['bodies'].items()}
+    assert bodies == {shown(record.id): record.content for record in targets}
+    assert sum(len(page['bodies']) for page, _ in pages) == len(bodies)
+
+
+def test_an_oversized_body_is_whole_and_alone(served):
+    tools, _base, store = served
+    huge = '\x01' * (200 * 1024)
+    winner, targets = _family(store, ['Small earlier claim.', huge, 'Another small earlier claim.'])
+    pages = list(_pages(tools['inspect'], winner.id, include=['bodies']))
+    bodies = {key: value for page, _ in pages for key, value in page['bodies'].items()}
+    assert bodies == {shown(record.id): record.content for record in targets}
+    oversized = [page for page, _ in pages if huge in page['bodies'].values()]
+    assert len(oversized) == 1 and len(oversized[0]['bodies']) == 1
+    for page, _ in pages:
+        if page is not oversized[0]:
+            assert len(json.dumps(page['bodies'], ensure_ascii=False, separators=(',', ':')).encode()) <= 24_000
+
+
+@pytest.mark.parametrize(('event_count', 'body_count'), [(0, 41), (110, 2), (110, 41)])
+def test_composite_cursor_does_not_repeat_a_finished_section(served, event_count, body_count):
+    tools, _base, store = served
+    winner, targets = _family(store, [f'Prior statement {index}.' for index in range(body_count)])
+    if event_count:
+        append_historical_events(store, [MemoryEvent(winner.id, MemoryEventType.REINFORCED, reason=f'entry {i}')
+                                         for i in range(event_count)])
+    # Exercise the longest request binding while both inner streams continue.
+    include = ['events', 'bodies', 'delivered_queries', 'scores', 'lineage', 'lifecycle', 'hashes', 'provenance']
+    pages = list(_pages(tools['inspect'], winner.id, include=include))
+    bodies = [(key, value) for page, _ in pages for key, value in page.get('bodies', {}).items()]
+    events = [row['event_id'] for page, _ in pages for row in page.get('events', {}).get('rows', [])]
+    assert len(bodies) == len(targets) and dict(bodies) == {shown(r.id): r.content for r in targets}
+    assert len(events) == len(set(events)) == len(store.subject_events_for_record(winner.id))
+    finished = 'bodies' if event_count else 'events'
+    assert finished not in pages[-1][0]
+    assert all('continuation' not in page.get('events', {}) for page, _ in pages)
+    assert all(len(page.get('continuation', '')) <= 2048 for page, _ in pages)
+
+
+def test_composite_cursor_refuses_different_sections_or_reference(served):
+    tools, _base, store = served
+    winner, _ = _family(store, [f'Prior statement {index}.' for index in range(35)])
+    first = rendered(tools['inspect'](id=winner.id, include=['events', 'bodies']))
+    assert first['outcome'] == 'served', first
+    cursor = first['continuation']
+    other = store.remember('An unrelated record.').record
+    for reference, include in ((winner.id, ['bodies']), (other.id, ['events', 'bodies'])):
+        page = rendered(tools['inspect'](id=reference, include=include, cursor=cursor))
+        assert page['outcome'] == 'refused' and page['error']['code'] == 'invalid_continuation'
+
+
+@pytest.mark.parametrize('access', ['disabled', 'unregistered', 'unreadable'])
+def test_document_pages_recheck_workspace_access_and_recover(served, access):
+    from dataclasses import replace
+
+    from daecore.workspace.registry import load_registry, registry_path, save_registry
+
+    tools, base, _store = served
+    reference = _write(base, '# Private\n' + 'Retained workspace text.\n' * 2000)
+    first = rendered(tools['inspect'](id=reference))
+    assert first['outcome'] == 'served', first
+    cursor = first['continuation']
+    path = registry_path()
+    original = path.read_bytes()
+    registry = load_registry()
+    if access == 'unreadable':
+        path.write_text('invalid TOML [', encoding='utf-8')
+    else:
+        entries = () if access == 'unregistered' else tuple(replace(entry, disabled=True) for entry in registry.workspaces)
+        save_registry(replace(registry, workspaces=entries))
+    for value in (reference, reference[:20]):
+        for continuation in (None, cursor):
+            page = rendered(tools['inspect'](id=value, cursor=continuation))
+            assert page['outcome'] == ('error' if access == 'unreadable' else 'refused')
+            assert page['error']['code'] == ('inspection_unavailable' if access == 'unreadable' else 'stale_id')
+            assert page['error']['retryable'] is (access == 'unreadable')
+            assert 'content' not in page and 'Retained workspace text' not in repr(page)
+    path.write_bytes(original)
+    continued = rendered(tools['inspect'](id=reference[:20], cursor=cursor))
+    assert continued['outcome'] == 'served' and continued['offset_chars'] == len(first['content'])
+
+
+def test_imported_document_pages_recheck_source_consent(served, tmp_path):
+    from types import SimpleNamespace
+
+    from daecore.memory.consent import consent_state
+    from daecore.sync.consent import grant_install_sources
+    from tests._helpers.native_import import _revoke_consent
+
+    tools, base, _store = served
+    source_path = tmp_path / 'native'
+    source_path.mkdir()
+    source = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
+                             path=source_path, files=(), segment_key='')
+    grant_install_sources([source])
+    scope = consent_state()[source.consent_key]['source_id']
+    reference = _write(base, '# Imported\n' + 'Provider snapshot.\n' * 2000,
+                       path='notes.md', scope=scope, origin='imported')
+    first = rendered(tools['inspect'](id=reference))
+    assert first['outcome'] == 'served', first
+    cursor = first['continuation']
+    _revoke_consent(source)
+    for value in (reference, reference[:20]):
+        for continuation in (None, cursor):
+            refused = rendered(tools['inspect'](id=value, cursor=continuation))
+            assert refused['outcome'] == 'refused' and refused['error']['code'] == 'stale_id'
+            assert 'content' not in refused and 'Provider snapshot' not in repr(refused)
+
+
+def test_bodies_keyset_survives_erasure_and_skips_unavailable_bodies(served):
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
+
+    tools, _base, store = served
+    winner, targets = _family(store, [f'Prior statement {index}.' for index in range(40)])
+    targets.sort(key=lambda record: record.id)
+    first = rendered(tools['inspect'](id=winner.id, include=['bodies']))
+    assert list(first['bodies']) == [shown(record.id) for record in targets[:32]]
+    erased = [targets[31], targets[34]]
+    with store._locked():
+        store.backend.commit_erasure({record.id: record.incarnation_id for record in erased})
+    held = targets[35]
+    conn = store.backend._connection()
+    raw = conn.execute('SELECT payload FROM records WHERE id=?', (held.id,)).fetchone()[0]
+    create_hold(conn, record_id=held.id, raw_payload=raw,
+                failure=PayloadFailure('payload_schema_invalid', held.schema_version), current_runtime_identity='test-held')
+    conn.commit()
+    continued = rendered(tools['inspect'](id=winner.id, include=['bodies'], cursor=first['continuation']))
+    assert continued['outcome'] == 'served', continued
+    assert continued['bodies'] == {shown(record.id): record.content for record in targets[32:]
+                                  if record not in [*erased, held]}
+    assert 'continuation' not in continued
+
+
+def test_bodies_cursor_refuses_a_recreated_root(served):
+    tools, _base, store = served
+    winner, _targets = _family(store, [f'Prior statement {index}.' for index in range(35)])
+    first = rendered(tools['inspect'](id=winner.id, include=['bodies']))
+    with store._locked():
+        store.backend.commit_erasure({winner.id: winner.incarnation_id})
+    recreated = store.remember(winner.content).record
+    assert recreated.id == winner.id and recreated.incarnation_id != winner.incarnation_id
+    refused = rendered(tools['inspect'](id=winner.id, include=['bodies'], cursor=first['continuation']))
+    assert refused['outcome'] == 'refused' and refused['error']['code'] == 'cursor_stale'
+    assert 'bodies' not in refused
+
+
+def test_body_page_target_counts_json_escapes_and_continuation(served):
+    tools, _base, store = served
+    winner, targets = _family(store, [f'{i}: ' + '\x01日本語\\"\n' * 170 for i in range(12)])
+    pages = list(_pages(tools['inspect'], winner.id, include=['bodies']))
+    assert len(pages) > 1
+    for page, _ in pages:
+        selected = {key: page[key] for key in ('bodies', 'continuation') if key in page}
+        assert len(json.dumps(selected, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) <= 24_000
+    assert {key: value for page, _ in pages for key, value in page['bodies'].items()} == {
+        shown(record.id): record.content for record in targets}
+
+
+def test_imported_memory_has_no_related_bodies_to_page(served, tmp_path):
+    from types import SimpleNamespace
+
+    from daecore.memory.consent import consent_state
+    from daecore.memory.records.coordinates import Origin
+    from daecore.sync.consent import grant_install_sources
+    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.records import make_record
+
+    tools, _base, store = served
+    path = tmp_path / 'native'
+    path.mkdir()
+    grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
+                                          path=path, files=(), segment_key='')])
+    record = make_record('An imported observation.', origin=Origin.IMPORTED, origin_subtype='codex',
+                         metadata={'_daecore_source_id': consent_state()['imported:codex']['source_id']})
+    set_exact_record_state(store, [record])
+    page = rendered(tools['inspect'](id=record.id, include=['bodies', 'events']))
+    assert page['outcome'] == 'served', page
+    assert page['content'] == record.content and 'bodies' not in page and 'continuation' not in page
+
+
+def test_shared_inspection_keeps_cli_document_text_and_bodies_unbounded(served, monkeypatch):
+    from daecore.cli.commands.retrieval.inspection import render_inspection_markdown
+    from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
+    from daecore.server.lifecycle import get_context
+    from daecore.server.reads.service import execute_inspection
+
+    tools, base, store = served
+    text = 'Exact plain text, with no live file.\n' * 2000
+    reference = _write(base, text, path='notes.txt', markdown=False)
+    monkeypatch.setattr(get_context(), 'searcher', lambda **_kwargs: pytest.fail('exact reads must not open a searcher'))
+    execution = execute_inspection(RetrievalRequest.inspect(reference))
+    response = RetrievalResponse.from_payload(execution.response.to_payload())
+    assert response.inspection['document']['content'] == text
+    assert text in render_inspection_markdown(response.inspection)
+    page = rendered(tools['inspect'](id=reference))
+    assert len(page['content']) < len(text) and page['continuation']
+    winner, targets = _family(store, [f'Prior statement {index}.' for index in range(35)])
+    payload = execute_inspection(RetrievalRequest.inspect(winner.id, include_bodies=True)).response.inspection
+    assert payload['expanded_bodies'] == {record.id: record.content for record in targets}
+
+
+def test_document_lookup_keeps_its_normalized_reference_when_paging(served):
+    tools, base, _store = served
+    text = 'Source text.\n' * 3000
+    reference = _write(base, text)
+    pages = list(_pages(tools['inspect'], f' {reference}\n'))
+    assert ''.join(page['content'] for page, _ in pages) == text
+    assert all(len(wire.encode('utf-8')) <= 24_000 for _, wire in pages)
+
+
+@pytest.mark.parametrize('extension', ['pdf', 'docx', 'pptx', 'html'])
+def test_extracted_document_pages_keep_source_locations(served, extension):
+    tools, base, _store = served
+    path = f'docs/extracted.{extension}'
+    text = '# Guide\n' + 'Extracted words.\n' * 2500
+    extraction = {'format': extension, 'class': 'native_text', 'contract': 1, 'input_sha256': 'a' * 64,
+                  'sections': [{'heading': 'Guide', 'location': {'page': 1}}]}
+    _write(base, text, path=path, extraction=extraction)
+    reference = heading_id('ws-test', path, ('Guide',), 0)
+    pages = list(_pages(tools['inspect'], reference))
+    assert len(pages) > 1 and ''.join(page['content'] for page, _ in pages) == text
+    for page, wire in pages:
+        assert page['source_document'] == {key: value for key, value in extraction.items() if key != 'sections'} | {
+            'locations': [{'page': 1}]}
+        assert page['section_path'] == 'Guide' and len(wire.encode('utf-8')) <= 24_000

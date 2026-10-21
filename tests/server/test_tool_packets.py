@@ -617,8 +617,8 @@ def test_inspection_packets_on_every_branch(harness):
 
     eventless = _checked(harness['inspect'], harness['inspect'](id=record.id, cursor='not-a-cursor'),
                          tool='inspect')
-    assert eventless['outcome'] == 'refused' and eventless['code'] == 'invalid_request'
-    assert eventless['action'] == 'pass include: ["events"] with the cursor'
+    assert eventless['outcome'] == 'refused' and eventless['code'] == 'invalid_continuation'
+    assert eventless['action'] == 'call inspect again without a cursor'
     continuation = _checked(harness['inspect'], harness['inspect'](id=record.id, include=['events'],
                                                                    cursor='not-a-cursor'), tool='inspect')
     assert continuation['outcome'] == 'refused' and continuation['code'] == 'invalid_continuation'

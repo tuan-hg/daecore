@@ -656,6 +656,25 @@ def _visible_passages(config) -> tuple[str, tuple]:
     return current + f" AND workspace_id IN ({','.join('?' * len(enabled))})", tuple(enabled)
 
 
+def _visible_documents(conn, config) -> tuple[str, tuple]:
+    """Exact document handles follow passage access and imported-source consent."""
+    from daecore.memory.consent import consent_state
+    from daecore.memory.policy import consented_source_ids
+    from daecore.storage.index.document_state import IndexLinkView
+
+    roots = {}
+    if getattr(config, 'is_global', False):
+        registry = load_registry_or_none()
+        if registry is None:
+            raise InspectionUnavailable('workspace access could not be read; retry shortly')
+        enabled = [entry.workspace_id for entry in registry.workspaces if not entry.disabled]
+        roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
+    else:
+        enabled = [str(row[0]) for row in conn.execute("SELECT DISTINCT workspace_id FROM documents WHERE origin='corpus'")]
+    return IndexLinkView(conn, enabled, history=True, roots=roots,
+                         imports=tuple(consented_source_ids(consent_state()))).document_selection()
+
+
 def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
     """Resolve one exact typed reference without models, logs, or mutation."""
     if request.mode != 'inspect':
@@ -668,7 +687,7 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
     reference = request.reference or ''
     parsed = require_kind(
         reference,
-        {EvidenceKind.MEMORY, EvidenceKind.IMPORTED, EvidenceKind.CORPUS},
+        {EvidenceKind.MEMORY, EvidenceKind.IMPORTED, EvidenceKind.CORPUS, EvidenceKind.DOCUMENT},
         operation='evidence inspection',
     )
 
@@ -685,6 +704,8 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
             # the already-published generation through the read-only boundary.
             config = get_context().config()
             index_connection = readers.enter_context(get_context().inspection_index())
+            if index_connection is None and parsed.kind is EvidenceKind.DOCUMENT:
+                raise InspectionUnavailable('no serving document index is available; retry when indexing is ready')
         payload = inspect_evidence(
             reference,
             store=store,
@@ -694,7 +715,9 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
             now=read_posture.content_time(utc_now),
             selections=(
                 {EvidenceKind.CORPUS: _visible_passages(config)}
-                if parsed.kind is EvidenceKind.CORPUS else None
+                if parsed.kind is EvidenceKind.CORPUS else
+                {EvidenceKind.DOCUMENT: _visible_documents(index_connection, config)}
+                if parsed.kind is EvidenceKind.DOCUMENT and index_connection is not None else None
             ),
         )
         if parsed.kind is EvidenceKind.CORPUS:

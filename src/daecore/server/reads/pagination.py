@@ -62,13 +62,15 @@ def encode_cursor(request, state, after, *, kind: str, now: str | None = None) -
 
 
 def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False,
-                  undated: bool = False) -> dict | None:
+                  undated: bool = False, opaque_position: bool = False) -> dict | None:
     """Validate one tool's cursor, including its position and optional read instant.
 
     A frozen-time population may include records without recorded dates; those
     cursors use the caller's string sentinel instead of a dated position. A
     population that sorts undated passages after every date (``undated``) can
     stop on their position.
+    An opaque position belongs to its caller, which validates that tool's
+    stream tokens or text offset after this shared signature check.
     """
     if cursor is None:
         return None
@@ -92,13 +94,14 @@ def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False,
         if not hmac.compare_digest(signature, hmac.digest(_KEY, body, 'sha256')):
             raise ValueError('invalid cursor signature')
         after = payload['after']
-        if not isinstance(after, list) or len(after) != 2 or not all(isinstance(value, str) for value in after):
+        if not opaque_position and (not isinstance(after, list) or len(after) != 2
+                                    or not all(isinstance(value, str) for value in after)):
             raise ValueError('invalid cursor position')
         if frozen_time:
             now = payload['now']
             if not isinstance(now, str) or now != sortable_time(now):
                 raise ValueError('invalid cursor read instant')
-        elif not (undated and after[0] in UNDATED_POSITIONS) and sortable_time(after[0]) != after[0]:
+        elif not opaque_position and not (undated and after[0] in UNDATED_POSITIONS) and sortable_time(after[0]) != after[0]:
             raise ValueError('invalid cursor time')
         return payload
     except PageError:

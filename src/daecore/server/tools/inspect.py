@@ -30,7 +30,7 @@ _DAECORE_FAILURES = frozenset({'inspection_unavailable', 'inspection_invalid'})
 @mcp_tool_guard('inspect', breach_check=True)
 def inspect(
     id: Annotated[str, Field(description=(
-        'An id a read tool returned: `mem_`, `imp_` or `corp_`, or with links also `doc_`. The short form shown '
+        'An id a read tool returned: `mem_`, `imp_`, `corp_` or a `doc_` file or heading. The short form shown '
         'works, as does any unique prefix of at least 8 characters after the underscore.'
     ))],
     include: Annotated[Sequence[InspectSection], Field(description=(
@@ -40,16 +40,16 @@ def inspect(
         'classifier identities); lineage (revision references with each predecessor\'s active notes, correction, '
         'authors and archived notes); '
         'lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
-        'predecessor/successor wording, at most 32 predecessors); provenance (workspace, origin, stored metadata '
+        'predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata '
         'and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence '
         '(source occurrence details), scores. more counts list entries, text characters or object fields; '
-        'events and delivered_queries count rows, bodies counts available referenced bodies. Keep events '
-        'included when continuing its page. With links: true leave it empty. Duplicates or names from the '
+        'events and delivered_queries count rows, bodies counts available referenced bodies. Keep include '
+        'unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the '
         'other lane are invalid_request.'
     ))] = (),
     cursor: Annotated[str | None, Field(description=(
-        'With include: ["events"], the previous events.continuation; with links: true, links.continuation. Keep '
-        'the id and options unchanged. Null to start. An evidence cursor requires events in include.'
+        'The preceding reply\'s continuation; with links: true, links.continuation. Keep id and include unchanged. '
+        'Null to start. Events and bodies share one continuation; finished sections do not restart.'
     ))] = None,
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
@@ -61,42 +61,42 @@ def inspect(
     ))] = 'current',
     ctx: Context | None = None,
 ) -> InspectionPacket:
-    """Read a returned item in full when its excerpt is insufficient, a correction
-    needs checking, or a write needs its revision token. Supply an id a read tool
-    returned; this is exact lookup. A `corrected` marker means the memory replaced
-    earlier wording, not that its current claim is wrong; `replaced_forgotten`
-    counts replaced memories since forgotten.
+    """Read an exact returned id when its excerpt is insufficient, a correction
+    needs checking, or a write needs its revision token.
 
-    Memory (`mem_`, `imp_`) shows its whole body, known creator or import
-    provider, dates, `roles`, citations and active `notes`. Each note carries the
-    `annotation_event_id` and `annotation_revision` annotate_memory takes;
-    `written_by` wrote its current version.
-    `citations_revision` is update_citations' concurrency token. Owned memory also
-    shows its tier, attention and replacement ids. Imported content history belongs
-    to its provider; local notes remain inspectable.
+    Memory (`mem_`, `imp_`) shows its whole body, known creator or import provider,
+    dates, roles, citations and active notes. Notes carry `annotation_event_id`,
+    `annotation_revision` and `written_by`; `citations_revision` is the citation
+    edit token. Owned memory adds tier, attention and replacement ids. `corrected`
+    means it replaced earlier wording; `replaced_forgotten` counts erased predecessors.
 
-    A passage (`corp_`) shows the stored text whole, including its title and heading
-    frame, source and section paths, and available dates with their basis; an
-    archived document's passage is marked `archived: true`. This is
-    indexed evidence, not the live file: dates and hashes establish neither
-    currency nor truth; check the source with host tools when that matters. Absent
-    creator parts or date bases are unknown. `roles` are the current classifier's
-    contract labels, strongest first, `observation` when none clears the cut, or
-    null without qualified scores; they do not establish truth.
+    `more` names detail to request with `include`. Bodies page by id, up to 32
+    whole related bodies and a 24,000-byte target for bodies plus continuation;
+    an oversized body comes alone. Concurrent additions may need a restart.
+    Events and bodies share one continuation; repeat with the same include until
+    it is absent. Imported content history belongs to its provider.
 
-    `more` names omitted detail; request it with `include`. With `links: true`,
-    inspect instead pages through up to 32 connections, with direction, targets,
-    citation status and why a link cannot be followed; an owned memory's view adds
-    each citation's `edge_id` and its `citations_revision`, all update_citations
-    needs. `explore_link` follows them.
+    A passage (`corp_`) shows its whole indexed text and source dates with their
+    basis. A `doc_` reads the indexed file or heading subtree in pages bounded to
+    24,000 bytes: concatenate content in offset_chars order; original_chars is the
+    whole selected text's length and shortened marks a fragment. Continue until
+    continuation is absent. Changed text refuses the cursor; restart. Records
+    files have no document text: inspect their passages instead.
 
-    `stale_id` means recall again for a current id; similar content is never
-    substituted. Other errors say whether to retry or what to change.
-    Read-only: no lifecycle credit, model or generated summary.
+    Source text is an indexed snapshot, never a live file. Archived sources say
+    archived: true. Dates, hashes and roles establish neither currency nor truth;
+    unknown facts stay absent or null. Check the source when currency matters.
+
+    With links: true, instead page through up to 32 connections with citation
+    status and unavailable-target reasons; owned citations carry edge_id and
+    citations_revision for editing. explore_link follows the connections.
+    stale_id means obtain a current id; similar content is never substituted.
+    No lifecycle credit, model or generated summary.
     """
 
     from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
     from daecore.memory.evidence_inspection import (
+        DocumentTextUnavailable,
         InvalidContinuation,
         StaleEvidenceReference,
     )
@@ -106,6 +106,8 @@ def inspect(
     )
     from daecore.server.lifecycle import get_context
     from daecore.server.reads.inspection import read_inspection_extras
+    from daecore.server.reads.inspection_pages import InspectionPager
+    from daecore.server.reads.pagination import PageError
     from daecore.server.reads.service import InspectionUnavailable, execute_inspection
     from daecore.server.reply_views import IncludeError, validate_include
     t0 = time.perf_counter()
@@ -124,14 +126,17 @@ def inspect(
         if include:
             return refused('include does not apply with links: true', 'leave include empty for the link view')
         return _inspect_links(id, cursor=cursor, workspaces=workspaces, ctx=ctx, started=t0)
-    if cursor is not None and 'events' not in sections:
-        return refused('a cursor continues the events section', 'pass include: ["events"] with the cursor')
     failure = None
     retryable = False
     extras = None
 
     try:
-        request = RetrievalRequest.inspect(id, include_bodies='bodies' in sections, cursor=cursor)
+        pager = InspectionPager(id, sections, cursor)
+        request = RetrievalRequest.inspect(id, include_bodies=pager.include_bodies, cursor=pager.events_cursor)
+    except PageError as exc:
+        request = None
+        failure = (exc.code, str(exc), 'call inspect again without a cursor')
+        hits = 0
     except RetrievalContractError as exc:
         request = None
         failure = ('invalid_id', str(exc), 'use an exact id returned by recall')
@@ -144,6 +149,9 @@ def inspect(
     except InspectionUnavailable as exc:
         failure = ('inspection_unavailable', str(exc), 'retry shortly')
         retryable = True
+        hits = 0
+    except DocumentTextUnavailable as exc:
+        failure = ('document_text_unavailable', str(exc), 'inspect a returned passage from this file')
         hits = 0
     except InvalidContinuation as exc:
         failure = ('invalid_continuation', str(exc), 'call inspect again without a cursor')
@@ -165,7 +173,13 @@ def inspect(
         result = inspection_result(outcome='served', duration_ms=elapsed_ms, inspection=payload,
                                    notices=tool_notices(['delivered_queries_unavailable']) if unread else ())
         result.view = ReplyView(include=sections, inspection=extras)
-    else:
+        try:
+            pager.pack(result)
+        except PageError as exc:
+            action = ('inspect a returned passage from this file' if exc.code == 'document_text_unavailable'
+                      else 'call inspect again without a cursor')
+            failure = (exc.code, str(exc), action)
+    if failure is not None:
         code, error, action = failure
         # Only a store that cannot serve the read, or a read that breaks its own
         # contract, is Daecore's failure.

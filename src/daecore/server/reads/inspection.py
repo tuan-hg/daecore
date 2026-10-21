@@ -28,7 +28,7 @@ def read_inspection_extras(payload: dict, *, serving) -> InspectionExtras:
 
     record = payload.get('record')
     occurrence = payload.get('occurrence')
-    named = (record or occurrence or {}).get('workspace_id')
+    named = (record or occurrence or payload.get('document') or {}).get('workspace_id')
     try:
         metadata = (record or {}).get('metadata') or {}
         origins = workspace_origins(named, metadata.get('corroboration_origins')) if record is not None else ()

@@ -111,6 +111,7 @@ class MemoryInspectionView(_EvidenceView, total=False):
     lifecycle: dict[str, Any]
     hashes: dict[str, Any]
     bodies: dict[str, str]
+    continuation: str
     provenance: dict[str, Any]
     more: dict[str, int]
 
@@ -131,6 +132,23 @@ class PassageInspectionView(_EvidenceView, total=False):
     occurrence: dict[str, Any]
     scores: dict[str, Any]
     more: dict[str, int]
+
+
+class DocumentInspectionView(TypedDict):
+    id: str
+    source_path: str
+    section_path: str
+    content: str
+    offset_chars: int
+    original_chars: int
+    shortened: bool
+
+
+class DocumentPageView(DocumentInspectionView, total=False):
+    workspace: str
+    source_document: dict[str, Any]
+    archived: bool
+    continuation: str
 
 
 class BrowseItemView(TypedDict, total=False):
@@ -359,8 +377,11 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     _sections(view, sections, include, counts={
         'events': len(events.get('rows', [])) if events else 0,
         'delivered_queries': len((payload.get('delivered_queries') or {}).get('rows', [])),
-        'bodies': len(payload['expanded_bodies']) if 'expanded_bodies' in payload else len(body_ids),
+        'bodies': len(payload['expanded_bodies']) if 'expanded_bodies' in payload else
+                  lineage.get('predecessors_total', len(predecessors)) + len(body_ids - {p['id'] for p in predecessors}),
     })
+    if payload.get('continuation'):
+        view['continuation'] = payload['continuation']
     return view
 
 
@@ -404,6 +425,17 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
     payload = packet['inspection']
     if payload.get('lane') == 'links':
         return deepcopy(packet)
+    if 'document' in payload:
+        document = payload['document']
+        view = _non_null(document, ('id', 'source_path', 'section_path', 'source_document', 'content',
+                                    'offset_chars', 'original_chars', 'shortened'))
+        if extras.workspace is not None:
+            view['workspace'] = extras.workspace
+        if document.get('corpus_state') == 'sealed':
+            view['archived'] = True
+        if payload.get('continuation'):
+            view['continuation'] = payload['continuation']
+        return _result(packet, view, DocumentPageView)
     if 'record' in payload:
         return _result(packet, _memory_view(payload, include, extras), MemoryInspectionView)
     return _result(packet, _passage_view(payload, include, extras), PassageInspectionView)

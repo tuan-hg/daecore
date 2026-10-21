@@ -344,6 +344,23 @@ def test_inspection_access_failure_is_retryable_over_http(monkeypatch, registry)
     assert payload['code'] == 'inspection_unavailable' and payload['retryable'] is True
 
 
+def test_records_document_refusal_survives_http_and_cli_decoding(monkeypatch, registry):
+    from daecore.documents.identity import document_id
+    from daecore.memory.evidence_inspection import DocumentTextUnavailable
+    from daecore.server.reads import service
+
+    def unavailable(_request):
+        raise DocumentTextUnavailable('records files keep indexed passages, not document text; inspect a returned passage')
+
+    monkeypatch.setattr(service, 'execute_retrieval', unavailable)
+    request = RetrievalRequest.inspect(document_id('workspace', 'rows.csv'))
+    status, payload = _drive(_build_app(monkeypatch), request.to_payload())
+    response = RetrievalResponse.from_payload(payload)
+    assert status == 400 and not response.ok and response.mode == 'inspect'
+    assert response.code == 'document_text_unavailable' and response.retryable is False
+    assert 'inspect a returned passage' in response.error
+
+
 @pytest.fixture
 def runtime_probe(monkeypatch):
     """Observe real worker ownership independently of disk admission and models."""

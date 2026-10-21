@@ -60,7 +60,14 @@ def render_inspection_markdown(payload: dict) -> str:
             return str(value)
 
     lines = [f"# Evidence: {shown(payload.get('id'))}", '', f'- lane: `{lane}`']
-    if lane in ('owned_memory', 'mirrored_memory'):
+    if lane == 'source_document':
+        document = payload['document']
+        lines += [
+            f"- source: `{document['source_path']}` section=`{document['section_path']}`",
+            f"- corpus_state: `{document['corpus_state']}`",
+            '', '## Indexed text', '', document['content'], '',
+        ]
+    elif lane in ('owned_memory', 'mirrored_memory'):
         record = payload['record']
         lines += [
             f"- current: `{record['current']}`",

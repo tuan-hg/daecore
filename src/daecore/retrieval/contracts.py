@@ -385,18 +385,22 @@ def _validate_inspection(inspection: dict[str, Any]) -> None:
             f'inspection id is not canonical: {exc}'
         ) from exc
     lane = inspection.get('lane')
-    if lane not in ('owned_memory', 'mirrored_memory', 'source_projection'):
+    if lane not in ('owned_memory', 'mirrored_memory', 'source_projection', 'source_document'):
         raise RetrievalContractError('inspection lane is invalid')
     expected_lane = {
         EvidenceKind.MEMORY: 'owned_memory',
         EvidenceKind.IMPORTED: 'mirrored_memory',
         EvidenceKind.CORPUS: 'source_projection',
+        EvidenceKind.DOCUMENT: 'source_document',
     }.get(parsed.kind)
     if lane != expected_lane:
         raise RetrievalContractError(
             'inspection reference kind and lane do not agree'
         )
-    if lane == 'source_projection':
+    if lane == 'source_document':
+        if not isinstance(inspection.get('document'), dict) or not isinstance(inspection['document'].get('content'), str):
+            raise RetrievalContractError('inspection document must carry indexed text')
+    elif lane == 'source_projection':
         for field in ('occurrence', 'context'):
             if not isinstance(inspection.get(field), dict):
                 raise RetrievalContractError(f'inspection {field} must be an object')
