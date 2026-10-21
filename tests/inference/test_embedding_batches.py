@@ -106,7 +106,8 @@ def test_oom_rebuilds_before_retrying_smaller_batches_without_duplicate_rows(pla
 def test_single_row_failure_propagates_and_never_emits_partial_window(planned):
     planned.model.fail_over = 0
     values = planned.embed(['1', '2'], batch_size=2)
-    with pytest.raises(RuntimeError, match='out of memory.*Free'):
+    # The cause, then what to do: GPU and CPU word their retry differently.
+    with pytest.raises(RuntimeError, match='(?i)out of memory.*retry'):
         next(values)
     assert planned.model.rebuilds == int(planned._provider == 'WebGpuExecutionProvider')
 
