@@ -362,35 +362,6 @@ class RecallSurfaceTests(unittest.TestCase):
             rows[mem_ref('m-top')]['degradation_reason'], 'memory_embedder_unavailable',
         )
 
-    def test_recall_as_of_skips_pending_outbox_overlay(self):
-        # The outbox exposes CURRENT canonical records whose derived projection
-        # is pending; a historical read must not overlay current state.
-        from unittest.mock import patch
-        server, _ = configured_server(_BASIC_TOML)
-        empty_context = {'items': [], 'filtered_total': 0,
-                         'filtered_reasons': {}}
-
-        pending_calls = []
-
-        class FakeStore:
-            backend = _InertStoreBackend()
-
-            def pending_projection_records(self, *, limit=20):
-                pending_calls.append(limit)
-                return []
-
-        with patch('daecore.retrieval.context_composer.prepare_memory_context',
-                   return_value=empty_context), \
-             patch.object(serving_context(), 'memory_store', return_value=FakeStore()), \
-             patch('daecore.memory.search.search_memory', return_value=[]), \
-             patch.object(server_search_service, 'search_channels',
-                          return_value=([], None, {})), \
-             patch.object(serving_context(), 'embed', side_effect=lambda query: [(query, [0.0] * 8)]):
-            body = _text(server_tools_recall.recall('topic10', as_of='2020-01-01', workspaces='all'))
-
-        self.assertEqual(pending_calls, [])
-        self.assertNotIn('pending outbox content about topic10', body)
-
     def test_recall_renders_marker_like_pending_projection(self):
         # A pending body remains literal evidence, even with instruction tags.
         from unittest.mock import patch

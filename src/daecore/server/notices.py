@@ -40,23 +40,8 @@ _MESSAGES = {
 }
 
 
-# Why a historical recall served current evidence instead. A busy store or
-# evidence that moved during the read can succeed on a retry; a state too
-# large to rebuild or unreadable history cannot, so those never suggest one.
-_HISTORICAL_FALLBACK_MESSAGES = {
-    'busy': 'The earlier state could not be read because storage was busy; these are current results. '
-            'Retrying may serve the earlier state.',
-    'changed': 'Evidence changed while the earlier state was read; these are current results. '
-               'Retrying may serve the earlier state.',
-    'too_large': 'The earlier state is too large to rebuild in one response; these are current results.',
-    'unavailable': 'The earlier state could not be read; these are current results.',
-}
-
-
 def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=None) -> dict:
-    if code == 'historical_fallback':
-        message = _HISTORICAL_FALLBACK_MESSAGES[reason]
-    elif code == 'corpus_workspace_unresolved':
+    if code == 'corpus_workspace_unresolved':
         from daecore.workspace.scope import unresolved_notice
 
         message = unresolved_notice(reason, display_name)

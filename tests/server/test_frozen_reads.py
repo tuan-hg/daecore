@@ -833,10 +833,6 @@ def test_frozen_recall_uses_the_captured_lifecycle_and_history(frozen_world, mon
         connection.commit()
     after = rendered(world.view.call('recall', query='cache', workspaces='all'))
     assert _without_durations(first) == _without_durations(after)
-    historical = internal_packet(world.view.call('recall', query='cache', workspaces='all',
-                                                 as_of=world.at.isoformat()))
-    assert historical['ok'], historical
-    assert historical['as_of']['applied'] is True
 
 
 def test_frozen_recall_does_not_emit_stderr_profiles(frozen_world, monkeypatch, capsys):

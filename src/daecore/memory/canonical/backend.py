@@ -45,7 +45,6 @@ from typing import Any
 from daecore import read_posture
 from daecore.memory.canonical import (
     _erasure,
-    _history,
     _mirrors,
     _projection,
     _returns,
@@ -1054,48 +1053,6 @@ class SqlcipherBackend:
         decoded = [self._decode_or_hold(row) for row in rows]
         return [record for record in decoded if record is not None]
 
-    def historical_versions_at(self, head_id: str, at: datetime):
-        """Stream the versions the store actually held at an instant.
-
-        Validity comes from the append-only event log, never from the record's
-        mutable columns. A revert restores ``invalid_at`` and ``superseded_by``
-        in place, so a column-derived interval rewrites the past every time a
-        correction is undone; the log keeps the supersession AND its revert, so
-        a record can hold several disjoint intervals and each one stays true.
-
-        Lineage is the correction graph. No arbitrary chain-depth cutoff may
-        turn an older, retained version into a false out-of-period result, and
-        UNION terminates even corrupt cycles. A held row and an uncommitted
-        mint are fenced by current state rather than by an interval: neither is
-        history. The caller owns the enclosing query snapshot. An unreadable
-        matching version yields None so the caller can disclose incomplete
-        coverage.
-        """
-        conn = self._connection()
-        matched = _history.matching_versions(conn, head_id, at)
-        if not matched:
-            return
-        cursor = None
-        try:
-            placeholders = ','.join('?' for _ in matched)
-            cursor = conn.execute(
-                f'SELECT r.id, r.payload FROM records r WHERE r.id IN ({placeholders}) '
-                'AND r.id NOT IN (SELECT record_id FROM record_holds) '
-                'AND r.pending_winner_for IS NULL '
-                'ORDER BY r.created_at, r.id',
-                tuple(sorted(matched)),
-            )
-            while rows := cursor.fetchmany(64):
-                for row in rows:
-                    try:
-                        record = self._decode_or_hold(row)
-                    except MemoryStoreIntegrityError:
-                        record = None
-                    yield record
-        finally:
-            if cursor is not None:
-                cursor.close()
-
     def record_exists(self, record_id: str) -> bool:
         """Identity-level presence check — held rows included.
 
@@ -1806,30 +1763,6 @@ class SqlcipherBackend:
             (record_id, after, *parameters, limit),
         ).fetchall()
         return [str(row[0]) for row in rows]
-
-    def annotation_history(self, record_id: str, *, limit: int) -> list[MemoryEvent]:
-        """A bounded note-event read, excluding unrelated usage and lifecycle work.
-
-        Each event-type lane takes at most the requested bound before merging
-        by append order. Receipt snapshots separate foreign from local clocks;
-        revision tokens still own the order inside each note's edit chain.
-        The caller requests one extra row when detecting exhaustion.
-        """
-        if type(limit) is not int or limit < 1:
-            raise ValueError('annotation history limit must be a positive integer')
-        lanes = ('annotated', 'annotation_edited', 'annotation_withdrawn', 'arrived')
-        rows = []
-        for kind in lanes:
-            rows.extend(self._connection().execute(
-                'SELECT rowid, payload FROM events WHERE record_id=? AND event_type=? ORDER BY rowid LIMIT ?',
-                (record_id, kind, limit),
-            ).fetchall())
-        rows.sort(key=lambda row: row['rowid'])
-        rows = rows[:limit]
-        try:
-            return [MemoryEvent.from_dict(json.loads(row['payload'])) for row in rows]
-        except (TypeError, ValueError, KeyError) as exc:
-            raise MemoryStoreIntegrityError('retained annotation history is unreadable') from exc
 
     # ------------------------------------------------------------------
     # Continuity transfer: one coherent read-only snapshot, one empty-store publication.

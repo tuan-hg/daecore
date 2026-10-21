@@ -7,7 +7,7 @@ left the two channels' scores on incomparable scales. These tests pin the
 converted shape: one batched scoring pass over one globally ordered top-50
 window, with no channel reservation, plus the packet behavior that must
 survive the change — the single shared delivered-item cut on that order by the
-Composer, the historical snapshot, and the degraded-store path.
+Composer and the degraded-store path.
 """
 from __future__ import annotations
 
@@ -747,7 +747,6 @@ def test_recall_can_be_restricted_to_memory_or_sources(fused_recall, monkeypatch
 @pytest.mark.parametrize('arguments', [
     {'result_type': 'documents'}, {'result_type': 7}, {'result_type': 'memory', 'workspaces': 'all'},
     {'recorded_from': '2026-13-01'}, {'recorded_from': '2026-10-15', 'recorded_to': '2026-10-01'},
-    {'recorded_from': '2026-10-01', 'as_of': '2026-10-02T00:00:00Z'},
 ])
 def test_recall_restriction_refuses_unknown_values_and_a_memory_only_scope(fused_recall, arguments):
     fused_recall()
@@ -827,32 +826,6 @@ def test_recall_store_outage_is_not_reported_as_an_absent_projection(
     assert composer_calls == [], 'the store stage must not run on a store fault'
 
 
-def test_recall_as_of_resolves_history_over_the_fused_results(
-    fused_recall, monkeypatch,
-):
-    srv, reranker = fused_recall()
-    monkeypatch.setattr(
-        'daecore.retrieval.context_composer.prepare_memory_context',
-        lambda *_a, **_kw: {'items': [], 'filtered_total': 0, 'filtered_reasons': {}},
-    )
-    from daecore.memory.as_of import resolve_selected_as_of
-    applied = {}
-
-    def resolve(items, at, store, **kwargs):
-        applied['selected_count'] = len(items)
-        return resolve_selected_as_of(items, at, store, **kwargs)
-
-    monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', resolve)
-    body = _text(server_tools_recall.recall('how does the deploy pipeline work?', as_of='2020-01-01'))
-    assert len(reranker.calls) == 1
-    assert applied['selected_count'] == 6
-    packet = json.loads(body)
-    assert packet['as_of']['omitted'] == 6
-    assert packet['as_of']['out_of_period'] == 0
-    assert {gap['reason'] for gap in packet['historical_gaps']} == {'mirror_not_historical'}
-    assert packet['as_of']['applied'] is True
-
-
 def test_recall_reconstituting_corpus_keeps_one_pass(fused_recall, monkeypatch):
     srv, reranker = fused_recall(_RECONSTITUTING_TOML)
     monkeypatch.setattr(
@@ -863,29 +836,6 @@ def test_recall_reconstituting_corpus_keeps_one_pass(fused_recall, monkeypatch):
     _text(server_tools_recall.recall('how does the deploy pipeline work?'))
 
     assert len(reranker.calls) == 1
-
-
-def test_historical_gap_in_a_retained_slot_does_not_count_as_an_omitted_slot(fused_recall, monkeypatch):
-    fused_recall()
-    observed = {}
-
-    def partial_history(items, at, store, **kwargs):
-        observed['selected'] = len(items)
-        # Two slots survive. The first discloses a damaged contributor while
-        # retaining healthy evidence from its other provenance.
-        retained = tuple({**item, 'rank_inherited': True} for item in items[:2])
-        gaps = [{'reference': item.get('memory_id') or item.get('chunk_id'),
-                 'ranked_text_id': item.get('search_text_id'), 'reason': reason}
-                for item, reason in ((items[0], 'memory_record_unreadable'),
-                                     (items[-1], 'mirror_not_historical'))]
-        return retained, gaps
-
-    monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', partial_history)
-    packet = shown_packet(server_tools_recall.recall('how does the deploy pipeline work?', as_of='2020-01-01'))
-    assert observed['selected'] == UNCONFIRMED_RESULTS
-    assert packet['as_of'] == {'requested': '2020-01-01', 'applied': True,
-                               'substituted': 2, 'omitted': UNCONFIRMED_RESULTS - 2, 'out_of_period': 0}
-    assert len(packet['historical_gaps']) == 2 and len(packet['items']) == 2
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -1060,115 +1010,6 @@ def test_native_query_accounting_includes_every_computed_candidate(fused_recall,
     assert logged['channel_status']['memory']['delivered_rows'] == 4
     assert logged['channel_status']['memory']['computed_only_rows'] == 2
     assert logged['channel_status']['corpus']['computed_only_rows'] == 0
-
-
-@pytest.mark.parametrize('failure_kind', ['integrity', 'read'])
-def test_historical_storage_failure_does_not_present_current_text_as_history(fused_recall, monkeypatch, failure_kind):
-    from daecore.memory.canonical.errors import MemoryStoreIntegrityError, MemoryStoreReadError
-
-    srv, reranker = fused_recall()
-    original = serving_context().memory_store
-    reads = []
-
-    def scores(query, passages):
-        reranker.calls.append(list(passages))
-        return [60.0 if text == _memory_text(0) else float(len(text)) for text in passages]
-
-    # The canonical ranking and hydration reads work. Fail the separate
-    # historical read, whose permanent integrity fault must not say retry.
-    backend = original().backend
-    snapshot = backend.query_snapshot
-
-    def historical_failure():
-        reads.append(True)
-        if len(reads) > 1:
-            failure = MemoryStoreIntegrityError if failure_kind == 'integrity' else MemoryStoreReadError
-            raise failure('historical payload unavailable')
-        return snapshot()
-
-    monkeypatch.setattr(reranker, 'rerank', scores)
-    monkeypatch.setattr(backend, 'query_snapshot', historical_failure)
-    body = _text(server_tools_recall.recall('memory and corpus evidence', as_of='2020-01-01'))
-    assert len(reads) == 2
-    packet = json.loads(body)
-    assert packet['outcome'] == 'current_fallback'
-    assert 'as_of' not in packet, 'the as_of object reports only an applied history'
-    assert [(notice['code'], notice.get('reason')) for notice in packet['notices']
-            if notice['code'] == 'historical_fallback'] == [('historical_fallback', 'unavailable')]
-    assert 'retry' not in body.lower()
-    assert _memory_text(0) in body
-
-
-@pytest.mark.usefixtures('canonical_store_authority')
-@pytest.mark.parametrize('change', ['large_history', 'retired_head'])
-def test_historical_fallback_never_credits_or_reuses_retired_current_evidence(fused_recall, monkeypatch, change):
-    from daecore.memory.as_of import HistoricalContextTooLarge, resolve_selected_as_of
-    from daecore.retrieval.candidate_cache import RERANK_SCORES
-    from daecore.time_utils import utc_now
-    from tests._helpers.records import commit_test_records
-
-    srv, reranker = fused_recall()
-    _qualify_test_reranker(srv, reranker, monkeypatch)
-    # Reranker calls count searches here, so the exact pair cache stands aside.
-    monkeypatch.setattr(RERANK_SCORES, 'capacity', 0)
-    eligibility = []
-
-    def receipt_boundary(response, *, eligible, **_kwargs):
-        eligibility.append(eligible)
-        return response
-
-    monkeypatch.setattr('daecore.server.response_write.prepare_return', receipt_boundary)
-    current = _text(server_tools_recall.recall('memory and corpus evidence'))
-    assert eligibility == [True], 'the control must be calibrated and credit-eligible'
-    assert shown(_memory_ref(0)) in current
-
-    def historical(items, at, store_factory, **kwargs):
-        if change == 'large_history':
-            raise HistoricalContextTooLarge('large retained merge')
-        from concurrent.futures import ThreadPoolExecutor
-
-        from daecore.operations.contract import Initiator
-        from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-        from daecore.operations.runtime import operation_scope
-
-        store = serving_context().memory_store()
-
-        def retire():
-            with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
-                record = store.get(_memory_ref(0))
-                record.invalid_at = utc_now()
-                commit_test_records(store.backend, [record])
-
-        with ThreadPoolExecutor(max_workers=1) as writer:
-            writer.submit(retire).result(5)
-        return resolve_selected_as_of(items, at, store_factory, **kwargs)
-
-    monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', historical)
-    before = len(reranker.calls)
-    body = _text(server_tools_recall.recall('memory and corpus evidence', as_of='2020-01-01'))
-    assert eligibility == [True, False]
-    packet = json.loads(body)
-    assert packet['outcome'] == 'current_fallback' and 'as_of' not in packet
-    assert [notice.get('reason') for notice in packet['notices'] if notice['code'] == 'historical_fallback'] == [
-        'too_large' if change == 'large_history' else 'changed']
-    assert 'corpus passage' in body
-    if change == 'retired_head':
-        assert shown(_memory_ref(0)) not in body
-        assert len(reranker.calls) - before == 2
-    else:
-        assert shown(_memory_ref(0)) in body
-        assert len(reranker.calls) - before == 1
-
-
-def test_historical_programming_errors_are_not_disguised_as_store_outages(fused_recall, monkeypatch):
-    srv, _ = fused_recall()
-
-    def broken(*_args, **_kwargs):
-        raise TypeError('composer contract defect')
-
-    monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', broken)
-    with pytest.raises(TypeError, match='composer contract defect'):
-        _text(server_tools_recall.recall('memory and corpus evidence', as_of='2020-01-01'))
 
 
 def test_composer_budget_refusal_is_a_typed_service_failure(fused_recall, monkeypatch):

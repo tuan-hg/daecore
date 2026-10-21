@@ -149,14 +149,9 @@ def recall(
         'workspaces left at `current`; `corpus` returns only `corp_` passages. Each call searches and ranks '
         'only the selected kinds.'
     ))] = None,
-    as_of: Annotated[str | None, Field(description=(
-        "ISO-8601 time for a question about an earlier state: returns the retained versions of today's "
-        'selected evidence as they stood then, disclosing gaps in `historical_gaps`. It does not search a past '
-        'corpus or rebuild old source bytes. Omit for current evidence.'
-    ))] = None,
     recorded_from: Annotated[str | None, Field(description=(
         'Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or after it, a memory by the day it was saved '
-        "and a passage by its own or its document's date; an undated passage falls outside. Not with `as_of`."
+        "and a passage by its own or its document's date; an undated passage falls outside."
     ))] = None,
     recorded_to: Annotated[str | None, Field(description=(
         'Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or before it, read as `recorded_from` is.'
@@ -198,16 +193,9 @@ def recall(
     """
 
     from daecore.observability import query_log
-    from daecore.retrieval.context_composer import (
-        DEFAULT_FOCUS,
-        FOCUS_VALUES,
-        compose_context_bundle,
-    )
+    from daecore.retrieval.context_composer import DEFAULT_FOCUS, FOCUS_VALUES
 
     t0 = time.perf_counter()
-    from daecore.time_utils import utc_now
-
-    operation_now = read_posture.content_time(utc_now)
     try:
         query = validate_query(query)
     except ValueError as e:
@@ -232,16 +220,6 @@ def recall(
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     request_cwd = extract_request_cwd(ctx)
 
-    as_of_dt = None
-    if as_of is not None:
-        from daecore.memory.as_of import parse_as_of
-        try:
-            as_of_dt = parse_as_of(as_of)
-        except ValueError as e:
-            return _invalid_request(str(e), started=t0)
-        if recorded_from is not None or recorded_to is not None:
-            return _invalid_request('as_of cannot be combined with recorded_from or recorded_to', started=t0)
-
     from daecore.retrieval.contracts import RetrievalRequest
     from daecore.server.reads.service import execute_search
 
@@ -256,67 +234,9 @@ def recall(
         return _recall_error(str(execution.response.code), str(execution.response.error), started=t0,
                              retryable=bool(execution.response.retryable))
     query = execution.query or query
-    operation_now = execution.operation_now or operation_now
     bundle = execution.bundle
     if bundle is None:
         raise RuntimeError('recall execution produced no composed packet')
-    as_of_status = None
-    historical_fallback = None
-    if as_of_dt is not None:
-        from daecore.memory.as_of import (
-            HistoricalContextTooLarge,
-            HistoricalContextUnavailable,
-            resolve_selected_as_of,
-        )
-        from daecore.memory.canonical.errors import (
-            MemoryQueryChanged,
-            MemoryStoreIntegrityError,
-            MemoryStoreReadError,
-        )
-        from daecore.memory.store import StoreNotProvisionedError
-        from daecore.retrieval.context_composer import CompositionBudgetExceeded
-        from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolUnavailable
-
-        try:
-            selected, outside = resolve_selected_as_of(
-                execution.selected_items, as_of_dt,
-                lambda: get_context().memory_store(prepare=False), now=operation_now,
-            )
-            bundle = compose_context_bundle(
-                query, selected,
-                selection={**bundle['selection'], 'depth': len(selected), 'status': 'historical',
-                           'estimated_precision': None, 'calibration_id': None},
-                memory_context={**(execution.memory_context or {}), 'pending': []},
-                focus=resolved_focus,
-            )
-            bundle['historical_gaps'] = outside
-            # Count omitted selection slots, not provenance gaps: a coalesced
-            # slot can retain a healthy version while disclosing another
-            # unreadable contributor in `historical_gaps`.
-            as_of_status = {'requested': as_of, 'applied': True, 'substituted': len(selected),
-                            'omitted': len(execution.selected_items) - len(selected),
-                            'out_of_period': sum(item['reason'] == 'out_of_period' for item in outside)}
-        except (MemoryQueryChanged, ReadPoolUnavailable, HistoricalContextTooLarge, HistoricalContextUnavailable,
-                CompositionBudgetExceeded,
-                MemoryStoreIntegrityError, MemoryStoreReadError, StoreNotProvisionedError,
-                EncryptedDbUnavailable, OSError, *DB_ERRORS) as exc:
-            if isinstance(exc, MemoryQueryChanged):
-                # The earlier current selection may now include erased or retired
-                # evidence. Re-read current state before serving a history fallback.
-                execution = execute_search(request, focus=resolved_focus)
-                if not execution.response.ok:
-                    return _recall_error(str(execution.response.code), str(execution.response.error), started=t0,
-                                         retryable=bool(execution.response.retryable))
-                bundle = execution.bundle
-                if bundle is None:
-                    raise RuntimeError('current recall retry produced no composed packet') from exc
-                historical_fallback = 'changed'
-            elif isinstance(exc, ReadPoolUnavailable):
-                historical_fallback = 'busy'
-            elif isinstance(exc, HistoricalContextTooLarge | CompositionBudgetExceeded):
-                historical_fallback = 'too_large'
-            else:
-                historical_fallback = 'unavailable'
 
     corpus_selection = execution.corpus_selection
     corpus_results = execution.corpus_results or []
@@ -326,12 +246,9 @@ def recall(
     from daecore.retrieval.context_composer import CompositionBudgetExceeded
     from daecore.server.recall_handoff import recall_next
 
-    # Change awareness describes the present, so a question about an earlier
-    # state carries no flags, even when its history could not be served.
-    support_notices = _mark_support(bundle, workspaces=workspaces, cwd=request_cwd) if as_of_dt is None else []
+    support_notices = _mark_support(bundle, workspaces=workspaces, cwd=request_cwd)
     view = ReplyView(workspace=current_workspace(
         workspaces, corpus_selection.workspace_ids if corpus_selection is not None else ()))
-    # The search's own confidence, not history's: an earlier state has no selection of its own.
     status = (execution.response.selection or {}).get('status')
     next_step = (None if status == 'confident' and bundle['items'] else recall_next(
         query, workspaces=workspaces, result_type=resolved_type,
@@ -341,10 +258,10 @@ def recall(
     ))
     try:
         packet = recall_packet(
-            response=execution.response, bundle=bundle, as_of_status=as_of_status,
+            response=execution.response, bundle=bundle,
             index_building=not bundle['items'] and get_context().index_build_in_progress(),
             duration_ms=(time.perf_counter() - t0) * 1000, notices=support_notices,
-            historical_fallback=historical_fallback, next_step=next_step, view=view,
+            next_step=next_step, view=view,
         )
     except CompositionBudgetExceeded:
         return _recall_error('composition_failed', 'Required recall notices exceed the response budget.', started=t0)
@@ -490,8 +407,7 @@ def recall(
         request_id=getattr(request_context, 'request_id', None),
         requester=agent_runtime,
         retrieval_identity=(execution.response.ranking or {}).get('identity'),
-        eligible=(bool(delivered) and as_of_dt is None
-                  and bundle['selection']['status'] == 'confident'),
+        eligible=bool(delivered) and bundle['selection']['status'] == 'confident',
     )
     return result
 

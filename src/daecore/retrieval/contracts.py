@@ -116,7 +116,7 @@ def _validate_selection(selection: object, items: tuple[dict, ...]) -> None:
     status = selection['status']
     if selection['policy'] != SELECTOR_POLICY or status not in (
         'confident', 'low_confidence_best_available', 'ranking_degraded', 'reranker_not_configured',
-        'calibration_unavailable', 'calibration_rejected', 'ranking_invalid', 'no_candidates', 'historical',
+        'calibration_unavailable', 'calibration_rejected', 'ranking_invalid', 'no_candidates',
     ):
         raise RetrievalContractError('selection policy or status is invalid')
     if status == 'no_candidates' and items:

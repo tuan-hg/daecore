@@ -362,15 +362,11 @@ def test_a_native_refresh_history_never_becomes_lifecycle_credit(homes) -> None:
 
 
 def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> None:
-    from contextlib import closing
-
-    from daecore.memory.as_of import resolve_selected_as_of
     from daecore.memory.records.contracts import (
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
         memory_id,
     )
-    from daecore.memory.store import MemoryStore
 
     seeded = homes.seed_source()
     first, second = homes.add_native_records(
@@ -405,18 +401,6 @@ def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> N
         assert event.record_id == target
         assert event.event_type.value == 'annotated'
         assert event.metadata['content'] == item['content']
-
-    # Receipt supplies the exact active membership. An archived source note
-    # needs no invented past withdrawal date and cannot poison the snapshot.
-    arrival = next(event for event in destination['event_list']
-                   if event.record_id == target and event.event_type.value == 'arrived')
-    with homes.receiving() as config, closing(MemoryStore(config)) as store:
-        items, gaps = resolve_selected_as_of(
-            ({'memory_id': target, 'channel': 'generated_memory', 'text': combined.content},),
-            arrival.created_at, lambda: store,
-        )
-        assert not gaps and len(items) == 1
-        assert [note['content'] for note in items[0]['annotations_summary']] == [live[0]['content']]
 
 
 def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> None:
@@ -680,10 +664,8 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
     preserved memory whose provenance still records where the wording began.
     """
     from contextlib import closing
-    from datetime import timedelta
 
     from daecore.config import load_config
-    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.records.continuity_provenance import (
         CONTINUITY_PROVENANCE_KEY,
         CONTINUITY_TRANSFER_SUBTYPE,
@@ -762,19 +744,6 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
         withdrawn = [event for event in onward.read_store(onward.destination, SECOND_USER)['event_list']
                      if event.record_id == target and event.event_type.value == 'source_withdrawn']
         assert len(withdrawn) == 1, 'withdrawal remains state history on later moves'
-
-    # Source first-seen provenance cannot date the current body. Its first
-    # recorded owned arrival stays the history boundary across later moves.
-    with onward.receiving() as config:
-        with closing(MemoryStore(config)) as store:
-            assert list(store.backend.historical_versions_at(target, first_arrival.created_at - timedelta(microseconds=1))) == []
-            expected = [] if retired else [target]
-            assert [record.id for record in store.backend.historical_versions_at(target, first_arrival.created_at)] == expected
-            connection = store.backend._connection()
-            connection.execute("DELETE FROM events WHERE record_id = ? AND event_type = 'arrived'", (target,))
-            connection.commit()
-            with pytest.raises(MemoryStoreIntegrityError, match='no recorded arrival'):
-                list(store.backend.historical_versions_at(target, first_arrival.created_at))
 
 
 def test_a_second_move_cannot_reintroduce_forgotten_converted_memory(homes, tmp_path) -> None:

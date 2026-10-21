@@ -56,12 +56,6 @@ def test_memory_arrives_active_and_anchored_here_not_on_the_machine_it_left(home
     assert all(event.created_at == landed for event in arrivals), 'one publication, one instant'
     assert before <= landed <= utc_now()
 
-    from daecore.memory.store import MemoryStore
-    with homes.receiving() as config, closing(MemoryStore(config)) as store:
-        with store.backend.query_snapshot() as reader:
-            with closing(reader.historical_versions_at(retired[0].id, landed)) as versions:
-                assert list(versions) == []
-
     for record in current:
         assert record.dormancy_basis_event_type == 'arrived'
         assert record.dormancy_basis_event_at == landed
@@ -258,7 +252,6 @@ def test_a_clock_inside_the_tolerance_is_taken_at_face_value(homes):
 
 def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(homes, tmp_path):
     from daecore.config import load_config
-    from daecore.memory.as_of import resolve_selected_as_of
     from daecore.memory.correction import annotate_record, edit_annotation, supersede_record
     from daecore.memory.evidence_inspection import inspect_evidence
     from daecore.memory.records.annotations import active_annotations
@@ -305,19 +298,7 @@ def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(ho
     assert outcome.ok and sent['ok'], outcome.to_dict()
     with onward.receiving() as config, closing(MemoryStore(config)) as store:
         assert active_annotations(store.get(original.id))[0]['content'] == 'The local qualification.'
-        selected = ({'memory_id': winner.id, 'text': winner.content, 'channel': 'generated_memory'},)
-        for at, expected_id, expected_note in (
-            (arrival.created_at, original.id, 'The source qualification.'),
-            (changed_at, original.id, 'The local qualification.'),
-            (corrected_at, winner.id, None),
-            (authored_at + timedelta(hours=1), winner.id, None),
-        ):
-            items, gaps = resolve_selected_as_of(selected, at, lambda: store)
-            assert not gaps and len(items) == 1
-            assert items[0]['memory_id'] == expected_id
-            assert [entry['content'] for entry in items[0].get('annotations_summary', [])] == (
-                [expected_note] if expected_note else []
-            )
+        assert store.get(winner.id).is_current and not store.get(original.id).is_current
 
 
 def test_a_correction_at_receipt_time_supersedes_the_received_snapshot(homes):
@@ -334,8 +315,7 @@ def test_a_correction_at_receipt_time_supersedes_the_received_snapshot(homes):
                        if event.event_type.value == 'arrived')
         winner = store.remember('A correction made at the receipt instant.', now=arrival.created_at).record
         supersede_record(store, target.id, winner=winner, reason='Corrected on receipt.', now=arrival.created_at)
-        with closing(store.backend.historical_versions_at(winner.id, arrival.created_at)) as versions:
-            assert [record.id for record in versions] == [winner.id]
+        assert store.get(winner.id).is_current and not store.get(target.id).is_current
 
 
 def test_doctor_checks_the_received_note_membership_against_current_notes(homes):
@@ -363,7 +343,6 @@ def test_doctor_checks_the_received_note_membership_against_current_notes(homes)
 
 def test_erasing_a_cited_memory_preserves_received_note_order_and_history(homes):
     from daecore.config import load_config
-    from daecore.memory.as_of import resolve_selected_as_of
     from daecore.memory.correction import annotate_record
     from daecore.memory.records.citations import CitationInput
     from daecore.memory.store import MemoryStore
@@ -394,7 +373,3 @@ def test_erasing_a_cited_memory_preserves_received_note_order_and_history(homes)
         rewritten = next(event for event in events if event.event_id == note['annotation_event_id'])
         assert rewritten.metadata['citations'] == []
         assert [event.event_id for event in events].index(rewritten.event_id) < [event.event_id for event in events].index(arrival.event_id)
-        selected = ({'memory_id': subject.id, 'text': subject.content, 'channel': 'generated_memory'},)
-        items, gaps = resolve_selected_as_of(selected, arrival.created_at, lambda: store)
-        assert not gaps and len(items) == 1
-        assert [entry['content'] for entry in items[0]['annotations_summary']] == ['Keep this qualification.']

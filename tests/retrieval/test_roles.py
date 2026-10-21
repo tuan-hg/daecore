@@ -42,20 +42,6 @@ def test_missing_or_foreign_classifier_evidence_is_unknown(change):
     assert evidence_roles({**stamp(decision=1), **change, 'content_types': ['decision']}) is None
 
 
-def test_recall_carries_roles_for_each_historical_revision_and_no_head_label():
-    from tests._helpers.recall_packet import packaged
-    from tests.retrieval.test_focus_presentation import atom, compose
-
-    current = atom(1, 'procedure')
-    old = atom(2, 'constraint')
-    current['historical_versions'] = [old]
-    packet = packaged(compose([current]))
-    assert packet['items'][0]['roles'] is None
-    assert packet['items'][0]['versions'][0]['roles'] == ['constraint']
-    present = packaged(compose([old]))
-    assert present['items'][0]['roles'] == ['constraint']
-
-
 @pytest.mark.parametrize('field', ['record', 'occurrence'])
 def test_inspection_reads_only_payload_scores_without_mutation(field):
     payload = {field: {**stamp(trap=1), 'content_types': ['procedure']}}

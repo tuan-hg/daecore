@@ -222,12 +222,12 @@ not replace a stale identity with similar content: a stale-id response asks you
 to obtain a current one. These reads do not award the lifecycle credit that a
 qualifying completed recall response can earn for owned memory.
 
-Finally, `as_of` on recall has a narrower meaning than searching an old backup.
-It first selects evidence from today's search, then substitutes retained
-earlier versions where available and discloses historical gaps. It does not
-search an earlier corpus or reconstruct old source files. For a question about
-why the deployment policy changed, use that history alongside exact inspection
-and the sources it names, keeping missing history distinct from evidence that
-the policy never existed.
+Finally, earlier states are read from retained history, not reconstructed.
+`inspect` shows what a memory replaced and why, with the earlier wording on
+request, and `browse` with retired revisions included lists a topic's versions
+oldest first. Neither searches an earlier corpus or rebuilds old source files.
+For a question about why the deployment policy changed, read that history
+alongside the sources it names, keeping missing history distinct from evidence
+that the policy never existed.
 
 [Documentation index](../README.md) · [How memory works](memory.md)

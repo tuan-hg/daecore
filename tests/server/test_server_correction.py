@@ -7,7 +7,6 @@ mirroring test_server_conflict_validation.py's harness.
 import json
 import os
 import types
-from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -990,76 +989,16 @@ class TerminalCollapseGuardTests(_CorrectionToolCase):
         assert not after.get(b.id).is_current
 
 
-class AsOfReadOnlyTests(_CorrectionToolCase):
-    def test_as_of_query_grants_no_lifecycle_credit(self):
-        # Retrieval commits no lifecycle credit at all, and an as_of read is
-        # additionally a pure "what was believed at T" view: a historical
-        # projection is a different claim about the record than the one its
-        # lifecycle tracks, so neither read may move its deadline.
+class RecallReadOnlyTests(_CorrectionToolCase):
+    def test_recall_grants_no_lifecycle_credit(self):
+        # Retrieval commits no lifecycle credit at all, so a read never moves
+        # a record's dormancy or tier deadlines.
         store = self._fresh_store()
         rec = store.remember('Webhook retry uses exponential backoff.').record
 
         self._recall(query='webhook retry backoff')
-        self._recall(query='webhook retry backoff', as_of='2020-01-01')
 
         after = self._fresh_store().get(rec.id)
         assert after.dormant_at == rec.dormant_at
         assert after.dormancy_basis_event_id == rec.dormancy_basis_event_id
         assert after.auto_long_until == rec.auto_long_until
-
-    def test_as_of_substitutes_history_for_a_selected_current_head(self):
-        # Rank the current head first, then substitute the selected slot's
-        # prior version. Old-only word exploration belongs to browse.
-        from datetime import datetime
-        store = self._fresh_store()
-        old = store.remember('The primary index is lexical.',
-                             now=datetime(2026, 1, 1, tzinfo=UTC)).record
-        _text(server_tools_correction.supersede_memory(model='claude-test',
-            target_memory_id=old.id, correction_reason='switched the index strategy',
-            new_content='The primary index is semantic.',
-        ))
-        result = self._recall(query='semantic', as_of='2026-02-01')
-        assert 'lexical' in result  # at-T belief surfaces
-        # A resurrected owned revision keeps its governance identity: a
-        # `source_projection` label here would claim an owned memory is
-        # mirrored content the external source governs. The exact reference
-        # sits on the evidence fence, the coordinates on the label line.
-        assert 'kind' not in json.loads(result)['items'][0]
-        assert json.loads(result)['items'][0]['id'] == shown(old.id)
-        assert json.loads(result)['as_of']['requested'] == '2026-02-01'
-
-    def test_as_of_surfaces_dormant_record_without_reviving_it(self):
-        from datetime import datetime, timedelta
-
-        from daecore.memory.records.coordinates import Attention
-        from daecore.memory.records.schema import utc_now
-        store = self._fresh_store()
-        rec = store.remember('Held flag is dormanttokenxyz.',
-                             now=datetime(2026, 1, 1, tzinfo=UTC)).record
-        rec.dormant_at = utc_now() - timedelta(days=1)
-        set_exact_record_state(store, [rec])
-        result = self._recall(
-            query='dormanttokenxyz', as_of='2026-02-01')
-        assert 'dormanttokenxyz' in result
-        after = self._fresh_store().get(rec.id)
-        # A read neither revives the record nor moves its deadline.
-        assert after.attention_state() is Attention.DORMANT
-        assert after.dormant_at == rec.dormant_at
-
-    def test_as_of_does_not_expand_into_an_unselected_historical_thread(self):
-        # A keyword found only in an unselected predecessor must not add a
-        # historical slot after current relevance selection has completed.
-        from datetime import datetime
-        store = self._fresh_store()
-        store.remember('The deploy pipeline uses canaryword.',
-                       now=datetime(2026, 1, 1, tzinfo=UTC))
-        old = store.remember('The cache layer uses predword.',
-                             now=datetime(2026, 1, 1, tzinfo=UTC)).record
-        _text(server_tools_correction.supersede_memory(model='claude-test',
-            target_memory_id=old.id, correction_reason='swapped cache',
-            new_content='The cache layer uses replacementword.',
-        ))
-        result = self._recall(
-            query='canaryword predword', as_of='2026-02-01')
-        assert shown(old.id) not in [item['id'] for item in json.loads(result)['items']]
-        assert 'The cache layer uses predword.' not in result

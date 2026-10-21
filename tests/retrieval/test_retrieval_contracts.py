@@ -220,10 +220,10 @@ def test_calibrated_response_checks_confidence_order_and_reported_precision(tmp_
         RetrievalResponse.from_payload(payload)
 
 
-def test_historical_response_clears_current_calibration(tmp_path):
+def test_an_uncalibrated_response_clears_current_calibration(tmp_path):
     payload = _valid_search_payload(tmp_path)
-    payload['selection']['status'] = 'historical'
-    assert RetrievalResponse.from_payload(payload).selection['status'] == 'historical'
+    payload['selection']['status'] = 'calibration_unavailable'
+    assert RetrievalResponse.from_payload(payload).selection['status'] == 'calibration_unavailable'
     payload['selection']['calibration_id'] = 'a' * 64
     with pytest.raises(RetrievalContractError, match='uncalibrated'):
         RetrievalResponse.from_payload(payload)

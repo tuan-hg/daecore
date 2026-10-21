@@ -675,7 +675,6 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.as_of import resolve_selected_as_of
     from daecore.memory.consent import filter_consent_eligible_records
     from daecore.memory.correction import CorrectionError, annotate_record
     from daecore.memory.evidence_inspection import (
@@ -686,7 +685,6 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
     from daecore.retrieval.context_composer import prepare_memory_context
     from daecore.server.reads.exact import read_exact_page
     from daecore.server.scoping import CorpusWorkspaceSelection
-    from daecore.time_utils import utc_now
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -714,11 +712,6 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         assert context['items'] == []
         assert context['filtered_reasons'] == {'source_consent_revoked': 1}
         assert filter_consent_eligible_records([record]) == []
-        from daecore.memory.canonical.errors import MemoryQueryChanged
-        with pytest.raises(MemoryQueryChanged):
-            resolve_selected_as_of(({
-                'memory_id': record.id, 'text': record.content, 'channel': 'generated_memory',
-            },), utc_now(), lambda: store)
         prepared = prepare_memory_action(
             MemoryActionIntent.ANNOTATE,
             store=store,

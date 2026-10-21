@@ -59,7 +59,6 @@ class RetrievalExecution:
     query: str | None = None
     operation_now: object | None = None
     bundle: dict[str, Any] | None = None
-    selected_items: tuple[dict, ...] = ()
     corpus_results: list[dict[str, Any]] | None = None
     memory_context: dict[str, Any] | None = None
     corpus_selection: object | None = None
@@ -605,7 +604,6 @@ def _execute_search(
         query=query,
         operation_now=operation_now,
         bundle=bundle,
-        selected_items=prefix.items,
         corpus_results=corpus_results,
         memory_context=memory_context,
         corpus_selection=corpus_selection,

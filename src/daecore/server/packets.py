@@ -186,7 +186,6 @@ class Notice(TypedDict):
 
 class EvidenceItem(PresentedEvidence):
     content: str
-    versions: NotRequired[list['EvidenceItem']]
 
 
 class PendingEvidence(TypedDict):
@@ -201,9 +200,7 @@ class RecallPacket(ToolPacket):
     selection: NotRequired[str]
     items: list[EvidenceItem]
     notices: list[Notice]
-    as_of: NotRequired[dict[str, Any]]
     pending: NotRequired[list[PendingEvidence]]
-    historical_gaps: NotRequired[list[dict[str, str]]]
     metadata_omitted: NotRequired[bool]
     next: NotRequired[str]
     inspection_hint: NotRequired[str]
@@ -214,7 +211,7 @@ class RecallPacket(ToolPacket):
 RECALL_METADATA_BUDGET_BYTES = 8_000
 # What the agent reads about ranking: whether relevance was confirmed and, for
 # an installation without a reranker, that this is its normal state. A
-# confident, empty or historical selection carries no label.
+# confident or empty selection carries no label.
 _SELECTION_LABELS = {
     'low_confidence_best_available': 'low_confidence',
     'reranker_not_configured': 'unconfirmed_no_reranker',
@@ -273,10 +270,7 @@ def _delivery_content_size(text: str) -> int:
 def _recall_metadata_size(packet: dict, view: ReplyView | None) -> int:
     """Charge the final disclosures and note previews, excluding passage text."""
     def metadata(item):
-        result = {**item, 'content': ''}
-        if item.get('versions'):
-            result['versions'] = [metadata(version) for version in item['versions']]
-        return result
+        return {**item, 'content': ''}
 
     measured = {**packet, 'items': [metadata(item) for item in packet['items']]}
     if packet.get('pending'):
@@ -292,18 +286,13 @@ def recall_error_packet(code: str, error: str, *, retryable: bool = False, durat
     }
 
 
-def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
-                  duration_ms: float, index_building: bool = False, notices=(),
-                  historical_fallback: str | None = None, next_step: str | None = None,
-                  view: ReplyView | None = None) -> RecallPacket:
+def recall_packet(*, response, bundle: dict, duration_ms: float, index_building: bool = False, notices=(),
+                  next_step: str | None = None, view: ReplyView | None = None) -> RecallPacket:
     """Only agent-useful facts; diagnostics remain with the execution/health owners.
 
-    ``historical_fallback`` names why a requested earlier state was not served.
-    The current evidence then carries its own outcome and one notice, so a
-    failed history never reads as a successful one; ``as_of`` appears only
-    when history was applied. ``next_step`` is the reply's ``next`` line,
-    required metadata like a notice. Both bounds are fitted to the reply
-    ``view`` renders, since that is what the agent receives.
+    ``next_step`` is the reply's ``next`` line, required metadata like a
+    notice. Both bounds are fitted to the reply ``view`` renders, since that
+    is what the agent receives.
     """
     from daecore.retrieval.context_composer import INSPECTION_HINT
     from daecore.server.notices import tool_notice
@@ -312,13 +301,10 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
     if index_building and not bundle['items']:
         notices.append(tool_notice('source_index_building'))
     # Unreadable support flags leave the evidence itself whole: recall served.
-    # The fallback has its own outcome, which takes precedence over degraded.
     degraded = any(notice['code'] not in {
                        'corpus_workspace_unresolved', 'recall_limit_reached', 'link_support_unavailable',
                    }
                    for notice in notices)
-    if historical_fallback is not None:
-        notices.append(tool_notice('historical_fallback', reason=historical_fallback))
     all_items = []
 
     annotated: list[tuple[dict, list[dict]]] = []
@@ -326,10 +312,7 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
     def metadata(atom):
         item = {**atom['presentation'], 'content': ''}
         all_items.append(item)
-        if atom.get('historical_versions'):
-            item.pop('historical_versions', None)
-            item['versions'] = [metadata(version) for version in atom['historical_versions']]
-        elif item.get('annotations'):
+        if item.get('annotations'):
             from daecore.memory.records.annotations import latest_change_order
 
             # Detach this mutable preview from the composer's presentation.
@@ -341,8 +324,7 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
     items = [metadata(atom) for atom in bundle['items']]
     notes_omitted = _admit_notes(annotated)
     selection = _SELECTION_LABELS.get(bundle['selection']['status'])
-    outcome = ('current_fallback' if historical_fallback is not None else 'degraded' if degraded
-               else 'served' if items else 'empty')
+    outcome = 'degraded' if degraded else 'served' if items else 'empty'
     packet: RecallPacket = {
         **envelope('recall', outcome=outcome, duration_ms=duration_ms),
         'returned': len(items),
@@ -353,8 +335,6 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
         # Notes left out by the disclosure bounds are omitted metadata too; each
         # affected item also carries its exact total and the inspection hint.
         packet['metadata_omitted'] = True
-    if as_of_status is not None:
-        packet['as_of'] = dict(as_of_status)
     if bundle.get('pending'):
         packet['pending'] = [
             {'id': item['memory_id'], 'content': item['excerpt'],
@@ -362,9 +342,6 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
                 if not item.get('excerpt_exact', True) else {})}
             for item in bundle['pending']
         ]
-    if bundle.get('historical_gaps'):
-        packet['historical_gaps'] = [{'id': gap['reference'], 'reason': gap['reason']}
-                                     for gap in bundle['historical_gaps']]
     if next_step is not None:
         packet['next'] = next_step
     corrected = bool((bundle.get('focus_map') or {}).get('corrected'))
@@ -443,11 +420,8 @@ def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]], view: ReplyV
 
     def excerpt(atom):
         # An excerpt the composer did not shorten is the passage itself.
-        passage = {'excerpt': atom['excerpt'], 'excerpt_exact': atom.get('excerpt_exact', True),
-                   'original_length': atom.get('original_length', len(atom['excerpt']))}
-        if atom.get('historical_versions'):
-            passage['historical_versions'] = [excerpt(version) for version in atom['historical_versions']]
-        return passage
+        return {'excerpt': atom['excerpt'], 'excerpt_exact': atom.get('excerpt_exact', True),
+                'original_length': atom.get('original_length', len(atom['excerpt']))}
 
     def with_content(passage, item):
         item.pop('content', None)
@@ -457,9 +431,6 @@ def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]], view: ReplyV
             item['shortened'] = True
             item['original_chars'] = passage['original_length']
         item['content'] = passage['excerpt']
-        for version, presented in zip(passage.get('historical_versions') or (), item.get('versions') or (),
-                                      strict=True):
-            with_content(version, presented)
 
     passages = [excerpt(atom) for atom, _item in delivered]
     while True:

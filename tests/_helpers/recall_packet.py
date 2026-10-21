@@ -18,8 +18,7 @@ from daecore.server.packets import (
 def packaged(bundle):
     """The recall reply an agent receives for ``bundle``, after checking it is
     the exact rendering of a valid internal packet within the delivery bound."""
-    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle,
-                           as_of_status=None, duration_ms=0)
+    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
     assert TypeAdapter(RecallPacket).validate_python(packet, strict=True) == packet
     result = PendingToolResult(packet).serialize(time.perf_counter())
     assert len(result.content) == 1 and result.structured_content is None

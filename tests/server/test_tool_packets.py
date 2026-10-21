@@ -946,7 +946,7 @@ def test_build_notice_is_charged_before_the_metadata_budget_is_accepted(monkeypa
     from daecore.server import packets
 
     bundle = compose_context_bundle('q', [], selection={'status': 'empty', 'depth': 0})
-    kwargs = dict(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None, duration_ms=0)
+    kwargs = dict(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
     ordinary = packets.recall_packet(**kwargs)
     building = packets.recall_packet(**kwargs, index_building=True)
     assert building['outcome'] == 'degraded' and building['notices'][0]['code'] == 'source_index_building'
@@ -966,7 +966,7 @@ def test_build_notice_is_charged_before_the_metadata_budget_is_accepted(monkeypa
 
 
 @pytest.mark.parametrize('status,label', [
-    ('confident', None), ('no_candidates', None), ('historical', None),
+    ('confident', None), ('no_candidates', None),
     ('low_confidence_best_available', 'low_confidence'),
     ('reranker_not_configured', 'unconfirmed_no_reranker'),
     ('calibration_unavailable', 'unconfirmed'), ('calibration_rejected', 'unconfirmed'),
@@ -981,15 +981,14 @@ def test_recall_counts_the_prefix_and_only_displays_exceptional_selection(status
          'excerpt': f'passage {rank}'} for rank in ranks
     ]}
     packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle,
-                           as_of_status=None, duration_ms=10)
+                           duration_ms=10)
     assert packet['returned'] == len(ranks)
     assert [row['content'] for row in packet['items']] == [f'passage {rank}' for rank in ranks]
     assert packet.get('selection') == label
     assert bundle['selection']['status'] == status, 'credit and monitoring keep their internal selection state'
 
 
-@pytest.mark.parametrize('history', [None, {'applied': True}])
-def test_history_never_advertises_credit_even_when_current_fallback_is_confident(history):
+def test_a_confident_recall_never_advertises_credit():
     from daecore.server.packets import recall_packet
     from daecore.server.scoping import CorpusWorkspaceSelection
 
@@ -1001,25 +1000,21 @@ def test_history_never_advertises_credit_even_when_current_fallback_is_confident
     from daecore.retrieval.presentation import present_evidence
     bundle['focus'] = 'general'
     bundle['items'][0]['presentation'] = present_evidence(bundle['items'][0], 1, 'general')
-    packet = recall_packet(response=execution.response, bundle=bundle, as_of_status=history, duration_ms=0.)
+    packet = recall_packet(response=execution.response, bundle=bundle, duration_ms=0.)
     assert 'credit_eligible' not in packet['items'][0]
-    assert packet.get('as_of') == history
 
 
 _DEGRADING = {'code': 'memory_channel_degraded', 'message': 'reduced coverage'}
 
 
-@pytest.mark.parametrize(('fallback', 'notices', 'returned', 'expected'), [
-    (None, [], 1, 'served'),
-    (None, [], 0, 'empty'),
-    (None, [_DEGRADING], 1, 'degraded'),
-    ('busy', [], 1, 'current_fallback'),
-    ('unavailable', [], 0, 'current_fallback'),
-    ('changed', [_DEGRADING], 1, 'current_fallback'),
-    ('too_large', [_DEGRADING], 0, 'current_fallback'),
+@pytest.mark.parametrize(('notices', 'returned', 'expected'), [
+    ([], 1, 'served'),
+    ([], 0, 'empty'),
+    ([_DEGRADING], 1, 'degraded'),
+    ([_DEGRADING], 0, 'degraded'),
 ])
-def test_recall_outcome_follows_one_precedence(fallback, notices, returned, expected):
-    """current_fallback outranks degraded, which outranks served and empty."""
+def test_recall_outcome_follows_one_precedence(notices, returned, expected):
+    """degraded outranks served and empty."""
     from daecore.retrieval.presentation import present_evidence
     from daecore.server.packets import recall_packet
 
@@ -1028,15 +1023,9 @@ def test_recall_outcome_follows_one_precedence(fallback, notices, returned, expe
     for item in items:
         item['presentation'] = present_evidence(item, 1, 'general')
     bundle = {'selection': {'status': 'confident'}, 'focus': 'general', 'items': items}
-    packet = recall_packet(response=SimpleNamespace(notices=list(notices)), bundle=bundle, as_of_status=None,
-                           duration_ms=0., historical_fallback=fallback)
+    packet = recall_packet(response=SimpleNamespace(notices=list(notices)), bundle=bundle, duration_ms=0.)
     assert packet['outcome'] == expected
     assert packet['ok'] is True, 'answered evidence never maps to isError'
-    assert 'as_of' not in packet
-    fallbacks = [notice for notice in packet['notices'] if notice['code'] == 'historical_fallback']
-    assert [notice['reason'] for notice in fallbacks] == ([fallback] if fallback else [])
-    if fallback in {'too_large', 'unavailable'}:
-        assert 'retry' not in fallbacks[0]['message'].lower(), 'a permanent failure never suggests a retry'
 
 
 @pytest.mark.parametrize('probability', [0.749999, 0.75])
@@ -1055,7 +1044,7 @@ def test_probability_near_the_cutoff_is_not_rounded_across_it(probability):
     from daecore.retrieval.presentation import present_evidence
     bundle['focus'] = 'general'
     bundle['items'][0]['presentation'] = present_evidence(bundle['items'][0], 1, 'general')
-    packet = recall_packet(response=execution.response, bundle=bundle, as_of_status=None, duration_ms=0.)
+    packet = recall_packet(response=execution.response, bundle=bundle, duration_ms=0.)
     item = packet['items'][0]
     assert item.get('below_relevance_threshold', False) is not confident
     assert 'usefulness_probability' not in item

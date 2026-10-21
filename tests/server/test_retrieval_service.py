@@ -218,7 +218,7 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     assert 'Shortened' not in rendered
 
     mcp = service.execute_search(request)
-    packet = recall_packet(response=mcp.response, bundle=mcp.bundle, as_of_status=None, duration_ms=0)
+    packet = recall_packet(response=mcp.response, bundle=mcp.bundle, duration_ms=0)
     result = PendingToolResult(packet).serialize(time.perf_counter())
     assert len(result.model_dump_json(by_alias=True, exclude_none=True).encode('utf-8')) <= 40_000
     assert len(packet['items']) == 12
@@ -410,11 +410,9 @@ def test_recall_limit_notice_survives_service_wire_and_packet_without_degradatio
         assert f'{limit}-result limit' in notices[0]['message']
         assert ('were omitted' in notices[0]['message']) is (qualified > limit)
         assert ('may exist' in notices[0]['message']) is (qualified == limit)
-    for history in (None, {'applied': True}):
-        packet = recall_packet(response=response, bundle=execution.bundle,
-                               as_of_status=history, duration_ms=0)
-        assert packet['outcome'] == 'served' and packet['notices'] == list(response.notices)
-        assert [item['id'] for item in packet['items']] == [corp_ref(str(i)) for i in range(min(qualified, limit))]
+    packet = recall_packet(response=response, bundle=execution.bundle, duration_ms=0)
+    assert packet['outcome'] == 'served' and packet['notices'] == list(response.notices)
+    assert [item['id'] for item in packet['items']] == [corp_ref(str(i)) for i in range(min(qualified, limit))]
 
 
 @pytest.mark.parametrize('code', ['gpu_memory_insufficient', 'gpu_allocation_failed', 'gpu_execution_timeout'])
@@ -452,7 +450,7 @@ def test_gpu_embedding_failure_preserves_lexical_evidence_and_its_actual_cause(m
     assert expected_cause in notice['message'] and 'retry' in notice['message'].lower()
     assert 'CUDAExecutionProvider' not in notice['message'] and 'run_session' not in notice['message']
     assert not any(row['code'] == 'recall_limit_reached' for row in response.notices)
-    packet = recall_packet(response=response, bundle=execution.bundle, as_of_status=None, duration_ms=0)
+    packet = recall_packet(response=response, bundle=execution.bundle, duration_ms=0)
     assert packet['outcome'] == 'degraded' and notice in packet['notices']
 
 

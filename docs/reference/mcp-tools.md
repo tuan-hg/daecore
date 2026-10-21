@@ -809,19 +809,6 @@ Errors report `retryable`; follow any recovery guidance they give.
 {
   "additionalProperties": false,
   "properties": {
-    "as_of": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "ISO-8601 time for a question about an earlier state: returns the retained versions of today's selected evidence as they stood then, disclosing gaps in `historical_gaps`. It does not search a past corpus or rebuild old source bytes. Omit for current evidence.",
-      "title": "As Of"
-    },
     "focus": {
       "anyOf": [
         {
@@ -850,7 +837,7 @@ Errors report `retryable`; follow any recovery guidance they give.
         }
       ],
       "default": null,
-      "description": "Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or after it, a memory by the day it was saved and a passage by its own or its document's date; an undated passage falls outside. Not with `as_of`.",
+      "description": "Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or after it, a memory by the day it was saved and a passage by its own or its document's date; an undated passage falls outside.",
       "title": "Recorded From"
     },
     "recorded_to": {

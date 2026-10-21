@@ -146,7 +146,6 @@ PUBLIC_MODULES = {
     'daecore.memory': frozenset({
         'daecore.memory',
         'daecore.memory.action_preflight',
-        'daecore.memory.as_of',
         'daecore.memory.canonical',
         'daecore.memory.canonical.access_lock',
         'daecore.memory.canonical.backend',

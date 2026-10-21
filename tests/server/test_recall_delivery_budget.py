@@ -24,7 +24,7 @@ def test_twenty_selected_passages_fit_the_actual_escaped_sdk_envelope(unit):
     originals = copy.deepcopy(atoms)
     bundle = compose_context_bundle('query', atoms, selection={'status': 'confident', 'depth': 20})
     before = copy.deepcopy(bundle)
-    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None, duration_ms=0)
+    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
     result = PendingToolResult(packet)
     result.validate(recall_packet)
     sdk_result = result.serialize(time.perf_counter() - 12345.678)
@@ -59,7 +59,7 @@ def test_whole_evidence_near_inner_limit_is_shortened_for_the_outer_envelope():
     atom = dict(chunk_id=corp_ref('escaped'), text=text, selection_confident=True)
     bundle = compose_context_bundle('q', [atom], selection={'status': 'confident', 'depth': 1}, bounded=False)
     assert bundle['items'][0]['excerpt'] == text
-    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None, duration_ms=0)
+    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
     result = PendingToolResult(packet).serialize(time.perf_counter())
     assert len(result.model_dump_json(by_alias=True, exclude_none=True).encode()) <= RESPONSE_BUDGET_BYTES
     row = json.loads(result.content[0].text)['items'][0]
@@ -76,7 +76,7 @@ def test_elapsed_time_does_not_change_returned_evidence():
     expected = None
     for duration in (0., 9.9, 10., 99.9, 100., 999.9, 1000., 29_999.9):
         packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle,
-                               as_of_status=None, duration_ms=duration)
+                               duration_ms=duration)
         assert packet['duration_ms'] == duration
         semantic = {key: value for key, value in packet.items() if key != 'duration_ms'}
         if expected is None:
@@ -103,8 +103,7 @@ def test_a_maximal_next_line_comes_out_of_the_evidence_never_past_the_bound():
                                                                'depth': 20})
     line = recall_next(' '.join(f'setting_{i:02d}.limit_name' for i in range(40)),
                        workspaces=['alpha-docs', 'beta-notes'], result_type='corpus')
-    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None,
-                           duration_ms=0, next_step=line)
+    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0, next_step=line)
     result = PendingToolResult(packet)
     result.validate(recall_packet)
     sdk_result = result.serialize(time.perf_counter())

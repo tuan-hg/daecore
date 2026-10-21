@@ -84,7 +84,7 @@ class PresentedAnnotations(TypedDict):
 
 
 class PresentedEvidence(TypedDict):
-    rank: int | str
+    rank: int
     id: str
     roles: list[str] | None
     source_path: NotRequired[str]
@@ -100,7 +100,6 @@ class PresentedEvidence(TypedDict):
     below_relevance_threshold: NotRequired[bool]
     shortened: NotRequired[bool]
     original_chars: NotRequired[int]
-    historical_versions: NotRequired[int]
     metadata_omitted: NotRequired[bool]
     corroboration_count: NotRequired[int]
     # What happened to the memory's cited support: changed, gone or moved.
@@ -184,43 +183,35 @@ def strict_roles(item: dict) -> list[str]:
             sorted(role for role, threshold in CLASSIFIER_BUNDLE.contract_tau.items() if values[role] >= threshold))
 
 
-def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEvidence:
+def present_evidence(item: dict, rank: int, focus: str) -> PresentedEvidence:
     reference = evidence_reference(item)
     kind = evidence_kind(reference)
-    result: PresentedEvidence = {
-        'rank': rank, 'id': reference,
-        # A historical slot is a container, not evidence from today's head.
-        'roles': None if item.get('historical_versions') else evidence_roles(item),
-    }
-    if item.get('historical_versions'):
-        result['historical_versions'] = len(item['historical_versions'])
-    else:
-        # A historical group is only a slot; its versions own these facts.
-        if item.get('annotations_summary'):
-            # Notes are admitted into ``items`` by the packet assembler under
-            # the response-wide bounds; the total is fixed here from the same
-            # canonical snapshot the item was read from.
-            result['annotations'] = {'total': len(item['annotations_summary']), 'items': []}
-        if focus != DEFAULT_FOCUS and _broadly(item, focus):
-            # Without the label in `roles`, a possible match.
-            result['focus_strength'] = round(float(item['facet_posteriors'][focus]), 2)
-        correction = item.get('correction')
-        if correction:
-            result['corrected'] = True
-            detail: PresentedCorrection = {}
-            predecessors = correction.get('corrected_memory_ids')
-            if predecessors is None:
-                predecessor = correction.get('corrected_memory_id')
-                predecessors = [predecessor] if predecessor else []
-            # Erasure removes a forgotten memory's link, counts it, and leaves the reason.
-            if predecessors:
-                detail['replaces'] = list(predecessors)
-            if correction.get('forgotten'):
-                detail['replaced_forgotten'] = correction['forgotten']
-            if correction.get('reason'):
-                detail['reason'] = correction['reason']
-            if detail:
-                result['correction'] = detail
+    result: PresentedEvidence = {'rank': rank, 'id': reference, 'roles': evidence_roles(item)}
+    if item.get('annotations_summary'):
+        # Notes are admitted into ``items`` by the packet assembler under
+        # the response-wide bounds; the total is fixed here from the same
+        # canonical snapshot the item was read from.
+        result['annotations'] = {'total': len(item['annotations_summary']), 'items': []}
+    if focus != DEFAULT_FOCUS and _broadly(item, focus):
+        # Without the label in `roles`, a possible match.
+        result['focus_strength'] = round(float(item['facet_posteriors'][focus]), 2)
+    correction = item.get('correction')
+    if correction:
+        result['corrected'] = True
+        detail: PresentedCorrection = {}
+        predecessors = correction.get('corrected_memory_ids')
+        if predecessors is None:
+            predecessor = correction.get('corrected_memory_id')
+            predecessors = [predecessor] if predecessor else []
+        # Erasure removes a forgotten memory's link, counts it, and leaves the reason.
+        if predecessors:
+            detail['replaces'] = list(predecessors)
+        if correction.get('forgotten'):
+            detail['replaced_forgotten'] = correction['forgotten']
+        if correction.get('reason'):
+            detail['reason'] = correction['reason']
+        if detail:
+            result['correction'] = detail
     for flag, present in (
         ('below_relevance_threshold', item.get('usefulness_probability') is not None and item.get('selection_confident') is not True),
         ('shortened', not item.get('excerpt_exact', True)),
@@ -247,10 +238,10 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
     corroborated = item.get('corroboration_count')
     if isinstance(corroborated, int) and corroborated > 1:
         result['corroboration_count'] = corroborated
-    if kind != 'corpus' and item.get('created_at') and not item.get('historical_versions'):
+    if kind != 'corpus' and item.get('created_at'):
         # A memory's times show under every focus, in UTC to the second: when it
         # was saved and, when it replaced older memories, when its claim was
-        # first recorded. A historical slot's versions carry their own.
+        # first recorded.
         from daecore.time_utils import format_seconds, parse_time
 
         result['recorded_at'] = format_seconds(parse_time(item['created_at']))
@@ -290,23 +281,21 @@ def focus_map(items: list[dict], focus: str) -> dict[str, list[int]]:
     the focus but which the strict cut did not confirm, and the `unlabeled`
     ones that carry no current labels, so an unknown never reads as absent.
     A role is evidence about the passage's type, not proof of an unstated
-    prerequisite, cause, rationale or conflict. Historical slots use only the
-    labels of their returned versions, never the current head's labels.
+    prerequisite, cause, rationale or conflict.
     """
     relevant = FOCUS_PROFILES[focus]['roles'] if focus != DEFAULT_FOCUS else FOCUS_VALUES[1:]
     result: dict[str, list[int]] = {}
     for position, item in enumerate(items, 1):
         rank = item.get('rank', position)
-        passages = item.get('historical_versions') or [item]
-        roles = set().union(*(strict_roles(passage) for passage in passages))
+        roles = set(strict_roles(item))
         for role in relevant:
             if role in roles:
                 result.setdefault(role, []).append(rank)
         if focus != DEFAULT_FOCUS:
-            if focus not in roles and any(_broadly(passage, focus) for passage in passages):
+            if focus not in roles and _broadly(item, focus):
                 result.setdefault('possible', []).append(rank)
-            if any(_qualified_posteriors(passage) is None for passage in passages):
+            if _qualified_posteriors(item) is None:
                 result.setdefault('unlabeled', []).append(rank)
-        if any(passage.get('correction') for passage in passages):
+        if item.get('correction'):
             result.setdefault('corrected', []).append(rank)
     return result

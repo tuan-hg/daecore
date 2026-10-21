@@ -150,7 +150,9 @@ _TOOL_CALL_AUDIT = {
     'arguments': LIST,
     'rejected_arguments': LIST,
     'filter_keys': LIST,
-    # Recall: whether `as_of` asked for an earlier state.
+    # Retired with recall's `as_of` (2026-10-21) and no longer written. Rows
+    # from earlier runtimes still carry it; it stays readable until the
+    # rotating log no longer holds a row written before that change.
     'as_of': BOOL,
     # annotate_memory: `add`, `edit`, `withdraw`, or `invalid`.
     'operation': STR,

@@ -304,12 +304,8 @@ def _bounded_prefix(text: str, allowance: int, *, content_size: Callable[[str], 
     return text[:end].rstrip() or text[:low]
 
 
-def _passages(item: dict) -> list[dict]:
-    return [item, *(item.get('historical_versions') or ())]
-
-
 def evidence_size(items: list[dict], *, content_size: Callable[[str], int] = _content_size) -> int:
-    return sum(content_size(passage['excerpt']) for item in items for passage in _passages(item))
+    return sum(content_size(item['excerpt']) for item in items)
 
 
 def _fair_share(sizes: list[int], budget: int) -> int | None:
@@ -362,28 +358,21 @@ def _rank_allowances(sizes: list[int], budget: int) -> list[int] | None:
 
 
 def fit_excerpts(items: list[dict], budget: int, *, content_size: Callable[[str], int] = _content_size) -> None:
-    """Shorten excerpts in place to ``budget``, slot by slot in rank order, then within each slot.
+    """Shorten excerpts in place to ``budget``, in rank order.
 
     Every excerpt stays an exact prefix of its passage; ``excerpt_exact`` and
     the passage's original length remain the disclosure of any shortening.
     """
-    allowances = _rank_allowances(
-        [sum(content_size(p['excerpt']) for p in _passages(item)) for item in items], budget)
+    allowances = _rank_allowances([content_size(item['excerpt']) for item in items], budget)
     if allowances is None:
         return
-    for item, slot_cap in zip(items, allowances, strict=True):
-        passages = [passage for passage in _passages(item) if passage['excerpt']]
-        sizes = [content_size(passage['excerpt']) for passage in passages]
-        cap = _fair_share(sizes, slot_cap)
-        if cap is None:
+    for item, cap in zip(items, allowances, strict=True):
+        if content_size(item['excerpt']) <= cap:
             continue
-        for passage, size in zip(passages, sizes, strict=True):
-            if size <= cap:
-                continue
-            excerpt = _bounded_prefix(passage['excerpt'], cap, content_size=content_size)
-            if passage['excerpt'].strip() and not excerpt.strip():
-                raise CompositionBudgetExceeded('selected evidence text cannot fit the context budget')
-            passage.update(excerpt=excerpt, excerpt_exact=False)
+        excerpt = _bounded_prefix(item['excerpt'], cap, content_size=content_size)
+        if item['excerpt'].strip() and not excerpt.strip():
+            raise CompositionBudgetExceeded('selected evidence text cannot fit the context budget')
+        item.update(excerpt=excerpt, excerpt_exact=False)
 
 
 def passage_body(passage: dict) -> str:
@@ -405,14 +394,7 @@ def _pack_passages(items: list[dict], budget: int | None) -> list[dict]:
     prepared = []
     for item in items:
         body = passage_body(item)
-        atom = {**item, 'excerpt': body, 'original_length': len(body), 'excerpt_exact': True}
-        if atom.get('historical_versions'):
-            atom['historical_versions'] = [
-                {**version, 'excerpt': (text := passage_body(version)), 'original_length': len(text),
-                 'excerpt_exact': True}
-                for version in atom['historical_versions']
-            ]
-        prepared.append(atom)
+        prepared.append({**item, 'excerpt': body, 'original_length': len(body), 'excerpt_exact': True})
     if budget is not None:
         fit_excerpts(prepared, budget)
     return prepared
@@ -443,13 +425,10 @@ def compose_context_bundle(
                       or item.get('chunk_id') for item in delivered]:
         raise RuntimeError('composition changed selected evidence identities or order')
     for rank, atom in enumerate(delivered, 1):
-        atom['rank'] = atom.get('rank', rank) if atom.get('rank_inherited') else rank
-        for passage in _passages(atom):
-            for key in ('text', 'content', 'header_length'):
-                passage.pop(key, None)
-        atom['presentation'] = present_evidence(atom, atom['rank'], focus)
-        for index, version in enumerate(atom.get('historical_versions') or (), 1):
-            version['presentation'] = present_evidence(version, f'{atom["rank"]}.{index}', focus)
+        atom['rank'] = rank
+        for key in ('text', 'content', 'header_length'):
+            atom.pop(key, None)
+        atom['presentation'] = present_evidence(atom, rank, focus)
     reading_map = focus_map(delivered, focus)
     context = memory_context or {}
     pending = []

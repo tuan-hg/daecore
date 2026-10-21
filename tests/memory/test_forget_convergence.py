@@ -390,7 +390,6 @@ def test_erasing_a_target_unlinks_its_pending_winner_without_publishing_it(tmp_p
         assert survivor.content == pending.content
         assert survivor.pending_winner_for is None
         assert not survivor.is_current and survivor.invalid_at == survivor.created_at
-        assert list(store.backend.historical_versions_at(survivor.id, _DUE)) == []
     assert store.backend._connection().execute(
         'SELECT COUNT(*) FROM durable_reference_index WHERE target_id = ?', (target.id,),
     ).fetchone()[0] == 0

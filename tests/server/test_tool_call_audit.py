@@ -61,7 +61,6 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
             other = await call('remember', content='The cache rebuild starts at 02:00.', model=MODEL)
             twin = await call('remember', content='Cache rebuilds begin at 2am every night.', model=MODEL)
             await call('recall', query='Why is the cache rebuilt nightly?', workspaces='all')
-            await call('recall', query='cache rebuilt nightly', as_of='2020-01-01T00:00:00Z')
             await call('recent_context')
             await call('browse', filters={'id_prefix': ['mem_'], 'contains': SECRET})
             await call('fetch_stats', filters={'id_prefix': ['mem_']})
@@ -113,8 +112,8 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
     by_tool = {}
     for row in rows:
         by_tool.setdefault(row['tool'], []).append(row)
-    assert [row['as_of'] for row in by_tool['recall']] == [False, True, False]
-    assert by_tool['recall'][2]['rejected_arguments'] == ['qeury']
+    assert not any('as_of' in row for row in by_tool['recall'])
+    assert by_tool['recall'][1]['rejected_arguments'] == ['qeury']
     assert by_tool['browse'][0]['filter_keys'] == ['contains', 'id_prefix']
     assert by_tool['annotate_memory'][0]['operation'] == 'add'
     assert all(row['response_bytes'] > 0 for row in rows if row.get('code') != 'invalid_arguments'

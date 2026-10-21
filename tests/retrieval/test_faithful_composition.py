@@ -199,8 +199,7 @@ def test_metadata_removal_can_restore_a_whole_passage_without_a_false_cut_marker
     item = _item(0, 'A complete piece of evidence. ' * 30)
     item.update(source_path='docs/' + 'x' * 140 + '.md', section_path='# ' + 'y' * 116)
     bundle = _compose([item])
-    whole = packets.recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None,
-                                  duration_ms=0)
+    whole = packets.recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
     metadata = {**whole, 'items': [{**row, 'content': ''} for row in whole['items']]}
     monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', packets.recall_delivery_size(whole) - 50)
     monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES',
@@ -286,20 +285,18 @@ def test_shared_display_prefix_does_not_merge_distinct_passages():
     assert all('text' not in item for item in bundle['items'])
 
 
-def test_evidence_budget_charges_json_escapes_and_historical_versions(monkeypatch):
+def test_evidence_budget_charges_json_escapes(monkeypatch):
     monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 3000)
     items = [_item(0, 'current \"\n\\ é' * 800)]
-    items[0]['historical_versions'] = [_item(1, 'earlier \"\n\\ é' * 800)]
     bundle = _compose(items)
-    parts = [bundle['items'][0], *bundle['items'][0]['historical_versions']]
-    actual = sum(len(json.dumps(part['excerpt'], ensure_ascii=False).encode('utf-8')) - 2 for part in parts)
+    part = bundle['items'][0]
+    actual = len(json.dumps(part['excerpt'], ensure_ascii=False).encode('utf-8')) - 2
     assert actual == bundle['budget']['evidence_bytes_used'] <= 3000
     # The packet gives back to its metadata what the whole bound needs.
-    packet = packaged(bundle)
-    shown = [packet['items'][0], *packet['items'][0]['versions']]
-    assert all(part['content'] and part['shortened'] for part in shown)
-    assert all(source['excerpt'].startswith(part['content']) for source, part in zip(parts, shown, strict=True))
-    assert [part['original_chars'] for part in shown] == [len(item['text']) for item in (items[0], *items[0]['historical_versions'])]
+    shown = packaged(bundle)['items'][0]
+    assert shown['content'] and shown['shortened']
+    assert part['excerpt'].startswith(shown['content'])
+    assert shown['original_chars'] == len(items[0]['text'])
 
 
 def test_excerpts_start_at_the_passage_words_and_name_the_parser_frame_once(monkeypatch):

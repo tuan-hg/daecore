@@ -671,7 +671,7 @@ def test_pending_winner_refuses_a_target_that_cannot_own_the_correction(store, s
             len(store.list_events())) == before
 
 
-def test_pending_winner_stays_out_of_sql_selection_and_historical_reads(store):
+def test_pending_winner_stays_out_of_sql_selection(store):
     from daecore.memory.policy import canonical_selection_sql
 
     target = _remember(store, 'The currently visible decision.')
@@ -685,7 +685,6 @@ def test_pending_winner_stays_out_of_sql_selection_and_historical_reads(store):
             )}
 
     assert selected(False) == selected(True) == {target.id}
-    assert list(store.backend.historical_versions_at(winner.id, NOW)) == []
     revision = store.backend.query_revision()
 
     supersede_record(store, target.id, reason='activate the prepared correction',

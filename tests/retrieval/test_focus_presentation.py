@@ -87,12 +87,6 @@ def test_incomplete_or_unqualified_classifier_evidence_never_becomes_a_label(dam
     assert 'focus_coverage' not in packet
 
 
-def test_historical_focus_uses_returned_versions_not_the_current_head():
-    current = atom(1, 'procedure')
-    current['historical_versions'] = [atom(2, 'constraint')]
-    assert focus_map([current], 'procedure') == {'constraint': [1]}
-
-
 def test_the_map_reads_only_returned_evidence_and_carries_no_label_accounting():
     returned = atom(1, 'mechanism')
     bundle = compose([returned], 'procedure')
@@ -138,7 +132,7 @@ def test_twenty_heavy_items_keep_evidence_and_one_reference_each_in_a_bounded_pa
                     provenance_count=100_000)
     bundle = compose(items, 'procedure')
     before = copy.deepcopy(bundle)
-    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None, duration_ms=1.)
+    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=1.)
     encoded = json.dumps(packet, ensure_ascii=False)
     metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
     assert serialized_size(metadata) <= RECALL_METADATA_BUDGET_BYTES

@@ -180,10 +180,7 @@ def emit_call_audit(audit: CallAudit, ctx: Any | None, *, result: Any, failure: 
             filters = audit.arguments.get('filters')
             if isinstance(filters, Mapping):
                 row['filter_keys'] = _audit_names(filters)
-            if tool == 'recall':
-                as_of = audit.arguments.get('as_of')
-                row['as_of'] = isinstance(as_of, str) and bool(as_of.strip())
-            elif tool == 'annotate_memory':
+            if tool == 'annotate_memory':
                 operation = audit.arguments.get('operation', 'add')
                 row['operation'] = (operation if isinstance(operation, str) and operation in _ANNOTATION_OPERATIONS
                                     else 'invalid')
