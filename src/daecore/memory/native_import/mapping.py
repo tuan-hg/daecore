@@ -34,6 +34,7 @@ from daecore.memory.records.contracts import (
 from daecore.memory.records.coordinates import (
     ContentType,
     Origin,
+    has_complete_facet_stamp,
     primary_content_type,
 )
 from daecore.memory.records.origin_rights import (
@@ -361,6 +362,13 @@ def _import_chunk(
             # Requeue the same bytes without rewriting history or classification.
             with store._locked():
                 store.backend.enqueue_projection(record_id)
+        elif classifier is not None and not _stamped(existing):
+            # An earlier inference failed: give the unchanged passage the
+            # durable background stage instead of rewriting it. A replay
+            # restores publication first; a later ordinary pass queues this.
+            with store._locked():
+                if store.backend.queue_classification(record_id):
+                    report.classification_deferred += 1
         report.skipped_unchanged += 1
         report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
         return True
@@ -379,6 +387,12 @@ def _import_chunk(
             chunk.content, classifier,
         )
         report.add_stage_ms('classify', (time.perf_counter() - t_classify) * 1000.0)
+    # A classifier that could not stamp the passage, such as one waiting on a
+    # busy accelerator, hands it to the durable background stage, which
+    # retries; with no classifier at all it stays for reclassification.
+    defer_classification = classifier is not None and not has_complete_facet_stamp(
+        routing_types, facet_posteriors or None, classifier_version, tau_version,
+    )
     metadata = {
         'type': item.memory_type,
         '_daecore_provenance': source.provenance,
@@ -450,6 +464,7 @@ def _import_chunk(
                 if prior is None
                 else 'native external memory refreshed'
             ),
+            classify=defer_classification,
         )
     finally:
         report.add_stage_ms('write', (time.perf_counter() - t_write) * 1000.0)
@@ -457,7 +472,15 @@ def _import_chunk(
         report.records_imported += 1
     else:
         report.records_updated += 1
+    if defer_classification:
+        report.classification_deferred += 1
     return True
+
+
+def _stamped(record: MemoryRecord) -> bool:
+    return has_complete_facet_stamp(
+        record.content_types, record.facet_posteriors, record.classifier_version, record.tau_version,
+    )
 
 
 def _native_source_uid(
@@ -659,6 +682,7 @@ def _save_native_record(
     event_type: MemoryEventType,
     reason: str,
     source_words: Callable[[], tuple[str, ...]],
+    classify: bool = False,
 ) -> None:
     # Cross-field schema validation belongs on every persistence path, not just
     # the canonical Engine.remember() write. Native imports construct
@@ -699,7 +723,7 @@ def _save_native_record(
                     event_type=event_type,
                     created_at=record.updated_at,
                     reason=reason,
-                )])
+                )], classify=classify)
                 return
         # The outline, passage location and quote scans use immutable captured
         # source bytes. Retain only the current notes' checks, so concurrent

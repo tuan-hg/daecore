@@ -1242,16 +1242,26 @@ class SqlcipherBackend:
         events: list[MemoryEvent],
         *,
         enqueue_projection: bool = True,
+        classify: bool = False,
     ) -> None:
         """Atomically persist one correction transaction.
 
         Annotation changes canonical metadata only, so its caller disables
         extra projection work. Text and eligibility changes always queue their
-        projection, even when the caller disables an explicit restamp.
+        projection, even when the caller disables an explicit restamp. With
+        ``classify`` each record's classification is queued as a durable stage
+        bound to its incarnation and content, as for a remembered write;
+        publication then derives from that stage.
         """
 
         with mutation_transaction(self, records, events) as conn:
             for record in records:
+                if classify:
+                    _rows.enqueue_projection(
+                        conn, record.id, 'classify',
+                        incarnation_id=str(record.incarnation_id),
+                        content_revision=str(record.correction_revision_identity),
+                    )
                 _rows.upsert_record(conn, record, force_projection=enqueue_projection)
             _rows.insert_events(conn, events)
 
@@ -1453,6 +1463,42 @@ class SqlcipherBackend:
         except BaseException:
             conn.rollback()
             raise
+
+    @_requires_store_effect(Effect.MUTATE)
+    def queue_classification(self, record_id: str) -> bool:
+        """Queue the classification stage for a stored record that still
+        lacks a complete stamp, leaving the record itself unchanged.
+
+        The stage binds the record's current incarnation and content, as a
+        remembered write's does. Returns whether a stage was queued: a
+        missing, held, ineligible or stamped record, or one whose stage is
+        already queued, needs none. Call under the canonical writer lock.
+        """
+        from daecore.memory.records.coordinates import has_complete_facet_stamp
+        from daecore.memory.records.schema import classification_eligible
+
+        record = self.get_record(record_id)
+        if record is None or not classification_eligible(record) or has_complete_facet_stamp(
+            record.content_types, record.facet_posteriors, record.classifier_version, record.tau_version,
+        ):
+            return False
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            queued = conn.execute(
+                "SELECT 1 FROM projection_outbox WHERE record_id = ? AND op = 'classify'", (record_id,),
+            ).fetchone()
+            if queued is None:
+                _rows.enqueue_projection(
+                    conn, record_id, 'classify',
+                    incarnation_id=str(record.incarnation_id),
+                    content_revision=str(record.correction_revision_identity),
+                )
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        return queued is None
 
     def pending_projection(
         self,

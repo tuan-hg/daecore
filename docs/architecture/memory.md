@@ -214,8 +214,11 @@ Import reads are bounded and validate the source files. Unsafe or unreadable
 inputs, oversized bodies and invalid text are reported; a file changed during
 parsing is not accepted as a stable read. Parsing maps source content into
 memory records, and classification may accompany that work. The records then
-use the durable publication queue to reach search. An unclassified import can
-remain unscored rather than acquiring invented labels.
+use the durable publication queue to reach search. When the classifier cannot
+score a passage, for example while the GPU is busy, the import hands it to the
+same background classification a saved memory uses, which retries it. With no
+classifier at all, an import stays unscored, never acquiring invented labels,
+until a later pass finds one.
 
 Reconciliation distinguishes absence from a failed scan. An unavailable
 directory or an unreadable route is not enough evidence to withdraw everything

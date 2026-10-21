@@ -338,6 +338,74 @@ def test_import_facet_follows_the_classifier_not_the_declared_type(tmp_path, mon
     assert record.declared_types == ['constraint']
 
 
+class _BusyClassifier:
+    """A classifier waiting on a busy accelerator, as during a cold rebuild."""
+
+    def classify(self, content: str):
+        from daecore.inference.execution import AcceleratorError
+
+        raise AcceleratorError('gpu_queue_timeout')
+
+
+def _queued_classification(store) -> list:
+    return [item for item in store.backend.pending_projection() if item.op == 'classify']
+
+
+def test_a_busy_classifier_hands_the_import_to_background_classification(tmp_path, monkeypatch):
+    """A failed inference queues the durable stage the background worker
+    retries, instead of saving the passage unscored for good, and the store
+    keeps its classifier anchor while that stage is pending."""
+    from daecore.memory.deferred_classification import classify_obligation
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    claude_memory.mkdir(parents=True)
+    (claude_memory / 'feedback_rules.md').write_text('Always use exact decimals.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    MemoryStore(cfg).backend.set_meta('classifier_version', 'anchored-classifier')
+
+    report = import_native_memory_sources(cfg, [source], classifier=_BusyClassifier())
+
+    store = MemoryStore(cfg)
+    record = store.list_records(include_inactive=True)[0]
+    assert record.classifier_version is None
+    assert store.backend.get_meta('classifier_version') == 'anchored-classifier'
+    [stage] = _queued_classification(store)
+    assert stage.record_id == record.id
+    assert report.classification_deferred == 1
+    # The background stage stamps the passage once a classifier answers.
+    assert classify_obligation(store, stage, classifier=_FakeClassifier('constraint')) == 'stamped'
+    record = store.get(record.id)
+    assert record.classifier_version == 'test-clf' and record.content_types == ['constraint']
+    assert _queued_classification(store) == []
+
+
+def test_an_unscored_unchanged_import_is_queued_once_a_classifier_is_available(tmp_path, monkeypatch):
+    """A passage saved without a classifier gets the background stage on a
+    later pass, without being rewritten, and is not queued twice."""
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    claude_memory.mkdir(parents=True)
+    (claude_memory / 'feedback_rules.md').write_text('Always use exact decimals.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=None)
+    store = MemoryStore(cfg)
+    before = store.list_records(include_inactive=True)[0]
+    assert _queued_classification(store) == []
+
+    first = import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('constraint'))
+    again = import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('constraint'))
+
+    assert [stage.record_id for stage in _queued_classification(store)] == [before.id]
+    assert store.get(before.id).updated_at == before.updated_at
+    assert (first.skipped_unchanged, first.classification_deferred) == (1, 1)
+    assert (again.skipped_unchanged, again.classification_deferred) == (1, 0)
+
+
 def test_import_reattributes_prior_claude_records_when_root_registered(
     tmp_path, monkeypatch,
 ):

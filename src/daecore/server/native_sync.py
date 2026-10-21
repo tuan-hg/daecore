@@ -213,7 +213,10 @@ class NativeSync:
             stderr_note(
                 "daecore: native memory synchronized "
                 f"({report.records_imported} new, {report.records_updated} updated, "
-                f"{report.records_withdrawn} withdrawn)"
+                f"{report.records_withdrawn} withdrawn"
+                + (f", {report.classification_deferred} awaiting classification"
+                   if report.classification_deferred else "")
+                + ")"
             )
         if report.pending_removal_sources and self._on_pending_removal is not None:
             self._on_pending_removal([item for item in sources if item.path in report.pending_removal_sources])
