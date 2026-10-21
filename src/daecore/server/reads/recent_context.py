@@ -113,11 +113,13 @@ def _corpus_activity(conn, workspace_ids, after):
 
 def _memory_activity(reader, consent, after):
     conn = reader._connection()
-    eligibility, parameters = canonical_selection_sql(consent, current=True)
+    # Retirements read past the current rule; every other activity keeps it.
+    admitted, parameters = canonical_selection_sql(consent)
+    eligibility, _ = canonical_selection_sql(consent, current=True)
     sibling, sibling_parameters = canonical_selection_sql(consent, current=True, alias='r2')
     # A revoked import population must not scan its event history just to
     # discover that nothing can be shown. This probe uses compact metadata.
-    if conn.execute(f'SELECT 1 FROM record_queries r WHERE {eligibility} LIMIT 1', parameters).fetchone() is None:
+    if conn.execute(f'SELECT 1 FROM record_queries r WHERE {admitted} LIMIT 1', parameters).fetchone() is None:
         return [], False, False
     cursor = None
     items, unreadable, stale = [], False, False
@@ -169,7 +171,29 @@ def _memory_activity(reader, consent, after):
             "ORDER BY e.activity_at DESC, e.activity_record_id DESC, e.rowid DESC LIMIT ?",
             (*parameters, *resume_parameters, *sibling_parameters, ACTIVITY_LIMIT + 1),
         )
-        for row in cursor:
+        rows = list(cursor)
+        cursor.close()
+        cursor = None
+        # Pure retirements have no activity winner. Read those existing rows
+        # separately, binding each to the correction still retiring its root.
+        # Merge before hydration so the page still reads at most eleven bodies.
+        resume = 'AND (e.activity_at,e.source_record_id)<(?,?) ' if after is not None else ''
+        rows.extend(conn.execute(
+            "SELECT r.id, r.source_path, r.source_consent_key, r.origin, e.activity_at, e.rowid AS event_rowid, "
+            "'retired' AS activity_kind FROM event_activity e INDEXED BY idx_events_activity_record "
+            "CROSS JOIN record_queries r ON r.id=e.source_record_id "
+            f"WHERE ({admitted}) AND r.origin='authored' AND r.superseded_by IS NULL "
+            "AND e.activity_kind='corrected' AND e.activity_record_id IS NULL "
+            f"AND {padded_time_sql('r.invalid_at')}=e.activity_at "
+            "AND e.rowid=(SELECT retained.rowid FROM events retained "
+            "WHERE json_extract(retained.payload, '$.metadata.correction_id')=r.standing_correction_id "
+            "AND retained.event_type='superseded' AND retained.record_id=r.id "
+            "ORDER BY retained.rowid DESC LIMIT 1) "
+            f"{resume}ORDER BY e.activity_at DESC, e.source_record_id DESC, e.rowid DESC LIMIT ?",
+            (*parameters, *resume_parameters, ACTIVITY_LIMIT + 1),
+        ).fetchall())
+        rows.sort(key=lambda row: (row['activity_at'], row['id']), reverse=True)
+        for row in rows[:ACTIVITY_LIMIT + 1]:
             # The imported-file representative is chosen before hydration.
             # An unreadable position must advance the page without scanning
             # more bodies to fill it or exposing the omitted record's detail.
@@ -180,13 +204,27 @@ def _memory_activity(reader, consent, after):
                 unreadable = True
                 items.append(omitted)
                 continue
-            if record is None or memory_context_filter_reason(record, consent=consent):
+            retired = row['activity_kind'] == 'retired'
+            eligible = record is not None and (
+                record.is_owned and record.invalid_at is not None
+                and record.superseded_by is None and record.pending_winner_for is None
+                if retired else memory_context_filter_reason(record, consent=consent) is None
+            )
+            if not eligible:
                 stale = True
                 items.append(omitted)
                 continue
             # A note's activity shows the note it wrote; a withdrawal shows
             # only that the note was withdrawn, never the withdrawn text.
-            if row['activity_kind'] == 'annotation_withdrawn':
+            reason = None
+            if retired:
+                event = conn.execute('SELECT reason FROM events WHERE rowid=?', (row['event_rowid'],)).fetchone()
+                if event is None or not isinstance(event[0], str):
+                    unreadable = True
+                    items.append(omitted)
+                    continue
+                reason, text = event[0], None
+            elif row['activity_kind'] == 'annotation_withdrawn':
                 text = None
             elif row['activity_kind'] in _NOTE_KINDS:
                 text = _note_text(conn, row['event_rowid'])
@@ -206,6 +244,7 @@ def _memory_activity(reader, consent, after):
                           'workspace_id': record.workspace_id,
                           'source_path': source_path,
                           'activity_at': row['activity_at'], 'activity_kind': row['activity_kind'],
+                          **({'reason': reason} if retired else {}),
                           **({} if text is None else {'excerpt': opening, 'truncated': opening != text})})
         return items, unreadable, stale
     finally:

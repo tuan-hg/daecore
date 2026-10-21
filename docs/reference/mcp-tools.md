@@ -1431,14 +1431,16 @@ A page holds up to 10 changes: source documents of the request's own
 workspace (named in `workspace`), and owned or imported memory, which is installation-global.
 Each document or imported file appears once however much of it changed.
 Unchanged rebuilds and recall activity move nothing here; deleted,
-retired, held or disabled material is left out. Each item has a short
+held or disabled material is left out. Each item has a short
 `id`, `activity_at`, `activity_kind` (such as `source_changed`, `created`,
 `imported`, `annotated`, `corrected`, `merged`) and, where known,
 `source_path`, `origin` and, when it differs from the reply's, its
 `workspace` (null for none). A memory change carries a
 bounded `content` excerpt (`shortened` when cut), a note change the note
-itself, and a withdrawn note no text. A changed document carries its
-`title` and heading `outline` instead; git shows the exact change.
+itself, and a withdrawn note no text. A pure retirement is `retired`,
+with its time and `reason`, without the retired claim. A changed document carries its
+`title` and heading `outline` instead (`shortened` when cut); git shows
+the exact change.
 
 Continue with `cursor` only when the dates shown do not reach back far
 enough; a short or empty page can still carry one, and an unreadable entry

@@ -1245,6 +1245,7 @@ class ActivityItem(TypedDict):
     id: str
     activity_at: str
     activity_kind: str
+    reason: NotRequired[str]
     content: NotRequired[str]
     shortened: NotRequired[bool]
     title: NotRequired[str]
