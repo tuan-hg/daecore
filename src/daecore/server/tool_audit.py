@@ -74,6 +74,13 @@ _MCP_ERROR_NAMES = {
 }
 # The caller's own malformed request, refused before any tool ran.
 _REFUSAL_CODES = frozenset({MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE, INVALID_PARAMS})
+# Read replies report these with outcome 'error', but the caller's request must
+# change (bad input, or a cursor to restart): the audit counts them as refusals
+# so status never presents an agent's mistake as a failure of Daecore.
+_REQUEST_REPLY_CODES = frozenset({
+    'invalid_request', 'invalid_cursor', 'cursor_stale', 'invalid_filter',
+    'invalid_group', 'group_cardinality', 'walk_expired',
+})
 
 
 @contextmanager
@@ -129,6 +136,8 @@ def _call_outcome(audit: CallAudit, result: Any, failure: BaseException | None, 
                     _MCP_ERROR_NAMES.get(error.code, str(error.code)))
         return 'error', exception_text.type_name(failure)
     if audit.outcome is not None:
+        if audit.outcome == 'error' and audit.code in _REQUEST_REPLY_CODES:
+            return 'refused', audit.code
         return audit.outcome, audit.code
     if _is_error_reply(result):
         if audit.ran:

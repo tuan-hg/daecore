@@ -88,6 +88,11 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
             result = await client.call_tool('browse', {'order': 7})
             assert result.is_error
             calls.append(('browse', 'refused', 'invalid_arguments'))
+            # A malformed page token is the caller's to fix: the reply still
+            # reports an error, while the audit counts a refusal.
+            result = await client.call_tool('browse', {'cursor': 'not-a-cursor'})
+            assert json.loads(result.content[0].text)['code'] == 'invalid_cursor'
+            calls.append(('browse', 'refused', 'invalid_cursor'))
 
     asyncio.run(session())
     assert {name for name, _outcome, _code in calls} == set(PUBLIC_MCP_TOOL_NAMES)
@@ -97,6 +102,8 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
 
     usage = read_usage(home())
     assert usage['all_time']['calls'] == usage['recent']['calls'] == len(calls)
+    # Status's "agent tool errors" count leaves the caller's refused requests out.
+    assert usage['recent']['errors'] == sum(outcome == 'error' for _name, outcome, _code in calls)
     assert {row['name'] for row in usage['all_time']['by_tool']} == set(PUBLIC_MCP_TOOL_NAMES)
     assert usage['all_time']['by_agent'][0]['name'] == 'audit-agent'
     for row in rows:
