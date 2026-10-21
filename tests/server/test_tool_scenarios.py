@@ -49,9 +49,9 @@ SCENARIO_TOOLS = {
     'evidence trail': {'remember', 'recall', 'explore_link', 'inspect'},
     'changed evidence': {'remember', 'recall', 'update_citations', 'inspect', 'annotate_memory'},
     'corrections': {'remember', 'supersede_memory', 'explore_link', 'browse', 'revert_correction',
-                    'merge_memories', 'fetch_stats', 'timeline'},
+                    'merge_memories', 'fetch_stats'},
     'activity and operations': {'remember', 'supersede_memory', 'recent_context', 'health'},
-    'archived documents': {'browse', 'timeline', 'fetch_stats', 'inspect'},
+    'archived documents': {'browse', 'fetch_stats', 'inspect'},
 }
 
 
@@ -295,9 +295,11 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         counted = await call('fetch_stats', filters={'id_prefix': ['mem_']})
         # Current owned memory: the restored claim and the merged record.
         assert 'complete' not in counted and counted['totals']['records'] == 2
-        dated = await call('timeline', query='cache rebuild', match='all')
+        # The topic's history, oldest first, keeps each retired revision and what replaced it.
+        dated = await call('browse', filters={'contains': 'cache rebuild', 'state': 'all'}, order='oldest_first')
         entries = {item['id']: item for item in dated['items']}
-        assert entries[first['id']]['superseded_by'] == merged['id'] and 'cursor' not in dated
+        assert entries[first['id']]['current'] is False and entries[first['id']]['replaced_by'] == merged['id']
+        assert entries[first['id']]['invalid_at'] and 'cursor' not in dated
 
     _run(scenario, SCENARIO_TOOLS['corrections'])
 
@@ -348,10 +350,9 @@ def test_archived_documents_are_listed_counted_and_read_only_when_asked_for(worl
         listed = await call('browse', filters={'contains': 'rebuild cache', 'archived': True}, workspaces='all')
         marks = {item['source_path']: item.get('archived') for item in listed['items']}
         assert marks == {PATH: None, archived: True}
-        dated = await call('timeline', query='rebuild cache', workspaces='all')
-        assert [item['source_path'] for item in dated['items']] == [PATH]
-        dated = await call('timeline', query='rebuild cache', archived=True, workspaces='all')
-        assert {item['source_path']: item.get('archived') for item in dated['items']} == marks
+        oldest = await call('browse', filters={'contains': 'rebuild cache', 'archived': True}, workspaces='all',
+                            order='oldest_first')
+        assert {item['source_path']: item.get('archived') for item in oldest['items']} == marks
         for filters, total in (({'id_prefix': ['corp_']}, 1), ({'id_prefix': ['corp_'], 'archived': True}, 2)):
             assert (await call('fetch_stats', filters=filters, workspaces='all'))['totals']['records'] == total
         (old,) = [item['id'] for item in listed['items'] if item.get('archived')]

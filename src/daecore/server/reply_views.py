@@ -5,7 +5,7 @@ object fields. Events and delivered queries count the rows the section would
 carry, not its envelope or total history. Browse's ``record_facts`` is a list of rows keyed by item id,
 in item order; its count is the number of nonempty fact rows, including neither
 bare ids nor the number of individual facts. Its ``full_text`` holds one whole
-body per item, in item order, and replaces the excerpts. Hidden pages expose no cursor.
+body per item, in item order, and replaces the previews. Hidden pages expose no cursor.
 
 Body availability is the one lazy section: the producer's already-bounded
 predecessor list plus its successor supplies the count without reading bodies.
@@ -133,8 +133,9 @@ class BrowseItemView(TypedDict, total=False):
     id: str
     recorded_at: str | None
     time_basis: str
+    time_precision: str
     roles: list[str] | None
-    excerpt: str
+    content: str
     shortened: bool
     source_path: str
     section_path: str
@@ -143,6 +144,8 @@ class BrowseItemView(TypedDict, total=False):
     archived: bool
     workspace_id: str | None
     current: bool
+    invalid_at: str
+    replaced_by: str
 
 
 class BrowseFullTextView(TypedDict, total=False):
@@ -412,12 +415,15 @@ def browse_view(packet: dict, *, include: frozenset[str], scope_workspace_id: st
     if not packet['ok']:
         return deepcopy(packet)
     items, facts = [], []
-    # Whole bodies make the excerpt that previews each one redundant.
-    excerpts = 'full_text' not in include
+    # Whole bodies make the preview of each one redundant.
+    previews = 'full_text' not in include
     for item in packet['items']:
         shown = {key: item[key] for key in ('id', 'recorded_at', 'time_basis', 'roles') if key in item}
-        if excerpts and 'excerpt' in item:
-            shown['excerpt'] = item['excerpt']
+        # An instant is the default precision; a date known only to the day says so.
+        if item.get('time_precision') == 'day':
+            shown['time_precision'] = 'day'
+        if previews and 'content' in item:
+            shown['content'] = item['content']
             if item.get('shortened'):
                 shown['shortened'] = True
         shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider')))
@@ -427,6 +433,7 @@ def browse_view(packet: dict, *, include: frozenset[str], scope_workspace_id: st
             shown['workspace_id'] = item['workspace_id']
         if item.get('current') is False:
             shown['current'] = False
+            shown.update(_non_null(item, ('invalid_at', 'replaced_by')))
         if item['id'].startswith('mem_'):
             if creator := _known_creator(item.get('created_by') or {}):
                 shown['created_by'] = creator

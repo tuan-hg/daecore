@@ -205,8 +205,10 @@ a particular configuration key or path instead of any passage about the same
 topic. The [browse reference](../reference/mcp-tools.md#browse) specifies the
 matching options.
 
-Exact results are paged in a stable record order, not sorted by similarity. A
-continuation can remain even after a short or empty page, because confirmation
+Exact results are paged in recorded-time order, newest first by default, not
+sorted by similarity. To follow how a topic changed, ask for the oldest first
+and include retired memory revisions: each one then says when it stopped being
+current and which memory replaced it. A continuation can remain even after a short or empty page, because confirmation
 work is bounded and some records may be unreadable. Continue using the returned
 cursor and unchanged options when you need the complete result. A stale cursor
 requires restarting the read; the service does not silently continue against a
@@ -214,8 +216,8 @@ different collection. Notices about unreadable records limit any completeness
 claim.
 
 `fetch_stats` counts the same filtered population without sampling a ranked
-reply. `timeline` supports dated exact-word questions, and `inspect` looks up a
-returned identity for its full text and optional details. Exact inspection does
+reply, and `inspect` looks up a returned identity for its full text and
+optional details. Exact inspection does
 not replace a stale identity with similar content: a stale-id response asks you
 to obtain a current one. These reads do not award the lifecycle credit that a
 qualifying completed recall response can earn for owned memory.

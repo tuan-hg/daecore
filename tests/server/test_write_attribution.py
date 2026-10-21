@@ -20,7 +20,7 @@ from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 MUTATORS = ('remember', 'annotate_memory', 'supersede_memory', 'merge_memories', 'revert_correction',
             'update_citations')
-READS = ('recall', 'timeline', 'recent_context', 'inspect', 'health')
+READS = ('recall', 'browse', 'recent_context', 'inspect', 'health')
 
 
 def _codex_ctx():

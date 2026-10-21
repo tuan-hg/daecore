@@ -17,7 +17,8 @@ def _served(tool, **fields):
 
 
 def test_the_internal_envelope_never_reaches_the_reply_and_the_packet_is_left_as_it_was():
-    packet = _served('timeline', items=[{'id': 'mem_0123', 'content': 'text'}], count=1)
+    packet = _served('recent_context', items=[{'id': 'mem_0123', 'activity_at': 't', 'activity_kind': 'created',
+                                               'content': 'text'}], count=1)
     before = copy.deepcopy(packet)
 
     body = render(packet, _WORKSPACE)
@@ -37,11 +38,12 @@ def test_the_evidence_lines_fit_their_bound():
      SOURCE_EVIDENCE_LINE),
     (_served('recall', returned=0, items=[], notices=[], pending=[{'id': 'mem_2', 'content': 'y'}]), EVIDENCE_LINE),
     ({**envelope('recall', outcome='empty', duration_ms=1.0), 'returned': 0, 'items': [], 'notices': []}, None),
-    (_served('timeline', items=[{'id': 'corp_1', 'content': 'x'}], count=1), SOURCE_EVIDENCE_LINE),
     (_served('recent_context', items=[{'id': 'mem_1', 'activity_at': 't', 'activity_kind': 'created'}], count=1),
      EVIDENCE_LINE),
-    (_served('browse', items=[{'id': 'mem_1', 'excerpt': 'x'}], count=1, cursor=None, order='recorded_desc'),
+    (_served('browse', items=[{'id': 'mem_1', 'content': 'x'}], count=1, cursor=None, order='newest_first'),
      EVIDENCE_LINE),
+    (_served('browse', items=[{'id': 'corp_1', 'content': 'x'}], count=1, cursor=None, order='oldest_first'),
+     SOURCE_EVIDENCE_LINE),
     (_served('inspect', inspection={'kind': 'evidence_inspection', 'lane': 'owned_memory',
                                     'record': {'id': 'mem_1', 'content': 'x'}}), EVIDENCE_LINE),
     (_served('inspect', inspection={'kind': 'evidence_inspection', 'lane': 'source_projection',
@@ -51,17 +53,17 @@ def test_the_evidence_lines_fit_their_bound():
              links_changed=False), EVIDENCE_LINE),
     (_served('explore_link', root='corp_1', items=[{'id': 'corp_1', 'excerpt': 'x'}], status='complete',
              links_changed=False), SOURCE_EVIDENCE_LINE),
-    (envelope('timeline', outcome='error', ok=False, code='timeline_unavailable', error='e', duration_ms=1.0), None),
+    ({**envelope('browse', outcome='error', ok=False, code='metadata_unavailable', error='e', duration_ms=1.0),
+      'items': [], 'count': 0, 'cursor': None, 'order': None}, None),
 ])
 def test_one_evidence_line_marks_every_reply_that_returns_stored_text(packet, line):
     assert render(packet).get('evidence_policy') == line
 
 
-@pytest.mark.parametrize('tool', ['timeline', 'recent_context'])
-def test_a_chronology_item_names_its_workspace_only_when_the_reply_does_not(tool):
+def test_an_activity_item_names_its_workspace_only_when_the_reply_does_not():
     items = [{'id': 'mem_0123', 'content': 'here', 'workspace_id': 'ws-test'},
              {'id': 'corp_4567', 'content': 'elsewhere', 'workspace_id': 'ws-other'}]
-    packet = _served(tool, items=copy.deepcopy(items), count=2)
+    packet = _served('recent_context', items=copy.deepcopy(items), count=2)
 
     named, unnamed = render(packet, _WORKSPACE), render(packet)
 

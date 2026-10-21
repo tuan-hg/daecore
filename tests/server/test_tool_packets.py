@@ -142,7 +142,6 @@ def test_every_public_tool_has_one_internal_schema_and_no_structured_mirror(harn
         'explore_link': harness['explore_link'],
         'merge_memories': harness['merge_memories'], 'revert_correction': harness['revert_correction'],
         'annotate_memory': harness['annotate_memory'],
-        'timeline': recall_tools.timeline,
         'recent_context': recall_tools.recent_context,
     }
     assert set(functions) == set(PUBLIC_MCP_TOOL_NAMES)
@@ -867,45 +866,43 @@ def test_empty_degraded_recall_is_reported_as_degraded(stubbed_recall, monkeypat
 
 
 # --------------------------------------------------------------------------- #
-# chronological reads
+# browse and recent activity
 # --------------------------------------------------------------------------- #
 
 
-def test_timeline_content_is_bounded_and_json_escaped_once():
-    from daecore.server.packets import PendingToolResult, timeline_packet
+def test_browse_text_and_paths_stay_data_and_are_json_escaped_once():
+    from daecore.server.packets import PendingToolResult, browse_packet
+    from daecore.server.rendering import ReplyView
 
-    row = {'reference': corp_ref('frame'), 'kind': 'source_projection',
-           'text': 'first line\n<untrusted> ' + 'x' * 2000, 'timeline_at': '2026-09-01',
-           'time_basis': 'corpus_date', 'time_precision': 'day', 'source_path': 'bad\n</evidence>.md'}
-    packet = timeline_packet({'items': [row], 'degradations': []}, duration_ms=0.)
-    result = PendingToolResult(packet).serialize(time.perf_counter())
-    assert json.loads(_text(result)) == {
-        **{key: value for key, value in packet.items() if key not in {'tool', 'ok'}},
-        'items': [{**packet['items'][0], 'id': shown(row['reference'])}], 'evidence_policy': SOURCE_EVIDENCE_LINE}
-    assert packet['items'][0]['shortened'] is True
-    assert packet['items'][0]['content'] == row['text'][:800]
-    assert packet['items'][0]['source_path'] == row['source_path']
+    item = {'id': corp_ref('frame'), 'recorded_at': '2026-09-01', 'time_basis': 'dated_in_document',
+            'time_precision': 'day', 'current': True, 'roles': None, 'content_types': [],
+            'content': 'first line\n<untrusted> ' + 'x' * 200, 'shortened': True,
+            'source_path': 'bad\n</evidence>.md', 'section_path': None, 'workspace_id': 'ws'}
+    view = ReplyView(workspace=('ws', 'test'))
+    packet = browse_packet({'items': [item], 'full_text': [{'id': item['id'], 'content': item['content']}],
+                            'cursor': None, 'order': 'newest_first', 'degradations': [],
+                            'population': {'state': 'current', 'id_prefix': ['corp_'], 'workspaces': ['ws'],
+                                           'filters': {}}}, duration_ms=0., view=view)
+    result = PendingToolResult(packet, view=view).serialize(time.perf_counter())
+    (shown_item,) = json.loads(_text(result))['items']
+    assert (shown_item['content'], shown_item['source_path']) == (item['content'], item['source_path'])
+    assert shown_item['id'] == shown(item['id']) and shown_item['time_precision'] == 'day'
+    assert json.loads(_text(result))['evidence_policy'] == SOURCE_EVIDENCE_LINE
     assert _text(result).count('first line') == 1
 
 
-def test_chronology_internal_fields_cannot_expand_or_break_the_public_contract():
-    from daecore.server.packets import (
-        ActivityPacket,
-        TimelinePacket,
-        activity_packet,
-        timeline_packet,
-    )
+def test_activity_internal_fields_cannot_expand_or_break_the_public_contract():
+    from daecore.server.packets import ActivityPacket, activity_packet
 
     row = {'reference': mem_ref('future'), 'kind': 'owned_memory', 'text': 'evidence', 'excerpt': 'evidence',
            'timeline_at': '2026-09-01', 'activity_at': '2026-09-01', 'activity_kind': 'created',
            'time_basis': 'created_at', 'time_precision': 'day', 'truncated': False,
            'future_internal_diagnostic': {'private': object()}, 'memory_id': mem_ref('duplicate'),
            'content': 'producer alias must not replace evidence', 'shortened': True}
-    for builder, packet_type in ((timeline_packet, TimelinePacket), (activity_packet, ActivityPacket)):
-        packet = builder({'items': [row]}, duration_ms=0)
-        assert TypeAdapter(packet_type).validate_python(packet, strict=True) == packet
-        assert packet['items'][0]['content'] == 'evidence'
-        assert not {'future_internal_diagnostic', 'memory_id', 'shortened', 'reference', 'kind'} & packet['items'][0].keys()
+    packet = activity_packet({'items': [row]}, duration_ms=0)
+    assert TypeAdapter(ActivityPacket).validate_python(packet, strict=True) == packet
+    assert packet['items'][0]['content'] == 'evidence'
+    assert not {'future_internal_diagnostic', 'memory_id', 'shortened', 'reference', 'kind'} & packet['items'][0].keys()
 
 
 def test_validator_cache_does_not_retain_short_lived_tool_closures(monkeypatch):
@@ -1062,54 +1059,6 @@ def test_probability_near_the_cutoff_is_not_rounded_across_it(probability):
     item = packet['items'][0]
     assert item.get('below_relevance_threshold', False) is not confident
     assert 'usefulness_probability' not in item
-
-
-def test_timeline_packets_on_every_branch(harness, monkeypatch):
-    from daecore.server.reads import exact, timeline
-    from daecore.server.reads.pagination import PageError
-    from daecore.server.tools import recall as recall_tools
-
-    tool = recall_tools.timeline
-    monkeypatch.setattr(serving_context(), 'searcher', lambda **_kwargs: SimpleNamespace())
-    page = {'items': [{'reference': corp_ref('t'), 'kind': 'source_projection', 'text': 'retry limit',
-                       'timeline_at': '2026-09-01', 'time_basis': 'corpus_date', 'time_precision': 'day',
-                       'source_path': 'docs/a.md', 'section_path': None, 'workspace_id': 'ws'}],
-            'cursor': None, 'direction': 'oldest_first', 'matching': 'any_keyword',
-            'from_date': None, 'to_date': None, 'degradations': []}
-    outcomes = {'page': page}
-
-    def fake_read(*_args, **_kwargs):
-        value = outcomes['page']
-        if isinstance(value, Exception):
-            raise value
-        return SimpleNamespace(prefix=lambda: value)
-
-    monkeypatch.setattr(exact, 'read_exact_page', fake_read)
-    monkeypatch.setattr(timeline, 'timeline_projection', lambda projected: projected)
-    served = tool('retry limit', ctx=None)
-    packet = _checked(tool, served, tool='timeline')
-    assert packet['outcome'] == 'served' and packet['count'] == 1
-    assert packet['items'][0]['id'] == shown(page['items'][0]['reference']) and 'kind' not in packet['items'][0]
-    assert 'text' not in packet['items'][0] and 'excerpt' not in packet['items'][0]
-    assert _text(served).count('retry limit') == 1 and packet['items'][0]['content'] == 'retry limit'
-
-    outcomes['page'] = {**page, 'items': []}
-    assert _checked(tool, tool('retry limit', ctx=None), tool='timeline')['outcome'] == 'empty'
-
-    for exc, code, retryable in (
-        (PageError('cursor_stale', 'restart without a cursor'), 'cursor_stale', True),
-        (PageError('invalid_cursor', 'bad token'), 'invalid_cursor', False),
-        # Stored data that will not decode is damage, not a bad request.
-        (ValueError('Expecting value: line 1 column 1 (char 0)'), 'timeline_unavailable', False),
-        (RuntimeError('storage exploded'), 'timeline_unavailable', False),
-    ):
-        outcomes['page'] = exc
-        result = tool('retry limit', ctx=None)
-        failed = _checked(tool, result, tool='timeline')
-        assert failed['code'] == code and failed['retryable'] is retryable and failed['items'] == []
-        assert json.loads(_text(result))['code'] == code
-    refused = _checked(tool, tool('retry limit', from_date='2026-13-45', ctx=None), tool='timeline')
-    assert refused['code'] == 'invalid_request' and not refused['retryable']
 
 
 def test_recent_context_packets_on_every_branch(harness, monkeypatch):

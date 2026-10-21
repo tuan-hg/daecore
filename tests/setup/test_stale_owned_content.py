@@ -135,8 +135,8 @@ def test_tool_approvals_are_pruned_only_against_the_served_tools():
 def test_a_host_reordering_owned_blocks_is_not_an_edit():
     template = _codex_template()
     installed = _install(template)
-    moved = ('# _daecore_owned: codex.mcp_servers.daecore.tools.timeline@1\n'
-             '[mcp_servers.daecore.tools.timeline]\napproval_mode = "approve"\n')
+    moved = ('# _daecore_owned: codex.mcp_servers.daecore.tools.inspect@1\n'
+             '[mcp_servers.daecore.tools.inspect]\napproval_mode = "approve"\n')
     assert installed.count(moved) == 1
     # Codex groups tables when it rewrites its config; the block lands last.
     reordered = installed.replace(moved, '') + '\n[profiles.work]\nmodel = "m"\n\n' + moved

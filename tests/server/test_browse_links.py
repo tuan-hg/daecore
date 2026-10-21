@@ -166,7 +166,7 @@ def test_link_filters_share_phrase_attribution_order_and_count_semantics(served)
     _remember(served, 'Unrelated words: [the guide](docs/guide.md).')
     filters = {'links': {'type': 'links_to'}, 'contains': 'exact phrase', 'created_by': {'client': None},
                'contributed_by': {'action': 'created', 'client': None}}
-    page = _call(served.browse, filters=filters, workspaces='all', order='recorded_asc')
+    page = _call(served.browse, filters=filters, workspaces='all', order='oldest_first')
     assert page['ok'], page
     assert [item['id'] for item in page['items']] == [shown(first), shown(second)]
     counted = _call(served.stats, filters=filters, workspaces='all', include=['links'])

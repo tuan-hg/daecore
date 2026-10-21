@@ -5,7 +5,7 @@ chunk of that document: a day (``YYYY-MM-DD``) where only a day is known, or a
 UTC instant (with fractional seconds when present) where a timestamp exists. A
 timestamp is converted to UTC before any day is taken from it, so a commit made
 late in the evening west of UTC belongs to the next UTC day. It orders corpus
-hits in the timeline view. Resolution order (first non-None wins) reflects
+hits in browse's date order. Resolution order (first non-None wins) reflects
 descending author intent:
 
   1. frontmatter `date:` (or `updated:`) — explicit, authored.
@@ -44,7 +44,7 @@ from daecore.time_utils import leading_instant, utc_instant
 
 # Anchored YYYY-MM-DD. Used to take the day out of a frontmatter or marker value
 # that names no offset. Not a full calendar check — a structurally-valid date is
-# enough for ordering; the timeline treats an impossible day as no date.
+# enough for ordering; date order treats an impossible day as no date.
 _ISO_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
 # In-body marker: an explicit `superseded`/`updated`-prefixed date only. Kept

@@ -35,10 +35,6 @@ DAECORE_DAEMON_PORT = '{{daemon_port}}'
 [mcp_servers.daecore.tools.recall]
 approval_mode = "{{codex_approval_mode}}"
 
-# _daecore_owned: codex.mcp_servers.daecore.tools.timeline@1
-[mcp_servers.daecore.tools.timeline]
-approval_mode = "{{codex_approval_mode}}"
-
 # _daecore_owned: codex.mcp_servers.daecore.tools.recent_context@1
 [mcp_servers.daecore.tools.recent_context]
 approval_mode = "{{codex_approval_mode}}"

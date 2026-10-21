@@ -24,8 +24,6 @@ _STOP_WORDS = frozenset("""
 # Dotted single letters such as "e.g." are spelled like identifiers but name nothing.
 _ABBREVIATION = re.compile(r'(?:[^\W\d_]\.)+[^\W\d_]')
 _FALLBACK_WORDS = 4
-# What `filters.contains` accepts.
-_CONTAINS_CHARS = 200
 _LANES = {'memory': ['mem_', 'imp_'], 'corpus': ['corp_']}
 # How the line opens, by what the recall delivered.
 _LEADS = {
@@ -71,16 +69,17 @@ def _terms(query: str) -> list[str]:
 
 
 def _contains(terms: list[str]) -> str | None:
+    from daecore.memory.filtering import CONTAINS_MAX_CHARS
     from daecore.storage.index.text_match import QueryError, QueryLimits, compile_query
 
     chosen: list[str] = []
     for term in terms:
-        if len(' '.join([*chosen, term])) <= _CONTAINS_CHARS:
+        if len(' '.join([*chosen, term])) <= CONTAINS_MAX_CHARS:
             chosen.append(term)
     # The suggestion must itself be a valid search, word limit included.
     while chosen:
         try:
-            compile_query(' '.join(chosen), mode='all', limits=QueryLimits(max_chars=_CONTAINS_CHARS))
+            compile_query(' '.join(chosen), mode='all', limits=QueryLimits(max_chars=CONTAINS_MAX_CHARS))
         except QueryError:
             chosen.pop()
         else:

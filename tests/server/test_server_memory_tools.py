@@ -59,7 +59,8 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = configured_server(_BASIC_TOML)
         tool_names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
         self.assertIn('recall', tool_names)
-        self.assertIn('timeline', tool_names)
+        self.assertNotIn('timeline', tool_names)
+        self.assertIn('browse', tool_names)
         self.assertIn('recent_context', tool_names)
         self.assertIn('inspect', tool_names)
 
@@ -78,7 +79,7 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = configured_server(_BASIC_TOML)
         text = server._INSTRUCTIONS
         for tool_name in (
-            'recall', 'timeline', 'recent_context', 'inspect',
+            'recall', 'browse', 'recent_context', 'inspect',
         ):
             self.assertEqual(text.count(f'`{tool_name}`'), 1)
         self.assertIn("each tool's contract governs", text)
@@ -557,7 +558,7 @@ def test_every_workspace_scope_needs_a_task_reason_to_broaden():
     server, _ = configured_server(_BASIC_TOML)
     scoped = [tool for tool in asyncio.run(server.mcp.list_tools())
               if 'workspaces' in tool.input_schema['properties']]
-    assert len(scoped) >= 6
+    assert {tool.name for tool in scoped} == {'recall', 'browse', 'fetch_stats', 'inspect', 'explore_link'}
     for tool in scoped:
         description = ' '.join(tool.input_schema['properties']['workspaces']['description'].split())
         assert 'Broaden only for a reason in the task; an empty result alone is not one.' in description, tool.name

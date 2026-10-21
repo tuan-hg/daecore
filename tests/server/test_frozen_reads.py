@@ -133,15 +133,20 @@ def frozen_world(monkeypatch):
                               model=model, reranker=reranker, calibration_reader=calibration_reader)
 
 
-def arguments(world, tool):
+def arguments(world, case):
     return {
         'recall': {'query': 'cache', 'workspaces': 'all'},
         'browse': {'filters': {'id_prefix': ['mem_'], 'lifecycle': 'active'},
                    'include': ['record_facts', 'full_text']},
+        # Exact words read the pinned index as well as the memory snapshot.
+        'browse_words': {'filters': {'contains': 'cache'}, 'workspaces': 'all', 'order': 'oldest_first'},
         'inspect': {'id': world.record.id, 'include': ['lifecycle', 'events', 'delivered_queries']},
-        'timeline': {'query': 'cache', 'workspaces': 'all'},
         'health': {},
-    }[tool]
+    }[case]
+
+
+def _tool(case):
+    return 'browse' if case == 'browse_words' else case
 
 
 @pytest.mark.parametrize('late_stage', ['serialization', 'final_proof', 'health'])
@@ -261,7 +266,7 @@ def test_interrupted_forget_watcher_bootstrap_preserves_the_error_and_releases_t
         assert view.submit('health', lambda: None).result(timeout=1).packet['ok'] is True
 
 
-@pytest.mark.parametrize('tool', ['recall', 'browse', 'inspect', 'timeline', 'health'])
+@pytest.mark.parametrize('tool', ['recall', 'browse', 'browse_words', 'inspect', 'health'])
 def test_frozen_reads_have_no_telemetry_history_credit_or_persistent_effects(frozen_world, monkeypatch, tool):
     from daecore.observability import event_log, profile_io, query_log, rolling
     from daecore.server import return_credit
@@ -279,7 +284,7 @@ def test_frozen_reads_have_no_telemetry_history_credit_or_persistent_effects(fro
     write = ResponseWrite()
     ctx = SimpleNamespace(request_context=SimpleNamespace(
         request=SimpleNamespace(scope={RESPONSE_WRITE_SCOPE_KEY: write}), request_id=7))
-    reply = world.view.call(tool, **arguments(world, tool), ctx=ctx)
+    reply = world.view.call(_tool(tool), **arguments(world, tool), ctx=ctx)
     packet = internal_packet(reply)
     assert packet['ok'], packet
     write.append(json.dumps({'jsonrpc': '2.0', 'id': 7,
@@ -293,18 +298,18 @@ def test_frozen_reads_have_no_telemetry_history_credit_or_persistent_effects(fro
     assert before == (world.store.backend.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
 
 
-@pytest.mark.parametrize('tool', ['recall', 'browse', 'inspect', 'timeline', 'health'])
+@pytest.mark.parametrize('tool', ['recall', 'browse', 'browse_words', 'inspect', 'health'])
 def test_due_forget_closes_each_read_before_execution(frozen_world, tool):
     world = frozen_world
     world.clock[0] = world.at + timedelta(hours=1)
     with pytest.raises(MCPError, match='updating'):
-        world.view.call(tool, **arguments(world, tool))
+        world.view.call(_tool(tool), **arguments(world, tool))
     world.clock[0] = world.at
     with pytest.raises(MCPError, match='updating'):
-        world.view.call(tool, **arguments(world, tool))
+        world.view.call(_tool(tool), **arguments(world, tool))
 
 
-@pytest.mark.parametrize('tool', ['recall', 'browse', 'inspect', 'timeline', 'health'])
+@pytest.mark.parametrize('tool', ['recall', 'browse', 'browse_words', 'inspect', 'health'])
 def test_forget_at_publication_discards_each_completed_read(frozen_world, monkeypatch, tool):
     from daecore.server.packets import PendingToolResult
 
@@ -318,10 +323,10 @@ def test_forget_at_publication_discards_each_completed_read(frozen_world, monkey
 
     monkeypatch.setattr(PendingToolResult, 'serialize', late)
     with pytest.raises(MCPError, match='updating'):
-        world.view.call(tool, **arguments(world, tool))
+        world.view.call(_tool(tool), **arguments(world, tool))
 
 
-@pytest.mark.parametrize('tool', ['recall', 'browse', 'inspect', 'timeline', 'health'])
+@pytest.mark.parametrize('tool', ['recall', 'browse', 'browse_words', 'inspect', 'health'])
 def test_privacy_loss_during_serialization_discards_each_reply(frozen_world, monkeypatch, tool):
     from daecore.security.lock_state import clear_locked, set_locked
     from daecore.server.packets import PendingToolResult
@@ -336,7 +341,7 @@ def test_privacy_loss_during_serialization_discards_each_reply(frozen_world, mon
     monkeypatch.setattr(PendingToolResult, 'serialize', locked)
     try:
         with pytest.raises(MCPError, match='locked during rendering'):
-            frozen_world.view.call(tool, **arguments(frozen_world, tool))
+            frozen_world.view.call(_tool(tool), **arguments(frozen_world, tool))
     finally:
         clear_locked()
 
@@ -419,23 +424,23 @@ def _without_durations(value):
     return value
 
 
-@pytest.mark.parametrize('tool', ['browse', 'inspect', 'timeline', 'health'])
+@pytest.mark.parametrize('tool', ['browse', 'browse_words', 'inspect', 'health'])
 def test_content_clock_is_frozen_while_safety_time_stays_live(frozen_world, monkeypatch, tool):
     from daecore import time_utils
     from daecore.memory.records import schema
     from daecore.server.reads import service
 
     world = frozen_world
-    before = rendered(world.view.call(tool, **arguments(world, tool)))
+    before = rendered(world.view.call(_tool(tool), **arguments(world, tool)))
     assert before
     later = world.at + timedelta(days=400)
     monkeypatch.setattr(time_utils, 'utc_now', lambda: later)
     monkeypatch.setattr(schema, 'utc_now', lambda: later)
     monkeypatch.setattr(service, 'utc_now', lambda: later)
-    after = rendered(world.view.call(tool, **arguments(world, tool)))
+    after = rendered(world.view.call(_tool(tool), **arguments(world, tool)))
     assert _without_durations(after) == _without_durations(before)
     if tool == 'inspect':
-        detail = internal_packet(world.view.call(tool, **arguments(world, tool)))['inspection']['lifecycle']
+        detail = internal_packet(world.view.call(_tool(tool), **arguments(world, tool)))['inspection']['lifecycle']
         assert detail['attention'] == 'active'
 
 
@@ -458,14 +463,14 @@ def test_shutdown_closes_the_pinned_view_before_draining_serving(frozen_world):
         frozen_world.view.call('health')
 
 
-@pytest.mark.parametrize('tool', ['recall', 'browse', 'inspect', 'timeline', 'health'])
+@pytest.mark.parametrize('tool', ['recall', 'browse', 'browse_words', 'inspect', 'health'])
 def test_lock_revokes_the_frozen_view_including_cached_health(frozen_world, tool):
     from daecore.security.lock_state import clear_locked, set_locked
 
     set_locked('test lock')
     try:
         with pytest.raises(MCPError, match='test lock'):
-            frozen_world.view.call(tool, **arguments(frozen_world, tool))
+            frozen_world.view.call(_tool(tool), **arguments(frozen_world, tool))
     finally:
         clear_locked()
     with pytest.raises(MCPError, match='updating'):

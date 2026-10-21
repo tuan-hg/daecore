@@ -340,16 +340,18 @@ def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
 
 def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():
     rows = [
-        {'id': mem_ref('one'), 'recorded_at': None, 'time_basis': 'recorded', 'roles': None,
-         'excerpt': 'Memory', 'shortened': False, 'workspace_id': 'ws-a', 'current': True,
+        {'id': mem_ref('one'), 'recorded_at': None, 'time_basis': 'recorded', 'time_precision': 'instant',
+         'roles': None, 'content': 'Memory', 'shortened': False, 'workspace_id': 'ws-a', 'current': True,
          'created_by': {'client': 'Codex', 'model': None}, 'classification': 'pending', 'citations': 0},
-        {'id': mem_ref('two'), 'recorded_at': '2026-01-02', 'time_basis': 'recorded', 'roles': ['observation'],
-         'excerpt': 'Retired memory', 'shortened': True, 'workspace_id': 'ws-b', 'current': False, 'tier': 'short'},
-        {'id': corp_ref(), 'recorded_at': None, 'time_basis': 'unknown', 'roles': None,
-         'excerpt': 'Passage', 'shortened': False, 'source_path': 'a.md', 'section_path': 'Heading',
+        {'id': mem_ref('two'), 'recorded_at': '2026-01-02T08:00:00Z', 'time_basis': 'recorded',
+         'time_precision': 'instant', 'roles': ['observation'], 'content': 'Retired memory', 'shortened': True,
+         'workspace_id': 'ws-b', 'current': False, 'tier': 'short', 'invalid_at': '2026-01-03T09:30:00Z',
+         'replaced_by': mem_ref('three')},
+        {'id': corp_ref(), 'recorded_at': '2026-01-01', 'time_basis': 'dated_in_document', 'time_precision': 'day',
+         'roles': None, 'content': 'Passage', 'shortened': False, 'source_path': 'a.md', 'section_path': 'Heading',
          'workspace_id': None},
     ]
-    packet = browse_packet({'items': rows, 'cursor': None, 'order': 'recorded_desc',
+    packet = browse_packet({'items': rows, 'cursor': None, 'order': 'newest_first',
                             'population': {'id_prefix': ['mem_', 'imp_', 'corp_'], 'filters': {}}}, duration_ms=1)
     before = copy.deepcopy(packet)
     hidden = browse_view(packet, include=frozenset(), scope_workspace_id='ws-a')
@@ -364,6 +366,12 @@ def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():
     assert 'workspace_id' not in full['items'][0] and full['items'][1]['workspace_id'] == 'ws-b'
     assert full['items'][2]['workspace_id'] is None
     assert full['items'][1]['current'] is False and full['items'][1]['shortened'] is True
+    # A retired revision says when it stopped being current and what replaced it.
+    assert (full['items'][1]['invalid_at'], full['items'][1]['replaced_by']) == ('2026-01-03T09:30:00Z', mem_ref('three'))
+    assert not {'invalid_at', 'replaced_by'} & full['items'][0].keys()
+    # An instant is the default precision; only a date known to the day says so.
+    assert full['items'][2]['time_precision'] == 'day' and 'time_precision' not in full['items'][1]
+    assert full['items'][0]['content'] == 'Memory'
     assert not {'cursor', 'order', 'population'} & full.keys()
     assert packet == before
 

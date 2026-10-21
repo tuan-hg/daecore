@@ -238,7 +238,7 @@ def test_http_routes_only_the_approved_reads_through_the_frozen_view(window, mon
     from daecore.observability import rolling
     from daecore.server import application
     from daecore.server.attachments import attachment_registry
-    from tests.server.test_frozen_reads import arguments
+    from tests.server.test_frozen_reads import _tool, arguments
 
     assert open_window(window)['state'] == 'open'
     app = application.mcp.streamable_http_app()
@@ -266,8 +266,9 @@ def test_http_routes_only_the_approved_reads_through_the_frozen_view(window, mon
             assert not answer['result'].get('isError'), answer
             assert packet['content'] == window.world.record.content
             assert window.world.record.id.startswith(packet['id'])
-            for name in ('recall', 'browse', 'timeline', 'health'):
-                answer = await call(client, 'tools/call', {'name': name, 'arguments': arguments(window.world, name)})
+            for name in ('recall', 'browse', 'browse_words', 'health'):
+                answer = await call(client, 'tools/call', {'name': _tool(name),
+                                                           'arguments': arguments(window.world, name)})
                 assert 'error' not in answer and not answer['result'].get('isError'), answer
                 if name == 'recall':
                     assert 'Rebuild the cache nightly.' in answer['result']['content'][0]['text']

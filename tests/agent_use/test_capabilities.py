@@ -189,7 +189,7 @@ def test_catalog_digest_and_compact_summary_are_stable_and_bounded() -> None:
     recall_line = next(
         line for line in summary.splitlines() if line.startswith("- Continuity recall:")
     )
-    assert "Read tools: `recall`, `recent_context`, `timeline`." in recall_line
+    assert "Read tools: `recall`, `recent_context`." in recall_line
     assert "Change tools" not in recall_line
     # Avoid-when guidance and the non-callable families live on the resource;
     # the summary shares a size-cut instruction window with the procedure.

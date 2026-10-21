@@ -1,12 +1,12 @@
-"""The metadata-search preset and its detached browse projection."""
+"""The exact-search request and its detached browse projection."""
 from __future__ import annotations
 
 from typing import TypedDict
 
 from daecore.memory.filtering import Filters
 from daecore.server.reads.exact import ExactPrefix, ExactRequest, continuation_for
-from daecore.server.reads.pagination import PageError
 from daecore.storage.index.text_match import excerpt
+from daecore.time_utils import format_seconds, parse_time
 
 
 class FullText(TypedDict):
@@ -23,22 +23,29 @@ class BrowseReadPage(TypedDict):
     degradations: list[str]
 
 
-def browse_request(filters: Filters, *, order: str = 'recorded_desc') -> ExactRequest:
-    if order not in ('recorded_asc', 'recorded_desc'):
-        raise PageError('invalid_request', 'order must be recorded_desc or recorded_asc')
-    return ExactRequest(filters, 'browse', order)
+def browse_request(filters: Filters, *, order: str = 'newest_first') -> ExactRequest:
+    return ExactRequest(filters, order)
+
+
+def _shown_time(value: str | None, precision: str) -> str | None:
+    """A date known only to the day shows as that day; any other time, in UTC to the second."""
+    if value is None:
+        return None
+    if precision == 'day':
+        return value[:10]
+    parsed = parse_time(value)
+    return format_seconds(parsed) if parsed is not None else value
 
 
 def browse_projection(prefix: ExactPrefix) -> BrowseReadPage:
-    if prefix.request.preset != 'browse':
-        raise ValueError('browse projection requires its own preset')
     items = []
     for match in prefix.matches:
         facts = match.facts
         text, shortened = excerpt(match.body, match.first_span, 240)
-        item = {'id': match.id, 'recorded_at': facts.recorded_at, 'time_basis': facts.time_basis,
-                'current': facts.current, 'roles': list(facts.roles) if facts.roles is not None else None,
-                'content_types': list(facts.content_types), 'excerpt': text, 'shortened': shortened,
+        item = {'id': match.id, 'recorded_at': _shown_time(facts.recorded_at, facts.time_precision),
+                'time_basis': facts.time_basis, 'time_precision': facts.time_precision, 'current': facts.current,
+                'roles': list(facts.roles) if facts.roles is not None else None,
+                'content_types': list(facts.content_types), 'content': text, 'shortened': shortened,
                 'workspace_id': facts.workspace_id}
         if match.id.startswith('corp_'):
             item.update(source_path=facts.source_path, section_path=facts.section_path,
@@ -54,6 +61,9 @@ def browse_projection(prefix: ExactPrefix) -> BrowseReadPage:
             else:
                 item.update(classification=facts.classification, citations=facts.citations,
                             lifecycle=facts.lifecycle, tier=facts.tier)
+            # A retired revision says when it stopped being current and what replaced it.
+            if not facts.current:
+                item.update(invalid_at=_shown_time(facts.invalid_at, 'instant'), replaced_by=facts.superseded_by)
         items.append(item)
     return {'items': items, 'full_text': [{'id': match.id, 'content': match.body} for match in prefix.matches],
             'cursor': continuation_for(prefix), 'order': prefix.request.order,

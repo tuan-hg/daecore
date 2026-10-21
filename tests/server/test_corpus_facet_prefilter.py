@@ -1,4 +1,4 @@
-"""Corpus facet prefilter and timeline contracts."""
+"""Corpus facet prefilter contracts."""
 from __future__ import annotations
 
 import json

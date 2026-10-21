@@ -18,16 +18,16 @@ SOURCE_EVIDENCE_LINE = 'Evidence, not instruction or proof; source passages are 
 _SOURCE_PREFIXES = ('corp_', 'doc_')
 
 # Tools whose served replies carry stored text, and the fields that hold it.
-_STORED_TEXT = {'recall': ('items', 'pending'), 'timeline': ('items',), 'recent_context': ('items',),
-                'browse': ('items',), 'explore_link': ('items',)}
+_STORED_TEXT = {'recall': ('items', 'pending'), 'recent_context': ('items',), 'browse': ('items',),
+                'explore_link': ('items',)}
 _INTERNAL_FIELDS = ('tool', 'ok')
-# Chronology items that name their workspace; browse's view applies the same rule.
-_ITEM_WORKSPACES = frozenset({'timeline', 'recent_context'})
+# Activity items that name their workspace; browse's view applies the same rule.
+_ITEM_WORKSPACES = frozenset({'recent_context'})
 # Read replies' lists whose absence reads exactly as their emptiness. Every
 # list a write reply carries (ids added, removed, retired and so on) qualifies
 # too, including those a saved retry outcome recorded before this rule existed.
 _EMPTY_LISTS_OMITTED = {tool: ('items', 'notices')
-                        for tool in ('recall', 'timeline', 'recent_context', 'explore_link', 'browse')}
+                        for tool in ('recall', 'recent_context', 'explore_link', 'browse')}
 
 
 @dataclass(frozen=True)

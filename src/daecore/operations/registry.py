@@ -123,7 +123,7 @@ MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     name: _op("mcp", name)
     for name in (
         "annotate_memory", "browse", "explore_link", "fetch_stats", "health", "inspect",
-        "merge_memories", "recall", "recent_context", "timeline",
+        "merge_memories", "recall", "recent_context",
         "remember", "revert_correction",
         "supersede_memory", "update_citations",
     )
@@ -722,7 +722,6 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             # completed response-write boundary, never by the read.
             "recall",
             "recent_context",
-            "timeline",
         }:
             claims = _READ_CLAIMS
         else:

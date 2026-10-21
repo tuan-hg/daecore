@@ -24,7 +24,7 @@ def test_old_and_unknown_peers_do_not_negotiate(owner, value):
 def test_an_exact_optional_version_negotiates_without_changing_relay_framing(owner):
     assert owner.supports_update_window({'update_frozen_reads': 1, 'unrelated': True}) is True
     assert owner.RELAY_PROTOCOL_VERSION == protocol.RELAY_PROTOCOL_VERSION
-    assert owner.UPDATE_WINDOW_READ_TOOLS == {'recall', 'browse', 'inspect', 'timeline', 'health'}
+    assert owner.UPDATE_WINDOW_READ_TOOLS == {'recall', 'browse', 'inspect', 'health'}
 
 
 def test_refusal_is_one_retryable_maintenance_error_with_the_measured_hint(owner):

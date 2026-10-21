@@ -1,4 +1,4 @@
-"""Relevance recall, chronology and recent activity MCP tools."""
+"""Relevance recall and recent activity MCP tools."""
 from __future__ import annotations
 
 import time
@@ -18,18 +18,15 @@ from daecore.server.packets import (
     ActivityPacket,
     PendingToolResult,
     RecallPacket,
-    TimelinePacket,
     activity_packet,
     recall_error_packet,
     recall_packet,
-    timeline_packet,
 )
 from daecore.server.reads.clamps import validate_query
 from daecore.server.rendering import ReplyView
 from daecore.server.scoping import (
     current_workspace,
     resolve_request_workspace,
-    resolve_workspace_selection,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
@@ -172,9 +169,9 @@ def recall(
     procedures or lessons, including a question that arises midway, and before
     asking the user to reconstruct a past decision. Skip self-contained tasks
     and questions the evidence at hand answers. Recall saves no memory;
-    `remember` saves a settled insight. Neighbors: `timeline` (dated exact
-    words), `recent_context` (recent activity), `browse` (exact search),
-    `inspect` (one id in full), `explore_link` (one item's links).
+    `remember` saves a settled insight. Neighbors: `browse` (exact words,
+    filters and date order), `recent_context` (recent activity), `inspect`
+    (one id in full), `explore_link` (one item's links).
 
     `items`, in rank order, carry a short `id` (`mem_` owned memory, `imp_`
     imported memory, `corp_` source passage), `content`, `source_path` and
@@ -499,108 +496,6 @@ def recall(
     return result
 
 
-@mcp_tool_guard('timeline', breach_check=True)
-def timeline(
-    query: Annotated[str, Field(description=(
-        'A few distinctive topic words, such as "retry limit"; at most 32 distinct words.'
-    ))],
-    from_date: Annotated[str | None, Field(description='Optional inclusive YYYY-MM-DD lower bound.')] = None,
-    to_date: Annotated[str | None, Field(description='Optional inclusive YYYY-MM-DD upper bound.')] = None,
-    direction: Annotated[str, Field(description=(
-        '`oldest_first` (default) for the sequence of events, or `newest_first` when the latest matter first.'
-    ))] = 'oldest_first',
-    match: Annotated[str, Field(description=(
-        '`all` (default): every word somewhere in the entry. `phrase`: the words in that order, the sharpest '
-        'choice for a name or a quoted term. `any`: at least one word, to widen a search that found too '
-        'little; a common word then adds noise.'
-    ))] = 'all',
-    archived: Annotated[bool, Field(description=(
-        'true also lists passages of archived documents (in an `archive` or `archived` folder, sealed by '
-        'configuration, or marked Archived, Superseded and the like in their opening status).'
-    ))] = False,
-    cursor: Annotated[str | None, Field(description=(
-        'The `cursor` the previous page returned, with every other argument unchanged. Omit to start.'
-    ))] = None,
-    workspaces: Workspaces = 'current',
-    ctx: Context | None = None,
-) -> TimelinePacket:
-    """List dated entries matching exact words, in time order, from source documents and memory.
-
-    Use when how a topic changed over dated records answers the question:
-    when it first appeared, how a decision changed. Not relevance: `recall`
-    finds the best explanation and `recent_context` shows recent activity
-    without a topic. Words match exactly, ignoring case and accents; a term
-    with `_`, `.`, `/` or `-` matches only that whole identifier.
-    Generated titles and headings never match; nothing is
-    ranked, scored or read by a model.
-
-    Each item has a short `id` (inspect reads it whole), `content` (its own
-    words, centered on the first match, at most 800 characters; `shortened`
-    when cut), and `timeline_at` with its
-    `time_basis` and `time_precision`: the metadata date that orders it, which
-    a date written in the text need not match. `time_basis` is `recorded`
-    for memory, and for a passage `dated_in_document`, `last_committed`,
-    `unknown` or `first_indexed`; a passage known only by when it was first
-    indexed comes last and falls outside date bounds. Where known it also carries
-    `source_path`, `section_path` and, when it differs from the reply's
-    `workspace`, `workspace_id`; a retained memory revision adds its
-    `invalid_at` and `superseded_by`, and a passage of an archived document,
-    listed only with `archived`, adds `archived: true`.
-
-    A page holds up to 20 entries. A `cursor` means more may remain, even
-    after a short or empty page; continue only while the question needs more.
-    On a cursor error, restart without the cursor; other errors say whether to
-    retry or what to fix. Read-only; returned memory earns no lifecycle credit.
-    """
-    import dataclasses
-
-    from daecore.memory.consent import consent_state
-    from daecore.server.reads.exact import read_exact_page
-    from daecore.server.reads.pagination import PageError
-    from daecore.server.reads.timeline import timeline_projection, timeline_request
-    from daecore.server.scoping import load_registry_or_none
-
-    started = time.perf_counter()
-
-    def failed(code: str, message: str):
-        return PendingToolResult(timeline_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
-                                           code=code, error=message, retryable=code in _RETRYABLE_CODES))
-
-    try:
-        request = timeline_request(query, match=match, from_date=from_date, to_date=to_date, direction=direction,
-                                   archived=archived)
-        cwd = extract_request_cwd(ctx)
-        try:
-            selection = resolve_workspace_selection(workspaces, cwd=cwd)
-        except ValueError as exc:
-            raise PageError('invalid_request', str(exc)) from exc
-
-        def policy_snapshot():
-            registry = load_registry_or_none()
-            if registry is None:
-                raise PageError('timeline_unavailable', 'the workspace registry could not be read')
-            if resolve_workspace_selection(workspaces, cwd=cwd) != selection:
-                raise PageError('cursor_stale', 'workspace access changed; restart without a cursor')
-            return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
-
-        store = get_context().memory_store(prepare=False)
-        page = read_exact_page(
-            request, searcher=get_context().searcher(allow_build=False), memory_backend=store.backend if store else None,
-            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
-        )
-    except PageError as exc:
-        return failed(exc.code, str(exc))
-    except Exception:  # noqa: BLE001 - any storage failure is a structured refusal, never an empty page
-        # Do not mislabel unavailable/corrupt storage as an empty timeline,
-        # a transient cursor race or a bad request: arguments were refused
-        # above. Doctor owns storage diagnostics.
-        return failed('timeline_unavailable', 'timeline storage could not be read; run daecore doctor')
-    # Chronological delivery has no relevance probability or memory credit.
-    packet = timeline_packet(timeline_projection(page.prefix()), duration_ms=(time.perf_counter() - started) * 1000)
-    return PendingToolResult(packet, audit={'records_read': packet['count']},
-                             view=ReplyView(workspace=current_workspace(workspaces, selection.workspace_ids)))
-
-
 @mcp_tool_guard('recent_context', breach_check=True)
 def recent_context(
     cursor: Annotated[str | None, Field(description=(
@@ -614,7 +509,7 @@ def recent_context(
     changed, such as "what changed since we last worked on this?". It is a
     task-driven call, not a session-start routine or a check after every
     message. For older dated material by topic
-    use `timeline`; for relevance, `recall`; for one entry in full, `inspect`.
+    use `browse`; for relevance, `recall`; for one entry in full, `inspect`.
 
     A page holds up to 10 changes: source documents of the request's own
     workspace (named in `workspace`), and owned or imported memory, which is installation-global.

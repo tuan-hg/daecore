@@ -113,7 +113,7 @@ class RealMcpImportTests:
     def test_recall_tools_receive_request_context(self):
         probe = (
             "import daecore.server.application as srv\n"
-            "names = ('recall', 'timeline', 'recent_context', "
+            "names = ('recall', 'browse', 'recent_context', "
             "'inspect')\n"
             "tools = srv.mcp._tool_manager._tools\n"
             "for name in names:\n"
@@ -283,7 +283,6 @@ async def main():
                     "merge_memories",
                     "recall",
                     "recent_context",
-                    "timeline",
                     "remember",
                     "revert_correction",
                     "supersede_memory",

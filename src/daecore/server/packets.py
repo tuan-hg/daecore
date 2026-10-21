@@ -559,9 +559,12 @@ class BrowseItem(TypedDict, total=False):
     roles: list[str] | None
     recorded_at: str | None
     time_basis: str
+    time_precision: str
     current: bool
+    invalid_at: str | None
+    replaced_by: str | None
     content_types: list[str]
-    excerpt: str
+    content: str
     shortened: bool
     workspace_id: str | None
     source_path: str | None
@@ -1210,30 +1213,8 @@ def inspection_result(*, outcome: str, duration_ms: float, ok: bool = True,
 
 
 # --------------------------------------------------------------------------- #
-# chronological reads
+# recent activity
 # --------------------------------------------------------------------------- #
-
-
-class TimelineItem(TypedDict):
-    id: str
-    content: str
-    shortened: NotRequired[bool]
-    timeline_at: str
-    time_basis: str
-    time_precision: str
-    source_path: NotRequired[str | None]
-    section_path: NotRequired[str | None]
-    archived: NotRequired[bool]
-    workspace_id: NotRequired[str | None]
-    invalid_at: NotRequired[str | None]
-    superseded_by: NotRequired[str | None]
-
-
-class TimelinePacket(ToolPacket):
-    items: list[TimelineItem]
-    count: int
-    cursor: NotRequired[str]
-    notices: NotRequired[list[Notice]]
 
 
 class ActivityItem(TypedDict):
@@ -1262,16 +1243,16 @@ class ActivityPacket(ToolPacket):
     notices: NotRequired[list[Notice]]
 
 
-def _chronology_item(row: dict, item_type, text_key: str, *, text_optional: bool = False) -> dict:
-    # Internal chronology rows can grow without expanding or breaking the MCP
+def _activity_item(row: dict) -> dict:
+    # Internal activity rows can grow without expanding or breaking the MCP
     # contract. Copy only declared facts; content and shortening are computed.
     identity = row.get('reference')
     if not isinstance(identity, str) or not identity:
         raise ValueError('chronology evidence requires its record id')
-    item = {'id': identity, **{key: row[key] for key in item_type.__annotations__
+    item = {'id': identity, **{key: row[key] for key in ActivityItem.__annotations__
                                if key not in {'id', 'content', 'shortened'} and row.get(key) is not None}}
-    text = row.get(text_key)
-    if text is None and text_optional:
+    text = row.get('excerpt')
+    if text is None:
         return item
     if not isinstance(text, str):
         raise ValueError('chronology evidence must be text')
@@ -1281,27 +1262,10 @@ def _chronology_item(row: dict, item_type, text_key: str, *, text_optional: bool
     return item
 
 
-def timeline_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
-                    retryable: bool = False) -> TimelinePacket:
-    page = dict(page or {})
-    items = [_chronology_item(row, TimelineItem, 'text') for row in page.get('items') or ()]
-    if code is not None:
-        outcome = 'error'
-    else:
-        outcome = 'degraded' if page.get('degradations') else 'served' if items else 'empty'
-    return {
-        **envelope('timeline', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
-                   duration_ms=duration_ms),
-        'items': items, 'count': len(items),
-        **({'cursor': page['cursor']} if page.get('cursor') else {}),
-        **({'notices': tool_notices(page['degradations'])} if page.get('degradations') else {}),
-    }
-
-
 def activity_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
                     retryable: bool = False) -> ActivityPacket:
     page = dict(page or {})
-    items = [_chronology_item(row, ActivityItem, 'excerpt', text_optional=True) for row in page.get('items') or ()]
+    items = [_activity_item(row) for row in page.get('items') or ()]
     if code is not None:
         outcome = 'error'
     else:
@@ -1318,8 +1282,8 @@ def activity_packet(page: dict | None, *, duration_ms: float, code: str | None =
 __all__ = [
     'ActivityPacket', 'AnnotationPacket', 'BrowseItem', 'BrowsePacket', 'CitationsPacket', 'CorrectionPacket',
     'ExploreItem', 'ExploreLink', 'ExplorePacket', 'HealthPacket', 'InspectionPacket', 'RecallPacket',
-    'RememberPacket', 'StatsPacket', 'TimelinePacket',
+    'RememberPacket', 'StatsPacket',
     'ToolPacket', 'activity_packet', 'annotation_packet', 'browse_packet', 'citations_packet',
     'correction_packet', 'envelope', 'explore_packet', 'inspection_result', 'memory_neighbors', 'recall_error_packet',
-    'recall_packet', 'remember_packet', 'reply_body', 'stats_packet', 'timeline_packet', 'PendingToolResult',
+    'recall_packet', 'remember_packet', 'reply_body', 'stats_packet', 'PendingToolResult',
 ]

@@ -21,7 +21,9 @@ class FilterError(ValueError):
         self.code = code
 
 
-CONTAINS_MAX_CHARS = 200
+CONTAINS_MAX_CHARS = 2_000
+
+MATCH_MODES = ('all', 'any', 'phrase')
 
 ID_PREFIXES = ('mem_', 'imp_', 'corp_')
 
@@ -258,13 +260,15 @@ def compile_filters(raw: Any, *, resolve_workspace) -> Filters:
         name = _text(raw['origin_workspace'], 'origin_workspace')
         values['origin_workspace'] = resolve_workspace(name)
         public['origin_workspace'] = name
-    if 'match' in raw and 'contains' not in raw:
-        raise FilterError('invalid_filter', 'match requires contains')
-    if 'contains' in raw:
-        text = _text(raw['contains'], 'contains', limit=CONTAINS_MAX_CHARS)
+    mode = raw.get('match')
+    if mode is not None and mode not in MATCH_MODES:
+        raise FilterError('invalid_filter', 'match must be one of ' + ', '.join(MATCH_MODES))
+    words = raw.get('contains')
+    # Omitted, null or blank words filter nothing, and `match` then has none to shape.
+    if words is not None and not (isinstance(words, str) and not words.strip()):
+        text = _text(words, 'contains', limit=CONTAINS_MAX_CHARS)
         try:
-            values['query'] = compile_query(text, mode=raw.get('match', 'all'),
-                                            limits=QueryLimits(CONTAINS_MAX_CHARS))
+            values['query'] = compile_query(text, mode=mode or 'all', limits=QueryLimits(CONTAINS_MAX_CHARS))
         except QueryError as exc:
             raise FilterError('invalid_filter', str(exc)) from exc
         public.update(contains=text, match=values['query'].mode)

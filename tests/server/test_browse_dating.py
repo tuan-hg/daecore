@@ -36,18 +36,18 @@ def dated(native_text_searcher):
     return native_text_searcher
 
 
-def _page(searcher, filters=None, order='recorded_desc'):
+def _page(searcher, filters=None, order='newest_first'):
     return read_browse(compile_filters({'id_prefix': ['corp_'], **(filters or {})}, resolve_workspace=lambda v: v),
                        searcher=searcher, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
                        policy_snapshot=lambda: json.loads(json.dumps(POLICY)), order=order)
 
 
-@pytest.mark.parametrize('order', ['recorded_desc', 'recorded_asc'])
+@pytest.mark.parametrize('order', ['newest_first', 'oldest_first'])
 def test_an_undated_passage_sorts_after_every_dated_one(dated, order):
     items = _page(dated, order=order)['items']
     paths = [item['source_path'] for item in items]
     dated_paths = ['authored.md', 'committed.md', 'legacy.md']
-    assert paths == (dated_paths if order == 'recorded_desc' else dated_paths[::-1]) + ['undated.md']
+    assert paths == (dated_paths if order == 'newest_first' else dated_paths[::-1]) + ['undated.md']
 
 
 def test_each_passage_names_where_its_date_came_from(dated):

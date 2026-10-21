@@ -931,45 +931,51 @@ def test_context_capture_uses_one_serving_pass_and_cannot_pass_a_skipped_memory_
     assert result['cases'][0]['forbidden_memory_verified'] is False
 
 
-def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_recall, monkeypatch):
-    from daecore.server.tools.recall import timeline
+def test_browse_threads_dates_and_scope_without_inference(fused_recall, monkeypatch):
+    from daecore.server.tools.browse import browse
 
     srv, reranker = fused_recall()
     from contextlib import closing
 
+    from daecore.server.tools import browse as browse_tools
     from daecore.storage.index import connections
 
+    # Browse resolves the request's workspace as recall does in this fixture.
+    monkeypatch.setattr(browse_tools, 'extract_request_cwd', server_tools_recall.extract_request_cwd)
     with closing(connections.open_db(serving_context().searcher().db_path)) as index:
         index.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE memory_id IS NULL")
         index.commit()
-    monkeypatch.setattr(serving_context(), 'embed', lambda *_: pytest.fail('timeline must not embed'))
-    output = shown_packet(timeline.__wrapped__(
-        'corpus', from_date='2026-09-02', to_date='2026-09-02', ctx=None,
+    monkeypatch.setattr(serving_context(), 'embed', lambda *_: pytest.fail('browse must not embed'))
+    output = shown_packet(browse.__wrapped__(
+        filters={'contains': 'corpus', 'recorded_from': '2026-09-02', 'recorded_to': '2026-09-02'}, ctx=None,
     ).serialize(time.perf_counter()))
     assert output['ok'] is True
     assert len(output['items']) == 6
     assert {item['workspace_id'] for item in output['items']} == {'ws-test'}
-    assert all(item['timeline_at'].startswith('2026-09-02') for item in output['items'])
+    assert all(item['recorded_at'] == '2026-09-02' and item['time_precision'] == 'day' for item in output['items'])
     assert reranker.calls == []
 
 
-def test_timeline_excerpts_leave_out_each_passage_parser_frame(fused_recall):
+def test_browse_previews_leave_out_each_passage_parser_frame(fused_recall, monkeypatch):
     """A passage's leading parser frame (its title and heading) stays out of the
-    excerpt, as in recall: the item names the file and section instead. The
+    preview, as in recall: the item names the file and section instead. The
     frame is not searched either, so the query names words after it."""
     from contextlib import closing
 
-    from daecore.server.tools.recall import timeline
+    from daecore.server.tools import browse as browse_tools
+    from daecore.server.tools.browse import browse
     from daecore.storage.index import connections
 
     fused_recall()
+    monkeypatch.setattr(browse_tools, 'extract_request_cwd', server_tools_recall.extract_request_cwd)
     db_path = serving_context().searcher().db_path
     with closing(connections.open_db(db_path)) as index:
         index.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE memory_id IS NULL")
         index.commit()
 
     def excerpts() -> dict[str, str]:
-        result = timeline.__wrapped__('passage', from_date='2026-09-02', to_date='2026-09-02', ctx=None)
+        result = browse.__wrapped__(filters={'contains': 'passage', 'recorded_from': '2026-09-02',
+                                             'recorded_to': '2026-09-02'}, ctx=None)
         items = internal_packet(result.serialize(time.perf_counter()))['items']
         assert not any(item.get('shortened') for item in items)
         return {item['id']: item['content'] for item in items}

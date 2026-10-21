@@ -50,7 +50,7 @@ from daecore.storage.index.text_match import (
 from daecore.time_utils import sortable_time
 
 STATS_PROGRESS_OPS = 1_000
-ORDERS = ('recorded_desc', 'recorded_asc')
+ORDERS = ('newest_first', 'oldest_first')
 # Contribution actions name the retained event types they stand for.
 GROUP_DIMENSIONS = (
     'record_type', 'creator_client', 'creator_model', 'contributor_client',
@@ -81,14 +81,11 @@ def compile_group_by(raw: Any) -> tuple[str, ...]:
 @dataclass(frozen=True)
 class ExactRequest:
     population: Filters
-    preset: Literal['browse', 'timeline']
-    order: Literal['recorded_asc', 'recorded_desc']
-    from_date: str | None = None
-    to_date: str | None = None
+    order: Literal['newest_first', 'oldest_first']
 
     def __post_init__(self):
-        if self.preset not in ('browse', 'timeline') or self.order not in ORDERS:
-            raise PageError('invalid_request', 'invalid exact-read preset or order')
+        if self.order not in ORDERS:
+            raise PageError('invalid_request', 'order must be newest_first or oldest_first')
 
 
 @dataclass(frozen=True)
@@ -228,7 +225,7 @@ def continuation_for(prefix: ExactPrefix) -> str | None:
 
 
 def _within(position: Position, frontier: Position, order: str) -> bool:
-    return position >= frontier if order == 'recorded_desc' else position <= frontier
+    return position >= frontier if order == 'newest_first' else position <= frontier
 
 
 def _fts_query(query: CompiledQuery) -> str:
@@ -355,8 +352,8 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
     predicates = {item.name: plain_filter(getattr(filters, item.name)) for item in fields(filters)
                   if item.name not in ('public', 'query')}
     predicates['query'] = [filters.query.text, filters.query.mode] if filters.query else None
-    binding = digest([request.preset, predicates, request.order, selection.workspace_ids])
-    decoded = decode_cursor(cursor, kind=request.preset, frozen_time=request.preset == 'browse', undated=True)
+    binding = digest([predicates, request.order, selection.workspace_ids])
+    decoded = decode_cursor(cursor, kind='browse', frozen_time=True, undated=True)
     if decoded and decoded['request'] != binding:
         raise PageError('invalid_cursor',
                         'the cursor belongs to a different query, filters, order or workspace; restart without it')
@@ -369,11 +366,10 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
         with ExitStack() as stack:
             snapshot = _Snapshot(searcher=searcher, memory_backend=memory_backend, selection=selection,
                                  policy_snapshot=policy_snapshot, stack=stack, wants_memory=filters.wants_memory,
-                                 wants_corpus=filters.wants_corpus, wants_links=filters.links is not None,
-                                 include_metadata=request.preset == 'browse')
+                                 wants_corpus=filters.wants_corpus, wants_links=filters.links is not None)
             if decoded and decoded['state'] != snapshot.state:
                 raise PageError('cursor_stale', 'data or access changed; restart without a cursor')
-            now_text = decoded['now'] if decoded and request.preset == 'browse' else _now_text()
+            now_text = decoded['now'] if decoded else _now_text()
             matcher = stack.enter_context(TextMatcher()) if query else None
             lanes = []
             if snapshot.reader is not None and filters.wants_memory:
@@ -387,8 +383,8 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
 
                 def memory_project(rows):
                     ids = [str(row['id']) for row in rows]
-                    creators = read_creators(snapshot.reader, ids) if request.preset == 'browse' else {}
-                    pending = _pending_classifications(snapshot.reader, ids) if request.preset == 'browse' else set()
+                    creators = read_creators(snapshot.reader, ids)
+                    pending = _pending_classifications(snapshot.reader, ids)
                     for row in rows:
                         yield row, _memory_match(row, creators=creators, pending=pending, now_text=now_text,
                                                   matcher=matcher, query=query)
@@ -423,11 +419,11 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
                     remaining -= lane.scan(remaining)
             snapshot.recheck()
         unfinished = [lane.after for lane in lanes if not lane.exhausted]
-        frontier = ((max(unfinished) if request.order == 'recorded_desc' else min(unfinished))
+        frontier = ((max(unfinished) if request.order == 'newest_first' else min(unfinished))
                     if unfinished else None)
         entries = sorted((entry for lane in lanes for entry in lane.entries
                           if frontier is None or _within(entry.position, frontier, request.order)),
-                         key=lambda entry: entry.position, reverse=request.order == 'recorded_desc')
+                         key=lambda entry: entry.position, reverse=request.order == 'newest_first')
         shown = entries[:limits.max_positions]
         resume = shown[-1].position if len(entries) > limits.max_positions else frontier
         work = ScanWork(*(next((lane.confirmations for lane in lanes if lane.name == name), 0)
@@ -437,8 +433,7 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
                          tuple(entry.position for entry in shown),
                          tuple(entry for entry in shown if isinstance(entry, Omission)),
                          tuple(snapshot.degradations), work,
-                         _Continuation(binding, snapshot.state, request.preset,
-                                       now_text if request.preset == 'browse' else None, resume))
+                         _Continuation(binding, snapshot.state, 'browse', now_text, resume))
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise PageError('cursor_stale', 'data changed during the read; restart without a cursor') from exc
     except ReadPoolUnavailable as exc:
@@ -520,7 +515,7 @@ def _memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, orde
     database = 'canonical_memory' if link_read is not None else 'main'
     predicate, params = _memory_predicate(filters, consent=consent, now_text=now_text,
                                           database=database, link_scopes=scopes, link_roots=roots)
-    direction = 'DESC' if order == 'recorded_desc' else 'ASC'
+    direction = 'DESC' if order == 'newest_first' else 'ASC'
     if after is not None:
         comparison = '<' if direction == 'DESC' else '>'
         predicate += f' AND ({_RECORDED_KEY}, r.id) {comparison} (?, ?)'
@@ -664,7 +659,7 @@ def _corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]
 def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tuple[str, str] | None, limit: int | None, membership: bytes | None = None):
     """Ordered passage rows whose text the caller reads with ``hydrate_text_rows``."""
     conn = searcher.conn
-    direction = 'DESC' if order == 'recorded_desc' else 'ASC'
+    direction = 'DESC' if order == 'newest_first' else 'ASC'
     # A passage orders by its own date, else its document's date; one known
     # only by when its revision was first indexed comes after every date.
     key = sort_key_sql('c', descending=direction == 'DESC')
@@ -700,8 +695,7 @@ class _Snapshot:
     """Both lanes' read transactions plus the state digest a cursor binds to."""
 
     def __init__(self, *, searcher, memory_backend, selection, policy_snapshot, stack: ExitStack,
-                 wants_corpus: bool = True, wants_memory: bool = True, wants_links: bool = False,
-                 include_metadata: bool = True) -> None:
+                 wants_corpus: bool = True, wants_memory: bool = True, wants_links: bool = False) -> None:
         from daecore.storage.index import metadata
 
         self.policy = policy_snapshot()
@@ -731,9 +725,8 @@ class _Snapshot:
         if not present and wants_memory:
             self.degradations.append('memory_store_unavailable')
         # Facets, citation counts and attribution can change without changing
-        # relevance eligibility. Metadata pages bind the full record revision.
-        self.memory_revision = ((self.reader.record_revision() if include_metadata else self.reader.query_revision())
-                                if self.reader else None)
+        # relevance eligibility. Pages bind the full record revision.
+        self.memory_revision = self.reader.record_revision() if self.reader else None
         self.state = digest([index_state, self.memory_revision, self._access])
         # The served search revision names the generation read; the index's
         # location is host state and stays out of every packet.
@@ -803,7 +796,7 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
     # query stops there instead of materializing a whole further batch.
     complete = True
     reason = None
-    with closing(_memory_rows(reader, filters, consent=consent, now_text=now_text, order='recorded_asc',
+    with closing(_memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
                               after=None, limit=None if filters.query else limits.memory_records + 1,
                               include_body=filters.query is not None, include_citations='citations' in include,
                               link_read=link_read)) as cursor, (
@@ -1242,7 +1235,7 @@ def _confirmed_corpus(searcher, selection, filters, *, deadline, clock):
         while True:
             if clock() >= deadline:
                 raise _StatsBudgetExceeded
-            rows = _corpus_rows(searcher, selection, filters, order='recorded_asc', after=after,
+            rows = _corpus_rows(searcher, selection, filters, order='oldest_first', after=after,
                                 limit=100, membership=membership)
             for row in hydrate_text_rows(searcher.conn, rows):
                 if clock() >= deadline:

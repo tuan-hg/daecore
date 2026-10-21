@@ -238,7 +238,7 @@ def test_doctor_writer_priority_keeps_new_reads_open_and_releases_every_lock(iso
         worker.join(5)
 
 
-@pytest.mark.parametrize('tool', ['recall', 'inspect', 'browse', 'fetch_stats', 'timeline', 'recent_context', 'explore_link'])
+@pytest.mark.parametrize('tool', ['recall', 'inspect', 'browse', 'fetch_stats', 'recent_context', 'explore_link'])
 def test_memory_reads_never_admit_automatic_recovery(isolated_control, monkeypatch, tool):
     monkeypatch.setattr('daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery',
                         lambda: pytest.fail('a read attempted mutation recovery'))

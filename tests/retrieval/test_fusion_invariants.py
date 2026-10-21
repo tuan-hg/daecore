@@ -237,7 +237,7 @@ class ToResultContractTests(unittest.TestCase):
             'invalid_at',
             # Origin workspace for relevance-first scoped recall (nullable).
             'workspace_id',
-            # Per-document temporal stamp — nullable, surfaced for timeline order.
+            # Per-document temporal stamp — nullable, surfaced for date order.
             'corpus_date',
         }
         self.assertEqual(set(result.keys()), expected_keys)

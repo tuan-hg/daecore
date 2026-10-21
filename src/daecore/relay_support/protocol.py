@@ -36,7 +36,7 @@ TOOL_RESPONSE_TIMEOUT_SEC = TOOL_TIMEOUT_SEC + 15.0
 UPDATE_WINDOW_CAPABILITY = 'update_frozen_reads'
 UPDATE_WINDOW_VERSION = 1
 UPDATE_WINDOW_ROUTE = '/admin/maintenance/read-window'
-UPDATE_WINDOW_READ_TOOLS = frozenset({'recall', 'browse', 'inspect', 'timeline', 'health'})
+UPDATE_WINDOW_READ_TOOLS = frozenset({'recall', 'browse', 'inspect', 'health'})
 MCP_TOOL_MAINTENANCE_ERROR_CODE = -32035
 
 

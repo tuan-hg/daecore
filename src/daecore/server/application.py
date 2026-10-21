@@ -351,7 +351,7 @@ for tool in (
     correction.supersede_memory, correction.merge_memories,
     correction.revert_correction, correction.annotate_memory,
     explore.explore_link, inspect.inspect, memory.remember, memory.update_citations,
-    recall.recall, recall.timeline, recall.recent_context,
+    recall.recall, recall.recent_context,
 ):
     mcp.tool(structured_output=False)(tool)
 harden_registered_tool_arguments(mcp)

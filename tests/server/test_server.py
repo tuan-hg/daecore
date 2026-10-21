@@ -39,7 +39,7 @@ def test_source_configuration_cannot_change_the_tool_inventory(toml):
     tools = asyncio.run(server.mcp.list_tools())
     assert {tool.name for tool in tools} == PUBLIC_MCP_TOOL_NAMES
     for tool in tools:
-        if tool.name in ('recall', 'timeline', 'recent_context'):
+        if tool.name in ('recall', 'browse', 'recent_context'):
             assert not {'include_candidates', 'include_dormant', 'attention'} & set(tool.input_schema['properties'])
     assert asyncio.run(server.mcp.list_prompts()) == []
     assert {str(resource.uri) for resource in asyncio.run(server.mcp.list_resources())} == {

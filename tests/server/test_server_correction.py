@@ -1009,7 +1009,7 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
 
     def test_as_of_substitutes_history_for_a_selected_current_head(self):
         # Rank the current head first, then substitute the selected slot's
-        # prior version. Old-only keyword exploration belongs to timeline.
+        # prior version. Old-only word exploration belongs to browse.
         from datetime import datetime
         store = self._fresh_store()
         old = store.remember('The primary index is lexical.',

@@ -7,7 +7,6 @@ from daecore.memory.filtering import compile_filters
 from daecore.memory.records.contracts import correction_revision_identity
 from daecore.server.reads.browse import browse_request
 from daecore.server.reads.exact import StatsLimits, fetch_stats, read_exact_page
-from daecore.server.reads.timeline import timeline_request
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.server.test_exact_search import add_passage
 
@@ -204,8 +203,9 @@ def test_an_identifier_keeps_a_symbol_the_index_reads_as_its_own_word_in_both_la
         add_passage(searcher, f'{index}.md', body, '2026-09-01')
     term = f'foo_{brain}'
     filters = compile_filters({'contains': term, 'match': mode}, resolve_workspace=lambda value: value)
-    for request in (browse_request(filters), timeline_request(term, match=mode)):
-        assert [match.body for match in read_exact_page(request, **deps).matches] == [whole, whole]
+    for order in ('newest_first', 'oldest_first'):
+        assert [match.body for match in read_exact_page(browse_request(filters, order=order), **deps).matches] == [
+            whole, whole]
     assert fetch_stats(filters, **deps)['totals'] == {'records': 2, 'owned': 1, 'imported': 0, 'corpus': 1}
 
 

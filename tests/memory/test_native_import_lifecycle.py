@@ -685,7 +685,6 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
     from daecore.memory.search import MemorySearchHit, search_memory
     from daecore.retrieval.context_composer import prepare_memory_context
     from daecore.server.reads.exact import read_exact_page
-    from daecore.server.reads.timeline import timeline_request
     from daecore.server.scoping import CorpusWorkspaceSelection
     from daecore.time_utils import utc_now
 
@@ -737,7 +736,11 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         with pytest.raises(StaleEvidenceReference, match='disconnected native source'):
             inspect_evidence(record.id, store=store)
         from daecore.memory.consent import consent_state
-        page = read_exact_page(timeline_request('revoked'), searcher=None, memory_backend=store.backend,
+        from daecore.memory.filtering import compile_filters
+        from daecore.server.reads.browse import browse_request
+
+        request = browse_request(compile_filters({'contains': 'revoked'}, resolve_workspace=lambda value: value))
+        page = read_exact_page(request, searcher=None, memory_backend=store.backend,
                                selection=CorpusWorkspaceSelection.pinned(),
                                policy_snapshot=lambda: {'consent': consent_state()})
         assert page.matches == ()

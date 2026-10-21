@@ -62,7 +62,6 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
             twin = await call('remember', content='Cache rebuilds begin at 2am every night.', model=MODEL)
             await call('recall', query='Why is the cache rebuilt nightly?', workspaces='all')
             await call('recall', query='cache rebuilt nightly', as_of='2020-01-01T00:00:00Z')
-            await call('timeline', query='cache rebuild', match='all')
             await call('recent_context')
             await call('browse', filters={'id_prefix': ['mem_'], 'contains': SECRET})
             await call('fetch_stats', filters={'id_prefix': ['mem_']})

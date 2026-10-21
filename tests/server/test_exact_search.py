@@ -11,7 +11,6 @@ from daecore.memory.filtering import FilterError, compile_filters
 from daecore.server.reads.browse import browse_projection, browse_request
 from daecore.server.reads.exact import PageLimits, continuation_for, fetch_stats, read_exact_page
 from daecore.server.reads.pagination import PageError
-from daecore.server.reads.timeline import timeline_projection, timeline_request
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.retrieval.test_unique_text_ranking import _put
@@ -19,13 +18,12 @@ from tests.retrieval.test_unique_text_ranking import _put
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
-def read_browse(filters, *, order='recorded_desc', **dependencies):
+def read_browse(filters, *, order='newest_first', **dependencies):
     return browse_projection(read_exact_page(browse_request(filters, order=order), **dependencies).prefix())
 
 
-def read_timeline(text, *, match='all', from_date=None, to_date=None, direction='oldest_first', **dependencies):
-    request = timeline_request(text, match=match, from_date=from_date, to_date=to_date, direction=direction)
-    return timeline_projection(read_exact_page(request, **dependencies).prefix())
+def words(raw):
+    return compile_filters(raw, resolve_workspace=lambda value: value)
 
 
 @pytest.fixture
@@ -46,7 +44,7 @@ def add_passage(searcher, path, text, at, *, header_length=0, state='live'):
     return searcher.conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
 
 
-@pytest.mark.parametrize('direction', ['recorded_asc', 'recorded_desc'])
+@pytest.mark.parametrize('direction', ['oldest_first', 'newest_first'])
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
 def test_tiny_shared_budgets_and_fitted_prefixes_never_skip_across_lanes(exact_population, direction, mode):
     searcher, backend, deps = exact_population
@@ -86,7 +84,7 @@ def test_tiny_shared_budgets_and_fitted_prefixes_never_skip_across_lanes(exact_p
     assert empty and reduced
 
 
-@pytest.mark.parametrize('direction', ['recorded_asc', 'recorded_desc'])
+@pytest.mark.parametrize('direction', ['oldest_first', 'newest_first'])
 def test_growing_batches_resume_after_the_last_delivered_position(exact_population, monkeypatch, direction):
     _, backend, deps = exact_population
     start = datetime(2026, 9, 1, tzinfo=UTC)
@@ -127,7 +125,7 @@ def test_growing_batches_resume_after_the_last_delivered_position(exact_populati
             break
     else:
         pytest.fail('the frontier did not make progress')
-    assert seen == [records[index].id for index in sorted(hits, reverse=direction == 'recorded_desc')]
+    assert seen == [records[index].id for index in sorted(hits, reverse=direction == 'newest_first')]
 
 
 def test_page_and_prefix_are_detached_and_projections_are_fresh(exact_population):
@@ -148,9 +146,9 @@ def test_page_and_prefix_are_detached_and_projections_are_fresh(exact_population
         page.prefix(True)
     prefix = page.prefix(1)
     first = browse_projection(prefix)
-    first['items'][0]['excerpt'] = 'changed'
+    first['items'][0]['content'] = 'changed'
     second = browse_projection(prefix)
-    assert 'as_of' in second['items'][0]['excerpt'] and len(second['items'][0]['excerpt']) == 240
+    assert 'as_of' in second['items'][0]['content'] and len(second['items'][0]['content']) == 240
     assert second['full_text'][0]['content'] == prefix.matches[0].body
     assert continuation_for(prefix) == continuation_for(prefix)
     following = read_exact_page(request, **deps, cursor=continuation_for(prefix))
@@ -163,11 +161,10 @@ def test_framing_is_not_searchable_and_spans_address_the_body(exact_population, 
     frame = 'Generated anchor title\n\n'
     add_passage(searcher, 'header.md', frame + 'other content', '2026-09-01', header_length=len(frame))
     wanted = add_passage(searcher, 'body.md', frame + 'é 😀 anchor body', '2026-09-02', header_length=len(frame))
-    request = timeline_request('anchor', match=mode)
-    page = read_exact_page(request, **deps)
+    page = read_exact_page(browse_request(words({'contains': 'anchor', 'match': mode})), **deps)
     assert [m.id for m in page.matches] == [wanted]
     assert page.matches[0].body[page.matches[0].first_span.start:page.matches[0].first_span.end] == 'anchor'
-    assert 'Generated' not in timeline_projection(page.prefix())['items'][0]['text']
+    assert 'Generated' not in browse_projection(page.prefix())['items'][0]['content']
 
 
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
@@ -185,23 +182,14 @@ def test_mirrored_framing_is_neither_matched_nor_projected(exact_population, mod
     assert [m.id for m in page.matches] == [records[1].id]
     projected = browse_projection(page.prefix())
     assert projected['full_text'] == [{'id': records[1].id, 'content': 'é 😀 anchor body'}]
-    assert projected['items'][0]['excerpt'] == 'é 😀 anchor body'
+    assert projected['items'][0]['content'] == 'é 😀 anchor body'
     counted = fetch_stats(compile_filters({'id_prefix': ['imp_'], 'contains': 'anchor', 'match': mode},
                                           resolve_workspace=lambda value: value), **deps)
     assert counted['complete'] and counted['totals']['imported'] == 1, 'the count reads the same own words'
 
 
-def test_timeline_centers_its_bounded_text_on_the_match(exact_population):
-    _, backend, deps = exact_population
-    body = 'before ' * 300 + 'needle' + ' after' * 300
-    commit_test_records(backend, [make_record(body)])
-    result = read_timeline('needle', **deps)
-    assert len(result['items'][0]['text']) == 800
-    assert 'needle' in result['items'][0]['text'] and result['items'][0]['truncated'] is True
-
-
 @pytest.mark.parametrize('raw', [
-    {'match': 'all'}, {'contains': 'x', 'match': 'unknown'}, {'contains': ''}, {'archived': 'yes'},
+    {'contains': 'x', 'match': 'unknown'}, {'match': 'unknown'}, {'contains': 5}, {'archived': 'yes'},
     # Archived documents hold source passages only, so a population without them cannot ask.
     {'archived': True, 'id_prefix': ['mem_', 'imp_']}, {'archived': True, 'lifecycle': 'active'},
 ])
@@ -226,9 +214,10 @@ def test_archived_passages_join_only_when_asked_and_bind_the_cursor(exact_popula
     assert [match.id for match in browse({'contains': 'anchor'}).matches] == [live]
     items = browse_projection(browse({'contains': 'anchor', 'archived': True}).prefix())['items']
     assert [(item['id'], item.get('archived')) for item in items] == [(archived, True), (live, None)]
-    assert [item['reference'] for item in read_timeline('anchor', **deps)['items']] == [live]
-    dated = timeline_projection(read_exact_page(timeline_request('anchor', archived=True), **deps).prefix())
-    assert [(item['reference'], item.get('archived')) for item in dated['items']] == [(live, None), (archived, True)]
+    oldest = read_exact_page(browse_request(words({'contains': 'anchor', 'archived': True}), order='oldest_first'),
+                             **deps)
+    assert [(item['id'], item.get('archived')) for item in browse_projection(oldest.prefix())['items']] == [
+        (live, None), (archived, True)]
     assert (count({'id_prefix': ['corp_']}), count({'id_prefix': ['corp_'], 'archived': True})) == (1, 2)
     # A continuation belongs to the population it was issued for.
     first = browse({'contains': 'anchor', 'archived': True}, limits=PageLimits(1))
@@ -250,7 +239,7 @@ def test_unicode_literal_candidates_never_exclude_confirmed_bodies(exact_populat
     assert {match.id for match in page.matches} == {record.id, passage}
 
 
-@pytest.mark.parametrize('order', ['recorded_asc', 'recorded_desc'])
+@pytest.mark.parametrize('order', ['oldest_first', 'newest_first'])
 def test_unrestricted_literal_candidates_still_have_bounded_progress(exact_population, order):
     searcher, backend, deps = exact_population
     records = [make_record(f'unrelated {index}') for index in range(7)] + [make_record('ﬃ_')]
@@ -274,22 +263,22 @@ def test_unrestricted_literal_candidates_still_have_bounded_progress(exact_popul
     assert empty and seen == ['ﬃ_', 'ﬃ_']
 
 
-def test_presets_bind_their_own_revision_and_not_the_fitted_length(exact_population):
+def test_a_reclassified_record_restarts_the_cursor_but_a_longer_page_does_not(exact_population):
     _, backend, deps = exact_population
     records = [make_record(f'anchor item {index}') for index in range(3)]
     commit_test_records(backend, records)
-    browse = browse_request(compile_filters({'contains': 'anchor'}, resolve_workspace=lambda value: value))
-    timeline = timeline_request('anchor')
-    first_browse = read_exact_page(browse, **deps, limits=PageLimits(1))
-    first_timeline = read_exact_page(timeline, **deps, limits=PageLimits(1))
+    browse = browse_request(words({'contains': 'anchor'}))
+    first = read_exact_page(browse, **deps, limits=PageLimits(1))
+    # A cursor binds the population, not the length of the page that issued it.
+    rest = read_exact_page(browse, **deps, cursor=continuation_for(first.prefix()), limits=PageLimits(2))
+    assert len(rest.matches) == 2
     query_revision, record_revision = backend.query_revision(), backend.record_revision()
     commit_test_records(backend, [replace(records[0], content_types=['decision'])])
     assert backend.query_revision() == query_revision and backend.record_revision() > record_revision
+    # Items show stored classification, so a reclassified population restarts.
     with pytest.raises(PageError) as error:
-        read_exact_page(browse, **deps, cursor=continuation_for(first_browse.prefix()))
+        read_exact_page(browse, **deps, cursor=continuation_for(first.prefix()))
     assert error.value.code == 'cursor_stale'
-    rest = read_exact_page(timeline, **deps, cursor=continuation_for(first_timeline.prefix()), limits=PageLimits(2))
-    assert len(rest.matches) == 2
 
 
 def test_access_recheck_compares_to_the_original_binding(exact_population, monkeypatch):
@@ -309,5 +298,5 @@ def test_access_recheck_compares_to_the_original_binding(exact_population, monke
 
     monkeypatch.setattr(TextMatcher, 'first_span', changed)
     with pytest.raises(PageError) as error:
-        read_exact_page(timeline_request('anchor'), **deps)
+        read_exact_page(browse_request(words({'contains': 'anchor'})), **deps)
     assert error.value.code == 'cursor_stale'

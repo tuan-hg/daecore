@@ -32,7 +32,7 @@ from daecore.server.tools import admin, browse, inspect, recall
 from daecore.time_utils import utc_now
 
 _HANDLERS = {'browse': browse.browse, 'inspect': inspect.inspect,
-             'timeline': recall.timeline, 'health': admin.health, 'recall': recall.recall}
+             'health': admin.health, 'recall': recall.recall}
 
 
 class _SnapshotBackend:

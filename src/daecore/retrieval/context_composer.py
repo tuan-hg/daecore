@@ -389,7 +389,7 @@ def fit_excerpts(items: list[dict], budget: int, *, content_size: Callable[[str]
 def passage_body(passage: dict) -> str:
     """The passage without the title and heading frame its parser prepended.
 
-    Recall and timeline name the file and section once in each item's metadata
+    Recall and browse name the file and section once in each item's metadata
     instead of repeating the frame inside every excerpt. Inspection keeps the
     full text.
     """

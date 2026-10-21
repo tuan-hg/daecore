@@ -139,8 +139,8 @@ def test_browse_lists_the_exact_current_population_with_attribution(population):
     assert by_id[population.d]['citations'] == 1 and by_id[population.d]['classification'] == 'pending'
     assert all(item['current'] for item in packet['items'])
     recorded = [item['recorded_at'] for item in packet['items']]
-    assert recorded == sorted(recorded, reverse=True), 'recorded_desc'
-    ascending = _call(browse, workspaces='all', order='recorded_asc')
+    assert recorded == sorted(recorded, reverse=True), 'newest_first'
+    ascending = _call(browse, workspaces='all', order='oldest_first')
     assert [item['id'] for item in ascending['items']] == [item['id'] for item in packet['items']][::-1]
     assert packet['population'] == {'state': 'current', 'id_prefix': ['mem_', 'imp_', 'corp_'], 'workspaces': ['ws-test'], 'filters': {}}
 
@@ -229,7 +229,7 @@ def test_pages_continue_the_same_snapshot_and_refuse_after_it_moves(population):
     assert not (_ids(first) & _ids(second)) and len(_ids(first) | _ids(second)) == PAGE_SIZE + 4
     recorded = [item['recorded_at'] for item in first['items'] + second['items']]
     assert recorded == sorted(recorded, reverse=True)
-    assert _call(browse, workspaces='all', order='recorded_asc', cursor=first['cursor'])['code'] == 'invalid_cursor'
+    assert _call(browse, workspaces='all', order='oldest_first', cursor=first['cursor'])['code'] == 'invalid_cursor'
     assert _call(browse, workspaces='all', cursor='not-a-cursor')['code'] == 'invalid_cursor'
     _call(remember, content='a write after the first page', model='claude-test', ctx=None)
     stale = _call(browse, workspaces='all', cursor=first['cursor'])
@@ -237,8 +237,11 @@ def test_pages_continue_the_same_snapshot_and_refuse_after_it_moves(population):
     assert stale['retryable'] is True
 
 
-@pytest.mark.parametrize('tool_name', ['browse', 'timeline'])
-def test_continuations_survive_sync_bookkeeping_but_restart_when_access_changes(population, tmp_path, tool_name):
+@pytest.mark.parametrize('arguments', [
+    {'workspaces': 'all'},
+    {'filters': {'contains': 'filler record'}, 'workspaces': 'all', 'order': 'oldest_first'},
+])
+def test_continuations_survive_sync_bookkeeping_but_restart_when_access_changes(population, tmp_path, arguments):
     """A completed native sync rewrites only when it ran and how much it
     mirrored; what the reader may see is unchanged, so a continuation still
     serves. Moving a workspace root changes access and restarts it."""
@@ -251,8 +254,7 @@ def test_continuations_survive_sync_bookkeeping_but_restart_when_access_changes(
                              path=Path(tmp_path) / 'native-memory', segment_key='', files=())
     for index in range(PAGE_SIZE + 1):
         _call(population.tools['remember'], content=f'filler record number {index}', model='claude-test', ctx=None)
-    tool = population.tools[tool_name]
-    arguments = {'workspaces': 'all'} if tool_name == 'browse' else {'query': 'filler record', 'workspaces': 'all'}
+    tool = population.tools['browse']
     first = _call(tool, **arguments)
     assert first['ok'] and first['cursor']
     assert record_import_complete([source], imported_count=3)
@@ -286,7 +288,7 @@ def test_browse_reads_bodies_in_the_indexed_page_without_per_record_queries(popu
     packet = _call(population.tools['browse'], filters=filters, workspaces='all')
     expected = {population.b} if contains is not None else {population.a, population.b, population.d, population.e}
     assert _ids(packet) == expected
-    assert all(item['excerpt'] for item in packet['items'])
+    assert all(item['content'] for item in packet['items'])
     assert not any(statement.startswith('SELECT id, payload FROM records WHERE id =') for statement in statements)
     page_sql = next(statement for statement in statements if ' AS recorded_key' in statement)
     with population.store.backend.query_snapshot() as reader:
@@ -458,7 +460,7 @@ def test_metadata_response_budget_counts_escaped_values_and_never_truncates_coun
             'buckets': [{'key': {'creator_model': ('\\"' * 98) + str(index)}, 'records': 1}
                         for index in range(100)]}}, duration_ms=0)
     else:
-        result = browse_packet({'items': [{'id': f'corp_{index:064x}', 'excerpt': 'a' * 240,
+        result = browse_packet({'items': [{'id': f'corp_{index:064x}', 'content': 'a' * 240,
                                            'source_path': '\\segment' * 256}
                                           for index in range(20)]}, duration_ms=0)
     body = text_of(PendingToolResult(result).serialize(time.perf_counter()))
@@ -660,7 +662,7 @@ def test_whole_second_record_times_are_inside_their_day_and_ordered(population):
     ).record
 
     day = _call(browse, filters={'recorded_from': '2026-01-05', 'recorded_to': '2026-01-05'},
-                workspaces='all', order='recorded_asc')
+                workspaces='all', order='oldest_first')
 
     assert [item['id'] for item in day['items']] == [shown(whole.id), shown(later.id)]
     assert day['items'][0]['recorded_at'] == '2026-01-05T23:59:59Z'
@@ -729,9 +731,13 @@ def test_contains_matches_the_words_of_each_records_own_text_by_mode(population)
     counted = _call(stats, filters={**MEMORY_ONLY, 'contains': 'retry budget'}, workspaces='all')
     assert counted['complete'] and counted['totals']['records'] == 1
 
-    for bad in ({'contains': ' '}, {'contains': '...'}, {'contains': 'x' * 201}, {'contains': 7},
-                {'match': 'all'}, {'contains': 'retry', 'match': 'some'}):
+    for bad in ({'contains': '...'}, {'contains': 'x' * 2_001}, {'contains': 7}, {'match': 'some'},
+                {'contains': 'retry', 'match': 'some'}):
         assert _call(browse, filters=bad, workspaces='all')['code'] == 'invalid_filter', bad
+    # Omitted, null or blank words filter nothing, whatever `match` says.
+    everything = _ids(_call(browse, filters=MEMORY_ONLY, workspaces='all'))
+    for blank in ({'contains': ' '}, {'contains': None}, {'match': 'phrase'}):
+        assert _ids(_call(browse, filters={**MEMORY_ONLY, **blank}, workspaces='all')) == everything, blank
 
 
 def test_a_population_reports_the_lanes_it_actually_read(population):

@@ -117,10 +117,10 @@ def browse(
         '`facet`, false needs `strict: false`. `lifecycle` (`active`, `dormant`: outside the active working set, '
         'not wrong or erased) and `tier` (`short`, `long`): owned memory only. `origin_workspace`: a workspace '
         'name, meaning memory attribution and corpus '
-        'membership. `contains`: up to 200 characters of words a record\'s own text holds, ignoring case, '
-        'accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier, '
-        'ignoring case. `match`, with `contains`: `all` (default: every word, in any order), `any` '
-        '(at least one) or `phrase` (the words in that order). `links` '
+        'membership. `contains`: words a record\'s own text holds, up to 2,000 characters and 32 distinct '
+        'words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that '
+        'whole identifier, ignoring case; null or blank adds no word filter. `match`, with `contains`: `all` '
+        '(default: every word, in any order), `any` (at least one) or `phrase` (the words in that order). `links` '
         '(memory only): `type` cites, links_to, replaced_by or any (default); `direction` out (default), in or '
         'both; for citations a memory makes (cites, out) `status` current, modified, stale or unresolved as '
         'the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. '
@@ -130,13 +130,14 @@ def browse(
     ))] = None,
     workspaces: Workspaces = 'current',
     order: Annotated[str, Field(description=(
-        '`recorded_desc` (default) or `recorded_asc`; ties go by id and undated records come last.'
-    ))] = 'recorded_desc',
+        '`newest_first` (default) or `oldest_first` by `recorded_at`; equal times go by id the same way, and '
+        'undated passages come last either way.'
+    ))] = 'newest_first',
     include: Annotated[list[str] | None, Field(description=(
         'Optional distinct names. `record_facts` adds a list in item order, keyed by id, with each applicable '
         'classification state, citation count, lifecycle and tier at read time; `more.record_facts` counts its '
         'rows, and items without such facts add none. A complete classification is a stored stamp, not a claim '
-        'about truth or currency. `full_text` adds each item\'s whole body in place of its excerpt, so a page '
+        'about truth or currency. `full_text` adds each item\'s whole body in place of its preview, so a page '
         'may hold fewer items. Unknown names and duplicates are invalid_request.'
     ))] = None,
     cursor: Annotated[str | None, Field(description=(
@@ -144,36 +145,40 @@ def browse(
     ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
-    """When recall falls short, every match is needed rather than the best, or an
-    investigation needs filters, list records in recorded-time order: those holding
-    exact words or identifiers, memories a client or model wrote, records from a
-    period or import provider. Nothing is ranked by relevance. `fetch_stats` counts
-    the same population; `inspect` reads an item in full.
+    """List records that meet exact criteria: words or identifiers in their own
+    text, who wrote them, when, an import provider or workspace, classifier
+    labels, lifecycle or links. Use it when every match matters rather than the
+    best, to trace how a topic changed over time, or when recall falls short.
+    Nothing is ranked by relevance; `fetch_stats` counts the same population and
+    `inspect` reads one item in full.
 
     By default it lists current eligible memory (installation-global) and the
-    selected workspaces' source passages, archived documents only with `archived`.
-    A memory-only filter leaves passages out;
-    `population` names lanes only when they differ from those selected. `contains`
-    searches each record's own text in both lanes, never generated titles or headings.
+    selected workspaces' source passages, archived documents only with
+    `archived`. A memory-only filter leaves passages out; `population` names
+    lanes only when they differ from those selected. `contains` searches each
+    record's own text, never generated titles or headings.
 
-    Each item gives its short `id`, `excerpt` (centered on the first match;
-    `shortened` when cut), `roles` and `recorded_at` with `time_basis`: when memory
-    was written, or a passage's document date; undated passages sort last. Passages
-    carry `source_path` and `section_path`; owned memory names its known creator in
-    `created_by`, imports their `source_provider`. Absent creator parts are unknown.
+    For a topic's history, pass `order="oldest_first"` and
+    `filters={"contains": "retry limit", "state": "all"}`: retired revisions
+    then show `current: false`, `invalid_at` and `replaced_by`.
+
+    Each item gives its short `id`, `content` (a preview centered on the first
+    match; `shortened` when cut), `roles` and `recorded_at` with `time_basis`:
+    when memory was written, or a passage's document date, with
+    `time_precision: day` for a date known only to the day. Passages carry
+    `source_path` and `section_path`; owned memory names its known creator in
+    `created_by` (absent parts are unknown), imports their `source_provider`.
     `roles` are the current classifier's contract labels, strongest first,
     `observation` when none clears the cut, or null without qualified scores.
-    `current: false` marks a retired revision. `more` names the optional
-    `record_facts` and `full_text`; a body too large for a page of its own is
-    shortened with `original_chars`.
+    `more` names the optional `record_facts` and `full_text`; a body too large
+    for a page of its own is shortened with `original_chars`.
 
-    A page holds at most 20 items. A `cursor` means more may remain, even after a
-    short or empty page: an unreadable item leaves a notice and still advances the
-    page. No cursor ends the scan; its notices name what it could not read, and
-    nothing outside the selection was searched. Errors say whether to retry,
-    restart without the cursor, or what to fix. To find which values a
-    population holds, use `fetch_stats` with `group_by`. Read-only: no
-    lifecycle credit.
+    A page holds at most 20 items. A `cursor` means more may remain, even after
+    a short or empty page: an unreadable item leaves a notice and still
+    advances the page. No cursor ends the scan; its notices name what it could
+    not read, and nothing outside the selection was searched. Errors say
+    whether to retry, restart without the cursor, or what to fix. Read-only:
+    no lifecycle credit.
     """
     from daecore.memory.filtering import FilterError, compile_filters
     from daecore.server.reads.browse import browse_projection, browse_request

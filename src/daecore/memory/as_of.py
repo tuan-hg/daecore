@@ -2,7 +2,7 @@
 
 Retained versions inherit their selected slot, without historical relevance
 probability or lifecycle credit. Discovery of other old records belongs to
-keyword timeline pagination, not this post-ranking transform.
+browse's date-ordered pages, not this post-ranking transform.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ _MAX_ANNOTATION_HISTORY_EVENTS = 4_096
 
 
 class HistoricalContextTooLarge(ValueError):
-    """Retained versions exceed one recall packet; timeline can page them."""
+    """Retained versions exceed one recall packet; browse can page them."""
 
 
 class HistoricalContextUnavailable(ValueError):
@@ -178,7 +178,7 @@ def resolve_selected_as_of(items: tuple[dict, ...], at: datetime, store_factory,
                         if imported_record_is_eligible(version, consent) and version.id not in historical:
                             historical_count += 1
                             if historical_count > _MAX_HISTORICAL_VERSIONS:
-                                raise HistoricalContextTooLarge('too many historical versions for one recall; use timeline to page retained revisions')
+                                raise HistoricalContextTooLarge('too many historical versions for one recall; use browse with state all to page retained revisions')
                             historical[version.id] = version
             if unreadable:
                 outside.append({'reference': item.get('memory_id') or item.get('chunk_id'),

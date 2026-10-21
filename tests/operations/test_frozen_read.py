@@ -24,7 +24,7 @@ def capability(**changes):
 def test_only_frozen_content_tools_receive_the_snapshot_clock():
     from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
 
-    expected = {'recall', 'browse', 'inspect', 'timeline', 'health'}
+    expected = {'recall', 'browse', 'inspect', 'health'}
     assert protocol.UPDATE_WINDOW_READ_TOOLS == expected
     grant = capability()
     for name in expected:
@@ -41,7 +41,7 @@ def test_content_clock_is_immutable_utc_and_independent_of_live_time():
     local = START.astimezone(timezone(timedelta(hours=-5)))
     grant = capability(frozen_at=local, forget_at=None)
     for elapsed in (0, 60, 86400):
-        content_time = grant.read_time('timeline', now=START + timedelta(seconds=elapsed))
+        content_time = grant.read_time('browse', now=START + timedelta(seconds=elapsed))
         assert content_time == START and content_time.tzinfo is UTC
         # Relative windows and lifecycle cutoffs derive from this same instant.
         assert content_time - timedelta(days=7) == datetime(2026, 10, 2, 12, tzinfo=UTC)
